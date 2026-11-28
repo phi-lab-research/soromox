@@ -169,3 +169,12 @@ Key literature on the geometric variable-strain formulation and its applications
 - Renda, F., Armanini, C., Lebastard, V., Candelier, F., & Boyer, F. (2020). A geometric variable-strain approach for static modeling of soft manipulators with tendon and fluidic actuation. *IEEE Robotics and Automation Letters*, 5(3), 4006-4013.
 - Mathew, A. T., Hmida, I. B., Armanini, C., Boyer, F., & Renda, F. (2022). Sorosim: A MATLAB toolbox for hybrid rigid-soft robots based on the geometric variable-strain approach. *IEEE Robotics & Automation Magazine*, 30(3), 106-122.
 - Boyer, F., Lebastard, V., Candelier, F., & Renda, F. (2020). Dynamics of continuum and soft robots: A strain parameterization based approach. *IEEE Transactions on Robotics*, 37(3), 847-863.
+
+## Experimental recursive JAX assembly
+
+An opt-in virtual-joint forward/backward recursion is available in
+`soromox.systems.gvs.recursive`. It computes mass, velocity forces and gravity
+through inverse-dynamics wrench propagation and provides spatial kinematics,
+inverse dynamics and complete forward dynamics. See the
+[prototype equations, verification and CPU benchmarks](../../../development/gvs-recursive-jax.md)
+for usage and measured tradeoffs.

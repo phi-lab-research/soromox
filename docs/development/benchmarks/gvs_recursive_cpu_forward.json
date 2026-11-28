@@ -1,0 +1,353 @@
+{
+  "environment": {
+    "base_revision": "d82e0814cb0e1c5887499248876092df82039319",
+    "source_sha256": {
+      "src/soromox/systems/gvs/core.py": "fb8d41e03e2c2a39db0b8a74e3d7bf2f95cf4fb6bf9ce2a189bd9db36b14efc5",
+      "src/soromox/systems/gvs/recursive.py": "b45695fafad2352b31756277e73d83210efe6c03b48b10d665557772b2935979",
+      "tools/benchmarks/benchmark_gvs_recursive.py": "0a3cf3689226043178002a002f1f838124613a6bc662142503f31ce6f8677f59"
+    },
+    "jax": "0.11.0",
+    "python": "3.12.13",
+    "cpu": "Intel(R) Core(TM) Ultra 9 285K",
+    "affinity": [
+      0
+    ],
+    "xla_flags": "",
+    "iterations": 300,
+    "repeats": 9,
+    "float64": true
+  },
+  "results": [
+    {
+      "case": "constant",
+      "operation": "forward",
+      "scan_unroll": 1,
+      "dofs": 6,
+      "segments": 1,
+      "quadrature": [
+        5
+      ],
+      "max_abs_errors": {
+        "state_derivative": 3.2014213502407074e-10
+      },
+      "forward_validation": {
+        "relative_l2_error": 6.000268135108889e-15,
+        "relative_l2_tolerance": 1e-08,
+        "mass_condition_number": 356.8394512387051,
+        "scaled_residuals": {
+          "current": 3.62322859056623e-17,
+          "recursive": 3.840234747918896e-17
+        },
+        "scaled_residual_tolerance": 1e-12
+      },
+      "compile_seconds": {
+        "current": 1.9648649429436773,
+        "recursive": 1.1789395289961249
+      },
+      "loop_compile_seconds": {
+        "current": 1.896308593917638,
+        "recursive": 1.1959763241466135
+      },
+      "loop_us": {
+        "current": 20.962723333333333,
+        "recursive": 12.77844
+      },
+      "speedup": 1.6404759370731743,
+      "samples_us": {
+        "current": [
+          21.059396666666668,
+          21.00396,
+          20.93998,
+          20.962723333333333,
+          20.82031333333333,
+          20.974413333333334,
+          20.89793666666667,
+          20.96497,
+          20.760656666666666
+        ],
+        "recursive": [
+          12.77844,
+          12.63034,
+          13.133719999999999,
+          12.695486666666666,
+          13.215083333333334,
+          12.677486666666665,
+          12.787296666666666,
+          12.678353333333332,
+          12.786816666666667
+        ]
+      },
+      "call_us": {
+        "current": 47.5974,
+        "recursive": 36.904650000000004
+      }
+    },
+    {
+      "case": "order3",
+      "operation": "forward",
+      "scan_unroll": 1,
+      "dofs": 24,
+      "segments": 1,
+      "quadrature": [
+        7
+      ],
+      "max_abs_errors": {
+        "state_derivative": 1.0656658560037613e-06
+      },
+      "forward_validation": {
+        "relative_l2_error": 5.210368554773477e-13,
+        "relative_l2_tolerance": 1e-08,
+        "mass_condition_number": 185969.10659598972,
+        "scaled_residuals": {
+          "current": 2.153492071814618e-17,
+          "recursive": 1.832532824587506e-17
+        },
+        "scaled_residual_tolerance": 1e-12
+      },
+      "compile_seconds": {
+        "current": 2.029846654040739,
+        "recursive": 1.423201542114839
+      },
+      "loop_compile_seconds": {
+        "current": 1.9778597641270608,
+        "recursive": 1.355006236815825
+      },
+      "loop_us": {
+        "current": 32.59675666666667,
+        "recursive": 21.32887
+      },
+      "speedup": 1.5282927162417266,
+      "samples_us": {
+        "current": [
+          33.141693333333336,
+          32.90397666666667,
+          32.57395,
+          32.59675666666667,
+          32.52604,
+          32.859383333333334,
+          32.51113333333333,
+          33.028486666666666,
+          32.557566666666666
+        ],
+        "recursive": [
+          21.32887,
+          21.094213333333332,
+          21.45625666666667,
+          21.166353333333333,
+          21.39259,
+          21.157393333333335,
+          21.331419999999998,
+          21.097833333333334,
+          21.457206666666664
+        ]
+      },
+      "call_us": {
+        "current": 72.98495,
+        "recursive": 52.49105
+      }
+    },
+    {
+      "case": "three_links",
+      "operation": "forward",
+      "scan_unroll": 1,
+      "dofs": 54,
+      "segments": 3,
+      "quadrature": [
+        7,
+        7,
+        7
+      ],
+      "max_abs_errors": {
+        "state_derivative": 1.203734427690506e-05
+      },
+      "forward_validation": {
+        "relative_l2_error": 6.599726409919117e-12,
+        "relative_l2_tolerance": 1e-08,
+        "mass_condition_number": 2430946.1915217354,
+        "scaled_residuals": {
+          "current": 2.717431226808231e-17,
+          "recursive": 2.803041418175045e-17
+        },
+        "scaled_residual_tolerance": 1e-12
+      },
+      "compile_seconds": {
+        "current": 2.6845954968594015,
+        "recursive": 1.4796172948554158
+      },
+      "loop_compile_seconds": {
+        "current": 2.580549038015306,
+        "recursive": 1.4731022659689188
+      },
+      "loop_us": {
+        "current": 103.83552666666667,
+        "recursive": 69.75324333333333
+      },
+      "speedup": 1.4886121663255516,
+      "samples_us": {
+        "current": [
+          104.03574333333333,
+          104.13466333333334,
+          102.49388333333333,
+          104.16651666666667,
+          103.71121000000001,
+          103.83552666666667,
+          103.49786666666667,
+          104.58554,
+          103.6025
+        ],
+        "recursive": [
+          69.57125,
+          69.44798666666667,
+          69.75324333333333,
+          70.00963,
+          70.10914,
+          69.44783333333334,
+          70.3383,
+          69.59067333333334,
+          69.79299666666667
+        ]
+      },
+      "call_us": {
+        "current": 158.40879999999999,
+        "recursive": 107.01989999999999
+      }
+    },
+    {
+      "case": "eight_links",
+      "operation": "forward",
+      "scan_unroll": 1,
+      "dofs": 96,
+      "segments": 8,
+      "quadrature": [
+        5,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5,
+        5
+      ],
+      "max_abs_errors": {
+        "state_derivative": 0.00012450729991542175
+      },
+      "forward_validation": {
+        "relative_l2_error": 2.3523135404539336e-10,
+        "relative_l2_tolerance": 1e-08,
+        "mass_condition_number": 32725100.280096635,
+        "scaled_residuals": {
+          "current": 2.6046601948433183e-17,
+          "recursive": 8.738148278699346e-17
+        },
+        "scaled_residual_tolerance": 1e-12
+      },
+      "compile_seconds": {
+        "current": 2.63439959497191,
+        "recursive": 1.4815046768635511
+      },
+      "loop_compile_seconds": {
+        "current": 2.6053677359595895,
+        "recursive": 1.517622321844101
+      },
+      "loop_us": {
+        "current": 249.09316666666666,
+        "recursive": 148.34784333333332
+      },
+      "speedup": 1.6791155238230293,
+      "samples_us": {
+        "current": [
+          247.98714666666666,
+          249.67642999999998,
+          250.30241666666666,
+          251.03161666666668,
+          248.87957666666665,
+          247.61763666666667,
+          247.72923666666665,
+          249.09316666666666,
+          249.74592
+        ],
+        "recursive": [
+          148.49323,
+          148.19942333333333,
+          149.42943666666667,
+          149.71083,
+          148.41666,
+          147.97601666666665,
+          148.24265,
+          148.34784333333332,
+          148.32824
+        ]
+      },
+      "call_us": {
+        "current": 303.8052,
+        "recursive": 196.58679999999998
+      }
+    },
+    {
+      "case": "order6",
+      "operation": "forward",
+      "scan_unroll": 1,
+      "dofs": 126,
+      "segments": 3,
+      "quadrature": [
+        10,
+        10,
+        10
+      ],
+      "max_abs_errors": {
+        "state_derivative": 0.0001435801386833191
+      },
+      "forward_validation": {
+        "relative_l2_error": 1.9627990446939118e-11,
+        "relative_l2_tolerance": 1e-08,
+        "mass_condition_number": 78059419.24869493,
+        "scaled_residuals": {
+          "current": 2.0722749417518874e-18,
+          "recursive": 4.172068268957499e-18
+        },
+        "scaled_residual_tolerance": 1e-12
+      },
+      "compile_seconds": {
+        "current": 2.595676830969751,
+        "recursive": 1.4417429668828845
+      },
+      "loop_compile_seconds": {
+        "current": 2.6039698850363493,
+        "recursive": 1.5252567941788584
+      },
+      "loop_us": {
+        "current": 260.13344666666666,
+        "recursive": 187.43640333333332
+      },
+      "speedup": 1.387849115969486,
+      "samples_us": {
+        "current": [
+          260.8670633333333,
+          261.02333333333337,
+          259.75501,
+          260.46458666666666,
+          260.13344666666666,
+          259.64342666666664,
+          259.77223333333336,
+          260.86356666666666,
+          259.0074466666667
+        ],
+        "recursive": [
+          187.99837333333332,
+          187.36693333333332,
+          187.57248666666666,
+          187.43640333333332,
+          187.19678,
+          187.11893,
+          187.62409333333332,
+          187.39459333333332,
+          187.53314666666668
+        ]
+      },
+      "call_us": {
+        "current": 334.1063,
+        "recursive": 246.40220000000002
+      }
+    }
+  ]
+}
