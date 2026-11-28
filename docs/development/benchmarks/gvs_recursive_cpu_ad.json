@@ -1,0 +1,5982 @@
+{
+  "environment": {
+    "revision": "7f0f31ed3c21ad128f4901228bb1c45505a833e5",
+    "source_sha256": {
+      "src/soromox/systems/gvs/core.py": "fb8d41e03e2c2a39db0b8a74e3d7bf2f95cf4fb6bf9ce2a189bd9db36b14efc5",
+      "src/soromox/systems/gvs/recursive.py": "b45695fafad2352b31756277e73d83210efe6c03b48b10d665557772b2935979",
+      "tools/benchmarks/benchmark_gvs_recursive.py": "0a3cf3689226043178002a002f1f838124613a6bc662142503f31ce6f8677f59",
+      "tools/benchmarks/benchmark_gvs_recursive_ad.py": "9afcd0a65ec0edd97ffc90c03973af66c99efca62d9ce36cfe90dbe1c5b97c34"
+    },
+    "cpu": "Intel(R) Core(TM) Ultra 9 285K",
+    "python": "3.12.13",
+    "cpu_core": 0,
+    "float64": true,
+    "iterations": 100,
+    "repeats": 7,
+    "rss_sample_period_seconds": 0.005,
+    "xla_flags": "",
+    "persistent_compilation_cache": false
+  },
+  "results": [
+    {
+      "case": "eight_links",
+      "operation": "terms",
+      "mode": "primal",
+      "implementations": {
+        "current": {
+          "case": "eight_links",
+          "operation": "terms",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 96,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 2.335265521891415,
+          "loop_compile_seconds": 2.4034316991455853,
+          "loop_us": 223.33926,
+          "samples_us": [
+            223.95505,
+            223.33926,
+            224.62376,
+            223.49279,
+            223.24975,
+            223.33128,
+            223.09332999999998
+          ],
+          "call_us": 258.9004,
+          "call_samples_us": [
+            261.8023,
+            262.2851,
+            260.3885,
+            255.4641,
+            258.9004,
+            256.4371,
+            257.1948
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 75288,
+            "temp_size_in_bytes": 258568,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 335392
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 75288,
+            "temp_size_in_bytes": 384848,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 461672
+          },
+          "process_peak_rss_bytes": 1687900160,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10838016,
+              "peak_bytes": 18919424
+            },
+            "setup": {
+              "first_bytes": 19156992,
+              "peak_bytes": 1432702976
+            },
+            "scalar_compile": {
+              "first_bytes": 1432702976,
+              "peak_bytes": 1651482624
+            },
+            "scalar_execution": {
+              "first_bytes": 1651482624,
+              "peak_bytes": 1652187136
+            },
+            "loop_compile": {
+              "first_bytes": 1652187136,
+              "peak_bytes": 1687195648
+            },
+            "loop_execution": {
+              "first_bytes": 1687195648,
+              "peak_bytes": 1687928832
+            },
+            "done": {
+              "first_bytes": 1687928832,
+              "peak_bytes": 1742036992
+            }
+          },
+          "worker_wall_seconds": 22.41763772489503
+        },
+        "recursive": {
+          "case": "eight_links",
+          "operation": "terms",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 96,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 1.3181469039991498,
+          "loop_compile_seconds": 1.3692561308853328,
+          "loop_us": 133.51026000000002,
+          "samples_us": [
+            133.45457000000002,
+            133.86613,
+            133.59770999999998,
+            132.98665,
+            133.12092,
+            133.51026000000002,
+            135.35449
+          ],
+          "call_us": 163.0292,
+          "call_samples_us": [
+            164.656,
+            164.39370000000002,
+            163.0292,
+            161.4485,
+            163.248,
+            160.496,
+            162.02270000000001
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 75288,
+            "temp_size_in_bytes": 711336,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 788160
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 75288,
+            "temp_size_in_bytes": 765800,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 842624
+          },
+          "process_peak_rss_bytes": 1580552192,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10797056,
+              "peak_bytes": 18862080
+            },
+            "setup": {
+              "first_bytes": 19075072,
+              "peak_bytes": 1432178688
+            },
+            "scalar_compile": {
+              "first_bytes": 1432178688,
+              "peak_bytes": 1554817024
+            },
+            "scalar_execution": {
+              "first_bytes": 1554817024,
+              "peak_bytes": 1555705856
+            },
+            "loop_compile": {
+              "first_bytes": 1555705856,
+              "peak_bytes": 1580191744
+            },
+            "loop_execution": {
+              "first_bytes": 1580191744,
+              "peak_bytes": 1581006848
+            },
+            "done": {
+              "first_bytes": 1581006848,
+              "peak_bytes": 1630728192
+            }
+          },
+          "worker_wall_seconds": 20.107599340146407
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-08,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 4.440892098500626e-16,
+            "relative_l2_error": 5.524024233401857e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.214306433183765e-17,
+            "relative_l2_error": 4.3773020463695786e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 7.771561172376096e-16,
+            "relative_l2_error": 4.64209866953165e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.3306690738754696e-16,
+            "relative_l2_error": 5.927648574208646e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.214306433183765e-17,
+            "relative_l2_error": 7.279487557072965e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 8.881784197001252e-16,
+            "relative_l2_error": 5.432652012003423e-16,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.6728246952706105
+    },
+    {
+      "case": "eight_links",
+      "operation": "terms",
+      "mode": "jvp",
+      "implementations": {
+        "recursive": {
+          "case": "eight_links",
+          "operation": "terms",
+          "mode": "jvp",
+          "implementation": "recursive",
+          "dofs": 96,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 2.734555621864274,
+          "loop_compile_seconds": 2.7231179520022124,
+          "loop_us": 417.29587,
+          "samples_us": [
+            416.64845,
+            416.93821999999994,
+            417.7982,
+            415.3617,
+            417.29587,
+            417.92144,
+            417.36207
+          ],
+          "call_us": 477.63309999999996,
+          "call_samples_us": [
+            528.0784,
+            477.12309999999997,
+            469.5165,
+            477.8126,
+            475.4821,
+            478.29179999999997,
+            477.63309999999996
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 150576,
+            "temp_size_in_bytes": 1244616,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1396728
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 150576,
+            "temp_size_in_bytes": 1437448,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1589560
+          },
+          "process_peak_rss_bytes": 1695526912,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10723328,
+              "peak_bytes": 18829312
+            },
+            "setup": {
+              "first_bytes": 19066880,
+              "peak_bytes": 1432215552
+            },
+            "scalar_compile": {
+              "first_bytes": 1432215552,
+              "peak_bytes": 1653649408
+            },
+            "scalar_execution": {
+              "first_bytes": 1653649408,
+              "peak_bytes": 1656664064
+            },
+            "loop_compile": {
+              "first_bytes": 1656664064,
+              "peak_bytes": 1694203904
+            },
+            "loop_execution": {
+              "first_bytes": 1694203904,
+              "peak_bytes": 1695879168
+            },
+            "done": {
+              "first_bytes": 1694633984,
+              "peak_bytes": 1741647872
+            }
+          },
+          "worker_wall_seconds": 23.24861709214747
+        },
+        "current": {
+          "case": "eight_links",
+          "operation": "terms",
+          "mode": "jvp",
+          "implementation": "current",
+          "dofs": 96,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 5.4056930060032755,
+          "loop_compile_seconds": 5.46726599894464,
+          "loop_us": 671.00658,
+          "samples_us": [
+            668.12404,
+            671.22116,
+            694.80044,
+            671.8437299999999,
+            670.1203399999999,
+            668.94604,
+            671.00658
+          ],
+          "call_us": 776.7339000000001,
+          "call_samples_us": [
+            792.5826,
+            782.2155,
+            776.7339000000001,
+            776.8012,
+            771.9169,
+            775.7888,
+            775.92
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 150576,
+            "temp_size_in_bytes": 580216,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 732328
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 150576,
+            "temp_size_in_bytes": 860216,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1012328
+          },
+          "process_peak_rss_bytes": 1931542528,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10821632,
+              "peak_bytes": 19046400
+            },
+            "setup": {
+              "first_bytes": 19046400,
+              "peak_bytes": 1433980928
+            },
+            "scalar_compile": {
+              "first_bytes": 1433989120,
+              "peak_bytes": 1864581120
+            },
+            "scalar_execution": {
+              "first_bytes": 1862574080,
+              "peak_bytes": 1864396800
+            },
+            "loop_compile": {
+              "first_bytes": 1864396800,
+              "peak_bytes": 1929437184
+            },
+            "loop_execution": {
+              "first_bytes": 1925042176,
+              "peak_bytes": 1926234112
+            },
+            "done": {
+              "first_bytes": 1926234112,
+              "peak_bytes": 1972232192
+            }
+          },
+          "worker_wall_seconds": 29.153955607907847
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-08,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 4.440892098500626e-16,
+            "relative_l2_error": 5.524024233401857e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.214306433183765e-17,
+            "relative_l2_error": 4.3773020463695786e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 7.771561172376096e-16,
+            "relative_l2_error": 4.64209866953165e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 9.020562075079397e-17,
+            "relative_l2_error": 7.52792304624914e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.0408340855860843e-17,
+            "relative_l2_error": 4.91623237553138e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.498001805406602e-16,
+            "relative_l2_error": 3.850200710602157e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.3306690738754696e-16,
+            "relative_l2_error": 5.927648574208646e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.214306433183765e-17,
+            "relative_l2_error": 7.279487557072965e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 8.881784197001252e-16,
+            "relative_l2_error": 5.432652012003423e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 6.245004513516506e-17,
+            "relative_l2_error": 6.542549115732072e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.214306433183765e-17,
+            "relative_l2_error": 5.964552856106422e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.551115123125783e-16,
+            "relative_l2_error": 5.796310377543627e-16,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.6079875892373439
+    },
+    {
+      "case": "eight_links",
+      "operation": "terms",
+      "mode": "vjp",
+      "implementations": {
+        "current": {
+          "case": "eight_links",
+          "operation": "terms",
+          "mode": "vjp",
+          "implementation": "current",
+          "dofs": 96,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 8.220551093108952,
+          "loop_compile_seconds": 8.008595755090937,
+          "loop_us": 1034.12408,
+          "samples_us": [
+            1027.91549,
+            1030.1853,
+            1038.7287099999999,
+            1038.70326,
+            1035.12181,
+            1032.81847,
+            1034.12408
+          ],
+          "call_us": 1131.2958999999998,
+          "call_samples_us": [
+            1140.7208,
+            1133.5092,
+            1121.5775,
+            1120.6425,
+            1135.1855,
+            1131.2958999999998,
+            1127.7661
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 76840,
+            "temp_size_in_bytes": 3047760,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 3126136
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 76840,
+            "temp_size_in_bytes": 3130896,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 3209272
+          },
+          "process_peak_rss_bytes": 2285961216,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10858496,
+              "peak_bytes": 17453056
+            },
+            "setup": {
+              "first_bytes": 19107840,
+              "peak_bytes": 1433255936
+            },
+            "scalar_compile": {
+              "first_bytes": 1433255936,
+              "peak_bytes": 2181451776
+            },
+            "scalar_execution": {
+              "first_bytes": 2179551232,
+              "peak_bytes": 2186481664
+            },
+            "loop_compile": {
+              "first_bytes": 2186481664,
+              "peak_bytes": 2285465600
+            },
+            "loop_execution": {
+              "first_bytes": 2285465600,
+              "peak_bytes": 2286432256
+            },
+            "done": {
+              "first_bytes": 2286432256,
+              "peak_bytes": 2326147072
+            }
+          },
+          "worker_wall_seconds": 34.86053292709403
+        },
+        "recursive": {
+          "case": "eight_links",
+          "operation": "terms",
+          "mode": "vjp",
+          "implementation": "recursive",
+          "dofs": 96,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 4.011920129181817,
+          "loop_compile_seconds": 3.618802835000679,
+          "loop_us": 515.9158,
+          "samples_us": [
+            516.26888,
+            515.9158,
+            514.60531,
+            516.30093,
+            514.68273,
+            514.62919,
+            517.26941
+          ],
+          "call_us": 581.5539,
+          "call_samples_us": [
+            659.2518,
+            595.3611,
+            581.5539,
+            579.8202,
+            581.4504000000001,
+            584.8506,
+            579.4798000000001
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 76840,
+            "temp_size_in_bytes": 2040360,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 2118736
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 76840,
+            "temp_size_in_bytes": 2096552,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 2174928
+          },
+          "process_peak_rss_bytes": 1812889600,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10838016,
+              "peak_bytes": 17580032
+            },
+            "setup": {
+              "first_bytes": 19058688,
+              "peak_bytes": 1433169920
+            },
+            "scalar_compile": {
+              "first_bytes": 1433182208,
+              "peak_bytes": 1767739392
+            },
+            "scalar_execution": {
+              "first_bytes": 1766842368,
+              "peak_bytes": 1771581440
+            },
+            "loop_compile": {
+              "first_bytes": 1771581440,
+              "peak_bytes": 1810817024
+            },
+            "loop_execution": {
+              "first_bytes": 1810817024,
+              "peak_bytes": 1813274624
+            },
+            "done": {
+              "first_bytes": 1811206144,
+              "peak_bytes": 1857261568
+            }
+          },
+          "worker_wall_seconds": 25.588006352074444
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-08,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 4.440892098500626e-16,
+            "relative_l2_error": 5.524037493285219e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.214306433183765e-17,
+            "relative_l2_error": 5.210426724288637e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 7.771561172376096e-16,
+            "relative_l2_error": 4.642099750544986e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 4.440892098500626e-16,
+            "relative_l2_error": 4.497953710616542e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.122502256758253e-17,
+            "relative_l2_error": 9.696668321504587e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.3306690738754696e-16,
+            "relative_l2_error": 5.927580944259592e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.214306433183765e-17,
+            "relative_l2_error": 7.400998224293121e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 8.881784197001252e-16,
+            "relative_l2_error": 5.432644448358736e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.7755575615628914e-16,
+            "relative_l2_error": 3.6340620991165316e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.122502256758253e-17,
+            "relative_l2_error": 1.3130545929682391e-15,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 2.004443515783002
+    },
+    {
+      "case": "eight_links",
+      "operation": "forward",
+      "mode": "primal",
+      "implementations": {
+        "recursive": {
+          "case": "eight_links",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 96,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 1.3756273149047047,
+          "loop_compile_seconds": 1.5194993300829083,
+          "loop_us": 151.48522,
+          "samples_us": [
+            150.98581,
+            150.91957,
+            151.48522,
+            151.41368,
+            152.91653,
+            151.58941000000002,
+            151.72263
+          ],
+          "call_us": 182.168,
+          "call_samples_us": [
+            182.168,
+            184.80020000000002,
+            179.7978,
+            180.7031,
+            187.87820000000002,
+            179.3607,
+            190.91070000000002
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 1536,
+            "temp_size_in_bytes": 713704,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 716776
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 1536,
+            "temp_size_in_bytes": 777448,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 780520
+          },
+          "process_peak_rss_bytes": 1594359808,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10854400,
+              "peak_bytes": 17403904
+            },
+            "setup": {
+              "first_bytes": 19058688,
+              "peak_bytes": 1431097344
+            },
+            "scalar_compile": {
+              "first_bytes": 1431097344,
+              "peak_bytes": 1555832832
+            },
+            "scalar_execution": {
+              "first_bytes": 1555832832,
+              "peak_bytes": 1557143552
+            },
+            "loop_compile": {
+              "first_bytes": 1557143552,
+              "peak_bytes": 1593876480
+            },
+            "loop_execution": {
+              "first_bytes": 1593876480,
+              "peak_bytes": 1594785792
+            },
+            "done": {
+              "first_bytes": 1594789888,
+              "peak_bytes": 1647288320
+            }
+          },
+          "worker_wall_seconds": 20.449982855003327
+        },
+        "current": {
+          "case": "eight_links",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 96,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 2.4813894669059664,
+          "loop_compile_seconds": 2.5968616059981287,
+          "loop_us": 243.18139000000002,
+          "samples_us": [
+            243.18139000000002,
+            243.73664000000002,
+            242.46759,
+            243.17403,
+            242.16882,
+            243.53342,
+            243.42235
+          ],
+          "call_us": 279.0073,
+          "call_samples_us": [
+            285.4935,
+            281.4449,
+            279.0073,
+            277.3392,
+            278.03709999999995,
+            278.4398,
+            280.4159
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 1536,
+            "temp_size_in_bytes": 334664,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 337736
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 1536,
+            "temp_size_in_bytes": 396496,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 399568
+          },
+          "process_peak_rss_bytes": 1714737152,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10858496,
+              "peak_bytes": 18911232
+            },
+            "setup": {
+              "first_bytes": 19111936,
+              "peak_bytes": 1432150016
+            },
+            "scalar_compile": {
+              "first_bytes": 1432154112,
+              "peak_bytes": 1662865408
+            },
+            "scalar_execution": {
+              "first_bytes": 1662865408,
+              "peak_bytes": 1664249856
+            },
+            "loop_compile": {
+              "first_bytes": 1664249856,
+              "peak_bytes": 1714700288
+            },
+            "loop_execution": {
+              "first_bytes": 1714700288,
+              "peak_bytes": 1715224576
+            },
+            "done": {
+              "first_bytes": 1715224576,
+              "peak_bytes": 1770094592
+            }
+          },
+          "worker_wall_seconds": 22.732784993946552
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.00012450729991542175,
+            "relative_l2_error": 2.352313540453934e-10,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.973596125841141e-05,
+            "relative_l2_error": 1.6426759188100345e-10,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.605314300629461
+    },
+    {
+      "case": "eight_links",
+      "operation": "forward",
+      "mode": "jvp",
+      "implementations": {
+        "current": {
+          "case": "eight_links",
+          "operation": "forward",
+          "mode": "jvp",
+          "implementation": "current",
+          "dofs": 96,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 5.953076503006741,
+          "loop_compile_seconds": 5.807685310021043,
+          "loop_us": 783.67373,
+          "samples_us": [
+            781.99835,
+            784.81052,
+            784.10448,
+            782.6935500000001,
+            783.47808,
+            784.48847,
+            783.67373
+          ],
+          "call_us": 886.1994,
+          "call_samples_us": [
+            894.5126,
+            886.3523,
+            886.1994,
+            883.1124,
+            883.1911,
+            885.0938000000001,
+            890.9091999999999
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 3088,
+            "temp_size_in_bytes": 753080,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 757704
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 3088,
+            "temp_size_in_bytes": 954808,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 959432
+          },
+          "process_peak_rss_bytes": 1974820864,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10801152,
+              "peak_bytes": 18841600
+            },
+            "setup": {
+              "first_bytes": 19062784,
+              "peak_bytes": 1432166400
+            },
+            "scalar_compile": {
+              "first_bytes": 1432170496,
+              "peak_bytes": 1897037824
+            },
+            "scalar_execution": {
+              "first_bytes": 1895112704,
+              "peak_bytes": 1897902080
+            },
+            "loop_compile": {
+              "first_bytes": 1897902080,
+              "peak_bytes": 1974484992
+            },
+            "loop_execution": {
+              "first_bytes": 1974484992,
+              "peak_bytes": 1975287808
+            },
+            "done": {
+              "first_bytes": 1975287808,
+              "peak_bytes": 2018742272
+            }
+          },
+          "worker_wall_seconds": 30.22979517793283
+        },
+        "recursive": {
+          "case": "eight_links",
+          "operation": "forward",
+          "mode": "jvp",
+          "implementation": "recursive",
+          "dofs": 96,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 2.938264759024605,
+          "loop_compile_seconds": 3.0501738160382956,
+          "loop_us": 537.30057,
+          "samples_us": [
+            538.0400999999999,
+            536.9083,
+            536.4510799999999,
+            534.84802,
+            540.0756,
+            537.72285,
+            537.30057
+          ],
+          "call_us": 588.1342,
+          "call_samples_us": [
+            681.0416,
+            588.1342,
+            583.7128,
+            578.1474000000001,
+            583.8863,
+            624.7604,
+            625.5499
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 3088,
+            "temp_size_in_bytes": 1302664,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1307288
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 3088,
+            "temp_size_in_bytes": 1531976,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1536600
+          },
+          "process_peak_rss_bytes": 1727741952,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10924032,
+              "peak_bytes": 18898944
+            },
+            "setup": {
+              "first_bytes": 19116032,
+              "peak_bytes": 1430839296
+            },
+            "scalar_compile": {
+              "first_bytes": 1430839296,
+              "peak_bytes": 1667473408
+            },
+            "scalar_execution": {
+              "first_bytes": 1666633728,
+              "peak_bytes": 1669263360
+            },
+            "loop_compile": {
+              "first_bytes": 1668853760,
+              "peak_bytes": 1727107072
+            },
+            "loop_execution": {
+              "first_bytes": 1727107072,
+              "peak_bytes": 1727582208
+            },
+            "done": {
+              "first_bytes": 1727586304,
+              "peak_bytes": 1772777472
+            }
+          },
+          "worker_wall_seconds": 23.969594742171466
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.00012450729991542175,
+            "relative_l2_error": 2.352313540453934e-10,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.0004028305411338806,
+            "relative_l2_error": 2.0466264324219838e-10,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.973596125841141e-05,
+            "relative_l2_error": 1.6426759188100345e-10,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.00022161452216096222,
+            "relative_l2_error": 1.4204751456157616e-10,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.458538802592374
+    },
+    {
+      "case": "eight_links",
+      "operation": "forward",
+      "mode": "vjp",
+      "implementations": {
+        "recursive": {
+          "case": "eight_links",
+          "operation": "forward",
+          "mode": "vjp",
+          "implementation": "recursive",
+          "dofs": 96,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 4.289782106177881,
+          "loop_compile_seconds": 4.009012938011438,
+          "loop_us": 642.38541,
+          "samples_us": [
+            639.71957,
+            643.7559100000001,
+            642.6383000000001,
+            641.4553000000001,
+            642.38541,
+            642.03731,
+            642.57785
+          ],
+          "call_us": 710.8199000000001,
+          "call_samples_us": [
+            724.8173,
+            714.82,
+            712.3753,
+            709.7069,
+            706.9328,
+            702.9264000000001,
+            710.8199000000001
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 3096,
+            "temp_size_in_bytes": 1843112,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1847744
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 3096,
+            "temp_size_in_bytes": 1974056,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1978688
+          },
+          "process_peak_rss_bytes": 1863307264,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10878976,
+              "peak_bytes": 17465344
+            },
+            "setup": {
+              "first_bytes": 19120128,
+              "peak_bytes": 1430802432
+            },
+            "scalar_compile": {
+              "first_bytes": 1430810624,
+              "peak_bytes": 1790656512
+            },
+            "scalar_execution": {
+              "first_bytes": 1790656512,
+              "peak_bytes": 1793630208
+            },
+            "loop_compile": {
+              "first_bytes": 1793630208,
+              "peak_bytes": 1861251072
+            },
+            "loop_execution": {
+              "first_bytes": 1861251072,
+              "peak_bytes": 1863811072
+            },
+            "done": {
+              "first_bytes": 1861971968,
+              "peak_bytes": 1909649408
+            }
+          },
+          "worker_wall_seconds": 26.41450755018741
+        },
+        "current": {
+          "case": "eight_links",
+          "operation": "forward",
+          "mode": "vjp",
+          "implementation": "current",
+          "dofs": 96,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 8.753982339985669,
+          "loop_compile_seconds": 8.267971091903746,
+          "loop_us": 1120.81282,
+          "samples_us": [
+            1120.81282,
+            1174.67651,
+            1115.07852,
+            1174.12776,
+            1114.97095,
+            1176.0683999999999,
+            1117.0947800000001
+          ],
+          "call_us": 1242.8183000000001,
+          "call_samples_us": [
+            1254.9975,
+            1244.3364,
+            1238.0623999999998,
+            1239.3061,
+            1242.8183000000001,
+            1244.9057,
+            1240.6773
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 3096,
+            "temp_size_in_bytes": 3116264,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 3120896
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 3096,
+            "temp_size_in_bytes": 3240552,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 3245184
+          },
+          "process_peak_rss_bytes": 2327740416,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10850304,
+              "peak_bytes": 17465344
+            },
+            "setup": {
+              "first_bytes": 19132416,
+              "peak_bytes": 1433325568
+            },
+            "scalar_compile": {
+              "first_bytes": 1433333760,
+              "peak_bytes": 2214543360
+            },
+            "scalar_execution": {
+              "first_bytes": 2209763328,
+              "peak_bytes": 2214518784
+            },
+            "loop_compile": {
+              "first_bytes": 2214518784,
+              "peak_bytes": 2327146496
+            },
+            "loop_execution": {
+              "first_bytes": 2327146496,
+              "peak_bytes": 2328109056
+            },
+            "done": {
+              "first_bytes": 2328113152,
+              "peak_bytes": 2360549376
+            }
+          },
+          "worker_wall_seconds": 35.84914561896585
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.00012449872883735225,
+            "relative_l2_error": 2.3514433887750715e-10,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.0004629868781194091,
+            "relative_l2_error": 3.0606428721345765e-10,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.668118392890051e-09,
+            "relative_l2_error": 2.9067803898221906e-10,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.9974336181767285e-05,
+            "relative_l2_error": 1.6472607118170033e-10,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.00021030659263487905,
+            "relative_l2_error": 1.3211117068041436e-10,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.451159523772731e-10,
+            "relative_l2_error": 6.960134728912355e-11,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.7447669304942652
+    },
+    {
+      "case": "long32",
+      "operation": "terms",
+      "mode": "primal",
+      "implementations": {
+        "current": {
+          "case": "long32",
+          "operation": "terms",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 576,
+          "segments": 32,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 2.495960925007239,
+          "loop_compile_seconds": 2.679581046802923,
+          "loop_us": 13782.81943,
+          "samples_us": [
+            13747.31157,
+            13739.54435,
+            13703.8094,
+            13782.81943,
+            13797.71733,
+            13854.171119999999,
+            13852.90534
+          ],
+          "call_us": 13641.3513,
+          "call_samples_us": [
+            13641.3513,
+            13568.8632,
+            13705.966900000001,
+            13674.7104,
+            13685.749099999999,
+            13584.1436,
+            13630.777900000001
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 2663448,
+            "temp_size_in_bytes": 5127880,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 7800544
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 2663448,
+            "temp_size_in_bytes": 8165264,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 10837928
+          },
+          "process_peak_rss_bytes": 2573869056,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10829824,
+              "peak_bytes": 19103744
+            },
+            "setup": {
+              "first_bytes": 19103744,
+              "peak_bytes": 2204045312
+            },
+            "scalar_compile": {
+              "first_bytes": 2204053504,
+              "peak_bytes": 2437009408
+            },
+            "scalar_execution": {
+              "first_bytes": 2437009408,
+              "peak_bytes": 2444890112
+            },
+            "loop_compile": {
+              "first_bytes": 2444890112,
+              "peak_bytes": 2565533696
+            },
+            "loop_execution": {
+              "first_bytes": 2565533696,
+              "peak_bytes": 2574254080
+            },
+            "done": {
+              "first_bytes": 2574258176,
+              "peak_bytes": 2574258176
+            }
+          },
+          "worker_wall_seconds": 71.75407935702242
+        },
+        "recursive": {
+          "case": "long32",
+          "operation": "terms",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 576,
+          "segments": 32,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 1.8164867940358818,
+          "loop_compile_seconds": 1.849334211088717,
+          "loop_us": 3906.18038,
+          "samples_us": [
+            3910.16176,
+            3956.49906,
+            3906.18038,
+            3887.46476,
+            3915.1105,
+            3881.6622,
+            3875.82961
+          ],
+          "call_us": 3986.8157,
+          "call_samples_us": [
+            3967.6657,
+            4009.2985,
+            4000.9674,
+            4093.6106,
+            3986.3906,
+            3986.8157,
+            3934.6313
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 2663448,
+            "temp_size_in_bytes": 21558440,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 24231104
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 2663448,
+            "temp_size_in_bytes": 22002856,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 24675520
+          },
+          "process_peak_rss_bytes": 2447355904,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10862592,
+              "peak_bytes": 17596416
+            },
+            "setup": {
+              "first_bytes": 19128320,
+              "peak_bytes": 2203279360
+            },
+            "scalar_compile": {
+              "first_bytes": 2203287552,
+              "peak_bytes": 2375217152
+            },
+            "scalar_execution": {
+              "first_bytes": 2375217152,
+              "peak_bytes": 2400190464
+            },
+            "loop_compile": {
+              "first_bytes": 2400190464,
+              "peak_bytes": 2425737216
+            },
+            "loop_execution": {
+              "first_bytes": 2425737216,
+              "peak_bytes": 2447843328
+            },
+            "done": {
+              "first_bytes": 2431594496,
+              "peak_bytes": 2431594496
+            }
+          },
+          "worker_wall_seconds": 59.63778836699203
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-08,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 3.979039320256561e-13,
+            "relative_l2_error": 1.3269525828035871e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 9.103828801926284e-15,
+            "relative_l2_error": 2.8569295836051832e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.1316282072803006e-14,
+            "relative_l2_error": 1.0402308442292955e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.126388037344441e-13,
+            "relative_l2_error": 1.1710950705133524e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 6.217248937900877e-15,
+            "relative_l2_error": 4.56275126428247e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.5987211554602254e-14,
+            "relative_l2_error": 9.796700415550152e-16,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 3.5284646609176815
+    },
+    {
+      "case": "long32",
+      "operation": "terms",
+      "mode": "jvp",
+      "implementations": {
+        "recursive": {
+          "case": "long32",
+          "operation": "terms",
+          "mode": "jvp",
+          "implementation": "recursive",
+          "dofs": 576,
+          "segments": 32,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 3.3248642671387643,
+          "loop_compile_seconds": 3.3244296750053763,
+          "loop_us": 12530.19657,
+          "samples_us": [
+            12558.09535,
+            12481.30631,
+            12560.24313,
+            12530.19657,
+            12402.22935,
+            12442.63932,
+            12556.223380000001
+          ],
+          "call_us": 29046.1517,
+          "call_samples_us": [
+            28789.939,
+            28753.2578,
+            29209.978600000002,
+            29215.0654,
+            28844.821600000003,
+            29062.7465,
+            29046.1517
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 5326896,
+            "temp_size_in_bytes": 43055496,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 48391608
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 5326896,
+            "temp_size_in_bytes": 44059912,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 49396024
+          },
+          "process_peak_rss_bytes": 2586304512,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10031104,
+              "peak_bytes": 18575360
+            },
+            "setup": {
+              "first_bytes": 18989056,
+              "peak_bytes": 2202537984
+            },
+            "scalar_compile": {
+              "first_bytes": 2202537984,
+              "peak_bytes": 2474414080
+            },
+            "scalar_execution": {
+              "first_bytes": 2474414080,
+              "peak_bytes": 2527809536
+            },
+            "loop_compile": {
+              "first_bytes": 2488168448,
+              "peak_bytes": 2526576640
+            },
+            "loop_execution": {
+              "first_bytes": 2526576640,
+              "peak_bytes": 2586841088
+            },
+            "done": {
+              "first_bytes": 2542784512,
+              "peak_bytes": 2542784512
+            }
+          },
+          "worker_wall_seconds": 73.1642855501268
+        },
+        "current": {
+          "case": "long32",
+          "operation": "terms",
+          "mode": "jvp",
+          "implementation": "current",
+          "dofs": 576,
+          "segments": 32,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 5.895479361992329,
+          "loop_compile_seconds": 5.95366070815362,
+          "loop_us": 40597.57368,
+          "samples_us": [
+            40341.58406,
+            40597.57368,
+            40714.25812,
+            40495.383259999995,
+            40649.0731,
+            40510.903979999995,
+            40808.000909999995
+          ],
+          "call_us": 41056.161799999994,
+          "call_samples_us": [
+            42531.0015,
+            42228.152799999996,
+            41056.161799999994,
+            40269.1973,
+            40424.093700000005,
+            40270.5865,
+            41393.015799999994
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 5326896,
+            "temp_size_in_bytes": 12567992,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 17904104
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 5326896,
+            "temp_size_in_bytes": 18831096,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 24167208
+          },
+          "process_peak_rss_bytes": 2684030976,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10817536,
+              "peak_bytes": 17408000
+            },
+            "setup": {
+              "first_bytes": 19062784,
+              "peak_bytes": 2201649152
+            },
+            "scalar_compile": {
+              "first_bytes": 2201653248,
+              "peak_bytes": 2610352128
+            },
+            "scalar_execution": {
+              "first_bytes": 2610352128,
+              "peak_bytes": 2632282112
+            },
+            "loop_compile": {
+              "first_bytes": 2632282112,
+              "peak_bytes": 2664873984
+            },
+            "loop_execution": {
+              "first_bytes": 2664873984,
+              "peak_bytes": 2684485632
+            },
+            "done": {
+              "first_bytes": 2682544128,
+              "peak_bytes": 2682544128
+            }
+          },
+          "worker_wall_seconds": 108.41963265510276
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-08,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 3.979039320256561e-13,
+            "relative_l2_error": 1.3269525828035871e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 9.103828801926284e-15,
+            "relative_l2_error": 2.8569295836051832e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.1316282072803006e-14,
+            "relative_l2_error": 1.0402308442292955e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.197442310920451e-14,
+            "relative_l2_error": 2.1076868321266573e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.9984014443252818e-15,
+            "relative_l2_error": 1.0837004133207612e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.3322676295501878e-14,
+            "relative_l2_error": 1.395128249968916e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.126388037344441e-13,
+            "relative_l2_error": 1.1710950705133524e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 6.217248937900877e-15,
+            "relative_l2_error": 4.56275126428247e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.5987211554602254e-14,
+            "relative_l2_error": 9.796700415550152e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.398081733190338e-14,
+            "relative_l2_error": 1.9453782982241226e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.887379141862766e-15,
+            "relative_l2_error": 1.6828875328928386e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.687538997430238e-14,
+            "relative_l2_error": 2.2504679767193965e-15,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 3.239978994200248
+    },
+    {
+      "case": "long32",
+      "operation": "terms",
+      "mode": "vjp",
+      "implementations": {
+        "current": {
+          "case": "long32",
+          "operation": "terms",
+          "mode": "vjp",
+          "implementation": "current",
+          "dofs": 576,
+          "segments": 32,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 9.057616517180577,
+          "loop_compile_seconds": 8.597744649043307,
+          "loop_us": 51453.08295,
+          "samples_us": [
+            51509.70132,
+            51465.280920000005,
+            51109.03215,
+            51143.21729,
+            51453.08295,
+            51511.35043,
+            51174.426530000004
+          ],
+          "call_us": 77427.6802,
+          "call_samples_us": [
+            76712.14259999999,
+            77243.05440000001,
+            77412.70229999999,
+            77427.6802,
+            77782.696,
+            77887.51890000001,
+            77557.7016
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 2672680,
+            "temp_size_in_bytes": 79728144,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 82410040
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 2672680,
+            "temp_size_in_bytes": 82547216,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 85229112
+          },
+          "process_peak_rss_bytes": 3036233728,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 11108352,
+              "peak_bytes": 18907136
+            },
+            "setup": {
+              "first_bytes": 19152896,
+              "peak_bytes": 2203566080
+            },
+            "scalar_compile": {
+              "first_bytes": 2203570176,
+              "peak_bytes": 2899456000
+            },
+            "scalar_execution": {
+              "first_bytes": 2899456000,
+              "peak_bytes": 2982141952
+            },
+            "loop_compile": {
+              "first_bytes": 2982141952,
+              "peak_bytes": 2982141952
+            },
+            "loop_execution": {
+              "first_bytes": 2947870720,
+              "peak_bytes": 3036626944
+            },
+            "done": {
+              "first_bytes": 2996989952,
+              "peak_bytes": 2996989952
+            }
+          },
+          "worker_wall_seconds": 127.66682033590041
+        },
+        "recursive": {
+          "case": "long32",
+          "operation": "terms",
+          "mode": "vjp",
+          "implementation": "recursive",
+          "dofs": 576,
+          "segments": 32,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 4.536305394023657,
+          "loop_compile_seconds": 4.212545478949323,
+          "loop_us": 20326.37426,
+          "samples_us": [
+            20722.55568,
+            20146.618609999998,
+            20326.37426,
+            19850.45696,
+            19836.89037,
+            20459.58162,
+            20645.37966
+          ],
+          "call_us": 38137.7725,
+          "call_samples_us": [
+            38413.4884,
+            38057.4475,
+            38460.6208,
+            38137.7725,
+            37921.3622,
+            38109.1267,
+            38398.1461
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 2672680,
+            "temp_size_in_bytes": 52873512,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 55555408
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 2672680,
+            "temp_size_in_bytes": 53318632,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 56000528
+          },
+          "process_peak_rss_bytes": 2701885440,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10690560,
+              "peak_bytes": 18837504
+            },
+            "setup": {
+              "first_bytes": 19050496,
+              "peak_bytes": 2203234304
+            },
+            "scalar_compile": {
+              "first_bytes": 2203234304,
+              "peak_bytes": 2583965696
+            },
+            "scalar_execution": {
+              "first_bytes": 2583965696,
+              "peak_bytes": 2638753792
+            },
+            "loop_compile": {
+              "first_bytes": 2623836160,
+              "peak_bytes": 2642083840
+            },
+            "loop_execution": {
+              "first_bytes": 2642083840,
+              "peak_bytes": 2702249984
+            },
+            "done": {
+              "first_bytes": 2662612992,
+              "peak_bytes": 2662612992
+            }
+          },
+          "worker_wall_seconds": 83.91433597612195
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-08,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 3.979039320256561e-13,
+            "relative_l2_error": 1.3270886090467597e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 9.103828801926284e-15,
+            "relative_l2_error": 2.7527938800639762e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.1316282072803006e-14,
+            "relative_l2_error": 1.039979328016315e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.8207657603852567e-14,
+            "relative_l2_error": 2.4959159350559485e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.774758283725532e-15,
+            "relative_l2_error": 2.962815195277832e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.126388037344441e-13,
+            "relative_l2_error": 1.1710998610514548e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 6.217248937900877e-15,
+            "relative_l2_error": 4.562746697389735e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.5987211554602254e-14,
+            "relative_l2_error": 9.796748125715457e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.1546319456101628e-14,
+            "relative_l2_error": 1.2301020820399697e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 6.661338147750939e-16,
+            "relative_l2_error": 8.9006605026996e-16,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 2.5313458412134935
+    },
+    {
+      "case": "long32",
+      "operation": "forward",
+      "mode": "primal",
+      "implementations": {
+        "recursive": {
+          "case": "long32",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 576,
+          "segments": 32,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 1.9453982200939208,
+          "loop_compile_seconds": 2.0444110191892833,
+          "loop_us": 5953.71238,
+          "samples_us": [
+            5912.98154,
+            5953.71238,
+            5934.60714,
+            5960.43851,
+            5936.71404,
+            5973.32578,
+            6001.49571
+          ],
+          "call_us": 6160.0998,
+          "call_samples_us": [
+            6160.0998,
+            6066.7625,
+            6233.2036,
+            6264.8995,
+            6067.0019,
+            6217.0945,
+            6045.866099999999
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 9216,
+            "temp_size_in_bytes": 21568808,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 21587240
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 9216,
+            "temp_size_in_bytes": 22348584,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 22367016
+          },
+          "process_peak_rss_bytes": 2480168960,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 11071488,
+              "peak_bytes": 18898944
+            },
+            "setup": {
+              "first_bytes": 19722240,
+              "peak_bytes": 2199347200
+            },
+            "scalar_compile": {
+              "first_bytes": 2199351296,
+              "peak_bytes": 2400677888
+            },
+            "scalar_execution": {
+              "first_bytes": 2400681984,
+              "peak_bytes": 2422718464
+            },
+            "loop_compile": {
+              "first_bytes": 2413977600,
+              "peak_bytes": 2458091520
+            },
+            "loop_execution": {
+              "first_bytes": 2458091520,
+              "peak_bytes": 2480562176
+            },
+            "done": {
+              "first_bytes": 2458992640,
+              "peak_bytes": 2458992640
+            }
+          },
+          "worker_wall_seconds": 63.24225548794493
+        },
+        "current": {
+          "case": "long32",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 576,
+          "segments": 32,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 2.776584666920826,
+          "loop_compile_seconds": 2.8795347039122134,
+          "loop_us": 15674.219529999998,
+          "samples_us": [
+            15659.539710000001,
+            15674.219529999998,
+            15668.38096,
+            15681.63132,
+            15681.98063,
+            15691.628369999999,
+            15656.03288
+          ],
+          "call_us": 16046.169,
+          "call_samples_us": [
+            15969.7639,
+            16124.006800000001,
+            16123.426800000001,
+            16046.169,
+            15984.911,
+            15998.2963,
+            16079.2477
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 9216,
+            "temp_size_in_bytes": 7795976,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 7814408
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 9216,
+            "temp_size_in_bytes": 8510992,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 8529424
+          },
+          "process_peak_rss_bytes": 2594545664,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10907648,
+              "peak_bytes": 17563648
+            },
+            "setup": {
+              "first_bytes": 19075072,
+              "peak_bytes": 2199781376
+            },
+            "scalar_compile": {
+              "first_bytes": 2199789568,
+              "peak_bytes": 2500358144
+            },
+            "scalar_execution": {
+              "first_bytes": 2500358144,
+              "peak_bytes": 2503229440
+            },
+            "loop_compile": {
+              "first_bytes": 2503229440,
+              "peak_bytes": 2594738176
+            },
+            "loop_execution": {
+              "first_bytes": 2594738176,
+              "peak_bytes": 2594959360
+            },
+            "done": {
+              "first_bytes": 2594959360,
+              "peak_bytes": 2594959360
+            }
+          },
+          "worker_wall_seconds": 74.55862666200846
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.48423003521747887,
+            "relative_l2_error": 9.841660163118551e-08,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.3580488822190091,
+            "relative_l2_error": 9.794636722101696e-08,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 2.632680003598024
+    },
+    {
+      "case": "long32",
+      "operation": "forward",
+      "mode": "jvp",
+      "implementations": {
+        "current": {
+          "case": "long32",
+          "operation": "forward",
+          "mode": "jvp",
+          "implementation": "current",
+          "dofs": 576,
+          "segments": 32,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 6.118031963938847,
+          "loop_compile_seconds": 6.181950096972287,
+          "loop_us": 56156.57734,
+          "samples_us": [
+            55949.12336,
+            56121.82782,
+            56156.57734,
+            56201.902780000004,
+            55986.57839,
+            56169.86315,
+            56182.63667
+          ],
+          "call_us": 56329.5716,
+          "call_samples_us": [
+            56904.34220000001,
+            56329.5716,
+            56422.28279999999,
+            56229.099200000004,
+            56852.0213,
+            56236.800299999995,
+            56141.8791
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 18448,
+            "temp_size_in_bytes": 17890296,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 17917960
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 18448,
+            "temp_size_in_bytes": 22162808,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 22190472
+          },
+          "process_peak_rss_bytes": 2741460992,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10919936,
+              "peak_bytes": 17575936
+            },
+            "setup": {
+              "first_bytes": 19062784,
+              "peak_bytes": 2200453120
+            },
+            "scalar_compile": {
+              "first_bytes": 2200453120,
+              "peak_bytes": 2661613568
+            },
+            "scalar_execution": {
+              "first_bytes": 2661613568,
+              "peak_bytes": 2683994112
+            },
+            "loop_compile": {
+              "first_bytes": 2673410048,
+              "peak_bytes": 2718892032
+            },
+            "loop_execution": {
+              "first_bytes": 2718892032,
+              "peak_bytes": 2741870592
+            },
+            "done": {
+              "first_bytes": 2723979264,
+              "peak_bytes": 2723979264
+            }
+          },
+          "worker_wall_seconds": 124.78577276109718
+        },
+        "recursive": {
+          "case": "long32",
+          "operation": "forward",
+          "mode": "jvp",
+          "implementation": "recursive",
+          "dofs": 576,
+          "segments": 32,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 3.61994368606247,
+          "loop_compile_seconds": 3.7573803160339594,
+          "loop_us": 28627.89018,
+          "samples_us": [
+            28779.73415,
+            28890.173899999998,
+            28885.99583,
+            28598.339079999998,
+            28627.89018,
+            28529.39965,
+            28616.65099
+          ],
+          "call_us": 43665.5866,
+          "call_samples_us": [
+            43587.998700000004,
+            43538.2728,
+            43556.7939,
+            44146.4649,
+            43665.5866,
+            43749.1864,
+            44226.160299999996
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 18448,
+            "temp_size_in_bytes": 43080136,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 43107800
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 18448,
+            "temp_size_in_bytes": 47391624,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 47419288
+          },
+          "process_peak_rss_bytes": 2634588160,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 11026432,
+              "peak_bytes": 18452480
+            },
+            "setup": {
+              "first_bytes": 19136512,
+              "peak_bytes": 2199896064
+            },
+            "scalar_compile": {
+              "first_bytes": 2199900160,
+              "peak_bytes": 2506809344
+            },
+            "scalar_execution": {
+              "first_bytes": 2506809344,
+              "peak_bytes": 2553638912
+            },
+            "loop_compile": {
+              "first_bytes": 2550403072,
+              "peak_bytes": 2586906624
+            },
+            "loop_execution": {
+              "first_bytes": 2586906624,
+              "peak_bytes": 2634641408
+            },
+            "done": {
+              "first_bytes": 2593538048,
+              "peak_bytes": 2593538048
+            }
+          },
+          "worker_wall_seconds": 91.3042620238848
+        }
+      },
+      "validation": {
+        "passed": false,
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.48423003521747887,
+            "relative_l2_error": 9.841660163118551e-08,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.0853257807902992,
+            "relative_l2_error": 1.4910146465518152e-07,
+            "passed": false
+          },
+          {
+            "max_abs_error": 0.3580488822190091,
+            "relative_l2_error": 9.794636722101696e-08,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.044207987608388,
+            "relative_l2_error": 1.518085172407691e-07,
+            "passed": false
+          }
+        ]
+      },
+      "speedup": 1.9616037712493422
+    },
+    {
+      "case": "long32",
+      "operation": "forward",
+      "mode": "vjp",
+      "implementations": {
+        "recursive": {
+          "case": "long32",
+          "operation": "forward",
+          "mode": "vjp",
+          "implementation": "recursive",
+          "dofs": 576,
+          "segments": 32,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 5.087467317935079,
+          "loop_compile_seconds": 5.282185879070312,
+          "loop_us": 36120.05107,
+          "samples_us": [
+            36280.88675,
+            36076.18461,
+            35895.13238,
+            36166.68525,
+            36099.03473,
+            36122.93029,
+            36120.05107
+          ],
+          "call_us": 53302.1316,
+          "call_samples_us": [
+            53147.8577,
+            53410.6726,
+            52910.9236,
+            53575.567200000005,
+            53343.162299999996,
+            53173.904299999995,
+            53302.1316
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 18456,
+            "temp_size_in_bytes": 49162792,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 49190464
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 18456,
+            "temp_size_in_bytes": 52898664,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 52926336
+          },
+          "process_peak_rss_bytes": 2736066560,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10813440,
+              "peak_bytes": 18837504
+            },
+            "setup": {
+              "first_bytes": 19058688,
+              "peak_bytes": 2198503424
+            },
+            "scalar_compile": {
+              "first_bytes": 2198503424,
+              "peak_bytes": 2640785408
+            },
+            "scalar_execution": {
+              "first_bytes": 2640785408,
+              "peak_bytes": 2697646080
+            },
+            "loop_compile": {
+              "first_bytes": 2697646080,
+              "peak_bytes": 2697646080
+            },
+            "loop_execution": {
+              "first_bytes": 2681856000,
+              "peak_bytes": 2736353280
+            },
+            "done": {
+              "first_bytes": 2736357376,
+              "peak_bytes": 2736357376
+            }
+          },
+          "worker_wall_seconds": 102.70678947400302
+        },
+        "current": {
+          "case": "long32",
+          "operation": "forward",
+          "mode": "vjp",
+          "implementation": "current",
+          "dofs": 576,
+          "segments": 32,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 9.164575691800565,
+          "loop_compile_seconds": 8.699240242131054,
+          "loop_us": 68134.78786,
+          "samples_us": [
+            68087.67235,
+            68530.74441,
+            68321.45221999999,
+            68407.31504999999,
+            68113.40168000001,
+            68134.78786,
+            68067.33102
+          ],
+          "call_us": 95121.68040000001,
+          "call_samples_us": [
+            94807.9616,
+            94814.1814,
+            95121.68040000001,
+            95262.0467,
+            95579.2814,
+            97477.5914,
+            94868.4896
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 18456,
+            "temp_size_in_bytes": 84039528,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 84067200
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 9216,
+            "output_size_in_bytes": 18456,
+            "temp_size_in_bytes": 87508392,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 87536064
+          },
+          "process_peak_rss_bytes": 3096555520,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10932224,
+              "peak_bytes": 18841600
+            },
+            "setup": {
+              "first_bytes": 19062784,
+              "peak_bytes": 2200539136
+            },
+            "scalar_compile": {
+              "first_bytes": 2200543232,
+              "peak_bytes": 2950463488
+            },
+            "scalar_execution": {
+              "first_bytes": 2950463488,
+              "peak_bytes": 3041718272
+            },
+            "loop_compile": {
+              "first_bytes": 3041562624,
+              "peak_bytes": 3041562624
+            },
+            "loop_execution": {
+              "first_bytes": 3008499712,
+              "peak_bytes": 3096915968
+            },
+            "done": {
+              "first_bytes": 3096920064,
+              "peak_bytes": 3096920064
+            }
+          },
+          "worker_wall_seconds": 145.69489000481553
+        }
+      },
+      "validation": {
+        "passed": false,
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.350067991996184,
+            "relative_l2_error": 8.728902453017263e-08,
+            "passed": true
+          },
+          {
+            "max_abs_error": 4.917620548090781,
+            "relative_l2_error": 5.608148871607163e-07,
+            "passed": false
+          },
+          {
+            "max_abs_error": 2.799907639072785e-06,
+            "relative_l2_error": 1.5890396442472917e-07,
+            "passed": false
+          },
+          {
+            "max_abs_error": 0.31830689788330346,
+            "relative_l2_error": 9.347697938613048e-08,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.022096067224993,
+            "relative_l2_error": 3.532337249411607e-07,
+            "passed": false
+          },
+          {
+            "max_abs_error": 3.7512863846345113e-06,
+            "relative_l2_error": 1.752468791501354e-07,
+            "passed": false
+          }
+        ]
+      },
+      "speedup": 1.8863425117521573
+    },
+    {
+      "case": "long16",
+      "operation": "terms",
+      "mode": "primal",
+      "implementations": {
+        "current": {
+          "case": "long16",
+          "operation": "terms",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 288,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 2.6621281260158867,
+          "loop_compile_seconds": 2.5449702779296786,
+          "loop_us": 1880.11462,
+          "samples_us": [
+            1879.69053,
+            1880.70554,
+            1882.2758700000002,
+            1882.69154,
+            1879.29921,
+            1880.11462,
+            1876.76019
+          ],
+          "call_us": 1915.7791000000002,
+          "call_samples_us": [
+            1922.9773,
+            1920.1473,
+            1919.6299,
+            1915.695,
+            1915.6771999999999,
+            1915.7791000000002,
+            1910.0891000000001
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 668184,
+            "temp_size_in_bytes": 1528136,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 2200928
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 668184,
+            "temp_size_in_bytes": 2383504,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 3056296
+          },
+          "process_peak_rss_bytes": 1974452224,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10911744,
+              "peak_bytes": 18886656
+            },
+            "setup": {
+              "first_bytes": 19107840,
+              "peak_bytes": 1690402816
+            },
+            "scalar_compile": {
+              "first_bytes": 1690402816,
+              "peak_bytes": 1912332288
+            },
+            "scalar_execution": {
+              "first_bytes": 1912332288,
+              "peak_bytes": 1914662912
+            },
+            "loop_compile": {
+              "first_bytes": 1914662912,
+              "peak_bytes": 1972441088
+            },
+            "loop_execution": {
+              "first_bytes": 1972441088,
+              "peak_bytes": 1974988800
+            },
+            "done": {
+              "first_bytes": 1974992896,
+              "peak_bytes": 1999060992
+            }
+          },
+          "worker_wall_seconds": 36.27167849615216
+        },
+        "recursive": {
+          "case": "long16",
+          "operation": "terms",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 288,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 1.5540265450254083,
+          "loop_compile_seconds": 1.5825619890820235,
+          "loop_us": 933.66112,
+          "samples_us": [
+            938.2865,
+            927.88745,
+            935.5520799999999,
+            932.70218,
+            930.9434200000001,
+            933.66112,
+            935.8725999999999
+          ],
+          "call_us": 960.2382,
+          "call_samples_us": [
+            970.5757,
+            962.4324,
+            951.5077,
+            959.76,
+            960.2382,
+            960.3959,
+            958.4328
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 668184,
+            "temp_size_in_bytes": 5470376,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 6143168
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 668184,
+            "temp_size_in_bytes": 5692072,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 6364864
+          },
+          "process_peak_rss_bytes": 1868177408,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10862592,
+              "peak_bytes": 18862080
+            },
+            "setup": {
+              "first_bytes": 19058688,
+              "peak_bytes": 1688842240
+            },
+            "scalar_compile": {
+              "first_bytes": 1688842240,
+              "peak_bytes": 1827577856
+            },
+            "scalar_execution": {
+              "first_bytes": 1827577856,
+              "peak_bytes": 1833472000
+            },
+            "loop_compile": {
+              "first_bytes": 1833472000,
+              "peak_bytes": 1862873088
+            },
+            "loop_execution": {
+              "first_bytes": 1862873088,
+              "peak_bytes": 1868623872
+            },
+            "done": {
+              "first_bytes": 1864482816,
+              "peak_bytes": 1874780160
+            }
+          },
+          "worker_wall_seconds": 33.02855412801728
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-08,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 8.881784197001252e-15,
+            "relative_l2_error": 6.777538257825706e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.1102230246251565e-16,
+            "relative_l2_error": 1.8892942630867693e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.1086244689504383e-15,
+            "relative_l2_error": 8.220188452525058e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 9.769962616701378e-15,
+            "relative_l2_error": 8.193100010239834e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 6.245004513516506e-17,
+            "relative_l2_error": 2.2963282175104184e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.329070518200751e-15,
+            "relative_l2_error": 1.0776467392232817e-15,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 2.013701309528665
+    },
+    {
+      "case": "long16",
+      "operation": "terms",
+      "mode": "jvp",
+      "implementations": {
+        "recursive": {
+          "case": "long16",
+          "operation": "terms",
+          "mode": "jvp",
+          "implementation": "recursive",
+          "dofs": 288,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 3.154579328140244,
+          "loop_compile_seconds": 2.9753248740453273,
+          "loop_us": 2854.84531,
+          "samples_us": [
+            2851.19489,
+            2854.0421800000004,
+            2854.89152,
+            2853.40661,
+            2857.4157099999998,
+            2854.84531,
+            2860.46977
+          ],
+          "call_us": 2897.2219,
+          "call_samples_us": [
+            2897.2219,
+            2888.6195,
+            2887.637,
+            2931.0382999999997,
+            2884.5654,
+            2925.1109,
+            2900.5896000000002
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 1336368,
+            "temp_size_in_bytes": 10910088,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 12251064
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 1336368,
+            "temp_size_in_bytes": 11410696,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 12751672
+          },
+          "process_peak_rss_bytes": 1996812288,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 8249344,
+              "peak_bytes": 17739776
+            },
+            "setup": {
+              "first_bytes": 18980864,
+              "peak_bytes": 1690898432
+            },
+            "scalar_compile": {
+              "first_bytes": 1690906624,
+              "peak_bytes": 1928974336
+            },
+            "scalar_execution": {
+              "first_bytes": 1928974336,
+              "peak_bytes": 1942429696
+            },
+            "loop_compile": {
+              "first_bytes": 1942429696,
+              "peak_bytes": 1985581056
+            },
+            "loop_execution": {
+              "first_bytes": 1985581056,
+              "peak_bytes": 1997242368
+            },
+            "done": {
+              "first_bytes": 1988993024,
+              "peak_bytes": 2007412736
+            }
+          },
+          "worker_wall_seconds": 38.28921682178043
+        },
+        "current": {
+          "case": "long16",
+          "operation": "terms",
+          "mode": "jvp",
+          "implementation": "current",
+          "dofs": 288,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 5.798785191960633,
+          "loop_compile_seconds": 5.706943036988378,
+          "loop_us": 5937.24948,
+          "samples_us": [
+            5839.78146,
+            5899.69837,
+            5881.30958,
+            6051.11608,
+            6030.73411,
+            5937.24948,
+            6011.843809999999
+          ],
+          "call_us": 5895.3525,
+          "call_samples_us": [
+            5878.2487,
+            5913.0535,
+            5999.053,
+            5953.0511,
+            5871.0455999999995,
+            5895.3525,
+            5862.1363
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 1336368,
+            "temp_size_in_bytes": 3633144,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 4974120
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 1336368,
+            "temp_size_in_bytes": 5437880,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 6778856
+          },
+          "process_peak_rss_bytes": 2196508672,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10850304,
+              "peak_bytes": 18903040
+            },
+            "setup": {
+              "first_bytes": 19107840,
+              "peak_bytes": 1691381760
+            },
+            "scalar_compile": {
+              "first_bytes": 1691381760,
+              "peak_bytes": 2112884736
+            },
+            "scalar_execution": {
+              "first_bytes": 2112884736,
+              "peak_bytes": 2119630848
+            },
+            "loop_compile": {
+              "first_bytes": 2119630848,
+              "peak_bytes": 2196377600
+            },
+            "loop_execution": {
+              "first_bytes": 2189815808,
+              "peak_bytes": 2196013056
+            },
+            "done": {
+              "first_bytes": 2195038208,
+              "peak_bytes": 2195718144
+            }
+          },
+          "worker_wall_seconds": 47.14501292910427
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-08,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 8.881784197001252e-15,
+            "relative_l2_error": 6.777538257825706e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.1102230246251565e-16,
+            "relative_l2_error": 1.8892942630867693e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.1086244689504383e-15,
+            "relative_l2_error": 8.220188452525058e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 9.992007221626409e-16,
+            "relative_l2_error": 1.4088811746020928e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.0122792321330962e-16,
+            "relative_l2_error": 1.9001775662352297e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.5543122344752192e-15,
+            "relative_l2_error": 1.1156306056670685e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 9.769962616701378e-15,
+            "relative_l2_error": 8.193100010239834e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 6.245004513516506e-17,
+            "relative_l2_error": 2.2963282175104184e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.329070518200751e-15,
+            "relative_l2_error": 1.0776467392232817e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 7.771561172376096e-16,
+            "relative_l2_error": 1.1887755123187722e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 7.979727989493313e-17,
+            "relative_l2_error": 1.2905325441096537e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.220446049250313e-15,
+            "relative_l2_error": 1.2104449277771737e-15,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 2.0797096988768193
+    },
+    {
+      "case": "long16",
+      "operation": "terms",
+      "mode": "vjp",
+      "implementations": {
+        "current": {
+          "case": "long16",
+          "operation": "terms",
+          "mode": "vjp",
+          "implementation": "current",
+          "dofs": 288,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 9.126168139046058,
+          "loop_compile_seconds": 8.551616166951135,
+          "loop_us": 8993.91308,
+          "samples_us": [
+            9361.728529999998,
+            8983.59259,
+            8993.91308,
+            9035.312310000001,
+            8972.714800000002,
+            8864.62993,
+            9170.60347
+          ],
+          "call_us": 9428.3344,
+          "call_samples_us": [
+            9428.3344,
+            9554.1879,
+            9466.787400000001,
+            9406.0135,
+            9797.9874,
+            9381.6647,
+            9330.4736
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 672808,
+            "temp_size_in_bytes": 21319952,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 21997368
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 672808,
+            "temp_size_in_bytes": 22103056,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 22780472
+          },
+          "process_peak_rss_bytes": 2506706944,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 11165696,
+              "peak_bytes": 18894848
+            },
+            "setup": {
+              "first_bytes": 19116032,
+              "peak_bytes": 1690828800
+            },
+            "scalar_compile": {
+              "first_bytes": 1690828800,
+              "peak_bytes": 2430582784
+            },
+            "scalar_execution": {
+              "first_bytes": 2428039168,
+              "peak_bytes": 2451238912
+            },
+            "loop_compile": {
+              "first_bytes": 2451238912,
+              "peak_bytes": 2484195328
+            },
+            "loop_execution": {
+              "first_bytes": 2484195328,
+              "peak_bytes": 2507169792
+            },
+            "done": {
+              "first_bytes": 2487181312,
+              "peak_bytes": 2492600320
+            }
+          },
+          "worker_wall_seconds": 57.48434184095822
+        },
+        "recursive": {
+          "case": "long16",
+          "operation": "terms",
+          "mode": "vjp",
+          "implementation": "recursive",
+          "dofs": 288,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 4.494269330985844,
+          "loop_compile_seconds": 3.9825620129704475,
+          "loop_us": 3710.5833700000003,
+          "samples_us": [
+            3638.70488,
+            3633.81437,
+            3694.5524,
+            3751.73121,
+            3710.5833700000003,
+            3806.0444500000003,
+            3791.17135
+          ],
+          "call_us": 3829.7512,
+          "call_samples_us": [
+            3833.8079,
+            3855.173,
+            3803.2585,
+            3798.6932,
+            3823.0492999999997,
+            3839.2702000000004,
+            3829.7512
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 672808,
+            "temp_size_in_bytes": 14046504,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 14723920
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 672808,
+            "temp_size_in_bytes": 14268392,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 14945808
+          },
+          "process_peak_rss_bytes": 2121617408,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10833920,
+              "peak_bytes": 18845696
+            },
+            "setup": {
+              "first_bytes": 19062784,
+              "peak_bytes": 1689419776
+            },
+            "scalar_compile": {
+              "first_bytes": 1689419776,
+              "peak_bytes": 2044276736
+            },
+            "scalar_execution": {
+              "first_bytes": 2044276736,
+              "peak_bytes": 2059542528
+            },
+            "loop_compile": {
+              "first_bytes": 2059542528,
+              "peak_bytes": 2106871808
+            },
+            "loop_execution": {
+              "first_bytes": 2106871808,
+              "peak_bytes": 2122067968
+            },
+            "done": {
+              "first_bytes": 2109349888,
+              "peak_bytes": 2125836288
+            }
+          },
+          "worker_wall_seconds": 42.24253883585334
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-08,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 8.881784197001252e-15,
+            "relative_l2_error": 6.777627482016309e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.1102230246251565e-16,
+            "relative_l2_error": 1.888854149539422e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.1086244689504383e-15,
+            "relative_l2_error": 8.220195003351291e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.3322676295501878e-15,
+            "relative_l2_error": 9.019268630697714e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.204170427930421e-17,
+            "relative_l2_error": 7.987666249022374e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 9.769962616701378e-15,
+            "relative_l2_error": 8.193190777838343e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 6.245004513516506e-17,
+            "relative_l2_error": 2.2963314565687735e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.329070518200751e-15,
+            "relative_l2_error": 1.077646102072603e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.3322676295501878e-15,
+            "relative_l2_error": 8.448927356211407e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 3.469446951953614e-17,
+            "relative_l2_error": 5.941189780713163e-16,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 2.4238541984302593
+    },
+    {
+      "case": "long16",
+      "operation": "forward",
+      "mode": "primal",
+      "implementations": {
+        "recursive": {
+          "case": "long16",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 288,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 1.7118779169395566,
+          "loop_compile_seconds": 2.002621863037348,
+          "loop_us": 1236.4428,
+          "samples_us": [
+            1235.00389,
+            1236.4428,
+            1239.16868,
+            1240.6453600000002,
+            1236.43751,
+            1234.4770700000001,
+            1239.722
+          ],
+          "call_us": 1318.5938999999998,
+          "call_samples_us": [
+            1318.6812,
+            1321.0699,
+            1322.3361,
+            1317.0962,
+            1317.2649,
+            1318.5938999999998,
+            1314.7993000000001
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 4608,
+            "temp_size_in_bytes": 5479208,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 5488424
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 4608,
+            "temp_size_in_bytes": 5782056,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 5791272
+          },
+          "process_peak_rss_bytes": 1893232640,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 9945088,
+              "peak_bytes": 18067456
+            },
+            "setup": {
+              "first_bytes": 19099648,
+              "peak_bytes": 1688858624
+            },
+            "scalar_compile": {
+              "first_bytes": 1688866816,
+              "peak_bytes": 1837977600
+            },
+            "scalar_execution": {
+              "first_bytes": 1837977600,
+              "peak_bytes": 1843974144
+            },
+            "loop_compile": {
+              "first_bytes": 1842462720,
+              "peak_bytes": 1887756288
+            },
+            "loop_execution": {
+              "first_bytes": 1887784960,
+              "peak_bytes": 1893642240
+            },
+            "done": {
+              "first_bytes": 1888165888,
+              "peak_bytes": 1915416576
+            }
+          },
+          "worker_wall_seconds": 34.71271109301597
+        },
+        "current": {
+          "case": "long16",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 288,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 2.9228474360425025,
+          "loop_compile_seconds": 2.7701717580202967,
+          "loop_us": 2156.788,
+          "samples_us": [
+            2187.3372200000003,
+            2156.788,
+            2157.81861,
+            2151.09442,
+            2151.18894,
+            2161.44491,
+            2156.08834
+          ],
+          "call_us": 2227.7005,
+          "call_samples_us": [
+            2253.4921,
+            2251.7243,
+            2221.4521,
+            2227.5407999999998,
+            2227.7005,
+            2223.4587,
+            2237.8893
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 4608,
+            "temp_size_in_bytes": 2198664,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 2207880
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 4608,
+            "temp_size_in_bytes": 2473488,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 2482704
+          },
+          "process_peak_rss_bytes": 1995022336,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10899456,
+              "peak_bytes": 18919424
+            },
+            "setup": {
+              "first_bytes": 19132416,
+              "peak_bytes": 1690071040
+            },
+            "scalar_compile": {
+              "first_bytes": 1690071040,
+              "peak_bytes": 1939394560
+            },
+            "scalar_execution": {
+              "first_bytes": 1939394560,
+              "peak_bytes": 1941377024
+            },
+            "loop_compile": {
+              "first_bytes": 1941377024,
+              "peak_bytes": 1995132928
+            },
+            "loop_execution": {
+              "first_bytes": 1995132928,
+              "peak_bytes": 1995354112
+            },
+            "done": {
+              "first_bytes": 1995358208,
+              "peak_bytes": 2020995072
+            }
+          },
+          "worker_wall_seconds": 37.72086444008164
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.011666734702885151,
+            "relative_l2_error": 2.6965918541269466e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.006211771222297102,
+            "relative_l2_error": 2.5569324705826472e-09,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.7443491927002204
+    },
+    {
+      "case": "long16",
+      "operation": "forward",
+      "mode": "jvp",
+      "implementations": {
+        "current": {
+          "case": "long16",
+          "operation": "forward",
+          "mode": "jvp",
+          "implementation": "current",
+          "dofs": 288,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 6.44708930910565,
+          "loop_compile_seconds": 6.3620352749712765,
+          "loop_us": 8088.86795,
+          "samples_us": [
+            8129.38449,
+            8088.86795,
+            8082.19247,
+            8107.14979,
+            8057.66396,
+            8098.01183,
+            8011.35921
+          ],
+          "call_us": 8357.0583,
+          "call_samples_us": [
+            8358.2351,
+            8350.6934,
+            8341.9191,
+            8353.875,
+            8403.8697,
+            8357.0583,
+            8374.6915
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 9232,
+            "temp_size_in_bytes": 4967224,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 4981064
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 9232,
+            "temp_size_in_bytes": 6274360,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 6288200
+          },
+          "process_peak_rss_bytes": 2239799296,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10829824,
+              "peak_bytes": 18862080
+            },
+            "setup": {
+              "first_bytes": 19083264,
+              "peak_bytes": 1689231360
+            },
+            "scalar_compile": {
+              "first_bytes": 1689231360,
+              "peak_bytes": 2153648128
+            },
+            "scalar_execution": {
+              "first_bytes": 2151280640,
+              "peak_bytes": 2159325184
+            },
+            "loop_compile": {
+              "first_bytes": 2156707840,
+              "peak_bytes": 2233098240
+            },
+            "loop_execution": {
+              "first_bytes": 2233102336,
+              "peak_bytes": 2240147456
+            },
+            "done": {
+              "first_bytes": 2235228160,
+              "peak_bytes": 2250137600
+            }
+          },
+          "worker_wall_seconds": 51.26958715100773
+        },
+        "recursive": {
+          "case": "long16",
+          "operation": "forward",
+          "mode": "jvp",
+          "implementation": "recursive",
+          "dofs": 288,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 3.542333554942161,
+          "loop_compile_seconds": 3.4067121690604836,
+          "loop_us": 5143.46518,
+          "samples_us": [
+            5125.51126,
+            5129.464980000001,
+            5143.46518,
+            5157.647599999999,
+            5156.45838,
+            5122.464599999999,
+            5152.8521200000005
+          ],
+          "call_us": 5278.0139,
+          "call_samples_us": [
+            5265.765,
+            5243.8927,
+            5262.6445,
+            5306.677,
+            5278.0139,
+            5369.2137999999995,
+            5445.8297
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 9232,
+            "temp_size_in_bytes": 10929352,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 10943192
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 9232,
+            "temp_size_in_bytes": 12247176,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 12261016
+          },
+          "process_peak_rss_bytes": 2032336896,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10735616,
+              "peak_bytes": 19050496
+            },
+            "setup": {
+              "first_bytes": 19050496,
+              "peak_bytes": 1688117248
+            },
+            "scalar_compile": {
+              "first_bytes": 1688117248,
+              "peak_bytes": 1952268288
+            },
+            "scalar_execution": {
+              "first_bytes": 1952268288,
+              "peak_bytes": 1963720704
+            },
+            "loop_compile": {
+              "first_bytes": 1963102208,
+              "peak_bytes": 2020102144
+            },
+            "loop_execution": {
+              "first_bytes": 2020102144,
+              "peak_bytes": 2032603136
+            },
+            "done": {
+              "first_bytes": 2021675008,
+              "peak_bytes": 2039894016
+            }
+          },
+          "worker_wall_seconds": 42.25461086980067
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.011666734702885151,
+            "relative_l2_error": 2.6965918541269466e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.03299221070483327,
+            "relative_l2_error": 3.959309709546914e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.006211771222297102,
+            "relative_l2_error": 2.5569324705826472e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.030987354926764965,
+            "relative_l2_error": 4.28181097636691e-09,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.572649501245384
+    },
+    {
+      "case": "long16",
+      "operation": "forward",
+      "mode": "vjp",
+      "implementations": {
+        "recursive": {
+          "case": "long16",
+          "operation": "forward",
+          "mode": "vjp",
+          "implementation": "recursive",
+          "dofs": 288,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 5.004710040055215,
+          "loop_compile_seconds": 4.533977655926719,
+          "loop_us": 6338.26317,
+          "samples_us": [
+            6336.35506,
+            6291.668570000001,
+            6445.2250300000005,
+            6335.09517,
+            6351.01534,
+            6438.8929100000005,
+            6338.26317
+          ],
+          "call_us": 6410.8026,
+          "call_samples_us": [
+            6350.454900000001,
+            6353.7598,
+            6308.4482,
+            6416.8192,
+            6532.153,
+            6410.8026,
+            6543.2203
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 9240,
+            "temp_size_in_bytes": 13075496,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 13089344
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 9240,
+            "temp_size_in_bytes": 14114152,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 14128000
+          },
+          "process_peak_rss_bytes": 2194251776,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10899456,
+              "peak_bytes": 17600512
+            },
+            "setup": {
+              "first_bytes": 19116032,
+              "peak_bytes": 1688068096
+            },
+            "scalar_compile": {
+              "first_bytes": 1688068096,
+              "peak_bytes": 2069094400
+            },
+            "scalar_execution": {
+              "first_bytes": 2069094400,
+              "peak_bytes": 2085748736
+            },
+            "loop_compile": {
+              "first_bytes": 2083885056,
+              "peak_bytes": 2179653632
+            },
+            "loop_execution": {
+              "first_bytes": 2179653632,
+              "peak_bytes": 2194681856
+            },
+            "done": {
+              "first_bytes": 2181611520,
+              "peak_bytes": 2202288128
+            }
+          },
+          "worker_wall_seconds": 46.19225513190031
+        },
+        "current": {
+          "case": "long16",
+          "operation": "forward",
+          "mode": "vjp",
+          "implementation": "current",
+          "dofs": 288,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 9.41915543191135,
+          "loop_compile_seconds": 9.0231797399465,
+          "loop_us": 11581.42269,
+          "samples_us": [
+            11620.801599999999,
+            11730.125119999999,
+            11399.66542,
+            11593.66941,
+            11581.42269,
+            11564.667640000001,
+            11578.79858
+          ],
+          "call_us": 11859.636199999999,
+          "call_samples_us": [
+            11975.917800000001,
+            12770.643800000002,
+            11859.636199999999,
+            12124.428699999999,
+            11452.8401,
+            11466.6828,
+            11788.9519
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 9240,
+            "temp_size_in_bytes": 22013288,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 22027136
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 9240,
+            "temp_size_in_bytes": 22957864,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 22971712
+          },
+          "process_peak_rss_bytes": 2551205888,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10739712,
+              "peak_bytes": 18849792
+            },
+            "setup": {
+              "first_bytes": 19054592,
+              "peak_bytes": 1689366528
+            },
+            "scalar_compile": {
+              "first_bytes": 1689370624,
+              "peak_bytes": 2464288768
+            },
+            "scalar_execution": {
+              "first_bytes": 2461556736,
+              "peak_bytes": 2487443456
+            },
+            "loop_compile": {
+              "first_bytes": 2485268480,
+              "peak_bytes": 2527916032
+            },
+            "loop_execution": {
+              "first_bytes": 2527916032,
+              "peak_bytes": 2551681024
+            },
+            "done": {
+              "first_bytes": 2529677312,
+              "peak_bytes": 2531434496
+            }
+          },
+          "worker_wall_seconds": 60.72857220796868
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.013647709507495165,
+            "relative_l2_error": 2.906401599190503e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.13799219698739762,
+            "relative_l2_error": 1.327170507816724e-08,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.4877370624333253e-07,
+            "relative_l2_error": 4.833858452648285e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.006217675312655047,
+            "relative_l2_error": 2.4526112951615835e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.05825286142498953,
+            "relative_l2_error": 8.509060381538617e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.1460522131301332e-07,
+            "relative_l2_error": 5.031570596007824e-09,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.8272233858664468
+    },
+    {
+      "case": "mixed",
+      "operation": "terms",
+      "mode": "primal",
+      "implementations": {
+        "current": {
+          "case": "mixed",
+          "operation": "terms",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 136,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 2.5698521970771253,
+          "loop_compile_seconds": 2.5218009760137647,
+          "loop_us": 366.25126,
+          "samples_us": [
+            366.33588000000003,
+            366.00763,
+            366.07869,
+            366.25126,
+            366.13736,
+            366.57090000000005,
+            366.29321000000004
+          ],
+          "call_us": 410.8683,
+          "call_samples_us": [
+            422.7958,
+            413.38759999999996,
+            407.84909999999996,
+            412.98440000000005,
+            410.7075,
+            410.864,
+            410.8683
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 150168,
+            "temp_size_in_bytes": 567112,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 719456
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 150168,
+            "temp_size_in_bytes": 880656,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1033000
+          },
+          "process_peak_rss_bytes": 1870577664,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10829824,
+              "peak_bytes": 18763776
+            },
+            "setup": {
+              "first_bytes": 19095552,
+              "peak_bytes": 1605054464
+            },
+            "scalar_compile": {
+              "first_bytes": 1605054464,
+              "peak_bytes": 1816260608
+            },
+            "scalar_execution": {
+              "first_bytes": 1816260608,
+              "peak_bytes": 1817268224
+            },
+            "loop_compile": {
+              "first_bytes": 1817268224,
+              "peak_bytes": 1870049280
+            },
+            "loop_execution": {
+              "first_bytes": 1870049280,
+              "peak_bytes": 1871028224
+            },
+            "done": {
+              "first_bytes": 1871028224,
+              "peak_bytes": 1922314240
+            }
+          },
+          "worker_wall_seconds": 23.480180660961196
+        },
+        "recursive": {
+          "case": "mixed",
+          "operation": "terms",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 136,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 2.227044747909531,
+          "loop_compile_seconds": 2.05740018398501,
+          "loop_us": 244.85367000000002,
+          "samples_us": [
+            243.09619,
+            244.85367000000002,
+            245.59954000000002,
+            244.95729,
+            244.39747,
+            246.5485,
+            244.60423
+          ],
+          "call_us": 284.3684,
+          "call_samples_us": [
+            292.7572,
+            286.6291,
+            287.9985,
+            284.0765,
+            284.1475,
+            284.3684,
+            284.1204
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 150168,
+            "temp_size_in_bytes": 1250856,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1403200
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 150168,
+            "temp_size_in_bytes": 1405288,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1557632
+          },
+          "process_peak_rss_bytes": 1810567168,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10792960,
+              "peak_bytes": 18784256
+            },
+            "setup": {
+              "first_bytes": 19001344,
+              "peak_bytes": 1604579328
+            },
+            "scalar_compile": {
+              "first_bytes": 1604587520,
+              "peak_bytes": 1777430528
+            },
+            "scalar_execution": {
+              "first_bytes": 1777430528,
+              "peak_bytes": 1779044352
+            },
+            "loop_compile": {
+              "first_bytes": 1778970624,
+              "peak_bytes": 1809453056
+            },
+            "loop_execution": {
+              "first_bytes": 1809453056,
+              "peak_bytes": 1811017728
+            },
+            "done": {
+              "first_bytes": 1810059264,
+              "peak_bytes": 1858252800
+            }
+          },
+          "worker_wall_seconds": 22.41452703299001
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-08,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 1.942890293094024e-16,
+            "relative_l2_error": 5.057244832356955e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.927345865710862e-18,
+            "relative_l2_error": 6.220611989324622e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 8.881784197001252e-16,
+            "relative_l2_error": 2.833540863821986e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.220446049250313e-16,
+            "relative_l2_error": 4.864719960625981e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 4.336808689942018e-18,
+            "relative_l2_error": 1.4191144737843899e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.551115123125783e-16,
+            "relative_l2_error": 2.0260945334638102e-16,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.495796489388948
+    },
+    {
+      "case": "mixed",
+      "operation": "terms",
+      "mode": "jvp",
+      "implementations": {
+        "recursive": {
+          "case": "mixed",
+          "operation": "terms",
+          "mode": "jvp",
+          "implementation": "recursive",
+          "dofs": 136,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 4.623699896968901,
+          "loop_compile_seconds": 4.603918217122555,
+          "loop_us": 778.05393,
+          "samples_us": [
+            777.7316500000001,
+            777.5403299999999,
+            778.05393,
+            779.19899,
+            782.07015,
+            774.9054100000001,
+            782.2191899999999
+          ],
+          "call_us": 862.8659,
+          "call_samples_us": [
+            875.5273000000001,
+            868.888,
+            862.8659,
+            860.9948,
+            861.9193,
+            863.3798,
+            861.5835
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 300336,
+            "temp_size_in_bytes": 2486728,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 2789240
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 300336,
+            "temp_size_in_bytes": 2819656,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 3122168
+          },
+          "process_peak_rss_bytes": 2016821248,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10207232,
+              "peak_bytes": 18333696
+            },
+            "setup": {
+              "first_bytes": 19058688,
+              "peak_bytes": 1604009984
+            },
+            "scalar_compile": {
+              "first_bytes": 1604018176,
+              "peak_bytes": 1946664960
+            },
+            "scalar_execution": {
+              "first_bytes": 1945415680,
+              "peak_bytes": 1948758016
+            },
+            "loop_compile": {
+              "first_bytes": 1948758016,
+              "peak_bytes": 2014068736
+            },
+            "loop_execution": {
+              "first_bytes": 2014068736,
+              "peak_bytes": 2017271808
+            },
+            "done": {
+              "first_bytes": 2015670272,
+              "peak_bytes": 2056953856
+            }
+          },
+          "worker_wall_seconds": 28.0568471129518
+        },
+        "current": {
+          "case": "mixed",
+          "operation": "terms",
+          "mode": "jvp",
+          "implementation": "current",
+          "dofs": 136,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 5.964132349938154,
+          "loop_compile_seconds": 5.9154056899715215,
+          "loop_us": 1066.09595,
+          "samples_us": [
+            1063.2443400000002,
+            1067.32102,
+            1068.36625,
+            1066.08244,
+            1066.09595,
+            1067.81496,
+            1065.18291
+          ],
+          "call_us": 1206.7422,
+          "call_samples_us": [
+            1223.8693999999998,
+            1206.3797,
+            1208.9541000000002,
+            1209.8277,
+            1199.2826,
+            1206.7422,
+            1204.731
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 300336,
+            "temp_size_in_bytes": 1283448,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1585960
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 300336,
+            "temp_size_in_bytes": 1923960,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 2226472
+          },
+          "process_peak_rss_bytes": 2106048512,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10899456,
+              "peak_bytes": 18919424
+            },
+            "setup": {
+              "first_bytes": 19132416,
+              "peak_bytes": 1605263360
+            },
+            "scalar_compile": {
+              "first_bytes": 1605263360,
+              "peak_bytes": 2035036160
+            },
+            "scalar_execution": {
+              "first_bytes": 2031222784,
+              "peak_bytes": 2034094080
+            },
+            "loop_compile": {
+              "first_bytes": 2034094080,
+              "peak_bytes": 2106621952
+            },
+            "loop_execution": {
+              "first_bytes": 2099654656,
+              "peak_bytes": 2101800960
+            },
+            "done": {
+              "first_bytes": 2101800960,
+              "peak_bytes": 2138615808
+            }
+          },
+          "worker_wall_seconds": 30.977036160882562
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-08,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 1.942890293094024e-16,
+            "relative_l2_error": 5.057244832356955e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.927345865710862e-18,
+            "relative_l2_error": 6.220611989324622e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 8.881784197001252e-16,
+            "relative_l2_error": 2.833540863821986e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 4.85722573273506e-17,
+            "relative_l2_error": 7.663432612250181e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.3877787807814457e-17,
+            "relative_l2_error": 1.0175878067650442e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.273559366969494e-16,
+            "relative_l2_error": 1.2051315206029588e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.220446049250313e-16,
+            "relative_l2_error": 4.864719960625981e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 4.336808689942018e-18,
+            "relative_l2_error": 1.4191144737843899e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.551115123125783e-16,
+            "relative_l2_error": 2.0260945334638102e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.594483210025203e-17,
+            "relative_l2_error": 7.602791826960004e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.214306433183765e-17,
+            "relative_l2_error": 1.5252975884964015e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.220446049250313e-16,
+            "relative_l2_error": 5.749187620956455e-16,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.3702082964865943
+    },
+    {
+      "case": "mixed",
+      "operation": "terms",
+      "mode": "vjp",
+      "implementations": {
+        "current": {
+          "case": "mixed",
+          "operation": "terms",
+          "mode": "vjp",
+          "implementation": "current",
+          "dofs": 136,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 9.013027066132054,
+          "loop_compile_seconds": 8.636743013979867,
+          "loop_us": 1697.5430700000002,
+          "samples_us": [
+            1697.5430700000002,
+            1710.76212,
+            1738.89625,
+            1732.27838,
+            1691.79839,
+            1677.8323,
+            1683.54374
+          ],
+          "call_us": 1823.6101,
+          "call_samples_us": [
+            1842.0862,
+            1832.6,
+            1806.0086000000001,
+            1823.6101,
+            1789.8657,
+            1806.1981,
+            1880.2178000000001
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 152360,
+            "temp_size_in_bytes": 6156880,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 6311416
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 152360,
+            "temp_size_in_bytes": 6271120,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 6425656
+          },
+          "process_peak_rss_bytes": 2386460672,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10104832,
+              "peak_bytes": 18698240
+            },
+            "setup": {
+              "first_bytes": 19062784,
+              "peak_bytes": 1604939776
+            },
+            "scalar_compile": {
+              "first_bytes": 1604943872,
+              "peak_bytes": 2337906688
+            },
+            "scalar_execution": {
+              "first_bytes": 2336018432,
+              "peak_bytes": 2343305216
+            },
+            "loop_compile": {
+              "first_bytes": 2343272448,
+              "peak_bytes": 2379698176
+            },
+            "loop_execution": {
+              "first_bytes": 2379698176,
+              "peak_bytes": 2386759680
+            },
+            "done": {
+              "first_bytes": 2380976128,
+              "peak_bytes": 2413608960
+            }
+          },
+          "worker_wall_seconds": 37.86984513211064
+        },
+        "recursive": {
+          "case": "mixed",
+          "operation": "terms",
+          "mode": "vjp",
+          "implementation": "recursive",
+          "dofs": 136,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 6.058370562968776,
+          "loop_compile_seconds": 5.649440245935693,
+          "loop_us": 979.9849300000001,
+          "samples_us": [
+            977.3916800000001,
+            986.8763299999999,
+            995.09169,
+            989.96286,
+            975.61116,
+            979.46591,
+            979.9849300000001
+          ],
+          "call_us": 1061.606,
+          "call_samples_us": [
+            1068.8045,
+            1061.4933999999998,
+            1064.6328999999998,
+            1060.8538,
+            1056.1058,
+            1061.606,
+            1062.925
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 152360,
+            "temp_size_in_bytes": 3759080,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 3913616
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 152360,
+            "temp_size_in_bytes": 3925352,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 4079888
+          },
+          "process_peak_rss_bytes": 2172317696,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10846208,
+              "peak_bytes": 18907136
+            },
+            "setup": {
+              "first_bytes": 19128320,
+              "peak_bytes": 1604599808
+            },
+            "scalar_compile": {
+              "first_bytes": 1604599808,
+              "peak_bytes": 2099560448
+            },
+            "scalar_execution": {
+              "first_bytes": 2098348032,
+              "peak_bytes": 2103181312
+            },
+            "loop_compile": {
+              "first_bytes": 2102935552,
+              "peak_bytes": 2167967744
+            },
+            "loop_execution": {
+              "first_bytes": 2167967744,
+              "peak_bytes": 2172706816
+            },
+            "done": {
+              "first_bytes": 2169241600,
+              "peak_bytes": 2211348480
+            }
+          },
+          "worker_wall_seconds": 30.654289455153048
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-08,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 1.942890293094024e-16,
+            "relative_l2_error": 5.057356689563867e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.927345865710862e-18,
+            "relative_l2_error": 6.221106462154146e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 8.881784197001252e-16,
+            "relative_l2_error": 2.83368158271331e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.942890293094024e-16,
+            "relative_l2_error": 5.221152983459229e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.6020852139652106e-17,
+            "relative_l2_error": 1.9486039616735134e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.220446049250313e-16,
+            "relative_l2_error": 4.864719683353197e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.204170427930421e-18,
+            "relative_l2_error": 1.5579369703557897e-15,
+            "passed": true
+          },
+          {
+            "max_abs_error": 5.551115123125783e-16,
+            "relative_l2_error": 2.0260948897726944e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.220446049250313e-16,
+            "relative_l2_error": 4.59892071181299e-16,
+            "passed": true
+          },
+          {
+            "max_abs_error": 4.336808689942018e-18,
+            "relative_l2_error": 5.118612541182359e-16,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.732213443323052
+    },
+    {
+      "case": "mixed",
+      "operation": "forward",
+      "mode": "primal",
+      "implementations": {
+        "recursive": {
+          "case": "mixed",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 136,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 2.2572493799962103,
+          "loop_compile_seconds": 2.3439848569687456,
+          "loop_us": 298.55727,
+          "samples_us": [
+            296.79909999999995,
+            298.77988,
+            298.82311,
+            299.36428,
+            298.55727,
+            297.98564,
+            297.69466
+          ],
+          "call_us": 349.34040000000005,
+          "call_samples_us": [
+            359.0272,
+            345.2745,
+            346.32370000000003,
+            350.19579999999996,
+            349.68309999999997,
+            349.34040000000005,
+            342.6361
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 2176,
+            "temp_size_in_bytes": 1255272,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1259624
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 2176,
+            "temp_size_in_bytes": 1427176,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1431528
+          },
+          "process_peak_rss_bytes": 1836871680,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10121216,
+              "peak_bytes": 18014208
+            },
+            "setup": {
+              "first_bytes": 19062784,
+              "peak_bytes": 1603952640
+            },
+            "scalar_compile": {
+              "first_bytes": 1603952640,
+              "peak_bytes": 1793576960
+            },
+            "scalar_execution": {
+              "first_bytes": 1793576960,
+              "peak_bytes": 1795338240
+            },
+            "loop_compile": {
+              "first_bytes": 1795338240,
+              "peak_bytes": 1835958272
+            },
+            "loop_execution": {
+              "first_bytes": 1835958272,
+              "peak_bytes": 1837506560
+            },
+            "done": {
+              "first_bytes": 1836249088,
+              "peak_bytes": 1886945280
+            }
+          },
+          "worker_wall_seconds": 22.88984394306317
+        },
+        "current": {
+          "case": "mixed",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 136,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 2.6125114569440484,
+          "loop_compile_seconds": 2.7222999569494277,
+          "loop_us": 412.05886,
+          "samples_us": [
+            411.64153000000005,
+            412.05886,
+            412.04646,
+            412.3653,
+            411.62622999999996,
+            412.85908,
+            414.4784
+          ],
+          "call_us": 463.83959999999996,
+          "call_samples_us": [
+            470.06140000000005,
+            466.24240000000003,
+            464.9876,
+            463.83959999999996,
+            462.6905,
+            461.4231,
+            461.5382
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 2176,
+            "temp_size_in_bytes": 718856,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 723208
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 2176,
+            "temp_size_in_bytes": 902544,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 906896
+          },
+          "process_peak_rss_bytes": 1889079296,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10846208,
+              "peak_bytes": 18898944
+            },
+            "setup": {
+              "first_bytes": 19120128,
+              "peak_bytes": 1604411392
+            },
+            "scalar_compile": {
+              "first_bytes": 1604415488,
+              "peak_bytes": 1837703168
+            },
+            "scalar_execution": {
+              "first_bytes": 1837703168,
+              "peak_bytes": 1839255552
+            },
+            "loop_compile": {
+              "first_bytes": 1839255552,
+              "peak_bytes": 1888886784
+            },
+            "loop_execution": {
+              "first_bytes": 1888886784,
+              "peak_bytes": 1889378304
+            },
+            "done": {
+              "first_bytes": 1889378304,
+              "peak_bytes": 1939836928
+            }
+          },
+          "worker_wall_seconds": 23.826748366933316
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.04317543841898441,
+            "relative_l2_error": 6.8206251755647364e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.05315808579325676,
+            "relative_l2_error": 1.0754888344352556e-08,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.3801668939429945
+    },
+    {
+      "case": "mixed",
+      "operation": "forward",
+      "mode": "jvp",
+      "implementations": {
+        "current": {
+          "case": "mixed",
+          "operation": "forward",
+          "mode": "jvp",
+          "implementation": "current",
+          "dofs": 136,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 6.081583729013801,
+          "loop_compile_seconds": 6.109108189120889,
+          "loop_us": 1334.54216,
+          "samples_us": [
+            1338.87452,
+            1339.45939,
+            1371.10474,
+            1334.54216,
+            1330.4868999999999,
+            1331.2800300000001,
+            1333.38821
+          ],
+          "call_us": 1458.5513999999998,
+          "call_samples_us": [
+            1493.5986,
+            1483.7758999999999,
+            1468.6897,
+            1458.1105,
+            1455.5627,
+            1458.5513999999998,
+            1456.3685
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 4368,
+            "temp_size_in_bytes": 1583608,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 1590152
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 4368,
+            "temp_size_in_bytes": 2112312,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 2118856
+          },
+          "process_peak_rss_bytes": 2145812480,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10907648,
+              "peak_bytes": 17494016
+            },
+            "setup": {
+              "first_bytes": 19161088,
+              "peak_bytes": 1604329472
+            },
+            "scalar_compile": {
+              "first_bytes": 1604333568,
+              "peak_bytes": 2060238848
+            },
+            "scalar_execution": {
+              "first_bytes": 2057977856,
+              "peak_bytes": 2061037568
+            },
+            "loop_compile": {
+              "first_bytes": 2061037568,
+              "peak_bytes": 2144763904
+            },
+            "loop_execution": {
+              "first_bytes": 2144763904,
+              "peak_bytes": 2146107392
+            },
+            "done": {
+              "first_bytes": 2146107392,
+              "peak_bytes": 2186620928
+            }
+          },
+          "worker_wall_seconds": 31.756410273956135
+        },
+        "recursive": {
+          "case": "mixed",
+          "operation": "forward",
+          "mode": "jvp",
+          "implementation": "recursive",
+          "dofs": 136,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 5.25922717503272,
+          "loop_compile_seconds": 5.083840625826269,
+          "loop_us": 1061.6340400000001,
+          "samples_us": [
+            1061.6340400000001,
+            1061.04112,
+            1060.8382199999999,
+            1062.4656699999998,
+            1064.52846,
+            1062.2818300000001,
+            1061.4342
+          ],
+          "call_us": 1163.6173000000001,
+          "call_samples_us": [
+            1164.58,
+            1168.2543,
+            1156.7386999999999,
+            1151.7721999999999,
+            1159.0695,
+            1163.6173000000001,
+            1165.079
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 4368,
+            "temp_size_in_bytes": 2496456,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 2503000
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 4368,
+            "temp_size_in_bytes": 3008008,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 3014552
+          },
+          "process_peak_rss_bytes": 2057895936,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10674176,
+              "peak_bytes": 18702336
+            },
+            "setup": {
+              "first_bytes": 19050496,
+              "peak_bytes": 1603563520
+            },
+            "scalar_compile": {
+              "first_bytes": 1603563520,
+              "peak_bytes": 1979015168
+            },
+            "scalar_execution": {
+              "first_bytes": 1977659392,
+              "peak_bytes": 1981280256
+            },
+            "loop_compile": {
+              "first_bytes": 1981280256,
+              "peak_bytes": 2054909952
+            },
+            "loop_execution": {
+              "first_bytes": 2054909952,
+              "peak_bytes": 2058407936
+            },
+            "done": {
+              "first_bytes": 2055909376,
+              "peak_bytes": 2098327552
+            }
+          },
+          "worker_wall_seconds": 29.550872578052804
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.04317543841898441,
+            "relative_l2_error": 6.8206251755647364e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.10649414267390966,
+            "relative_l2_error": 5.606192620976988e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.05315808579325676,
+            "relative_l2_error": 1.0754888344352556e-08,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.3891633711755276,
+            "relative_l2_error": 2.6241133871373553e-08,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.257064213954556
+    },
+    {
+      "case": "mixed",
+      "operation": "forward",
+      "mode": "vjp",
+      "implementations": {
+        "recursive": {
+          "case": "mixed",
+          "operation": "forward",
+          "mode": "vjp",
+          "implementation": "recursive",
+          "dofs": 136,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 6.431488513015211,
+          "loop_compile_seconds": 6.185632515931502,
+          "loop_us": 1284.27152,
+          "samples_us": [
+            1285.38572,
+            1284.98122,
+            1282.5229,
+            1284.27152,
+            1289.1909099999998,
+            1283.2323700000002,
+            1283.21789
+          ],
+          "call_us": 1371.2616,
+          "call_samples_us": [
+            1388.8634,
+            1369.569,
+            1360.0732,
+            1371.7418,
+            1371.2616,
+            1360.8717,
+            1373.2002
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 4376,
+            "temp_size_in_bytes": 3711336,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 3717888
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 4376,
+            "temp_size_in_bytes": 3975592,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 3982144
+          },
+          "process_peak_rss_bytes": 2240991232,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10866688,
+              "peak_bytes": 17461248
+            },
+            "setup": {
+              "first_bytes": 19079168,
+              "peak_bytes": 1603358720
+            },
+            "scalar_compile": {
+              "first_bytes": 1603366912,
+              "peak_bytes": 2146291712
+            },
+            "scalar_execution": {
+              "first_bytes": 2144874496,
+              "peak_bytes": 2150563840
+            },
+            "loop_compile": {
+              "first_bytes": 2150133760,
+              "peak_bytes": 2236547072
+            },
+            "loop_execution": {
+              "first_bytes": 2236547072,
+              "peak_bytes": 2241392640
+            },
+            "done": {
+              "first_bytes": 2237677568,
+              "peak_bytes": 2272489472
+            }
+          },
+          "worker_wall_seconds": 31.56437057792209
+        },
+        "current": {
+          "case": "mixed",
+          "operation": "forward",
+          "mode": "vjp",
+          "implementation": "current",
+          "dofs": 136,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 8.88998960191384,
+          "loop_compile_seconds": 8.809109755093232,
+          "loop_us": 1993.13842,
+          "samples_us": [
+            1988.06141,
+            2001.3535200000001,
+            1998.8586,
+            1988.4256799999998,
+            1997.7208899999998,
+            1993.13842,
+            1981.18974
+          ],
+          "call_us": 2119.8011,
+          "call_samples_us": [
+            2141.291,
+            2119.8011,
+            2119.0546,
+            2119.924,
+            2147.5568,
+            2117.0607,
+            2111.2732
+          ],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 4376,
+            "temp_size_in_bytes": 6296936,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 6303488
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 4376,
+            "temp_size_in_bytes": 6571624,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 0,
+            "buffer_total_bytes": 6578176
+          },
+          "process_peak_rss_bytes": 2432274432,
+          "jax": "0.11.0",
+          "affinity": [
+            0
+          ],
+          "sampled_rss_by_stage": {
+            "startup": {
+              "first_bytes": 10887168,
+              "peak_bytes": 19107840
+            },
+            "setup": {
+              "first_bytes": 19107840,
+              "peak_bytes": 1603997696
+            },
+            "scalar_compile": {
+              "first_bytes": 1603997696,
+              "peak_bytes": 2374074368
+            },
+            "scalar_execution": {
+              "first_bytes": 2371723264,
+              "peak_bytes": 2380050432
+            },
+            "loop_compile": {
+              "first_bytes": 2379632640,
+              "peak_bytes": 2425311232
+            },
+            "loop_execution": {
+              "first_bytes": 2425311232,
+              "peak_bytes": 2432684032
+            },
+            "done": {
+              "first_bytes": 2426388480,
+              "peak_bytes": 2457104384
+            }
+          },
+          "worker_wall_seconds": 37.63548837089911
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.043679400347173214,
+            "relative_l2_error": 6.869263758834874e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.1778022677754052,
+            "relative_l2_error": 1.591641778136728e-08,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.890014615923974e-07,
+            "relative_l2_error": 4.665924947722373e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.05315995495766401,
+            "relative_l2_error": 1.0752607461028018e-08,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.10534371859830571,
+            "relative_l2_error": 1.1795084268988504e-08,
+            "passed": true
+          },
+          {
+            "max_abs_error": 4.519761160892699e-07,
+            "relative_l2_error": 6.311091272178002e-09,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.5519603050918702
+    }
+  ]
+}

@@ -218,3 +218,6 @@ and environment settings after the initial process stopped after three cases.
 
 Validation completed: **10 tests passed** in the prototype test module; Ruff
 lint and formatting checks passed for the implementation, tests and benchmark.
+
+For larger systems, memory measurements, and state JVP/VJP performance, see the
+[CPU memory and differentiation benchmark](gvs-recursive-ad-cpu.md).
