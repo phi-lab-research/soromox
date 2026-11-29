@@ -1,4 +1,4 @@
-"""Experimental JAX virtual-joint dynamics for the existing GVS serial model.
+"""Recursive JAX virtual-joint dynamics for the existing GVS serial model.
 
 Each Magnus cell is a virtual joint sharing its link's strain coordinates.
 Motion propagates forward; quadrature wrenches and their acceleration
@@ -353,7 +353,7 @@ def forward_dynamics(
     """Evaluate the standard GVS state derivative with recursive JAX dynamics.
 
     The state, inputs, passive forces, actuation and solve follow
-    ``GVS.forward_dynamics``. All execution in this prototype uses JAX.
+    ``GVS.forward_dynamics``. This convenience entry point selects JAX explicitly.
     """
     del t
     q, v, auxiliary = model.split_state(y)
@@ -380,3 +380,29 @@ def forward_dynamics(
     return jnp.concatenate(
         (model.configuration_derivative(q, v), a, jnp.zeros_like(auxiliary))
     )
+
+
+@eqx.filter_jit
+def coriolis_matrix(model: GVS, q: Array, v: Array) -> Array:
+    """Return the existing matrix convention using recursive wrench projection.
+
+    Forward dynamics uses the contracted force directly. The explicit matrix
+    query also needs the time derivative of the body Jacobian; obtain it by a
+    directional derivative of the same forward motion sweep.
+    """
+    if model.floating_base:
+        return 0.5 * jax.jacfwd(lambda vi: _terms(model, q, vi)[1])(v)
+    nodes, initial, _ = _prepare(model, q, v)
+    jacobians, velocity, _, _ = _motion(nodes, initial)
+
+    def body_jacobians(qi):
+        ni, ii, _ = _prepare(model, qi, v)
+        return _motion(ni, ii)[0]
+
+    derivative = jax.jvp(body_jacobians, (q,), (v,))[1]
+    momentum = spatial_mass_action(nodes.inertias, jacobians)
+    coadjoint_columns = jax.vmap(se3.coadjoint_action, in_axes=(None, 1), out_axes=1)
+    own = spatial_mass_action(nodes.inertias, derivative) + jax.vmap(coadjoint_columns)(
+        velocity, momentum
+    )
+    return _backward(model, nodes, own, initial[0])

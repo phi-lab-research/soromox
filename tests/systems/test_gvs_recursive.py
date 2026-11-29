@@ -10,10 +10,28 @@ import pytest
 from numpy.testing import assert_allclose
 
 from soromox.systems import GVS, GVSSegment, JointSpec, LinkSpec, StrainBasisSpec
-from soromox.systems.components.inertia import spatial_inertia
+from soromox.systems.components.inertia import spatial_inertia, spatial_mass_action
 from soromox.systems.gvs import recursive
+from soromox.utils.lie_algebra import se3
 
 jax.config.update("jax_enable_x64", True)
+
+
+@eqx.filter_jit
+def quadrature_reference(model, q, v):
+    """Direct quadrature projection, independent of the backward force sweep."""
+    nodes, initial, _ = recursive._prepare(model, q, v)
+    j, velocity, bias, gravity = recursive._motion(nodes, initial)
+    ij = spatial_mass_action(nodes.inertias, j)
+    force = spatial_mass_action(nodes.inertias, bias) + jax.vmap(se3.coadjoint_action)(
+        velocity, spatial_mass_action(nodes.inertias, velocity)
+    )
+    gravity_force = -spatial_mass_action(nodes.inertias, gravity)
+    return (
+        jnp.einsum("nki,nkj->ij", j, ij),
+        jnp.einsum("nki,nk->i", j, force),
+        jnp.einsum("nki,nk->i", j, gravity_force),
+    )
 
 
 def varied_model(floating=False, full=False, scaled=True):
@@ -107,7 +125,7 @@ def test_recursive_general_models(floating, full, scaled):
             jnp.zeros_like(v),
         ),
     ):
-        expected = model.dynamics_terms(qi, vi, backend="jax")
+        expected = quadrature_reference(model, qi, vi)
         actual = recursive.dynamics_terms(model, qi, vi)
         for a, b in zip(actual, expected, strict=True):
             assert_allclose(a, b, rtol=2.0e-9, atol=2.0e-11)
@@ -116,6 +134,16 @@ def test_recursive_general_models(floating, full, scaled):
         assert_allclose(
             recursive.inverse_dynamics(model, qi, vi, acceleration),
             expected[0] @ acceleration + expected[1] + expected[2],
+            rtol=2.0e-9,
+            atol=2.0e-11,
+        )
+
+        assert_allclose(
+            model.inverse_dynamics(qi, vi, acceleration),
+            expected[0] @ acceleration
+            + expected[1]
+            + expected[2]
+            + model.passive_force(qi, vi),
             rtol=2.0e-9,
             atol=2.0e-11,
         )
@@ -166,7 +194,7 @@ def test_jvp_vjp_batch_and_parameter_updates():
     q, v = state(model)
 
     def current(q, v):
-        return model.dynamics_terms(q, v, backend="jax")
+        return quadrature_reference(model, q, v)
 
     def proposed(q, v):
         return recursive.dynamics_terms(model, q, v)

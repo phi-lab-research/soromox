@@ -358,16 +358,17 @@ class GVSPipelineShapes:
 
         Returns:
             Mapping from public persistent-chain output argument names to array
-            shapes. The first eight arrays are caller-owned ping-pong workspace;
+            shapes. The first four arrays store node history; the next four are scratch;
             the last three are the public dynamics results.
         """
 
         rows = self.batch_size * 6
+        history_rows = rows * (self.num_segments * (self.num_cells + 1) + 1)
         return {
-            "jacobian_first": (rows, self.num_dofs),
-            "jacobian_dot_qd_first": (rows, 1),
-            "velocity_first": (rows, 1),
-            "gravity_first": (rows, 1),
+            "jacobian_first": (history_rows, self.num_dofs),
+            "jacobian_dot_qd_first": (history_rows, 1),
+            "velocity_first": (history_rows, 1),
+            "gravity_first": (history_rows, 1),
             "jacobian_second": (rows, self.num_dofs),
             "jacobian_dot_qd_second": (rows, 1),
             "velocity_second": (rows, 1),

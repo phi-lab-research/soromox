@@ -1,4 +1,9 @@
-# Recursive JAX GVS prototype
+# Recursive JAX GVS formulation
+
+The recursive assembly is now the production default for both JAX and Warp.
+The measurements below describe the original JAX prototype; see the
+[production migration and benchmarks](gvs-recursive-production.md) for the
+current public API results and Warp implementation.
 
 This prototype implements the virtual-joint forward/backward dynamics formulation
 used by SoRoSim++ in JAX, using the existing SoRoMoX GVS model and Lie operators.

@@ -231,6 +231,15 @@ def measure_case(name, iterations, repeats, scan_unroll=1, operation="terms"):
 
 
 def main():
+    # Historical prototype comparisons require the original production path.
+    from soromox.systems import GVS
+
+    if not hasattr(GVS, "_assemble_dynamics_terms_impl"):
+        raise RuntimeError(
+            "This historical prototype harness would compare the recursive path "
+            "to itself after migration. Use benchmark_gvs_production.py with "
+            "--baseline-root pointing to an extracted previous revision."
+        )
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
     parser.add_argument("--iterations", type=int, default=200)

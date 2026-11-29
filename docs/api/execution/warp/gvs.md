@@ -33,6 +33,22 @@ alive throughout CUDA graph use. Updating array contents preserves the binding;
 replacing an allocation requires rebinding the field and recapturing graphs that
 use the old allocation.
 
+## Recursive dynamics workspaces
+
+The dynamics kernels propagate body motion forward and composite wrenches
+backward. Both homogeneous and packed entry points, including fused actuation,
+use this assembly. The output matrix is dense and uses the existing dense solve.
+
+Allocate buffers with `GVSPipelineShapes.chain_outputs()` or
+`GVSFloatingPipelineShapes.chain_outputs()`. The four `*_first` buffers now hold
+node history with `6 * E * (S * (C + 1) + 1)` rows, where `C` is the padded
+number of Magnus cells per segment. The four `*_second` buffers retain `6 * E`
+rows. Jacobian buffers have `D` columns and vector buffers have one column.
+The reverse sweep reuses the first buffers for transported composite forces.
+Native clients using the former six-row-per-world allocation must reallocate
+these buffers and recapture CUDA graphs. Struct fields and launch signatures
+are retained; unused upper-triangle index inputs remain for compatibility.
+
 ## Linear-threadlike actuation
 
 `GVSThreadlikeOperands.from_model(robot)` exposes the ordered built-in linear

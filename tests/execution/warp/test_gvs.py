@@ -318,3 +318,24 @@ def test_gvs_public_dynamics_apis_match_jax_on_gpu(
     q, qd, y = state_batch(jax_model)
 
     assert_backend_equivalence(jax_model, warp_model, q, qd, y)
+
+
+def test_recursive_native_history_allocation_contract():
+    """Reject legacy ping-pong allocations before a native launch can overrun."""
+    pytest.importorskip("warp")
+    from types import SimpleNamespace
+
+    from soromox.execution.warp.gvs.recursive import validate_history_shapes
+
+    def array(*shape):
+        return SimpleNamespace(shape=shape)
+
+    # Two environments, three segments, eight cells per segment, 24 DOFs.
+    operators = (array(36, 6), array(288, 6), array(2, 24))
+    validate_history_shapes(
+        *operators, array(336, 24), *(array(336, 1) for _ in range(3))
+    )
+    with pytest.raises(ValueError, match="node-history"):
+        validate_history_shapes(
+            *operators, array(12, 24), *(array(12, 1) for _ in range(3))
+        )
