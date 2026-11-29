@@ -1,0 +1,61 @@
+{
+  "dofs": 576,
+  "float64": true,
+  "cpu_core": 2,
+  "source_sha256": {
+    "previous": {
+      "src/soromox/systems/gvs/core.py": "fb8d41e03e2c2a39db0b8a74e3d7bf2f95cf4fb6bf9ce2a189bd9db36b14efc5",
+      "src/soromox/systems/gvs/recursive.py": "b45695fafad2352b31756277e73d83210efe6c03b48b10d665557772b2935979"
+    },
+    "recursive": {
+      "src/soromox/systems/gvs/core.py": "da54ba3d988e1a39cbbb35ea8a103cc4c0f19c7896d37b9703744186cc0702c7",
+      "src/soromox/systems/gvs/recursive.py": "32bce1465c53b9f7de141e0fe2916d9c60564971b49edbd33a5a384d3ba95935"
+    }
+  },
+  "results": [
+    {
+      "state_scale": 1.0,
+      "mass_condition_number_2": 185729553466.5059,
+      "coefficient_relative_errors": {
+        "m": 1.007428297268911e-15,
+        "rhs": 1.3008860982223783e-15,
+        "dm": 1.472437004479238e-15,
+        "drhs": 8.538217225456649e-16
+      },
+      "implementations": {
+        "previous": {
+          "scaled_primal_residual": 7.551401769100193e-18,
+          "scaled_tangent_residual": 1.4591243942227372e-16,
+          "relative_jvp_vjp_duality_error": 1.5640023333091488e-07
+        },
+        "recursive": {
+          "scaled_primal_residual": 1.533390668972819e-17,
+          "scaled_tangent_residual": 2.869968613171797e-16,
+          "relative_jvp_vjp_duality_error": 4.021068162192525e-07
+        }
+      }
+    },
+    {
+      "state_scale": 0.7,
+      "mass_condition_number_2": 185866157430.68036,
+      "coefficient_relative_errors": {
+        "m": 8.616625227272134e-16,
+        "rhs": 8.57877503725838e-16,
+        "dm": 1.3808726991854702e-15,
+        "drhs": 1.3572663920297325e-15
+      },
+      "implementations": {
+        "previous": {
+          "scaled_primal_residual": 4.92552488867877e-18,
+          "scaled_tangent_residual": 6.011885822180553e-17,
+          "relative_jvp_vjp_duality_error": 3.363330281886702e-07
+        },
+        "recursive": {
+          "scaled_primal_residual": 7.81947204768013e-18,
+          "scaled_tangent_residual": 3.1610552742762935e-16,
+          "relative_jvp_vjp_duality_error": 3.630636776944015e-07
+        }
+      }
+    }
+  ]
+}

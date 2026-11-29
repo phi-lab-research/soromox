@@ -1,0 +1,28 @@
+Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
+60.3,8187104,10,818710.4,818573.0,817757,819709,613.5,_make_homogeneous_persistent_chain_kernel__locals__homogeneous_persistent_chain_kernel_acc620be_cuda_kernel_forward
+17.2,2334712,10,233471.2,233424.0,233151,233823,243.7,"void getrf_panel<double, double, (int)4, (int)4, (int)3, (int)3, (int)4, (bool)1>(int, T1 *const *, int, int *, int *, int)"
+9.4,1281083,20,64054.2,64032.0,39647,88544,25020.7,"void batch_trsm_left_kernel<double, (int)64, (int)4, (int)3, (bool)0, (bool)0, (bool)1>(cublasTrsmBatchParams2<T1>, T1, const T1 *, int)"
+4.3,580190,10,58019.0,58016.0,57983,58080,32.0,homogeneous_cooperative_cell_terms_kernel_88bf141e_cuda_kernel_forward
+2.6,347198,20,17359.9,17375.5,8480,26240,9054.8,"void batch_trsm_left_kernel<double, (int)64, (int)4, (int)3, (bool)0, (bool)0, (bool)0>(cublasTrsmBatchParams2<T1>, T1, const T1 *, int)"
+2.0,270144,10,27014.4,27008.0,26688,27360,324.5,"jax::cuda::<unnamed>::LuPivotsToPermutationKernel(const int *, int *, long, int, int)"
+1.5,208800,10,20880.0,20880.0,20864,20896,16.9,homogeneous_cooperative_joint_terms_kernel_f663c45a_cuda_kernel_forward
+0.8,110464,20,5523.2,5504.0,5472,5696,50.2,gemm_fusion_dot_8
+0.3,38816,40,970.4,960.0,928,1024,31.9,"void offsetPointerArray_kernel<double>(T1 **, const T1 **, int, int, int, T1 **, const T1 **, int, int, int, T1 **, const T1 **, int, int, int, int, int)"
+0.3,37536,20,1876.8,1888.0,1792,1952,66.7,"std::enable_if<!T7, void>::type internal::gemvx::kernel<int, int, double, double, double, double, (bool)0, (bool)1, (bool)0, (bool)0, (int)6, (bool)0, cublasGemvParamsEx<int, cublasGemvTensorBatched<const double>, cublasGemvTensorBatched<const double>, cublasGemvTensorBatched<double>, double>>(T13)"
+0.2,25888,40,647.2,640.0,608,704,22.3,"stream_executor::cuda::<unnamed>::MakeBatchPointers(char *, unsigned long, unsigned long, void **)"
+0.2,25375,10,2537.5,2528.0,2527,2560,15.5,loop_select_fusion
+0.2,22336,10,2233.6,2224.0,2208,2272,29.4,wrapped_transpose
+0.1,18496,20,924.8,912.0,864,1056,65.6,wrapped_gather
+0.1,13376,10,1337.6,1344.0,1312,1344,13.5,loop_multiply_fusion
+0.1,10400,10,1040.0,1040.0,1024,1056,16.9,loop_gather_fusion
+0.1,8512,10,851.2,864.0,832,864,16.5,input_concatenate_fusion
+0.1,7903,10,790.3,783.5,768,832,26.3,loop_add_fusion_1
+0.1,7680,10,768.0,768.0,736,800,15.1,"jax::cuda::<unnamed>::MakeBatchPointersAsyncKernel(char *, void **, long, long)"
+0.1,7391,10,739.1,736.0,735,768,10.2,loop_add_fusion
+0.0,6556,10,655.6,656.0,639,672,17.3,loop_add_fusion_2
+0.0,6432,10,643.2,640.0,640,672,10.1,loop_subtract_fusion
+0.0,5248,10,524.8,512.0,512,544,16.5,loop_broadcast_fusion_2
+0.0,5118,10,511.8,512.0,511,512,0.4,loop_broadcast_fusion
+0.0,5024,10,502.4,512.0,480,512,15.5,loop_broadcast_fusion_1
+0.0,864,1,864.0,864.0,864,864,0.0,loop_broadcast_fusion_3
+
