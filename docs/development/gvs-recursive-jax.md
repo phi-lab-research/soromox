@@ -221,3 +221,6 @@ lint and formatting checks passed for the implementation, tests and benchmark.
 
 For larger systems, memory measurements, and state JVP/VJP performance, see the
 [CPU memory and differentiation benchmark](gvs-recursive-ad-cpu.md).
+
+For batched GPU forward dynamics, see the
+[RTX 5090 benchmark](gvs-recursive-gpu.md).

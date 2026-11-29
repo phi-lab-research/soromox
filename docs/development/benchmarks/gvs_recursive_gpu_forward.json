@@ -1,0 +1,2733 @@
+{
+  "environment": {
+    "revision": "5fc0e5fd298c02d47081914b9d7cfebe2d7d7602",
+    "source_sha256": {
+      "src/soromox/systems/gvs/core.py": "fb8d41e03e2c2a39db0b8a74e3d7bf2f95cf4fb6bf9ce2a189bd9db36b14efc5",
+      "src/soromox/systems/gvs/recursive.py": "b45695fafad2352b31756277e73d83210efe6c03b48b10d665557772b2935979",
+      "tools/benchmarks/benchmark_gvs_recursive.py": "0a3cf3689226043178002a002f1f838124613a6bc662142503f31ce6f8677f59",
+      "tools/benchmarks/benchmark_gvs_recursive_gpu.py": "0e579bf37d09b0d4c68b3a8f860734c0a8493ae92be32d6ba28e36eb507227f0"
+    },
+    "python": "3.12.13",
+    "gpu_name": "NVIDIA GeForce RTX 5090",
+    "driver": "595.99.02",
+    "gpu_total_mib": 32607.0,
+    "float64": true,
+    "iterations": 10,
+    "repeats": 9,
+    "buffer_limit_gib": 11,
+    "environment_variables": {
+      "JAX_PLATFORMS": "cuda",
+      "CUDA_VISIBLE_DEVICES": "0",
+      "XLA_FLAGS": "",
+      "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+      "XLA_PYTHON_CLIENT_MEM_FRACTION": "0.40"
+    },
+    "persistent_compilation_cache": false
+  },
+  "results": [
+    {
+      "case": "three_links",
+      "batch_size": 1,
+      "dofs": 54,
+      "segments": 3,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "current": {
+          "compile_seconds": 3.185609756037593,
+          "loop_compile_seconds": 1.164859376847744,
+          "batch_memory": {
+            "argument_size_in_bytes": 864,
+            "output_size_in_bytes": 864,
+            "temp_size_in_bytes": 182984,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 184712
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 864,
+            "output_size_in_bytes": 864,
+            "temp_size_in_bytes": 184008,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 185736
+          },
+          "status": "ok",
+          "batch_ms": 1.8521044,
+          "us_per_environment": 1852.1044,
+          "environments_per_second": 539.9263670017738,
+          "samples_batch_ms": [
+            1.8521044,
+            1.7285627,
+            1.3533276,
+            2.055845,
+            1.4638815,
+            1.9403165,
+            1.6164366000000001,
+            1.9338196,
+            2.0434019
+          ],
+          "batch_ms_p25": 1.6164366000000001,
+          "batch_ms_p75": 1.9403165,
+          "synchronous_api_batch_ms": 3.1095524,
+          "api_samples_batch_ms": [
+            2.2067356,
+            3.4823306,
+            3.4510544,
+            3.0551064,
+            3.1095524,
+            1.7077086000000001,
+            3.7139452000000004,
+            1.6810733999999998,
+            3.7732556
+          ]
+        },
+        "recursive": {
+          "compile_seconds": 1.1886232760734856,
+          "loop_compile_seconds": 0.8747046398930252,
+          "batch_memory": {
+            "argument_size_in_bytes": 864,
+            "output_size_in_bytes": 864,
+            "temp_size_in_bytes": 33650792,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 33652520
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 864,
+            "output_size_in_bytes": 864,
+            "temp_size_in_bytes": 33651560,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 33653288
+          },
+          "status": "ok",
+          "batch_ms": 1.8037252,
+          "us_per_environment": 1803.7251999999999,
+          "environments_per_second": 554.408177032732,
+          "samples_batch_ms": [
+            1.9647738000000001,
+            1.6585208999999999,
+            1.8037252,
+            1.0579855,
+            1.9908341,
+            1.5751846,
+            1.9738968000000001,
+            1.7665468,
+            1.9548793999999998
+          ],
+          "batch_ms_p25": 1.6585208999999999,
+          "batch_ms_p75": 1.9647738000000001,
+          "synchronous_api_batch_ms": 2.7606266,
+          "api_samples_batch_ms": [
+            3.6555076,
+            2.47603,
+            2.6318284,
+            3.3821944,
+            2.7606266,
+            3.7925626,
+            1.8985376,
+            3.044871,
+            1.4401416
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 8.75584311864635e-12,
+            "median_relative_l2_error": 8.75584311864635e-12,
+            "max_abs_error": 1.47232785820961e-05,
+            "worst_row": 0,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 6.0131666422937814e-12,
+            "median_relative_l2_error": 6.0131666422937814e-12,
+            "max_abs_error": 9.922543540596962e-06,
+            "worst_row": 0,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13944",
+        "memory.free": "18159",
+        "utilization.gpu": "94",
+        "utilization.memory": "1",
+        "temperature.gpu": "42",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13944",
+        "memory.free": "18159",
+        "utilization.gpu": "98",
+        "utilization.memory": "1",
+        "temperature.gpu": "42",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.026821824078302,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "94",
+        "utilization.memory": "1",
+        "temperature.gpu": "42",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "92",
+        "utilization.memory": "1",
+        "temperature.gpu": "42",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 27.485762953059748
+    },
+    {
+      "case": "three_links",
+      "batch_size": 64,
+      "dofs": 54,
+      "segments": 3,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "recursive": {
+          "compile_seconds": 2.8335086291190237,
+          "loop_compile_seconds": 0.5599694908596575,
+          "batch_memory": {
+            "argument_size_in_bytes": 55296,
+            "output_size_in_bytes": 55296,
+            "temp_size_in_bytes": 38744424,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 38855016
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 55296,
+            "output_size_in_bytes": 55296,
+            "temp_size_in_bytes": 38811496,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 38922088
+          },
+          "status": "ok",
+          "batch_ms": 2.4791059,
+          "us_per_environment": 38.7360296875,
+          "environments_per_second": 25815.75881853212,
+          "samples_batch_ms": [
+            2.5428102000000004,
+            2.0874704,
+            2.3384016,
+            2.5351754,
+            1.7612207,
+            2.5759502000000003,
+            2.4791059,
+            2.3775226000000003,
+            2.4900748
+          ],
+          "batch_ms_p25": 2.3384016,
+          "batch_ms_p75": 2.5351754,
+          "synchronous_api_batch_ms": 3.3420202000000003,
+          "api_samples_batch_ms": [
+            2.5784418,
+            3.6148486,
+            3.9789246,
+            2.5520156000000003,
+            3.9728662000000003,
+            2.6473598,
+            3.3420202000000003,
+            2.382706,
+            3.9771
+          ]
+        },
+        "current": {
+          "compile_seconds": 3.3316352430265397,
+          "loop_compile_seconds": 1.0675906660035253,
+          "batch_memory": {
+            "argument_size_in_bytes": 55296,
+            "output_size_in_bytes": 55296,
+            "temp_size_in_bytes": 39563976,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 39674568
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 55296,
+            "output_size_in_bytes": 55296,
+            "temp_size_in_bytes": 39729864,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 39840456
+          },
+          "status": "ok",
+          "batch_ms": 3.337447,
+          "us_per_environment": 52.147609375,
+          "environments_per_second": 19176.334485611307,
+          "samples_batch_ms": [
+            3.983351,
+            3.7963567,
+            3.5125431000000003,
+            2.7233699,
+            3.2966089,
+            2.8665069,
+            3.4495763999999998,
+            3.337447,
+            3.1790214
+          ],
+          "batch_ms_p25": 3.1790214,
+          "batch_ms_p75": 3.5125431000000003,
+          "synchronous_api_batch_ms": 4.108784,
+          "api_samples_batch_ms": [
+            3.10242,
+            4.2469184,
+            4.31694,
+            3.71433,
+            4.108784,
+            4.6324216,
+            4.4086882,
+            3.768906,
+            3.7174176
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 1.201480846268133e-11,
+            "median_relative_l2_error": 5.246525734439522e-12,
+            "max_abs_error": 2.3778527975082397e-05,
+            "worst_row": 31,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 1.4219166567156984e-11,
+            "median_relative_l2_error": 5.639861246418214e-12,
+            "max_abs_error": 3.310292959213257e-05,
+            "worst_row": 16,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13914",
+        "memory.free": "18189",
+        "utilization.gpu": "97",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13914",
+        "memory.free": "18189",
+        "utilization.gpu": "98",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.3462301065880244,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "92",
+        "utilization.memory": "1",
+        "temperature.gpu": "42",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "91",
+        "utilization.memory": "1",
+        "temperature.gpu": "42",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 29.636484991991892
+    },
+    {
+      "case": "three_links",
+      "batch_size": 256,
+      "dofs": 54,
+      "segments": 3,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "current": {
+          "compile_seconds": 3.6661675728391856,
+          "loop_compile_seconds": 1.0353543690871447,
+          "batch_memory": {
+            "argument_size_in_bytes": 221184,
+            "output_size_in_bytes": 221184,
+            "temp_size_in_bytes": 69993928,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 70436296
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 221184,
+            "output_size_in_bytes": 221184,
+            "temp_size_in_bytes": 70656712,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 71099080
+          },
+          "status": "ok",
+          "batch_ms": 4.573234,
+          "us_per_environment": 17.8641953125,
+          "environments_per_second": 55977.89223118694,
+          "samples_batch_ms": [
+            4.2770169000000005,
+            5.2397307,
+            4.867856,
+            4.674023900000001,
+            4.5218957,
+            4.709516900000001,
+            4.0487959,
+            4.573234,
+            4.3406275
+          ],
+          "batch_ms_p25": 4.3406275,
+          "batch_ms_p75": 4.709516900000001,
+          "synchronous_api_batch_ms": 4.38968,
+          "api_samples_batch_ms": [
+            4.934381,
+            3.5098354,
+            3.7669357999999997,
+            3.9813182,
+            4.38968,
+            4.5978522,
+            4.9496984,
+            4.2877876,
+            5.140648
+          ]
+        },
+        "recursive": {
+          "compile_seconds": 2.0903927020262927,
+          "loop_compile_seconds": 0.6265540679451078,
+          "batch_memory": {
+            "argument_size_in_bytes": 221184,
+            "output_size_in_bytes": 221184,
+            "temp_size_in_bytes": 63472744,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 63915112
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 221184,
+            "output_size_in_bytes": 221184,
+            "temp_size_in_bytes": 63767656,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 64210024
+          },
+          "status": "ok",
+          "batch_ms": 4.2412257,
+          "us_per_environment": 16.567287890625,
+          "environments_per_second": 60359.90963649965,
+          "samples_batch_ms": [
+            4.4813912,
+            4.0533733,
+            4.6753323,
+            4.4754109,
+            4.3916272,
+            3.3867577,
+            4.2412257,
+            3.6781582999999998,
+            3.7388771000000003
+          ],
+          "batch_ms_p25": 3.7388771000000003,
+          "batch_ms_p75": 4.4754109,
+          "synchronous_api_batch_ms": 4.2101654,
+          "api_samples_batch_ms": [
+            4.340871,
+            3.6524466,
+            3.4634956,
+            4.2101654,
+            3.9100866,
+            5.0251134,
+            4.0925196,
+            4.9936514,
+            4.4040685999999996
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 1.3331688196619907e-11,
+            "median_relative_l2_error": 5.487876640065941e-12,
+            "max_abs_error": 2.633105032145977e-05,
+            "worst_row": 131,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 1.458063681111834e-11,
+            "median_relative_l2_error": 5.6684891399959954e-12,
+            "max_abs_error": 3.351760096848011e-05,
+            "worst_row": 238,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13912",
+        "memory.free": "18191",
+        "utilization.gpu": "97",
+        "utilization.memory": "3",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13912",
+        "memory.free": "18191",
+        "utilization.gpu": "99",
+        "utilization.memory": "3",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.0782812147912808,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "91",
+        "utilization.memory": "1",
+        "temperature.gpu": "42",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "92",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 28.285160009050742
+    },
+    {
+      "case": "three_links",
+      "batch_size": 1024,
+      "dofs": 54,
+      "segments": 3,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "recursive": {
+          "compile_seconds": 3.473533185897395,
+          "loop_compile_seconds": 0.6240346040576696,
+          "batch_memory": {
+            "argument_size_in_bytes": 884736,
+            "output_size_in_bytes": 884736,
+            "temp_size_in_bytes": 192817256,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 194586728
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 884736,
+            "output_size_in_bytes": 884736,
+            "temp_size_in_bytes": 193996904,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 195766376
+          },
+          "status": "ok",
+          "batch_ms": 13.2791578,
+          "us_per_environment": 12.9679275390625,
+          "environments_per_second": 77113.32415975959,
+          "samples_batch_ms": [
+            13.4307957,
+            13.2646355,
+            12.2022771,
+            12.4963717,
+            13.3633732,
+            13.2791578,
+            13.7038537,
+            14.166877,
+            11.823643
+          ],
+          "batch_ms_p25": 12.4963717,
+          "batch_ms_p75": 13.4307957,
+          "synchronous_api_batch_ms": 13.8525662,
+          "api_samples_batch_ms": [
+            13.2937714,
+            14.2937196,
+            13.0985188,
+            13.937041599999999,
+            13.8525662,
+            14.5732486,
+            13.7996744,
+            14.272374,
+            13.6007112
+          ]
+        },
+        "current": {
+          "compile_seconds": 3.7982528428547084,
+          "loop_compile_seconds": 1.0487585489172488,
+          "batch_memory": {
+            "argument_size_in_bytes": 884736,
+            "output_size_in_bytes": 884736,
+            "temp_size_in_bytes": 182227912,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 183997384
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 884736,
+            "output_size_in_bytes": 884736,
+            "temp_size_in_bytes": 183997384,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 185766856
+          },
+          "status": "ok",
+          "batch_ms": 15.3983583,
+          "us_per_environment": 15.03745927734375,
+          "environments_per_second": 66500.59571610307,
+          "samples_batch_ms": [
+            14.4944537,
+            15.3983583,
+            15.485990900000001,
+            15.3710743,
+            15.894727300000001,
+            14.592955199999999,
+            14.7360875,
+            15.819218300000001,
+            15.6625459
+          ],
+          "batch_ms_p25": 14.7360875,
+          "batch_ms_p75": 15.6625459,
+          "synchronous_api_batch_ms": 17.2731522,
+          "api_samples_batch_ms": [
+            17.1947804,
+            17.892073800000002,
+            18.156128199999998,
+            16.3223966,
+            17.4809612,
+            16.202897,
+            17.2731522,
+            16.273176199999998,
+            17.27601
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 1.6407918383736985e-11,
+            "median_relative_l2_error": 5.342730481318301e-12,
+            "max_abs_error": 3.385148011147976e-05,
+            "worst_row": 806,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 1.5446007468732125e-11,
+            "median_relative_l2_error": 5.456621163448268e-12,
+            "max_abs_error": 3.310292959213257e-05,
+            "worst_row": 537,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14170",
+        "memory.free": "17933",
+        "utilization.gpu": "100",
+        "utilization.memory": "7",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14170",
+        "memory.free": "17933",
+        "utilization.gpu": "100",
+        "utilization.memory": "6",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.1595884717929927,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "92",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "93",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 33.73999951896258
+    },
+    {
+      "case": "eight_links",
+      "batch_size": 1,
+      "dofs": 96,
+      "segments": 8,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "current": {
+          "compile_seconds": 2.1520574369933456,
+          "loop_compile_seconds": 1.1357733949553221,
+          "batch_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 1536,
+            "temp_size_in_bytes": 348360,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 351432
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 1536,
+            "temp_size_in_bytes": 349384,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 352456
+          },
+          "status": "ok",
+          "batch_ms": 3.5119651000000003,
+          "us_per_environment": 3511.9651000000003,
+          "environments_per_second": 284.74087057414096,
+          "samples_batch_ms": [
+            2.5657565,
+            3.8753718,
+            3.9834046,
+            2.684801,
+            3.5119651000000003,
+            2.9756907000000004,
+            3.5818401,
+            2.9998218,
+            3.5373264
+          ],
+          "batch_ms_p25": 2.9756907000000004,
+          "batch_ms_p75": 3.5818401,
+          "synchronous_api_batch_ms": 4.1043752,
+          "api_samples_batch_ms": [
+            4.5267568,
+            3.25421,
+            2.5177693999999997,
+            4.1043752,
+            2.6947356,
+            4.4447968,
+            4.3437968,
+            3.7637434,
+            4.401608599999999
+          ]
+        },
+        "recursive": {
+          "compile_seconds": 1.3856966339517385,
+          "loop_compile_seconds": 0.6968225359451026,
+          "batch_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 1536,
+            "temp_size_in_bytes": 33822312,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 33825384
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1536,
+            "output_size_in_bytes": 1536,
+            "temp_size_in_bytes": 33823080,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 33826152
+          },
+          "status": "ok",
+          "batch_ms": 2.9869919,
+          "us_per_environment": 2986.9919,
+          "environments_per_second": 334.7849721319967,
+          "samples_batch_ms": [
+            2.9860246,
+            2.4223511,
+            3.1392736,
+            2.9869919,
+            3.0897348,
+            3.3558001,
+            2.3237053999999997,
+            2.9250534,
+            3.3749912
+          ],
+          "batch_ms_p25": 2.9250534,
+          "batch_ms_p75": 3.1392736,
+          "synchronous_api_batch_ms": 3.958789,
+          "api_samples_batch_ms": [
+            4.39589,
+            3.6197714,
+            3.958789,
+            4.418517400000001,
+            2.9952417999999996,
+            3.9291392000000003,
+            4.220050400000001,
+            4.4574732,
+            2.5499454
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 9.738683705405569e-11,
+            "median_relative_l2_error": 9.738683705405569e-11,
+            "max_abs_error": 4.15458925999701e-05,
+            "worst_row": 0,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 2.4807462507786337e-10,
+            "median_relative_l2_error": 2.4807462507786337e-10,
+            "max_abs_error": 0.00013175403728382662,
+            "worst_row": 0,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13948",
+        "memory.free": "18155",
+        "utilization.gpu": "97",
+        "utilization.memory": "0",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13948",
+        "memory.free": "18155",
+        "utilization.gpu": "98",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.1757531381320452,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "93",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "93",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 30.07997261499986
+    },
+    {
+      "case": "eight_links",
+      "batch_size": 64,
+      "dofs": 96,
+      "segments": 8,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "recursive": {
+          "compile_seconds": 3.0601382460445166,
+          "loop_compile_seconds": 0.6012195439543575,
+          "batch_memory": {
+            "argument_size_in_bytes": 98304,
+            "output_size_in_bytes": 98304,
+            "temp_size_in_bytes": 43958632,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 44155240
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 98304,
+            "output_size_in_bytes": 98304,
+            "temp_size_in_bytes": 44084072,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 44280680
+          },
+          "status": "ok",
+          "batch_ms": 4.7794966,
+          "us_per_environment": 74.67963437499999,
+          "environments_per_second": 13390.531546774195,
+          "samples_batch_ms": [
+            4.1969344,
+            4.9884909,
+            4.4385300999999995,
+            4.8964223,
+            4.65746,
+            4.4931683,
+            5.2539016,
+            4.8886430999999995,
+            4.7794966
+          ],
+          "batch_ms_p25": 4.4931683,
+          "batch_ms_p75": 4.8964223,
+          "synchronous_api_batch_ms": 6.5016538,
+          "api_samples_batch_ms": [
+            6.7047774,
+            7.5354112,
+            5.2173438,
+            4.3627898,
+            6.9120564,
+            6.4800046,
+            5.0220582,
+            6.5016538,
+            7.3097094
+          ]
+        },
+        "current": {
+          "compile_seconds": 2.5395030120853335,
+          "loop_compile_seconds": 0.9994055910501629,
+          "batch_memory": {
+            "argument_size_in_bytes": 98304,
+            "output_size_in_bytes": 98304,
+            "temp_size_in_bytes": 43809480,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 44006088
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 98304,
+            "output_size_in_bytes": 98304,
+            "temp_size_in_bytes": 44104392,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 44301000
+          },
+          "status": "ok",
+          "batch_ms": 6.6970173,
+          "us_per_environment": 104.64089531249999,
+          "environments_per_second": 9556.493157035746,
+          "samples_batch_ms": [
+            6.780066,
+            7.0494771,
+            6.8253012,
+            6.6970173,
+            6.5682452,
+            5.940742599999999,
+            6.714978,
+            6.1774814000000005,
+            5.7248964
+          ],
+          "batch_ms_p25": 6.1774814000000005,
+          "batch_ms_p75": 6.780066,
+          "synchronous_api_batch_ms": 6.902097,
+          "api_samples_batch_ms": [
+            6.6502024,
+            6.5609492000000005,
+            6.221491400000001,
+            7.424265,
+            8.43827,
+            6.902097,
+            8.055542,
+            6.0176478,
+            8.646468800000001
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 2.877699768568569e-10,
+            "median_relative_l2_error": 1.6624107464062194e-10,
+            "max_abs_error": 0.00016659756511216983,
+            "worst_row": 24,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 2.70598463354823e-10,
+            "median_relative_l2_error": 1.491139527920099e-10,
+            "max_abs_error": 0.00016028861864469945,
+            "worst_row": 63,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13916",
+        "memory.free": "18187",
+        "utilization.gpu": "99",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13916",
+        "memory.free": "18187",
+        "utilization.gpu": "98",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.4011972097647272,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "93",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "91",
+        "utilization.memory": "2",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 32.60777347791009
+    },
+    {
+      "case": "eight_links",
+      "batch_size": 256,
+      "dofs": 96,
+      "segments": 8,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "current": {
+          "compile_seconds": 4.1135051308665425,
+          "loop_compile_seconds": 1.0685693558771163,
+          "batch_memory": {
+            "argument_size_in_bytes": 393216,
+            "output_size_in_bytes": 393216,
+            "temp_size_in_bytes": 101279688,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 102066120
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 393216,
+            "output_size_in_bytes": 393216,
+            "temp_size_in_bytes": 102066120,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 102852552
+          },
+          "status": "ok",
+          "batch_ms": 9.479215400000001,
+          "us_per_environment": 37.028185156250004,
+          "environments_per_second": 27006.454563739524,
+          "samples_batch_ms": [
+            9.4608542,
+            9.7599166,
+            9.928456599999999,
+            9.641934,
+            9.2480398,
+            9.4744061,
+            9.4976211,
+            9.479215400000001,
+            9.1799056
+          ],
+          "batch_ms_p25": 9.4608542,
+          "batch_ms_p75": 9.641934,
+          "synchronous_api_batch_ms": 11.547323,
+          "api_samples_batch_ms": [
+            12.2711228,
+            12.5391736,
+            11.272485,
+            11.547323,
+            11.516914,
+            10.494709199999999,
+            12.3900676,
+            11.4396088,
+            11.678383
+          ]
+        },
+        "recursive": {
+          "compile_seconds": 1.831552464980632,
+          "loop_compile_seconds": 0.6460591529030353,
+          "batch_memory": {
+            "argument_size_in_bytes": 393216,
+            "output_size_in_bytes": 393216,
+            "temp_size_in_bytes": 126009960,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 126796392
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 393216,
+            "output_size_in_bytes": 393216,
+            "temp_size_in_bytes": 126476904,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 127263336
+          },
+          "status": "ok",
+          "batch_ms": 8.2438006,
+          "us_per_environment": 32.20234609375,
+          "environments_per_second": 31053.638051361893,
+          "samples_batch_ms": [
+            8.513876199999999,
+            7.389752400000001,
+            8.8326779,
+            7.8908048,
+            8.0904191,
+            8.2785935,
+            8.2438006,
+            7.7351168,
+            8.584308400000001
+          ],
+          "batch_ms_p25": 7.8908048,
+          "batch_ms_p75": 8.513876199999999,
+          "synchronous_api_batch_ms": 9.0936586,
+          "api_samples_batch_ms": [
+            8.582670199999999,
+            9.1148972,
+            8.5428166,
+            8.5047406,
+            9.0640254,
+            9.0936586,
+            9.8242484,
+            9.847949199999999,
+            9.226456
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 3.0525930007668437e-10,
+            "median_relative_l2_error": 1.59786525025003e-10,
+            "max_abs_error": 0.00019041221821680665,
+            "worst_row": 97,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 3.1528229674882066e-10,
+            "median_relative_l2_error": 1.4851100961564511e-10,
+            "max_abs_error": 0.00018640754569787532,
+            "worst_row": 84,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13916",
+        "memory.free": "18187",
+        "utilization.gpu": "100",
+        "utilization.memory": "8",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13916",
+        "memory.free": "18187",
+        "utilization.gpu": "99",
+        "utilization.memory": "7",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.1498598595409988,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "91",
+        "utilization.memory": "2",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "91",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 34.27965489705093
+    },
+    {
+      "case": "eight_links",
+      "batch_size": 1024,
+      "dofs": 96,
+      "segments": 8,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "recursive": {
+          "compile_seconds": 3.1454886810388416,
+          "loop_compile_seconds": 0.6240398120135069,
+          "batch_memory": {
+            "argument_size_in_bytes": 1572864,
+            "output_size_in_bytes": 1572864,
+            "temp_size_in_bytes": 504014192,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 507159920
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1572864,
+            "output_size_in_bytes": 1572864,
+            "temp_size_in_bytes": 505881968,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 509027696
+          },
+          "status": "ok",
+          "batch_ms": 25.2421515,
+          "us_per_environment": 24.65053857421875,
+          "environments_per_second": 40567.06497463182,
+          "samples_batch_ms": [
+            24.781711899999998,
+            24.616816699999998,
+            25.8933743,
+            25.3404749,
+            25.8455403,
+            25.2421515,
+            24.543895600000003,
+            24.0325637,
+            25.3480476
+          ],
+          "batch_ms_p25": 24.616816699999998,
+          "batch_ms_p75": 25.3480476,
+          "synchronous_api_batch_ms": 26.1854272,
+          "api_samples_batch_ms": [
+            27.505179,
+            26.437697,
+            24.5758896,
+            25.9659844,
+            27.900686399999998,
+            26.148832199999998,
+            28.2833062,
+            24.3877492,
+            26.1854272
+          ]
+        },
+        "current": {
+          "compile_seconds": 3.317410542163998,
+          "loop_compile_seconds": 1.0473863170482218,
+          "batch_memory": {
+            "argument_size_in_bytes": 1572864,
+            "output_size_in_bytes": 1572864,
+            "temp_size_in_bytes": 348165576,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 351311304
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1572864,
+            "output_size_in_bytes": 1572864,
+            "temp_size_in_bytes": 351311304,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 354457032
+          },
+          "status": "ok",
+          "batch_ms": 31.7836725,
+          "us_per_environment": 31.03874267578125,
+          "environments_per_second": 32217.799878223635,
+          "samples_batch_ms": [
+            31.7664155,
+            32.5795802,
+            32.5687442,
+            31.8538422,
+            31.4809415,
+            32.636038,
+            31.6426464,
+            31.3512792,
+            31.7836725
+          ],
+          "batch_ms_p25": 31.6426464,
+          "batch_ms_p75": 32.5687442,
+          "synchronous_api_batch_ms": 32.3303926,
+          "api_samples_batch_ms": [
+            32.8991604,
+            31.724147600000002,
+            32.1596898,
+            32.3303926,
+            33.338433,
+            32.09856,
+            31.688076199999998,
+            32.9767462,
+            32.3495168
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 3.799443346182797e-10,
+            "median_relative_l2_error": 1.525550206117888e-10,
+            "max_abs_error": 0.0002590314543340355,
+            "worst_row": 119,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 3.786173182649439e-10,
+            "median_relative_l2_error": 1.497315343959838e-10,
+            "max_abs_error": 0.00025821372400969267,
+            "worst_row": 286,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14558",
+        "memory.free": "17545",
+        "utilization.gpu": "100",
+        "utilization.memory": "14",
+        "temperature.gpu": "45",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14558",
+        "memory.free": "17545",
+        "utilization.gpu": "100",
+        "utilization.memory": "15",
+        "temperature.gpu": "45",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.2591506908592955,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "91",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "92",
+        "utilization.memory": "1",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 41.84132051607594
+    },
+    {
+      "case": "mixed",
+      "batch_size": 1,
+      "dofs": 136,
+      "segments": 6,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "current": {
+          "compile_seconds": 4.493317432003096,
+          "loop_compile_seconds": 1.1556451229844242,
+          "batch_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 2176,
+            "temp_size_in_bytes": 740808,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 745160
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 2176,
+            "temp_size_in_bytes": 736200,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 740552
+          },
+          "status": "ok",
+          "batch_ms": 4.4057343,
+          "us_per_environment": 4405.7343,
+          "environments_per_second": 226.97691960225563,
+          "samples_batch_ms": [
+            4.5080703,
+            3.708864,
+            4.955802599999999,
+            4.3217457999999995,
+            4.3742035999999995,
+            4.5871533,
+            4.219553400000001,
+            4.4057343,
+            5.0416685999999995
+          ],
+          "batch_ms_p25": 4.3217457999999995,
+          "batch_ms_p75": 4.5871533,
+          "synchronous_api_batch_ms": 4.251123,
+          "api_samples_batch_ms": [
+            4.251123,
+            4.526666400000001,
+            3.1388226,
+            4.8126724,
+            3.8103782,
+            4.8918514,
+            4.559941599999999,
+            4.2164952,
+            3.7983388
+          ]
+        },
+        "recursive": {
+          "compile_seconds": 1.6377881879452616,
+          "loop_compile_seconds": 0.7909729301463813,
+          "batch_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 2176,
+            "temp_size_in_bytes": 34246504,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 34250856
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2176,
+            "output_size_in_bytes": 2176,
+            "temp_size_in_bytes": 34241896,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 34246248
+          },
+          "status": "ok",
+          "batch_ms": 4.338384400000001,
+          "us_per_environment": 4338.384400000001,
+          "environments_per_second": 230.500552233223,
+          "samples_batch_ms": [
+            4.5027849,
+            3.024703,
+            4.338384400000001,
+            4.3016375,
+            4.3293585,
+            4.6127633,
+            3.5359949,
+            4.722122,
+            4.3868293
+          ],
+          "batch_ms_p25": 4.3016375,
+          "batch_ms_p75": 4.5027849,
+          "synchronous_api_batch_ms": 4.2349442,
+          "api_samples_batch_ms": [
+            3.8701588,
+            4.4766732000000005,
+            4.2349442,
+            4.1262752,
+            3.550384,
+            4.0551234,
+            4.3007098,
+            4.3952444,
+            4.8282086
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 1.1084845078829485e-08,
+            "median_relative_l2_error": 1.1084845078829485e-08,
+            "max_abs_error": 0.09025694895535707,
+            "worst_row": 0,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 1.246994706469546e-08,
+            "median_relative_l2_error": 1.246994706469546e-08,
+            "max_abs_error": 0.10342227574437857,
+            "worst_row": 0,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14406",
+        "memory.free": "17698",
+        "utilization.gpu": "96",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14406",
+        "memory.free": "17698",
+        "utilization.gpu": "96",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.0155241891428521,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13087",
+        "memory.free": "19017",
+        "utilization.gpu": "92",
+        "utilization.memory": "1",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13672",
+        "memory.free": "18431",
+        "utilization.gpu": "93",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 39.000230001984164
+    },
+    {
+      "case": "mixed",
+      "batch_size": 64,
+      "dofs": 136,
+      "segments": 6,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "recursive": {
+          "compile_seconds": 3.9601064131129533,
+          "loop_compile_seconds": 0.8333726529963315,
+          "batch_memory": {
+            "argument_size_in_bytes": 139264,
+            "output_size_in_bytes": 139264,
+            "temp_size_in_bytes": 82173288,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 82451816
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 139264,
+            "output_size_in_bytes": 139264,
+            "temp_size_in_bytes": 81965672,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 82244200
+          },
+          "status": "ok",
+          "batch_ms": 7.748436,
+          "us_per_environment": 121.0693125,
+          "environments_per_second": 8259.731383210754,
+          "samples_batch_ms": [
+            7.2575487,
+            7.4958308,
+            7.8679185,
+            7.0238577,
+            6.69837,
+            7.8135086,
+            7.831948,
+            7.748436,
+            7.7620603
+          ],
+          "batch_ms_p25": 7.2575487,
+          "batch_ms_p75": 7.8135086,
+          "synchronous_api_batch_ms": 8.2141822,
+          "api_samples_batch_ms": [
+            8.7506694,
+            7.317967,
+            7.7658998,
+            8.8910078,
+            8.2141822,
+            7.7522954,
+            8.32429,
+            7.6149265999999995,
+            8.5283294
+          ]
+        },
+        "current": {
+          "compile_seconds": 4.423258391907439,
+          "loop_compile_seconds": 1.0947494031861424,
+          "batch_memory": {
+            "argument_size_in_bytes": 139264,
+            "output_size_in_bytes": 139264,
+            "temp_size_in_bytes": 49755592,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 50034120
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 139264,
+            "output_size_in_bytes": 139264,
+            "temp_size_in_bytes": 50005704,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 50284232
+          },
+          "status": "ok",
+          "batch_ms": 9.5925024,
+          "us_per_environment": 149.88285000000002,
+          "environments_per_second": 6671.877402918345,
+          "samples_batch_ms": [
+            9.5925024,
+            8.738303199999999,
+            9.8177601,
+            9.739637400000001,
+            9.5035114,
+            9.723721,
+            8.509028599999999,
+            9.5100358,
+            9.8179816
+          ],
+          "batch_ms_p25": 9.5035114,
+          "batch_ms_p75": 9.739637400000001,
+          "synchronous_api_batch_ms": 8.8241754,
+          "api_samples_batch_ms": [
+            9.1396462,
+            8.2696118,
+            9.220955199999999,
+            9.3149606,
+            8.7612806,
+            8.8241754,
+            10.004631400000001,
+            8.632001599999999,
+            8.3578146
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 3.192736352256086e-08,
+            "median_relative_l2_error": 1.2213700250277172e-08,
+            "max_abs_error": 0.27491877414286137,
+            "worst_row": 59,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 2.891167409027304e-08,
+            "median_relative_l2_error": 1.1270488831007692e-08,
+            "max_abs_error": 0.2460696455091238,
+            "worst_row": 4,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14700",
+        "memory.free": "17404",
+        "utilization.gpu": "97",
+        "utilization.memory": "1",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14700",
+        "memory.free": "17404",
+        "utilization.gpu": "98",
+        "utilization.memory": "3",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.23799207995007,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13672",
+        "memory.free": "18431",
+        "utilization.gpu": "93",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13870",
+        "memory.free": "18233",
+        "utilization.gpu": "95",
+        "utilization.memory": "1",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 43.856772236991674
+    },
+    {
+      "case": "mixed",
+      "batch_size": 256,
+      "dofs": 136,
+      "segments": 6,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "current": {
+          "compile_seconds": 5.597367983078584,
+          "loop_compile_seconds": 1.0758084519766271,
+          "batch_memory": {
+            "argument_size_in_bytes": 557056,
+            "output_size_in_bytes": 557056,
+            "temp_size_in_bytes": 190179528,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 191293640
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 557056,
+            "output_size_in_bytes": 557056,
+            "temp_size_in_bytes": 191179208,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 192293320
+          },
+          "status": "ok",
+          "batch_ms": 8.984660199999999,
+          "us_per_environment": 35.096328906249994,
+          "environments_per_second": 28493.008561414492,
+          "samples_batch_ms": [
+            8.984660199999999,
+            9.4580234,
+            8.6457725,
+            8.764418,
+            9.7697577,
+            8.4547833,
+            9.5626735,
+            8.3725568,
+            9.6346656
+          ],
+          "batch_ms_p25": 8.6457725,
+          "batch_ms_p75": 9.5626735,
+          "synchronous_api_batch_ms": 9.6592344,
+          "api_samples_batch_ms": [
+            10.116768800000001,
+            9.5163376,
+            9.6592344,
+            8.384856599999999,
+            10.09829,
+            8.725608,
+            10.3339578,
+            9.2492866,
+            10.9513986
+          ]
+        },
+        "recursive": {
+          "compile_seconds": 1.661558859050274,
+          "loop_compile_seconds": 0.8927414680365473,
+          "batch_memory": {
+            "argument_size_in_bytes": 557056,
+            "output_size_in_bytes": 557056,
+            "temp_size_in_bytes": 274371176,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 275485288
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 557056,
+            "output_size_in_bytes": 557056,
+            "temp_size_in_bytes": 274649960,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 275764072
+          },
+          "status": "ok",
+          "batch_ms": 8.1288898,
+          "us_per_environment": 31.75347578125,
+          "environments_per_second": 31492.615387651094,
+          "samples_batch_ms": [
+            8.1134558,
+            8.1288898,
+            8.2788542,
+            8.3297187,
+            7.8347608,
+            7.8623308,
+            8.2435515,
+            8.2863532,
+            7.7956704000000006
+          ],
+          "batch_ms_p25": 7.8623308,
+          "batch_ms_p75": 8.2788542,
+          "synchronous_api_batch_ms": 8.6587886,
+          "api_samples_batch_ms": [
+            8.2288804,
+            8.9934956,
+            8.6587886,
+            9.001308,
+            8.5741998,
+            9.0746466,
+            8.9953176,
+            7.209853799999999,
+            8.1215636
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 4.0595874560135584e-08,
+            "median_relative_l2_error": 1.1185793014479813e-08,
+            "max_abs_error": 0.3766229534521699,
+            "worst_row": 160,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 4.016944212581105e-08,
+            "median_relative_l2_error": 1.0719289040440755e-08,
+            "max_abs_error": 0.3800037782639265,
+            "worst_row": 125,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14614",
+        "memory.free": "17489",
+        "utilization.gpu": "94",
+        "utilization.memory": "14",
+        "temperature.gpu": "45",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14614",
+        "memory.free": "17489",
+        "utilization.gpu": "99",
+        "utilization.memory": "13",
+        "temperature.gpu": "46",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.1052751877630325,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13870",
+        "memory.free": "18233",
+        "utilization.gpu": "95",
+        "utilization.memory": "1",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13017",
+        "memory.free": "19087",
+        "utilization.gpu": "28",
+        "utilization.memory": "0",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 41.54147379216738
+    },
+    {
+      "case": "mixed",
+      "batch_size": 1024,
+      "dofs": 136,
+      "segments": 6,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "recursive": {
+          "compile_seconds": 4.957158293807879,
+          "loop_compile_seconds": 0.9112058309838176,
+          "batch_memory": {
+            "argument_size_in_bytes": 2228224,
+            "output_size_in_bytes": 2228224,
+            "temp_size_in_bytes": 899756912,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 904213360
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2228224,
+            "output_size_in_bytes": 2228224,
+            "temp_size_in_bytes": 897726064,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 902182512
+          },
+          "status": "ok",
+          "batch_ms": 27.0274394,
+          "us_per_environment": 26.3939837890625,
+          "environments_per_second": 37887.42192129381,
+          "samples_batch_ms": [
+            27.8582553,
+            27.264917699999998,
+            27.8352565,
+            27.866349800000002,
+            26.044159,
+            26.0269294,
+            25.1959155,
+            25.9707139,
+            27.0274394
+          ],
+          "batch_ms_p25": 26.0269294,
+          "batch_ms_p75": 27.8352565,
+          "synchronous_api_batch_ms": 26.7933374,
+          "api_samples_batch_ms": [
+            25.0424324,
+            23.3821276,
+            26.1331376,
+            26.7933374,
+            26.989656800000002,
+            29.2743128,
+            28.6687136,
+            27.2958,
+            25.4239744
+          ]
+        },
+        "current": {
+          "compile_seconds": 5.200747768161818,
+          "loop_compile_seconds": 1.1272530891001225,
+          "batch_memory": {
+            "argument_size_in_bytes": 2228224,
+            "output_size_in_bytes": 2228224,
+            "temp_size_in_bytes": 754324936,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 758781384
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2228224,
+            "output_size_in_bytes": 2228224,
+            "temp_size_in_bytes": 758322888,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 762779336
+          },
+          "status": "ok",
+          "batch_ms": 34.064504299999996,
+          "us_per_environment": 33.26611748046874,
+          "environments_per_second": 30060.61649926901,
+          "samples_batch_ms": [
+            36.601594,
+            35.471961,
+            34.064504299999996,
+            34.853909200000004,
+            33.6759466,
+            32.0206061,
+            33.632419899999995,
+            33.8186439,
+            35.3433902
+          ],
+          "batch_ms_p25": 33.6759466,
+          "batch_ms_p75": 35.3433902,
+          "synchronous_api_batch_ms": 34.488868200000006,
+          "api_samples_batch_ms": [
+            32.452218,
+            33.9302774,
+            34.488868200000006,
+            32.856704199999996,
+            36.923699799999994,
+            36.997688600000004,
+            35.833256799999994,
+            36.413874,
+            34.163161200000005
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 4.450416069683689e-08,
+            "median_relative_l2_error": 1.127377501934977e-08,
+            "max_abs_error": 0.42248308192938566,
+            "worst_row": 662,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 4.014850739076349e-08,
+            "median_relative_l2_error": 1.105822863450934e-08,
+            "max_abs_error": 0.37980691716074944,
+            "worst_row": 125,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "16548",
+        "memory.free": "15556",
+        "utilization.gpu": "100",
+        "utilization.memory": "24",
+        "temperature.gpu": "47",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "16548",
+        "memory.free": "15556",
+        "utilization.gpu": "99",
+        "utilization.memory": "26",
+        "temperature.gpu": "48",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.2603674286658468,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13017",
+        "memory.free": "19087",
+        "utilization.gpu": "28",
+        "utilization.memory": "0",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13798",
+        "memory.free": "18305",
+        "utilization.gpu": "22",
+        "utilization.memory": "0",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 49.39861132693477
+    },
+    {
+      "case": "long16",
+      "batch_size": 1,
+      "dofs": 288,
+      "segments": 16,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "current": {
+          "compile_seconds": 4.273986928863451,
+          "loop_compile_seconds": 1.1433524619787931,
+          "batch_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 4608,
+            "temp_size_in_bytes": 2209224,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 2218440
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 4608,
+            "temp_size_in_bytes": 2218440,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 2227656
+          },
+          "status": "ok",
+          "batch_ms": 9.743264,
+          "us_per_environment": 9743.264,
+          "environments_per_second": 102.63501019781461,
+          "samples_batch_ms": [
+            10.0522937,
+            9.4751963,
+            9.9464955,
+            9.743264,
+            8.6232228,
+            9.6401557,
+            10.1109817,
+            9.910865,
+            9.4371451
+          ],
+          "batch_ms_p25": 9.4751963,
+          "batch_ms_p75": 9.9464955,
+          "synchronous_api_batch_ms": 11.6422998,
+          "api_samples_batch_ms": [
+            10.0807156,
+            11.1415898,
+            11.9263338,
+            11.3764368,
+            12.121809,
+            11.6422998,
+            11.070356,
+            11.9619026,
+            11.804104
+          ]
+        },
+        "recursive": {
+          "compile_seconds": 1.2523812770377845,
+          "loop_compile_seconds": 0.8323962588328868,
+          "batch_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 4608,
+            "temp_size_in_bytes": 36190056,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 36199272
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4608,
+            "output_size_in_bytes": 4608,
+            "temp_size_in_bytes": 36192360,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 36201576
+          },
+          "status": "ok",
+          "batch_ms": 8.406415800000001,
+          "us_per_environment": 8406.4158,
+          "environments_per_second": 118.95676157251225,
+          "samples_batch_ms": [
+            8.433734,
+            9.009920699999999,
+            8.2544326,
+            8.2394328,
+            7.5364047,
+            8.406415800000001,
+            8.5555675,
+            9.0304214,
+            8.1598969
+          ],
+          "batch_ms_p25": 8.2394328,
+          "batch_ms_p75": 8.5555675,
+          "synchronous_api_batch_ms": 9.080171199999999,
+          "api_samples_batch_ms": [
+            8.581826,
+            9.178934400000001,
+            9.080171199999999,
+            8.7993884,
+            9.703911,
+            9.381951800000001,
+            8.1946816,
+            9.3223714,
+            7.8326402
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 2.556208530513688e-09,
+            "median_relative_l2_error": 2.556208530513688e-09,
+            "max_abs_error": 0.011920541524887085,
+            "worst_row": 0,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 1.9526793918642884e-09,
+            "median_relative_l2_error": 1.9526793918642884e-09,
+            "max_abs_error": 0.007991873484570533,
+            "worst_row": 0,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "15261",
+        "memory.free": "16843",
+        "utilization.gpu": "97",
+        "utilization.memory": "1",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "15261",
+        "memory.free": "16843",
+        "utilization.gpu": "98",
+        "utilization.memory": "1",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.159027132586042,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "13798",
+        "memory.free": "18305",
+        "utilization.gpu": "22",
+        "utilization.memory": "0",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14520",
+        "memory.free": "17584",
+        "utilization.gpu": "98",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 49.25203603389673
+    },
+    {
+      "case": "long16",
+      "batch_size": 64,
+      "dofs": 288,
+      "segments": 16,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "recursive": {
+          "compile_seconds": 3.5778554379940033,
+          "loop_compile_seconds": 0.6488283560611308,
+          "batch_memory": {
+            "argument_size_in_bytes": 294912,
+            "output_size_in_bytes": 294912,
+            "temp_size_in_bytes": 237437544,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 238027368
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 294912,
+            "output_size_in_bytes": 294912,
+            "temp_size_in_bytes": 237455976,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 238045800
+          },
+          "status": "ok",
+          "batch_ms": 18.567673399999997,
+          "us_per_environment": 290.11989687499994,
+          "environments_per_second": 3446.850804689402,
+          "samples_batch_ms": [
+            18.813343399999997,
+            19.160712699999998,
+            18.672674899999997,
+            21.8924871,
+            18.567673399999997,
+            16.4255974,
+            17.354863,
+            17.656149,
+            17.8502842
+          ],
+          "batch_ms_p25": 17.656149,
+          "batch_ms_p75": 18.813343399999997,
+          "synchronous_api_batch_ms": 20.3710716,
+          "api_samples_batch_ms": [
+            16.292499199999998,
+            14.8034254,
+            21.050615,
+            18.2643512,
+            22.4901598,
+            24.1564654,
+            20.3710716,
+            25.3238742,
+            20.219646
+          ]
+        },
+        "current": {
+          "compile_seconds": 4.295827481197193,
+          "loop_compile_seconds": 1.129777372116223,
+          "batch_memory": {
+            "argument_size_in_bytes": 294912,
+            "output_size_in_bytes": 294912,
+            "temp_size_in_bytes": 140165576,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 140755400
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 294912,
+            "output_size_in_bytes": 294912,
+            "temp_size_in_bytes": 140607944,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 141197768
+          },
+          "status": "ok",
+          "batch_ms": 26.3312089,
+          "us_per_environment": 411.4251390625,
+          "environments_per_second": 2430.575832771582,
+          "samples_batch_ms": [
+            22.667340399999997,
+            24.1999058,
+            26.102082399999997,
+            27.0303256,
+            27.7298172,
+            27.0262555,
+            25.1764774,
+            26.3312089,
+            26.521330300000002
+          ],
+          "batch_ms_p25": 25.1764774,
+          "batch_ms_p75": 27.0262555,
+          "synchronous_api_batch_ms": 25.446669,
+          "api_samples_batch_ms": [
+            29.8665546,
+            28.427442600000003,
+            24.949874,
+            20.301467600000002,
+            22.5870898,
+            29.5831388,
+            30.3602828,
+            24.8330754,
+            25.446669
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 4.521699373233375e-09,
+            "median_relative_l2_error": 2.8983061204890906e-09,
+            "max_abs_error": 0.024480864871293306,
+            "worst_row": 22,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 4.6995344942079e-09,
+            "median_relative_l2_error": 2.8571921378630895e-09,
+            "max_abs_error": 0.026226937770843506,
+            "worst_row": 2,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "15192",
+        "memory.free": "16912",
+        "utilization.gpu": "99",
+        "utilization.memory": "10",
+        "temperature.gpu": "45",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "15192",
+        "memory.free": "16912",
+        "utilization.gpu": "99",
+        "utilization.memory": "13",
+        "temperature.gpu": "46",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.4181210716470274,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14520",
+        "memory.free": "17584",
+        "utilization.gpu": "98",
+        "utilization.memory": "1",
+        "temperature.gpu": "43",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14094",
+        "memory.free": "18009",
+        "utilization.gpu": "74",
+        "utilization.memory": "1",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 67.8011347039137
+    },
+    {
+      "case": "long16",
+      "batch_size": 256,
+      "dofs": 288,
+      "segments": 16,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "current": {
+          "compile_seconds": 10.351372278062627,
+          "loop_compile_seconds": 1.1249953089281917,
+          "batch_memory": {
+            "argument_size_in_bytes": 1179648,
+            "output_size_in_bytes": 1179648,
+            "temp_size_in_bytes": 560609992,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 562969288
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1179648,
+            "output_size_in_bytes": 1179648,
+            "temp_size_in_bytes": 562379464,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 564738760
+          },
+          "status": "ok",
+          "batch_ms": 93.2780967,
+          "us_per_environment": 364.36756523437504,
+          "environments_per_second": 2744.4813847707933,
+          "samples_batch_ms": [
+            94.90181190000001,
+            92.6220706,
+            92.95166409999999,
+            92.3788115,
+            93.71347320000001,
+            94.65678240000001,
+            92.8675932,
+            97.068044,
+            93.2780967
+          ],
+          "batch_ms_p25": 92.8675932,
+          "batch_ms_p75": 94.65678240000001,
+          "synchronous_api_batch_ms": 94.9345038,
+          "api_samples_batch_ms": [
+            95.79042059999999,
+            93.192496,
+            98.2382288,
+            94.23398279999999,
+            92.999472,
+            93.68419159999999,
+            94.9345038,
+            95.6275556,
+            94.9362566
+          ]
+        },
+        "recursive": {
+          "compile_seconds": 5.001094080042094,
+          "loop_compile_seconds": 0.7127520490903407,
+          "batch_memory": {
+            "argument_size_in_bytes": 1179648,
+            "output_size_in_bytes": 1179648,
+            "temp_size_in_bytes": 949724264,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 952083560
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1179648,
+            "output_size_in_bytes": 1179648,
+            "temp_size_in_bytes": 949797992,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 952157288
+          },
+          "status": "ok",
+          "batch_ms": 55.0949995,
+          "us_per_environment": 215.214841796875,
+          "environments_per_second": 4646.519690049185,
+          "samples_batch_ms": [
+            53.972485799999994,
+            55.1982449,
+            53.9253811,
+            55.3301185,
+            54.572145299999995,
+            56.069754700000004,
+            55.0949995,
+            53.106437899999996,
+            56.793921
+          ],
+          "batch_ms_p25": 53.972485799999994,
+          "batch_ms_p75": 55.3301185,
+          "synchronous_api_batch_ms": 57.7032348,
+          "api_samples_batch_ms": [
+            55.3486696,
+            58.6046296,
+            55.972412399999996,
+            61.0673856,
+            57.7032348,
+            56.856822,
+            61.617582399999996,
+            57.4849806,
+            60.816925600000005
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 4.995626040712458e-09,
+            "median_relative_l2_error": 3.0358518172709073e-09,
+            "max_abs_error": 0.028670616913586855,
+            "worst_row": 151,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 5.333279271708437e-09,
+            "median_relative_l2_error": 3.115497280914488e-09,
+            "max_abs_error": 0.03380434960126877,
+            "worst_row": 196,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "17799",
+        "memory.free": "14305",
+        "utilization.gpu": "100",
+        "utilization.memory": "15",
+        "temperature.gpu": "47",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "19059",
+        "memory.free": "13045",
+        "utilization.gpu": "99",
+        "utilization.memory": "12",
+        "temperature.gpu": "48",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.6930410662768045,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14094",
+        "memory.free": "18009",
+        "utilization.gpu": "74",
+        "utilization.memory": "1",
+        "temperature.gpu": "44",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "16298",
+        "memory.free": "15806",
+        "utilization.gpu": "99",
+        "utilization.memory": "1",
+        "temperature.gpu": "46",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 79.58286251616664
+    },
+    {
+      "case": "long16",
+      "batch_size": 1024,
+      "dofs": 288,
+      "segments": 16,
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "device": "NVIDIA GeForce RTX 5090",
+      "implementations": {
+        "recursive": {
+          "compile_seconds": 5.990027222782373,
+          "loop_compile_seconds": 0.7080747690051794,
+          "batch_memory": {
+            "argument_size_in_bytes": 4718592,
+            "output_size_in_bytes": 4718592,
+            "temp_size_in_bytes": 3798869104,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 3808306288
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4718592,
+            "output_size_in_bytes": 4718592,
+            "temp_size_in_bytes": 3803882608,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 3813319792
+          },
+          "status": "ok",
+          "batch_ms": 130.1974291,
+          "us_per_environment": 127.14592685546874,
+          "environments_per_second": 7864.978648798835,
+          "samples_batch_ms": [
+            129.6311844,
+            132.515973,
+            132.0363366,
+            130.5426397,
+            128.9010328,
+            130.1974291,
+            128.5303249,
+            130.2737651,
+            129.6539151
+          ],
+          "batch_ms_p25": 129.6311844,
+          "batch_ms_p75": 130.5426397,
+          "synchronous_api_batch_ms": 130.0514258,
+          "api_samples_batch_ms": [
+            130.8217256,
+            130.677243,
+            130.0514258,
+            128.40789940000002,
+            131.9966456,
+            127.10451859999999,
+            129.3221894,
+            131.1095922,
+            128.250481
+          ]
+        },
+        "current": {
+          "compile_seconds": 9.062006383901462,
+          "loop_compile_seconds": 1.164941431954503,
+          "batch_memory": {
+            "argument_size_in_bytes": 4718592,
+            "output_size_in_bytes": 4718592,
+            "temp_size_in_bytes": 2242384328,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 2251821512
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4718592,
+            "output_size_in_bytes": 4718592,
+            "temp_size_in_bytes": 2251821512,
+            "alias_size_in_bytes": 0,
+            "buffer_total_bytes": 2261258696
+          },
+          "status": "ok",
+          "batch_ms": 241.707268,
+          "us_per_environment": 236.04225390625,
+          "environments_per_second": 4236.529618960403,
+          "samples_batch_ms": [
+            245.27768,
+            243.0202504,
+            241.91172930000002,
+            238.5612861,
+            241.707268,
+            242.03858630000002,
+            237.4664205,
+            237.0500555,
+            234.4504594
+          ],
+          "batch_ms_p25": 237.4664205,
+          "batch_ms_p75": 242.03858630000002,
+          "synchronous_api_batch_ms": 240.4573268,
+          "api_samples_batch_ms": [
+            232.72419159999998,
+            234.6983264,
+            240.4573268,
+            231.4868884,
+            233.654509,
+            244.69508159999998,
+            241.9361636,
+            246.7529612,
+            242.8041258
+          ]
+        }
+      },
+      "validation": {
+        "relative_l2_tolerance": 1e-07,
+        "absolute_rms_tolerance": 1e-10,
+        "endpoints": [
+          {
+            "max_relative_l2_error": 5.193129875675848e-09,
+            "median_relative_l2_error": 2.9630538884900155e-09,
+            "max_abs_error": 0.03109245211817324,
+            "worst_row": 663,
+            "failed_rows": 0
+          },
+          {
+            "max_relative_l2_error": 5.325032106403266e-09,
+            "median_relative_l2_error": 3.0193797745595217e-09,
+            "max_abs_error": 0.0337832544464618,
+            "worst_row": 196,
+            "failed_rows": 0
+          }
+        ],
+        "passed": true
+      },
+      "diagnostics": null,
+      "gpu_before_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "20942",
+        "memory.free": "11162",
+        "utilization.gpu": "100",
+        "utilization.memory": "30",
+        "temperature.gpu": "50",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_timing": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "20970",
+        "memory.free": "11134",
+        "utilization.gpu": "100",
+        "utilization.memory": "36",
+        "temperature.gpu": "53",
+        "driver_version": "595.99.02"
+      },
+      "speedup": 1.8564672871870096,
+      "gpu_before_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "16298",
+        "memory.free": "15806",
+        "utilization.gpu": "99",
+        "utilization.memory": "1",
+        "temperature.gpu": "46",
+        "driver_version": "595.99.02"
+      },
+      "gpu_after_worker": {
+        "name": "NVIDIA GeForce RTX 5090",
+        "memory.total": "32607",
+        "memory.used": "14096",
+        "memory.free": "18007",
+        "utilization.gpu": "32",
+        "utilization.memory": "1",
+        "temperature.gpu": "50",
+        "driver_version": "595.99.02"
+      },
+      "worker_wall_seconds": 123.60882386495359
+    }
+  ]
+}
