@@ -311,3 +311,30 @@ def test_invalid_shapes_and_unrolling():
         recursive.dynamics_terms(model, q[:-1], v)
     with pytest.raises(ValueError, match="positive integer"):
         recursive.dynamics_terms(model, q, v, scan_unroll=0)
+
+
+@pytest.mark.parametrize("analytical", [False, True])
+def test_public_inverse_dynamics_state_derivatives(analytical):
+    """The value-only public inverse sweep preserves both derivative modes."""
+    from soromox import custom_jvp_mode
+
+    model = small_model()
+    q, v = state(model)
+    a = 0.03 * jnp.cos(v)
+
+    def reference(q, v, a):
+        m, c, g = quadrature_reference(model, q, v)
+        return m @ a + c + g + model.passive_force(q, v)
+
+    point = (q, v, a)
+    direction = (jnp.cos(q), jnp.sin(v), jnp.cos(a))
+    with custom_jvp_mode(analytical):
+        expected = jax.jvp(reference, point, direction)
+        actual = jax.jvp(model.inverse_dynamics, point, direction)
+        for x, y in zip(actual, expected, strict=True):
+            assert_allclose(x, y, rtol=2e-8, atol=2e-10)
+        cotangent = jnp.sin(jnp.arange(v.size))
+        expected_vjp = jax.vjp(reference, *point)[1](cotangent)
+        actual_vjp = jax.vjp(model.inverse_dynamics, *point)[1](cotangent)
+        for x, y in zip(actual_vjp, expected_vjp, strict=True):
+            assert_allclose(x, y, rtol=2e-8, atol=2e-10)

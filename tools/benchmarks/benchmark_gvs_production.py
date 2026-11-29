@@ -295,7 +295,7 @@ def run_worker(args, case, operation, mode, implementation, directory):
     return record, output.with_suffix(".npz")
 
 
-def compare(left, right, operation):
+def compare(left, right, operation, *, batched=False):
     import numpy as np
 
     relative_tolerance = 1.0e-8 if operation == "terms" else 1.0e-7
@@ -304,19 +304,32 @@ def compare(left, right, operation):
         assert a.files == b.files
         for name in a.files:
             x, y = a[name], b[name]
-            difference = np.linalg.norm((x - y).ravel())
-            norm = np.linalg.norm(x.ravel())
-            tolerance = 1.0e-10 * np.sqrt(x.size) + relative_tolerance * norm
+            if batched:
+                x = x.reshape(x.shape[0], -1)
+                y = y.reshape(y.shape[0], -1)
+                difference = np.linalg.norm(x - y, axis=1)
+                norm = np.linalg.norm(x, axis=1)
+                size = x.shape[1]
+            else:
+                difference = np.linalg.norm((x - y).ravel())
+                norm = np.linalg.norm(x.ravel())
+                size = x.size
+            tolerance = 1.0e-10 * np.sqrt(size) + relative_tolerance * norm
             leaves.append(
                 {
                     "max_abs_error": float(np.max(np.abs(x - y))),
-                    "relative_l2_error": float(difference / max(norm, 1.0e-30)),
-                    "passed": bool(np.isfinite(difference) and difference <= tolerance),
+                    "relative_l2_error": float(
+                        np.max(difference / np.maximum(norm, 1.0e-30))
+                    ),
+                    "passed": bool(
+                        np.all(np.isfinite(difference) & (difference <= tolerance))
+                    ),
                 }
             )
     return {
         "passed": all(leaf["passed"] for leaf in leaves),
         "relative_l2_tolerance": relative_tolerance,
+        "per_environment": batched,
         "absolute_rms_tolerance": 1.0e-10,
         "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
         "leaves": leaves,
@@ -449,7 +462,10 @@ def main():
                             args, case, operation, mode, implementation, Path(temporary)
                         )
                     validation = compare(
-                        snapshots["current"], snapshots["recursive"], operation
+                        snapshots["current"],
+                        snapshots["recursive"],
+                        operation,
+                        batched=args.device == "gpu",
                     )
                     result = {
                         **key,
