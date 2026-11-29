@@ -28,7 +28,14 @@ def main():
     import numpy as np
     from benchmark_gvs_recursive import CASES, make_model, state
 
+    from soromox.systems import GVS
     from soromox.systems.gvs import recursive
+
+    if not hasattr(GVS, "_assemble_dynamics_terms_impl"):
+        raise RuntimeError(
+            "This historical diagnostic requires the pre-migration source tree. "
+            "Use check_gvs_production_conditioning.py --baseline-root instead."
+        )
 
     jax.config.update("jax_enable_x64", True)
     if jax.default_backend() != "cpu":
