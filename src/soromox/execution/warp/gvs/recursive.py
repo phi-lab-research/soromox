@@ -1,29 +1,49 @@
 # ruff: noqa: UP018, SIM102
-"""Shared runtime-sized forward/backward virtual-joint dynamics for Warp.
+"""Runtime-sized virtual-joint sweeps with independent spatial columns.
 
-The forward sweep stores body Jacobians, twists, bias accelerations and gravity.
-The reverse sweep reuses that storage for composite wrenches and their
-acceleration derivatives. Only the current joint's coordinate rows are projected
-into the generalized outputs. Cells on a rod accumulate into shared coordinates.
-All structural dimensions are runtime inputs, including in packed world batches.
+Each lane owns a complete mass derivative or force column. Its six-vector
+stays in registers during each sweep, so no inter-lane communication or node
+barriers are needed. The history stores only each node's inertia action.
+Structural dimensions remain runtime inputs, including packed world batches.
 """
 
 import warp as wp
 
 from soromox.execution.warp.common.floating_base import _spatial_root_jacobian_entry
 from soromox.execution.warp.common.se3 import Vec6d, _ad_action
-from soromox.execution.warp.common.spatial import (
-    _coadjoint_wrench,
-    _diagonal_coadjoint_wrench,
-)
-from soromox.execution.warp.common.spatial_inertia import (
-    _diagonal_mass_jacobian_action,
-    _diagonal_mass_vector_action,
-    _mass_jacobian_action,
-    _mass_vector_action,
-)
 
 wp.set_module_options({"enable_backward": False})
+
+
+@wp.func
+def _motion_action(matrix: wp.array2d[wp.float64], base: int, value: Vec6d) -> Vec6d:
+    # SE(3) adjoints (and their time derivatives) have blocks [R, 0; P, R].
+    result = Vec6d()
+    for row in range(3):
+        for k in range(3):
+            result[row] += matrix[base + row, k] * value[k]
+            result[row + 3] += matrix[base + row + 3, k] * value[k]
+            result[row + 3] += matrix[base + row, k] * value[k + 3]
+    return result
+
+
+@wp.func
+def _force_action(matrix: wp.array2d[wp.float64], base: int, value: Vec6d) -> Vec6d:
+    result = Vec6d()
+    for row in range(3):
+        for k in range(3):
+            result[row] += matrix[base + k, row] * value[k]
+            result[row] += matrix[base + k + 3, row] * value[k + 3]
+            result[row + 3] += matrix[base + k, row] * value[k + 3]
+    return result
+
+
+@wp.func
+def _column_vector(values: wp.array2d[wp.float64], row: int, column: int) -> Vec6d:
+    result = Vec6d()
+    for k in range(6):
+        result[k] = values[row + k, column]
+    return result
 
 
 def validate_history_shapes(joint_adjoint, cell_adjoint, velocity, *history):
@@ -43,9 +63,21 @@ def validate_history_shapes(joint_adjoint, cell_adjoint, velocity, *history):
 
 def make_recursive_chain(diagonal: bool, floating: bool) -> wp.Function:
     """Specialize only root convention and inertia storage, never model sizes."""
-    mass_j = _diagonal_mass_jacobian_action if diagonal else _mass_jacobian_action
-    mass_v = _diagonal_mass_vector_action if diagonal else _mass_vector_action
-    wrench = _diagonal_coadjoint_wrench if diagonal else _coadjoint_wrench
+
+    @wp.func
+    def mass_action(masses: wp.array2d[wp.float64], item: int, value: Vec6d) -> Vec6d:
+        result = Vec6d()
+        for row in range(6):
+            if wp.static(diagonal):
+                result[row] = masses[item, row] * value[row]
+            else:
+                # Packed/native generic entry points also accept diagonal storage.
+                if masses.shape[1] == 6:
+                    result[row] = masses[item, row] * value[row]
+                else:
+                    for k in range(6):
+                        result[row] += masses[item, row * 6 + k] * value[k]
+        return result
 
     @wp.func
     def recursive_chain(
@@ -91,334 +123,247 @@ def make_recursive_chain(diagonal: bool, floating: bool) -> wp.Function:
         if wp.static(floating):
             offset = 6
         root = environment * (nodes + 1) * 6
-        scratch = environment * 6
-        barrier = wp.tile_zeros(shape=(1,), dtype=wp.int32, storage="shared")
 
-        entry = lane
-        while entry < 6 * n:
-            row = entry // n
-            column = entry % n
-            value = wp.float64(0.0)
-            if wp.static(floating):
-                if column < 6:
-                    value = _spatial_root_jacobian_entry(
-                        base_pose, environment, row, column
-                    )
-            jacobian_first[root + row, column] = value
-            entry += stride
-        row = lane
-        while row < 6:
-            velocity = wp.float64(0.0)
-            gravity = gravity_base[row]
-            if wp.static(floating):
-                gravity = wp.float64(0.0)
-                for k in range(6):
-                    value = _spatial_root_jacobian_entry(base_pose, environment, row, k)
-                    velocity += value * qd[environment, k]
-                    gravity += value * gravity_base[k]
-            velocity_first[root + row, 0] = velocity
-            gravity_first[root + row, 0] = gravity
-            jacobian_dot_qd_first[root + row, 0] = wp.float64(0.0)
-            row += stride
-        entry = lane
-        while entry < n * n:
-            inertia[environment, entry // n, entry % n] = wp.float64(0.0)
-            entry += stride
+        # A column owns its output entries and history. Striding also supports
+        # native CPU execution with one lane and systems wider than a block.
         column = lane
-        while column < n:
-            coriolis_qd[environment, column] = wp.float64(0.0)
-            gravity_force[environment, column] = wp.float64(0.0)
-            column += stride
-        wp.tile_scatter_masked(barrier, 0, 0, lane == 0)
-        if wp.static(floating):
-            if lane == 0:
-                omega = wp.vec3d(
-                    velocity_first[root, 0],
-                    velocity_first[root + 1, 0],
-                    velocity_first[root + 2, 0],
-                )
-                linear = wp.vec3d(
-                    velocity_first[root + 3, 0],
-                    velocity_first[root + 4, 0],
-                    velocity_first[root + 5, 0],
-                )
-                root_bias = -wp.cross(omega, linear)
-                for k in range(3):
-                    jacobian_dot_qd_first[root + k + 3, 0] = root_bias[k]
-        wp.tile_scatter_masked(barrier, 0, 0, lane == 0)
-
-        node = int(0)
-        while node < nodes:
-            segment = node // (cells + 1)
-            cell = node % (cells + 1) - 1
-            first_internal = int(0)
-            if segment > 0:
-                first_internal = active_dofs[segment - 1]
-            fixed = bool(False)
-            if cell < 0:
-                fixed = first_internal == active_dofs[segment]
-                if first_internal < active_dofs[segment]:
-                    fixed = global_to_local[segment, first_internal] >= 0
-            parent = root + node * 6
-            current = parent + 6
-            joint_row = (environment * segments + segment) * 6
-            cell_row = ((environment * segments + segment) * cells + cell) * 6
-            width = offset + active_dofs[segment]
-            parent_width = width
-            if cell < 0:
-                parent_width = offset + first_internal
-            entry = lane
-            while entry < 6 * width:
-                row = entry // width
-                column = entry % width
-                value = wp.float64(0.0)
-                if fixed:
-                    if column < parent_width:
-                        value = jacobian_first[parent + row, column]
-                elif column < width:
-                    for k in range(6):
-                        x = wp.float64(0.0)
-                        tangent = wp.float64(0.0)
-                        if cell < 0:
-                            x = joint_adjoint[joint_row + row, k]
-                            if column >= offset:
-                                tangent = joint_tangent[joint_row + k, column - offset]
-                        else:
-                            x = cell_adjoint[cell_row + row, k]
-                            if column >= offset:
-                                local = global_to_local[segment, column - offset]
-                                if local >= 0:
-                                    tangent = cell_tangent_local[cell_row + k, local]
-                        parent_value = wp.float64(0.0)
-                        if column < parent_width:
-                            parent_value = jacobian_first[parent + k, column]
-                        value += x * (parent_value + tangent)
-                jacobian_first[current + row, column] = value
-                entry += stride
-            # Six threads propagate motion directly, without multiplying J by qd.
-            row = lane
-            while row < 6:
-                velocity = wp.float64(0.0)
-                bias = wp.float64(0.0)
-                gravity = wp.float64(0.0)
-                transported = Vec6d(wp.float64(0.0))
-                local_velocity = Vec6d(wp.float64(0.0))
-                if fixed:
-                    velocity = velocity_first[parent + row, 0]
-                    bias = jacobian_dot_qd_first[parent + row, 0]
-                    gravity = gravity_first[parent + row, 0]
+        while column < n + 2:
+            motion = Vec6d()
+            velocity = Vec6d()
+            for row in range(n):
+                if column < n:
+                    if row <= column:
+                        inertia[environment, row, column] = wp.float64(0.0)
+                elif column == n:
+                    coriolis_qd[environment, row] = wp.float64(0.0)
                 else:
-                    for k in range(6):
-                        if cell < 0:
-                            x = joint_adjoint[joint_row + row, k]
-                            velocity += x * (
-                                velocity_first[parent + k, 0]
-                                + joint_velocity[joint_row + k, 0]
-                            )
-                            bias += x * (
-                                jacobian_dot_qd_first[parent + k, 0]
-                                + joint_tangent_dot_qd[joint_row + k, 0]
-                            )
-                            bias += (
-                                joint_adjoint_dot[joint_row + row, k]
-                                * velocity_first[parent + k, 0]
-                            )
-                            gravity += x * gravity_first[parent + k, 0]
-                        else:
-                            x = cell_adjoint[cell_row + row, k]
-                            velocity += x * (
-                                velocity_first[parent + k, 0]
-                                + cell_link_velocity[cell_row + k, 0]
-                            )
-                            bias += x * (
-                                jacobian_dot_qd_first[parent + k, 0]
-                                + cell_tangent_velocity_dot[cell_row + k, 0]
-                            )
-                            gravity += x * gravity_first[parent + k, 0]
-                            for j in range(6):
-                                transported[k] += (
-                                    cell_adjoint[cell_row + k, j]
-                                    * velocity_first[parent + j, 0]
-                                )
-                            local_velocity[k] = cell_step_velocity[cell_row + k, 0]
-                    if cell >= 0:
-                        bracket = _ad_action(local_velocity, transported)
-                        bias -= bracket[row]
-                velocity_first[current + row, 0] = velocity
-                jacobian_dot_qd_first[current + row, 0] = bias
-                gravity_first[current + row, 0] = gravity
-                row += stride
-            wp.tile_scatter_masked(barrier, 0, 0, lane == 0)
-            node += 1
-
-        # Reverse sweep: own inertia action plus the already transported child.
-        node = nodes - 1
-        while node >= 0:
-            segment = node // (cells + 1)
-            cell = node % (cells + 1) - 1
-            first_internal = int(0)
-            if segment > 0:
-                first_internal = active_dofs[segment - 1]
-            fixed = bool(False)
-            if cell < 0:
-                fixed = first_internal == active_dofs[segment]
-                if first_internal < active_dofs[segment]:
-                    fixed = global_to_local[segment, first_internal] >= 0
-            current = root + (node + 1) * 6
-            child = current + 6
-            joint_row = (environment * segments + segment) * 6
-            cell_row = ((environment * segments + segment) * cells + cell) * 6
-            item = segment * mass_points + cell
-            has_mass = cell >= 0 and cell < mass_points
-            entry = lane
-            while entry < 6 * n:
-                row = entry // n
-                column = entry % n
-                value = wp.float64(0.0)
-                if has_mass and column < offset + active_dofs[segment]:
-                    value = mass_j(
-                        weighted_masses,
-                        item,
-                        row,
-                        jacobian_first,
-                        jacobian_first,
-                        True,
-                        current,
-                        column,
-                    )
-                if node + 1 < nodes:
-                    value += jacobian_first[child + row, column]
-                jacobian_second[scratch + row, column] = value
-                entry += stride
-            if lane == 0:
-                own_force = Vec6d(wp.float64(0.0))
-                if has_mass:
-                    own_force = wrench(
-                        velocity_first,
-                        velocity_first,
-                        jacobian_dot_qd_first,
-                        jacobian_dot_qd_first,
-                        True,
-                        current,
-                        weighted_masses,
-                        item,
-                    )
+                    gravity_force[environment, row] = wp.float64(0.0)
+            if wp.static(floating):
                 for row in range(6):
-                    gravity = wp.float64(0.0)
-                    if has_mass:
-                        gravity = -mass_v(
-                            weighted_masses,
-                            item,
-                            row,
-                            gravity_first,
-                            gravity_first,
-                            True,
-                            current,
+                    if column < 6:
+                        motion[row] = _spatial_root_jacobian_entry(
+                            base_pose, environment, row, column
                         )
-                    if node + 1 < nodes:
-                        own_force[row] += jacobian_dot_qd_first[child + row, 0]
-                        gravity += gravity_first[child + row, 0]
-                    jacobian_dot_qd_second[scratch + row, 0] = own_force[row]
-                    gravity_second[scratch + row, 0] = gravity
-            wp.tile_scatter_masked(barrier, 0, 0, lane == 0)
-            # X.T transports all composite columns to the parent frame.
-            entry = lane
-            while entry < 6 * n:
-                row = entry // n
-                column = entry % n
-                value = wp.float64(0.0)
-                if fixed:
-                    value = jacobian_second[scratch + row, column]
-                else:
+                    elif column == n:
+                        for k in range(6):
+                            velocity[row] += (
+                                _spatial_root_jacobian_entry(
+                                    base_pose, environment, row, k
+                                )
+                                * qd[environment, k]
+                            )
+                    elif column == n + 1:
+                        for k in range(6):
+                            motion[row] += (
+                                _spatial_root_jacobian_entry(
+                                    base_pose, environment, row, k
+                                )
+                                * gravity_base[k]
+                            )
+                if column == n:
+                    omega = wp.vec3d(velocity[0], velocity[1], velocity[2])
+                    linear = wp.vec3d(velocity[3], velocity[4], velocity[5])
+                    root_bias = -wp.cross(omega, linear)
+                    for k in range(3):
+                        motion[k + 3] = root_bias[k]
+            else:
+                if column == n + 1:
                     for k in range(6):
-                        x = wp.float64(0.0)
-                        if cell < 0:
-                            x = joint_adjoint[joint_row + k, row]
-                        else:
-                            x = cell_adjoint[cell_row + k, row]
-                        value += x * jacobian_second[scratch + k, column]
-                jacobian_first[current + row, column] = value
-                entry += stride
-            row = lane
-            while row < 6:
-                force = wp.float64(0.0)
-                gravity = wp.float64(0.0)
+                        motion[k] = gravity_base[k]
+
+            node = int(0)
+            while node < nodes:
+                segment = node // (cells + 1)
+                cell = node % (cells + 1) - 1
+                first_internal = int(0)
+                if segment > 0:
+                    first_internal = active_dofs[segment - 1]
+                fixed = bool(False)
+                if cell < 0:
+                    fixed = first_internal == active_dofs[segment]
+                    if first_internal < active_dofs[segment]:
+                        fixed = global_to_local[segment, first_internal] >= 0
                 if fixed:
-                    force = jacobian_dot_qd_second[scratch + row, 0]
-                    gravity = gravity_second[scratch + row, 0]
-                else:
-                    for k in range(6):
-                        x = wp.float64(0.0)
+                    node += 1
+                    continue
+                if wp.static(diagonal):
+                    if node == nodes - 1 and cell >= mass_points:
+                        break
+                current = root + (node + 1) * 6
+                joint_row = (environment * segments + segment) * 6
+                cell_row = ((environment * segments + segment) * cells + cell) * 6
+                if not fixed:
+                    if column < n:
+                        if column < offset + active_dofs[segment]:
+                            tangent = Vec6d()
+                            if column >= offset:
+                                internal = column - offset
+                                if cell < 0:
+                                    tangent = _column_vector(
+                                        joint_tangent, joint_row, internal
+                                    )
+                                else:
+                                    local = global_to_local[segment, internal]
+                                    if local >= 0:
+                                        tangent = _column_vector(
+                                            cell_tangent_local, cell_row, local
+                                        )
+                            if cell < 0:
+                                motion = _motion_action(
+                                    joint_adjoint, joint_row, motion + tangent
+                                )
+                            else:
+                                motion = _motion_action(
+                                    cell_adjoint, cell_row, motion + tangent
+                                )
+                    elif column == n:
                         if cell < 0:
-                            x = joint_adjoint[joint_row + k, row]
+                            motion = _motion_action(
+                                joint_adjoint,
+                                joint_row,
+                                motion
+                                + _column_vector(joint_tangent_dot_qd, joint_row, 0),
+                            ) + _motion_action(joint_adjoint_dot, joint_row, velocity)
+                            velocity = _motion_action(
+                                joint_adjoint,
+                                joint_row,
+                                velocity + _column_vector(joint_velocity, joint_row, 0),
+                            )
                         else:
-                            x = cell_adjoint[cell_row + k, row]
-                        force += x * jacobian_dot_qd_second[scratch + k, 0]
-                        gravity += x * gravity_second[scratch + k, 0]
-                jacobian_dot_qd_first[current + row, 0] = force
-                gravity_first[current + row, 0] = gravity
-                row += stride
-            wp.tile_scatter_masked(barrier, 0, 0, lane == 0)
-            start = int(0)
-            if segment > 0:
-                start = active_dofs[segment - 1]
-            count = active_dofs[segment] - start
-            if fixed:
-                count = 0
-            entry = lane
-            while entry < count * (n + 2):
-                internal = start + entry // (n + 2)
-                column = entry % (n + 2)
-                local = global_to_local[segment, internal]
-                if (cell < 0 and local < 0) or (cell >= 0 and local >= 0):
+                            transported = _motion_action(
+                                cell_adjoint, cell_row, velocity
+                            )
+                            motion = _motion_action(
+                                cell_adjoint,
+                                cell_row,
+                                motion
+                                + _column_vector(
+                                    cell_tangent_velocity_dot, cell_row, 0
+                                ),
+                            ) - _ad_action(
+                                _column_vector(cell_step_velocity, cell_row, 0),
+                                transported,
+                            )
+                            velocity = transported + _motion_action(
+                                cell_adjoint,
+                                cell_row,
+                                _column_vector(cell_link_velocity, cell_row, 0),
+                            )
+                    else:
+                        if cell < 0:
+                            motion = _motion_action(joint_adjoint, joint_row, motion)
+                        else:
+                            motion = _motion_action(cell_adjoint, cell_row, motion)
+                own = Vec6d()
+                if cell >= 0 and cell < mass_points:
+                    item = segment * mass_points + cell
+                    own = mass_action(weighted_masses, item, motion)
+                    if column == n:
+                        momentum = mass_action(weighted_masses, item, velocity)
+                        omega = wp.vec3d(velocity[0], velocity[1], velocity[2])
+                        linear = wp.vec3d(velocity[3], velocity[4], velocity[5])
+                        angular_momentum = wp.vec3d(
+                            momentum[0], momentum[1], momentum[2]
+                        )
+                        linear_momentum = wp.vec3d(
+                            momentum[3], momentum[4], momentum[5]
+                        )
+                        moment = wp.cross(omega, angular_momentum) + wp.cross(
+                            linear, linear_momentum
+                        )
+                        force = wp.cross(omega, linear_momentum)
+                        for k in range(3):
+                            own[k] += moment[k]
+                            own[k + 3] += force[k]
+                    elif column == n + 1:
+                        own = -own
+                for k in range(6):
+                    if column < n:
+                        jacobian_first[current + k, column] = own[k]
+                    elif column == n:
+                        jacobian_dot_qd_first[current + k, 0] = own[k]
+                    else:
+                        gravity_first[current + k, 0] = own[k]
+                node += 1
+
+            composite = Vec6d()
+            node = nodes - 1
+            while node >= 0:
+                segment = node // (cells + 1)
+                cell = node % (cells + 1) - 1
+                first_internal = int(0)
+                if segment > 0:
+                    first_internal = active_dofs[segment - 1]
+                fixed = bool(False)
+                if cell < 0:
+                    fixed = first_internal == active_dofs[segment]
+                    if first_internal < active_dofs[segment]:
+                        fixed = global_to_local[segment, first_internal] >= 0
+                if fixed:
+                    node -= 1
+                    continue
+                if wp.static(diagonal):
+                    if node == nodes - 1 and cell >= mass_points:
+                        node -= 1
+                        continue
+                current = root + (node + 1) * 6
+                joint_row = (environment * segments + segment) * 6
+                cell_row = ((environment * segments + segment) * cells + cell) * 6
+                if column < n:
+                    composite += _column_vector(jacobian_first, current, column)
+                elif column == n:
+                    composite += _column_vector(jacobian_dot_qd_first, current, 0)
+                else:
+                    composite += _column_vector(gravity_first, current, 0)
+                if not fixed:
+                    if cell < 0:
+                        composite = _force_action(joint_adjoint, joint_row, composite)
+                    else:
+                        composite = _force_action(cell_adjoint, cell_row, composite)
+                    internal = first_internal
+                    end = active_dofs[segment]
+                    if column < n:
+                        end = wp.min(end, column - offset + 1)
+                    while internal < end:
+                        local = global_to_local[segment, internal]
+                        tangent = Vec6d()
+                        if cell < 0 and local < 0:
+                            tangent = _column_vector(joint_tangent, joint_row, internal)
+                        elif cell >= 0 and local >= 0:
+                            tangent = _column_vector(
+                                cell_tangent_local, cell_row, local
+                            )
+                        value = wp.dot(tangent, composite)
+                        if column < n:
+                            inertia[environment, offset + internal, column] += value
+                        elif column == n:
+                            coriolis_qd[environment, offset + internal] += value
+                        else:
+                            gravity_force[environment, offset + internal] += value
+                        internal += 1
+                node -= 1
+            if wp.static(floating):
+                for row in range(6):
+                    if column < n and row > column:
+                        continue
                     value = wp.float64(0.0)
                     for k in range(6):
-                        tangent = wp.float64(0.0)
-                        if cell < 0:
-                            tangent = joint_tangent[joint_row + k, internal]
-                        else:
-                            tangent = cell_tangent_local[cell_row + k, local]
-                        composite = wp.float64(0.0)
-                        if column < n:
-                            composite = jacobian_first[current + k, column]
-                        elif column == n:
-                            composite = jacobian_dot_qd_first[current + k, 0]
-                        else:
-                            composite = gravity_first[current + k, 0]
-                        value += tangent * composite
+                        value += (
+                            _spatial_root_jacobian_entry(base_pose, environment, k, row)
+                            * composite[k]
+                        )
                     if column < n:
-                        inertia[environment, offset + internal, column] += value
+                        inertia[environment, row, column] = value
                     elif column == n:
-                        coriolis_qd[environment, offset + internal] += value
+                        coriolis_qd[environment, row] = value
                     else:
-                        gravity_force[environment, offset + internal] += value
-                entry += stride
-            wp.tile_scatter_masked(barrier, 0, 0, lane == 0)
-            node -= 1
-        if wp.static(floating):
-            entry = lane
-            while entry < 6 * (n + 2):
-                row = entry // (n + 2)
-                column = entry % (n + 2)
-                value = wp.float64(0.0)
-                for k in range(6):
-                    composite = wp.float64(0.0)
-                    if column < n:
-                        composite = jacobian_first[root + 6 + k, column]
-                    elif column == n:
-                        composite = jacobian_dot_qd_first[root + 6 + k, 0]
-                    else:
-                        composite = gravity_first[root + 6 + k, 0]
-                    value += (
-                        _spatial_root_jacobian_entry(base_pose, environment, k, row)
-                        * composite
-                    )
-                if column < n:
-                    inertia[environment, row, column] = value
-                elif column == n:
-                    coriolis_qd[environment, row] = value
-                else:
-                    gravity_force[environment, row] = value
-                entry += stride
+                        gravity_force[environment, row] = value
+            if column < n:
+                # Only this column writes either half of these symmetric entries.
+                for row in range(column):
+                    inertia[environment, column, row] = inertia[
+                        environment, row, column
+                    ]
+            column += stride
 
     return recursive_chain

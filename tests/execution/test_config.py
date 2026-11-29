@@ -71,8 +71,13 @@ def test_gvs_backend_params_reject_invalid_integer_values(value: int) -> None:
 def test_gvs_defaults_preserve_the_bounded_shape_rule() -> None:
     """Select deterministic defaults from the active-coordinate count."""
 
-    assert DEFAULT_GVS_BLOCK_DIM == 128
-    assert DEFAULT_GVS_LARGE_BLOCK_DIM == 192
-    assert default_gvs_block_dim(1) == 128
+    assert DEFAULT_GVS_BLOCK_DIM == 64
+    assert DEFAULT_GVS_LARGE_BLOCK_DIM == 320
+    assert default_gvs_block_dim(1) == 64
     assert default_gvs_block_dim(64) == 128
-    assert default_gvs_block_dim(65) == 192
+    assert default_gvs_block_dim(65) == 128
+    assert default_gvs_block_dim(62) == 64
+    assert default_gvs_block_dim(63) == 128
+    assert default_gvs_block_dim(136) == 192
+    assert default_gvs_block_dim(288) == 320
+    assert default_gvs_block_dim(1024) == 320

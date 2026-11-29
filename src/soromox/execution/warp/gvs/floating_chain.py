@@ -137,14 +137,14 @@ class GVSFloatingChainData:
         num_cells_array: One-entry array containing cells per segment.
         num_quadrature_array: One-entry array containing quadrature count.
         lanes_per_block: One-entry array containing cooperative lanes.
-        jacobian_first: Node-history Jacobians, sized by ``chain_outputs()``.
-        jacobian_dot_qd_first: Node-history bias accelerations, reused for composite wrenches.
-        velocity_first: Node-history spatial velocities.
-        gravity_first: Node-history gravity, reused for composite gravity wrenches.
-        jacobian_second: Second Jacobian workspace.
-        jacobian_dot_qd_second: Second derivative-action workspace.
-        velocity_second: Second spatial-velocity workspace.
-        gravity_second: Second local-gravity workspace.
+        jacobian_first: Node inertia-action history, sized by ``chain_outputs()``.
+        jacobian_dot_qd_first: Node velocity-force history.
+        velocity_first: Reserved native workspace; the sweep carries velocity in registers.
+        gravity_first: Node gravity-wrench history.
+        jacobian_second: Reserved native workspace.
+        jacobian_dot_qd_second: Reserved native workspace.
+        velocity_second: Reserved native workspace.
+        gravity_second: Reserved native workspace.
         inertia: Batched augmented inertia output.
         coriolis_qd: Batched augmented convective-force output.
         gravity_force: Batched augmented generalized-gravity output.
@@ -420,14 +420,14 @@ def launch_homogeneous_floating_persistent_chain(
         num_quadrature: One-entry array containing quadrature points.
         lanes_per_block: One-entry array containing cooperative lanes.
         block_dim: CUDA threads per persistent block, or one on CPU.
-        jacobian_first: Node-history Jacobians, sized by ``chain_outputs()``.
-        jacobian_dot_qd_first: Node-history bias accelerations, reused for composite wrenches.
-        velocity_first: Node-history spatial velocities.
-        gravity_first: Node-history gravity, reused for composite gravity wrenches.
-        jacobian_second: Second Jacobian workspace.
-        jacobian_dot_qd_second: Second derivative-action workspace.
-        velocity_second: Second spatial-velocity workspace.
-        gravity_second: Second local-gravity workspace.
+        jacobian_first: Node inertia-action history, sized by ``chain_outputs()``.
+        jacobian_dot_qd_first: Node velocity-force history.
+        velocity_first: Reserved native workspace; the sweep carries velocity in registers.
+        gravity_first: Node gravity-wrench history.
+        jacobian_second: Reserved native workspace.
+        jacobian_dot_qd_second: Reserved native workspace.
+        velocity_second: Reserved native workspace.
+        gravity_second: Reserved native workspace.
         inertia: Batched augmented inertia output.
         coriolis_qd: Batched augmented convective-force output.
         gravity_force: Batched augmented generalized-gravity output.

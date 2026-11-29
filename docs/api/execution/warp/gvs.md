@@ -37,14 +37,20 @@ use the old allocation.
 
 The dynamics kernels propagate body motion forward and composite wrenches
 backward. Both homogeneous and packed entry points, including fused actuation,
-use this assembly. The output matrix is dense and uses the existing dense solve.
+use this assembly. Each lane carries a complete mass or force column in
+registers through both sweeps. Only one triangle of the mass matrix is projected,
+then mirrored. Public GVS forward dynamics solves the symmetric positive-definite
+mass system with Cholesky on CPU and GPU.
 
 Allocate buffers with `GVSPipelineShapes.chain_outputs()` or
 `GVSFloatingPipelineShapes.chain_outputs()`. The four `*_first` buffers now hold
 node history with `6 * E * (S * (C + 1) + 1)` rows, where `C` is the padded
 number of Magnus cells per segment. The four `*_second` buffers retain `6 * E`
 rows. Jacobian buffers have `D` columns and vector buffers have one column.
-The reverse sweep reuses the first buffers for transported composite forces.
+The active history buffers store each node's inertia action, velocity force and
+gravity wrench. The reverse sweep carries composite columns in registers.
+`velocity_first` and the second buffers are reserved for native compatibility;
+all buffers retain their allocation contract.
 Native clients using the former six-row-per-world allocation must reallocate
 these buffers and recapture CUDA graphs. Struct fields and launch signatures
 are retained; unused upper-triangle index inputs remain for compatibility.

@@ -130,14 +130,14 @@ class GVSChainData:
         num_cells_array: One-entry array containing cells per segment.
         num_quadrature_array: One-entry array containing quadrature count.
         lanes_per_block: One-entry array containing active cooperative lanes.
-        jacobian_first: Node-history Jacobians, sized by ``chain_outputs()``.
-        jacobian_dot_qd_first: Node-history bias accelerations, reused for composite wrenches.
-        velocity_first: Node-history spatial velocities.
-        gravity_first: Node-history gravity, reused for composite gravity wrenches.
-        jacobian_second: Second Jacobian workspace.
-        jacobian_dot_qd_second: Second derivative-action workspace.
-        velocity_second: Second spatial-velocity workspace.
-        gravity_second: Second local-gravity workspace.
+        jacobian_first: Node inertia-action history, sized by ``chain_outputs()``.
+        jacobian_dot_qd_first: Node velocity-force history.
+        velocity_first: Reserved native workspace; the sweep carries velocity in registers.
+        gravity_first: Node gravity-wrench history.
+        jacobian_second: Reserved native workspace.
+        jacobian_dot_qd_second: Reserved native workspace.
+        velocity_second: Reserved native workspace.
+        gravity_second: Reserved native workspace.
         inertia: Batched inertia output.
         coriolis_qd: Batched convective-force output.
         gravity_force: Batched generalized-gravity output.

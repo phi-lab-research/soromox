@@ -385,7 +385,7 @@ class GVS(SoftRobot):
         )
         if backend_params is None:
             backend_params = GVSBackendParams(
-                warp_block_dim=default_gvs_block_dim(self.num_internal_dofs)
+                warp_block_dim=default_gvs_block_dim(self.num_velocities)
             )
         self.backend_params = backend_params
         self._configure_actuation(actuators, passive_elements)
@@ -5023,6 +5023,16 @@ class GVS(SoftRobot):
             backend=backend,
             capabilities=GVS_DYNAMICS,
         )
+
+    def _solve_inertia(self, inertia: Array, rhs: Array) -> Array:
+        """Solve the positive-definite GVS mass system on CPU and accelerators.
+
+        Symmetrization removes roundoff asymmetry from recursive assembly.
+        Batched GPU solves use the same Cholesky factorization as the CPU path.
+        """
+        symmetric = 0.5 * (inertia + inertia.T)
+        factor = jnp.linalg.cholesky(symmetric)
+        return jax.scipy.linalg.cho_solve((factor, True), rhs)
 
     @eqx.filter_jit
     def _assemble_dynamics_terms(

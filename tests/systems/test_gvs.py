@@ -633,7 +633,7 @@ def test_gvs_backend_params_default_and_override() -> None:
         base_pose=default.fixed_base_pose,
     )
 
-    assert default.backend_params.warp_block_dim == 128
+    assert default.backend_params.warp_block_dim == 64
     assert configured.backend_params.warp_block_dim == 192
 
 

@@ -156,9 +156,14 @@ def _motion(
     acceleration: Array | None = None,
     *,
     mass: bool = True,
+    inertia_actions: bool = False,
     scan_unroll: int = 1,
 ):
-    """Forward RNEA: v=X v_parent+v_joint; a=X a_parent+b+v_parent x v_joint."""
+    """Propagate body motion and optionally emit only each node's inertia action.
+
+    With ``inertia_actions=True``, the reverse dynamics sweep needs no stored
+    Jacobian, velocity, bias or gravity histories beyond the scan carry.
+    """
     base_j, base_v, base_bias, base_g = initial
     if acceleration is not None:
         base_bias = base_bias + base_j @ acceleration
@@ -171,7 +176,7 @@ def _motion(
 
     def step(carry, inputs):
         j, velocity, bias, gravity = carry
-        x, s, local_v, local_bias, ids, a = inputs
+        x, s, local_v, local_bias, ids, a, inertia = inputs
         parent_v = x @ velocity
         velocity = parent_v + local_v
         bias = x @ bias + local_bias + se3.small_adjoint_action(parent_v, local_v) + a
@@ -179,6 +184,20 @@ def _motion(
         if mass:
             j = (x @ j).at[:, ids].add(s, mode="drop")
         state = j, velocity, bias, gravity
+        if inertia_actions:
+            momentum = spatial_mass_action(inertia, velocity)
+            force = spatial_mass_action(inertia, bias) + se3.coadjoint_action(
+                velocity, momentum
+            )
+            own = jnp.concatenate(
+                (
+                    spatial_mass_action(inertia, j),
+                    force[:, None],
+                    -spatial_mass_action(inertia, gravity)[:, None],
+                ),
+                axis=-1,
+            )
+            return state, own
         return state, state
 
     return lax.scan(
@@ -191,6 +210,7 @@ def _motion(
             nodes.biases,
             nodes.indices,
             local_a,
+            nodes.inertias,
         ),
         unroll=scan_unroll,
     )[1]
@@ -247,21 +267,9 @@ def _backward(
 
 def _terms(model: GVS, q: Array, v: Array, scan_unroll: int = 1):
     nodes, initial, _ = _prepare(model, q, v)
-    j, velocity, bias, gravity = _motion(nodes, initial, scan_unroll=scan_unroll)
-    momentum = spatial_mass_action(nodes.inertias, velocity)
-    force = spatial_mass_action(nodes.inertias, bias) + jax.vmap(se3.coadjoint_action)(
-        velocity, momentum
-    )
-    gravity_force = -spatial_mass_action(nodes.inertias, gravity)
-    # Pack mass derivative and the two force columns into one backward scan.
-    own = jnp.concatenate(
-        (
-            spatial_mass_action(nodes.inertias, j),
-            force[..., None],
-            gravity_force[..., None],
-        ),
-        axis=-1,
-    )
+    # Form each node's inertia actions in the forward sweep; only these are
+    # needed by the reverse pass, so intermediate motion histories stay local.
+    own = _motion(nodes, initial, inertia_actions=True, scan_unroll=scan_unroll)
     result = _backward(model, nodes, own, initial[0], scan_unroll)
     return result[:, :-2], result[:, -2], result[:, -1]
 

@@ -25,6 +25,7 @@ from pathlib import Path
 
 # Keep the monitoring parent free of JAX and its thread pools.
 CASES = (
+    "order3",
     "three_links",
     "eight_links",
     "mixed",
@@ -142,7 +143,7 @@ def worker(args):
     scalar_samples = []
     for _ in range(3):
         jax.block_until_ready(compiled(q, v))
-    for _ in range(0 if args.paired_gpu else args.repeats):
+    for _ in range(0 if args.paired else args.repeats):
         start = time.perf_counter_ns()
         for _ in range(10):
             jax.block_until_ready(compiled(q, v))
@@ -154,18 +155,18 @@ def worker(args):
     for _ in range(3):
         jax.block_until_ready(loop(q, v))
     samples = []
-    if args.paired_gpu:
+    if args.paired:
         emit("timing_ready")
     for _ in range(args.repeats):
-        if args.paired_gpu and input() != "run":
+        if args.paired and input() != "run":
             raise RuntimeError("Expected paired timing request")
         start = time.perf_counter_ns()
         result = jax.block_until_ready(loop(q, v))
         sample = (time.perf_counter_ns() - start) / args.iterations / 1000
         samples.append(sample)
-        if args.paired_gpu:
+        if args.paired:
             emit("sample", microseconds=sample)
-    if args.paired_gpu and input() != "finish":
+    if args.paired and input() != "finish":
         raise RuntimeError("Expected paired timing completion")
     if not all(np.isfinite(np.asarray(x)).all() for x in jax.tree.leaves(result)):
         raise AssertionError("Non-finite benchmark output")
@@ -194,7 +195,7 @@ def worker(args):
         "case": args.case,
         "backend": args.backend,
         "batch": args.batch,
-        "paired_gpu_timing": args.paired_gpu,
+        "paired_timing": args.paired,
         "gpu_memory": gpu_memory,
         "gpu_before_worker": gpu_before,
         "source_sha256": {
@@ -205,6 +206,7 @@ def worker(args):
                 "src/soromox/execution/warp/gvs/chain.py",
                 "src/soromox/execution/warp/gvs/floating_chain.py",
                 "src/soromox/execution/warp/gvs/recursive.py",
+                "src/soromox/execution/config.py",
             )
             if (source / name).exists()
         },
@@ -213,6 +215,7 @@ def worker(args):
         "mode": args.mode,
         "implementation": args.implementation,
         "dofs": model.num_velocities,
+        "warp_block_dim": model.backend_params.warp_block_dim,
         "segments": model.num_segments,
         "quadrature": [s.num_gauss_points for s in model.structure.segments],
         "compile_seconds": compile_seconds,
@@ -344,7 +347,9 @@ def run_paired_workers(args, case, operation, mode, directory):
                 "--baseline-root",
                 str(args.baseline_root),
                 "--device",
-                "gpu",
+                args.device,
+                "--cpu",
+                str(args.cpu),
                 "--backend",
                 args.backend,
                 "--batch",
@@ -456,9 +461,11 @@ def main():
     parser.add_argument("--backend", choices=("jax", "warp"), default="jax")
     parser.add_argument("--batch", type=int, default=1)
     parser.add_argument(
+        "--paired",
         "--paired-gpu",
+        dest="paired",
         action="store_true",
-        help="Prepare both GPU workers, then alternate synchronized timing samples",
+        help="Prepare both workers, then alternate synchronized timing samples",
     )
     parser.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
     parser.add_argument(
@@ -491,8 +498,6 @@ def main():
         "--implementation", choices=("current", "recursive"), help=argparse.SUPPRESS
     )
     args = parser.parse_args()
-    if args.paired_gpu and args.device != "gpu":
-        parser.error("--paired-gpu requires --device gpu")
     if args.iterations < 1 or args.repeats < 1:
         parser.error("iterations and repeats must be positive")
     args.baseline_root = args.baseline_root.resolve()
@@ -509,6 +514,7 @@ def main():
         "src/soromox/execution/warp/gvs/floating_chain.py",
         "src/soromox/execution/warp/gvs/recursive.py",
         "src/soromox/execution/warp/gvs/operands.py",
+        "src/soromox/execution/config.py",
         "tools/benchmarks/benchmark_gvs_production.py",
     )
     environment = {
@@ -528,7 +534,7 @@ def main():
         "cpu_core": args.cpu if args.device == "cpu" else None,
         "backend": args.backend,
         "batch": args.batch,
-        "paired_gpu_timing": args.paired_gpu,
+        "paired_timing": args.paired,
         "baseline_root": str(args.baseline_root),
         "baseline_sha256": {
             name: hashlib.sha256((args.baseline_root / name).read_bytes()).hexdigest()
@@ -574,7 +580,7 @@ def main():
                         if len(data["results"]) % 2 == 0
                         else ("recursive", "current")
                     )
-                    if args.paired_gpu:
+                    if args.paired:
                         records, snapshots = run_paired_workers(
                             args, case, operation, mode, Path(temporary)
                         )
