@@ -142,7 +142,7 @@ def worker(args):
     scalar_samples = []
     for _ in range(3):
         jax.block_until_ready(compiled(q, v))
-    for _ in range(args.repeats):
+    for _ in range(0 if args.paired_gpu else args.repeats):
         start = time.perf_counter_ns()
         for _ in range(10):
             jax.block_until_ready(compiled(q, v))
@@ -154,10 +154,19 @@ def worker(args):
     for _ in range(3):
         jax.block_until_ready(loop(q, v))
     samples = []
+    if args.paired_gpu:
+        emit("timing_ready")
     for _ in range(args.repeats):
+        if args.paired_gpu and input() != "run":
+            raise RuntimeError("Expected paired timing request")
         start = time.perf_counter_ns()
         result = jax.block_until_ready(loop(q, v))
-        samples.append((time.perf_counter_ns() - start) / args.iterations / 1000)
+        sample = (time.perf_counter_ns() - start) / args.iterations / 1000
+        samples.append(sample)
+        if args.paired_gpu:
+            emit("sample", microseconds=sample)
+    if args.paired_gpu and input() != "finish":
+        raise RuntimeError("Expected paired timing completion")
     if not all(np.isfinite(np.asarray(x)).all() for x in jax.tree.leaves(result)):
         raise AssertionError("Non-finite benchmark output")
     gpu_memory = None
@@ -185,6 +194,7 @@ def worker(args):
         "case": args.case,
         "backend": args.backend,
         "batch": args.batch,
+        "paired_gpu_timing": args.paired_gpu,
         "gpu_memory": gpu_memory,
         "gpu_before_worker": gpu_before,
         "source_sha256": {
@@ -209,7 +219,7 @@ def worker(args):
         "loop_compile_seconds": loop_compile_seconds,
         "loop_us": statistics.median(samples),
         "samples_us": samples,
-        "call_us": statistics.median(scalar_samples),
+        "call_us": statistics.median(scalar_samples) if scalar_samples else None,
         "call_samples_us": scalar_samples,
         "scalar_memory": scalar_memory,
         "loop_memory": loop_memory,
@@ -295,6 +305,109 @@ def run_worker(args, case, operation, mode, implementation, directory):
     return record, output.with_suffix(".npz")
 
 
+def run_paired_workers(args, case, operation, mode, directory):
+    """Keep source trees isolated while alternating samples at comparable load."""
+    workers, logs, outputs = {}, {}, {}
+
+    def await_stage(label, expected):
+        process = workers[label]
+        started = time.perf_counter()
+        selector = selectors.DefaultSelector()
+        selector.register(process.stdout, selectors.EVENT_READ)
+        try:
+            while time.perf_counter() - started < args.worker_timeout:
+                if selector.select(timeout=0.1):
+                    line = process.stdout.readline()
+                    if line.startswith(b'{"stage":'):
+                        event = json.loads(line)
+                        if event["stage"] == expected:
+                            return event
+                if process.poll() is not None:
+                    logs[label].seek(0)
+                    raise RuntimeError(
+                        f"{label} exited before {expected}: "
+                        + logs[label].read()[-12000:]
+                    )
+            raise TimeoutError(f"{label} exceeded timeout awaiting {expected}")
+        finally:
+            selector.close()
+
+    try:
+        for label in ("current", "recursive"):
+            output = directory / f"{case}-{operation}-{mode}-{label}.json"
+            outputs[label] = output
+            logs[label] = output.with_suffix(".log").open("w+")
+            command = [
+                sys.executable,
+                str(Path(__file__).resolve()),
+                "--worker",
+                "--baseline-root",
+                str(args.baseline_root),
+                "--device",
+                "gpu",
+                "--backend",
+                args.backend,
+                "--batch",
+                str(args.batch),
+                "--paired-gpu",
+                "--case",
+                case,
+                "--operation",
+                operation,
+                "--mode",
+                mode,
+                "--implementation",
+                label,
+                "--iterations",
+                str(args.iterations),
+                "--repeats",
+                str(args.repeats),
+                "--output",
+                str(output),
+            ]
+            workers[label] = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=logs[label],
+                bufsize=0,
+            )
+        print(f"Preparing paired {case} batch {args.batch}", flush=True)
+        for label in workers:
+            await_stage(label, "timing_ready")
+        print(f"Timing paired {case} batch {args.batch}", flush=True)
+        for repetition in range(args.repeats):
+            order = (
+                ("current", "recursive")
+                if repetition % 2 == 0
+                else ("recursive", "current")
+            )
+            for label in order:
+                workers[label].stdin.write(b"run\n")
+                workers[label].stdin.flush()
+                await_stage(label, "sample")
+        for process in workers.values():
+            process.stdin.write(b"finish\n")
+            process.stdin.flush()
+        for label, process in workers.items():
+            await_stage(label, "done")
+            if process.wait(timeout=30):
+                raise RuntimeError(f"{label} failed after timing")
+        return (
+            {label: json.loads(path.read_text()) for label, path in outputs.items()},
+            {label: path.with_suffix(".npz") for label, path in outputs.items()},
+        )
+    finally:
+        for process in workers.values():
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            process.stdin.close()
+            process.stdout.close()
+        for log in logs.values():
+            log.close()
+
+
 def compare(left, right, operation, *, batched=False):
     import numpy as np
 
@@ -342,6 +455,11 @@ def main():
     parser.add_argument("--device", choices=("cpu", "gpu"), default="cpu")
     parser.add_argument("--backend", choices=("jax", "warp"), default="jax")
     parser.add_argument("--batch", type=int, default=1)
+    parser.add_argument(
+        "--paired-gpu",
+        action="store_true",
+        help="Prepare both GPU workers, then alternate synchronized timing samples",
+    )
     parser.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
     parser.add_argument(
         "--operations",
@@ -373,6 +491,8 @@ def main():
         "--implementation", choices=("current", "recursive"), help=argparse.SUPPRESS
     )
     args = parser.parse_args()
+    if args.paired_gpu and args.device != "gpu":
+        parser.error("--paired-gpu requires --device gpu")
     if args.iterations < 1 or args.repeats < 1:
         parser.error("iterations and repeats must be positive")
     args.baseline_root = args.baseline_root.resolve()
@@ -408,6 +528,7 @@ def main():
         "cpu_core": args.cpu if args.device == "cpu" else None,
         "backend": args.backend,
         "batch": args.batch,
+        "paired_gpu_timing": args.paired_gpu,
         "baseline_root": str(args.baseline_root),
         "baseline_sha256": {
             name: hashlib.sha256((args.baseline_root / name).read_bytes()).hexdigest()
@@ -453,14 +574,26 @@ def main():
                         if len(data["results"]) % 2 == 0
                         else ("recursive", "current")
                     )
-                    for implementation in order:
-                        print(
-                            f"Running {case} {operation} {mode} {implementation}",
-                            flush=True,
+                    if args.paired_gpu:
+                        records, snapshots = run_paired_workers(
+                            args, case, operation, mode, Path(temporary)
                         )
-                        records[implementation], snapshots[implementation] = run_worker(
-                            args, case, operation, mode, implementation, Path(temporary)
-                        )
+                    else:
+                        for implementation in order:
+                            print(
+                                f"Running {case} {operation} {mode} {implementation}",
+                                flush=True,
+                            )
+                            records[implementation], snapshots[implementation] = (
+                                run_worker(
+                                    args,
+                                    case,
+                                    operation,
+                                    mode,
+                                    implementation,
+                                    Path(temporary),
+                                )
+                            )
                     validation = compare(
                         snapshots["current"],
                         snapshots["recursive"],

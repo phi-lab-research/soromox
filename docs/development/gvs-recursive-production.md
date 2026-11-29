@@ -32,6 +32,11 @@ Source hashes, raw samples, output comparisons and environment details are
 saved with the measurements. In the JSON, `current` denotes the previous
 implementation and `recursive` denotes the migrated production implementation.
 
+The timing models have six active strain components and no actuators. The
+54/96/288/576-DOF cases use 3/8/16/32 fixed-base links; the 136-DOF case mixes
+physical joints and strain bases. Full inertia, floating bases and fused
+actuation are covered by correctness tests rather than these timing tables.
+
 FP64 is used throughout. Timing excludes compilation, uses three warmups,
 changes both configuration and velocity in a compiled loop, synchronizes the
 result, and reports the median per forward-dynamics evaluation. Batch timings
@@ -40,6 +45,7 @@ normalized state derivative product, rather than a full Jacobian. Model
 parameters remain differentiable, but parameter-gradient timings are outside
 this comparison.
 
+The runtime is Python 3.12.13, JAX/JAXlib 0.11.0 and Warp 1.17.0.
 CPU results use one pinned core of an Intel Core Ultra 9 285K. GPU results use
 an NVIDIA RTX 5090 with other applications still resident; they are shared-GPU
 measurements. All GPU test processes started for this migration finish before the
@@ -134,6 +140,87 @@ PYTHONPATH=src JAX_PLATFORMS=cpu python tools/benchmarks/check_gvs_production_co
   --output conditioning.json
 ```
 
+## Warp GPU results
+
+The GPU result is workload dependent. The 54-, 96- and 136-DOF systems regress
+in this sweep. The 288-DOF system improves at batches 1, 256 and 1024, but the
+separate-worker batch-64 measurement regresses. Background GPU utilization
+snapshots ranged from 0 to 100%, so these are **shared-device measurements**,
+not an isolated GPU scaling curve.
+
+To check the direction of the main findings, a second measurement keeps both
+implementations compiled in separate processes and alternates nine synchronized
+timing samples, reversing their order every sample. This confirms approximately
+**1.5× speedup for 288 DOFs** and **25–54% longer wall time for 96 DOFs** at
+batches 1 and 1024. The source trees remain isolated in both experiments.
+
+### Interleaved timing confirmation
+
+Times are for the whole batch in milliseconds. Speedup is previous / recursive;
+a value below one means the recursive implementation is slower.
+
+| DOFs | Batch | Previous (ms) | Recursive (ms) | Speedup |
+| ---: | ---: | ---: | ---: | ---: |
+| 96 | 1 | 0.883 | 1.104 | 0.80× |
+| 288 | 1 | 8.665 | 5.864 | 1.48× |
+| 96 | 1024 | 5.292 | 8.161 | 0.65× |
+| 288 | 1024 | 95.266 | 63.623 | 1.50× |
+
+Raw interleaved results: [batch 1](benchmarks/gvs_production_warp_gpu_paired_b1.json),
+[batch 1024](benchmarks/gvs_production_warp_gpu_paired_b1024.json).
+To reproduce, add `--paired-gpu` to the GPU command above. Scalar API-latency
+samples are omitted in this mode; only the loop samples are interleaved.
+
+### Full batch sweep and executable memory
+
+All arrows run from previous to recursive. Absolute timings from different
+workers should not be interpreted as an isolated batch-scaling curve.
+
+| DOFs | Batch | Whole-batch time (ms), previous → recursive | Speedup | Executable buffers (MiB), previous → recursive |
+| ---: | ---: | ---: | ---: | ---: |
+| 54 | 1 | 0.769 → 1.445 | 0.53× | 0.07 → 0.14 |
+| 96 | 1 | 1.477 → 1.913 | 0.77× | 0.17 → 0.43 |
+| 136 | 1 | 2.729 → 3.445 | 0.79× | 0.31 → 0.73 |
+| 288 | 1 | 13.774 → 10.411 | 1.32× | 1.28 → 2.97 |
+| 54 | 64 | 0.967 → 1.956 | 0.49× | 4.36 → 8.87 |
+| 96 | 64 | 2.011 → 2.386 | 0.84× | 10.85 → 27.09 |
+| 136 | 64 | 3.791 → 5.649 | 0.67× | 19.63 → 46.51 |
+| 288 | 64 | 12.381 → 14.993 | 0.83× | 81.85 → 189.82 |
+| 54 | 256 | 0.642 → 0.807 | 0.80× | 17.44 → 35.47 |
+| 96 | 256 | 1.547 → 2.436 | 0.64× | 43.38 → 108.35 |
+| 136 | 256 | 3.039 → 4.455 | 0.68× | 78.52 → 186.03 |
+| 288 | 256 | 22.636 → 17.315 | 1.31× | 327.38 → 759.26 |
+| 54 | 1024 | 1.720 → 2.643 | 0.65× | 69.75 → 141.89 |
+| 96 | 1024 | 5.324 → 8.170 | 0.65× | 173.53 → 433.41 |
+| 136 | 1024 | 11.227 → 15.401 | 0.73× | 314.10 → 744.13 |
+| 288 | 1024 | 95.140 → 63.450 | 1.50× | 1311.75 → 3037.03 |
+
+The recursive Warp executable needs **1.97–2.50×** the buffer memory. At 288 DOFs
+and batch 1024 this is **1.28 → 2.97 GiB**. The following fresh-worker measurements
+show how allocator peaks and whole-process reservations differ from those
+executable requirements. All rows use batch 1024.
+
+| DOFs | JAX allocator peak in use (MiB), previous → recursive | GPU process reservation after execution (MiB), previous → recursive |
+| ---: | ---: | ---: |
+| 54 | 134.1 → 262.1 | 850 → 978 |
+| 96 | 277.9 → 523.1 | 1108 → 1620 |
+| 136 | 667.1 → 761.6 | 1748 → 2772 |
+| 288 | 1983.7 → 3077.2 | 4828 → 8924 |
+
+The process reservation includes allocator pools, CUDA context and libraries;
+it is an after-execution snapshot, **not a measured physical peak VRAM**.
+JAX allocator peaks also include setup/compilation. For small workloads, those
+phases can dominate the high-water mark.
+
+All **20 GPU comparisons pass**, checking each environment independently at
+two states with relative tolerance `1e-7` plus `1e-10` absolute RMS. The largest
+observed relative error is **3.04e-08**. GPU differentiation is not included.
+
+Raw separate-worker results: [batch 1](benchmarks/gvs_production_warp_gpu_b1.json),
+[batch 64](benchmarks/gvs_production_warp_gpu_b64.json),
+[batch 256](benchmarks/gvs_production_warp_gpu_b256.json),
+[batch 1024](benchmarks/gvs_production_warp_gpu_b1024.json).
+
 ## Validation and compatibility
 
 - CPU mechanics: 224 passing checks across the main run and its continuation,
@@ -146,6 +233,7 @@ PYTHONPATH=src JAX_PLATFORMS=cpu python tools/benchmarks/check_gvs_production_co
 - GPU execution: 41 checks passed; all 14 checks selected for the final Warp
   optimization also passed. Coverage includes fixed/floating, diagonal/full,
   packed and mixed worlds, batching, fused actuation, and native allocations.
+- The final Warp CPU single-lane execution check also passed.
 - Ruff and whitespace checks pass for the changed code.
 
 The recursive formulation still forms and solves a dense generalized mass
