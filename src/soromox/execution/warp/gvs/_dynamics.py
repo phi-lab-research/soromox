@@ -56,19 +56,23 @@ def validate_history_shapes(
 
 def make_chain_sweep(
     diagonal: bool,
-    floating: bool,
+    static_floating: bool | None,
     homogeneous: bool = False,
     defer_projection: bool = False,
+    parallel_columns: bool = False,
 ) -> wp.Function:
     """Build a spatial sweep specialized to the root and inertia layouts.
 
     Args:
         diagonal: Whether weighted inertias always use diagonal storage.
-        floating: Whether to include the six root velocity coordinates.
+        static_floating: Fixed root kind for homogeneous and CPU specialization,
+            or None to select the root kind at runtime in a mixed CUDA sweep.
         homogeneous: Whether all worlds share one array layout, permitting
             lane assignment based on the batch dimension.
         defer_projection: Whether to store composite wrenches for a separate
-            projection kernel instead of assembling generalized forces here.
+            projection kernel. False assembles generalized forces in the sweep.
+        parallel_columns: Whether the caller supplies one thread per column.
+            False strides columns within one world block.
 
     Returns:
         Warp function that sweeps one lane of one world's chain. Structural
@@ -104,6 +108,7 @@ def make_chain_sweep(
     def chain_sweep(
         environment: int,
         lane: int,
+        floating_root: bool,
         base_pose: wp.array2d[wp.float64],
         qd: wp.array2d[wp.float64],
         global_to_local: wp.array2d[wp.int32],
@@ -134,6 +139,7 @@ def make_chain_sweep(
         Args:
             environment: World index within the batched arrays.
             lane: Cooperative lane index assigned to this sweep.
+            floating_root: Runtime root kind, used when static_floating is None.
             base_pose: Root poses in ``[qx, qy, qz, qw, x, y, z]`` order.
             qd: Generalized velocities, shape ``(worlds, num_velocities)``.
             global_to_local: Active-to-local link-coordinate map; negative entries identify
@@ -168,14 +174,21 @@ def make_chain_sweep(
             the mass matrix, convective force and gravity force. Deferred mode
             leaves composite wrenches for the projection kernel.
         """
+        floating = floating_root
+        if wp.static(static_floating is not None):
+            floating = wp.static(static_floating)
         n = qd.shape[1]
         cells = num_cells_array[0]
         segments = active_dofs.shape[0]
         nodes = segments * (cells + 1)
         mass_points = weighted_masses.shape[0] // segments
         stride = lanes_per_block[0]
+        if wp.static(parallel_columns):
+            # Each GPU thread owns one column; different tiles of the same
+            # world may run independently because the sweep has no barriers.
+            stride = n + 2
         offset = int(0)
-        if wp.static(floating):
+        if floating:
             offset = 6
         root = environment * (nodes + 1) * 6
 
@@ -213,7 +226,7 @@ def make_chain_sweep(
                         coriolis_qd[environment, row] = wp.float64(0.0)
                     else:
                         gravity_force[environment, row] = wp.float64(0.0)
-            if wp.static(floating):
+            if floating:
                 for row in range(6):
                     if column < 6:
                         motion[row] = _spatial_root_jacobian_entry(
@@ -429,7 +442,7 @@ def make_chain_sweep(
                             internal += 1
                 node -= 1
             if wp.static(defer_projection):
-                if wp.static(floating):
+                if floating:
                     for k in range(6):
                         if column < n:
                             mass_wrenches[root + k, column] = composite[k]
@@ -438,7 +451,7 @@ def make_chain_sweep(
                         else:
                             gravity_wrenches[root + k, 0] = composite[k]
             else:
-                if wp.static(floating):
+                if floating:
                     for row in range(6):
                         if column < n and row > column:
                             continue
@@ -467,34 +480,35 @@ def make_chain_sweep(
     return chain_sweep
 
 
-def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
-    """Build a kernel projecting saved composite wrenches onto coordinates.
-
-    Launch over ``(worlds, n * (n + 1) // 2 + 2 * n)`` after a deferred
-    spatial sweep, where ``n`` is the generalized velocity count. Each mass
-    entry owns its symmetric counterpart. Force entries follow the triangle.
+def make_projection_at(data_type, floating: bool) -> wp.Function:
+    """Build the shared projection of one saved wrench into one output entry.
 
     Args:
-        data_type: Fixed- or floating-base chain data struct type.
-        floating: Whether to project onto the six root velocity coordinates.
+        data_type: Warp chain descriptor type with composite-wrench histories
+            and mass and force output fields.
+        floating: Whether the first six coordinates describe the floating root.
 
     Returns:
-        Warp kernel writing the mass matrix, convective force and gravity
-        force from the existing node histories without additional scratch.
+        Function accepting a descriptor, environment index and output-entry index.
+        The caller owns bounds checking and assigns each output exactly once.
     """
 
-    @wp.kernel(enable_backward=False, module="unique")
-    def project(data: data_type):
-        """Project a composite wrench into one generalized output entry.
+    @wp.func
+    def project_at(data: data_type, environment: int, item: int):
+        """Write one triangular mass entry or generalized force component.
 
         Args:
-            data: Chain inputs, completed composite-wrench histories and writable
-                mass, convective-force and gravity-force outputs.
+            data: Chain descriptor with completed composite-wrench histories
+                and writable mass, convective-force and gravity-force outputs.
+            environment: World index within the descriptor's batched arrays.
+            item: Output index in ``[0, n * (n + 1) // 2 + 2 * n)``, where n
+                is the velocity count. Entries enumerate the upper mass
+                triangle, then convective and gravity forces.
 
         Returns:
-            None. Writes one output entry and its symmetric partner for mass entries.
+            None. Writes one output entry and its symmetric counterpart for
+            mass entries.
         """
-        environment, item = wp.tid()
         n = data.inertia.shape[1]
         pairs = n * (n + 1) // 2
         row = int(0)
@@ -594,5 +608,40 @@ def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
             data.coriolis_qd[environment, row] = value
         else:
             data.gravity_force[environment, row] = value
+
+    return project_at
+
+
+def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
+    """Build a kernel projecting saved composite wrenches onto coordinates.
+
+    Launch over ``(worlds, n * (n + 1) // 2 + 2 * n)`` after a deferred
+    spatial sweep, where ``n`` is the generalized velocity count. Each mass
+    entry owns its symmetric counterpart. Force entries follow the triangle.
+
+    Args:
+        data_type: Fixed- or floating-base chain data struct type.
+        floating: Whether to project onto the six root velocity coordinates.
+
+    Returns:
+        Warp kernel writing the mass matrix, convective force and gravity
+        force from the existing node histories without additional scratch.
+    """
+
+    project_at = make_projection_at(data_type, floating)
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def project(data: data_type):
+        """Project independent output entries across a homogeneous batch.
+
+        Args:
+            data: Batched chain inputs, completed composite-wrench histories
+                and writable mass, convective-force and gravity-force outputs.
+
+        Returns:
+            None. Writes the mass matrix and both force vectors in place.
+        """
+        environment, item = wp.tid()
+        project_at(data, environment, item)
 
     return project

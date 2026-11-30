@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from functools import cache
+
 import warp as wp
 
 from soromox.execution.warp.gvs._dynamics import (
@@ -104,6 +106,7 @@ def _make_floating_persistent_chain_at(
         sweep(
             environment,
             lane,
+            True,
             base_pose,
             qd,
             global_to_local,
@@ -206,19 +209,22 @@ class GVSFloatingChainData:
 
 def _make_homogeneous_floating_persistent_chain_kernel(
     chain_at: wp.Function,
+    block_dim: int | None = None,
 ) -> wp.Kernel:
     """Create a homogeneous entry kernel for one inertia implementation.
 
     Args:
         chain_at: Floating-base Warp chain function with the shared traversal
             signature and the desired inertia implementation.
+        block_dim: Optional CUDA launch bound. Match the requested sweep block
+            size so compilation reserves sufficient registers per block.
 
     Returns:
         A Warp kernel accepting ``GVSFloatingChainData``, registered in its own
         module and executing the supplied chain function once per environment.
     """
 
-    @wp.kernel(enable_backward=False, module="unique")
+    @wp.kernel(enable_backward=False, module="unique", launch_bounds=block_dim)
     def homogeneous_floating_persistent_chain_kernel(data: GVSFloatingChainData):
         """Assemble dynamics for a homogeneous batch of floating-base chains.
 
@@ -292,20 +298,6 @@ _diagonal_homogeneous_floating_persistent_chain_kernel = (
 )
 
 
-_deferred_floating_persistent_chain_kernel = (
-    _make_homogeneous_floating_persistent_chain_kernel(
-        _make_floating_persistent_chain_at(
-            False, homogeneous=True, defer_projection=True
-        )
-    )
-)
-_diagonal_deferred_floating_persistent_chain_kernel = (
-    _make_homogeneous_floating_persistent_chain_kernel(
-        _make_floating_persistent_chain_at(
-            True, homogeneous=True, defer_projection=True
-        )
-    )
-)
 _project_floating_persistent_chain_kernel = make_projection_kernel(
     GVSFloatingChainData, floating=True
 )
@@ -365,6 +357,26 @@ def packed_floating_persistent_chain_kernel(
         data.inertia,
         data.coriolis_qd,
         data.gravity_force,
+    )
+
+
+@cache
+def _deferred_kernel(diagonal: bool, block_dim: int) -> wp.Kernel:
+    """Compile the floating-root sweep with a matching CUDA launch bound.
+
+    Args:
+        diagonal: Whether weighted inertias use diagonal storage.
+        block_dim: Requested CUDA threads per block, used as the launch bound.
+
+    Returns:
+        Cached homogeneous sweep kernel that writes composite-wrench histories
+        for a subsequent projection launch.
+    """
+    return _make_homogeneous_floating_persistent_chain_kernel(
+        _make_floating_persistent_chain_at(
+            diagonal, homogeneous=True, defer_projection=True
+        ),
+        block_dim=block_dim,
     )
 
 
@@ -477,11 +489,7 @@ def launch_homogeneous_floating_persistent_chain(
     data.coriolis_qd = coriolis_qd
     data.gravity_force = gravity_force
     if qd.device.is_cuda:
-        kernel = (
-            _diagonal_deferred_floating_persistent_chain_kernel
-            if weighted_masses.shape[1] == SPATIAL_DIM
-            else _deferred_floating_persistent_chain_kernel
-        )
+        kernel = _deferred_kernel(weighted_masses.shape[1] == SPATIAL_DIM, block_dim)
         wp.launch_tiled(kernel, dim=qd.shape[0], inputs=[data], block_dim=block_dim)
         wp.launch(
             _project_floating_persistent_chain_kernel,

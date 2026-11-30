@@ -79,7 +79,7 @@ def _stage_worlds() -> list[dict]:
                         basis=StrainBasisSpec(
                             type="legendre",
                             strain_selector=[True] * 6,
-                            basis_order=[segments] * 6,
+                            basis_order=[1 if segments == 1 else 5] * 6,
                         ),
                         num_gauss_points=5 + 2 * i,
                     )
@@ -740,19 +740,29 @@ def test_full_chain_inertia_and_tip_updates(stage_worlds: list[dict]) -> None:
         models.append(model)
     arguments = [
         wp.array(descriptors, dtype=packed.GVSMixedChainData, device=device),
-        wp.array([(i, 0, 0) for i in (3, 1, 2, 0)], dtype=wp.vec3i, device=device),
+        wp.array(
+            list(
+                reversed(
+                    packed.make_packed_chain_sweep_work(
+                        [d.qd.shape[1] for d in descriptors], block
+                    )
+                )
+            ),
+            dtype=wp.vec3i,
+            device=device,
+        ),
         wp.array([int(w["floating"]) for w in worlds], dtype=wp.int32, device=device),
     ]
 
+    projection_work = wp.array(
+        packed.make_packed_chain_projection_work([d.qd.shape[1] for d in descriptors]),
+        dtype=wp.vec3i,
+        device=device,
+    )
+
     def launch() -> None:
         """Launch the same mixed descriptors after each parameter update."""
-        wp.launch_tiled(
-            packed.packed_mixed_chain_kernel,
-            dim=len(worlds),
-            block_dim=block,
-            inputs=arguments,
-            device=device,
-        )
+        packed.launch_packed_mixed_chain(*arguments, projection_work, block_dim=block)
 
     launch()
     graph = None
@@ -797,4 +807,118 @@ def test_full_chain_inertia_and_tip_updates(stage_worlds: list[dict]) -> None:
                     rtol=3e-9,
                     atol=3e-11,
                     err_msg=f"{name}, floating={world['floating']}, segments={world['segments']}, tip_mode={tip_mode}",
+                )
+
+
+@pytest.mark.parametrize("block_dim", [32, 64, 256])
+@pytest.mark.parametrize("homogeneous", [False, True])
+def test_parallel_packed_projection(stage_worlds, block_dim, homogeneous):
+    """Check reordered/subset tiles, partial tiles and poisoned scratch on replay."""
+    device = stage_worlds[0]["device"]
+    if not device.is_cuda:
+        if block_dim != 32:
+            pytest.skip("CPU uses one lane")
+        block_dim = 1
+    worlds = stage_worlds
+    if homogeneous:
+        # Independent allocations with identical structure, including floating roots.
+        worlds = [
+            {
+                key: wp.clone(value) if isinstance(value, wp.array) else value
+                for key, value in worlds[3].items()
+            }
+            for _ in range(4)
+        ]
+    if not homogeneous:
+        # Mix diagonal and full storage in the same launch, for both root kinds.
+        for world in (worlds[1], worlds[3]):
+            masses = world["weighted_masses"].numpy()
+            world["weighted_masses"] = _array(
+                np.array([np.diag(row) for row in masses]).reshape(-1, 36), device
+            )
+    descriptors = []
+    outputs = ("inertia", "coriolis_qd", "gravity_force")
+    for world in worlds:
+        world["lanes_per_block"].assign(np.array([block_dim], dtype=np.int32))
+        data = packed.GVSMixedChainData()
+        for name in packed.GVSMixedChainData.vars:
+            setattr(
+                data,
+                name,
+                world["velocity" if name == "qd" and world["floating"] else name],
+            )
+        descriptors.append(data)
+    data = wp.array(descriptors, dtype=packed.GVSMixedChainData, device=device)
+    selected = (3, 1, 2)  # World zero must remain untouched.
+    work = wp.array([(i, 0, 0) for i in selected], dtype=wp.vec3i, device=device)
+    flags = wp.array(
+        [int(w["floating"]) for w in worlds], dtype=wp.int32, device=device
+    )
+    tiles = packed.make_packed_chain_projection_work(
+        [d.qd.shape[1] for d in descriptors]
+    )
+    projection_work = wp.array(
+        [t for t in reversed(tiles) if t[0] in selected], dtype=wp.vec3i, device=device
+    )
+
+    sweep_tiles = packed.make_packed_chain_sweep_work(
+        [d.qd.shape[1] for d in descriptors], block_dim
+    )
+    sweep_work = wp.array(
+        [t for t in reversed(sweep_tiles) if t[0] in selected],
+        dtype=wp.vec3i,
+        device=device,
+    )
+
+    def launch():
+        packed.launch_packed_mixed_chain(
+            data, sweep_work, flags, projection_work, block_dim=block_dim
+        )
+
+    launch()
+    graph = None
+    if device.is_cuda:
+        with wp.ScopedCapture(device=device) as capture:
+            launch()
+        graph = capture.graph
+    for factor in (1.0, 1.3, 0.7):
+        for world in worlds:
+            world["weighted_masses"].assign(world["weighted_masses"].numpy() * factor)
+        wp.launch_tiled(
+            packed.packed_mixed_chain_kernel,
+            dim=len(selected),
+            inputs=[data, work, flags],
+            block_dim=block_dim,
+            device=device,
+        )
+        expected = [{name: world[name].numpy() for name in outputs} for world in worlds]
+        for world in worlds:
+            for name in (
+                *outputs,
+                "mass_wrenches",
+                "velocity_wrenches",
+                "gravity_wrenches",
+            ):
+                world[name].fill_(float("nan"))
+        if graph is None:
+            launch()
+        else:
+            wp.capture_launch(graph)
+        for index, world in enumerate(worlds):
+            for name in outputs:
+                actual = world[name].numpy()
+                if index == 0:
+                    assert np.isnan(actual).all()
+                else:
+                    np.testing.assert_allclose(
+                        actual,
+                        expected[index][name],
+                        rtol=3e-11,
+                        atol=3e-12,
+                        equal_nan=False,
+                    )
+        if device.is_cuda:
+            with pytest.raises(ValueError, match="32 through 256"):
+                packed.launch_packed_mixed_chain(
+                    data, work, flags, projection_work, block_dim=320
                 )

@@ -12,7 +12,8 @@
 | --- | --- |
 | `homogeneous_*_kernel` | One `*Data` struct passed directly, referencing a rectangular batch with common structural dimensions and coordinate layout. |
 | `launch_homogeneous_*` | Array arguments at the JAX boundary; the launcher assembles the shared struct and launches the homogeneous kernel. |
-| `packed_*_kernel` | Per-world `*Data` structs and an INT32 work map `(world_index, local_index, 0)`; each world may have its own structure and parameters. |
+| `packed_*_kernel` | Per-world `*Data` structs and an INT32 work map; each world may have its own structure and parameters. Most maps use `(world_index, local_index, 0)`; chain projection uses entry ranges as described below. |
+| `launch_packed_mixed_chain` | Packed descriptors and prepared chain/projection work maps; selects CPU inline assembly or CUDA sweep plus parallel projection. |
 | `*_at` | Shared numerical functions with explicit indices into the supplied array views. |
 
 Values can vary by world when their arrays carry a world axis. Other inputs
@@ -32,6 +33,21 @@ valid. Assign fields on the host before launching, and keep the referenced array
 alive throughout CUDA graph use. Updating array contents preserves the binding;
 replacing an allocation requires rebinding the field and recapturing graphs that
 use the old allocation.
+
+## Packed chain dynamics
+
+Use `launch_packed_mixed_chain` for CPU or CUDA dynamics on identical or
+heterogeneous models. Prepare `GVSMixedChainData` descriptors once. Create the
+chain work array with `make_packed_chain_sweep_work(velocity_counts, block_dim)`
+and the projection work array with
+`make_packed_chain_projection_work(velocity_counts)` and `dtype=wp.vec3i`;
+counts include floating-base velocities. For subset evaluation, select the
+same worlds in both work maps.
+
+Keep all referenced arrays alive, including during CUDA graph replay. Set each
+descriptor's `lanes_per_block[0]` to the launch block size: one for CPU, or a
+multiple of 32 through 256 for CUDA (default 64). The projection map may be
+`None` on CPU. The generated API reference below describes each buffer.
 
 ## Linear-threadlike actuation
 
