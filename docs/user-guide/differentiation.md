@@ -129,13 +129,25 @@ requested derivative affect the crossover. Benchmark the derivative query used
 by your application before enabling analytical derivatives. These observations
 do not establish the same crossover for GPU or model-parameter derivatives.
 
+GPU forward dynamics use a diagonally equilibrated Cholesky solve in both ordinary
+AD and custom mode. This improves numerical stability for long, full-strain PCS
+chains whose inertia mixes rotational and translational coordinates. Scaling
+changes neither the physical equation nor its parameters and adds no
+regularization. Ordinary AD differentiates the symmetric inertia equation
+implicitly, including for higher derivatives.
+
+A well-behaved solve does not guarantee accurate relative values for every small
+Jacobian entry in an ill-conditioned chain. In the large FP64 PCS checks, some
+additional small entries remained sensitive at roughly 1e-4 in absolute value
+even when custom mode and ordinary AD agreed. For applications that depend on
+those entries, check convergence and higher-precision references; agreement with
+AD alone is insufficient.
+
 Uniform GPU routing trades some small-model performance for a simpler strategy.
-For a one-segment spatial PCS model with all strains active and identity actuation,
-an eight-step rollout gradient on an RTX 5090 in FP64 took about 3.64 ms with AD
-term actions, compared with 2.84 ms with analytical term actions and 3.63 ms with
-ordinary AD. Thus, removing the small-model fast path cost about 28% for that query,
-while remaining close to ordinary AD. Evaluate GPU custom mode against ordinary AD
-for your application's actual query; it does not imply a GPU speedup.
+Analytical term actions can be faster for very small models, as observed for the
+one-segment rollout gradient in the routing comparison. Benchmark the current
+solver for your application's actual query; custom mode does not imply a GPU
+speedup.
 
 ### Energy
 
