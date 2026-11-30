@@ -15,7 +15,8 @@ from soromox.systems._dynamics import has_tangent
 if TYPE_CHECKING:
     from soromox.systems.pcs.pcs import PCS
 
-FUSED_STATE_MAX_VELOCITIES = 64
+# Preserve accelerator routing independently of the CPU state recurrence.
+ACCELERATOR_TERMS_MAX_VELOCITIES = 64
 
 
 def terms_jvp(primals: _dynamics.TermsPrimals, tangents: _dynamics.TermsTangents):
@@ -68,7 +69,7 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
         forward: Whether the request is forward dynamics.
 
     Returns:
-        Primal output and its direction. Large CPU requests use a contracted
+        Primal output and its direction. CPU state requests use a contracted
         recurrence; accelerators use the shared term action.
     """
     robot = primals[0]
@@ -81,10 +82,18 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
     force_options = {"force_state_action": _force_action(robot)} if forward else {}
     if parameter_active or not robot._supports_analytical_inertia():
         return compose(primals, tangents)
-    if state_active and robot.num_velocities > FUSED_STATE_MAX_VELOCITIES:
-        # CPU benefits from the contracted recurrence. Accelerators use AD term
-        # actions to reduce sequential kernel launches. Selection follows the
-        # compilation target at lowering.
+    if state_active:
+        # CPU uses the contracted recurrence at every size. Keep the existing
+        # accelerator choice: analytical terms for small systems, AD terms for
+        # larger systems to reduce sequential kernel launches.
+        def accelerator_rule():
+            if robot.num_velocities <= ACCELERATOR_TERMS_MAX_VELOCITIES:
+                return compose(
+                    primals, tangents, terms_action=terms_jvp, **force_options
+                )
+            return compose(primals, tangents)
+
+        # Select for the actual compilation target at lowering.
         return jax.lax.platform_dependent(
             cpu=lambda: compose(
                 primals,
@@ -95,7 +104,7 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
                 ),
                 **force_options,
             ),
-            default=lambda: compose(primals, tangents),
+            default=accelerator_rule,
         )
     return compose(primals, tangents, terms_action=terms_jvp, **force_options)
 

@@ -149,7 +149,7 @@ def test_directional_jvp_matches_full_analytical_jacobian_matvec(
 
 @pytest.mark.usefixtures("analytical_derivatives")
 def test_large_dense_directional_jvp_matches_direct_jax_autodiff() -> None:
-    """Cover the contracted inverse-dynamics route above the fused cutoff."""
+    """Cover the contracted inverse-dynamics route for a large dense system."""
     model = cases.build_model("full", num_segments=16, gauss_points=5)
     _, reference_fn, inputs = _build_workload(
         model,

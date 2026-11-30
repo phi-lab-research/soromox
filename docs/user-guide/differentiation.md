@@ -112,9 +112,22 @@ spatial batches can also use AD.
 
 PCS rules require standard fixed-base inertia. Custom actuator/passive laws use
 local AD; floating bases and custom inertia use general AD. Velocity-only term
-directions use AD. Large state products use contracted recurrences on CPU and
-AD term actions within the shared solve on GPU. Control/external-force directions
-share the inertia solve; parameter directions differentiate terms and forces.
+directions use AD. Supported forward- and inverse-dynamics state derivatives use
+contracted recurrences on CPU at every system size. GPU routing remains
+size-dependent: up to 64 velocities it uses analytical term derivatives; larger
+systems use AD term actions within the shared solve. Control/external-force
+directions share the inertia solve; parameter directions differentiate terms and
+forces, including requests that combine parameter and state directions.
+
+Autodiff is enabled by default. For CPU forward-dynamics evaluation of spatial
+PCS models with identity actuation and all six strain components active,
+analytical derivatives become increasingly beneficial around 12 segments and
+above. Full state Jacobians may benefit at smaller sizes, while individual JVPs
+and VJPs can have a later crossover. This is performance guidance, not an implementation cutoff or a
+universal speedup guarantee: reduced strain selections, hardware, and the
+requested derivative affect the crossover. Benchmark the derivative query used
+by your application before enabling analytical derivatives. These observations
+do not establish the same crossover for GPU or model-parameter derivatives.
 
 ### Energy
 
