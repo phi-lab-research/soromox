@@ -1,0 +1,1728 @@
+{
+  "environment": {
+    "revision": "38217721de54f5eb76fa7d6743350854f812f4ce",
+    "source_sha256": {
+      "src/soromox/systems/gvs/core.py": "da54ba3d988e1a39cbbb35ea8a103cc4c0f19c7896d37b9703744186cc0702c7",
+      "src/soromox/systems/gvs/recursive.py": "32bce1465c53b9f7de141e0fe2916d9c60564971b49edbd33a5a384d3ba95935",
+      "tools/benchmarks/benchmark_gvs_recursive.py": "4b2d33a83a30aea82f1e131cc68fabdb80d1c5b5a84e6b439c3c99d8729d4b0b",
+      "src/soromox/execution/warp/gvs/chain.py": "c082880f1e78d990d09b7ac916856fc51416e2b297f92c60e8f4f35124cc45a7",
+      "src/soromox/execution/warp/gvs/floating_chain.py": "5ff69d35395e4f6be2b2b73cdee63d75f506c60b3d96804bd1f714bae2aa2052",
+      "src/soromox/execution/warp/gvs/recursive.py": "ecc875ad2e821f51372e7f9353d1ddba909303dcc81d7e7693c248791e73c180",
+      "src/soromox/execution/warp/gvs/projection.py": "45b0e7fb1e2ce3b29cd02027ed1a92246721526a981fdd7486737b01130efd4f",
+      "src/soromox/execution/warp/gvs/operands.py": "4005fcdd4796117c86997208751675ee2284a420e8b93683c54458a7593759df",
+      "src/soromox/execution/config.py": "e6e4eb28009819d5dbf7d20cd34013866b5025e5e6aea63358c61bab121d6dca",
+      "tools/benchmarks/benchmark_gvs_production.py": "61cf153bab7560cb035223f1cd3312ba99cecaf5e31937f81d85fccb5157acfb"
+    },
+    "cpu": "Intel(R) Core(TM) Ultra 9 285K",
+    "python": "3.12.13",
+    "cpu_core": null,
+    "backend": "warp",
+    "batch": 1024,
+    "paired_timing": true,
+    "baseline_root": "/tmp/soromox-gvs-main-d82e0814",
+    "baseline_sha256": {
+      "src/soromox/systems/gvs/core.py": "fb8d41e03e2c2a39db0b8a74e3d7bf2f95cf4fb6bf9ce2a189bd9db36b14efc5",
+      "src/soromox/execution/warp/gvs/chain.py": "e33ea4a1c697d276bf867e699ce8d095ee3805265c13fabbf244ec9b09af496d",
+      "src/soromox/execution/warp/gvs/floating_chain.py": "cea3a2068c9f4d37b2c0993afadee74e6501fecf35ab1d076e796c1739fe1abc",
+      "src/soromox/execution/warp/gvs/operands.py": "22a74efba04e9fb550172d4c216a27fce866d47a986bec61a43f57295415a812",
+      "src/soromox/execution/config.py": "a1e79d4535e26e976e5727f38bb18be5f5867ce1f1a58cddd541d7c7a7a75125"
+    },
+    "gpu": "name, memory.used [MiB], memory.total [MiB], utilization.gpu [%], driver_version\nNVIDIA GeForce RTX 5090, 209 MiB, 32607 MiB, 0 %, 595.99.02\n",
+    "float64": true,
+    "iterations": 30,
+    "repeats": 9,
+    "rss_sample_period_seconds": 0.005,
+    "xla_flags": "",
+    "persistent_compilation_cache": false
+  },
+  "results": [
+    {
+      "case": "constant",
+      "operation": "forward",
+      "mode": "primal",
+      "implementations": {
+        "current": {
+          "case": "constant",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              720
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 2456,
+              "bytes_in_use": 588032,
+              "peak_bytes_in_use": 134658304,
+              "largest_alloc_size": 67108864,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 67108864,
+              "pool_bytes": 136314880,
+              "peak_pool_bytes": 136314880
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n0 %, 209 MiB, 93.52 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "fb8d41e03e2c2a39db0b8a74e3d7bf2f95cf4fb6bf9ce2a189bd9db36b14efc5",
+            "src/soromox/execution/warp/gvs/chain.py": "e33ea4a1c697d276bf867e699ce8d095ee3805265c13fabbf244ec9b09af496d",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "cea3a2068c9f4d37b2c0993afadee74e6501fecf35ab1d076e796c1739fe1abc",
+            "src/soromox/execution/config.py": "a1e79d4535e26e976e5727f38bb18be5f5867ce1f1a58cddd541d7c7a7a75125"
+          },
+          "source_root": "/tmp/soromox-gvs-main-d82e0814",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 6,
+          "warp_block_dim": 128,
+          "segments": 1,
+          "quadrature": [
+            5
+          ],
+          "compile_seconds": 0.18215377000160515,
+          "loop_compile_seconds": 0.19639988988637924,
+          "loop_us": 230.19343333333333,
+          "samples_us": [
+            230.02793333333332,
+            227.89836666666667,
+            228.33610000000002,
+            234.89216666666667,
+            229.47636666666668,
+            236.05846666666667,
+            231.1769,
+            235.15733333333336,
+            230.19343333333333
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 98304,
+            "output_size_in_bytes": 98304,
+            "temp_size_in_bytes": 6637056,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 8600,
+            "buffer_total_bytes": 6833664
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 98304,
+            "output_size_in_bytes": 98304,
+            "temp_size_in_bytes": 6784776,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 8912,
+            "buffer_total_bytes": 6981384
+          },
+          "process_peak_rss_bytes": 1882505216,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        },
+        "recursive": {
+          "case": "constant",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              752
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 2456,
+              "bytes_in_use": 586752,
+              "peak_bytes_in_use": 134657024,
+              "largest_alloc_size": 67108864,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 67108864,
+              "pool_bytes": 136314880,
+              "peak_pool_bytes": 136314880
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n0 %, 209 MiB, 93.52 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "da54ba3d988e1a39cbbb35ea8a103cc4c0f19c7896d37b9703744186cc0702c7",
+            "src/soromox/systems/gvs/recursive.py": "32bce1465c53b9f7de141e0fe2916d9c60564971b49edbd33a5a384d3ba95935",
+            "src/soromox/execution/warp/gvs/chain.py": "c082880f1e78d990d09b7ac916856fc51416e2b297f92c60e8f4f35124cc45a7",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "5ff69d35395e4f6be2b2b73cdee63d75f506c60b3d96804bd1f714bae2aa2052",
+            "src/soromox/execution/warp/gvs/recursive.py": "ecc875ad2e821f51372e7f9353d1ddba909303dcc81d7e7693c248791e73c180",
+            "src/soromox/execution/warp/gvs/projection.py": "45b0e7fb1e2ce3b29cd02027ed1a92246721526a981fdd7486737b01130efd4f",
+            "src/soromox/execution/config.py": "e6e4eb28009819d5dbf7d20cd34013866b5025e5e6aea63358c61bab121d6dca"
+          },
+          "source_root": "/home/mstolzle/.codex/worktrees/gvs-recursive-jax/soromox",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 6,
+          "warp_block_dim": 64,
+          "segments": 1,
+          "quadrature": [
+            5
+          ],
+          "compile_seconds": 0.17155191907659173,
+          "loop_compile_seconds": 0.0998383171390742,
+          "loop_us": 215.69316666666666,
+          "samples_us": [
+            215.54760000000002,
+            211.59006666666667,
+            215.69316666666666,
+            214.34893333333332,
+            219.12253333333334,
+            215.33096666666668,
+            218.657,
+            216.31220000000002,
+            217.63583333333335
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 98304,
+            "output_size_in_bytes": 98304,
+            "temp_size_in_bytes": 9733632,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 8600,
+            "buffer_total_bytes": 9930240
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 98304,
+            "output_size_in_bytes": 98304,
+            "temp_size_in_bytes": 9881352,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 8912,
+            "buffer_total_bytes": 10077960
+          },
+          "process_peak_rss_bytes": 1863172096,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "per_environment": true,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 1.0550138540565968e-09,
+            "relative_l2_error": 1.707845274526429e-14,
+            "passed": true
+          },
+          {
+            "max_abs_error": 7.0947692165646e-10,
+            "relative_l2_error": 1.7252664925290236e-14,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.0672263609031039
+    },
+    {
+      "case": "order3",
+      "operation": "forward",
+      "mode": "primal",
+      "implementations": {
+        "current": {
+          "case": "order3",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              720
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 2735,
+              "bytes_in_use": 2160128,
+              "peak_bytes_in_use": 135984640,
+              "largest_alloc_size": 67108864,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 67108864,
+              "pool_bytes": 136314880,
+              "peak_pool_bytes": 136314880
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n1 %, 209 MiB, 97.89 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "fb8d41e03e2c2a39db0b8a74e3d7bf2f95cf4fb6bf9ce2a189bd9db36b14efc5",
+            "src/soromox/execution/warp/gvs/chain.py": "e33ea4a1c697d276bf867e699ce8d095ee3805265c13fabbf244ec9b09af496d",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "cea3a2068c9f4d37b2c0993afadee74e6501fecf35ab1d076e796c1739fe1abc",
+            "src/soromox/execution/config.py": "a1e79d4535e26e976e5727f38bb18be5f5867ce1f1a58cddd541d7c7a7a75125"
+          },
+          "source_root": "/tmp/soromox-gvs-main-d82e0814",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 24,
+          "warp_block_dim": 128,
+          "segments": 1,
+          "quadrature": [
+            7
+          ],
+          "compile_seconds": 0.31600052304565907,
+          "loop_compile_seconds": 0.18776971893385053,
+          "loop_us": 489.6319666666667,
+          "samples_us": [
+            482.89253333333335,
+            492.202,
+            481.45773333333335,
+            490.90816666666666,
+            486.7068,
+            488.79026666666664,
+            490.15909999999997,
+            489.6319666666667,
+            489.80413333333337
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 393216,
+            "output_size_in_bytes": 393216,
+            "temp_size_in_bytes": 22218240,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 23364,
+            "buffer_total_bytes": 23004672
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 393216,
+            "output_size_in_bytes": 393216,
+            "temp_size_in_bytes": 23004936,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 23676,
+            "buffer_total_bytes": 23791368
+          },
+          "process_peak_rss_bytes": 2041249792,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        },
+        "recursive": {
+          "case": "order3",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              752
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 2742,
+              "bytes_in_use": 2156800,
+              "peak_bytes_in_use": 135981312,
+              "largest_alloc_size": 67108864,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 67108864,
+              "pool_bytes": 136314880,
+              "peak_pool_bytes": 136314880
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n1 %, 209 MiB, 97.89 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "da54ba3d988e1a39cbbb35ea8a103cc4c0f19c7896d37b9703744186cc0702c7",
+            "src/soromox/systems/gvs/recursive.py": "32bce1465c53b9f7de141e0fe2916d9c60564971b49edbd33a5a384d3ba95935",
+            "src/soromox/execution/warp/gvs/chain.py": "c082880f1e78d990d09b7ac916856fc51416e2b297f92c60e8f4f35124cc45a7",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "5ff69d35395e4f6be2b2b73cdee63d75f506c60b3d96804bd1f714bae2aa2052",
+            "src/soromox/execution/warp/gvs/recursive.py": "ecc875ad2e821f51372e7f9353d1ddba909303dcc81d7e7693c248791e73c180",
+            "src/soromox/execution/warp/gvs/projection.py": "45b0e7fb1e2ce3b29cd02027ed1a92246721526a981fdd7486737b01130efd4f",
+            "src/soromox/execution/config.py": "e6e4eb28009819d5dbf7d20cd34013866b5025e5e6aea63358c61bab121d6dca"
+          },
+          "source_root": "/home/mstolzle/.codex/worktrees/gvs-recursive-jax/soromox",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 24,
+          "warp_block_dim": 64,
+          "segments": 1,
+          "quadrature": [
+            7
+          ],
+          "compile_seconds": 0.31544238119386137,
+          "loop_compile_seconds": 0.131953643867746,
+          "loop_us": 494.80916666666667,
+          "samples_us": [
+            497.21186666666665,
+            497.37506666666667,
+            495.8378,
+            494.80916666666667,
+            491.45309999999995,
+            491.9759,
+            491.5151333333334,
+            491.53513333333336,
+            495.6014333333334
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 393216,
+            "output_size_in_bytes": 393216,
+            "temp_size_in_bytes": 34162176,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 23364,
+            "buffer_total_bytes": 34948608
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 393216,
+            "output_size_in_bytes": 393216,
+            "temp_size_in_bytes": 34948872,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 23676,
+            "buffer_total_bytes": 35735304
+          },
+          "process_peak_rss_bytes": 2014961664,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "per_environment": true,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 2.619577571749687e-06,
+            "relative_l2_error": 1.0668168686536816e-12,
+            "passed": true
+          },
+          {
+            "max_abs_error": 2.077315002679825e-06,
+            "relative_l2_error": 1.2300071112131851e-12,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 0.9895369763764146
+    },
+    {
+      "case": "three_links",
+      "operation": "forward",
+      "mode": "primal",
+      "implementations": {
+        "current": {
+          "case": "three_links",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              850
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 5093,
+              "bytes_in_use": 5480960,
+              "peak_bytes_in_use": 140593152,
+              "largest_alloc_size": 134217728,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 134217728,
+              "pool_bytes": 270532608,
+              "peak_pool_bytes": 270532608
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n1 %, 209 MiB, 110.91 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "fb8d41e03e2c2a39db0b8a74e3d7bf2f95cf4fb6bf9ce2a189bd9db36b14efc5",
+            "src/soromox/execution/warp/gvs/chain.py": "e33ea4a1c697d276bf867e699ce8d095ee3805265c13fabbf244ec9b09af496d",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "cea3a2068c9f4d37b2c0993afadee74e6501fecf35ab1d076e796c1739fe1abc",
+            "src/soromox/execution/config.py": "a1e79d4535e26e976e5727f38bb18be5f5867ce1f1a58cddd541d7c7a7a75125"
+          },
+          "source_root": "/tmp/soromox-gvs-main-d82e0814",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 54,
+          "warp_block_dim": 128,
+          "segments": 3,
+          "quadrature": [
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 1.034123727818951,
+          "loop_compile_seconds": 0.12834703200496733,
+          "loop_us": 1712.6828333333333,
+          "samples_us": [
+            1707.8447333333334,
+            1714.3199,
+            1712.6828333333333,
+            1721.9404666666665,
+            1713.9193333333333,
+            1710.2306999999998,
+            1708.8452333333335,
+            1714.6967333333334,
+            1708.4689666666666
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 884736,
+            "output_size_in_bytes": 884736,
+            "temp_size_in_bytes": 71370240,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 75996,
+            "buffer_total_bytes": 73139712
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 884736,
+            "output_size_in_bytes": 884736,
+            "temp_size_in_bytes": 73139976,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 76308,
+            "buffer_total_bytes": 74909448
+          },
+          "process_peak_rss_bytes": 2238148608,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        },
+        "recursive": {
+          "case": "three_links",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              1010
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 5100,
+              "bytes_in_use": 5474816,
+              "peak_bytes_in_use": 274803200,
+              "largest_alloc_size": 268435456,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 268435456,
+              "pool_bytes": 404750336,
+              "peak_pool_bytes": 404750336
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n1 %, 209 MiB, 110.91 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "da54ba3d988e1a39cbbb35ea8a103cc4c0f19c7896d37b9703744186cc0702c7",
+            "src/soromox/systems/gvs/recursive.py": "32bce1465c53b9f7de141e0fe2916d9c60564971b49edbd33a5a384d3ba95935",
+            "src/soromox/execution/warp/gvs/chain.py": "c082880f1e78d990d09b7ac916856fc51416e2b297f92c60e8f4f35124cc45a7",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "5ff69d35395e4f6be2b2b73cdee63d75f506c60b3d96804bd1f714bae2aa2052",
+            "src/soromox/execution/warp/gvs/recursive.py": "ecc875ad2e821f51372e7f9353d1ddba909303dcc81d7e7693c248791e73c180",
+            "src/soromox/execution/warp/gvs/projection.py": "45b0e7fb1e2ce3b29cd02027ed1a92246721526a981fdd7486737b01130efd4f",
+            "src/soromox/execution/config.py": "e6e4eb28009819d5dbf7d20cd34013866b5025e5e6aea63358c61bab121d6dca"
+          },
+          "source_root": "/home/mstolzle/.codex/worktrees/gvs-recursive-jax/soromox",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 54,
+          "warp_block_dim": 64,
+          "segments": 3,
+          "quadrature": [
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 1.0003797200042754,
+          "loop_compile_seconds": 0.11408427683636546,
+          "loop_us": 1403.2758999999999,
+          "samples_us": [
+            1402.3594666666665,
+            1399.4033666666667,
+            1403.0896333333333,
+            1404.3337666666666,
+            1403.2758999999999,
+            1403.2315,
+            1405.9214666666664,
+            1404.6642,
+            1409.8418666666666
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 884736,
+            "output_size_in_bytes": 884736,
+            "temp_size_in_bytes": 147015168,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 75996,
+            "buffer_total_bytes": 148784640
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 884736,
+            "output_size_in_bytes": 884736,
+            "temp_size_in_bytes": 148784904,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 76308,
+            "buffer_total_bytes": 150554376
+          },
+          "process_peak_rss_bytes": 2221350912,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "per_environment": true,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 2.4398555979132652e-05,
+            "relative_l2_error": 1.2005252339396823e-11,
+            "passed": true
+          },
+          {
+            "max_abs_error": 1.927709672600031e-05,
+            "relative_l2_error": 1.2916135636534843e-11,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.2204890238144426
+    },
+    {
+      "case": "eight_links",
+      "operation": "forward",
+      "mode": "primal",
+      "implementations": {
+        "current": {
+          "case": "eight_links",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              1108
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 10222,
+              "bytes_in_use": 10102528,
+              "peak_bytes_in_use": 291383040,
+              "largest_alloc_size": 268435456,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 268435456,
+              "pool_bytes": 538968064,
+              "peak_pool_bytes": 538968064
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n0 %, 209 MiB, 130.84 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "fb8d41e03e2c2a39db0b8a74e3d7bf2f95cf4fb6bf9ce2a189bd9db36b14efc5",
+            "src/soromox/execution/warp/gvs/chain.py": "e33ea4a1c697d276bf867e699ce8d095ee3805265c13fabbf244ec9b09af496d",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "cea3a2068c9f4d37b2c0993afadee74e6501fecf35ab1d076e796c1739fe1abc",
+            "src/soromox/execution/config.py": "a1e79d4535e26e976e5727f38bb18be5f5867ce1f1a58cddd541d7c7a7a75125"
+          },
+          "source_root": "/tmp/soromox-gvs-main-d82e0814",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 96,
+          "warp_block_dim": 192,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 2.641428860835731,
+          "loop_compile_seconds": 0.11946591688320041,
+          "loop_us": 5299.5962,
+          "samples_us": [
+            5304.5635999999995,
+            5299.5558,
+            5299.5962,
+            5309.359566666666,
+            5284.0035333333335,
+            5295.912166666667,
+            5291.914133333334,
+            5305.269266666666,
+            5312.7478
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1572864,
+            "output_size_in_bytes": 1572864,
+            "temp_size_in_bytes": 178816512,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 209544,
+            "buffer_total_bytes": 181962240
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1572864,
+            "output_size_in_bytes": 1572864,
+            "temp_size_in_bytes": 181176072,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 209856,
+            "buffer_total_bytes": 184321800
+          },
+          "process_peak_rss_bytes": 2425192448,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        },
+        "recursive": {
+          "case": "eight_links",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              1268
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 10215,
+              "bytes_in_use": 10073088,
+              "peak_bytes_in_use": 548525312,
+              "largest_alloc_size": 536870912,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 536870912,
+              "pool_bytes": 673185792,
+              "peak_pool_bytes": 673185792
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n0 %, 209 MiB, 130.84 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "da54ba3d988e1a39cbbb35ea8a103cc4c0f19c7896d37b9703744186cc0702c7",
+            "src/soromox/systems/gvs/recursive.py": "32bce1465c53b9f7de141e0fe2916d9c60564971b49edbd33a5a384d3ba95935",
+            "src/soromox/execution/warp/gvs/chain.py": "c082880f1e78d990d09b7ac916856fc51416e2b297f92c60e8f4f35124cc45a7",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "5ff69d35395e4f6be2b2b73cdee63d75f506c60b3d96804bd1f714bae2aa2052",
+            "src/soromox/execution/warp/gvs/recursive.py": "ecc875ad2e821f51372e7f9353d1ddba909303dcc81d7e7693c248791e73c180",
+            "src/soromox/execution/warp/gvs/projection.py": "45b0e7fb1e2ce3b29cd02027ed1a92246721526a981fdd7486737b01130efd4f",
+            "src/soromox/execution/config.py": "e6e4eb28009819d5dbf7d20cd34013866b5025e5e6aea63358c61bab121d6dca"
+          },
+          "source_root": "/home/mstolzle/.codex/worktrees/gvs-recursive-jax/soromox",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 96,
+          "warp_block_dim": 128,
+          "segments": 8,
+          "quadrature": [
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5,
+            5
+          ],
+          "compile_seconds": 2.189508242998272,
+          "loop_compile_seconds": 0.11651315004564822,
+          "loop_us": 3112.052866666667,
+          "samples_us": [
+            3112.052866666667,
+            3109.3899666666666,
+            3124.5784,
+            3110.5176666666666,
+            3122.8323333333333,
+            3108.2157,
+            3115.3982333333333,
+            3107.4863666666665,
+            3112.845433333333
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 1572864,
+            "output_size_in_bytes": 1572864,
+            "temp_size_in_bytes": 451315200,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 209544,
+            "buffer_total_bytes": 454460928
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 1572864,
+            "output_size_in_bytes": 1572864,
+            "temp_size_in_bytes": 453674760,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 209856,
+            "buffer_total_bytes": 456820488
+          },
+          "process_peak_rss_bytes": 2444722176,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "per_environment": true,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.0003525146748870611,
+            "relative_l2_error": 5.341623955972418e-10,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.00020930173923261464,
+            "relative_l2_error": 4.2505403014855074e-10,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.7029261478055866
+    },
+    {
+      "case": "mixed",
+      "operation": "forward",
+      "mode": "primal",
+      "implementations": {
+        "current": {
+          "case": "mixed",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              1748
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 8861,
+              "bytes_in_use": 16681472,
+              "peak_bytes_in_use": 699501056,
+              "largest_alloc_size": 328894464,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 536870912,
+              "pool_bytes": 1210056704,
+              "peak_pool_bytes": 1210056704
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n2 %, 209 MiB, 112.31 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "fb8d41e03e2c2a39db0b8a74e3d7bf2f95cf4fb6bf9ce2a189bd9db36b14efc5",
+            "src/soromox/execution/warp/gvs/chain.py": "e33ea4a1c697d276bf867e699ce8d095ee3805265c13fabbf244ec9b09af496d",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "cea3a2068c9f4d37b2c0993afadee74e6501fecf35ab1d076e796c1739fe1abc",
+            "src/soromox/execution/config.py": "a1e79d4535e26e976e5727f38bb18be5f5867ce1f1a58cddd541d7c7a7a75125"
+          },
+          "source_root": "/tmp/soromox-gvs-main-d82e0814",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 136,
+          "warp_block_dim": 192,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 2.9709607479162514,
+          "loop_compile_seconds": 0.12688180501572788,
+          "loop_us": 11243.873099999999,
+          "samples_us": [
+            11235.3889,
+            11243.517300000001,
+            11243.300733333332,
+            11244.186733333332,
+            11243.699166666665,
+            11253.156866666668,
+            11248.054166666667,
+            11251.493433333333,
+            11243.873099999999
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2228224,
+            "output_size_in_bytes": 2228224,
+            "temp_size_in_bytes": 324896256,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 438416,
+            "buffer_total_bytes": 329352704
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2228224,
+            "output_size_in_bytes": 2228224,
+            "temp_size_in_bytes": 328894216,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 438472,
+            "buffer_total_bytes": 333350664
+          },
+          "process_peak_rss_bytes": 2674196480,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        },
+        "recursive": {
+          "case": "mixed",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              2804
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 8868,
+              "bytes_in_use": 16681472,
+              "peak_bytes_in_use": 798735872,
+              "largest_alloc_size": 779814912,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 1073741824,
+              "pool_bytes": 2283798528,
+              "peak_pool_bytes": 2283798528
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n2 %, 209 MiB, 112.31 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "da54ba3d988e1a39cbbb35ea8a103cc4c0f19c7896d37b9703744186cc0702c7",
+            "src/soromox/systems/gvs/recursive.py": "32bce1465c53b9f7de141e0fe2916d9c60564971b49edbd33a5a384d3ba95935",
+            "src/soromox/execution/warp/gvs/chain.py": "c082880f1e78d990d09b7ac916856fc51416e2b297f92c60e8f4f35124cc45a7",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "5ff69d35395e4f6be2b2b73cdee63d75f506c60b3d96804bd1f714bae2aa2052",
+            "src/soromox/execution/warp/gvs/recursive.py": "ecc875ad2e821f51372e7f9353d1ddba909303dcc81d7e7693c248791e73c180",
+            "src/soromox/execution/warp/gvs/projection.py": "45b0e7fb1e2ce3b29cd02027ed1a92246721526a981fdd7486737b01130efd4f",
+            "src/soromox/execution/config.py": "e6e4eb28009819d5dbf7d20cd34013866b5025e5e6aea63358c61bab121d6dca"
+          },
+          "source_root": "/home/mstolzle/.codex/worktrees/gvs-recursive-jax/soromox",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 136,
+          "warp_block_dim": 192,
+          "segments": 6,
+          "quadrature": [
+            7,
+            8,
+            9,
+            7,
+            8,
+            9
+          ],
+          "compile_seconds": 2.6343875841703266,
+          "loop_compile_seconds": 0.2709291740320623,
+          "loop_us": 6976.122533333333,
+          "samples_us": [
+            6974.8737,
+            6978.866633333334,
+            6974.758766666667,
+            6975.6982,
+            6980.860966666667,
+            6976.122533333333,
+            6980.917,
+            6966.312599999999,
+            6981.477466666667
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 2228224,
+            "output_size_in_bytes": 2228224,
+            "temp_size_in_bytes": 775816704,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 438416,
+            "buffer_total_bytes": 780273152
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 2228224,
+            "output_size_in_bytes": 2228224,
+            "temp_size_in_bytes": 779814664,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 438472,
+            "buffer_total_bytes": 784271112
+          },
+          "process_peak_rss_bytes": 2747703296,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "per_environment": true,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.528041472658515,
+            "relative_l2_error": 6.359154696989162e-08,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.30273709865286946,
+            "relative_l2_error": 5.299337848424593e-08,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.6117654250300915
+    },
+    {
+      "case": "wide_full",
+      "operation": "forward",
+      "mode": "primal",
+      "implementations": {
+        "current": {
+          "case": "wide_full",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              2812
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 9092,
+              "bytes_in_use": 24094720,
+              "peak_bytes_in_use": 996222976,
+              "largest_alloc_size": 649571328,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 1073741824,
+              "pool_bytes": 2283798528,
+              "peak_pool_bytes": 2283798528
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n5 %, 209 MiB, 93.93 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "fb8d41e03e2c2a39db0b8a74e3d7bf2f95cf4fb6bf9ce2a189bd9db36b14efc5",
+            "src/soromox/execution/warp/gvs/chain.py": "e33ea4a1c697d276bf867e699ce8d095ee3805265c13fabbf244ec9b09af496d",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "cea3a2068c9f4d37b2c0993afadee74e6501fecf35ab1d076e796c1739fe1abc",
+            "src/soromox/execution/config.py": "a1e79d4535e26e976e5727f38bb18be5f5867ce1f1a58cddd541d7c7a7a75125"
+          },
+          "source_root": "/tmp/soromox-gvs-main-d82e0814",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 198,
+          "warp_block_dim": 192,
+          "segments": 4,
+          "quadrature": [
+            12,
+            12,
+            12,
+            12
+          ],
+          "compile_seconds": 4.323209974914789,
+          "loop_compile_seconds": 0.16797948582097888,
+          "loop_us": 25909.142566666666,
+          "samples_us": [
+            25903.6326,
+            25909.3666,
+            25906.151433333333,
+            25908.726133333334,
+            25910.291699999998,
+            25909.142566666666,
+            25912.150166666666,
+            25915.4292,
+            25906.89183333333
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 3252224,
+            "output_size_in_bytes": 3252224,
+            "temp_size_in_bytes": 647185752,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 835712,
+            "buffer_total_bytes": 653690200
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 3252224,
+            "output_size_in_bytes": 3252224,
+            "temp_size_in_bytes": 649571160,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 836024,
+            "buffer_total_bytes": 656075608
+          },
+          "process_peak_rss_bytes": 2678931456,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        },
+        "recursive": {
+          "case": "wide_full",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              4852
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 9099,
+              "bytes_in_use": 24574976,
+              "peak_bytes_in_use": 1114696448,
+              "largest_alloc_size": 1086859264,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 2147483648,
+              "pool_bytes": 4431282176,
+              "peak_pool_bytes": 4431282176
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n5 %, 209 MiB, 93.93 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "da54ba3d988e1a39cbbb35ea8a103cc4c0f19c7896d37b9703744186cc0702c7",
+            "src/soromox/systems/gvs/recursive.py": "32bce1465c53b9f7de141e0fe2916d9c60564971b49edbd33a5a384d3ba95935",
+            "src/soromox/execution/warp/gvs/chain.py": "c082880f1e78d990d09b7ac916856fc51416e2b297f92c60e8f4f35124cc45a7",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "5ff69d35395e4f6be2b2b73cdee63d75f506c60b3d96804bd1f714bae2aa2052",
+            "src/soromox/execution/warp/gvs/recursive.py": "ecc875ad2e821f51372e7f9353d1ddba909303dcc81d7e7693c248791e73c180",
+            "src/soromox/execution/warp/gvs/projection.py": "45b0e7fb1e2ce3b29cd02027ed1a92246721526a981fdd7486737b01130efd4f",
+            "src/soromox/execution/config.py": "e6e4eb28009819d5dbf7d20cd34013866b5025e5e6aea63358c61bab121d6dca"
+          },
+          "source_root": "/home/mstolzle/.codex/worktrees/gvs-recursive-jax/soromox",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 198,
+          "warp_block_dim": 256,
+          "segments": 4,
+          "quadrature": [
+            12,
+            12,
+            12,
+            12
+          ],
+          "compile_seconds": 4.332827445119619,
+          "loop_compile_seconds": 0.15910477004945278,
+          "loop_us": 14601.931866666668,
+          "samples_us": [
+            14606.240233333332,
+            14601.931866666668,
+            14611.874466666666,
+            14600.470766666667,
+            14606.035800000001,
+            14601.436133333333,
+            14597.773433333334,
+            14598.571566666666,
+            14603.247433333334
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 3252224,
+            "output_size_in_bytes": 3252224,
+            "temp_size_in_bytes": 1082434904,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 835712,
+            "buffer_total_bytes": 1088939352
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 3252224,
+            "output_size_in_bytes": 3252224,
+            "temp_size_in_bytes": 1086859096,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 836024,
+            "buffer_total_bytes": 1093363544
+          },
+          "process_peak_rss_bytes": 2765508608,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "per_environment": true,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.005171393044292927,
+            "relative_l2_error": 5.148994542911379e-10,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.0029086011927574873,
+            "relative_l2_error": 4.5602037671250335e-10,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 1.7743640227367539
+    },
+    {
+      "case": "long16",
+      "operation": "forward",
+      "mode": "primal",
+      "implementations": {
+        "current": {
+          "case": "long16",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              4828
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 19689,
+              "bytes_in_use": 37382656,
+              "peak_bytes_in_use": 2080123392,
+              "largest_alloc_size": 1369574400,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 2147483648,
+              "pool_bytes": 4431282176,
+              "peak_pool_bytes": 4431282176
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n0 %, 209 MiB, 96.46 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "fb8d41e03e2c2a39db0b8a74e3d7bf2f95cf4fb6bf9ce2a189bd9db36b14efc5",
+            "src/soromox/execution/warp/gvs/chain.py": "e33ea4a1c697d276bf867e699ce8d095ee3805265c13fabbf244ec9b09af496d",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "cea3a2068c9f4d37b2c0993afadee74e6501fecf35ab1d076e796c1739fe1abc",
+            "src/soromox/execution/config.py": "a1e79d4535e26e976e5727f38bb18be5f5867ce1f1a58cddd541d7c7a7a75125"
+          },
+          "source_root": "/tmp/soromox-gvs-main-d82e0814",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "current",
+          "dofs": 288,
+          "warp_block_dim": 192,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 2.877879166044295,
+          "loop_compile_seconds": 0.16450093896128237,
+          "loop_us": 95175.51403333333,
+          "samples_us": [
+            95121.51466666667,
+            95090.5125,
+            95133.46233333333,
+            95295.2295,
+            95203.829,
+            95175.51403333333,
+            95169.4941,
+            95194.57286666665,
+            95188.1332
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4718592,
+            "output_size_in_bytes": 4718592,
+            "temp_size_in_bytes": 1366033920,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 1737448,
+            "buffer_total_bytes": 1375471104
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4718592,
+            "output_size_in_bytes": 4718592,
+            "temp_size_in_bytes": 1369574152,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 1737760,
+            "buffer_total_bytes": 1379011336
+          },
+          "process_peak_rss_bytes": 3081535488,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        },
+        "recursive": {
+          "case": "long16",
+          "backend": "warp",
+          "batch": 1024,
+          "paired_timing": true,
+          "gpu_memory": {
+            "process_reserved_mib_after_execution": [
+              8956
+            ],
+            "jax_allocator_stats": {
+              "num_allocs": 19696,
+              "bytes_in_use": 37221120,
+              "peak_bytes_in_use": 3226512896,
+              "largest_alloc_size": 3184560128,
+              "bytes_limit": 13465812992,
+              "bytes_reserved": 0,
+              "peak_bytes_reserved": 0,
+              "largest_free_block_bytes": 4294967296,
+              "pool_bytes": 8726249472,
+              "peak_pool_bytes": 8726249472
+            }
+          },
+          "gpu_before_worker": "utilization.gpu [%], memory.used [MiB], power.draw [W]\n0 %, 209 MiB, 96.46 W\n",
+          "source_sha256": {
+            "src/soromox/systems/gvs/core.py": "da54ba3d988e1a39cbbb35ea8a103cc4c0f19c7896d37b9703744186cc0702c7",
+            "src/soromox/systems/gvs/recursive.py": "32bce1465c53b9f7de141e0fe2916d9c60564971b49edbd33a5a384d3ba95935",
+            "src/soromox/execution/warp/gvs/chain.py": "c082880f1e78d990d09b7ac916856fc51416e2b297f92c60e8f4f35124cc45a7",
+            "src/soromox/execution/warp/gvs/floating_chain.py": "5ff69d35395e4f6be2b2b73cdee63d75f506c60b3d96804bd1f714bae2aa2052",
+            "src/soromox/execution/warp/gvs/recursive.py": "ecc875ad2e821f51372e7f9353d1ddba909303dcc81d7e7693c248791e73c180",
+            "src/soromox/execution/warp/gvs/projection.py": "45b0e7fb1e2ce3b29cd02027ed1a92246721526a981fdd7486737b01130efd4f",
+            "src/soromox/execution/config.py": "e6e4eb28009819d5dbf7d20cd34013866b5025e5e6aea63358c61bab121d6dca"
+          },
+          "source_root": "/home/mstolzle/.codex/worktrees/gvs-recursive-jax/soromox",
+          "operation": "forward",
+          "mode": "primal",
+          "implementation": "recursive",
+          "dofs": 288,
+          "warp_block_dim": 320,
+          "segments": 16,
+          "quadrature": [
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7,
+            7
+          ],
+          "compile_seconds": 2.6956027320120484,
+          "loop_compile_seconds": 0.156825598096475,
+          "loop_us": 24661.6522,
+          "samples_us": [
+            24652.825866666666,
+            24664.777,
+            24659.8042,
+            24658.5088,
+            24661.6522,
+            24657.019566666666,
+            24671.072600000003,
+            24676.575933333334,
+            24669.718033333334
+          ],
+          "call_us": null,
+          "call_samples_us": [],
+          "scalar_memory": {
+            "argument_size_in_bytes": 4718592,
+            "output_size_in_bytes": 4718592,
+            "temp_size_in_bytes": 3175122432,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 1737448,
+            "buffer_total_bytes": 3184559616
+          },
+          "loop_memory": {
+            "argument_size_in_bytes": 4718592,
+            "output_size_in_bytes": 4718592,
+            "temp_size_in_bytes": 3184559880,
+            "alias_size_in_bytes": 0,
+            "generated_code_size_in_bytes": 1737760,
+            "buffer_total_bytes": 3193997064
+          },
+          "process_peak_rss_bytes": 3182325760,
+          "jax": "0.11.0",
+          "device": "cuda:0",
+          "affinity": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23
+          ]
+        }
+      },
+      "validation": {
+        "passed": true,
+        "relative_l2_tolerance": 1e-07,
+        "per_environment": true,
+        "absolute_rms_tolerance": 1e-10,
+        "leaf_order": "state 1 then state 2; primal leaves then derivative leaves",
+        "leaves": [
+          {
+            "max_abs_error": 0.03727573715150356,
+            "relative_l2_error": 6.672704035784523e-09,
+            "passed": true
+          },
+          {
+            "max_abs_error": 0.030879074009135365,
+            "relative_l2_error": 7.758090725267385e-09,
+            "passed": true
+          }
+        ]
+      },
+      "speedup": 3.859251329208727
+    }
+  ]
+}

@@ -143,4 +143,4 @@ files are retained as `contended-main-b*.json` and `*.log.txt`, excluded from th
 performance tables. The benchmark now rejects a pair if unrelated GPU compute
 processes are present before or after timing. The rejection and allowed-PID
 paths were checked against the live competing processes without changing them.
-The full sweep is rerun after the other jobs finish.
+The full sweep was rerun after the other jobs finished; all 28 comparisons passed.

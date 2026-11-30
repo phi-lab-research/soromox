@@ -14,3 +14,11 @@ The implementation is commit `6461b2c4`; benchmark contention detection is
 commit `71190697`. Each JSON benchmark also records source
 hashes. Final interleaved comparisons against `origin/main` are stored one
 directory above this log.
+
+The final public forward-dynamics API equivalence check was rerun after restoring
+Cholesky: 1 passed. It completed after the competing GPU jobs exited and before
+the final benchmark sweep.
+
+The clean final sweep passed all 28 comparisons against origin/main, with no
+foreign compute processes detected before or after timing. Source hashes were
+checked against the final implementation and benchmark harness.
