@@ -40,8 +40,7 @@ backward. Both homogeneous and packed entry points, including fused actuation,
 use this assembly. Each lane carries a complete mass or force column in
 registers through both sweeps. Only one triangle of the mass matrix is projected,
 then mirrored. Public GVS forward dynamics solves the symmetric positive-definite
-mass system with Cholesky. CUDA systems with at most 32 velocities use LU,
-which reduced small-solve overhead in the RTX 5090 benchmarks.
+mass system with Cholesky on CPU and GPU.
 
 Homogeneous CUDA launches separate spatial propagation from generalized-coordinate
 projection. The backward sweep replaces each node's inertia action with its

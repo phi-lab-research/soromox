@@ -342,7 +342,7 @@ def test_public_inverse_dynamics_state_derivatives(analytical):
 
 @pytest.mark.parametrize("dimension", [6, 24, 54])
 def test_mass_solve_batching_and_derivatives(dimension):
-    """Check the device-selected solve against the implicit mass equation."""
+    """Check the mass solve against its implicit equation and batching contract."""
     model = small_model()
     x = jnp.arange(dimension, dtype=jnp.float64)
     seed = jnp.sin(x[:, None] + 0.7 * x[None, :])

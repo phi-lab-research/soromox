@@ -5028,26 +5028,11 @@ class GVS(SoftRobot):
         """Solve the positive-definite GVS mass system on CPU and accelerators.
 
         Symmetrization removes roundoff asymmetry from recursive assembly.
-        CUDA systems with at most 32 velocities use LU to reduce small-solve
-        overhead. Larger CUDA systems and other devices use Cholesky. The
-        cutoff was measured with complete dynamics calls on an RTX 5090.
+        Batched GPU solves use the same Cholesky factorization as the CPU path.
         """
         symmetric = 0.5 * (inertia + inertia.T)
-
-        def cholesky(matrix, vector):
-            factor = jnp.linalg.cholesky(matrix)
-            return jax.scipy.linalg.cho_solve((factor, True), vector)
-
-        if inertia.shape[0] <= 32:
-            return jax.lax.platform_dependent(
-                symmetric,
-                rhs,
-                cuda=lambda matrix, vector: jax.scipy.linalg.lu_solve(
-                    jax.scipy.linalg.lu_factor(matrix), vector
-                ),
-                default=cholesky,
-            )
-        return cholesky(symmetric, rhs)
+        factor = jnp.linalg.cholesky(symmetric)
+        return jax.scipy.linalg.cho_solve((factor, True), rhs)
 
     @eqx.filter_jit
     def _assemble_dynamics_terms(
