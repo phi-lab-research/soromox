@@ -358,8 +358,10 @@ class GVSPipelineShapes:
 
         Returns:
             Mapping from public persistent-chain output argument names to array
-            shapes. The first four arrays store node history; the next four are scratch;
-            the last three are the public dynamics results.
+            shapes. Mass, convective-force and gravity histories use the first
+            workspace group. Other workspace fields retain the native call
+            layout. Only ``inertia``, ``coriolis_qd`` and ``gravity_force``
+            contain dynamics results.
         """
 
         rows = self.batch_size * 6

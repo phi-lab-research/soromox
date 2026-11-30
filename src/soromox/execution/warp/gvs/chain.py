@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import warp as wp
 
-from soromox.execution.warp.gvs.projection import make_projection_kernel
-from soromox.execution.warp.gvs.recursive import (
-    make_recursive_chain,
+from soromox.execution.warp.gvs._dynamics import (
+    make_projection_kernel,
+    make_chain_sweep,
     validate_history_shapes,
 )
 
@@ -22,8 +22,18 @@ def _make_persistent_chain_at(
     homogeneous: bool = False,
     defer_projection: bool = False,
 ) -> wp.Function:
-    """Bind the common recursive sweep to this root and inertia layout."""
-    sweep = make_recursive_chain(diagonal, False, homogeneous, defer_projection)
+    """Bind the shared spatial sweep to this chain's root convention.
+
+    Args:
+        diagonal: Whether weighted inertias always use diagonal storage.
+        homogeneous: Whether all worlds share a common batched array layout.
+        defer_projection: Whether to leave composite wrench histories for a
+            separate projection kernel.
+
+    Returns:
+        Warp function with the native chain argument and workspace layout.
+    """
+    sweep = make_chain_sweep(diagonal, False, homogeneous, defer_projection)
 
     @wp.func
     def persistent_chain_at(
@@ -61,6 +71,59 @@ def _make_persistent_chain_at(
         coriolis_qd: wp.array2d[wp.float64],
         gravity_force: wp.array2d[wp.float64],
     ):
+        """Execute the shared spatial sweep using the native chain arguments.
+
+        Args:
+            environment: World index within the batched arrays.
+            lane: Cooperative lane index assigned to this sweep.
+            joint_adjoint: Stacked joint inverse adjoints, six rows per joint and world.
+            joint_adjoint_dot: Time derivatives of the stacked joint inverse adjoints.
+            joint_tangent: Joint tangent columns in active internal coordinates.
+            joint_tangent_dot_qd: Joint tangent-derivative actions, six rows per joint.
+            joint_velocity: Joint relative spatial velocities, six rows per joint.
+            cell_adjoint: Stacked cell inverse adjoints, six rows per cell and world.
+            cell_tangent_local: Cell tangent columns in padded local coordinates.
+            cell_link_velocity: Cell tangent actions on local link velocities.
+            cell_step_velocity: Relative body velocities of the Magnus steps.
+            cell_tangent_velocity_dot: Cell tangent-derivative actions on link velocities.
+            global_to_local: Active-to-local link-coordinate map; negative entries identify
+                joints.
+            active_dofs: Cumulative internal velocity count after each segment.
+            qd: Generalized velocities, shape ``(worlds, num_velocities)``.
+            inertia_upper_rows: Unused by this assembly; supplied for native call
+                compatibility.
+            inertia_upper_columns: Unused by this assembly; supplied for native call
+                compatibility.
+            weighted_masses: Weighted spatial inertias, with 6 diagonal or 36 row-major
+                entries per item.
+            gravity_base: Six-component gravity expressed in the fixed base frame, or world
+                frame for a floating base.
+            num_cells_array: One-entry array containing the number of cells per segment.
+            num_quadrature_array: Unused by this assembly; supplied for native call
+                compatibility.
+            lanes_per_block: One-entry array containing the cooperative lane count.
+            jacobian_first: Writable node mass-wrench history, allocated by
+                ``chain_outputs()``.
+            jacobian_dot_qd_first: Writable node convective-wrench history.
+            velocity_first: Unused by this assembly; supplied for native call compatibility.
+            gravity_first: Writable node gravity-wrench history.
+            jacobian_second: Unused by this assembly; supplied for native call
+                compatibility.
+            jacobian_dot_qd_second: Unused by this assembly; supplied for native call
+                compatibility.
+            velocity_second: Unused by this assembly; supplied for native call
+                compatibility.
+            gravity_second: Unused by this assembly; supplied for native call compatibility.
+            inertia: Writable mass matrices, shape ``(worlds, num_velocities,
+                num_velocities)``.
+            coriolis_qd: Writable convective forces, shape ``(worlds, num_velocities)``.
+            gravity_force: Writable gravity forces, shape ``(worlds, num_velocities)``.
+
+        Returns:
+            None. Writes wrench histories and, unless projection is deferred,
+            the mass matrix, convective force and gravity force. Deferred mode
+            leaves composite wrenches for the projection kernel.
+        """
         sweep(
             environment,
             lane,
@@ -137,12 +200,12 @@ class GVSChainData:
         lanes_per_block: One-entry array containing active cooperative lanes.
         jacobian_first: Node mass-wrench scratch, sized by ``chain_outputs()``.
         jacobian_dot_qd_first: Node velocity-wrench scratch.
-        velocity_first: Reserved native workspace; the sweep carries velocity in registers.
+        velocity_first: Unused by this assembly; supplied for native call compatibility.
         gravity_first: Node gravity-wrench scratch.
-        jacobian_second: Reserved native workspace.
-        jacobian_dot_qd_second: Reserved native workspace.
-        velocity_second: Reserved native workspace.
-        gravity_second: Reserved native workspace.
+        jacobian_second: Unused by this assembly; supplied for native call compatibility.
+        jacobian_dot_qd_second: Unused by this assembly; supplied for native call compatibility.
+        velocity_second: Unused by this assembly; supplied for native call compatibility.
+        gravity_second: Unused by this assembly; supplied for native call compatibility.
         inertia: Batched inertia output.
         coriolis_qd: Batched convective-force output.
         gravity_force: Batched generalized-gravity output.

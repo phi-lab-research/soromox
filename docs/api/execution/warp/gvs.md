@@ -33,42 +33,18 @@ alive throughout CUDA graph use. Updating array contents preserves the binding;
 replacing an allocation requires rebinding the field and recapturing graphs that
 use the old allocation.
 
-## Recursive dynamics workspaces
+## Dynamics workspaces
 
-The dynamics kernels propagate body motion forward and composite wrenches
-backward. Both homogeneous and packed entry points, including fused actuation,
-use this assembly. Each lane carries a complete mass or force column in
-registers through both sweeps. Only one triangle of the mass matrix is projected,
-then mirrored. Public GVS forward dynamics solves the symmetric positive-definite
-mass system with Cholesky on CPU and GPU.
+Allocate dynamics workspaces and outputs using the shapes returned by
+`GVSPipelineShapes.chain_outputs()` or
+`GVSFloatingPipelineShapes.chain_outputs()` for the batch size and model you will
+launch. Treat workspace arrays as scratch storage; only `inertia`, `coriolis_qd`,
+and `gravity_force` contain dynamics results. Supply an array for every entry in the
+shape mapping, including compatibility fields that the implementation does not use.
 
-Homogeneous CUDA launches separate spatial propagation from generalized-coordinate
-projection. The backward sweep replaces each node's inertia action with its
-transported composite wrench in the same scratch buffer. A second kernel assigns
-one thread per output entry, sums the relevant node projections and mirrors the
-mass-matrix triangle. This distributes the work across output rows, which is
-especially useful for wide strain bases. Packed kernels and direct native kernel
-calls retain projection inside the sweep.
-
-Homogeneous batches of at most 64 worlds give the two force columns their own
-warp when the configured block has at least `D + 32` lanes. Block-size overrides
-continue to control the spatial sweep; the projection kernel uses 128-thread
-blocks. Packed descriptors expose per-world array sizes, so they do not use
-those sizes to select a batch-dependent layout.
-
-Allocate buffers with `GVSPipelineShapes.chain_outputs()` or
-`GVSFloatingPipelineShapes.chain_outputs()`. The four `*_first` buffers now hold
-node history with `6 * E * (S * (C + 1) + 1)` rows, where `C` is the padded
-number of Magnus cells per segment. The four `*_second` buffers retain `6 * E`
-rows. Jacobian buffers have `D` columns and vector buffers have one column.
-The active history buffers are scratch storage for node inertia actions and
-composite mass/velocity/gravity wrenches. Their contents depend on the launch
-path and stage; callers must not interpret them as output Jacobians.
-`velocity_first` and the second buffers are reserved for native compatibility;
-all buffers retain their allocation contract.
-Native clients using the former six-row-per-world allocation must reallocate
-these buffers and recapture CUDA graphs. Struct fields and launch signatures
-are retained; unused upper-triangle index inputs remain for compatibility.
+Native clients migrating from the former six-row-per-world workspace layout must
+reallocate through these shape helpers and recapture CUDA graphs. Public `GVS`
+callers receive the updated allocations automatically.
 
 ## Linear-threadlike actuation
 

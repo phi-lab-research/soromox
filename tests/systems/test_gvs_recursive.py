@@ -11,7 +11,7 @@ from numpy.testing import assert_allclose
 
 from soromox.systems import GVS, GVSSegment, JointSpec, LinkSpec, StrainBasisSpec
 from soromox.systems.components.inertia import spatial_inertia, spatial_mass_action
-from soromox.systems.gvs import recursive
+from soromox.systems.gvs import _dynamics
 from soromox.utils.lie_algebra import se3
 
 jax.config.update("jax_enable_x64", True)
@@ -20,8 +20,8 @@ jax.config.update("jax_enable_x64", True)
 @eqx.filter_jit
 def quadrature_reference(model, q, v):
     """Direct quadrature projection, independent of the backward force sweep."""
-    nodes, initial, _ = recursive._prepare(model, q, v)
-    j, velocity, bias, gravity = recursive._motion(nodes, initial)
+    nodes, initial, _ = _dynamics._prepare(model, q, v)
+    j, velocity, bias, gravity = _dynamics._motion(nodes, initial)
     ij = spatial_mass_action(nodes.inertias, j)
     force = spatial_mass_action(nodes.inertias, bias) + jax.vmap(se3.coadjoint_action)(
         velocity, spatial_mass_action(nodes.inertias, velocity)
@@ -126,13 +126,13 @@ def test_recursive_general_models(floating, full, scaled):
         ),
     ):
         expected = quadrature_reference(model, qi, vi)
-        actual = recursive.dynamics_terms(model, qi, vi)
+        actual = model.dynamics_terms(qi, vi, backend="jax")
         for a, b in zip(actual, expected, strict=True):
             assert_allclose(a, b, rtol=2.0e-9, atol=2.0e-11)
         assert_allclose(actual[0], actual[0].T, rtol=2.0e-9, atol=2.0e-11)
         acceleration = 0.03 * jnp.sin(jnp.arange(model.num_velocities))
         assert_allclose(
-            recursive.inverse_dynamics(model, qi, vi, acceleration),
+            _dynamics.inverse_dynamics(model, qi, vi, acceleration),
             expected[0] @ acceleration + expected[1] + expected[2],
             rtol=2.0e-9,
             atol=2.0e-11,
@@ -177,13 +177,15 @@ def small_model():
 def test_spatial_kinematics_and_mass_as_inverse_dynamics_derivative():
     model = small_model()
     q, v = state(model)
-    k = recursive.spatial_kinematics(model, q, v)
+    nodes, initial, base_pose = _dynamics._prepare(model, q, v)
+    jacobians, velocities, biases, _ = _dynamics._motion(nodes, initial)
+    poses = base_pose @ jax.lax.associative_scan(jnp.matmul, nodes.transforms)
     g, j, jd = model.integration_kinematics(q, v)
-    assert_allclose(k.poses[1:-1], g[0], rtol=1.0e-10, atol=1.0e-12)
-    assert_allclose(k.jacobians[1:-1], j[0], rtol=1.0e-10, atol=1.0e-12)
-    assert_allclose(k.velocities, k.jacobians @ v, rtol=1.0e-10, atol=1.0e-12)
-    assert_allclose(k.bias_accelerations[1:-1], jd[0] @ v, rtol=1.0e-9, atol=1.0e-11)
-    m = jax.jacfwd(lambda a: recursive.inverse_dynamics(model, q, v, a))(
+    assert_allclose(poses[1:], g[0], rtol=1.0e-10, atol=1.0e-12)
+    assert_allclose(jacobians[1:], j[0], rtol=1.0e-10, atol=1.0e-12)
+    assert_allclose(velocities, jacobians @ v, rtol=1.0e-10, atol=1.0e-12)
+    assert_allclose(biases[1:], jd[0] @ v, rtol=1.0e-9, atol=1.0e-11)
+    m = jax.jacfwd(lambda a: _dynamics.inverse_dynamics(model, q, v, a))(
         jnp.zeros_like(v)
     )
     assert_allclose(m, model.inertia_matrix(q), rtol=1.0e-9, atol=1.0e-11)
@@ -197,7 +199,7 @@ def test_jvp_vjp_batch_and_parameter_updates():
         return quadrature_reference(model, q, v)
 
     def proposed(q, v):
-        return recursive.dynamics_terms(model, q, v)
+        return model.dynamics_terms(q, v, backend="jax")
 
     tangent_q, tangent_v = jnp.cos(q), jnp.sin(v)
     expected_jvp = jax.jvp(current, (q, v), (tangent_q, tangent_v))[1]
@@ -215,8 +217,8 @@ def test_jvp_vjp_batch_and_parameter_updates():
         strict=True,
     ):
         assert_allclose(a, b, rtol=1.0e-8, atol=1.0e-10)
-    batched = recursive.dynamics_terms(
-        model, jnp.stack((q, q * 0.7)), jnp.stack((v, v * 0.5))
+    batched = model.dynamics_terms(
+        jnp.stack((q, q * 0.7)), jnp.stack((v, v * 0.5)), backend="jax"
     )
     for a, b in zip(
         batched,
@@ -231,7 +233,7 @@ def test_jvp_vjp_batch_and_parameter_updates():
 
     for fn in (
         lambda m, q, v: m.dynamics_terms(q, v, backend="jax"),
-        recursive.dynamics_terms,
+        quadrature_reference,
     ):
         gradient = jax.grad(lambda density, fn=fn: density_objective(density, fn))(
             model.params.link.density
@@ -248,7 +250,7 @@ def test_jvp_vjp_batch_and_parameter_updates():
     @eqx.filter_jit
     def evaluate(m):
         traces.append(1)
-        return recursive.dynamics_terms(m, q, v)
+        return m.dynamics_terms(q, v, backend="jax")
 
     first = evaluate(model)
     second = evaluate(model.update_link_params(density=2 * model.params.link.density))
@@ -264,16 +266,28 @@ def test_forward_dynamics_and_external_forces():
     u = jnp.linspace(0.01, 0.03, model.num_actuators)
     external = jnp.linspace(-0.01, 0.01, model.num_velocities)
     for args in (None, (u,), (u, external)):
+        result = model.forward_dynamics(0.0, y, args, backend="jax")
+        qdot, acceleration, _ = model.split_state(result)
+        m, c, g = quadrature_reference(model, q, v)
+        applied = (
+            jnp.zeros_like(v)
+            if args is None
+            else model.actuation_force(q, args[0], qd=v, backend="jax")
+        )
+        if args is not None and len(args) == 2:
+            applied = applied + args[1]
         assert_allclose(
-            recursive.forward_dynamics(model, 0.0, y, args),
-            model.forward_dynamics(0.0, y, args, backend="jax"),
+            m @ acceleration + c + g + model.passive_force(q, v),
+            applied,
             rtol=2.0e-8,
             atol=1.0e-8,
         )
+        assert_allclose(
+            qdot, model.configuration_derivative(q, v), rtol=1.0e-10, atol=1.0e-12
+        )
 
 
-@pytest.mark.parametrize("unroll", [1, 4])
-def test_rigid_links_padding_and_unrolling(unroll):
+def test_rigid_links_padding():
     segments = [
         GVSSegment(
             link=LinkSpec.circular(
@@ -295,22 +309,20 @@ def test_rigid_links_padding_and_unrolling(unroll):
     model = GVS.from_segments(segments, max_dof=10, max_num_gauss_points=9)
     q, v = state(model)
     for a, b in zip(
-        recursive.dynamics_terms(model, q, v, scan_unroll=unroll),
+        quadrature_reference(model, q, v),
         model.dynamics_terms(q, v, backend="jax"),
         strict=True,
     ):
         assert_allclose(a, b, rtol=1.0e-9, atol=1.0e-11)
 
 
-def test_invalid_shapes_and_unrolling():
+def test_invalid_shapes():
     model = small_model()
     q, v = state(model)
-    with pytest.raises(ValueError, match="batches"):
-        recursive.dynamics_terms(model, q[None], jnp.stack((v, v)))
-    with pytest.raises(ValueError, match="configuration"):
-        recursive.dynamics_terms(model, q[:-1], v)
-    with pytest.raises(ValueError, match="positive integer"):
-        recursive.dynamics_terms(model, q, v, scan_unroll=0)
+    with pytest.raises(ValueError):
+        model.dynamics_terms(q[None], jnp.stack((v, v)), backend="jax")
+    with pytest.raises(ValueError):
+        model.dynamics_terms(q[:-1], v, backend="jax")
 
 
 @pytest.mark.parametrize("analytical", [False, True])

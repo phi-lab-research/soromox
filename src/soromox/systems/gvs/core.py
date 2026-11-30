@@ -41,6 +41,7 @@ from soromox.systems.components.inertia import (
     mass_first_moment,
     weighted_inertias,
 )
+from soromox.systems.gvs import _dynamics
 from soromox.systems.gvs._assembly import assign_gvs_runtime_arrays
 from soromox.systems.gvs._runtime import SegmentRuntimeData
 from soromox.systems.gvs.construction import (
@@ -5000,9 +5001,10 @@ class GVS(SoftRobot):
         preserve the numerical behavior of GVS dynamics.
 
         Args:
-            q: Active generalized coordinates with shape ``(num_dofs,)`` or
-                ``(batch_size, num_dofs)``.
-            qd: Generalized velocities with the same shape as ``q``.
+            q: Configuration with shape ``(num_coordinates,)`` or
+                ``(batch_size, num_coordinates)``.
+            qd: Generalized velocities with shape ``(num_velocities,)`` or
+                ``(batch_size, num_velocities)``, matching the batch of ``q``.
             backend: Optional per-call override: ``"auto"``, ``"jax"``, or
                 ``"warp"``.
 
@@ -5025,10 +5027,17 @@ class GVS(SoftRobot):
         )
 
     def _solve_inertia(self, inertia: Array, rhs: Array) -> Array:
-        """Solve the positive-definite GVS mass system on CPU and accelerators.
+        """Solve the positive-definite generalized mass system.
 
-        Symmetrization removes roundoff asymmetry from recursive assembly.
-        Batched GPU solves use the same Cholesky factorization as the CPU path.
+        Symmetrization removes roundoff asymmetry from spatial assembly. CPU
+        and accelerator execution both use a Cholesky factorization.
+
+        Args:
+            inertia: Mass matrix, shape ``(num_velocities, num_velocities)``.
+            rhs: Generalized force, shape ``(num_velocities,)``.
+
+        Returns:
+            Generalized acceleration, shape ``(num_velocities,)``.
         """
         symmetric = 0.5 * (inertia + inertia.T)
         factor = jnp.linalg.cholesky(symmetric)
@@ -5038,28 +5047,47 @@ class GVS(SoftRobot):
     def _assemble_dynamics_terms(
         self, q: Array, qd: Array
     ) -> tuple[Array, Array, Array]:
-        """Assemble M, Cv and G with forward motion and backward wrench sweeps."""
-        from soromox.systems.gvs.recursive import _terms
+        """Assemble inertial, convective and gravitational terms using JAX.
 
-        return _terms(self, q, qd)
+        Local joint and Magnus-cell motion propagates forward, and composite
+        wrenches propagate backward onto the shared generalized coordinates.
+        The same assembly supports fixed and floating bases and full inertias.
+
+        Args:
+            q: Configuration, shape ``(num_coordinates,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
+
+        Returns:
+            Mass matrix ``B`` of shape ``(num_velocities, num_velocities)``,
+            convective force ``C @ qd`` and gravity force ``G``, each of shape
+            ``(num_velocities,)``. Passive and applied forces are excluded.
+        """
+        return _dynamics.assemble_dynamics_terms(self, q, qd)
 
     @eqx.filter_jit
     def _inverse_dynamics(self, q: Array, qd: Array, qdd: Array) -> Array:
-        """Compute required effort with the value-only recursive wrench sweep."""
-        from soromox.systems.gvs.recursive import inverse_dynamics
+        """Compute required generalized effort with a spatial wrench sweep.
 
-        return inverse_dynamics(self, q, qd, qdd) + self.passive_force(q, qd)
+        Args:
+            q: Configuration, shape ``(num_coordinates,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
+            qdd: Generalized acceleration, shape ``(num_velocities,)``.
+
+        Returns:
+            Required effort ``B @ qdd + C @ qd + G + passive_force(q, qd)``,
+            shape ``(num_velocities,)``.
+        """
+        return _dynamics.inverse_dynamics(self, q, qd, qdd) + self.passive_force(q, qd)
 
     @eqx.filter_jit
     def inertia_matrix(self, q: Array) -> Array:
-        """
-        Compute the inertia matrix of the robot.
+        """Compute the generalized inertia matrix.
 
         Args:
-            q (Array): generalized coordinates of shape (num_dofs,).
+            q: Configuration, shape ``(num_coordinates,)``.
 
         Returns:
-            B (Array): Inertia matrix, shape (num_dofs, num_dofs)
+            Inertia matrix, shape ``(num_velocities, num_velocities)``.
         """
         return self._assemble_dynamics_terms(
             q, jnp.zeros((self.num_velocities,), dtype=q.dtype)
@@ -5068,24 +5096,31 @@ class GVS(SoftRobot):
     def _assemble_floating_dynamics_terms(
         self, q: Array, v: Array
     ) -> tuple[Array, Array, Array]:
-        """Use the augmented chain assembly for floating-base matrix queries."""
+        """Assemble dynamics including the six floating-base velocity coordinates.
+
+        Args:
+            q: Floating-base configuration, shape ``(num_coordinates,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
+
+        Returns:
+            Mass matrix of shape ``(num_velocities, num_velocities)``, convective
+            force and gravity force, each of shape ``(num_velocities,)``.
+        """
         return self._assemble_dynamics_terms(q, v)
 
     @eqx.filter_jit
     def coriolis_matrix(self, q: Array, qd: Array) -> Array:
-        """
-        Compute the Coriolis matrix of the robot.
+        """Compute the generalized Coriolis matrix.
 
         Args:
-            q (Array): generalized coordinates of shape (num_dofs,).
-            qd (Array): generalized velocities of shape (num_dofs,).
+            q: Configuration, shape ``(num_coordinates,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
-            C (Array): Coriolis matrix, shape (num_dofs, num_dofs)
+            Coriolis matrix, shape ``(num_velocities, num_velocities)``, whose
+            product with ``qd`` equals the convective force.
         """
-        from soromox.systems.gvs.recursive import coriolis_matrix
-
-        return coriolis_matrix(self, q, qd)
+        return _dynamics.coriolis_matrix(self, q, qd)
 
     def _gravity_quadrature_kinematics(
         self, q: Array, *, with_jacobians: bool

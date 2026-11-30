@@ -1,5 +1,5 @@
 # ruff: noqa: UP018, SIM102
-"""Runtime-sized virtual-joint sweeps with independent spatial columns.
+"""Shared spatial sweeps and coordinate projection for GVS chain kernels.
 
 Each lane owns a complete mass derivative or force column. Its six-vector
 stays in registers during each sweep, so no inter-lane communication or node
@@ -13,46 +13,32 @@ import warp as wp
 
 from soromox.execution.warp.common.floating_base import _spatial_root_jacobian_entry
 from soromox.execution.warp.common.se3 import Vec6d, _ad_action
+from soromox.execution.warp.common.spatial import (
+    _column_vector,
+    _force_action,
+    _motion_action,
+)
 
 wp.set_module_options({"enable_backward": False})
 
 
-@wp.func
-def _motion_action(matrix: wp.array2d[wp.float64], base: int, value: Vec6d) -> Vec6d:
-    # SE(3) adjoints (and their time derivatives) have blocks [R, 0; P, R].
-    result = Vec6d()
-    for row in range(3):
-        for k in range(3):
-            result[row] += matrix[base + row, k] * value[k]
-            result[row + 3] += matrix[base + row + 3, k] * value[k]
-            result[row + 3] += matrix[base + row, k] * value[k + 3]
-    return result
-
-
-@wp.func
-def _force_action(matrix: wp.array2d[wp.float64], base: int, value: Vec6d) -> Vec6d:
-    result = Vec6d()
-    for row in range(3):
-        for k in range(3):
-            result[row] += matrix[base + k, row] * value[k]
-            result[row] += matrix[base + k + 3, row] * value[k + 3]
-            result[row + 3] += matrix[base + k, row] * value[k + 3]
-    return result
-
-
-@wp.func
-def _column_vector(values: wp.array2d[wp.float64], row: int, column: int) -> Vec6d:
-    result = Vec6d()
-    for k in range(6):
-        result[k] = values[row + k, column]
-    return result
-
-
 def validate_history_shapes(joint_adjoint, cell_adjoint, velocity, *history):
-    """Reject obsolete native allocations before enqueuing an unsafe launch.
+    """Check native workspace shapes before a dynamics launch.
 
     Uses host shape metadata only, so validation is safe during graph capture.
-    Packed kernel callers use the same shape contract for each world descriptor.
+    Packed callers must allocate the same shapes for each world descriptor.
+
+    Args:
+        joint_adjoint: Stacked joint adjoints for all worlds.
+        cell_adjoint: Stacked cell adjoints for all worlds.
+        velocity: Generalized velocities, shape ``(worlds, num_velocities)``.
+        *history: Mass, convective, velocity and gravity history arrays, in order.
+
+    Returns:
+        None when all history shapes satisfy the allocation contract.
+
+    Raises:
+        ValueError: If a history has an obsolete or incompatible shape.
     """
     rows = joint_adjoint.shape[0] + cell_adjoint.shape[0] + velocity.shape[0] * 6
     expected = ((rows, velocity.shape[1]), *((rows, 1),) * 3)
@@ -63,16 +49,39 @@ def validate_history_shapes(joint_adjoint, cell_adjoint, velocity, *history):
         )
 
 
-def make_recursive_chain(
+def make_chain_sweep(
     diagonal: bool,
     floating: bool,
     homogeneous: bool = False,
     defer_projection: bool = False,
 ) -> wp.Function:
-    """Specialize root, inertia and projection layout, never model sizes."""
+    """Build a spatial sweep specialized to the root and inertia layouts.
+
+    Args:
+        diagonal: Whether weighted inertias always use diagonal storage.
+        floating: Whether to include the six root velocity coordinates.
+        homogeneous: Whether all worlds share one array layout, permitting
+            lane assignment based on the batch dimension.
+        defer_projection: Whether to store composite wrenches for a separate
+            projection kernel instead of assembling generalized forces here.
+
+    Returns:
+        Warp function that sweeps one lane of one world's chain. Structural
+        dimensions remain runtime inputs.
+    """
 
     @wp.func
     def mass_action(masses: wp.array2d[wp.float64], item: int, value: Vec6d) -> Vec6d:
+        """Apply a weighted spatial inertia to a motion vector.
+
+        Args:
+            masses: Packed inertias with 6 diagonal or 36 row-major entries per row.
+            item: Index of the inertia to apply.
+            value: Six-component motion vector in angular-then-linear order.
+
+        Returns:
+            Six-component momentum or wrench produced by the inertia action.
+        """
         result = Vec6d()
         for row in range(6):
             if wp.static(diagonal):
@@ -87,7 +96,7 @@ def make_recursive_chain(
         return result
 
     @wp.func
-    def recursive_chain(
+    def chain_sweep(
         environment: int,
         lane: int,
         joint_adjoint: wp.array2d[wp.float64],
@@ -120,6 +129,54 @@ def make_recursive_chain(
         coriolis_qd: wp.array2d[wp.float64],
         gravity_force: wp.array2d[wp.float64],
     ):
+        """Propagate one lane of mass and force columns through a serial chain.
+
+        Args:
+            environment: World index within the batched arrays.
+            lane: Cooperative lane index assigned to this sweep.
+            joint_adjoint: Stacked joint inverse adjoints, six rows per joint and world.
+            joint_adjoint_dot: Time derivatives of the stacked joint inverse adjoints.
+            joint_tangent: Joint tangent columns in active internal coordinates.
+            joint_tangent_dot_qd: Joint tangent-derivative actions, six rows per joint.
+            joint_velocity: Joint relative spatial velocities, six rows per joint.
+            cell_adjoint: Stacked cell inverse adjoints, six rows per cell and world.
+            cell_tangent_local: Cell tangent columns in padded local coordinates.
+            cell_link_velocity: Cell tangent actions on local link velocities.
+            cell_step_velocity: Relative body velocities of the Magnus steps.
+            cell_tangent_velocity_dot: Cell tangent-derivative actions on link velocities.
+            global_to_local: Active-to-local link-coordinate map; negative entries identify
+                joints.
+            active_dofs: Cumulative internal velocity count after each segment.
+            base_pose: Root poses as position followed by scalar-first quaternion.
+            qd: Generalized velocities, shape ``(worlds, num_velocities)``.
+            weighted_masses: Weighted spatial inertias, with 6 diagonal or 36 row-major
+                entries per item.
+            gravity_base: Six-component gravity expressed in the fixed base frame, or world
+                frame for a floating base.
+            num_cells_array: One-entry array containing the number of cells per segment.
+            lanes_per_block: One-entry array containing the cooperative lane count.
+            jacobian_first: Writable node mass-wrench history, allocated by
+                ``chain_outputs()``.
+            jacobian_dot_qd_first: Writable node convective-wrench history.
+            velocity_first: Unused by this assembly; supplied for native call compatibility.
+            gravity_first: Writable node gravity-wrench history.
+            jacobian_second: Unused by this assembly; supplied for native call
+                compatibility.
+            jacobian_dot_qd_second: Unused by this assembly; supplied for native call
+                compatibility.
+            velocity_second: Unused by this assembly; supplied for native call
+                compatibility.
+            gravity_second: Unused by this assembly; supplied for native call compatibility.
+            inertia: Writable mass matrices, shape ``(worlds, num_velocities,
+                num_velocities)``.
+            coriolis_qd: Writable convective forces, shape ``(worlds, num_velocities)``.
+            gravity_force: Writable gravity forces, shape ``(worlds, num_velocities)``.
+
+        Returns:
+            None. Writes wrench histories and, unless projection is deferred,
+            the mass matrix, convective force and gravity force. Deferred mode
+            leaves composite wrenches for the projection kernel.
+        """
         n = qd.shape[1]
         cells = num_cells_array[0]
         segments = active_dofs.shape[0]
@@ -416,4 +473,135 @@ def make_recursive_chain(
                         ]
             slot += stride
 
-    return recursive_chain
+    return chain_sweep
+
+
+def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
+    """Build a kernel projecting saved composite wrenches onto coordinates.
+
+    Launch over ``(worlds, n * (n + 1) // 2 + 2 * n)`` after a deferred
+    spatial sweep, where ``n`` is the generalized velocity count. Each mass
+    entry owns its symmetric counterpart. Force entries follow the triangle.
+
+    Args:
+        data_type: Fixed- or floating-base chain data struct type.
+        floating: Whether to project onto the six root velocity coordinates.
+
+    Returns:
+        Warp kernel writing the mass matrix, convective force and gravity
+        force from the existing node histories without additional scratch.
+    """
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def project(data: data_type):
+        """Project a composite wrench into one generalized output entry.
+
+        Args:
+            data: Chain inputs, completed composite-wrench histories and writable
+                mass, convective-force and gravity-force outputs.
+
+        Returns:
+            None. Writes one output entry and its symmetric partner for mass entries.
+        """
+        environment, item = wp.tid()
+        n = data.inertia.shape[1]
+        pairs = n * (n + 1) // 2
+        row = int(0)
+        column = int(0)
+        if item < pairs:
+            # Column-major triangular indexing without legacy index arrays.
+            column = int(
+                wp.sqrt(wp.float64(2.0) * wp.float64(item) + wp.float64(0.25))
+                - wp.float64(0.5)
+            )
+            row = item - column * (column + 1) // 2
+        else:
+            row = (item - pairs) % n
+            column = n + (item - pairs) // n
+        offset = int(0)
+        if wp.static(floating):
+            offset = 6
+        cells = data.num_cells_array[0]
+        segments = data.active_dofs.shape[0]
+        nodes = segments * (cells + 1)
+        root = environment * (nodes + 1) * 6
+        value = wp.float64(0.0)
+        if row < offset:
+            for k in range(6):
+                component = wp.float64(0.0)
+                if column < n:
+                    component = data.jacobian_first[root + k, column]
+                elif column == n:
+                    component = data.jacobian_dot_qd_first[root + k, 0]
+                else:
+                    component = data.gravity_first[root + k, 0]
+                if wp.static(floating):
+                    value += (
+                        _spatial_root_jacobian_entry(
+                            data.base_pose, environment, k, row
+                        )
+                        * component
+                    )
+        else:
+            internal = row - offset
+            segment = int(0)
+            while internal >= data.active_dofs[segment]:
+                segment += 1
+            local = data.global_to_local[segment, internal]
+            first = segment * (cells + 1)
+            if local < 0:
+                current = root + (first + 1) * 6
+                tangent = _column_vector(
+                    data.joint_tangent, (environment * segments + segment) * 6, internal
+                )
+                if column < n:
+                    value = wp.dot(
+                        tangent, _column_vector(data.jacobian_first, current, column)
+                    )
+                elif column == n:
+                    value = wp.dot(
+                        tangent, _column_vector(data.jacobian_dot_qd_first, current, 0)
+                    )
+                else:
+                    value = wp.dot(
+                        tangent, _column_vector(data.gravity_first, current, 0)
+                    )
+            else:
+                mass_points = data.weighted_masses.shape[0] // segments
+                # Match the sweep's summation order. The terminal massless
+                # cell has no composite wrench and may have unwritten scratch.
+                cell = cells - 1
+                while cell >= 0:
+                    if segment == segments - 1 and cell >= mass_points:
+                        cell -= 1
+                        continue
+                    current = root + (first + cell + 2) * 6
+                    tangent = _column_vector(
+                        data.cell_tangent_local,
+                        ((environment * segments + segment) * cells + cell) * 6,
+                        local,
+                    )
+                    if column < n:
+                        value += wp.dot(
+                            tangent,
+                            _column_vector(data.jacobian_first, current, column),
+                        )
+                    elif column == n:
+                        value += wp.dot(
+                            tangent,
+                            _column_vector(data.jacobian_dot_qd_first, current, 0),
+                        )
+                    else:
+                        value += wp.dot(
+                            tangent, _column_vector(data.gravity_first, current, 0)
+                        )
+                    cell -= 1
+        if column < n:
+            data.inertia[environment, row, column] = value
+            data.inertia[environment, column, row] = value
+        elif column == n:
+            data.coriolis_qd[environment, row] = value
+        else:
+            data.gravity_force[environment, row] = value
+
+    return project

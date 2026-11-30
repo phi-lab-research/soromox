@@ -325,7 +325,7 @@ def test_recursive_native_history_allocation_contract():
     pytest.importorskip("warp")
     from types import SimpleNamespace
 
-    from soromox.execution.warp.gvs.recursive import validate_history_shapes
+    from soromox.execution.warp.gvs._dynamics import validate_history_shapes
 
     def array(*shape):
         return SimpleNamespace(shape=shape)
