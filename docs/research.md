@@ -33,13 +33,11 @@ built around this model layer.
 
 ### Sequential CPU rollouts
 
-The updated CPU benchmarks use an Intel Core Ultra 9 285K with 128 GB RAM,
-pinned to performance core 4. SoRoMoX runs its JAX backend on CPU at revision
-[`2f48237b`](https://github.com/phi-lab-research/soromox/commit/2f48237bdf963ad88da0056f469a46a7c7ba0041).
-The table reports simulation throughput,
-$\Gamma_\mathrm{sim}=n_\mathrm{b}T_\mathrm{sim}/T_\mathrm{wall}$,
-with $n_\mathrm{b}=1$: simulated seconds per wall-clock second. Higher is faster,
-and one denotes real-time performance.
+Simulation throughput $\Gamma_\mathrm{sim}=T_\mathrm{sim}/T_\mathrm{wall}$ is
+simulated seconds per wall-clock second for one environment. Higher is faster;
+one means real time. Measurements use one pinned Intel Core Ultra 9 285K
+performance core, with SoRoMoX's JAX CPU backend. Values are medians of five
+three-second runs after one warmup.
 
 | Case | PyElastica | SoRoSim | SoRoMoX | SoRoMoX / SoRoSim |
 | --- | ---: | ---: | ---: | ---: |
@@ -48,22 +46,11 @@ and one denotes real-time performance.
 | Complex GVS | 6.620 | 0.145 | 0.783 | 5.4× |
 | Tendon-driven GVS | 0.597 | 0.107 | 0.728 | 6.8× |
 
-Each value is the median throughput of five measured three-second simulations
-after one full warmup. Integration and native state recording are timed;
-startup, model construction, spatial resampling, export, and plotting are
-excluded. All backends use a 1 ms recording interval. The runs were collected
-on November 30, 2026; the report records contention, frequency, source revisions,
-and repeat stability for each batch.
+PyElastica's spatial PCS and GVS cases use calibrated damping and resolution.
+The [benchmark report](https://github.com/phi-lab-research/soromox-paper-experiments/tree/294016a1345b950f23945489ed5f3305f7362762/paper_results/secIVa_benchmarking_sequential_cpu) provides model and solver settings and reproduction instructions.
 
-PyElastica uses a discrete Cosserat rod with 12, 11, 48, and 96 elements for
-planar PCS, spatial PCS, complex GVS, and tendon-driven GVS, respectively.
-Its spatial PCS and GVS comparisons use damping and resolution calibrated to
-the SoRoSim and SoRoMoX trajectories. SoRoSim uses MATLAB's adaptive `ode45`
-with `RelTol=1e-3`, `AbsTol=1e-6`, and native MEX kernels. SoRoMoX uses `Tsit5`
-and PyElastica uses `PositionVerlet`, both with a fixed 0.1 ms step.
-
-The committed validation archives give the following SoRoSim–SoRoMoX tip-position
-errors at matching saved timestamps, without interpolation or phase alignment:
+Tip-position errors between SoRoMoX and SoRoSim at matching saved timestamps
+for a 0.6 m beam:
 
 | Case | Tip-position RMSE (mm) | RMSE / beam length (%) |
 | --- | ---: | ---: |
@@ -71,15 +58,6 @@ errors at matching saved timestamps, without interpolation or phase alignment:
 | Spatial PCS | 2.698 | 0.450 |
 | Complex GVS | 0.0607 | 0.0101 |
 | Tendon-driven GVS | 0.00416 | 0.000693 |
-
-The beam length is 0.6 m. The largest instantaneous tip-position difference is
-5.373 mm for planar PCS. Runtime measurements and validation archives retain
-their own provenance; the benchmark checks each regenerated trajectory against
-its committed archive.
-
-See the [CPU benchmark report and reproduction instructions](https://github.com/phi-lab-research/soromox-paper-experiments/tree/294016a1345b950f23945489ed5f3305f7362762/paper_results/secIVa_benchmarking_sequential_cpu)
-for the simulation scripts, raw timings, saved trajectories, calibrated
-parameters, and throughput plot.
 
 ### Batched GPU rollouts
 
