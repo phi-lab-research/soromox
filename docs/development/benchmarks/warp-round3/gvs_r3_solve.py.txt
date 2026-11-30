@@ -1,0 +1,38 @@
+import os,sys,time,statistics,json
+from pathlib import Path
+sys.path.insert(0,str(Path.cwd()/'tools/benchmarks'))
+import jax
+import jax.numpy as jnp
+import numpy as np
+from benchmark_gvs_recursive import make_model,state,compile_loop
+jax.config.update('jax_enable_x64',True)
+rows=[]
+for case in ['constant','order3','three_links']:
+ model=make_model(case);q,v=state(model)
+ m=model.dynamics_terms(q,v,backend='jax')[0];n=m.shape[0]
+ for batch in [1,64,256,1024]:
+  matrix=jnp.broadcast_to(m,(batch,n,n))*(1+1e-3*jnp.arange(batch)[:,None,None])
+  rhs=jnp.broadcast_to(jnp.sin(jnp.arange(n)+.3),(batch,n))
+  def chol(m,b):
+   m=.5*(m+m.T)
+   return jax.scipy.linalg.cho_solve((jnp.linalg.cholesky(m),True),b)
+  def lu(m,b):
+   m=.5*(m+m.T)
+   return jax.scipy.linalg.lu_solve(jax.scipy.linalg.lu_factor(m),b)
+  fs=[jax.vmap(chol),jax.vmap(lu)]
+  outs=[np.asarray(f(matrix,rhs)) for f in fs]
+  rel=float(np.linalg.norm(outs[0]-outs[1])/np.linalg.norm(outs[0]))
+  assert rel<1e-7,(case,batch,rel)
+  loops=[compile_loop(f,matrix,rhs,30)[0] for f in fs]
+  for loop in loops:
+   for _ in range(3):jax.block_until_ready(loop(matrix,rhs))
+  samples=[[],[]]
+  for rep in range(9):
+   for i in ([0,1] if rep%2==0 else [1,0]):
+    start=time.perf_counter_ns();jax.block_until_ready(loops[i](matrix,rhs));samples[i].append((time.perf_counter_ns()-start)/30000)
+  med=[statistics.median(x) for x in samples]
+  row={'case':case,'dofs':n,'batch':batch,'cholesky_us':med[0],'lu_us':med[1],'lu_speedup':med[0]/med[1],'relative_error':rel,'samples_us':dict(zip(['cholesky','lu'],samples))}
+  rows.append(row);print(case,batch,med,med[0]/med[1],flush=True)
+  Path('/tmp/gvs-r3-solve.json').write_text(json.dumps(rows,indent=2))
+  del loops
+  jax.clear_caches()

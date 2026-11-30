@@ -1,0 +1,428 @@
+--- a/src/soromox/execution/warp/gvs/recursive.py
++++ b/src/soromox/execution/warp/gvs/recursive.py
+@@ -71,7 +71,11 @@
+ 
+ 
+ def make_recursive_chain(
+-    diagonal: bool, floating: bool, columns: str = "all", homogeneous: bool = False
++    diagonal: bool,
++    floating: bool,
++    columns: str = "all",
++    homogeneous: bool = False,
++    defer_projection: bool = False,
+ ) -> wp.Function:
+     """Specialize root, inertia, column work and batch layout, never model sizes."""
+     if columns not in ("all", "mass", "forces"):
+@@ -168,16 +172,17 @@
+                     column = slot - 32
+             motion = Vec6d()
+             velocity = Vec6d()
+-            for row in range(n):
+-                if wp.static(columns == "mass") or (
+-                    wp.static(columns == "all") and column < n
+-                ):
+-                    if row <= column:
+-                        inertia[environment, row, column] = wp.float64(0.0)
+-                elif wp.static(columns != "mass") and column == n:
+-                    coriolis_qd[environment, row] = wp.float64(0.0)
+-                else:
+-                    gravity_force[environment, row] = wp.float64(0.0)
++            if wp.static(not defer_projection):
++                for row in range(n):
++                    if wp.static(columns == "mass") or (
++                        wp.static(columns == "all") and column < n
++                    ):
++                        if row <= column:
++                            inertia[environment, row, column] = wp.float64(0.0)
++                    elif wp.static(columns != "mass") and column == n:
++                        coriolis_qd[environment, row] = wp.float64(0.0)
++                    else:
++                        gravity_force[environment, row] = wp.float64(0.0)
+             if wp.static(floating):
+                 for row in range(6):
+                     if column < 6:
+@@ -366,58 +371,81 @@
+                         composite = _force_action(joint_adjoint, joint_row, composite)
+                     else:
+                         composite = _force_action(cell_adjoint, cell_row, composite)
+-                    internal = first_internal
+-                    end = active_dofs[segment]
+-                    if wp.static(columns == "mass") or (
+-                        wp.static(columns == "all") and column < n
+-                    ):
+-                        end = wp.min(end, column - offset + 1)
+-                    while internal < end:
+-                        local = global_to_local[segment, internal]
+-                        tangent = Vec6d()
+-                        if cell < 0 and local < 0:
+-                            tangent = _column_vector(joint_tangent, joint_row, internal)
+-                        elif cell >= 0 and local >= 0:
+-                            tangent = _column_vector(
+-                                cell_tangent_local, cell_row, local
+-                            )
+-                        value = wp.dot(tangent, composite)
++                    if wp.static(defer_projection):
++                        for k in range(6):
++                            if column < n:
++                                jacobian_first[current + k, column] = composite[k]
++                            elif column == n:
++                                jacobian_dot_qd_first[current + k, 0] = composite[k]
++                            else:
++                                gravity_first[current + k, 0] = composite[k]
++                    else:
++                        internal = first_internal
++                        end = active_dofs[segment]
+                         if wp.static(columns == "mass") or (
+                             wp.static(columns == "all") and column < n
+                         ):
+-                            inertia[environment, offset + internal, column] += value
++                            end = wp.min(end, column - offset + 1)
++                        while internal < end:
++                            local = global_to_local[segment, internal]
++                            tangent = Vec6d()
++                            if cell < 0 and local < 0:
++                                tangent = _column_vector(
++                                    joint_tangent, joint_row, internal
++                                )
++                            elif cell >= 0 and local >= 0:
++                                tangent = _column_vector(
++                                    cell_tangent_local, cell_row, local
++                                )
++                            value = wp.dot(tangent, composite)
++                            if wp.static(columns == "mass") or (
++                                wp.static(columns == "all") and column < n
++                            ):
++                                inertia[environment, offset + internal, column] += value
++                            elif wp.static(columns != "mass") and column == n:
++                                coriolis_qd[environment, offset + internal] += value
++                            else:
++                                gravity_force[environment, offset + internal] += value
++                            internal += 1
++                node -= 1
++            if wp.static(defer_projection):
++                if wp.static(floating):
++                    for k in range(6):
++                        if column < n:
++                            jacobian_first[root + k, column] = composite[k]
++                        elif column == n:
++                            jacobian_dot_qd_first[root + k, 0] = composite[k]
++                        else:
++                            gravity_first[root + k, 0] = composite[k]
++            else:
++                if wp.static(floating):
++                    for row in range(6):
++                        if column < n and row > column:
++                            continue
++                        value = wp.float64(0.0)
++                        for k in range(6):
++                            value += (
++                                _spatial_root_jacobian_entry(
++                                    base_pose, environment, k, row
++                                )
++                                * composite[k]
++                            )
++                        if wp.static(columns == "mass") or (
++                            wp.static(columns == "all") and column < n
++                        ):
++                            inertia[environment, row, column] = value
+                         elif wp.static(columns != "mass") and column == n:
+-                            coriolis_qd[environment, offset + internal] += value
++                            coriolis_qd[environment, row] = value
+                         else:
+-                            gravity_force[environment, offset + internal] += value
+-                        internal += 1
+-                node -= 1
+-            if wp.static(floating):
+-                for row in range(6):
+-                    if column < n and row > column:
+-                        continue
+-                    value = wp.float64(0.0)
+-                    for k in range(6):
+-                        value += (
+-                            _spatial_root_jacobian_entry(base_pose, environment, k, row)
+-                            * composite[k]
+-                        )
+-                    if wp.static(columns == "mass") or (
+-                        wp.static(columns == "all") and column < n
+-                    ):
+-                        inertia[environment, row, column] = value
+-                    elif wp.static(columns != "mass") and column == n:
+-                        coriolis_qd[environment, row] = value
+-                    else:
+-                        gravity_force[environment, row] = value
+-            if wp.static(columns == "mass") or (
+-                wp.static(columns == "all") and column < n
+-            ):
+-                # Only this column writes either half of these symmetric entries.
+-                for row in range(column):
+-                    inertia[environment, column, row] = inertia[
+-                        environment, row, column
+-                    ]
++                            gravity_force[environment, row] = value
++                if wp.static(columns == "mass") or (
++                    wp.static(columns == "all") and column < n
++                ):
++                    # Only this column writes either half of these symmetric entries.
++                    for row in range(column):
++                        inertia[environment, column, row] = inertia[
++                            environment, row, column
++                        ]
+             slot += stride
+ 
+     return recursive_chain
+--- a/src/soromox/execution/warp/gvs/chain.py
++++ b/src/soromox/execution/warp/gvs/chain.py
+@@ -5,6 +5,7 @@
+ 
+ import warp as wp
+ 
++from soromox.execution.warp.gvs.projection import make_projection_kernel
+ from soromox.execution.warp.gvs.recursive import (
+     make_recursive_chain,
+     split_chain_for_shape,
+@@ -18,10 +19,15 @@
+ 
+ 
+ def _make_persistent_chain_at(
+-    diagonal: bool, columns: str = "all", homogeneous: bool = False
++    diagonal: bool,
++    columns: str = "all",
++    homogeneous: bool = False,
++    defer_projection: bool = False,
+ ) -> wp.Function:
+     """Bind the common recursive sweep to this root and inertia layout."""
+-    sweep = make_recursive_chain(diagonal, False, columns, homogeneous)
++    sweep = make_recursive_chain(
++        diagonal, False, columns, homogeneous, defer_projection
++    )
+ 
+     @wp.func
+     def persistent_chain_at(
+@@ -293,6 +299,15 @@
+ )
+ 
+ 
++_deferred_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
++    _make_persistent_chain_at(False, homogeneous=True, defer_projection=True)
++)
++_diagonal_deferred_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
++    _make_persistent_chain_at(True, homogeneous=True, defer_projection=True)
++)
++_project_persistent_chain_kernel = make_projection_kernel(GVSChainData, floating=False)
++
++
+ @wp.kernel(enable_backward=False)
+ def packed_persistent_chain_kernel(
+     world_data: wp.array[GVSChainData], work_items: wp.array[wp.vec3i]
+@@ -494,7 +509,20 @@
+     data.inertia = inertia
+     data.coriolis_qd = coriolis_qd
+     data.gravity_force = gravity_force
+-    if qd.device.is_cuda and split_chain_for_shape(qd.shape[0], qd.shape[1]):
++    if qd.device.is_cuda:
++        kernel = (
++            _diagonal_deferred_persistent_chain_kernel
++            if weighted_masses.shape[1] == SPATIAL_DIM
++            else _deferred_persistent_chain_kernel
++        )
++        wp.launch_tiled(kernel, dim=qd.shape[0], inputs=[data], block_dim=block_dim)
++        wp.launch(
++            _project_persistent_chain_kernel,
++            dim=(qd.shape[0], inertia_upper_rows.shape[0] + 2 * qd.shape[1]),
++            inputs=[data],
++            block_dim=128,
++        )
++    elif qd.device.is_cuda and split_chain_for_shape(qd.shape[0], qd.shape[1]):
+         mass_kernel = (
+             _diagonal_mass_persistent_chain_kernel
+             if weighted_masses.shape[1] == SPATIAL_DIM
+--- a/src/soromox/execution/warp/gvs/floating_chain.py
++++ b/src/soromox/execution/warp/gvs/floating_chain.py
+@@ -11,6 +11,7 @@
+ 
+ import warp as wp
+ 
++from soromox.execution.warp.gvs.projection import make_projection_kernel
+ from soromox.execution.warp.gvs.recursive import (
+     make_recursive_chain,
+     split_chain_for_shape,
+@@ -23,10 +24,13 @@
+ 
+ 
+ def _make_floating_persistent_chain_at(
+-    diagonal: bool, columns: str = "all", homogeneous: bool = False
++    diagonal: bool,
++    columns: str = "all",
++    homogeneous: bool = False,
++    defer_projection: bool = False,
+ ) -> wp.Function:
+     """Bind the common recursive sweep to this root and inertia layout."""
+-    sweep = make_recursive_chain(diagonal, True, columns, homogeneous)
++    sweep = make_recursive_chain(diagonal, True, columns, homogeneous, defer_projection)
+ 
+     @wp.func
+     def floating_persistent_chain_at(
+@@ -321,6 +325,25 @@
+ )
+ 
+ 
++_deferred_floating_persistent_chain_kernel = (
++    _make_homogeneous_floating_persistent_chain_kernel(
++        _make_floating_persistent_chain_at(
++            False, homogeneous=True, defer_projection=True
++        )
++    )
++)
++_diagonal_deferred_floating_persistent_chain_kernel = (
++    _make_homogeneous_floating_persistent_chain_kernel(
++        _make_floating_persistent_chain_at(
++            True, homogeneous=True, defer_projection=True
++        )
++    )
++)
++_project_floating_persistent_chain_kernel = make_projection_kernel(
++    GVSFloatingChainData, floating=True
++)
++
++
+ @wp.kernel(enable_backward=False)
+ def packed_floating_persistent_chain_kernel(
+     world_data: wp.array[GVSFloatingChainData],
+@@ -519,7 +542,25 @@
+     data.inertia = inertia
+     data.coriolis_qd = coriolis_qd
+     data.gravity_force = gravity_force
+-    if velocity.device.is_cuda and split_chain_for_shape(
++    if velocity.device.is_cuda:
++        kernel = (
++            _diagonal_deferred_floating_persistent_chain_kernel
++            if weighted_masses.shape[1] == SPATIAL_DIM
++            else _deferred_floating_persistent_chain_kernel
++        )
++        wp.launch_tiled(
++            kernel, dim=velocity.shape[0], inputs=[data], block_dim=block_dim
++        )
++        wp.launch(
++            _project_floating_persistent_chain_kernel,
++            dim=(
++                velocity.shape[0],
++                inertia_upper_rows.shape[0] + 2 * velocity.shape[1],
++            ),
++            inputs=[data],
++            block_dim=128,
++        )
++    elif velocity.device.is_cuda and split_chain_for_shape(
+         velocity.shape[0], velocity.shape[1]
+     ):
+         mass_kernel = (
+--- /dev/null
++++ b/src/soromox/execution/warp/gvs/projection.py
+@@ -0,0 +1,108 @@
++# ruff: noqa: UP018
++"""Parallel generalized-coordinate projection of recursive spatial wrenches."""
++
++import warp as wp
++
++from soromox.execution.warp.common.floating_base import _spatial_root_jacobian_entry
++from soromox.execution.warp.gvs.recursive import _column_vector
++
++
++def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
++    @wp.kernel(enable_backward=False, module="unique")
++    def project(data: data_type):
++        environment, item = wp.tid()
++        n = data.inertia.shape[1]
++        pairs = data.inertia_upper_rows.shape[0]
++        row = int(0)
++        column = int(0)
++        if item < pairs:
++            row = data.inertia_upper_rows[item]
++            column = data.inertia_upper_columns[item]
++        else:
++            row = (item - pairs) % n
++            column = n + (item - pairs) // n
++        offset = int(0)
++        if wp.static(floating):
++            offset = 6
++        cells = data.num_cells_array[0]
++        segments = data.active_dofs.shape[0]
++        nodes = segments * (cells + 1)
++        root = environment * (nodes + 1) * 6
++        value = wp.float64(0.0)
++        if row < offset:
++            for k in range(6):
++                component = wp.float64(0.0)
++                if column < n:
++                    component = data.jacobian_first[root + k, column]
++                elif column == n:
++                    component = data.jacobian_dot_qd_first[root + k, 0]
++                else:
++                    component = data.gravity_first[root + k, 0]
++                if wp.static(floating):
++                    value += (
++                        _spatial_root_jacobian_entry(
++                            data.base_pose, environment, k, row
++                        )
++                        * component
++                    )
++        else:
++            internal = row - offset
++            segment = int(0)
++            while internal >= data.active_dofs[segment]:
++                segment += 1
++            local = data.global_to_local[segment, internal]
++            first = segment * (cells + 1)
++            if local < 0:
++                current = root + (first + 1) * 6
++                tangent = _column_vector(
++                    data.joint_tangent, (environment * segments + segment) * 6, internal
++                )
++                if column < n:
++                    value = wp.dot(
++                        tangent, _column_vector(data.jacobian_first, current, column)
++                    )
++                elif column == n:
++                    value = wp.dot(
++                        tangent, _column_vector(data.jacobian_dot_qd_first, current, 0)
++                    )
++                else:
++                    value = wp.dot(
++                        tangent, _column_vector(data.gravity_first, current, 0)
++                    )
++            else:
++                mass_points = data.weighted_masses.shape[0] // segments
++                cell = cells - 1
++                while cell >= 0:
++                    if segment == segments - 1 and cell >= mass_points:
++                        cell -= 1
++                        continue
++                    current = root + (first + cell + 2) * 6
++                    tangent = _column_vector(
++                        data.cell_tangent_local,
++                        ((environment * segments + segment) * cells + cell) * 6,
++                        local,
++                    )
++                    if column < n:
++                        value += wp.dot(
++                            tangent,
++                            _column_vector(data.jacobian_first, current, column),
++                        )
++                    elif column == n:
++                        value += wp.dot(
++                            tangent,
++                            _column_vector(data.jacobian_dot_qd_first, current, 0),
++                        )
++                    else:
++                        value += wp.dot(
++                            tangent, _column_vector(data.gravity_first, current, 0)
++                        )
++                    cell -= 1
++        if column < n:
++            data.inertia[environment, row, column] = value
++            data.inertia[environment, column, row] = value
++        elif column == n:
++            data.coriolis_qd[environment, row] = value
++        else:
++            data.gravity_force[environment, row] = value
++
++    return project

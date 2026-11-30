@@ -1,0 +1,194 @@
+[
+  {
+    "case": "wide_full",
+    "implementation": "recursive",
+    "kernels": [
+      [
+        "_make_homogeneous_floating_persistent_chain_kernel__locals__homogeneous_floating_persistent_chain_kernel_cc876548_cuda_kernel_forward",
+        35282.468,
+        3528.2468,
+        168
+      ],
+      [
+        "void kernel<getrf_wo_pivot_params_<double, (int)0, (int)256, (int)1, (int)64, (int)64, (int)64, (int)16, (int)1, (int)1>>(int, int, void *, int, void *, int, int, int, int, int, int *)",
+        5228.11,
+        522.811,
+        254
+      ],
+      [
+        "homogeneous_cooperative_cell_terms_kernel_88bf141e_cuda_kernel_forward",
+        1527.036,
+        152.7036,
+        192
+      ],
+      [
+        "void trsv_lt_exec<double, (unsigned int)32, (unsigned int)32, (unsigned int)4, (bool)0, (bool)0>(int, const T1 *, long, T1 *, long, int *)",
+        435.486,
+        43.5486,
+        56
+      ],
+      [
+        "void trsv_ln_exec<double, (unsigned int)32, (unsigned int)32, (unsigned int)4, (bool)0>(int, const T1 *, long, T1 *, long, int *)",
+        276.574,
+        27.657400000000003,
+        54
+      ],
+      [
+        "homogeneous_cooperative_joint_terms_kernel_f663c45a_cuda_kernel_forward",
+        225.407,
+        22.5407,
+        112
+      ],
+      [
+        "input_reduce_fusion",
+        19.68,
+        1.968,
+        36
+      ]
+    ]
+  },
+  {
+    "case": "wide_full",
+    "implementation": "main",
+    "kernels": [
+      [
+        "_make_homogeneous_floating_persistent_chain_kernel__locals__homogeneous_floating_persistent_chain_kernel_58420d40_cuda_kernel_forward",
+        19444.568,
+        1944.4568000000002,
+        248
+      ],
+      [
+        "void getrf_pivot<getrf_params_<double, (int)256, (int)1, (int)256, (int)256, (int)1>>(int, int, int, void *, int, long *, int, T1::data_type *, unsigned int *, unsigned int *, T1::data_type *, unsigned int, unsigned int, unsigned int, int *)",
+        3519.924,
+        351.99240000000003,
+        26
+      ],
+      [
+        "homogeneous_cooperative_cell_terms_kernel_88bf141e_cuda_kernel_forward",
+        1524.123,
+        152.4123,
+        192
+      ],
+      [
+        "void trsv_ln_exec_up<double, (unsigned int)32, (unsigned int)32, (unsigned int)4, (bool)0>(int, const T1 *, long, T1 *, long, int *)",
+        276.382,
+        27.6382,
+        68
+      ],
+      [
+        "homogeneous_cooperative_joint_terms_kernel_f663c45a_cuda_kernel_forward",
+        225.792,
+        22.5792,
+        112
+      ],
+      [
+        "void trsv_ln_exec<double, (unsigned int)32, (unsigned int)32, (unsigned int)4, (bool)1>(int, const T1 *, long, T1 *, long, int *)",
+        166.399,
+        16.6399,
+        54
+      ],
+      [
+        "jax::cuda::<unnamed>::LuPivotsToPermutationKernel(const int *, int *, long, int, int)",
+        149.663,
+        14.966299999999999,
+        40
+      ]
+    ]
+  },
+  {
+    "case": "order3",
+    "implementation": "recursive",
+    "kernels": [
+      [
+        "_make_homogeneous_persistent_chain_kernel__locals__homogeneous_persistent_chain_kernel_df45d4d9_cuda_kernel_forward",
+        993.977,
+        99.3977,
+        128
+      ],
+      [
+        "homogeneous_cooperative_cell_terms_kernel_88bf141e_cuda_kernel_forward",
+        811.229,
+        81.12289999999999,
+        192
+      ],
+      [
+        "void kernel<getrf_wo_pivot_params_<double, (int)0, (int)256, (int)1, (int)64, (int)64, (int)64, (int)16, (int)1, (int)1>>(int, int, void *, int, void *, int, int, int, int, int, int *)",
+        514.688,
+        51.4688,
+        254
+      ],
+      [
+        "homogeneous_cooperative_joint_terms_kernel_f663c45a_cuda_kernel_forward",
+        192.896,
+        19.2896,
+        112
+      ],
+      [
+        "void trsv_lt_exec<double, (unsigned int)32, (unsigned int)32, (unsigned int)4, (bool)0, (bool)0>(int, const T1 *, long, T1 *, long, int *)",
+        129.888,
+        12.9888,
+        56
+      ],
+      [
+        "void trsv_ln_exec<double, (unsigned int)32, (unsigned int)32, (unsigned int)4, (bool)0>(int, const T1 *, long, T1 *, long, int *)",
+        63.808,
+        6.3808,
+        54
+      ],
+      [
+        "wrapped_gather_1",
+        15.839,
+        0.79195,
+        16
+      ]
+    ]
+  },
+  {
+    "case": "order3",
+    "implementation": "main",
+    "kernels": [
+      [
+        "homogeneous_cooperative_cell_terms_kernel_88bf141e_cuda_kernel_forward",
+        811.965,
+        81.1965,
+        192
+      ],
+      [
+        "_make_homogeneous_persistent_chain_kernel__locals__homogeneous_persistent_chain_kernel_1fda8c9c_cuda_kernel_forward",
+        612.925,
+        61.2925,
+        168
+      ],
+      [
+        "void getrf_pivot<getrf_params_<double, (int)32, (int)1, (int)32, (int)32, (int)1>>(int, int, int, void *, int, long *, int, T1::data_type *, unsigned int *, unsigned int *, T1::data_type *, unsigned int, unsigned int, unsigned int, int *)",
+        316.863,
+        31.6863,
+        26
+      ],
+      [
+        "homogeneous_cooperative_joint_terms_kernel_f663c45a_cuda_kernel_forward",
+        193.216,
+        19.3216,
+        112
+      ],
+      [
+        "void trsv_ln_exec_up<double, (unsigned int)32, (unsigned int)32, (unsigned int)4, (bool)0>(int, const T1 *, long, T1 *, long, int *)",
+        63.264,
+        6.3264,
+        68
+      ],
+      [
+        "void trsv_ln_exec<double, (unsigned int)32, (unsigned int)32, (unsigned int)4, (bool)1>(int, const T1 *, long, T1 *, long, int *)",
+        33.568,
+        3.3568000000000002,
+        54
+      ],
+      [
+        "jax::cuda::<unnamed>::LuPivotsToPermutationKernel(const int *, int *, long, int, int)",
+        26.112,
+        2.6111999999999997,
+        40
+      ]
+    ]
+  }
+]
