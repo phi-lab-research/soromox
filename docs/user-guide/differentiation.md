@@ -113,9 +113,9 @@ spatial batches can also use AD.
 PCS rules require standard fixed-base inertia. Custom actuator/passive laws use
 local AD; floating bases and custom inertia use general AD. Velocity-only term
 directions use AD. Supported forward- and inverse-dynamics state derivatives use
-contracted recurrences on CPU at every system size. GPU routing remains
-size-dependent: up to 64 velocities it uses analytical term derivatives; larger
-systems use AD term actions within the shared solve. Control/external-force
+contracted recurrences on CPU at every system size. On GPU, they use AD term
+actions within the shared solve at every size. There is no segment-count or
+velocity-count threshold for either platform. Control/external-force
 directions share the inertia solve; parameter directions differentiate terms and
 forces, including requests that combine parameter and state directions.
 
@@ -128,6 +128,14 @@ universal speedup guarantee: reduced strain selections, hardware, and the
 requested derivative affect the crossover. Benchmark the derivative query used
 by your application before enabling analytical derivatives. These observations
 do not establish the same crossover for GPU or model-parameter derivatives.
+
+Uniform GPU routing trades some small-model performance for a simpler strategy.
+For a one-segment spatial PCS model with all strains active and identity actuation,
+an eight-step rollout gradient on an RTX 5090 in FP64 took about 3.64 ms with AD
+term actions, compared with 2.84 ms with analytical term actions and 3.63 ms with
+ordinary AD. Thus, removing the small-model fast path cost about 28% for that query,
+while remaining close to ordinary AD. Evaluate GPU custom mode against ordinary AD
+for your application's actual query; it does not imply a GPU speedup.
 
 ### Energy
 

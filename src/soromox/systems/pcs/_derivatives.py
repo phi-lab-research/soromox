@@ -15,9 +15,6 @@ from soromox.systems._dynamics import has_tangent
 if TYPE_CHECKING:
     from soromox.systems.pcs.pcs import PCS
 
-# Preserve accelerator routing independently of the CPU state recurrence.
-ACCELERATOR_TERMS_MAX_VELOCITIES = 64
-
 
 def terms_jvp(primals: _dynamics.TermsPrimals, tangents: _dynamics.TermsTangents):
     """Supply the supported PCS recurrence to shared term composition.
@@ -83,17 +80,8 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
     if parameter_active or not robot._supports_analytical_inertia():
         return compose(primals, tangents)
     if state_active:
-        # CPU uses the contracted recurrence at every size. Keep the existing
-        # accelerator choice: analytical terms for small systems, AD terms for
-        # larger systems to reduce sequential kernel launches.
-        def accelerator_rule():
-            if robot.num_velocities <= ACCELERATOR_TERMS_MAX_VELOCITIES:
-                return compose(
-                    primals, tangents, terms_action=terms_jvp, **force_options
-                )
-            return compose(primals, tangents)
-
-        # Select for the actual compilation target at lowering.
+        # Use one state strategy per compilation target, independent of size.
+        # Accelerators differentiate terms with AD inside the shared solve.
         return jax.lax.platform_dependent(
             cpu=lambda: compose(
                 primals,
@@ -104,7 +92,7 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
                 ),
                 **force_options,
             ),
-            default=accelerator_rule,
+            default=lambda: compose(primals, tangents),
         )
     return compose(primals, tangents, terms_action=terms_jvp, **force_options)
 

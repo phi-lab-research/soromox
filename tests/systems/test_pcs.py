@@ -2846,18 +2846,19 @@ def test_custom_effort_uses_local_fallback(derivative_case, monkeypatch):
     assert model._supports_analytical_inertia()
     assert not model._supports_analytical_dynamics()
     calls = []
-    state_action = (
-        "_inertial_force_state_pushforward"
-        if jax.default_backend() == "cpu"
-        else "_dynamics_terms_with_state_pushforward"
-    )
-    original = getattr(type(model), state_action)
+    if jax.default_backend() == "cpu":
+        owner = type(model)
+        state_action = "_inertial_force_state_pushforward"
+    else:
+        owner = _derivatives._dynamics
+        state_action = "forward_dynamics_jvp"
+    original = getattr(owner, state_action)
 
-    def observed(self, *args):
+    def observed(*args, **kwargs):
         calls.append(True)
-        return original(self, *args)
+        return original(*args, **kwargs)
 
-    monkeypatch.setattr(type(model), state_action, observed)
+    monkeypatch.setattr(owner, state_action, observed)
 
     def public(y, u):
         return model.forward_dynamics(0.0, y, (u, inputs.tau_ext))
@@ -2870,7 +2871,9 @@ def test_custom_effort_uses_local_fallback(derivative_case, monkeypatch):
     _assert_derivative_tree(
         jax.jvp(public, primals, directions), jax.jvp(reference, primals, directions)
     )
-    assert calls  # The component fallback must retain analytical inertia derivatives.
+    assert (
+        calls
+    )  # Component fallback retains the platform-selected derivative composition.
     _assert_derivative_tree(
         jax.jacrev(public, argnums=(0, 1))(*primals),
         jax.jacrev(reference, argnums=(0, 1))(*primals),
@@ -2945,7 +2948,7 @@ def test_state_platform_paths(derivative_case):
 def test_state_derivative_strategy_preserves_platform_routing(
     monkeypatch, forward, num_velocities, platform
 ):
-    """CPU contracts even small states; accelerator routing keeps its boundary."""
+    """Each platform keeps one state strategy across the former size boundary."""
     model = SimpleNamespace(
         num_velocities=num_velocities,
         _supports_analytical_inertia=lambda: True,
@@ -2965,13 +2968,9 @@ def test_state_derivative_strategy_preserves_platform_routing(
     if platform == "cpu":
         assert "inertial_state_action" in actions
         assert "terms_action" not in actions
-    elif num_velocities <= 64:
-        assert actions["terms_action"] is _derivatives.terms_jvp
-        assert "inertial_state_action" not in actions
+        assert ("force_state_action" in actions) == forward
     else:
         assert actions == {}
-    if platform == "cpu" or num_velocities <= 64:
-        assert ("force_state_action" in actions) == forward
 
 
 @pytest.mark.parametrize("forward", [True, False], ids=["forward", "inverse"])
