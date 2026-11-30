@@ -122,13 +122,10 @@ def _stage_worlds() -> list[dict]:
                 local_to_global=op.joint_local_to_global,
                 global_to_local=op.link_global_to_local,
                 active_dofs=op.active_dofs_per_segment,
-                inertia_upper_rows=op.inertia_upper_rows,
-                inertia_upper_columns=op.inertia_upper_columns,
                 weighted_masses=np.asarray(op.weighted_inertias).reshape(
                     -1, op.weighted_inertias.shape[-1]
                 ),
                 num_cells_array=np.array([cells], np.int32),
-                num_quadrature_array=np.array([op.num_quadrature], np.int32),
                 lanes_per_block=np.array([32 if device.is_cuda else 1], np.int32),
                 gravity_base=np.asarray(
                     op.gravity_world if floating else op.gravity_base
@@ -274,14 +271,20 @@ def _compare(
     descriptors, owners, expected = [], [], []
     for world, count in zip(worlds, counts, strict=True):
         descriptor = data_type()
-        fields = {name: wp.clone(world[name]) for name in data_type.vars}
+        inputs = dict(world)
+        if world["floating"] and data_type in (
+            floating_chain.GVSFloatingChainData,
+            packed.GVSMixedChainData,
+        ):
+            inputs["qd"] = world["velocity"]
+        fields = {name: wp.clone(inputs[name]) for name in data_type.vars}
         owners.append(fields)
         for name, value in fields.items():
             setattr(descriptor, name, value)
         descriptors.append(descriptor)
         direct_data = data_type()
         for name in data_type.vars:
-            setattr(direct_data, name, world[name])
+            setattr(direct_data, name, inputs[name])
         arguments = [direct_data]
         if tiled:
             wp.launch_tiled(
@@ -402,7 +405,7 @@ def test_packed_joint_and_chain_stages(stage_worlds: list[dict]) -> None:
     for world in worlds:
         data = packed.GVSMixedChainData()
         for name in packed.GVSMixedChainData.vars:
-            value = world[name]
+            value = world["velocity" if name == "qd" and world["floating"] else name]
             setattr(data, name, wp.zeros_like(value) if name in outputs else value)
         descriptors.append(data)
     wp.launch_tiled(
@@ -728,7 +731,11 @@ def test_full_chain_inertia_and_tip_updates(stage_worlds: list[dict]) -> None:
         )
         descriptor = packed.GVSMixedChainData()
         for name in packed.GVSMixedChainData.vars:
-            setattr(descriptor, name, world[name])
+            setattr(
+                descriptor,
+                name,
+                world["velocity" if name == "qd" and world["floating"] else name],
+            )
         descriptors.append(descriptor)
         models.append(model)
     arguments = [

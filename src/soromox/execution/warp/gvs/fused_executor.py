@@ -35,7 +35,18 @@ def execute_dynamics_and_threadlike_actuation_force(
     qd: Array,
     controls: Array,
 ) -> DynamicsActuationTerms:
-    """Return batched ``(B, Cqd, G, tau_u)`` from one final Warp callable."""
+    """Assemble batched dynamics and threadlike actuator efforts.
+
+    Args:
+        dynamics: Fixed- or floating-base GVS dynamics operands.
+        actuation: Threadlike routing and quadrature operands.
+        q: Batched configurations, shape ``(E, num_coordinates)``.
+        qd: Batched generalized velocities, shape ``(E, num_velocities)``.
+        controls: Actuator inputs, shape ``(E, num_actuators)``.
+
+    Returns:
+        Batched inertia, convective force, gravity force and actuator effort.
+    """
 
     floating = isinstance(dynamics, GVSFloatingOperands)
     q_internal = q[:, 7:] if floating else q
@@ -80,6 +91,13 @@ def execute_dynamics_and_threadlike_actuation_force(
         output_dims["actuation_force"] = actuation_shapes.force_output()
     routing = actuation.routing
     common = (
+        q_internal,
+        qd,
+        controls,
+        dynamics.link_global_to_local,
+        dynamics.active_dofs_per_segment,
+        dynamics.weighted_inertias.reshape(-1, dynamics.weighted_inertias.shape[-1]),
+        dynamics.gravity_world if floating else dynamics.gravity_base,
         joint[0].reshape(joint_rows, SPATIAL_DIM),
         joint[1].reshape(joint_rows, SPATIAL_DIM),
         joint[2].reshape(joint_rows, q_internal.shape[1]),
@@ -90,19 +108,6 @@ def execute_dynamics_and_threadlike_actuation_force(
         cell[2].reshape(cell_rows, 1),
         cell[3].reshape(cell_rows, 1),
         cell[4].reshape(cell_rows, 1),
-        dynamics.link_global_to_local,
-        dynamics.active_dofs_per_segment,
-    )
-    trailing = (
-        dynamics.inertia_upper_rows,
-        dynamics.inertia_upper_columns,
-        dynamics.weighted_inertias.reshape(-1, dynamics.weighted_inertias.shape[-1]),
-        jnp.asarray([dynamics.num_cells], dtype=jnp.int32),
-        jnp.asarray([dynamics.num_quadrature], dtype=jnp.int32),
-        jnp.asarray([dynamics.block_dim], dtype=jnp.int32),
-        dynamics.block_dim,
-        q_internal,
-        controls,
         actuation.link_local_to_global,
         actuation.link_basis,
         actuation.reference_strain,
@@ -114,29 +119,19 @@ def execute_dynamics_and_threadlike_actuation_force(
         routing.end_segments,
         routing.coordinate_scales,
         jnp.asarray([actuation.global_eps], dtype=jnp.float64),
+        jnp.asarray([dynamics.num_cells], dtype=jnp.int32),
+        jnp.asarray([dynamics.block_dim], dtype=jnp.int32),
+        dynamics.block_dim,
     )
     if floating:
-        assert isinstance(dynamics, GVSFloatingOperands)
         outputs = gvs_floating_dynamics_and_threadlike_actuation_force(
-            *common,
-            q[:, :7],
-            qd,
-            *trailing[:3],
-            dynamics.gravity_world,
-            *trailing[3:],
-            output_dims=output_dims,
+            q[:, :7], *common, output_dims=output_dims
         )
-        return outputs[8], outputs[9], outputs[10], outputs[13]
-    assert isinstance(dynamics, GVSOperands)
-    outputs = gvs_dynamics_and_threadlike_actuation_force(
-        *common,
-        qd,
-        *trailing[:3],
-        dynamics.gravity_base,
-        *trailing[3:],
-        output_dims=output_dims,
-    )
-    return outputs[8], outputs[9], outputs[10], outputs[12]
+    else:
+        outputs = gvs_dynamics_and_threadlike_actuation_force(
+            *common, output_dims=output_dims
+        )
+    return outputs[3], outputs[4], outputs[5], outputs[-1]
 
 
 __all__ = ["execute_dynamics_and_threadlike_actuation_force"]

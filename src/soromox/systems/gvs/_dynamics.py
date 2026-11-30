@@ -54,7 +54,7 @@ class _Nodes(NamedTuple):
     inertias: Array
 
 
-def _prepare(model: GVS, q: Array, v: Array):
+def _prepare(model: GVS, q: Array, qd: Array):
     """Evaluate independent local joint and Magnus-cell operators.
 
     Fixed joints and the terminal massless cell are omitted. Interior massless
@@ -63,7 +63,7 @@ def _prepare(model: GVS, q: Array, v: Array):
     Args:
         model: GVS model with static chain structure and current parameters.
         q: Configuration, shape ``(num_coordinates,)``.
-        v: Generalized velocity, shape ``(num_velocities,)``.
+        qd: Generalized velocity, shape ``(num_velocities,)``.
 
     Returns:
         Local node operators; the root body Jacobian, velocity, acceleration
@@ -73,13 +73,13 @@ def _prepare(model: GVS, q: Array, v: Array):
     if model.floating_base:
         q = model.normalize_configuration(q)
         _, internal_q = model.split_configuration(q)
-        _, internal_v = model.split_velocity(v)
-        base_j, base_bias, base_v, base_g = model._floating_base_body_kinematics(q, v)
+        _, internal_v = model.split_velocity(qd)
+        base_j, base_bias, base_v, base_g = model._floating_base_body_kinematics(q, qd)
         base_j = jnp.pad(base_j, ((0, 0), (0, model.num_internal_dofs)))
         base_width = model.num_base_velocities
         base_pose = model.base_transform_from_configuration(q)
     else:
-        internal_q, internal_v = q, v
+        internal_q, internal_v = q, qd
         base_j = jnp.zeros((6, n), dtype=q.dtype)
         base_bias = base_v = jnp.zeros(6, dtype=q.dtype)
         base_g = se3.adjoint_inverse(model.g0) @ model.g
@@ -181,7 +181,7 @@ def _prepare(model: GVS, q: Array, v: Array):
 def _motion(
     nodes: _Nodes,
     initial,
-    acceleration: Array | None = None,
+    qdd: Array | None = None,
     *,
     mass: bool = True,
     inertia_actions: bool = False,
@@ -194,7 +194,7 @@ def _motion(
     Args:
         nodes: Local joint and cell operators in chain order.
         initial: Root body Jacobian, velocity, acceleration bias and gravity.
-        acceleration: Generalized acceleration of shape ``(num_velocities,)``;
+        qdd: Generalized acceleration of shape ``(num_velocities,)``;
             ``None`` computes the velocity-dependent bias only.
         mass: Whether to propagate the body Jacobian needed for mass assembly.
         inertia_actions: Whether to emit inertia-weighted Jacobian columns,
@@ -207,9 +207,9 @@ def _motion(
         histories are meaningful only when ``mass=True``.
     """
     base_j, base_v, base_bias, base_g = initial
-    if acceleration is not None:
-        base_bias = base_bias + base_j @ acceleration
-        padded = jnp.pad(acceleration, (0, 1))
+    if qdd is not None:
+        base_bias = base_bias + base_j @ qdd
+        padded = jnp.pad(qdd, (0, 1))
         local_a = jax.vmap(lambda s, ids: s @ padded[ids])(
             nodes.subspaces, nodes.indices
         )
@@ -336,20 +336,20 @@ def _backward(model: GVS, nodes: _Nodes, own: Array, base_j: Array):
     )
 
 
-def assemble_dynamics_terms(model: GVS, q: Array, v: Array):
+def assemble_dynamics_terms(model: GVS, q: Array, qd: Array):
     """Assemble mass, convective force and gravity from spatial sweeps.
 
     Args:
         model: GVS model with its current physical parameters.
         q: Configuration, shape ``(num_coordinates,)``.
-        v: Generalized velocity, shape ``(num_velocities,)``.
+        qd: Generalized velocity, shape ``(num_velocities,)``.
 
     Returns:
         Mass matrix of shape ``(num_velocities, num_velocities)``, convective
-        force ``C @ v`` and gravity force, each of shape ``(num_velocities,)``.
+        force ``C @ qd`` and gravity force, each of shape ``(num_velocities,)``.
         Passive and applied forces are excluded.
     """
-    nodes, initial, _ = _prepare(model, q, v)
+    nodes, initial, _ = _prepare(model, q, qd)
     # Form each node's inertia actions in the forward sweep; only these are
     # needed by the reverse pass, so intermediate motion histories stay local.
     own = _motion(nodes, initial, inertia_actions=True)
@@ -358,21 +358,21 @@ def assemble_dynamics_terms(model: GVS, q: Array, v: Array):
 
 
 @eqx.filter_jit
-def inverse_dynamics(model: GVS, q: Array, v: Array, acceleration: Array) -> Array:
+def inverse_dynamics(model: GVS, q: Array, qd: Array, qdd: Array) -> Array:
     """Compute inertial and gravitational effort without assembling a mass matrix.
 
     Args:
         model: GVS model with its current physical parameters.
         q: Configuration, shape ``(num_coordinates,)``.
-        v: Generalized velocity, shape ``(num_velocities,)``.
-        acceleration: Generalized acceleration, shape ``(num_velocities,)``.
+        qd: Generalized velocity, shape ``(num_velocities,)``.
+        qdd: Generalized acceleration, shape ``(num_velocities,)``.
 
     Returns:
-        ``M @ acceleration + C @ v + G``, shape ``(num_velocities,)``.
+        ``M @ qdd + C @ qd + G``, shape ``(num_velocities,)``.
         Elasticity, damping and applied forces are excluded.
     """
-    nodes, initial, _ = _prepare(model, q, v)
-    _, velocity, bias, gravity = _motion(nodes, initial, acceleration, mass=False)
+    nodes, initial, _ = _prepare(model, q, qd)
+    _, velocity, bias, gravity = _motion(nodes, initial, qdd, mass=False)
     momentum = spatial_mass_action(nodes.inertias, velocity)
     wrench = spatial_mass_action(nodes.inertias, bias - gravity) + jax.vmap(
         se3.coadjoint_action
@@ -381,7 +381,7 @@ def inverse_dynamics(model: GVS, q: Array, v: Array, acceleration: Array) -> Arr
 
 
 @eqx.filter_jit
-def coriolis_matrix(model: GVS, q: Array, v: Array) -> Array:
+def coriolis_matrix(model: GVS, q: Array, qd: Array) -> Array:
     """Assemble the model's explicit Coriolis matrix by wrench projection.
 
     Fixed-base models use the directional derivative of the body Jacobians.
@@ -391,15 +391,15 @@ def coriolis_matrix(model: GVS, q: Array, v: Array) -> Array:
     Args:
         model: GVS model with its current physical parameters.
         q: Configuration, shape ``(num_coordinates,)``.
-        v: Generalized velocity, shape ``(num_velocities,)``.
+        qd: Generalized velocity, shape ``(num_velocities,)``.
 
     Returns:
         Coriolis matrix of shape ``(num_velocities, num_velocities)`` whose
-        product with ``v`` equals the convective force.
+        product with ``qd`` equals the convective force.
     """
     if model.floating_base:
-        return 0.5 * jax.jacfwd(lambda vi: assemble_dynamics_terms(model, q, vi)[1])(v)
-    nodes, initial, _ = _prepare(model, q, v)
+        return 0.5 * jax.jacfwd(lambda vi: assemble_dynamics_terms(model, q, vi)[1])(qd)
+    nodes, initial, _ = _prepare(model, q, qd)
     jacobians, velocity, _, _ = _motion(nodes, initial)
 
     def body_jacobians(qi):
@@ -411,10 +411,10 @@ def coriolis_matrix(model: GVS, q: Array, v: Array) -> Array:
         Returns:
             Body Jacobians, shape ``(nodes, 6, num_velocities)``.
         """
-        ni, ii, _ = _prepare(model, qi, v)
+        ni, ii, _ = _prepare(model, qi, qd)
         return _motion(ni, ii)[0]
 
-    derivative = jax.jvp(body_jacobians, (q,), (v,))[1]
+    derivative = jax.jvp(body_jacobians, (q,), (qd,))[1]
     momentum = spatial_mass_action(nodes.inertias, jacobians)
     coadjoint_columns = jax.vmap(se3.coadjoint_action, in_axes=(None, 1), out_axes=1)
     own = spatial_mass_action(nodes.inertias, derivative) + jax.vmap(coadjoint_columns)(

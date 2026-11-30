@@ -132,7 +132,7 @@ def test_recursive_general_models(floating, full, scaled):
         assert_allclose(actual[0], actual[0].T, rtol=2.0e-9, atol=2.0e-11)
         acceleration = 0.03 * jnp.sin(jnp.arange(model.num_velocities))
         assert_allclose(
-            _dynamics.inverse_dynamics(model, qi, vi, acceleration),
+            _dynamics.inverse_dynamics(model, q=qi, qd=vi, qdd=acceleration),
             expected[0] @ acceleration + expected[1] + expected[2],
             rtol=2.0e-9,
             atol=2.0e-11,

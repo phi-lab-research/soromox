@@ -42,8 +42,6 @@ class GVSOperandSource(Protocol):
     xi_ref_Z2: Array
     segment_lengths: Array
     cell_widths: Array
-    inertia_upper_rows: Array
-    inertia_upper_columns: Array
     weighted_inertias: Array
     gravity_base: Array
     g: Array
@@ -79,7 +77,6 @@ class GVSOperands(eqx.Module):
         num_dofs: Number of active generalized coordinates.
         max_dof: Padded local coordinate width shared by joints and links.
         num_cells: Integration cells per padded segment.
-        num_quadrature: Interior quadrature points per padded segment.
         block_dim: Cooperative lanes used by the persistent chain launch.
         joint_basis: Flattened joint basis matrices.
         joint_reference: Reference joint strains.
@@ -96,9 +93,6 @@ class GVSOperands(eqx.Module):
         link_reference_z2: Reference strains at second Magnus nodes.
         segment_lengths: Physical length of every segment.
         cell_widths: Width of every padded integration cell.
-        inertia_upper_rows: Row indices for packed upper-triangular inertia
-            assembly.
-        inertia_upper_columns: Column indices matching ``inertia_upper_rows``.
         weighted_inertias: Weighted diagonal inertia, or row-major full
             matrices with an additional unit-weight link-tip slot.
         gravity_base: Spatial gravity acceleration expressed in the base frame.
@@ -108,7 +102,6 @@ class GVSOperands(eqx.Module):
     num_dofs: int = eqx.field(static=True)
     max_dof: int = eqx.field(static=True)
     num_cells: int = eqx.field(static=True)
-    num_quadrature: int = eqx.field(static=True)
     block_dim: int = eqx.field(static=True)
     joint_basis: Array
     joint_reference: Array
@@ -124,8 +117,6 @@ class GVSOperands(eqx.Module):
     link_reference_z2: Array
     segment_lengths: Array
     cell_widths: Array
-    inertia_upper_rows: Array
-    inertia_upper_columns: Array
     weighted_inertias: Array
     gravity_base: Array
 
@@ -150,7 +141,6 @@ class GVSOperands(eqx.Module):
             num_dofs=model.num_internal_dofs,
             max_dof=model.max_dof,
             num_cells=model.max_num_integration_points - 1,
-            num_quadrature=model.max_num_integration_points - 2,
             block_dim=block_dim,
             joint_basis=model.B_joint,
             joint_reference=model.xi_ref_joint,
@@ -166,8 +156,6 @@ class GVSOperands(eqx.Module):
             link_reference_z2=model.xi_ref_Z2,
             segment_lengths=model.segment_lengths,
             cell_widths=model.cell_widths,
-            inertia_upper_rows=model.inertia_upper_rows,
-            inertia_upper_columns=model.inertia_upper_columns,
             weighted_inertias=model.weighted_inertias,
             gravity_base=model.gravity_base,
         )
@@ -187,7 +175,6 @@ class GVSFloatingOperands(eqx.Module):
     num_velocities: int = eqx.field(static=True)
     max_dof: int = eqx.field(static=True)
     num_cells: int = eqx.field(static=True)
-    num_quadrature: int = eqx.field(static=True)
     block_dim: int = eqx.field(static=True)
     joint_basis: Array
     joint_reference: Array
@@ -203,8 +190,6 @@ class GVSFloatingOperands(eqx.Module):
     link_reference_z2: Array
     segment_lengths: Array
     cell_widths: Array
-    inertia_upper_rows: Array
-    inertia_upper_columns: Array
     weighted_inertias: Array
     gravity_world: Array
 
@@ -232,7 +217,6 @@ class GVSFloatingOperands(eqx.Module):
             num_velocities=model.num_velocities,
             max_dof=model.max_dof,
             num_cells=model.max_num_integration_points - 1,
-            num_quadrature=model.max_num_integration_points - 2,
             block_dim=block_dim,
             joint_basis=model.B_joint,
             joint_reference=model.xi_ref_joint,
@@ -248,8 +232,6 @@ class GVSFloatingOperands(eqx.Module):
             link_reference_z2=model.xi_ref_Z2,
             segment_lengths=model.segment_lengths,
             cell_widths=model.cell_widths,
-            inertia_upper_rows=model.inertia_upper_rows,
-            inertia_upper_columns=model.inertia_upper_columns,
             weighted_inertias=model.weighted_inertias,
             gravity_world=model.g,
         )
@@ -358,23 +340,16 @@ class GVSPipelineShapes:
 
         Returns:
             Mapping from public persistent-chain output argument names to array
-            shapes. Mass, convective-force and gravity histories use the first
-            workspace group. Other workspace fields retain the native call
-            layout. Only ``inertia``, ``coriolis_qd`` and ``gravity_force``
-            contain dynamics results.
+            shapes: three wrench histories followed by ``inertia``,
+            ``coriolis_qd`` and ``gravity_force``.
         """
 
         rows = self.batch_size * 6
         history_rows = rows * (self.num_segments * (self.num_cells + 1) + 1)
         return {
-            "jacobian_first": (history_rows, self.num_dofs),
-            "jacobian_dot_qd_first": (history_rows, 1),
-            "velocity_first": (history_rows, 1),
-            "gravity_first": (history_rows, 1),
-            "jacobian_second": (rows, self.num_dofs),
-            "jacobian_dot_qd_second": (rows, 1),
-            "velocity_second": (rows, 1),
-            "gravity_second": (rows, 1),
+            "mass_wrenches": (history_rows, self.num_dofs),
+            "velocity_wrenches": (history_rows, 1),
+            "gravity_wrenches": (history_rows, 1),
             "inertia": (self.batch_size, self.num_dofs, self.num_dofs),
             "coriolis_qd": (self.batch_size, self.num_dofs),
             "gravity_force": (self.batch_size, self.num_dofs),

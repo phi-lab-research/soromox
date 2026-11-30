@@ -22,7 +22,9 @@ from soromox.execution.warp.common.spatial import (
 wp.set_module_options({"enable_backward": False})
 
 
-def validate_history_shapes(joint_adjoint, cell_adjoint, velocity, *history):
+def validate_history_shapes(
+    joint_adjoint, cell_adjoint, qd, mass_wrenches, velocity_wrenches, gravity_wrenches
+):
     """Check native workspace shapes before a dynamics launch.
 
     Uses host shape metadata only, so validation is safe during graph capture.
@@ -31,17 +33,20 @@ def validate_history_shapes(joint_adjoint, cell_adjoint, velocity, *history):
     Args:
         joint_adjoint: Stacked joint adjoints for all worlds.
         cell_adjoint: Stacked cell adjoints for all worlds.
-        velocity: Generalized velocities, shape ``(worlds, num_velocities)``.
-        *history: Mass, convective, velocity and gravity history arrays, in order.
+        qd: Generalized velocities, shape ``(worlds, num_velocities)``.
+        mass_wrenches: Node mass-wrench columns.
+        velocity_wrenches: Node convective-wrench history.
+        gravity_wrenches: Node gravity-wrench history.
 
     Returns:
         None when all history shapes satisfy the allocation contract.
 
     Raises:
-        ValueError: If a history has an obsolete or incompatible shape.
+        ValueError: If a history has an incorrect shape.
     """
-    rows = joint_adjoint.shape[0] + cell_adjoint.shape[0] + velocity.shape[0] * 6
-    expected = ((rows, velocity.shape[1]), *((rows, 1),) * 3)
+    rows = joint_adjoint.shape[0] + cell_adjoint.shape[0] + qd.shape[0] * 6
+    expected = ((rows, qd.shape[1]), *((rows, 1),) * 2)
+    history = (mass_wrenches, velocity_wrenches, gravity_wrenches)
     if tuple(array.shape for array in history) != expected:
         raise ValueError(
             "Recursive GVS dynamics requires node-history buffers allocated by "
@@ -99,6 +104,12 @@ def make_chain_sweep(
     def chain_sweep(
         environment: int,
         lane: int,
+        base_pose: wp.array2d[wp.float64],
+        qd: wp.array2d[wp.float64],
+        global_to_local: wp.array2d[wp.int32],
+        active_dofs: wp.array[wp.int32],
+        weighted_masses: wp.array2d[wp.float64],
+        gravity_base: wp.array[wp.float64],
         joint_adjoint: wp.array2d[wp.float64],
         joint_adjoint_dot: wp.array2d[wp.float64],
         joint_tangent: wp.array2d[wp.float64],
@@ -109,22 +120,11 @@ def make_chain_sweep(
         cell_link_velocity: wp.array2d[wp.float64],
         cell_step_velocity: wp.array2d[wp.float64],
         cell_tangent_velocity_dot: wp.array2d[wp.float64],
-        global_to_local: wp.array2d[wp.int32],
-        active_dofs: wp.array[wp.int32],
-        base_pose: wp.array2d[wp.float64],
-        qd: wp.array2d[wp.float64],
-        weighted_masses: wp.array2d[wp.float64],
-        gravity_base: wp.array[wp.float64],
         num_cells_array: wp.array[wp.int32],
         lanes_per_block: wp.array[wp.int32],
-        jacobian_first: wp.array2d[wp.float64],
-        jacobian_dot_qd_first: wp.array2d[wp.float64],
-        velocity_first: wp.array2d[wp.float64],
-        gravity_first: wp.array2d[wp.float64],
-        jacobian_second: wp.array2d[wp.float64],
-        jacobian_dot_qd_second: wp.array2d[wp.float64],
-        velocity_second: wp.array2d[wp.float64],
-        gravity_second: wp.array2d[wp.float64],
+        mass_wrenches: wp.array2d[wp.float64],
+        velocity_wrenches: wp.array2d[wp.float64],
+        gravity_wrenches: wp.array2d[wp.float64],
         inertia: wp.array3d[wp.float64],
         coriolis_qd: wp.array2d[wp.float64],
         gravity_force: wp.array2d[wp.float64],
@@ -134,6 +134,15 @@ def make_chain_sweep(
         Args:
             environment: World index within the batched arrays.
             lane: Cooperative lane index assigned to this sweep.
+            base_pose: Root poses in ``[qx, qy, qz, qw, x, y, z]`` order.
+            qd: Generalized velocities, shape ``(worlds, num_velocities)``.
+            global_to_local: Active-to-local link-coordinate map; negative entries identify
+                joints.
+            active_dofs: Cumulative internal velocity count after each segment.
+            weighted_masses: Weighted spatial inertias, with 6 diagonal or 36 row-major
+                entries per item.
+            gravity_base: Six-component gravity expressed in the fixed base frame, or world
+                frame for a floating base.
             joint_adjoint: Stacked joint inverse adjoints, six rows per joint and world.
             joint_adjoint_dot: Time derivatives of the stacked joint inverse adjoints.
             joint_tangent: Joint tangent columns in active internal coordinates.
@@ -144,29 +153,11 @@ def make_chain_sweep(
             cell_link_velocity: Cell tangent actions on local link velocities.
             cell_step_velocity: Relative body velocities of the Magnus steps.
             cell_tangent_velocity_dot: Cell tangent-derivative actions on link velocities.
-            global_to_local: Active-to-local link-coordinate map; negative entries identify
-                joints.
-            active_dofs: Cumulative internal velocity count after each segment.
-            base_pose: Root poses as position followed by scalar-first quaternion.
-            qd: Generalized velocities, shape ``(worlds, num_velocities)``.
-            weighted_masses: Weighted spatial inertias, with 6 diagonal or 36 row-major
-                entries per item.
-            gravity_base: Six-component gravity expressed in the fixed base frame, or world
-                frame for a floating base.
             num_cells_array: One-entry array containing the number of cells per segment.
             lanes_per_block: One-entry array containing the cooperative lane count.
-            jacobian_first: Writable node mass-wrench history, allocated by
-                ``chain_outputs()``.
-            jacobian_dot_qd_first: Writable node convective-wrench history.
-            velocity_first: Unused by this assembly; supplied for native call compatibility.
-            gravity_first: Writable node gravity-wrench history.
-            jacobian_second: Unused by this assembly; supplied for native call
-                compatibility.
-            jacobian_dot_qd_second: Unused by this assembly; supplied for native call
-                compatibility.
-            velocity_second: Unused by this assembly; supplied for native call
-                compatibility.
-            gravity_second: Unused by this assembly; supplied for native call compatibility.
+            mass_wrenches: Node mass-wrench columns, shaped by ``chain_outputs()``.
+            velocity_wrenches: Node convective-wrench history.
+            gravity_wrenches: Node gravity-wrench history.
             inertia: Writable mass matrices, shape ``(worlds, num_velocities,
                 num_velocities)``.
             coriolis_qd: Writable convective forces, shape ``(worlds, num_velocities)``.
@@ -363,11 +354,11 @@ def make_chain_sweep(
                         own = -own
                 for k in range(6):
                     if column < n:
-                        jacobian_first[current + k, column] = own[k]
+                        mass_wrenches[current + k, column] = own[k]
                     elif column == n:
-                        jacobian_dot_qd_first[current + k, 0] = own[k]
+                        velocity_wrenches[current + k, 0] = own[k]
                     else:
-                        gravity_first[current + k, 0] = own[k]
+                        gravity_wrenches[current + k, 0] = own[k]
                 node += 1
 
             composite = Vec6d()
@@ -394,11 +385,11 @@ def make_chain_sweep(
                 joint_row = (environment * segments + segment) * 6
                 cell_row = ((environment * segments + segment) * cells + cell) * 6
                 if column < n:
-                    composite += _column_vector(jacobian_first, current, column)
+                    composite += _column_vector(mass_wrenches, current, column)
                 elif column == n:
-                    composite += _column_vector(jacobian_dot_qd_first, current, 0)
+                    composite += _column_vector(velocity_wrenches, current, 0)
                 else:
-                    composite += _column_vector(gravity_first, current, 0)
+                    composite += _column_vector(gravity_wrenches, current, 0)
                 if not fixed:
                     if cell < 0:
                         composite = _force_action(joint_adjoint, joint_row, composite)
@@ -407,11 +398,11 @@ def make_chain_sweep(
                     if wp.static(defer_projection):
                         for k in range(6):
                             if column < n:
-                                jacobian_first[current + k, column] = composite[k]
+                                mass_wrenches[current + k, column] = composite[k]
                             elif column == n:
-                                jacobian_dot_qd_first[current + k, 0] = composite[k]
+                                velocity_wrenches[current + k, 0] = composite[k]
                             else:
-                                gravity_first[current + k, 0] = composite[k]
+                                gravity_wrenches[current + k, 0] = composite[k]
                     else:
                         internal = first_internal
                         end = active_dofs[segment]
@@ -441,11 +432,11 @@ def make_chain_sweep(
                 if wp.static(floating):
                     for k in range(6):
                         if column < n:
-                            jacobian_first[root + k, column] = composite[k]
+                            mass_wrenches[root + k, column] = composite[k]
                         elif column == n:
-                            jacobian_dot_qd_first[root + k, 0] = composite[k]
+                            velocity_wrenches[root + k, 0] = composite[k]
                         else:
-                            gravity_first[root + k, 0] = composite[k]
+                            gravity_wrenches[root + k, 0] = composite[k]
             else:
                 if wp.static(floating):
                     for row in range(6):
@@ -509,7 +500,7 @@ def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
         row = int(0)
         column = int(0)
         if item < pairs:
-            # Column-major triangular indexing without legacy index arrays.
+            # Column-major triangular indexing from the output entry index.
             column = int(
                 wp.sqrt(wp.float64(2.0) * wp.float64(item) + wp.float64(0.25))
                 - wp.float64(0.5)
@@ -530,11 +521,11 @@ def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
             for k in range(6):
                 component = wp.float64(0.0)
                 if column < n:
-                    component = data.jacobian_first[root + k, column]
+                    component = data.mass_wrenches[root + k, column]
                 elif column == n:
-                    component = data.jacobian_dot_qd_first[root + k, 0]
+                    component = data.velocity_wrenches[root + k, 0]
                 else:
-                    component = data.gravity_first[root + k, 0]
+                    component = data.gravity_wrenches[root + k, 0]
                 if wp.static(floating):
                     value += (
                         _spatial_root_jacobian_entry(
@@ -556,15 +547,15 @@ def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
                 )
                 if column < n:
                     value = wp.dot(
-                        tangent, _column_vector(data.jacobian_first, current, column)
+                        tangent, _column_vector(data.mass_wrenches, current, column)
                     )
                 elif column == n:
                     value = wp.dot(
-                        tangent, _column_vector(data.jacobian_dot_qd_first, current, 0)
+                        tangent, _column_vector(data.velocity_wrenches, current, 0)
                     )
                 else:
                     value = wp.dot(
-                        tangent, _column_vector(data.gravity_first, current, 0)
+                        tangent, _column_vector(data.gravity_wrenches, current, 0)
                     )
             else:
                 mass_points = data.weighted_masses.shape[0] // segments
@@ -584,16 +575,16 @@ def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
                     if column < n:
                         value += wp.dot(
                             tangent,
-                            _column_vector(data.jacobian_first, current, column),
+                            _column_vector(data.mass_wrenches, current, column),
                         )
                     elif column == n:
                         value += wp.dot(
                             tangent,
-                            _column_vector(data.jacobian_dot_qd_first, current, 0),
+                            _column_vector(data.velocity_wrenches, current, 0),
                         )
                     else:
                         value += wp.dot(
-                            tangent, _column_vector(data.gravity_first, current, 0)
+                            tangent, _column_vector(data.gravity_wrenches, current, 0)
                         )
                     cell -= 1
         if column < n:

@@ -136,7 +136,6 @@ def test_gvs_operands_are_views_over_precomputed_model_data(
     assert operands.num_segments == model.num_segments
     assert operands.num_dofs == model.num_internal_dofs
     assert operands.num_cells == model.max_num_integration_points - 1
-    assert operands.num_quadrature == model.max_num_integration_points - 2
     assert operands.block_dim == 128
     assert operands.joint_basis is model.B_joint
     assert operands.link_basis_z1_values is model.scaled_B_Z1_values
@@ -333,11 +332,11 @@ def test_recursive_native_history_allocation_contract():
     # Two environments, three segments, eight cells per segment, 24 DOFs.
     operators = (array(36, 6), array(288, 6), array(2, 24))
     validate_history_shapes(
-        *operators, array(336, 24), *(array(336, 1) for _ in range(3))
+        *operators, array(336, 24), *(array(336, 1) for _ in range(2))
     )
     with pytest.raises(ValueError, match="node-history"):
         validate_history_shapes(
-            *operators, array(12, 24), *(array(12, 1) for _ in range(3))
+            *operators, array(12, 24), *(array(12, 1) for _ in range(2))
         )
 
 

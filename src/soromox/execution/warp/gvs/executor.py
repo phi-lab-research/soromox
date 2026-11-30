@@ -158,7 +158,6 @@ def execute_dynamics_terms(
     batch_size = q.shape[0]
     num_segments = operands.num_segments
     num_cells = operands.num_cells
-    num_quadrature = operands.num_quadrature
     num_internal_dofs = q_internal.shape[1]
     max_dof = operands.max_dof
     joint_rows = batch_size * num_segments * SPATIAL_DIM
@@ -168,6 +167,10 @@ def execute_dynamics_terms(
         operands, batch_size=batch_size
     ).chain_outputs()
     common = (
+        operands.link_global_to_local,
+        operands.active_dofs_per_segment,
+        operands.weighted_inertias.reshape(-1, operands.weighted_inertias.shape[-1]),
+        operands.gravity_world if floating else operands.gravity_base,
         joint_adjoint.reshape(joint_rows, SPATIAL_DIM),
         joint_adjoint_dot.reshape(joint_rows, SPATIAL_DIM),
         joint_tangent.reshape(joint_rows, num_internal_dofs),
@@ -178,41 +181,16 @@ def execute_dynamics_terms(
         cell_link_velocity.reshape(cell_rows, 1),
         cell_step_velocity.reshape(cell_rows, 1),
         cell_tangent_velocity_dot.reshape(cell_rows, 1),
-        operands.link_global_to_local,
-        operands.active_dofs_per_segment,
-    )
-    trailing = (
-        operands.inertia_upper_rows,
-        operands.inertia_upper_columns,
-        operands.weighted_inertias.reshape(-1, operands.weighted_inertias.shape[-1]),
-    )
-    launch_sizes = (
         jnp.asarray([num_cells], dtype=jnp.int32),
-        jnp.asarray([num_quadrature], dtype=jnp.int32),
         jnp.asarray([operands.block_dim], dtype=jnp.int32),
         operands.block_dim,
     )
     if floating:
-        assert isinstance(operands, GVSFloatingOperands)
         outputs = scalable_floating_persistent_chain(
-            *common,
-            q[:, :7],
-            qd,
-            *trailing,
-            operands.gravity_world,
-            *launch_sizes,
-            output_dims=output_dims,
+            q[:, :7], qd, *common, output_dims=output_dims
         )
     else:
-        assert isinstance(operands, GVSOperands)
-        outputs = scalable_persistent_chain(
-            *common,
-            qd,
-            *trailing,
-            operands.gravity_base,
-            *launch_sizes,
-            output_dims=output_dims,
-        )
+        outputs = scalable_persistent_chain(qd, *common, output_dims=output_dims)
     return outputs[-3], outputs[-2], outputs[-1]
 
 

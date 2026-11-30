@@ -8,8 +8,6 @@ DEFAULT_PLANAR_PCS_BLOCK_DIM = 128
 DEFAULT_PCS_BLOCK_DIM = 192
 DEFAULT_GVS_BLOCK_DIM = 64
 DEFAULT_GVS_LARGE_BLOCK_DIM = 320
-# Retained for imports by native clients; defaults now use rounded column counts.
-GVS_LARGE_DOF_THRESHOLD = 64
 
 
 def _validate_warp_block_dim(value: int) -> int:
@@ -136,7 +134,6 @@ __all__ = [
     "DEFAULT_PCS_BLOCK_DIM",
     "DEFAULT_PLANAR_PCS_BLOCK_DIM",
     "GVSBackendParams",
-    "GVS_LARGE_DOF_THRESHOLD",
     "PCSBackendParams",
     "default_gvs_block_dim",
 ]

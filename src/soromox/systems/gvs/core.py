@@ -246,8 +246,6 @@ class GVS(SoftRobot):
     weighted_inertias: Array
     inner_weighted_mass_diagonals: Array
     gravity_base: Array
-    inertia_upper_rows: Array
-    inertia_upper_columns: Array
 
     B_joint: Array
     B_Xs: Array
@@ -994,23 +992,6 @@ class GVS(SoftRobot):
             ),
         )
         object.__setattr__(self, "gravity_base", se3.adjoint_inverse(self.g0) @ self.g)
-        assembly_dimension = (
-            self.num_velocities if self.floating_base else self.num_internal_dofs
-        )
-        upper_rows = tuple(
-            row for column in range(assembly_dimension) for row in range(column + 1)
-        )
-        upper_columns = tuple(
-            column for column in range(assembly_dimension) for _ in range(column + 1)
-        )
-        object.__setattr__(
-            self, "inertia_upper_rows", jnp.asarray(upper_rows, dtype=jnp.int32)
-        )
-        object.__setattr__(
-            self,
-            "inertia_upper_columns",
-            jnp.asarray(upper_columns, dtype=jnp.int32),
-        )
         object.__setattr__(self, "gather_indices", gather_indices)
         object.__setattr__(self, "gather_mask", gather_mask)
         object.__setattr__(self, "joint_local_to_global", joint_local_to_global)
@@ -5094,19 +5075,19 @@ class GVS(SoftRobot):
         )[0]
 
     def _assemble_floating_dynamics_terms(
-        self, q: Array, v: Array
+        self, q: Array, qd: Array
     ) -> tuple[Array, Array, Array]:
         """Assemble dynamics including the six floating-base velocity coordinates.
 
         Args:
             q: Floating-base configuration, shape ``(num_coordinates,)``.
-            v: Generalized velocity, shape ``(num_velocities,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
             Mass matrix of shape ``(num_velocities, num_velocities)``, convective
             force and gravity force, each of shape ``(num_velocities,)``.
         """
-        return self._assemble_dynamics_terms(q, v)
+        return self._assemble_dynamics_terms(q, qd)
 
     @eqx.filter_jit
     def coriolis_matrix(self, q: Array, qd: Array) -> Array:
@@ -5932,10 +5913,8 @@ class GVS(SoftRobot):
         """Compute the time derivative of a GVS state.
 
         Args:
-            t: Current integration time. GVS dynamics are autonomous, so the
-                value is accepted for solver compatibility but is not otherwise
-                used.
-            y: State ``[q, v, auxiliary]`` with shape ``(state_size,)``.
+            t: Integration time; it does not affect the autonomous GVS dynamics.
+            y: State ``[q, qd, auxiliary]`` with shape ``(state_size,)``.
             actuation_args: Optional tuple containing the actuation input ``u``
                 and, optionally, an external generalized force ``tau_ext``. A
                 one-element tuple is interpreted as ``(u,)`` and a two-element
@@ -5944,7 +5923,8 @@ class GVS(SoftRobot):
                 Coriolis, and gravity terms. ``None`` uses :attr:`backend`.
 
         Returns:
-            State derivative ``[qd, qdd]`` with the same shape as ``y``.
+            Time derivatives of the configuration, generalized velocity and
+            auxiliary state, with the same shape as ``y``.
 
         Raises:
             ValueError: If ``actuation_args`` does not contain one or two

@@ -39,6 +39,11 @@ def _make_persistent_chain_at(
     def persistent_chain_at(
         environment: int,
         lane: int,
+        qd: wp.array2d[wp.float64],
+        global_to_local: wp.array2d[wp.int32],
+        active_dofs: wp.array[wp.int32],
+        weighted_masses: wp.array2d[wp.float64],
+        gravity_base: wp.array[wp.float64],
         joint_adjoint: wp.array2d[wp.float64],
         joint_adjoint_dot: wp.array2d[wp.float64],
         joint_tangent: wp.array2d[wp.float64],
@@ -49,24 +54,11 @@ def _make_persistent_chain_at(
         cell_link_velocity: wp.array2d[wp.float64],
         cell_step_velocity: wp.array2d[wp.float64],
         cell_tangent_velocity_dot: wp.array2d[wp.float64],
-        global_to_local: wp.array2d[wp.int32],
-        active_dofs: wp.array[wp.int32],
-        qd: wp.array2d[wp.float64],
-        inertia_upper_rows: wp.array[wp.int32],
-        inertia_upper_columns: wp.array[wp.int32],
-        weighted_masses: wp.array2d[wp.float64],
-        gravity_base: wp.array[wp.float64],
         num_cells_array: wp.array[wp.int32],
-        num_quadrature_array: wp.array[wp.int32],
         lanes_per_block: wp.array[wp.int32],
-        jacobian_first: wp.array2d[wp.float64],
-        jacobian_dot_qd_first: wp.array2d[wp.float64],
-        velocity_first: wp.array2d[wp.float64],
-        gravity_first: wp.array2d[wp.float64],
-        jacobian_second: wp.array2d[wp.float64],
-        jacobian_dot_qd_second: wp.array2d[wp.float64],
-        velocity_second: wp.array2d[wp.float64],
-        gravity_second: wp.array2d[wp.float64],
+        mass_wrenches: wp.array2d[wp.float64],
+        velocity_wrenches: wp.array2d[wp.float64],
+        gravity_wrenches: wp.array2d[wp.float64],
         inertia: wp.array3d[wp.float64],
         coriolis_qd: wp.array2d[wp.float64],
         gravity_force: wp.array2d[wp.float64],
@@ -76,6 +68,14 @@ def _make_persistent_chain_at(
         Args:
             environment: World index within the batched arrays.
             lane: Cooperative lane index assigned to this sweep.
+            qd: Generalized velocities, shape ``(worlds, num_velocities)``.
+            global_to_local: Active-to-local link-coordinate map; negative entries identify
+                joints.
+            active_dofs: Cumulative internal velocity count after each segment.
+            weighted_masses: Weighted spatial inertias, with 6 diagonal or 36 row-major
+                entries per item.
+            gravity_base: Six-component gravity expressed in the fixed base frame, or world
+                frame for a floating base.
             joint_adjoint: Stacked joint inverse adjoints, six rows per joint and world.
             joint_adjoint_dot: Time derivatives of the stacked joint inverse adjoints.
             joint_tangent: Joint tangent columns in active internal coordinates.
@@ -86,34 +86,11 @@ def _make_persistent_chain_at(
             cell_link_velocity: Cell tangent actions on local link velocities.
             cell_step_velocity: Relative body velocities of the Magnus steps.
             cell_tangent_velocity_dot: Cell tangent-derivative actions on link velocities.
-            global_to_local: Active-to-local link-coordinate map; negative entries identify
-                joints.
-            active_dofs: Cumulative internal velocity count after each segment.
-            qd: Generalized velocities, shape ``(worlds, num_velocities)``.
-            inertia_upper_rows: Unused by this assembly; supplied for native call
-                compatibility.
-            inertia_upper_columns: Unused by this assembly; supplied for native call
-                compatibility.
-            weighted_masses: Weighted spatial inertias, with 6 diagonal or 36 row-major
-                entries per item.
-            gravity_base: Six-component gravity expressed in the fixed base frame, or world
-                frame for a floating base.
             num_cells_array: One-entry array containing the number of cells per segment.
-            num_quadrature_array: Unused by this assembly; supplied for native call
-                compatibility.
             lanes_per_block: One-entry array containing the cooperative lane count.
-            jacobian_first: Writable node mass-wrench history, allocated by
-                ``chain_outputs()``.
-            jacobian_dot_qd_first: Writable node convective-wrench history.
-            velocity_first: Unused by this assembly; supplied for native call compatibility.
-            gravity_first: Writable node gravity-wrench history.
-            jacobian_second: Unused by this assembly; supplied for native call
-                compatibility.
-            jacobian_dot_qd_second: Unused by this assembly; supplied for native call
-                compatibility.
-            velocity_second: Unused by this assembly; supplied for native call
-                compatibility.
-            gravity_second: Unused by this assembly; supplied for native call compatibility.
+            mass_wrenches: Node mass-wrench columns, shaped by ``chain_outputs()``.
+            velocity_wrenches: Node convective-wrench history.
+            gravity_wrenches: Node gravity-wrench history.
             inertia: Writable mass matrices, shape ``(worlds, num_velocities,
                 num_velocities)``.
             coriolis_qd: Writable convective forces, shape ``(worlds, num_velocities)``.
@@ -128,6 +105,12 @@ def _make_persistent_chain_at(
             environment,
             lane,
             joint_adjoint,
+            qd,
+            global_to_local,
+            active_dofs,
+            weighted_masses,
+            gravity_base,
+            joint_adjoint,
             joint_adjoint_dot,
             joint_tangent,
             joint_tangent_dot_qd,
@@ -137,22 +120,11 @@ def _make_persistent_chain_at(
             cell_link_velocity,
             cell_step_velocity,
             cell_tangent_velocity_dot,
-            global_to_local,
-            active_dofs,
-            joint_adjoint,
-            qd,
-            weighted_masses,
-            gravity_base,
             num_cells_array,
             lanes_per_block,
-            jacobian_first,
-            jacobian_dot_qd_first,
-            velocity_first,
-            gravity_first,
-            jacobian_second,
-            jacobian_dot_qd_second,
-            velocity_second,
-            gravity_second,
+            mass_wrenches,
+            velocity_wrenches,
+            gravity_wrenches,
             inertia,
             coriolis_qd,
             gravity_force,
@@ -176,6 +148,13 @@ class GVSChainData:
     descriptor may have its own structural dimensions and parameter values.
 
     Attributes:
+        qd: Batched generalized velocities.
+        global_to_local: Active-to-local link-coordinate map.
+        active_dofs: Cumulative active coordinate count by segment.
+        weighted_masses: Weighted spatial inertias with shape ``(S * P, 6)``
+            for diagonals or ``(S * P, 36)`` for row-major full matrices.
+            P includes the unit-weight link-tip slot when present.
+        gravity_base: Base-frame gravity.
         joint_adjoint: Flattened joint inverse adjoints.
         joint_adjoint_dot: Flattened joint-adjoint derivatives.
         joint_tangent: Joint tangents in active coordinates.
@@ -186,26 +165,11 @@ class GVSChainData:
         cell_link_velocity: Cell link velocities.
         cell_step_velocity: Cell Magnus-step velocities.
         cell_tangent_velocity_dot: Cell tangent-derivative actions.
-        global_to_local: Active-to-local link-coordinate map.
-        active_dofs: Cumulative active coordinate count by segment.
-        qd: Batched generalized velocities.
-        inertia_upper_rows: Packed upper-inertia row indices.
-        inertia_upper_columns: Packed upper-inertia column indices.
-        weighted_masses: Weighted spatial inertias with shape ``(S * P, 6)``
-            for diagonals or ``(S * P, 36)`` for row-major full matrices.
-            P includes the unit-weight link-tip slot when present.
-        gravity_base: Base-frame gravity.
         num_cells_array: One-entry array containing cells per segment.
-        num_quadrature_array: One-entry array containing quadrature count.
         lanes_per_block: One-entry array containing active cooperative lanes.
-        jacobian_first: Node mass-wrench scratch, sized by ``chain_outputs()``.
-        jacobian_dot_qd_first: Node velocity-wrench scratch.
-        velocity_first: Unused by this assembly; supplied for native call compatibility.
-        gravity_first: Node gravity-wrench scratch.
-        jacobian_second: Unused by this assembly; supplied for native call compatibility.
-        jacobian_dot_qd_second: Unused by this assembly; supplied for native call compatibility.
-        velocity_second: Unused by this assembly; supplied for native call compatibility.
-        gravity_second: Unused by this assembly; supplied for native call compatibility.
+        mass_wrenches: Node mass-wrench columns, shaped by ``chain_outputs()``.
+        velocity_wrenches: Node convective-wrench history.
+        gravity_wrenches: Node gravity-wrench history.
         inertia: Batched inertia output.
         coriolis_qd: Batched convective-force output.
         gravity_force: Batched generalized-gravity output.
@@ -224,21 +188,13 @@ class GVSChainData:
     global_to_local: wp.array2d[wp.int32]
     active_dofs: wp.array[wp.int32]
     qd: wp.array2d[wp.float64]
-    inertia_upper_rows: wp.array[wp.int32]
-    inertia_upper_columns: wp.array[wp.int32]
     weighted_masses: wp.array2d[wp.float64]
     gravity_base: wp.array[wp.float64]
     num_cells_array: wp.array[wp.int32]
-    num_quadrature_array: wp.array[wp.int32]
     lanes_per_block: wp.array[wp.int32]
-    jacobian_first: wp.array2d[wp.float64]
-    jacobian_dot_qd_first: wp.array2d[wp.float64]
-    velocity_first: wp.array2d[wp.float64]
-    gravity_first: wp.array2d[wp.float64]
-    jacobian_second: wp.array2d[wp.float64]
-    jacobian_dot_qd_second: wp.array2d[wp.float64]
-    velocity_second: wp.array2d[wp.float64]
-    gravity_second: wp.array2d[wp.float64]
+    mass_wrenches: wp.array2d[wp.float64]
+    velocity_wrenches: wp.array2d[wp.float64]
+    gravity_wrenches: wp.array2d[wp.float64]
     inertia: wp.array3d[wp.float64]
     coriolis_qd: wp.array2d[wp.float64]
     gravity_force: wp.array2d[wp.float64]
@@ -264,9 +220,8 @@ def _make_homogeneous_persistent_chain_kernel(chain_at: wp.Function) -> wp.Kerne
         E = worlds, B = threads per block.
 
         Shared across worlds: ``global_to_local``, ``active_dofs``,
-        ``inertia_upper_rows``, ``inertia_upper_columns``, ``weighted_masses``,
-        ``gravity_base``, ``num_cells_array``, ``num_quadrature_array``,
-        ``lanes_per_block``.
+        ``weighted_masses``,
+        ``gravity_base``, ``num_cells_array``,         ``lanes_per_block``.
 
         State, computed operator, workspace and output arrays carry the world axis,
         either explicitly or flattened as documented by the struct. Values may differ by
@@ -286,6 +241,11 @@ def _make_homogeneous_persistent_chain_kernel(chain_at: wp.Function) -> wp.Kerne
         chain_at(
             environment,
             lane,
+            data.qd,
+            data.global_to_local,
+            data.active_dofs,
+            data.weighted_masses,
+            data.gravity_base,
             data.joint_adjoint,
             data.joint_adjoint_dot,
             data.joint_tangent,
@@ -296,24 +256,11 @@ def _make_homogeneous_persistent_chain_kernel(chain_at: wp.Function) -> wp.Kerne
             data.cell_link_velocity,
             data.cell_step_velocity,
             data.cell_tangent_velocity_dot,
-            data.global_to_local,
-            data.active_dofs,
-            data.qd,
-            data.inertia_upper_rows,
-            data.inertia_upper_columns,
-            data.weighted_masses,
-            data.gravity_base,
             data.num_cells_array,
-            data.num_quadrature_array,
             data.lanes_per_block,
-            data.jacobian_first,
-            data.jacobian_dot_qd_first,
-            data.velocity_first,
-            data.gravity_first,
-            data.jacobian_second,
-            data.jacobian_dot_qd_second,
-            data.velocity_second,
-            data.gravity_second,
+            data.mass_wrenches,
+            data.velocity_wrenches,
+            data.gravity_wrenches,
             data.inertia,
             data.coriolis_qd,
             data.gravity_force,
@@ -357,7 +304,7 @@ def packed_persistent_chain_kernel(
         world_data: Device array of per-world data views, including caller-owned
             outputs and workspaces. Keep every referenced allocation alive.
         work_items: INT32 triples ``(world_index, local_index, 0)``. The local
-            index is zero (one work item per world). The third component is reserved.
+            index is zero (one work item per world). The third component is zero.
 
     Returns:
         None. Workspaces and outputs are updated in place.
@@ -368,6 +315,11 @@ def packed_persistent_chain_kernel(
     persistent_chain_at(
         0,
         lane,
+        data.qd,
+        data.global_to_local,
+        data.active_dofs,
+        data.weighted_masses,
+        data.gravity_base,
         data.joint_adjoint,
         data.joint_adjoint_dot,
         data.joint_tangent,
@@ -378,24 +330,11 @@ def packed_persistent_chain_kernel(
         data.cell_link_velocity,
         data.cell_step_velocity,
         data.cell_tangent_velocity_dot,
-        data.global_to_local,
-        data.active_dofs,
-        data.qd,
-        data.inertia_upper_rows,
-        data.inertia_upper_columns,
-        data.weighted_masses,
-        data.gravity_base,
         data.num_cells_array,
-        data.num_quadrature_array,
         data.lanes_per_block,
-        data.jacobian_first,
-        data.jacobian_dot_qd_first,
-        data.velocity_first,
-        data.gravity_first,
-        data.jacobian_second,
-        data.jacobian_dot_qd_second,
-        data.velocity_second,
-        data.gravity_second,
+        data.mass_wrenches,
+        data.velocity_wrenches,
+        data.gravity_wrenches,
         data.inertia,
         data.coriolis_qd,
         data.gravity_force,
@@ -403,6 +342,11 @@ def packed_persistent_chain_kernel(
 
 
 def launch_homogeneous_persistent_chain(
+    qd: wp.array2d[wp.float64],
+    global_to_local: wp.array2d[wp.int32],
+    active_dofs: wp.array[wp.int32],
+    weighted_masses: wp.array2d[wp.float64],
+    gravity_base: wp.array[wp.float64],
     joint_adjoint: wp.array2d[wp.float64],
     joint_adjoint_dot: wp.array2d[wp.float64],
     joint_tangent: wp.array2d[wp.float64],
@@ -413,25 +357,12 @@ def launch_homogeneous_persistent_chain(
     cell_link_velocity: wp.array2d[wp.float64],
     cell_step_velocity: wp.array2d[wp.float64],
     cell_tangent_velocity_dot: wp.array2d[wp.float64],
-    global_to_local: wp.array2d[wp.int32],
-    active_dofs: wp.array[wp.int32],
-    qd: wp.array2d[wp.float64],
-    inertia_upper_rows: wp.array[wp.int32],
-    inertia_upper_columns: wp.array[wp.int32],
-    weighted_masses: wp.array2d[wp.float64],
-    gravity_base: wp.array[wp.float64],
     num_cells: wp.array[wp.int32],
-    num_quadrature: wp.array[wp.int32],
     lanes_per_block: wp.array[wp.int32],
     block_dim: int,
-    jacobian_first: wp.array2d[wp.float64],
-    jacobian_dot_qd_first: wp.array2d[wp.float64],
-    velocity_first: wp.array2d[wp.float64],
-    gravity_first: wp.array2d[wp.float64],
-    jacobian_second: wp.array2d[wp.float64],
-    jacobian_dot_qd_second: wp.array2d[wp.float64],
-    velocity_second: wp.array2d[wp.float64],
-    gravity_second: wp.array2d[wp.float64],
+    mass_wrenches: wp.array2d[wp.float64],
+    velocity_wrenches: wp.array2d[wp.float64],
+    gravity_wrenches: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
     coriolis_qd: wp.array2d[wp.float64],
     gravity_force: wp.array2d[wp.float64],
@@ -441,8 +372,8 @@ def launch_homogeneous_persistent_chain(
     All worlds use the same structural dimensions and coordinate layout.
 
     Shared across worlds: ``global_to_local``, ``active_dofs``,
-    ``inertia_upper_rows``, ``inertia_upper_columns``, ``weighted_masses``,
-    ``gravity_base``, ``num_cells``, ``num_quadrature``, ``lanes_per_block``,
+    ``weighted_masses``,
+    ``gravity_base``, ``num_cells``, ``lanes_per_block``,
     ``block_dim``.
 
     State, computed operator, workspace and output arrays carry the world axis,
@@ -459,6 +390,13 @@ def launch_homogeneous_persistent_chain(
     captured in a larger CUDA graph without allocation.
 
     Args:
+        qd: FP64 active velocities with shape ``(batch_size, num_dofs)``.
+        global_to_local: Per-segment active-to-local link-coordinate map.
+        active_dofs: Cumulative active coordinate count after each segment.
+        weighted_masses: Weighted spatial inertias with shape ``(S * P, 6)``
+            for diagonals or ``(S * P, 36)`` for row-major full matrices.
+            P includes the unit-weight link-tip slot when present.
+        gravity_base: Gravity acceleration expressed in the base frame.
         joint_adjoint: Flattened joint adjoints.
         joint_adjoint_dot: Flattened time derivatives of joint adjoints.
         joint_tangent: Joint tangents expressed in active coordinates.
@@ -469,28 +407,12 @@ def launch_homogeneous_persistent_chain(
         cell_link_velocity: Link velocities evaluated per cell.
         cell_step_velocity: Magnus-step velocities evaluated per cell.
         cell_tangent_velocity_dot: Link tangent-derivative actions per cell.
-        global_to_local: Per-segment active-to-local link-coordinate map.
-        active_dofs: Cumulative active coordinate count after each segment.
-        qd: FP64 active velocities with shape ``(batch_size, num_dofs)``.
-        inertia_upper_rows: Row indices of the packed upper inertia triangle.
-        inertia_upper_columns: Column indices of the packed upper triangle.
-        weighted_masses: Weighted spatial inertias with shape ``(S * P, 6)``
-            for diagonals or ``(S * P, 36)`` for row-major full matrices.
-            P includes the unit-weight link-tip slot when present.
-        gravity_base: Gravity acceleration expressed in the base frame.
         num_cells: One-entry INT32 array containing cells per segment.
-        num_quadrature: One-entry INT32 array containing interior quadrature
-            points per segment.
         lanes_per_block: One-entry INT32 array containing cooperative lanes.
         block_dim: CUDA threads in the cooperative persistent block.
-        jacobian_first: Preallocated node-history Jacobian buffer; use ``chain_outputs()``.
-        jacobian_dot_qd_first: Preallocated node-history bias acceleration buffer.
-        velocity_first: Preallocated node-history spatial velocity buffer.
-        gravity_first: Preallocated node-history gravity buffer.
-        jacobian_second: Second preallocated ping-pong Jacobian buffer.
-        jacobian_dot_qd_second: Second ping-pong derivative buffer.
-        velocity_second: Second ping-pong spatial-velocity buffer.
-        gravity_second: Second ping-pong local-gravity buffer.
+        mass_wrenches: Node mass-wrench columns, shaped by ``chain_outputs()``.
+        velocity_wrenches: Node convective-wrench history.
+        gravity_wrenches: Node gravity-wrench history.
         inertia: Preallocated batched inertia output.
         coriolis_qd: Preallocated batched convective-force output.
         gravity_force: Preallocated batched generalized-gravity output.
@@ -503,10 +425,9 @@ def launch_homogeneous_persistent_chain(
         joint_adjoint,
         cell_adjoint,
         qd,
-        jacobian_first,
-        jacobian_dot_qd_first,
-        velocity_first,
-        gravity_first,
+        mass_wrenches,
+        velocity_wrenches,
+        gravity_wrenches,
     )
     data = GVSChainData()
     data.joint_adjoint = joint_adjoint
@@ -522,21 +443,13 @@ def launch_homogeneous_persistent_chain(
     data.global_to_local = global_to_local
     data.active_dofs = active_dofs
     data.qd = qd
-    data.inertia_upper_rows = inertia_upper_rows
-    data.inertia_upper_columns = inertia_upper_columns
     data.weighted_masses = weighted_masses
     data.gravity_base = gravity_base
     data.num_cells_array = num_cells
-    data.num_quadrature_array = num_quadrature
     data.lanes_per_block = lanes_per_block
-    data.jacobian_first = jacobian_first
-    data.jacobian_dot_qd_first = jacobian_dot_qd_first
-    data.velocity_first = velocity_first
-    data.gravity_first = gravity_first
-    data.jacobian_second = jacobian_second
-    data.jacobian_dot_qd_second = jacobian_dot_qd_second
-    data.velocity_second = velocity_second
-    data.gravity_second = gravity_second
+    data.mass_wrenches = mass_wrenches
+    data.velocity_wrenches = velocity_wrenches
+    data.gravity_wrenches = gravity_wrenches
     data.inertia = inertia
     data.coriolis_qd = coriolis_qd
     data.gravity_force = gravity_force
@@ -563,7 +476,7 @@ def launch_homogeneous_persistent_chain(
 
 
 scalable_persistent_chain = wp.jax_callable(
-    launch_homogeneous_persistent_chain, num_outputs=11
+    launch_homogeneous_persistent_chain, num_outputs=6
 )
 
 

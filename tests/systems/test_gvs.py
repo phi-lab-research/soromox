@@ -2037,34 +2037,6 @@ def test_cached_dynamics_operands_reconstruct_dense_model_data() -> None:
             rtol=0.0,
             atol=0.0,
         )
-        expected_upper_rows = onp.asarray(
-            [
-                row
-                for column in range(robot.num_internal_dofs)
-                for row in range(column + 1)
-            ],
-            dtype=onp.int32,
-        )
-        expected_upper_columns = onp.asarray(
-            [
-                column
-                for column in range(robot.num_internal_dofs)
-                for _ in range(column + 1)
-            ],
-            dtype=onp.int32,
-        )
-        assert_allclose(
-            robot.inertia_upper_rows,
-            expected_upper_rows,
-            rtol=0.0,
-            atol=0.0,
-        )
-        assert_allclose(
-            robot.inertia_upper_columns,
-            expected_upper_columns,
-            rtol=0.0,
-            atol=0.0,
-        )
         assert_allclose(
             robot.gravity_base,
             se3.adjoint_inverse(robot.g0) @ robot.g,
