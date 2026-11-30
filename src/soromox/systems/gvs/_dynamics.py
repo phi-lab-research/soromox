@@ -6,8 +6,9 @@ Jacobians propagate backward. The mass matrix is d(ID)/d(acceleration),
 assembled analytically, without differentiating an inverse-dynamics call or
 forming J.T @ inertia @ J at every quadrature point.
 
-The implementation follows the recursion in SoRoSim++ (main 57369d09 and
-anup_dev 2d6f8288), using SoRoMoX's Lie operators and physical conventions.
+The implementation follows the recursion in SoRoSim++
+(https://github.com/GVSRobotics/sorosimpp/), using SoRoMoX's Lie operators
+and physical conventions.
 These internal helpers assemble inertial and gravitational terms. The public
 GVS methods add passive and applied forces.
 """
