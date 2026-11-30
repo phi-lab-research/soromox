@@ -45,10 +45,6 @@ A geometric-Jacobian derivative differentiates the matrix `J(q, s)` itself.
 Use **autodiff for all energy gradients**, including configuration, velocity,
 parameter, and directional derivatives.
 
-Recommendations use double-precision CPU and RTX 5090 measurements, including
-16-segment full-strain PCS, four-segment PlanarPCS, and four-segment GVS models.
-See [measurement details](https://github.com/phi-lab-research/soromox/pull/261).
-
 ## Selecting the mode
 
 Autodiff is the package default on CPU and GPU. For a recommended custom workload,
@@ -112,9 +108,16 @@ spatial batches can also use AD.
 
 PCS rules require standard fixed-base inertia. Custom actuator/passive laws use
 local AD; floating bases and custom inertia use general AD. Velocity-only term
-directions use AD. Large state products use contracted recurrences on CPU and
-AD term actions within the shared solve on GPU. Control/external-force directions
-share the inertia solve; parameter directions differentiate terms and forces.
+directions and parameter derivatives, including mixed state/parameter requests,
+use AD.
+
+Custom mode can improve state-derivative performance for larger PCS models on
+CPU. Prefer autodiff on GPU. Measure your application's derivative queries
+before changing the default; enabling custom mode does not guarantee a speedup.
+
+For ill-conditioned models, check derivative accuracy with convergence tests or
+higher-precision references. Agreement between custom mode and AD alone is not
+an accuracy guarantee.
 
 ### Energy
 

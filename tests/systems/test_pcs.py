@@ -2846,13 +2846,19 @@ def test_custom_effort_uses_local_fallback(derivative_case, monkeypatch):
     assert model._supports_analytical_inertia()
     assert not model._supports_analytical_dynamics()
     calls = []
-    original = type(model)._dynamics_terms_with_state_pushforward
+    if jax.default_backend() == "cpu":
+        owner = type(model)
+        state_action = "_inertial_force_state_pushforward"
+    else:
+        owner = _derivatives._dynamics
+        state_action = "forward_dynamics_jvp"
+    original = getattr(owner, state_action)
 
-    def observed(self, *args):
+    def observed(*args, **kwargs):
         calls.append(True)
-        return original(self, *args)
+        return original(*args, **kwargs)
 
-    monkeypatch.setattr(type(model), "_dynamics_terms_with_state_pushforward", observed)
+    monkeypatch.setattr(owner, state_action, observed)
 
     def public(y, u):
         return model.forward_dynamics(0.0, y, (u, inputs.tau_ext))
@@ -2865,7 +2871,9 @@ def test_custom_effort_uses_local_fallback(derivative_case, monkeypatch):
     _assert_derivative_tree(
         jax.jvp(public, primals, directions), jax.jvp(reference, primals, directions)
     )
-    assert calls  # The component fallback must retain analytical inertia derivatives.
+    assert (
+        calls
+    )  # Component fallback retains the platform-selected derivative composition.
     _assert_derivative_tree(
         jax.jacrev(public, argnums=(0, 1))(*primals),
         jax.jacrev(reference, argnums=(0, 1))(*primals),
@@ -2903,9 +2911,8 @@ def test_inverse_dynamics_model_parameter_gradients(derivative_case):
     jax.clear_caches()
 
 
-def test_large_state_platform_paths(derivative_case, monkeypatch):
+def test_state_platform_paths(derivative_case):
     model, inputs = derivative_case
-    monkeypatch.setattr(_derivatives, "FUSED_STATE_MAX_VELOCITIES", 0)
 
     def public(y):
         return model.forward_dynamics(0.0, y, (inputs.u, inputs.tau_ext))
@@ -2933,3 +2940,57 @@ def test_large_state_platform_paths(derivative_case, monkeypatch):
         jax.jit(jax.jacrev(required))(q), jax.jit(jax.jacrev(raw))(q)
     )
     jax.clear_caches()
+
+
+@pytest.mark.parametrize("forward", [True, False], ids=["forward", "inverse"])
+@pytest.mark.parametrize("num_velocities", [6, 64, 66])
+@pytest.mark.parametrize("platform", ["cpu", "cuda"])
+def test_state_derivative_strategy_preserves_platform_routing(
+    monkeypatch, forward, num_velocities, platform
+):
+    """Each platform keeps one state strategy across the former size boundary."""
+    model = SimpleNamespace(
+        num_velocities=num_velocities,
+        _supports_analytical_inertia=lambda: True,
+        _inertial_force_state_pushforward=lambda *args: None,
+    )
+    monkeypatch.setattr(
+        jax.lax,
+        "platform_dependent",
+        lambda **branches: branches["cpu" if platform == "cpu" else "default"](),
+    )
+    actions = _derivatives._select_rule(
+        lambda primals, tangents, **kwargs: kwargs,
+        (model, None, None, None),
+        (None, None, jnp.ones(1), None),
+        forward=forward,
+    )
+    if platform == "cpu":
+        assert "inertial_state_action" in actions
+        assert "terms_action" not in actions
+        assert ("force_state_action" in actions) == forward
+    else:
+        assert actions == {}
+
+
+@pytest.mark.parametrize("forward", [True, False], ids=["forward", "inverse"])
+@pytest.mark.parametrize("fallback", ["parameters", "unsupported-inertia"])
+def test_state_derivative_fallback_bypasses_platform_selection(
+    monkeypatch, forward, fallback
+):
+    """Mixed parameter/state requests and unsupported inertia retain general AD."""
+    model = SimpleNamespace(
+        _supports_analytical_inertia=lambda: fallback != "unsupported-inertia"
+    )
+
+    def forbidden(**kwargs):
+        raise AssertionError("fallback entered platform-specific state recurrence")
+
+    monkeypatch.setattr(jax.lax, "platform_dependent", forbidden)
+    actions = _derivatives._select_rule(
+        lambda primals, tangents, **kwargs: kwargs,
+        (model, None, None, None),
+        (jnp.ones(1) if fallback == "parameters" else None, None, jnp.ones(1), None),
+        forward=forward,
+    )
+    assert actions == {}

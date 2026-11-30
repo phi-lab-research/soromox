@@ -14,7 +14,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from jax import Array
-from jax.scipy.linalg import cho_solve, lu_factor, lu_solve
+from jax.scipy.linalg import cho_solve
 
 if TYPE_CHECKING:
     from soromox.systems.soft_robot import SoftRobot
@@ -33,38 +33,54 @@ ForceStateAction = Callable[[Array, Array, Array, Array, Array], Array]
 
 
 class InertiaFactors(NamedTuple):
-    """CPU Cholesky or accelerator LU factors with the same PyTree shape."""
+    """Cholesky factors and coordinate scales for an inertia solve."""
 
     matrix: jax.Array
-    pivots: jax.Array
+    scale: jax.Array
+
+
+def _factor_equilibrated_inertia(mass: jax.Array) -> InertiaFactors:
+    """Normalize the diagonal before factoring symmetric positive inertia.
+
+    Args:
+        mass: Positive-definite inertia, shape ``(nv, nv)``. Its symmetric
+            part is used for the factorization.
+
+    Returns:
+        Lower Cholesky factor of the diagonally normalized inertia, shape
+        ``(nv, nv)``, and square roots of its original diagonal, shape ``(nv,)``.
+    """
+    mass = 0.5 * (mass + mass.T)
+    scale = jnp.sqrt(jnp.diag(mass))
+    scaled = mass / scale[:, None] / scale[None, :]
+    return InertiaFactors(jnp.linalg.cholesky(scaled), scale)
 
 
 def factor_inertia(mass: jax.Array) -> InertiaFactors:
     """Factor inertia for reuse by primal and directional solves.
 
-    CPU uses Cholesky of the symmetrized matrix; accelerators use LU.
+    CPU retains its unscaled Cholesky solve. Accelerators equilibrate the
+    diagonal first to reduce sensitivity to differing coordinate units.
+    Both paths use the symmetric part of the physical inertia.
 
     Args:
         mass: Positive-definite inertia, shape ``(nv, nv)``.
 
     Returns:
-        Factor storage and pivot indices for the compilation target.
+        Cholesky factor and diagonal scales for the compilation target.
     """
-
-    def cholesky(matrix):
-        return InertiaFactors(
+    return jax.lax.platform_dependent(
+        mass,
+        cpu=lambda matrix: InertiaFactors(
             jnp.linalg.cholesky(0.5 * (matrix + matrix.T)),
-            jnp.arange(matrix.shape[0], dtype=jnp.int32),
-        )
-
-    def generic(matrix):
-        return InertiaFactors(*lu_factor(matrix))
-
-    return jax.lax.platform_dependent(mass, cpu=cholesky, default=generic)
+            jnp.ones(matrix.shape[0], dtype=matrix.dtype),
+        ),
+        default=_factor_equilibrated_inertia,
+    )
 
 
 def solve_factored(factors: InertiaFactors, rhs: jax.Array) -> jax.Array:
-    """Solve with previously computed inertia factors.
+    """Solve with reusable factors, undoing any diagonal equilibration.
 
     Args:
         factors: Output of :func:`factor_inertia`.
@@ -73,11 +89,32 @@ def solve_factored(factors: InertiaFactors, rhs: jax.Array) -> jax.Array:
     Returns:
         Solution with the same shape as ``rhs``.
     """
-    return jax.lax.platform_dependent(
-        factors,
+    scale = factors.scale if rhs.ndim == 1 else factors.scale[:, None]
+    return cho_solve((factors.matrix, True), rhs / scale) / scale
+
+
+def solve_equilibrated_inertia(mass: jax.Array, rhs: jax.Array) -> jax.Array:
+    """Solve accelerator inertia systems with diagonal scaling and implicit AD.
+
+    Scaling normalizes the diagonal without changing the physical equation or
+    adding regularization. Differentiate the symmetric inertia equation rather
+    than the scaling and factorization, retaining gradients of the original
+    model parameters and supporting higher derivatives.
+
+    Args:
+        mass: Symmetric positive-definite inertia, shape ``(nv, nv)``.
+        rhs: Right-hand side, shape ``(nv,)`` or ``(nv, k)``.
+
+    Returns:
+        Solution of the symmetrized inertia equation.
+    """
+    symmetric = 0.5 * (mass + mass.T)
+    factors = _factor_equilibrated_inertia(jax.lax.stop_gradient(symmetric))
+    return jax.lax.custom_linear_solve(
+        lambda vector: symmetric @ vector,
         rhs,
-        cpu=lambda factor, vector: cho_solve((factor.matrix, True), vector),
-        default=lambda factor, vector: lu_solve(factor, vector),
+        solve=lambda _, vector: solve_factored(factors, vector),
+        symmetric=True,
     )
 
 

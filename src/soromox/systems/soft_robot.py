@@ -25,7 +25,7 @@ from soromox.execution.transforms import (
     evaluate_jacobian,
     evaluate_pose,
 )
-from soromox.systems import _energy, _kinematics
+from soromox.systems import _dynamics, _energy, _kinematics
 from soromox.systems.dynamical_system import DynamicalSystem
 from soromox.systems.params import (
     validate_planar_base_pose,
@@ -2940,9 +2940,9 @@ class SoftRobot(DynamicalSystem):
 
         Soft-robot inertia matrices are symmetric positive definite. The CPU
         path uses a Cholesky factorization for lower latency on the small dense
-        systems common in this package, while accelerator platforms retain the
-        generic dense solve. This is one platform-level dispatch shared by all
-        soft-robot implementations and does not use model-size heuristics.
+        systems common in this package. Accelerators use a diagonally equilibrated
+        Cholesky solve with implicit differentiation. This platform-level dispatch
+        is shared by all soft-robot implementations without model-size heuristics.
 
         Args:
             inertia: Active-coordinate inertia matrix with shape
@@ -2956,7 +2956,7 @@ class SoftRobot(DynamicalSystem):
         """
 
         def generic(matrix: Array, vector: Array) -> Array:
-            return jnp.linalg.solve(matrix, vector)
+            return _dynamics.solve_equilibrated_inertia(matrix, vector)
 
         def cholesky(matrix: Array, vector: Array) -> Array:
             symmetric = 0.5 * (matrix + matrix.T)
