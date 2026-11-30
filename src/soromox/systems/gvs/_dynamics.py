@@ -1,4 +1,4 @@
-"""Production JAX dynamics assembly for serial GVS models.
+"""JAX dynamics assembly for serial GVS models.
 
 Each Magnus cell is a virtual joint sharing its link's strain coordinates.
 Motion propagates forward; quadrature wrenches and their acceleration
