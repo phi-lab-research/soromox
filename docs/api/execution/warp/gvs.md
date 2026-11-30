@@ -33,19 +33,6 @@ alive throughout CUDA graph use. Updating array contents preserves the binding;
 replacing an allocation requires rebinding the field and recapturing graphs that
 use the old allocation.
 
-## Dynamics workspaces
-
-Allocate dynamics workspaces and outputs using the shapes returned by
-`GVSPipelineShapes.chain_outputs()` or
-`GVSFloatingPipelineShapes.chain_outputs()` for the batch size and model you will
-launch. Treat workspace arrays as scratch storage; only `inertia`, `coriolis_qd`,
-and `gravity_force` contain dynamics results. Supply an array for every entry in the
-shape mapping, including compatibility fields that the implementation does not use.
-
-Native clients migrating from the former six-row-per-world workspace layout must
-reallocate through these shape helpers and recapture CUDA graphs. Public `GVS`
-callers receive the updated allocations automatically.
-
 ## Linear-threadlike actuation
 
 `GVSThreadlikeOperands.from_model(robot)` exposes the ordered built-in linear
