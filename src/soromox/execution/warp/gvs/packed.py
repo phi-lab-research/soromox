@@ -2,7 +2,7 @@
 
 Each descriptor references caller-owned array views for one world. Chain work maps
 select column ranges; projection maps select compact ranges of output entries. The caller
-retains all referenced allocations.
+keeps all referenced allocations alive.
 """
 
 from collections.abc import Iterable
@@ -17,7 +17,7 @@ from ._dynamics import make_chain_sweep, make_projection_at
 class GVSMixedChainData:
     """GVS chain buffers for a world with either a fixed or floating base.
 
-    Array fields are non-owning views; the caller must retain their allocations
+    Array fields are non-owning views; the caller must keep their allocations alive
     for every launch and captured graph. Batched fields use one environment
     (``E = 1``); structural fields use this world's own dimensions.
 
@@ -83,7 +83,19 @@ class GVSMixedChainData:
 
 
 def _make_packed_sweep_at(floating: bool | None, defer_projection: bool) -> wp.Function:
-    """Bind descriptor fields once for static or runtime root selection."""
+    """Bind descriptor fields for the recursive sweep.
+
+    Args:
+        floating: True for a floating root, False for a fixed root, or None
+            for runtime root selection.
+        defer_projection: Whether to generate a sweep with one thread per column
+            that writes histories for a separate projection launch. False uses
+            lane striding and assembles outputs inside the sweep.
+
+    Returns:
+        Warp function accepting a world descriptor, lane or column index, and
+        root-kind flag, with descriptor fields bound to the shared sweep.
+    """
     sweep = make_chain_sweep(
         False,
         floating,
@@ -93,7 +105,19 @@ def _make_packed_sweep_at(floating: bool | None, defer_projection: bool) -> wp.F
 
     @wp.func
     def sweep_at(data: GVSMixedChainData, lane: int, floating_root: bool):
-        """Evaluate one lane using the selected root's gravity convention."""
+        """Evaluate one lane using the selected root's gravity convention.
+
+        Args:
+            data: One world's chain inputs, histories and output buffers.
+            lane: Global column index for a deferred sweep, or cooperative lane
+                index for an inline sweep.
+            floating_root: Whether to use floating-root coordinates and world
+                gravity. Must match the factory's root kind when specialized.
+
+        Returns:
+            None. Writes the lane's wrench histories and, for inline execution,
+            the corresponding mass and force outputs in place.
+        """
         gravity = data.gravity_base
         if floating_root:
             gravity = data.gravity_world
@@ -131,7 +155,18 @@ def _make_packed_sweep_at(floating: bool | None, defer_projection: bool) -> wp.F
 
 
 def _make_packed_mixed_chain_kernel(defer_projection: bool) -> wp.Kernel:
-    """Share CUDA traversal while retaining faster static root paths on CPU."""
+    """Build packed chain kernels for CPU and CUDA execution.
+
+    Args:
+        defer_projection: Whether to generate a CUDA sweep with independent
+            column tiles and runtime root selection. False generates an inline
+            sweep with root specialization.
+
+    Returns:
+        Warp kernel accepting world descriptors, work items and root-kind flags.
+        Deferred execution writes histories for a subsequent projection launch;
+        inline execution also writes the mass and force outputs.
+    """
     mixed_at = _make_packed_sweep_at(None, defer_projection)
     fixed_at = _make_packed_sweep_at(False, defer_projection)
     floating_at = _make_packed_sweep_at(True, defer_projection)
@@ -202,8 +237,21 @@ def packed_mixed_chain_projection_kernel(
     Each work triple is ``(world, first_entry, end_entry)`` with at most 128
     entries. Launch over ``(len(work_items), 128)`` with 128 threads per block
     after ``packed_mixed_chain_sweep_kernel``. Entries enumerate the upper mass
-    triangle, then convective and gravity forces. Each entry must occur once;
-    no padding to the largest world's matrix is needed.
+    triangle, then convective and gravity forces. Each selected output entry
+    must occur exactly once in the work map.
+
+    Args:
+        world_data: Device array of world descriptors with completed composite
+            wrench histories and writable mass and force output buffers.
+        work_items: INT32 triples ``(world, first_entry, end_entry)`` with an
+            exclusive end, prepared by ``make_packed_chain_projection_work``.
+            Each tile covers at most 128 entries for its world's velocity count.
+        is_floating: INT32 flag per descriptor: zero for a fixed root and one
+            for a floating root, including its six velocity coordinates.
+
+    Returns:
+        None. Writes the selected mass-matrix entries and their symmetric
+        counterparts, convective forces and gravity forces in place.
     """
     tile, lane = wp.tid()
     work = work_items[tile]
@@ -263,7 +311,7 @@ def make_packed_chain_projection_work(
     Returns:
         List of ``(world, first_entry, end_entry)`` integer triples. Copy it to a
         caller-owned ``wp.array(dtype=wp.vec3i)`` on the descriptors' device and
-        retain that array for every launch or captured graph. No device work is
+        keep that array alive for every launch or captured graph. No device work is
         performed here. Each tile covers at most 128 output entries.
     """
     result = []
@@ -290,7 +338,7 @@ def launch_packed_mixed_chain(
     """Assemble fixed/floating packed worlds with parallel CUDA projection.
 
     Args:
-        world_data: Caller-owned ``GVSMixedChainData`` array. Descriptors retain
+        world_data: Caller-owned ``GVSMixedChainData`` array. Descriptors reference
             one-world views of all operators, histories and outputs.
         work_items: Caller-owned column tiles from
             ``make_packed_chain_sweep_work(velocity_counts, block_dim)``.

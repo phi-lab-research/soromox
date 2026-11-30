@@ -70,9 +70,9 @@ def make_chain_sweep(
         homogeneous: Whether all worlds share one array layout, permitting
             lane assignment based on the batch dimension.
         defer_projection: Whether to store composite wrenches for a separate
-            projection kernel instead of assembling generalized forces here.
-        parallel_columns: Whether the caller supplies one thread per column
-            instead of striding columns within one world block.
+            projection kernel. False assembles generalized forces in the sweep.
+        parallel_columns: Whether the caller supplies one thread per column.
+            False strides columns within one world block.
 
     Returns:
         Warp function that sweeps one lane of one world's chain. Structural
@@ -484,7 +484,8 @@ def make_projection_at(data_type, floating: bool) -> wp.Function:
     """Build the shared projection of one saved wrench into one output entry.
 
     Args:
-        data_type: Chain descriptor with completed composite-wrench histories.
+        data_type: Warp chain descriptor type with composite-wrench histories
+            and mass and force output fields.
         floating: Whether the first six coordinates describe the floating root.
 
     Returns:
@@ -494,7 +495,20 @@ def make_projection_at(data_type, floating: bool) -> wp.Function:
 
     @wp.func
     def project_at(data: data_type, environment: int, item: int):
-        """Write one triangular mass entry or generalized force component."""
+        """Write one triangular mass entry or generalized force component.
+
+        Args:
+            data: Chain descriptor with completed composite-wrench histories
+                and writable mass, convective-force and gravity-force outputs.
+            environment: World index within the descriptor's batched arrays.
+            item: Output index in ``[0, n * (n + 1) // 2 + 2 * n)``, where n
+                is the velocity count. Entries enumerate the upper mass
+                triangle, then convective and gravity forces.
+
+        Returns:
+            None. Writes one output entry and its symmetric counterpart for
+            mass entries.
+        """
         n = data.inertia.shape[1]
         pairs = n * (n + 1) // 2
         row = int(0)
@@ -618,7 +632,15 @@ def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
 
     @wp.kernel(enable_backward=False, module="unique")
     def project(data: data_type):
-        """Project independent output entries across a homogeneous batch."""
+        """Project independent output entries across a homogeneous batch.
+
+        Args:
+            data: Batched chain inputs, completed composite-wrench histories
+                and writable mass, convective-force and gravity-force outputs.
+
+        Returns:
+            None. Writes the mass matrix and both force vectors in place.
+        """
         environment, item = wp.tid()
         project_at(data, environment, item)
 

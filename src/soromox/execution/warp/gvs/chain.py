@@ -344,7 +344,16 @@ def packed_persistent_chain_kernel(
 
 @cache
 def _deferred_kernel(diagonal: bool, block_dim: int) -> wp.Kernel:
-    """Compile the sweep for its launch size, bounding per-thread registers."""
+    """Compile the fixed-root sweep with a matching CUDA launch bound.
+
+    Args:
+        diagonal: Whether weighted inertias use diagonal storage.
+        block_dim: Requested CUDA threads per block, used as the launch bound.
+
+    Returns:
+        Cached homogeneous sweep kernel that writes composite-wrench histories
+        for a subsequent projection launch.
+    """
     return _make_homogeneous_persistent_chain_kernel(
         _make_persistent_chain_at(diagonal, homogeneous=True, defer_projection=True),
         block_dim=block_dim,
