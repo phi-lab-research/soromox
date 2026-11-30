@@ -13,6 +13,7 @@ import warp as wp
 
 from soromox.execution.warp.gvs.recursive import (
     make_recursive_chain,
+    split_chain_for_shape,
     validate_history_shapes,
 )
 
@@ -22,10 +23,10 @@ SPATIAL_DIM = 6
 
 
 def _make_floating_persistent_chain_at(
-    diagonal: bool, homogeneous: bool = False
+    diagonal: bool, columns: str = "all", homogeneous: bool = False
 ) -> wp.Function:
     """Bind the common recursive sweep to this root and inertia layout."""
-    sweep = make_recursive_chain(diagonal, True, homogeneous)
+    sweep = make_recursive_chain(diagonal, True, columns, homogeneous)
 
     @wp.func
     def floating_persistent_chain_at(
@@ -190,12 +191,14 @@ class GVSFloatingChainData:
 
 def _make_homogeneous_floating_persistent_chain_kernel(
     chain_at: wp.Function,
+    forces: bool = False,
 ) -> wp.Kernel:
     """Create a homogeneous entry kernel for one inertia implementation.
 
     Args:
         chain_at: Floating-base Warp chain function with the shared traversal
             signature and the desired inertia implementation.
+        forces: Use a linear launch with one thread per force column and world.
 
     Returns:
         A Warp kernel accepting ``GVSFloatingChainData``, registered in its own
@@ -219,7 +222,9 @@ def _make_homogeneous_floating_persistent_chain_kernel(
         world.
 
         Launch with ``wp.launch_tiled(..., dim=E, block_dim=B)``. Set
-        ``lanes_per_block[0] = B``; all lanes cooperate on one world.
+        ``lanes_per_block[0] = B``; each block handles one world. Force-only
+        variants instead use ``wp.launch(dim=2 * E, block_dim=128)``: the first
+        E threads handle velocity forces and the next E handle gravity.
 
         Joint and cell Lie operators are shared with the fixed pipeline. The
         floating entry specializes root initialization, shifted internal columns,
@@ -232,7 +237,16 @@ def _make_homogeneous_floating_persistent_chain_kernel(
         Returns:
             None. Workspaces and outputs are updated in place.
         """
-        environment, lane = wp.tid()
+        environment = int(0)
+        lane = int(0)
+        if wp.static(forces):
+            thread = wp.tid()
+            # Group the same force column across worlds to avoid divergent
+            # velocity/gravity branches within each warp.
+            environment = thread % data.velocity.shape[0]
+            lane = thread // data.velocity.shape[0]
+        else:
+            environment, lane = wp.tid()
         chain_at(
             environment,
             lane,
@@ -281,6 +295,28 @@ homogeneous_floating_persistent_chain_kernel = (
 _diagonal_homogeneous_floating_persistent_chain_kernel = (
     _make_homogeneous_floating_persistent_chain_kernel(
         _diagonal_floating_persistent_chain_at
+    )
+)
+
+
+_mass_floating_persistent_chain_kernel = (
+    _make_homogeneous_floating_persistent_chain_kernel(
+        _make_floating_persistent_chain_at(False, "mass"), forces=False
+    )
+)
+_forces_floating_persistent_chain_kernel = (
+    _make_homogeneous_floating_persistent_chain_kernel(
+        _make_floating_persistent_chain_at(False, "forces"), forces=True
+    )
+)
+_diagonal_mass_floating_persistent_chain_kernel = (
+    _make_homogeneous_floating_persistent_chain_kernel(
+        _make_floating_persistent_chain_at(True, "mass"), forces=False
+    )
+)
+_diagonal_forces_floating_persistent_chain_kernel = (
+    _make_homogeneous_floating_persistent_chain_kernel(
+        _make_floating_persistent_chain_at(True, "forces"), forces=True
     )
 )
 
@@ -483,19 +519,32 @@ def launch_homogeneous_floating_persistent_chain(
     data.inertia = inertia
     data.coriolis_qd = coriolis_qd
     data.gravity_force = gravity_force
-    # The layout is shared across this homogeneous batch and stays fixed during
-    # graph replay; numerical inertia values remain device inputs.
-    kernel = (
-        _diagonal_homogeneous_floating_persistent_chain_kernel
-        if weighted_masses.shape[1] == SPATIAL_DIM
-        else homogeneous_floating_persistent_chain_kernel
-    )
-    wp.launch_tiled(
-        kernel,
-        dim=velocity.shape[0],
-        inputs=[data],
-        block_dim=block_dim,
-    )
+    if velocity.device.is_cuda and split_chain_for_shape(
+        velocity.shape[0], velocity.shape[1]
+    ):
+        mass_kernel = (
+            _diagonal_mass_floating_persistent_chain_kernel
+            if weighted_masses.shape[1] == SPATIAL_DIM
+            else _mass_floating_persistent_chain_kernel
+        )
+        force_kernel = (
+            _diagonal_forces_floating_persistent_chain_kernel
+            if weighted_masses.shape[1] == SPATIAL_DIM
+            else _forces_floating_persistent_chain_kernel
+        )
+        wp.launch_tiled(
+            mass_kernel, dim=velocity.shape[0], inputs=[data], block_dim=block_dim
+        )
+        wp.launch(force_kernel, dim=2 * velocity.shape[0], inputs=[data], block_dim=128)
+    else:
+        kernel = (
+            _diagonal_homogeneous_floating_persistent_chain_kernel
+            if weighted_masses.shape[1] == SPATIAL_DIM
+            else homogeneous_floating_persistent_chain_kernel
+        )
+        wp.launch_tiled(
+            kernel, dim=velocity.shape[0], inputs=[data], block_dim=block_dim
+        )
 
 
 scalable_floating_persistent_chain = wp.jax_callable(

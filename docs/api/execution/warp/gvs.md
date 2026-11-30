@@ -44,10 +44,14 @@ mass system with Cholesky on CPU and GPU.
 
 Homogeneous CUDA batches of at most 64 worlds reserve a separate warp for the
 two force columns when the configured block has at least `D + 32` lanes. This
-reduces branch serialization without changing the block size. Larger batches,
-blocks without spare capacity, native CPU calls and packed worlds use the
-regular column layout. Packed descriptors expose per-world array sizes, so
-they do not use those sizes to select a batch-dependent layout.
+reduces branch serialization without changing the block size. At least 1024
+worlds and 128 DOFs select separate mass and force kernels: mass columns use
+the configured cooperative block size, while the force kernel groups the same
+force column across worlds in ordinary 128-thread blocks. Other homogeneous
+launches, native CPU calls and packed worlds use the regular column layout.
+Packed descriptors expose per-world array sizes, so they do not use those
+sizes to select a batch-dependent layout. These thresholds were measured on
+an RTX 5090 and are not claimed optimal for every GPU.
 
 Allocate buffers with `GVSPipelineShapes.chain_outputs()` or
 `GVSFloatingPipelineShapes.chain_outputs()`. The four `*_first` buffers now hold

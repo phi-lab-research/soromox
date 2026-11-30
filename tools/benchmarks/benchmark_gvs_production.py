@@ -30,6 +30,7 @@ CASES = (
     "eight_links",
     "mixed",
     "floating_full",
+    "wide_full",
     "long16",
     "long32",
     "long64",

@@ -34,6 +34,7 @@ CASES = {
     "order6": (3, 6, 10, False, False),
     "mixed": (6, 2, 7, True, False),
     "floating_full": (3, 2, 7, True, True),
+    "wide_full": (4, 7, 12, False, True),
 }
 
 
