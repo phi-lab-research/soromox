@@ -341,9 +341,20 @@ def test_recursive_native_history_allocation_contract():
         )
 
 
-@pytest.mark.parametrize("floating_base,full", [(False, False), (True, True)])
-def test_recursive_columns_stride_and_symmetric_projection(floating_base, full):
-    """Multiple columns per lane must not race when mirroring the mass matrix."""
+@pytest.mark.parametrize(
+    "floating_base,full,block_dim,batch",
+    [
+        (False, False, 32, 2),
+        (True, True, 32, 2),
+        (False, False, 128, 64),
+        (True, True, 128, 3),
+        (False, False, 128, 65),
+    ],
+)
+def test_recursive_columns_stride_and_symmetric_projection(
+    floating_base, full, block_dim, batch
+):
+    """Cover striding, separate force warps, and the large-batch fallback."""
     if jax.default_backend() != "gpu":
         pytest.skip("Column striding requires a cooperative GPU launch.")
     pytest.importorskip("warp")
@@ -371,7 +382,7 @@ def test_recursive_columns_stride_and_symmetric_projection(floating_base, full):
             for i, kind in enumerate(("fixed", "free", "planar"))
         ],
         floating_base=floating_base,
-        backend_params=GVSBackendParams(warp_block_dim=32),
+        backend_params=GVSBackendParams(warp_block_dim=block_dim),
     )
     if full:
         section = spatial_inertia(
@@ -393,8 +404,9 @@ def test_recursive_columns_stride_and_symmetric_projection(floating_base, full):
     )
     q = model.normalize_configuration(q)
     v = 0.03 * jnp.cos(jnp.arange(model.num_velocities))
-    q_batch = jnp.stack((q, q * 0.9))
-    v_batch = jnp.stack((v, -v))
+    phase = jnp.arange(batch, dtype=q.dtype)[:, None]
+    q_batch = q[None, :] * (0.95 + 0.05 * jnp.cos(phase))
+    v_batch = v[None, :] * jnp.cos(phase * 0.7)
     for _ in range(2):
         actual = model.dynamics_terms(q_batch, v_batch, backend="warp")
         expected = model.dynamics_terms(q_batch, v_batch, backend="jax")

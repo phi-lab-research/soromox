@@ -24,7 +24,6 @@ import numpy as np
 
 from soromox.systems import GVS, GVSSegment, JointSpec, LinkSpec, StrainBasisSpec
 from soromox.systems.components.inertia import spatial_inertia
-from soromox.systems.gvs import recursive
 
 CASES = {
     "constant": (1, 0, 5, False, False),
@@ -109,6 +108,10 @@ def compile_loop(fn, q, v, iterations):
 
 
 def measure_case(name, iterations, repeats, scan_unroll=1, operation="terms"):
+    # Production benchmarks also import the model helpers with an origin/main
+    # source tree, which need not contain this prototype module.
+    from soromox.systems.gvs import recursive
+
     model = make_model(name)
     q, v = state(model)
     functions = {

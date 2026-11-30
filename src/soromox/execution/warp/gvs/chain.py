@@ -16,9 +16,9 @@ wp.set_module_options({"enable_backward": False})
 SPATIAL_DIM = 6
 
 
-def _make_persistent_chain_at(diagonal: bool) -> wp.Function:
+def _make_persistent_chain_at(diagonal: bool, homogeneous: bool = False) -> wp.Function:
     """Bind the common recursive sweep to this root and inertia layout."""
-    sweep = make_recursive_chain(diagonal, False)
+    sweep = make_recursive_chain(diagonal, False, homogeneous)
 
     @wp.func
     def persistent_chain_at(
@@ -94,7 +94,7 @@ def _make_persistent_chain_at(diagonal: bool) -> wp.Function:
 
 
 persistent_chain_at = _make_persistent_chain_at(False)
-_diagonal_persistent_chain_at = _make_persistent_chain_at(True)
+_diagonal_persistent_chain_at = _make_persistent_chain_at(True, homogeneous=True)
 
 
 @wp.struct
@@ -255,7 +255,7 @@ def _make_homogeneous_persistent_chain_kernel(chain_at: wp.Function) -> wp.Kerne
 
 
 homogeneous_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
-    persistent_chain_at
+    _make_persistent_chain_at(False, homogeneous=True)
 )
 _diagonal_homogeneous_persistent_chain_kernel = (
     _make_homogeneous_persistent_chain_kernel(_diagonal_persistent_chain_at)

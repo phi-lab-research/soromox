@@ -42,6 +42,13 @@ registers through both sweeps. Only one triangle of the mass matrix is projected
 then mirrored. Public GVS forward dynamics solves the symmetric positive-definite
 mass system with Cholesky on CPU and GPU.
 
+Homogeneous CUDA batches of at most 64 worlds reserve a separate warp for the
+two force columns when the configured block has at least `D + 32` lanes. This
+reduces branch serialization without changing the block size. Larger batches,
+blocks without spare capacity, native CPU calls and packed worlds use the
+regular column layout. Packed descriptors expose per-world array sizes, so
+they do not use those sizes to select a batch-dependent layout.
+
 Allocate buffers with `GVSPipelineShapes.chain_outputs()` or
 `GVSFloatingPipelineShapes.chain_outputs()`. The four `*_first` buffers now hold
 node history with `6 * E * (S * (C + 1) + 1)` rows, where `C` is the padded

@@ -61,8 +61,10 @@ def validate_history_shapes(joint_adjoint, cell_adjoint, velocity, *history):
         )
 
 
-def make_recursive_chain(diagonal: bool, floating: bool) -> wp.Function:
-    """Specialize only root convention and inertia storage, never model sizes."""
+def make_recursive_chain(
+    diagonal: bool, floating: bool, homogeneous: bool = False
+) -> wp.Function:
+    """Specialize root convention, inertia storage and batch layout, not sizes."""
 
     @wp.func
     def mass_action(masses: wp.array2d[wp.float64], item: int, value: Vec6d) -> Vec6d:
@@ -126,8 +128,27 @@ def make_recursive_chain(diagonal: bool, floating: bool) -> wp.Function:
 
         # A column owns its output entries and history. Striding also supports
         # native CPU execution with one lane and systems wider than a block.
-        column = lane
-        while column < n + 2:
+        slot = lane
+        padding = int(0)
+        # For small homogeneous batches, spare lanes can isolate the two force
+        # columns from the mass columns. Their different branches otherwise
+        # serialize within a warp. Large batches favor the regular layout.
+        # Packed descriptors expose only one world's array size, so they must
+        # not infer the launch's batch size from qd.shape[0].
+        if wp.static(homogeneous):
+            if stride >= n + 32 and qd.shape[0] <= 64:
+                padding = 30
+        while slot < n + 2 + padding:
+            column = slot
+            if padding > 0:
+                # Force columns occupy lanes 0/1; mass columns start at lane 32.
+                if slot < 2:
+                    column = n + slot
+                elif slot < 32:
+                    slot += stride
+                    continue
+                else:
+                    column = slot - 32
             motion = Vec6d()
             velocity = Vec6d()
             for row in range(n):
@@ -364,6 +385,6 @@ def make_recursive_chain(diagonal: bool, floating: bool) -> wp.Function:
                     inertia[environment, column, row] = inertia[
                         environment, row, column
                     ]
-            column += stride
+            slot += stride
 
     return recursive_chain
