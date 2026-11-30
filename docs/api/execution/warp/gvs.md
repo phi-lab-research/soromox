@@ -12,7 +12,8 @@
 | --- | --- |
 | `homogeneous_*_kernel` | One `*Data` struct passed directly, referencing a rectangular batch with common structural dimensions and coordinate layout. |
 | `launch_homogeneous_*` | Array arguments at the JAX boundary; the launcher assembles the shared struct and launches the homogeneous kernel. |
-| `packed_*_kernel` | Per-world `*Data` structs and an INT32 work map `(world_index, local_index, 0)`; each world may have its own structure and parameters. |
+| `packed_*_kernel` | Per-world `*Data` structs and an INT32 work map; each world may have its own structure and parameters. Most maps use `(world_index, local_index, 0)`; chain projection uses entry ranges as described below. |
+| `launch_packed_mixed_chain` | Packed descriptors and prepared chain/projection work maps; selects CPU inline assembly or CUDA sweep plus parallel projection. |
 | `*_at` | Shared numerical functions with explicit indices into the supplied array views. |
 
 Values can vary by world when their arrays carry a world axis. Other inputs
@@ -32,6 +33,53 @@ valid. Assign fields on the host before launching, and keep the referenced array
 alive throughout CUDA graph use. Updating array contents preserves the binding;
 replacing an allocation requires rebinding the field and recapturing graphs that
 use the old allocation.
+
+## Packed chain dynamics
+
+Use `launch_packed_mixed_chain` for native dynamics on either repeated or
+heterogeneous robot models. CUDA executes a recursive spatial sweep followed by
+parallel projection of the upper mass triangle and both generalized forces.
+It shares the projection arithmetic with the homogeneous CUDA launchers. CPU
+execution retains the single inline assembly kernel.
+
+Prepare two work maps once, outside numerical evaluation and graph capture:
+
+```python
+chain_work = wp.array(
+    [(world, 0, 0) for world in range(len(velocity_counts))],
+    dtype=wp.vec3i, device=device,
+)
+projection_work = wp.array(
+    make_packed_chain_projection_work(velocity_counts),
+    dtype=wp.vec3i, device=device,
+)
+# Each descriptor's lanes_per_block[0] must equal block_dim.
+launch_packed_mixed_chain(
+    descriptors, chain_work, is_floating, projection_work,
+    block_dim=64 if device.is_cuda else 1,
+)
+```
+
+`velocity_counts` includes six root velocities for each floating world.
+Projection triples are `(world, first_entry, end_entry)` and cover at most 128
+entries. Each world has `n*(n+1)//2 + 2*n` entries; the helper emits only the
+necessary tiles, including partial final tiles. Different world sizes require
+neither padded matrices nor separate launches per morphology. Both maps may be
+reordered independently. For a subset launch, filter both maps to the same
+worlds and cover each selected world's output entries exactly once.
+
+Keep the descriptors, work maps, flags and every referenced allocation alive.
+The launcher allocates nothing, performs no host/device copies and supports
+CUDA graph capture. CUDA sweep blocks support multiples of 32 through 256;
+the packed mixed kernel's register requirements prevent using the 320-thread
+homogeneous default for large models. The default of 64 works for all sizes
+through column striding. CPU descriptors require one lane and may omit the
+projection map by passing `None`.
+
+`packed_mixed_chain_kernel` remains the inline primitive for existing callers.
+CUDA integrations should use the launcher or explicitly sequence
+`packed_mixed_chain_sweep_kernel` and `packed_mixed_chain_projection_kernel`.
+The deferred sweep alone does not write the final mass and force outputs.
 
 ## Linear-threadlike actuation
 

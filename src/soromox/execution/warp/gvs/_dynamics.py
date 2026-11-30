@@ -467,34 +467,21 @@ def make_chain_sweep(
     return chain_sweep
 
 
-def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
-    """Build a kernel projecting saved composite wrenches onto coordinates.
-
-    Launch over ``(worlds, n * (n + 1) // 2 + 2 * n)`` after a deferred
-    spatial sweep, where ``n`` is the generalized velocity count. Each mass
-    entry owns its symmetric counterpart. Force entries follow the triangle.
+def make_projection_at(data_type, floating: bool) -> wp.Function:
+    """Build the shared projection of one saved wrench into one output entry.
 
     Args:
-        data_type: Fixed- or floating-base chain data struct type.
-        floating: Whether to project onto the six root velocity coordinates.
+        data_type: Chain descriptor with completed composite-wrench histories.
+        floating: Whether the first six coordinates describe the floating root.
 
     Returns:
-        Warp kernel writing the mass matrix, convective force and gravity
-        force from the existing node histories without additional scratch.
+        Function accepting a descriptor, environment index and output-entry index.
+        The caller owns bounds checking and assigns each output exactly once.
     """
 
-    @wp.kernel(enable_backward=False, module="unique")
-    def project(data: data_type):
-        """Project a composite wrench into one generalized output entry.
-
-        Args:
-            data: Chain inputs, completed composite-wrench histories and writable
-                mass, convective-force and gravity-force outputs.
-
-        Returns:
-            None. Writes one output entry and its symmetric partner for mass entries.
-        """
-        environment, item = wp.tid()
+    @wp.func
+    def project_at(data: data_type, environment: int, item: int):
+        """Write one triangular mass entry or generalized force component."""
         n = data.inertia.shape[1]
         pairs = n * (n + 1) // 2
         row = int(0)
@@ -594,5 +581,32 @@ def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
             data.coriolis_qd[environment, row] = value
         else:
             data.gravity_force[environment, row] = value
+
+    return project_at
+
+
+def make_projection_kernel(data_type, floating: bool) -> wp.Kernel:
+    """Build a kernel projecting saved composite wrenches onto coordinates.
+
+    Launch over ``(worlds, n * (n + 1) // 2 + 2 * n)`` after a deferred
+    spatial sweep, where ``n`` is the generalized velocity count. Each mass
+    entry owns its symmetric counterpart. Force entries follow the triangle.
+
+    Args:
+        data_type: Fixed- or floating-base chain data struct type.
+        floating: Whether to project onto the six root velocity coordinates.
+
+    Returns:
+        Warp kernel writing the mass matrix, convective force and gravity
+        force from the existing node histories without additional scratch.
+    """
+
+    project_at = make_projection_at(data_type, floating)
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def project(data: data_type):
+        """Project independent output entries across a homogeneous batch."""
+        environment, item = wp.tid()
+        project_at(data, environment, item)
 
     return project
