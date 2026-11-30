@@ -56,19 +56,23 @@ def validate_history_shapes(
 
 def make_chain_sweep(
     diagonal: bool,
-    floating: bool,
+    static_floating: bool | None,
     homogeneous: bool = False,
     defer_projection: bool = False,
+    parallel_columns: bool = False,
 ) -> wp.Function:
     """Build a spatial sweep specialized to the root and inertia layouts.
 
     Args:
         diagonal: Whether weighted inertias always use diagonal storage.
-        floating: Whether to include the six root velocity coordinates.
+        static_floating: Fixed root kind for homogeneous and CPU specialization,
+            or None to select the root kind at runtime in a mixed CUDA sweep.
         homogeneous: Whether all worlds share one array layout, permitting
             lane assignment based on the batch dimension.
         defer_projection: Whether to store composite wrenches for a separate
             projection kernel instead of assembling generalized forces here.
+        parallel_columns: Whether the caller supplies one thread per column
+            instead of striding columns within one world block.
 
     Returns:
         Warp function that sweeps one lane of one world's chain. Structural
@@ -104,6 +108,7 @@ def make_chain_sweep(
     def chain_sweep(
         environment: int,
         lane: int,
+        floating_root: bool,
         base_pose: wp.array2d[wp.float64],
         qd: wp.array2d[wp.float64],
         global_to_local: wp.array2d[wp.int32],
@@ -134,6 +139,7 @@ def make_chain_sweep(
         Args:
             environment: World index within the batched arrays.
             lane: Cooperative lane index assigned to this sweep.
+            floating_root: Runtime root kind, used when static_floating is None.
             base_pose: Root poses in ``[qx, qy, qz, qw, x, y, z]`` order.
             qd: Generalized velocities, shape ``(worlds, num_velocities)``.
             global_to_local: Active-to-local link-coordinate map; negative entries identify
@@ -168,14 +174,21 @@ def make_chain_sweep(
             the mass matrix, convective force and gravity force. Deferred mode
             leaves composite wrenches for the projection kernel.
         """
+        floating = floating_root
+        if wp.static(static_floating is not None):
+            floating = wp.static(static_floating)
         n = qd.shape[1]
         cells = num_cells_array[0]
         segments = active_dofs.shape[0]
         nodes = segments * (cells + 1)
         mass_points = weighted_masses.shape[0] // segments
         stride = lanes_per_block[0]
+        if wp.static(parallel_columns):
+            # Each GPU thread owns one column; different tiles of the same
+            # world may run independently because the sweep has no barriers.
+            stride = n + 2
         offset = int(0)
-        if wp.static(floating):
+        if floating:
             offset = 6
         root = environment * (nodes + 1) * 6
 
@@ -213,7 +226,7 @@ def make_chain_sweep(
                         coriolis_qd[environment, row] = wp.float64(0.0)
                     else:
                         gravity_force[environment, row] = wp.float64(0.0)
-            if wp.static(floating):
+            if floating:
                 for row in range(6):
                     if column < 6:
                         motion[row] = _spatial_root_jacobian_entry(
@@ -429,7 +442,7 @@ def make_chain_sweep(
                             internal += 1
                 node -= 1
             if wp.static(defer_projection):
-                if wp.static(floating):
+                if floating:
                     for k in range(6):
                         if column < n:
                             mass_wrenches[root + k, column] = composite[k]
@@ -438,7 +451,7 @@ def make_chain_sweep(
                         else:
                             gravity_wrenches[root + k, 0] = composite[k]
             else:
-                if wp.static(floating):
+                if floating:
                     for row in range(6):
                         if column < n and row > column:
                             continue

@@ -1,7 +1,7 @@
 """Native per-world descriptors for mixed fixed and floating GVS chains.
 
 Each descriptor references caller-owned array views for one world. Chain work maps
-select worlds; projection maps select compact ranges of output entries. The caller
+select column ranges; projection maps select compact ranges of output entries. The caller
 retains all referenced allocations.
 """
 
@@ -10,9 +10,7 @@ from operator import index
 
 import warp as wp
 
-from ._dynamics import make_projection_at
-from .chain import _make_persistent_chain_at
-from .floating_chain import _make_floating_persistent_chain_at
+from ._dynamics import make_chain_sweep, make_projection_at
 
 
 @wp.struct
@@ -84,14 +82,59 @@ class GVSMixedChainData:
     gravity_world: wp.array[wp.float64]
 
 
+def _make_packed_sweep_at(floating: bool | None, defer_projection: bool) -> wp.Function:
+    """Bind descriptor fields once for static or runtime root selection."""
+    sweep = make_chain_sweep(
+        False,
+        floating,
+        defer_projection=defer_projection,
+        parallel_columns=defer_projection,
+    )
+
+    @wp.func
+    def sweep_at(data: GVSMixedChainData, lane: int, floating_root: bool):
+        """Evaluate one lane using the selected root's gravity convention."""
+        gravity = data.gravity_base
+        if floating_root:
+            gravity = data.gravity_world
+        sweep(
+            0,
+            lane,
+            floating_root,
+            data.base_pose,
+            data.qd,
+            data.global_to_local,
+            data.active_dofs,
+            data.weighted_masses,
+            gravity,
+            data.joint_adjoint,
+            data.joint_adjoint_dot,
+            data.joint_tangent,
+            data.joint_tangent_dot_qd,
+            data.joint_velocity,
+            data.cell_adjoint,
+            data.cell_tangent_local,
+            data.cell_link_velocity,
+            data.cell_step_velocity,
+            data.cell_tangent_velocity_dot,
+            data.num_cells_array,
+            data.lanes_per_block,
+            data.mass_wrenches,
+            data.velocity_wrenches,
+            data.gravity_wrenches,
+            data.inertia,
+            data.coriolis_qd,
+            data.gravity_force,
+        )
+
+    return sweep_at
+
+
 def _make_packed_mixed_chain_kernel(defer_projection: bool) -> wp.Kernel:
-    """Bind inline or deferred projection without duplicating descriptor wiring."""
-    persistent_chain_at = _make_persistent_chain_at(
-        False, defer_projection=defer_projection
-    )
-    floating_persistent_chain_at = _make_floating_persistent_chain_at(
-        False, defer_projection=defer_projection
-    )
+    """Share CUDA traversal while retaining faster static root paths on CPU."""
+    mixed_at = _make_packed_sweep_at(None, defer_projection)
+    fixed_at = _make_packed_sweep_at(False, defer_projection)
+    floating_at = _make_packed_sweep_at(True, defer_projection)
 
     @wp.kernel(enable_backward=False, module="unique")
     def packed_mixed_chain_kernel(
@@ -106,14 +149,14 @@ def _make_packed_mixed_chain_kernel(defer_projection: bool) -> wp.Kernel:
         when their values match.
 
         Launch with ``wp.launch_tiled(..., dim=len(work_items), block_dim=B)``.
-        Each block cooperates on one work item; all lanes must participate.
+        Each block evaluates one work item; deferred tiles may end in a partial block.
         Use the same block size as the arrays' ``lanes_per_block[0]``.
 
         Args:
             world_data: Device array of per-world data views, including caller-owned
                 outputs and workspaces. Keep every referenced allocation alive.
-            work_items: INT32 triples ``(world_index, local_index, 0)``. The local
-                index is zero (one work item per world). The third component is zero.
+            work_items: Inline variants use ``(world, 0, 0)`` entries. Deferred
+                variants use column ranges from ``make_packed_chain_sweep_work``.
             is_floating: One INT32 flag per world; zero selects the fixed-base
                 recurrence and one selects the floating-base recurrence.
 
@@ -122,65 +165,21 @@ def _make_packed_mixed_chain_kernel(defer_projection: bool) -> wp.Kernel:
             variant writes composite histories for a subsequent projection launch.
         """
         item, lane = wp.tid()
-        world = work_items[item][0]
+        work = work_items[item]
+        world = work[0]
+        if wp.static(defer_projection):
+            lane += work[1]
+            if lane >= work[2]:
+                return
         data = world_data[world]
-        if is_floating[world] == 0:
-            persistent_chain_at(
-                0,
-                lane,
-                data.qd,
-                data.global_to_local,
-                data.active_dofs,
-                data.weighted_masses,
-                data.gravity_base,
-                data.joint_adjoint,
-                data.joint_adjoint_dot,
-                data.joint_tangent,
-                data.joint_tangent_dot_qd,
-                data.joint_velocity,
-                data.cell_adjoint,
-                data.cell_tangent_local,
-                data.cell_link_velocity,
-                data.cell_step_velocity,
-                data.cell_tangent_velocity_dot,
-                data.num_cells_array,
-                data.lanes_per_block,
-                data.mass_wrenches,
-                data.velocity_wrenches,
-                data.gravity_wrenches,
-                data.inertia,
-                data.coriolis_qd,
-                data.gravity_force,
-            )
+        floating = is_floating[world] != 0
+        if wp.static(defer_projection):
+            mixed_at(data, lane, floating)
         else:
-            floating_persistent_chain_at(
-                0,
-                lane,
-                data.base_pose,
-                data.qd,
-                data.global_to_local,
-                data.active_dofs,
-                data.weighted_masses,
-                data.gravity_world,
-                data.joint_adjoint,
-                data.joint_adjoint_dot,
-                data.joint_tangent,
-                data.joint_tangent_dot_qd,
-                data.joint_velocity,
-                data.cell_adjoint,
-                data.cell_tangent_local,
-                data.cell_link_velocity,
-                data.cell_step_velocity,
-                data.cell_tangent_velocity_dot,
-                data.num_cells_array,
-                data.lanes_per_block,
-                data.mass_wrenches,
-                data.velocity_wrenches,
-                data.gravity_wrenches,
-                data.inertia,
-                data.coriolis_qd,
-                data.gravity_force,
-            )
+            if floating:
+                floating_at(data, lane, True)
+            else:
+                fixed_at(data, lane, False)
 
     return packed_mixed_chain_kernel
 
@@ -215,6 +214,41 @@ def packed_mixed_chain_projection_kernel(
             _fixed_projection_at(data, 0, item)
         else:
             _floating_projection_at(data, 0, item)
+
+
+def make_packed_chain_sweep_work(
+    velocity_counts: Iterable[int], block_dim: int = 64
+) -> list[tuple[int, int, int]]:
+    """Prepare independent column tiles for the recursive sweep.
+
+    Args:
+        velocity_counts: Generalized velocity counts, including floating roots.
+        block_dim: Sweep launch size. Use one for CPU, or a multiple of 32 from
+            32 through 256 for CUDA. It must match the launcher's block_dim.
+
+    Returns:
+        ``(world, first_column, end_column)`` triples for a caller-owned INT32
+        Warp work array. Columns include the mass matrix and two force vectors.
+        CPU gets one entry per world; CUDA can spread one world over many blocks.
+        Call once during setup, outside numerical evaluation and graph capture.
+    """
+    block_dim = index(block_dim)
+    if block_dim != 1 and (block_dim < 32 or block_dim > 256 or block_dim % 32):
+        raise ValueError(
+            "Sweep block_dim must be 1 or a multiple of 32 from 32 through 256"
+        )
+    result = []
+    for world, count in enumerate(velocity_counts):
+        count = index(count)
+        if count < 0:
+            raise ValueError("Velocity counts must be nonnegative")
+        columns = count + 2
+        width = columns if block_dim == 1 else block_dim
+        result.extend(
+            (world, first, min(first + width, columns))
+            for first in range(0, columns, width)
+        )
+    return result
 
 
 def make_packed_chain_projection_work(
@@ -258,7 +292,8 @@ def launch_packed_mixed_chain(
     Args:
         world_data: Caller-owned ``GVSMixedChainData`` array. Descriptors retain
             one-world views of all operators, histories and outputs.
-        work_items: Chain work triples ``(world, 0, 0)``, one per selected world.
+        work_items: Caller-owned column tiles from
+            ``make_packed_chain_sweep_work(velocity_counts, block_dim)``.
         is_floating: INT32 root-kind flag indexed by descriptor world.
         projection_work_items: Caller-owned tiles from
             ``make_packed_chain_projection_work``. Select the same worlds as

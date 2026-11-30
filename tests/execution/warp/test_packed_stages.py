@@ -79,7 +79,7 @@ def _stage_worlds() -> list[dict]:
                         basis=StrainBasisSpec(
                             type="legendre",
                             strain_selector=[True] * 6,
-                            basis_order=[segments] * 6,
+                            basis_order=[1 if segments == 1 else 5] * 6,
                         ),
                         num_gauss_points=5 + 2 * i,
                     )
@@ -740,7 +740,17 @@ def test_full_chain_inertia_and_tip_updates(stage_worlds: list[dict]) -> None:
         models.append(model)
     arguments = [
         wp.array(descriptors, dtype=packed.GVSMixedChainData, device=device),
-        wp.array([(i, 0, 0) for i in (3, 1, 2, 0)], dtype=wp.vec3i, device=device),
+        wp.array(
+            list(
+                reversed(
+                    packed.make_packed_chain_sweep_work(
+                        [d.qd.shape[1] for d in descriptors], block
+                    )
+                )
+            ),
+            dtype=wp.vec3i,
+            device=device,
+        ),
         wp.array([int(w["floating"]) for w in worlds], dtype=wp.int32, device=device),
     ]
 
@@ -851,9 +861,18 @@ def test_parallel_packed_projection(stage_worlds, block_dim, homogeneous):
         [t for t in reversed(tiles) if t[0] in selected], dtype=wp.vec3i, device=device
     )
 
+    sweep_tiles = packed.make_packed_chain_sweep_work(
+        [d.qd.shape[1] for d in descriptors], block_dim
+    )
+    sweep_work = wp.array(
+        [t for t in reversed(sweep_tiles) if t[0] in selected],
+        dtype=wp.vec3i,
+        device=device,
+    )
+
     def launch():
         packed.launch_packed_mixed_chain(
-            data, work, flags, projection_work, block_dim=block_dim
+            data, sweep_work, flags, projection_work, block_dim=block_dim
         )
 
     launch()

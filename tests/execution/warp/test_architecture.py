@@ -37,6 +37,7 @@ def test_gvs_public_names_are_discoverable_without_loading_warp() -> None:
         "packed_mixed_chain_kernel",
         "launch_packed_mixed_chain",
         "make_packed_chain_projection_work",
+        "make_packed_chain_sweep_work",
         "packed_mixed_chain_sweep_kernel",
         "packed_mixed_chain_projection_kernel",
         "GVSCellTermsData",

@@ -36,50 +36,18 @@ use the old allocation.
 
 ## Packed chain dynamics
 
-Use `launch_packed_mixed_chain` for native dynamics on either repeated or
-heterogeneous robot models. CUDA executes a recursive spatial sweep followed by
-parallel projection of the upper mass triangle and both generalized forces.
-It shares the projection arithmetic with the homogeneous CUDA launchers. CPU
-execution retains the single inline assembly kernel.
+Use `launch_packed_mixed_chain` for CPU or CUDA dynamics on identical or
+heterogeneous models. Prepare `GVSMixedChainData` descriptors once. Create the
+chain work array with `make_packed_chain_sweep_work(velocity_counts, block_dim)`
+and the projection work array with
+`make_packed_chain_projection_work(velocity_counts)` and `dtype=wp.vec3i`;
+counts include floating-base velocities. For subset evaluation, select the
+same worlds in both work maps.
 
-Prepare two work maps once, outside numerical evaluation and graph capture:
-
-```python
-chain_work = wp.array(
-    [(world, 0, 0) for world in range(len(velocity_counts))],
-    dtype=wp.vec3i, device=device,
-)
-projection_work = wp.array(
-    make_packed_chain_projection_work(velocity_counts),
-    dtype=wp.vec3i, device=device,
-)
-# Each descriptor's lanes_per_block[0] must equal block_dim.
-launch_packed_mixed_chain(
-    descriptors, chain_work, is_floating, projection_work,
-    block_dim=64 if device.is_cuda else 1,
-)
-```
-
-`velocity_counts` includes six root velocities for each floating world.
-Projection triples are `(world, first_entry, end_entry)` and cover at most 128
-entries. Each world has `n*(n+1)//2 + 2*n` entries; the helper emits only the
-necessary tiles, including partial final tiles. Different world sizes require
-neither padded matrices nor separate launches per morphology. Both maps may be
-reordered independently. For a subset launch, filter both maps to the same
-worlds and cover each selected world's output entries exactly once.
-
-Keep the descriptors, work maps, flags and every referenced allocation alive.
-The launcher allocates nothing, performs no host/device copies and supports
-CUDA graph capture. CUDA sweep blocks support multiples of 32 through 256;
-the packed mixed kernel's register requirements prevent using the 320-thread
-homogeneous default for large models. The default of 64 works for all sizes
-through column striding. CPU descriptors require one lane and may omit the
-projection map by passing `None`.
-
-`packed_mixed_chain_kernel` remains the inline primitive for existing callers.
-CUDA integrations should use the launcher or explicitly sequence
-`packed_mixed_chain_sweep_kernel` and `packed_mixed_chain_projection_kernel`.
-The deferred sweep alone does not write the final mass and force outputs.
+Keep all referenced arrays alive, including during CUDA graph replay. Set each
+descriptor's `lanes_per_block[0]` to the launch block size: one for CPU, or a
+multiple of 32 through 256 for CUDA (default 64). The projection map may be
+`None` on CPU. The generated API reference below describes each buffer.
 
 ## Linear-threadlike actuation
 

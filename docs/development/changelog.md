@@ -34,18 +34,14 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
-- Packed Warp GVS dynamics can use the same parallel CUDA projection as
-  homogeneous batches through `launch_packed_mixed_chain`. Compact work tiles
-  support different coordinate counts and mixed fixed/floating roots without
-  padding worlds to the largest matrix. CPU assembly retains inline projection.
-
-- Faster GVS dynamics in JAX and Warp. Against `origin/main` at `d82e0814`, FP64
-  interleaved benchmarks measured 1.40–2.82× faster JAX CPU forward dynamics
-  (54–576 DOFs, one Intel Core Ultra 9 285K core) and 1.64–1.98× faster Warp
-  forward dynamics for the 198-DOF floating-base/full-inertia case on an RTX 5090
-  (batches 1–1024). Small GPU systems can remain slower; see
-  [PR #263](https://github.com/phi-lab-research/soromox/pull/263) for comparisons
-  and memory costs.
+- Faster recursive GVS dynamics in JAX and Warp, including native packed batches
+  with heterogeneous sizes and mixed fixed/floating roots. Against `d82e0814`,
+  benchmarks measured 1.40–2.82× faster JAX CPU forward dynamics (54–576 DOFs,
+  one Intel Core Ultra 9 285K core) and 1.64–1.98× faster Warp forward dynamics
+  for the 198-DOF floating-base/full-inertia case on an RTX 5090 (batches 1–1024).
+  Small GPU systems can remain slower. See [PR #263](https://github.com/phi-lab-research/soromox/pull/263)
+  for timings and memory costs, and [PR #265](https://github.com/phi-lab-research/soromox/pull/265)
+  for packed Newton-Cosserat simulation results.
 - PCS dynamics derivatives reuse inertia factors and share evaluations across
   active directions. Kinetic-energy values and velocity derivatives share the
   efficient `inertia_matrix` computation for PCS, PlanarPCS, and GVS.

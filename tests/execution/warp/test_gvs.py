@@ -348,6 +348,8 @@ def test_recursive_native_history_allocation_contract():
         (False, False, 128, 64, 2),
         (True, True, 128, 3, 2),
         (False, False, 128, 65, 2),
+        (False, False, 320, 2, 7),
+        (True, True, 320, 2, 7),
         (False, False, 128, 1024, 6),
         (True, True, 32, 1024, 6),
         (False, True, 32, 2, 0),

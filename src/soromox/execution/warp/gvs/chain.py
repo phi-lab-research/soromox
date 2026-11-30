@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from functools import cache
+
 import warp as wp
 
 from soromox.execution.warp.gvs._dynamics import (
@@ -104,6 +106,7 @@ def _make_persistent_chain_at(
         sweep(
             environment,
             lane,
+            False,
             joint_adjoint,
             qd,
             global_to_local,
@@ -200,19 +203,23 @@ class GVSChainData:
     gravity_force: wp.array2d[wp.float64]
 
 
-def _make_homogeneous_persistent_chain_kernel(chain_at: wp.Function) -> wp.Kernel:
+def _make_homogeneous_persistent_chain_kernel(
+    chain_at: wp.Function, block_dim: int | None = None
+) -> wp.Kernel:
     """Create a homogeneous entry kernel for one inertia implementation.
 
     Args:
         chain_at: Fixed-base Warp chain function with the shared traversal
             signature and the desired inertia implementation.
+        block_dim: Optional CUDA launch bound. Match the requested sweep block
+            size so compilation reserves sufficient registers per block.
 
     Returns:
         A Warp kernel accepting ``GVSChainData``, registered in its own module
         and executing the supplied chain function once per environment.
     """
 
-    @wp.kernel(enable_backward=False, module="unique")
+    @wp.kernel(enable_backward=False, module="unique", launch_bounds=block_dim)
     def homogeneous_persistent_chain_kernel(data: GVSChainData):
         """Assemble dynamics for a homogeneous batch of fixed-base chains.
 
@@ -277,12 +284,6 @@ _diagonal_homogeneous_persistent_chain_kernel = (
 )
 
 
-_deferred_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
-    _make_persistent_chain_at(False, homogeneous=True, defer_projection=True)
-)
-_diagonal_deferred_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
-    _make_persistent_chain_at(True, homogeneous=True, defer_projection=True)
-)
 _project_persistent_chain_kernel = make_projection_kernel(GVSChainData, floating=False)
 
 
@@ -338,6 +339,15 @@ def packed_persistent_chain_kernel(
         data.inertia,
         data.coriolis_qd,
         data.gravity_force,
+    )
+
+
+@cache
+def _deferred_kernel(diagonal: bool, block_dim: int) -> wp.Kernel:
+    """Compile the sweep for its launch size, bounding per-thread registers."""
+    return _make_homogeneous_persistent_chain_kernel(
+        _make_persistent_chain_at(diagonal, homogeneous=True, defer_projection=True),
+        block_dim=block_dim,
     )
 
 
@@ -454,11 +464,7 @@ def launch_homogeneous_persistent_chain(
     data.coriolis_qd = coriolis_qd
     data.gravity_force = gravity_force
     if qd.device.is_cuda:
-        kernel = (
-            _diagonal_deferred_persistent_chain_kernel
-            if weighted_masses.shape[1] == SPATIAL_DIM
-            else _deferred_persistent_chain_kernel
-        )
+        kernel = _deferred_kernel(weighted_masses.shape[1] == SPATIAL_DIM, block_dim)
         wp.launch_tiled(kernel, dim=qd.shape[0], inputs=[data], block_dim=block_dim)
         wp.launch(
             _project_persistent_chain_kernel,
