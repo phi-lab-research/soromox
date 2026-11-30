@@ -3,7 +3,9 @@
 
 Each lane owns a complete mass derivative or force column. Its six-vector
 stays in registers during each sweep, so no inter-lane communication or node
-barriers are needed. The history stores only each node's inertia action.
+barriers are needed. The forward sweep stores each node's inertia action.
+Deferred projection overwrites it with the transported composite wrench on
+the backward sweep, distributing coordinate projection over a second kernel.
 Structural dimensions remain runtime inputs, including packed world batches.
 """
 
@@ -13,15 +15,6 @@ from soromox.execution.warp.common.floating_base import _spatial_root_jacobian_e
 from soromox.execution.warp.common.se3 import Vec6d, _ad_action
 
 wp.set_module_options({"enable_backward": False})
-
-
-def split_chain_for_shape(num_environments: int, num_dofs: int) -> bool:
-    """Select split mass/force kernels for large homogeneous CUDA batches.
-
-    Smaller batches favor one launch. This conservative cutoff was measured
-    on the RTX 5090; both kernels remain runtime-sized.
-    """
-    return num_environments >= 1024 and num_dofs >= 128
 
 
 @wp.func
@@ -71,11 +64,12 @@ def validate_history_shapes(joint_adjoint, cell_adjoint, velocity, *history):
 
 
 def make_recursive_chain(
-    diagonal: bool, floating: bool, columns: str = "all", homogeneous: bool = False
+    diagonal: bool,
+    floating: bool,
+    homogeneous: bool = False,
+    defer_projection: bool = False,
 ) -> wp.Function:
-    """Specialize root, inertia, column work and batch layout, never model sizes."""
-    if columns not in ("all", "mass", "forces"):
-        raise ValueError(f"Unknown recursive column set: {columns}")
+    """Specialize root, inertia and projection layout, never model sizes."""
 
     @wp.func
     def mass_action(masses: wp.array2d[wp.float64], item: int, value: Vec6d) -> Vec6d:
@@ -142,11 +136,7 @@ def make_recursive_chain(
         slot = lane
         padding = int(0)
         end_slot = n + 2
-        if wp.static(columns == "mass"):
-            end_slot = n
-        elif wp.static(columns == "forces"):
-            end_slot = 2
-        elif wp.static(homogeneous):
+        if wp.static(homogeneous):
             # Small batches can use spare lanes to isolate the force branches.
             # Packed descriptors expose only one world's array size, so they
             # must not infer the launch's batch size from qd.shape[0].
@@ -155,9 +145,7 @@ def make_recursive_chain(
                 end_slot += padding
         while slot < end_slot:
             column = slot
-            if wp.static(columns == "forces"):
-                column = n + slot
-            elif padding > 0:
+            if padding > 0:
                 # Forces occupy lanes 0/1; mass columns start at lane 32.
                 if slot < 2:
                     column = n + slot
@@ -168,23 +156,22 @@ def make_recursive_chain(
                     column = slot - 32
             motion = Vec6d()
             velocity = Vec6d()
-            for row in range(n):
-                if wp.static(columns == "mass") or (
-                    wp.static(columns == "all") and column < n
-                ):
-                    if row <= column:
-                        inertia[environment, row, column] = wp.float64(0.0)
-                elif wp.static(columns != "mass") and column == n:
-                    coriolis_qd[environment, row] = wp.float64(0.0)
-                else:
-                    gravity_force[environment, row] = wp.float64(0.0)
+            if wp.static(not defer_projection):
+                for row in range(n):
+                    if column < n:
+                        if row <= column:
+                            inertia[environment, row, column] = wp.float64(0.0)
+                    elif column == n:
+                        coriolis_qd[environment, row] = wp.float64(0.0)
+                    else:
+                        gravity_force[environment, row] = wp.float64(0.0)
             if wp.static(floating):
                 for row in range(6):
                     if column < 6:
                         motion[row] = _spatial_root_jacobian_entry(
                             base_pose, environment, row, column
                         )
-                    elif wp.static(columns != "mass") and column == n:
+                    elif column == n:
                         for k in range(6):
                             velocity[row] += (
                                 _spatial_root_jacobian_entry(
@@ -192,7 +179,7 @@ def make_recursive_chain(
                                 )
                                 * qd[environment, k]
                             )
-                    elif wp.static(columns != "mass") and column == n + 1:
+                    elif column == n + 1:
                         for k in range(6):
                             motion[row] += (
                                 _spatial_root_jacobian_entry(
@@ -200,14 +187,14 @@ def make_recursive_chain(
                                 )
                                 * gravity_base[k]
                             )
-                if wp.static(columns != "mass") and column == n:
+                if column == n:
                     omega = wp.vec3d(velocity[0], velocity[1], velocity[2])
                     linear = wp.vec3d(velocity[3], velocity[4], velocity[5])
                     root_bias = -wp.cross(omega, linear)
                     for k in range(3):
                         motion[k + 3] = root_bias[k]
             else:
-                if wp.static(columns != "mass") and column == n + 1:
+                if column == n + 1:
                     for k in range(6):
                         motion[k] = gravity_base[k]
 
@@ -233,9 +220,7 @@ def make_recursive_chain(
                 joint_row = (environment * segments + segment) * 6
                 cell_row = ((environment * segments + segment) * cells + cell) * 6
                 if not fixed:
-                    if wp.static(columns == "mass") or (
-                        wp.static(columns == "all") and column < n
-                    ):
+                    if column < n:
                         if column < offset + active_dofs[segment]:
                             tangent = Vec6d()
                             if column >= offset:
@@ -258,7 +243,7 @@ def make_recursive_chain(
                                 motion = _motion_action(
                                     cell_adjoint, cell_row, motion + tangent
                                 )
-                    elif wp.static(columns != "mass") and column == n:
+                    elif column == n:
                         if cell < 0:
                             motion = _motion_action(
                                 joint_adjoint,
@@ -300,7 +285,7 @@ def make_recursive_chain(
                 if cell >= 0 and cell < mass_points:
                     item = segment * mass_points + cell
                     own = mass_action(weighted_masses, item, motion)
-                    if wp.static(columns != "mass") and column == n:
+                    if column == n:
                         momentum = mass_action(weighted_masses, item, velocity)
                         omega = wp.vec3d(velocity[0], velocity[1], velocity[2])
                         linear = wp.vec3d(velocity[3], velocity[4], velocity[5])
@@ -317,14 +302,12 @@ def make_recursive_chain(
                         for k in range(3):
                             own[k] += moment[k]
                             own[k + 3] += force[k]
-                    elif wp.static(columns != "mass") and column == n + 1:
+                    elif column == n + 1:
                         own = -own
                 for k in range(6):
-                    if wp.static(columns == "mass") or (
-                        wp.static(columns == "all") and column < n
-                    ):
+                    if column < n:
                         jacobian_first[current + k, column] = own[k]
-                    elif wp.static(columns != "mass") and column == n:
+                    elif column == n:
                         jacobian_dot_qd_first[current + k, 0] = own[k]
                     else:
                         gravity_first[current + k, 0] = own[k]
@@ -353,11 +336,9 @@ def make_recursive_chain(
                 current = root + (node + 1) * 6
                 joint_row = (environment * segments + segment) * 6
                 cell_row = ((environment * segments + segment) * cells + cell) * 6
-                if wp.static(columns == "mass") or (
-                    wp.static(columns == "all") and column < n
-                ):
+                if column < n:
                     composite += _column_vector(jacobian_first, current, column)
-                elif wp.static(columns != "mass") and column == n:
+                elif column == n:
                     composite += _column_vector(jacobian_dot_qd_first, current, 0)
                 else:
                     composite += _column_vector(gravity_first, current, 0)
@@ -366,58 +347,73 @@ def make_recursive_chain(
                         composite = _force_action(joint_adjoint, joint_row, composite)
                     else:
                         composite = _force_action(cell_adjoint, cell_row, composite)
-                    internal = first_internal
-                    end = active_dofs[segment]
-                    if wp.static(columns == "mass") or (
-                        wp.static(columns == "all") and column < n
-                    ):
-                        end = wp.min(end, column - offset + 1)
-                    while internal < end:
-                        local = global_to_local[segment, internal]
-                        tangent = Vec6d()
-                        if cell < 0 and local < 0:
-                            tangent = _column_vector(joint_tangent, joint_row, internal)
-                        elif cell >= 0 and local >= 0:
-                            tangent = _column_vector(
-                                cell_tangent_local, cell_row, local
-                            )
-                        value = wp.dot(tangent, composite)
-                        if wp.static(columns == "mass") or (
-                            wp.static(columns == "all") and column < n
-                        ):
-                            inertia[environment, offset + internal, column] += value
-                        elif wp.static(columns != "mass") and column == n:
-                            coriolis_qd[environment, offset + internal] += value
-                        else:
-                            gravity_force[environment, offset + internal] += value
-                        internal += 1
-                node -= 1
-            if wp.static(floating):
-                for row in range(6):
-                    if column < n and row > column:
-                        continue
-                    value = wp.float64(0.0)
-                    for k in range(6):
-                        value += (
-                            _spatial_root_jacobian_entry(base_pose, environment, k, row)
-                            * composite[k]
-                        )
-                    if wp.static(columns == "mass") or (
-                        wp.static(columns == "all") and column < n
-                    ):
-                        inertia[environment, row, column] = value
-                    elif wp.static(columns != "mass") and column == n:
-                        coriolis_qd[environment, row] = value
+                    if wp.static(defer_projection):
+                        for k in range(6):
+                            if column < n:
+                                jacobian_first[current + k, column] = composite[k]
+                            elif column == n:
+                                jacobian_dot_qd_first[current + k, 0] = composite[k]
+                            else:
+                                gravity_first[current + k, 0] = composite[k]
                     else:
-                        gravity_force[environment, row] = value
-            if wp.static(columns == "mass") or (
-                wp.static(columns == "all") and column < n
-            ):
-                # Only this column writes either half of these symmetric entries.
-                for row in range(column):
-                    inertia[environment, column, row] = inertia[
-                        environment, row, column
-                    ]
+                        internal = first_internal
+                        end = active_dofs[segment]
+                        if column < n:
+                            end = wp.min(end, column - offset + 1)
+                        while internal < end:
+                            local = global_to_local[segment, internal]
+                            tangent = Vec6d()
+                            if cell < 0 and local < 0:
+                                tangent = _column_vector(
+                                    joint_tangent, joint_row, internal
+                                )
+                            elif cell >= 0 and local >= 0:
+                                tangent = _column_vector(
+                                    cell_tangent_local, cell_row, local
+                                )
+                            value = wp.dot(tangent, composite)
+                            if column < n:
+                                inertia[environment, offset + internal, column] += value
+                            elif column == n:
+                                coriolis_qd[environment, offset + internal] += value
+                            else:
+                                gravity_force[environment, offset + internal] += value
+                            internal += 1
+                node -= 1
+            if wp.static(defer_projection):
+                if wp.static(floating):
+                    for k in range(6):
+                        if column < n:
+                            jacobian_first[root + k, column] = composite[k]
+                        elif column == n:
+                            jacobian_dot_qd_first[root + k, 0] = composite[k]
+                        else:
+                            gravity_first[root + k, 0] = composite[k]
+            else:
+                if wp.static(floating):
+                    for row in range(6):
+                        if column < n and row > column:
+                            continue
+                        value = wp.float64(0.0)
+                        for k in range(6):
+                            value += (
+                                _spatial_root_jacobian_entry(
+                                    base_pose, environment, k, row
+                                )
+                                * composite[k]
+                            )
+                        if column < n:
+                            inertia[environment, row, column] = value
+                        elif column == n:
+                            coriolis_qd[environment, row] = value
+                        else:
+                            gravity_force[environment, row] = value
+                if column < n:
+                    # Only this column writes either half of these symmetric entries.
+                    for row in range(column):
+                        inertia[environment, column, row] = inertia[
+                            environment, row, column
+                        ]
             slot += stride
 
     return recursive_chain

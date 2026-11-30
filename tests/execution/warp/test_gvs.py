@@ -351,12 +351,14 @@ def test_recursive_native_history_allocation_contract():
         (False, False, 128, 65, 2),
         (False, False, 128, 1024, 6),
         (True, True, 32, 1024, 6),
+        (False, True, 32, 2, 0),
+        (True, True, 32, 2, 0),
     ],
 )
 def test_recursive_columns_stride_and_symmetric_projection(
     floating_base, full, block_dim, batch, basis_order
 ):
-    """Cover striding, separate force warps, and split mass/force launches."""
+    """Cover striding, force layout, and parallel mass/force projection."""
     if jax.default_backend() != "gpu":
         pytest.skip("Column striding requires a cooperative GPU launch.")
     pytest.importorskip("warp")
@@ -376,7 +378,7 @@ def test_recursive_columns_stride_and_symmetric_projection(
                 ),
                 basis=StrainBasisSpec(
                     type="monomial",
-                    strain_selector=[1] * 6,
+                    strain_selector=[int(basis_order > 0)] * 6,
                     basis_order=basis_order,
                 ),
                 num_gauss_points=5 + i,

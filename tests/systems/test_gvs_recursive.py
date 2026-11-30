@@ -338,3 +338,35 @@ def test_public_inverse_dynamics_state_derivatives(analytical):
         actual_vjp = jax.vjp(model.inverse_dynamics, *point)[1](cotangent)
         for x, y in zip(actual_vjp, expected_vjp, strict=True):
             assert_allclose(x, y, rtol=2e-8, atol=2e-10)
+
+
+@pytest.mark.parametrize("dimension", [6, 24, 54])
+def test_mass_solve_batching_and_derivatives(dimension):
+    """Check the device-selected solve against the implicit mass equation."""
+    model = small_model()
+    x = jnp.arange(dimension, dtype=jnp.float64)
+    seed = jnp.sin(x[:, None] + 0.7 * x[None, :])
+    mass = seed @ seed.T + jnp.diag(1.0 + x)
+    rhs = jnp.cos(x)
+    dm = 0.01 * (seed + seed.T)
+    db = 0.02 * jnp.sin(x)
+    solve = jax.jit(lambda matrix, vector: model._solve_inertia(matrix, vector))
+    value, tangent = jax.jvp(solve, (mass, rhs), (dm, db))
+    assert_allclose(mass @ value, rhs, rtol=1e-10, atol=1e-11)
+    assert_allclose(mass @ tangent, db - dm @ value, rtol=1e-10, atol=1e-11)
+    cotangent = jnp.sin(x + 0.3)
+    _, pullback = jax.vjp(solve, mass, rhs)
+    grad_mass, grad_rhs = pullback(cotangent)
+    assert_allclose(
+        jnp.vdot(cotangent, tangent),
+        jnp.vdot(grad_mass, dm) + jnp.vdot(grad_rhs, db),
+        rtol=1e-10,
+        atol=1e-11,
+    )
+    scale = 1.0 + jnp.arange(6).reshape(2, 3, 1) * 0.01
+    matrices = mass * scale[..., None]
+    vectors = rhs * scale
+    batched = jax.jit(jax.vmap(jax.vmap(model._solve_inertia)))(matrices, vectors)
+    assert_allclose(
+        batched, jnp.broadcast_to(value, batched.shape), rtol=1e-10, atol=1e-11
+    )

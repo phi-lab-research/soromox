@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import warp as wp
 
+from soromox.execution.warp.gvs.projection import make_projection_kernel
 from soromox.execution.warp.gvs.recursive import (
     make_recursive_chain,
-    split_chain_for_shape,
     validate_history_shapes,
 )
 
@@ -18,10 +18,12 @@ SPATIAL_DIM = 6
 
 
 def _make_persistent_chain_at(
-    diagonal: bool, columns: str = "all", homogeneous: bool = False
+    diagonal: bool,
+    homogeneous: bool = False,
+    defer_projection: bool = False,
 ) -> wp.Function:
     """Bind the common recursive sweep to this root and inertia layout."""
-    sweep = make_recursive_chain(diagonal, False, columns, homogeneous)
+    sweep = make_recursive_chain(diagonal, False, homogeneous, defer_projection)
 
     @wp.func
     def persistent_chain_at(
@@ -133,10 +135,10 @@ class GVSChainData:
         num_cells_array: One-entry array containing cells per segment.
         num_quadrature_array: One-entry array containing quadrature count.
         lanes_per_block: One-entry array containing active cooperative lanes.
-        jacobian_first: Node inertia-action history, sized by ``chain_outputs()``.
-        jacobian_dot_qd_first: Node velocity-force history.
+        jacobian_first: Node mass-wrench scratch, sized by ``chain_outputs()``.
+        jacobian_dot_qd_first: Node velocity-wrench scratch.
         velocity_first: Reserved native workspace; the sweep carries velocity in registers.
-        gravity_first: Node gravity-wrench history.
+        gravity_first: Node gravity-wrench scratch.
         jacobian_second: Reserved native workspace.
         jacobian_dot_qd_second: Reserved native workspace.
         velocity_second: Reserved native workspace.
@@ -179,15 +181,12 @@ class GVSChainData:
     gravity_force: wp.array2d[wp.float64]
 
 
-def _make_homogeneous_persistent_chain_kernel(
-    chain_at: wp.Function, forces: bool = False
-) -> wp.Kernel:
+def _make_homogeneous_persistent_chain_kernel(chain_at: wp.Function) -> wp.Kernel:
     """Create a homogeneous entry kernel for one inertia implementation.
 
     Args:
         chain_at: Fixed-base Warp chain function with the shared traversal
             signature and the desired inertia implementation.
-        forces: Use a linear launch with one thread per force column and world.
 
     Returns:
         A Warp kernel accepting ``GVSChainData``, registered in its own module
@@ -211,9 +210,7 @@ def _make_homogeneous_persistent_chain_kernel(
         world.
 
         Launch with ``wp.launch_tiled(..., dim=E, block_dim=B)``. Set
-        ``lanes_per_block[0] = B``; each block handles one world. Force-only
-        variants instead use ``wp.launch(dim=2 * E, block_dim=128)``: the first
-        E threads handle velocity forces and the next E handle gravity.
+        ``lanes_per_block[0] = B``; each block handles one world.
 
         Args:
             data: Shared GVSChainData layout referencing the complete homogeneous
@@ -222,16 +219,7 @@ def _make_homogeneous_persistent_chain_kernel(
         Returns:
             None. Workspaces and outputs are updated in place.
         """
-        environment = int(0)
-        lane = int(0)
-        if wp.static(forces):
-            thread = wp.tid()
-            # Group the same force column across worlds to avoid divergent
-            # velocity/gravity branches within each warp.
-            environment = thread % data.qd.shape[0]
-            lane = thread // data.qd.shape[0]
-        else:
-            environment, lane = wp.tid()
+        environment, lane = wp.tid()
         chain_at(
             environment,
             lane,
@@ -279,18 +267,13 @@ _diagonal_homogeneous_persistent_chain_kernel = (
 )
 
 
-_mass_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
-    _make_persistent_chain_at(False, "mass"), forces=False
+_deferred_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
+    _make_persistent_chain_at(False, homogeneous=True, defer_projection=True)
 )
-_forces_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
-    _make_persistent_chain_at(False, "forces"), forces=True
+_diagonal_deferred_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
+    _make_persistent_chain_at(True, homogeneous=True, defer_projection=True)
 )
-_diagonal_mass_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
-    _make_persistent_chain_at(True, "mass"), forces=False
-)
-_diagonal_forces_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
-    _make_persistent_chain_at(True, "forces"), forces=True
-)
+_project_persistent_chain_kernel = make_projection_kernel(GVSChainData, floating=False)
 
 
 @wp.kernel(enable_backward=False)
@@ -494,21 +477,19 @@ def launch_homogeneous_persistent_chain(
     data.inertia = inertia
     data.coriolis_qd = coriolis_qd
     data.gravity_force = gravity_force
-    if qd.device.is_cuda and split_chain_for_shape(qd.shape[0], qd.shape[1]):
-        mass_kernel = (
-            _diagonal_mass_persistent_chain_kernel
+    if qd.device.is_cuda:
+        kernel = (
+            _diagonal_deferred_persistent_chain_kernel
             if weighted_masses.shape[1] == SPATIAL_DIM
-            else _mass_persistent_chain_kernel
+            else _deferred_persistent_chain_kernel
         )
-        force_kernel = (
-            _diagonal_forces_persistent_chain_kernel
-            if weighted_masses.shape[1] == SPATIAL_DIM
-            else _forces_persistent_chain_kernel
+        wp.launch_tiled(kernel, dim=qd.shape[0], inputs=[data], block_dim=block_dim)
+        wp.launch(
+            _project_persistent_chain_kernel,
+            dim=(qd.shape[0], qd.shape[1] * (qd.shape[1] + 1) // 2 + 2 * qd.shape[1]),
+            inputs=[data],
+            block_dim=128,
         )
-        wp.launch_tiled(
-            mass_kernel, dim=qd.shape[0], inputs=[data], block_dim=block_dim
-        )
-        wp.launch(force_kernel, dim=2 * qd.shape[0], inputs=[data], block_dim=128)
     else:
         kernel = (
             _diagonal_homogeneous_persistent_chain_kernel

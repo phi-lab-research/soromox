@@ -40,26 +40,31 @@ backward. Both homogeneous and packed entry points, including fused actuation,
 use this assembly. Each lane carries a complete mass or force column in
 registers through both sweeps. Only one triangle of the mass matrix is projected,
 then mirrored. Public GVS forward dynamics solves the symmetric positive-definite
-mass system with Cholesky on CPU and GPU.
+mass system with Cholesky. CUDA systems with at most 32 velocities use LU,
+which reduced small-solve overhead in the RTX 5090 benchmarks.
 
-Homogeneous CUDA batches of at most 64 worlds reserve a separate warp for the
-two force columns when the configured block has at least `D + 32` lanes. This
-reduces branch serialization without changing the block size. At least 1024
-worlds and 128 DOFs select separate mass and force kernels: mass columns use
-the configured cooperative block size, while the force kernel groups the same
-force column across worlds in ordinary 128-thread blocks. Other homogeneous
-launches, native CPU calls and packed worlds use the regular column layout.
-Packed descriptors expose per-world array sizes, so they do not use those
-sizes to select a batch-dependent layout. These thresholds were measured on
-an RTX 5090 and are not claimed optimal for every GPU.
+Homogeneous CUDA launches separate spatial propagation from generalized-coordinate
+projection. The backward sweep replaces each node's inertia action with its
+transported composite wrench in the same scratch buffer. A second kernel assigns
+one thread per output entry, sums the relevant node projections and mirrors the
+mass-matrix triangle. This distributes the work across output rows, which is
+especially useful for wide strain bases. Packed kernels and direct native kernel
+calls retain projection inside the sweep.
+
+Homogeneous batches of at most 64 worlds give the two force columns their own
+warp when the configured block has at least `D + 32` lanes. Block-size overrides
+continue to control the spatial sweep; the projection kernel uses 128-thread
+blocks. Packed descriptors expose per-world array sizes, so they do not use
+those sizes to select a batch-dependent layout.
 
 Allocate buffers with `GVSPipelineShapes.chain_outputs()` or
 `GVSFloatingPipelineShapes.chain_outputs()`. The four `*_first` buffers now hold
 node history with `6 * E * (S * (C + 1) + 1)` rows, where `C` is the padded
 number of Magnus cells per segment. The four `*_second` buffers retain `6 * E`
 rows. Jacobian buffers have `D` columns and vector buffers have one column.
-The active history buffers store each node's inertia action, velocity force and
-gravity wrench. The reverse sweep carries composite columns in registers.
+The active history buffers are scratch storage for node inertia actions and
+composite mass/velocity/gravity wrenches. Their contents depend on the launch
+path and stage; callers must not interpret them as output Jacobians.
 `velocity_first` and the second buffers are reserved for native compatibility;
 all buffers retain their allocation contract.
 Native clients using the former six-row-per-world allocation must reallocate

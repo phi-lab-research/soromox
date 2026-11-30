@@ -25,6 +25,7 @@ from pathlib import Path
 
 # Keep the monitoring parent free of JAX and its thread pools.
 CASES = (
+    "constant",
     "order3",
     "three_links",
     "eight_links",
@@ -207,6 +208,7 @@ def worker(args):
                 "src/soromox/execution/warp/gvs/chain.py",
                 "src/soromox/execution/warp/gvs/floating_chain.py",
                 "src/soromox/execution/warp/gvs/recursive.py",
+                "src/soromox/execution/warp/gvs/projection.py",
                 "src/soromox/execution/config.py",
             )
             if (source / name).exists()
@@ -514,6 +516,7 @@ def main():
         "src/soromox/execution/warp/gvs/chain.py",
         "src/soromox/execution/warp/gvs/floating_chain.py",
         "src/soromox/execution/warp/gvs/recursive.py",
+        "src/soromox/execution/warp/gvs/projection.py",
         "src/soromox/execution/warp/gvs/operands.py",
         "src/soromox/execution/config.py",
         "tools/benchmarks/benchmark_gvs_production.py",
