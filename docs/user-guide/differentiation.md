@@ -45,10 +45,6 @@ A geometric-Jacobian derivative differentiates the matrix `J(q, s)` itself.
 Use **autodiff for all energy gradients**, including configuration, velocity,
 parameter, and directional derivatives.
 
-Recommendations use double-precision CPU and RTX 5090 measurements, including
-16-segment full-strain PCS, four-segment PlanarPCS, and four-segment GVS models.
-See [measurement details](https://github.com/phi-lab-research/soromox/pull/261).
-
 ## Selecting the mode
 
 Autodiff is the package default on CPU and GPU. For a recommended custom workload,
@@ -112,42 +108,16 @@ spatial batches can also use AD.
 
 PCS rules require standard fixed-base inertia. Custom actuator/passive laws use
 local AD; floating bases and custom inertia use general AD. Velocity-only term
-directions use AD. Supported forward- and inverse-dynamics state derivatives use
-contracted recurrences on CPU at every system size. On GPU, they use AD term
-actions within the shared solve at every size. There is no segment-count or
-velocity-count threshold for either platform. Control/external-force
-directions share the inertia solve; parameter directions differentiate terms and
-forces, including requests that combine parameter and state directions.
+directions and parameter derivatives, including mixed state/parameter requests,
+use AD.
 
-Autodiff is enabled by default. For CPU forward-dynamics evaluation of spatial
-PCS models with identity actuation and all six strain components active,
-analytical derivatives become increasingly beneficial around 12 segments and
-above. Full state Jacobians may benefit at smaller sizes, while individual JVPs
-and VJPs can have a later crossover. This is performance guidance, not an implementation cutoff or a
-universal speedup guarantee: reduced strain selections, hardware, and the
-requested derivative affect the crossover. Benchmark the derivative query used
-by your application before enabling analytical derivatives. These observations
-do not establish the same crossover for GPU or model-parameter derivatives.
+Custom mode can improve state-derivative performance for larger PCS models on
+CPU. Prefer autodiff on GPU. Measure your application's derivative queries
+before changing the default; enabling custom mode does not guarantee a speedup.
 
-GPU forward dynamics use a diagonally equilibrated Cholesky solve in both ordinary
-AD and custom mode. This improves numerical stability for long, full-strain PCS
-chains whose inertia mixes rotational and translational coordinates. Scaling
-changes neither the physical equation nor its parameters and adds no
-regularization. Ordinary AD differentiates the symmetric inertia equation
-implicitly, including for higher derivatives.
-
-A well-behaved solve does not guarantee accurate relative values for every small
-Jacobian entry in an ill-conditioned chain. In the large FP64 PCS checks, some
-additional small entries remained sensitive at roughly 1e-4 in absolute value
-even when custom mode and ordinary AD agreed. For applications that depend on
-those entries, check convergence and higher-precision references; agreement with
-AD alone is insufficient.
-
-Uniform GPU routing trades some small-model performance for a simpler strategy.
-Analytical term actions can be faster for very small models, as observed for the
-one-segment rollout gradient in the routing comparison. Benchmark the current
-solver for your application's actual query; custom mode does not imply a GPU
-speedup.
+For ill-conditioned models, check derivative accuracy with convergence tests or
+higher-precision references. Agreement between custom mode and AD alone is not
+an accuracy guarantee.
 
 ### Energy
 

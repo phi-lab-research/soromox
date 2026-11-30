@@ -40,7 +40,16 @@ class InertiaFactors(NamedTuple):
 
 
 def _factor_equilibrated_inertia(mass: jax.Array) -> InertiaFactors:
-    """Normalize the diagonal before factoring symmetric positive inertia."""
+    """Normalize the diagonal before factoring symmetric positive inertia.
+
+    Args:
+        mass: Positive-definite inertia, shape ``(nv, nv)``. Its symmetric
+            part is used for the factorization.
+
+    Returns:
+        Lower Cholesky factor of the diagonally normalized inertia, shape
+        ``(nv, nv)``, and square roots of its original diagonal, shape ``(nv,)``.
+    """
     mass = 0.5 * (mass + mass.T)
     scale = jnp.sqrt(jnp.diag(mass))
     scaled = mass / scale[:, None] / scale[None, :]
