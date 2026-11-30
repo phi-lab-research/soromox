@@ -139,15 +139,18 @@ maps complete scripts to the supported models and workflows.
 
 ## Performance
 
-SoRoMoX runs sequential CPU simulations up to **27.0× faster than SoRoSim**
-in the paper's matched PCS and GVS benchmarks:
+SoRoMoX reaches up to **26.4× the simulation throughput of SoRoSim** using
+JAX on one Intel Core Ultra 9 285K performance core. Throughput is simulated
+seconds per wall-clock second: higher is faster, and one means real time.
 
-| Formulation | Case | SoRoSim (s) | SoRoMoX (s) | Speedup |
-| --- | --- | ---: | ---: | ---: |
-| PCS | Planar | 75.73 | 2.81 | 27.0× |
-| PCS | Spatial | 78.65 | 6.53 | 12.0× |
-| GVS | Spatial | 55.54 | 10.63 | 5.2× |
-| GVS | Tendon-driven | 75.80 | 11.72 | 6.5× |
+| Case | PyElastica | SoRoSim | SoRoMoX | SoRoMoX / SoRoSim |
+| --- | ---: | ---: | ---: | ---: |
+| Planar PCS | 8.955 | 0.105 | 2.761 | 26.4× |
+| Spatial PCS | 8.989 | 0.099 | 1.068 | 10.8× |
+| Complex GVS | 6.620 | 0.145 | 0.783 | 5.4× |
+| Tendon-driven GVS | 0.597 | 0.107 | 0.728 | 6.8× |
+
+See the [CPU benchmark report](https://github.com/phi-lab-research/soromox-paper-experiments/tree/294016a1345b950f23945489ed5f3305f7362762/paper_results/secIVa_benchmarking_sequential_cpu) for measurement details and reproduction instructions.
 
 <p align="center">
   <img src="docs/assets/paper/gpu-batch-scaling.png" alt="GPU batch simulation throughput scaling through 1,024 environments for articulated, PCS, and GVS models" width="760"/>

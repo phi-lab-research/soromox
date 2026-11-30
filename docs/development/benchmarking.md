@@ -13,7 +13,9 @@ The benchmarks reported in the paper are maintained in
 [soromox-paper-experiments](https://github.com/phi-lab-research/soromox-paper-experiments):
 
 - [Sequential CPU rollouts (Section IVa)](https://github.com/phi-lab-research/soromox-paper-experiments/tree/main/paper_results/secIVa_benchmarking_sequential_cpu)
-  compare SoRoMoX, SoRoSim, and PyElastica trajectories.
+  compare single-core simulation throughput and trajectories for PyElastica,
+  SoRoSim, and SoRoMoX. See the [results](../research.md#sequential-cpu-rollouts)
+  for the throughput definition, hardware, and measurement protocol.
 - [Batched GPU rollouts (Section IVb)](https://github.com/phi-lab-research/soromox-paper-experiments/tree/main/paper_results/secIVb_parallel_rollouts_gpu)
   measure simulation throughput across batch sizes and model sizes.
 

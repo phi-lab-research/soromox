@@ -33,37 +33,31 @@ built around this model layer.
 
 ### Sequential CPU rollouts
 
-The paper reports wall-clock time for three seconds of simulated motion on an
-Intel Core Ultra 7 165H CPU with 16 GB RAM. SoRoMoX is up to 27.0× faster than
-SoRoSim across the four cases:
+Simulation throughput $\Gamma_\mathrm{sim}=T_\mathrm{sim}/T_\mathrm{wall}$ is
+simulated seconds per wall-clock second for one environment. Higher is faster;
+one means real time. Measurements use one pinned Intel Core Ultra 9 285K
+performance core, with SoRoMoX's JAX CPU backend. Values are medians of five
+three-second runs after one warmup.
 
-| Case | PyElastica (s) | SoRoSim (s) | SoRoMoX (s) | Speedup over SoRoSim |
+| Case | PyElastica | SoRoSim | SoRoMoX | SoRoMoX / SoRoSim |
 | --- | ---: | ---: | ---: | ---: |
-| Planar PCS | 2.25 | 75.73 | 2.81 | 27.0× |
-| Spatial PCS | 2.45 | 78.65 | 6.53 | 12.0× |
-| Spatial GVS | — | 55.54 | 10.63 | 5.2× |
-| Tendon-driven GVS | 11.40 | 75.80 | 11.72 | 6.5× |
+| Planar PCS | 8.955 | 0.105 | 2.761 | 26.4× |
+| Spatial PCS | 8.989 | 0.099 | 1.068 | 10.8× |
+| Complex GVS | 6.620 | 0.145 | 0.783 | 5.4× |
+| Tendon-driven GVS | 0.597 | 0.107 | 0.728 | 6.8× |
 
-The case labels describe the strain-based models in SoRoMoX and SoRoSim, which
-use two piecewise elements. PyElastica uses a discrete Cosserat-rod model with
-10–100 elements. SoRoSim uses MATLAB's adaptive `ode45` solver; SoRoMoX uses
-`Tsit5` with a fixed 0.1 ms step. PyElastica uses the second-order symplectic
-`PositionVerlet` solver with the same fixed step size.
+PyElastica's spatial PCS and GVS cases use calibrated damping and resolution.
+The [benchmark report](https://github.com/phi-lab-research/soromox-paper-experiments/tree/294016a1345b950f23945489ed5f3305f7362762/paper_results/secIVa_benchmarking_sequential_cpu) provides model and solver settings and reproduction instructions.
 
-The paper also compares SoRoSim and SoRoMoX tip positions at identical saved
-timestamps, without temporal or phase alignment:
+Tip-position errors between SoRoMoX and SoRoSim at matching saved timestamps
+for a 0.6 m beam:
 
 | Case | Tip-position RMSE (mm) | RMSE / beam length (%) |
 | --- | ---: | ---: |
-| Planar PCS | 2.75 | 0.46 |
-| Spatial PCS | 7.21 | 1.20 |
-| Spatial GVS | 0.86 | 0.14 |
-| Tendon-driven GVS | 5.82 | 0.97 |
-
-These RMSE values correspond to 0.14–1.20% of the 0.6 m beam length. The largest
-instantaneous tip-position difference is 14.14 mm for spatial PCS.
-See the [CPU benchmark reproduction instructions](https://github.com/phi-lab-research/soromox-paper-experiments/tree/main/paper_results/secIVa_benchmarking_sequential_cpu)
-for the simulation scripts, saved trajectories, and plotting command.
+| Planar PCS | 2.980 | 0.497 |
+| Spatial PCS | 2.698 | 0.450 |
+| Complex GVS | 0.0607 | 0.0101 |
+| Tendon-driven GVS | 0.00416 | 0.000693 |
 
 ### Batched GPU rollouts
 

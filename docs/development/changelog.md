@@ -62,6 +62,10 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Documentation
 
+- CPU benchmark tables report simulation throughput on one Intel Core Ultra
+  9 285K performance core and SoRoMoX–SoRoSim tip-position agreement. See
+  [Paper & Results](../research.md#sequential-cpu-rollouts).
+
 - Added a differentiation guide with workload recommendations, analytical
   support tables, and examples covering kinematics, dynamics, and energy.
 
