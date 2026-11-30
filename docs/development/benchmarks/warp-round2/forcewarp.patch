@@ -1,0 +1,32 @@
+--- a/src/soromox/execution/warp/gvs/recursive.py
++++ b/src/soromox/execution/warp/gvs/recursive.py
+@@ -129,2 +129,14 @@
+-        column = lane
+-        while column < n + 2:
++        slot = lane
++        padding = int(0)
++        if stride >= 64:
++            padding = 30
++        while slot < n + 2 + padding:
++            column = slot
++            if padding > 0:
++                if slot < 2:
++                    column = n + slot
++                elif slot < 32:
++                    slot += stride
++                    continue
++                else:
++                    column = slot - 32
+@@ -367 +379 @@
+-            column += stride
++            slot += stride
+--- a/src/soromox/execution/config.py
++++ b/src/soromox/execution/config.py
+@@ -125,6 +125 @@
+-    columns = num_dofs + 2
+-    return min(
+-        DEFAULT_GVS_LARGE_BLOCK_DIM,
+-        ((columns + DEFAULT_GVS_BLOCK_DIM - 1) // DEFAULT_GVS_BLOCK_DIM)
+-        * DEFAULT_GVS_BLOCK_DIM,
+-    )
++    return min(DEFAULT_GVS_LARGE_BLOCK_DIM, 32 * ((num_dofs + 31) // 32 + 1))

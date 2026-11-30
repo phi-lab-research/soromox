@@ -1,0 +1,248 @@
+--- a/src/soromox/execution/warp/gvs/recursive.py
++++ b/src/soromox/execution/warp/gvs/recursive.py
+@@ -64 +64,3 @@
+-def make_recursive_chain(diagonal: bool, floating: bool) -> wp.Function:
++def make_recursive_chain(
++    diagonal: bool, floating: bool, columns: str = "all"
++) -> wp.Function:
+@@ -130 +132,6 @@
+-        while column < n + 2:
++        end_column = n + 2
++        if wp.static(columns == "mass"):
++            end_column = n
++        elif wp.static(columns == "forces"):
++            column = n + lane
++        while column < end_column:
+@@ -134 +141,3 @@
+-                if column < n:
++                if wp.static(columns == "mass") or (
++                    wp.static(columns == "all") and column < n
++                ):
+@@ -137 +146 @@
+-                elif column == n:
++                elif wp.static(columns != "mass") and column == n:
+@@ -147 +156 @@
+-                    elif column == n:
++                    elif wp.static(columns != "mass") and column == n:
+@@ -155 +164 @@
+-                    elif column == n + 1:
++                    elif wp.static(columns != "mass") and column == n + 1:
+@@ -163 +172 @@
+-                if column == n:
++                if wp.static(columns != "mass") and column == n:
+@@ -170 +179 @@
+-                if column == n + 1:
++                if wp.static(columns != "mass") and column == n + 1:
+@@ -196 +205,3 @@
+-                    if column < n:
++                    if wp.static(columns == "mass") or (
++                        wp.static(columns == "all") and column < n
++                    ):
+@@ -219 +230 @@
+-                    elif column == n:
++                    elif wp.static(columns != "mass") and column == n:
+@@ -261 +272 @@
+-                    if column == n:
++                    if wp.static(columns != "mass") and column == n:
+@@ -278 +289 @@
+-                    elif column == n + 1:
++                    elif wp.static(columns != "mass") and column == n + 1:
+@@ -281 +292,3 @@
+-                    if column < n:
++                    if wp.static(columns == "mass") or (
++                        wp.static(columns == "all") and column < n
++                    ):
+@@ -283 +296 @@
+-                    elif column == n:
++                    elif wp.static(columns != "mass") and column == n:
+@@ -312 +325,3 @@
+-                if column < n:
++                if wp.static(columns == "mass") or (
++                    wp.static(columns == "all") and column < n
++                ):
+@@ -314 +329 @@
+-                elif column == n:
++                elif wp.static(columns != "mass") and column == n:
+@@ -325 +340,3 @@
+-                    if column < n:
++                    if wp.static(columns == "mass") or (
++                        wp.static(columns == "all") and column < n
++                    ):
+@@ -337 +354,3 @@
+-                        if column < n:
++                        if wp.static(columns == "mass") or (
++                            wp.static(columns == "all") and column < n
++                        ):
+@@ -339 +358 @@
+-                        elif column == n:
++                        elif wp.static(columns != "mass") and column == n:
+@@ -355 +374,3 @@
+-                    if column < n:
++                    if wp.static(columns == "mass") or (
++                        wp.static(columns == "all") and column < n
++                    ):
+@@ -357 +378 @@
+-                    elif column == n:
++                    elif wp.static(columns != "mass") and column == n:
+@@ -361 +382,3 @@
+-            if column < n:
++            if wp.static(columns == "mass") or (
++                wp.static(columns == "all") and column < n
++            ):
+--- a/src/soromox/execution/warp/gvs/chain.py
++++ b/src/soromox/execution/warp/gvs/chain.py
+@@ -19 +19 @@
+-def _make_persistent_chain_at(diagonal: bool) -> wp.Function:
++def _make_persistent_chain_at(diagonal: bool, columns: str = "all") -> wp.Function:
+@@ -21 +21 @@
+-    sweep = make_recursive_chain(diagonal, False)
++    sweep = make_recursive_chain(diagonal, False, columns)
+@@ -179 +179,3 @@
+-def _make_homogeneous_persistent_chain_kernel(chain_at: wp.Function) -> wp.Kernel:
++def _make_homogeneous_persistent_chain_kernel(
++    chain_at: wp.Function, forces: bool = False
++) -> wp.Kernel:
+@@ -217 +219,8 @@
+-        environment, lane = wp.tid()
++        environment = int(0)
++        lane = int(0)
++        if wp.static(forces):
++            thread = wp.tid()
++            environment = thread % data.qd.shape[0]
++            lane = thread // data.qd.shape[0]
++        else:
++            environment, lane = wp.tid()
+@@ -261,0 +271,14 @@
++)
++
++
++_mass_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
++    _make_persistent_chain_at(False, "mass"), forces=False
++)
++_forces_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
++    _make_persistent_chain_at(False, "forces"), forces=True
++)
++_diagonal_mass_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
++    _make_persistent_chain_at(True, "mass"), forces=False
++)
++_diagonal_forces_persistent_chain_kernel = _make_homogeneous_persistent_chain_kernel(
++    _make_persistent_chain_at(True, "forces"), forces=True
+@@ -466,13 +489,22 @@
+-    # The layout is shared across this homogeneous batch and stays fixed during
+-    # graph replay; numerical inertia values remain device inputs.
+-    kernel = (
+-        _diagonal_homogeneous_persistent_chain_kernel
+-        if weighted_masses.shape[1] == SPATIAL_DIM
+-        else homogeneous_persistent_chain_kernel
+-    )
+-    wp.launch_tiled(
+-        kernel,
+-        dim=qd.shape[0],
+-        inputs=[data],
+-        block_dim=block_dim,
+-    )
++    if qd.device.is_cuda:
++        mass_kernel = (
++            _diagonal_mass_persistent_chain_kernel
++            if weighted_masses.shape[1] == SPATIAL_DIM
++            else _mass_persistent_chain_kernel
++        )
++        force_kernel = (
++            _diagonal_forces_persistent_chain_kernel
++            if weighted_masses.shape[1] == SPATIAL_DIM
++            else _forces_persistent_chain_kernel
++        )
++        wp.launch_tiled(
++            mass_kernel, dim=qd.shape[0], inputs=[data], block_dim=block_dim
++        )
++        wp.launch(force_kernel, dim=2 * qd.shape[0], inputs=[data], block_dim=128)
++    else:
++        kernel = (
++            _diagonal_homogeneous_persistent_chain_kernel
++            if weighted_masses.shape[1] == SPATIAL_DIM
++            else homogeneous_persistent_chain_kernel
++        )
++        wp.launch_tiled(kernel, dim=qd.shape[0], inputs=[data], block_dim=block_dim)
+--- a/src/soromox/execution/warp/gvs/floating_chain.py
++++ b/src/soromox/execution/warp/gvs/floating_chain.py
+@@ -24 +24,3 @@
+-def _make_floating_persistent_chain_at(diagonal: bool) -> wp.Function:
++def _make_floating_persistent_chain_at(
++    diagonal: bool, columns: str = "all"
++) -> wp.Function:
+@@ -26 +28 @@
+-    sweep = make_recursive_chain(diagonal, True)
++    sweep = make_recursive_chain(diagonal, True, columns)
+@@ -188,0 +191 @@
++    forces: bool = False,
+@@ -231 +234,8 @@
+-        environment, lane = wp.tid()
++        environment = int(0)
++        lane = int(0)
++        if wp.static(forces):
++            thread = wp.tid()
++            environment = thread % data.velocity.shape[0]
++            lane = thread // data.velocity.shape[0]
++        else:
++            environment, lane = wp.tid()
+@@ -277,0 +288,22 @@
++    )
++)
++
++
++_mass_floating_persistent_chain_kernel = (
++    _make_homogeneous_floating_persistent_chain_kernel(
++        _make_floating_persistent_chain_at(False, "mass"), forces=False
++    )
++)
++_forces_floating_persistent_chain_kernel = (
++    _make_homogeneous_floating_persistent_chain_kernel(
++        _make_floating_persistent_chain_at(False, "forces"), forces=True
++    )
++)
++_diagonal_mass_floating_persistent_chain_kernel = (
++    _make_homogeneous_floating_persistent_chain_kernel(
++        _make_floating_persistent_chain_at(True, "mass"), forces=False
++    )
++)
++_diagonal_forces_floating_persistent_chain_kernel = (
++    _make_homogeneous_floating_persistent_chain_kernel(
++        _make_floating_persistent_chain_at(True, "forces"), forces=True
+@@ -480,13 +512,24 @@
+-    # The layout is shared across this homogeneous batch and stays fixed during
+-    # graph replay; numerical inertia values remain device inputs.
+-    kernel = (
+-        _diagonal_homogeneous_floating_persistent_chain_kernel
+-        if weighted_masses.shape[1] == SPATIAL_DIM
+-        else homogeneous_floating_persistent_chain_kernel
+-    )
+-    wp.launch_tiled(
+-        kernel,
+-        dim=velocity.shape[0],
+-        inputs=[data],
+-        block_dim=block_dim,
+-    )
++    if velocity.device.is_cuda:
++        mass_kernel = (
++            _diagonal_mass_floating_persistent_chain_kernel
++            if weighted_masses.shape[1] == SPATIAL_DIM
++            else _mass_floating_persistent_chain_kernel
++        )
++        force_kernel = (
++            _diagonal_forces_floating_persistent_chain_kernel
++            if weighted_masses.shape[1] == SPATIAL_DIM
++            else _forces_floating_persistent_chain_kernel
++        )
++        wp.launch_tiled(
++            mass_kernel, dim=velocity.shape[0], inputs=[data], block_dim=block_dim
++        )
++        wp.launch(force_kernel, dim=2 * velocity.shape[0], inputs=[data], block_dim=128)
++    else:
++        kernel = (
++            _diagonal_homogeneous_floating_persistent_chain_kernel
++            if weighted_masses.shape[1] == SPATIAL_DIM
++            else homogeneous_floating_persistent_chain_kernel
++        )
++        wp.launch_tiled(
++            kernel, dim=velocity.shape[0], inputs=[data], block_dim=block_dim
++        )

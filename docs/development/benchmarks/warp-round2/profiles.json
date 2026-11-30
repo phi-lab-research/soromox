@@ -1,0 +1,74 @@
+[
+  {
+    "variant": "baseline",
+    "reference": "caa6fb9f",
+    "case": "order3",
+    "batch": 64,
+    "kernels": [
+      {
+        "name": "_make_homogeneous_persistent_chain_kernel__locals__homogeneous_persistent_chain_kernel_47a50d19_cuda_kernel_forward",
+        "mean_us": 121.2895,
+        "registers_per_thread": 128,
+        "local_bytes_per_thread": 0,
+        "block_threads": 64,
+        "instances": 10
+      }
+    ]
+  },
+  {
+    "variant": "retained",
+    "reference": "8759c4bf",
+    "case": "order3",
+    "batch": 64,
+    "kernels": [
+      {
+        "name": "_make_homogeneous_persistent_chain_kernel__locals__homogeneous_persistent_chain_kernel_5573da32_cuda_kernel_forward",
+        "mean_us": 100.0255,
+        "registers_per_thread": 128,
+        "local_bytes_per_thread": 0,
+        "block_threads": 64,
+        "instances": 10
+      }
+    ]
+  },
+  {
+    "variant": "large-baseline",
+    "reference": "8759c4bf",
+    "case": "mixed",
+    "batch": 1024,
+    "kernels": [
+      {
+        "name": "_make_homogeneous_persistent_chain_kernel__locals__homogeneous_persistent_chain_kernel_5573da32_cuda_kernel_forward",
+        "mean_us": 5234.700900000001,
+        "registers_per_thread": 128,
+        "local_bytes_per_thread": 0,
+        "block_threads": 192,
+        "instances": 10
+      }
+    ]
+  },
+  {
+    "variant": "large-retained",
+    "reference": "8ae4be2780da6c74a0bef1fd0ae0d9ea8eee2f5c",
+    "case": "mixed",
+    "batch": 1024,
+    "kernels": [
+      {
+        "name": "_make_homogeneous_persistent_chain_kernel__locals__homogeneous_persistent_chain_kernel_19547f21_cuda_kernel_forward",
+        "mean_us": 2793.0516000000002,
+        "registers_per_thread": 72,
+        "local_bytes_per_thread": 0,
+        "block_threads": 192,
+        "instances": 10
+      },
+      {
+        "name": "_make_homogeneous_persistent_chain_kernel__locals__homogeneous_persistent_chain_kernel_fd12ce00_cuda_kernel_forward",
+        "mean_us": 1186.4286000000002,
+        "registers_per_thread": 128,
+        "local_bytes_per_thread": 0,
+        "block_threads": 128,
+        "instances": 10
+      }
+    ]
+  }
+]

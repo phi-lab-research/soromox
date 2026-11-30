@@ -1,0 +1,27 @@
+Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
+36.6,1212895,10,121289.5,121248.0,121216,121408,65.9,_make_homogeneous_persistent_chain_kernel__locals__homogeneous_persistent_chain_kernel_47a50d19_cuda_kernel_forward
+27.4,910206,10,91020.6,91024.0,90783,91264,144.2,homogeneous_cooperative_cell_terms_kernel_88bf141e_cuda_kernel_forward
+8.8,290687,10,29068.7,29056.0,29024,29120,31.0,"void batch_trsm_left_kernel<double, (int)64, (int)4, (int)3, (bool)0, (bool)1, (bool)0>(cublasTrsmBatchParams2<T1>, T1, const T1 *, int)"
+8.7,289728,10,28972.8,28976.0,28928,29024,30.9,"void batch_trsm_left_kernel<double, (int)64, (int)4, (int)3, (bool)0, (bool)0, (bool)0>(cublasTrsmBatchParams2<T1>, T1, const T1 *, int)"
+5.8,192447,10,19244.7,19263.5,19168,19264,30.8,homogeneous_cooperative_joint_terms_kernel_f663c45a_cuda_kernel_forward
+4.6,151615,20,7580.8,7584.0,5344,9824,2268.7,"void potrf_cta_lower_batch<double, double, (int)16>(int, int, int, T1 **, unsigned long, int *)"
+1.5,49376,10,4937.6,4928.0,4928,4960,15.5,"void potrfBatch_trsm_lower<double, double, (int)16>(int, int, int, int, int, int, T1 **, unsigned long)"
+1.4,45106,20,2255.3,2255.5,2207,2304,26.7,gemm_fusion_dot_8
+0.8,28096,10,2809.6,2816.0,2784,2816,13.5,"void potrf_syrk_T16_nc_kernel<double, (int)5, (int)4, (int)4, (int)5, (int)4>(int, int, int, int, int, int, int, T1 **, unsigned long)"
+0.8,25952,40,648.8,640.0,608,672,17.7,"stream_executor::cuda::<unnamed>::MakeBatchPointers(char *, unsigned long, unsigned long, void **)"
+0.5,16320,20,816.0,816.0,800,832,16.4,wrapped_gather
+0.3,10848,10,1084.8,1088.0,1056,1152,28.0,loop_multiply_fusion
+0.3,9280,10,928.0,928.0,896,960,15.1,loop_select_fusion
+0.3,8832,10,883.2,896.0,864,896,16.5,"void potrf_reset_info<(int)256>(int, int *)"
+0.3,8672,10,867.2,864.0,832,896,18.2,loop_subtract_fusion
+0.2,8224,10,822.4,832.0,800,864,21.6,input_concatenate_fusion
+0.2,7648,10,764.8,768.0,736,768,10.1,"jax::cuda::<unnamed>::MakeBatchPointersAsyncKernel(char *, void **, long, long)"
+0.2,7296,10,729.6,736.0,704,768,20.2,loop_add_fusion
+0.2,7136,10,713.6,704.0,704,736,15.5,loop_multiply_fusion_1
+0.2,6558,10,655.8,656.0,639,672,17.1,loop_add_fusion_1
+0.2,6496,10,649.6,640.0,640,672,15.5,"void potrf_set_info<(int)256>(int, int, int *)"
+0.2,6304,10,630.4,640.0,608,640,15.5,loop_subtract_fusion_1
+0.2,5600,10,560.0,560.0,544,576,16.9,loop_broadcast_fusion_1
+0.2,5504,10,550.4,544.0,544,576,13.5,loop_broadcast_fusion_2
+0.2,5216,10,521.6,512.0,512,544,15.5,loop_broadcast_fusion
+0.0,896,1,896.0,896.0,896,896,0.0,loop_broadcast_fusion_3
