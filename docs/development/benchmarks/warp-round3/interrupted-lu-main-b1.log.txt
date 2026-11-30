@@ -1,0 +1,16 @@
+Preparing paired constant batch 1
+Timing paired constant batch 1
+Completed constant forward primal: 0.94x; agreement=True
+Preparing paired order3 batch 1
+Timing paired order3 batch 1
+Completed order3 forward primal: 1.02x; agreement=True
+Preparing paired three_links batch 1
+Timing paired three_links batch 1
+Completed three_links forward primal: 1.18x; agreement=True
+Preparing paired eight_links batch 1
+Timing paired eight_links batch 1
+Completed eight_links forward primal: 1.36x; agreement=True
+Preparing paired mixed batch 1
+Timing paired mixed batch 1
+Completed mixed forward primal: 1.57x; agreement=True
+Preparing paired wide_full batch 1

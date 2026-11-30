@@ -139,7 +139,7 @@ array memory than the original quadrature implementation.
 
 A subsequent attempt at the final sweep encountered an unrelated GPU job. Batch-64
 sample spreads exceeded 2×, so that attempt was stopped. Its batch-1 and batch-64
-files are retained as `contended-main-b*.json/log` and excluded from the published
+files are retained as `contended-main-b*.json` and `*.log.txt`, excluded from the published
 performance tables. The benchmark now rejects a pair if unrelated GPU compute
 processes are present before or after timing. The rejection and allowed-PID
 paths were checked against the live competing processes without changing them.

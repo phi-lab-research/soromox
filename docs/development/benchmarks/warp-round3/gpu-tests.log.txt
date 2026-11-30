@@ -1,0 +1,53 @@
+..................................................F
+=================================== FAILURES ===================================
+_________________ test_mass_solve_batching_and_derivatives[6] __________________
+
+dimension = 6
+
+    @pytest.mark.parametrize("dimension", [6, 24, 54])
+    def test_mass_solve_batching_and_derivatives(dimension):
+        """Check the device-selected solve against the implicit mass equation."""
+        model = small_model()
+        x = jnp.arange(dimension, dtype=jnp.float64)
+        seed = jnp.sin(x[:, None] + 0.7 * x[None, :])
+        mass = seed @ seed.T + jnp.diag(1.0 + x)
+        rhs = jnp.cos(x)
+        dm = 0.01 * (seed + seed.T)
+        db = 0.02 * jnp.sin(x)
+        solve = jax.jit(model._solve_inertia)
+>       value, tangent = jax.jvp(solve, (mass, rhs), (dm, db))
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/systems/test_gvs_recursive.py:354: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../../src/soromox/.venv/lib/python3.12/site-packages/equinox/_module/_module.py:554: in __hash__
+    return hash(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = GVS(
+  num_actuators=15,
+  global_eps=2.220446049250313e-15,
+  floating_base=False,
+  num_internal_dofs=15,
+  fixed_ba...ss_points=5
+      ),
+    ),
+    max_dof=12,
+    max_num_gauss_points=5,
+    scale_rotational_basis_by_length=True
+  )
+)
+
+    def __hash__(self) -> int:
+>       return hash(
+            tuple((k, getattr(self, k)) for k in _module_info[type(self)].names_tuple)
+        )
+E       TypeError: unhashable type: 'jaxlib._jax.ArrayImpl'
+E       --------------------
+E       For simplicity, JAX has removed its internal frames from the traceback of the following exception. Set JAX_TRACEBACK_FILTERING=off to include these.
+
+../../../../src/soromox/.venv/lib/python3.12/site-packages/equinox/_module/_module.py:554: TypeError
+=========================== short test summary info ============================
+FAILED tests/systems/test_gvs_recursive.py::test_mass_solve_batching_and_derivatives[6]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 50 passed in 357.43s (0:05:57)
