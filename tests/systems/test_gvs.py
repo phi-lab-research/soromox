@@ -633,7 +633,7 @@ def test_gvs_backend_params_default_and_override() -> None:
         base_pose=default.fixed_base_pose,
     )
 
-    assert default.backend_params.warp_block_dim == 128
+    assert default.backend_params.warp_block_dim == 64
     assert configured.backend_params.warp_block_dim == 192
 
 
@@ -2034,34 +2034,6 @@ def test_cached_dynamics_operands_reconstruct_dense_model_data() -> None:
         assert_allclose(
             robot.inner_weighted_mass_diagonals,
             robot.inner_integration_weights[..., None] * robot.inner_mass_diagonals,
-            rtol=0.0,
-            atol=0.0,
-        )
-        expected_upper_rows = onp.asarray(
-            [
-                row
-                for column in range(robot.num_internal_dofs)
-                for row in range(column + 1)
-            ],
-            dtype=onp.int32,
-        )
-        expected_upper_columns = onp.asarray(
-            [
-                column
-                for column in range(robot.num_internal_dofs)
-                for _ in range(column + 1)
-            ],
-            dtype=onp.int32,
-        )
-        assert_allclose(
-            robot.inertia_upper_rows,
-            expected_upper_rows,
-            rtol=0.0,
-            atol=0.0,
-        )
-        assert_allclose(
-            robot.inertia_upper_columns,
-            expected_upper_columns,
             rtol=0.0,
             atol=0.0,
         )

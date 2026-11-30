@@ -345,7 +345,7 @@ def test_pcs_gravity_reuses_one_pose_pass_and_energy_skips_jacobians(
 
 
 @pytest.mark.parametrize("floating_base", [False, True])
-def test_gvs_gravity_reuses_one_pose_pass_and_energy_skips_jacobians(
+def test_gvs_gravity_uses_recursive_assembly_and_energy_skips_jacobians(
     floating_base: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -361,15 +361,15 @@ def test_gvs_gravity_reuses_one_pose_pass_and_energy_skips_jacobians(
         q = jnp.zeros((robot.num_internal_dofs,), dtype=jnp.float64)
 
     robot_type = type(robot)
-    original_kinematics = robot_type._integration_pose_jacobians
+    original_assembly = robot_type._assemble_dynamics_terms
     calls = 0
 
-    def counted_kinematics(self, q_):
+    def counted_assembly(self, q_, v_):
         nonlocal calls
         calls += 1
-        return original_kinematics(self, q_)
+        return original_assembly(self, q_, v_)
 
-    monkeypatch.setattr(robot_type, "_integration_pose_jacobians", counted_kinematics)
+    monkeypatch.setattr(robot_type, "_assemble_dynamics_terms", counted_assembly)
     with jax.disable_jit():
         gravity = robot.gravitational_force(q)
     assert bool(jnp.all(jnp.isfinite(gravity)))

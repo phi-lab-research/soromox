@@ -136,7 +136,6 @@ def test_gvs_operands_are_views_over_precomputed_model_data(
     assert operands.num_segments == model.num_segments
     assert operands.num_dofs == model.num_internal_dofs
     assert operands.num_cells == model.max_num_integration_points - 1
-    assert operands.num_quadrature == model.max_num_integration_points - 2
     assert operands.block_dim == 128
     assert operands.joint_basis is model.B_joint
     assert operands.link_basis_z1_values is model.scaled_B_Z1_values
@@ -318,3 +317,102 @@ def test_gvs_public_dynamics_apis_match_jax_on_gpu(
     q, qd, y = state_batch(jax_model)
 
     assert_backend_equivalence(jax_model, warp_model, q, qd, y)
+
+
+def test_recursive_native_history_allocation_contract():
+    """Reject legacy ping-pong allocations before a native launch can overrun."""
+    pytest.importorskip("warp")
+    from types import SimpleNamespace
+
+    from soromox.execution.warp.gvs._dynamics import validate_history_shapes
+
+    def array(*shape):
+        return SimpleNamespace(shape=shape)
+
+    # Two environments, three segments, eight cells per segment, 24 DOFs.
+    operators = (array(36, 6), array(288, 6), array(2, 24))
+    validate_history_shapes(
+        *operators, array(336, 24), *(array(336, 1) for _ in range(2))
+    )
+    with pytest.raises(ValueError, match="node-history"):
+        validate_history_shapes(
+            *operators, array(12, 24), *(array(12, 1) for _ in range(2))
+        )
+
+
+@pytest.mark.parametrize(
+    "floating_base,full,block_dim,batch,basis_order",
+    [
+        (False, False, 32, 2, 2),
+        (True, True, 32, 2, 2),
+        (False, False, 128, 64, 2),
+        (True, True, 128, 3, 2),
+        (False, False, 128, 65, 2),
+        (False, False, 128, 1024, 6),
+        (True, True, 32, 1024, 6),
+        (False, True, 32, 2, 0),
+        (True, True, 32, 2, 0),
+    ],
+)
+def test_recursive_columns_stride_and_symmetric_projection(
+    floating_base, full, block_dim, batch, basis_order
+):
+    """Cover striding, force layout, and parallel mass/force projection."""
+    if jax.default_backend() != "gpu":
+        pytest.skip("Column striding requires a cooperative GPU launch.")
+    pytest.importorskip("warp")
+    from soromox.systems.components.inertia import spatial_inertia
+
+    model = GVS.from_segments(
+        [
+            GVSSegment(
+                joint=JointSpec(type=kind),
+                link=LinkSpec.circular(
+                    length=0.12,
+                    radius=0.01,
+                    density=1000.0,
+                    young_modulus=1.0e6,
+                    shear_modulus=3.5e5,
+                    reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                ),
+                basis=StrainBasisSpec(
+                    type="monomial",
+                    strain_selector=[int(basis_order > 0)] * 6,
+                    basis_order=basis_order,
+                ),
+                num_gauss_points=5 + i,
+            )
+            for i, kind in enumerate(("fixed", "free", "planar"))
+        ],
+        floating_base=floating_base,
+        backend_params=GVSBackendParams(warp_block_dim=block_dim),
+    )
+    if full:
+        section = spatial_inertia(
+            jnp.ones(3) * 0.3,
+            jnp.tile(jnp.array([0.001, -0.002, 0.003]), (3, 1)),
+            jnp.tile(jnp.eye(3) * 1.0e-5, (3, 1, 1)),
+        )
+        model = model.update_link_params(
+            sectional_inertia=section,
+            tip_inertia=section * 0.1,
+        )
+    q = model.pack_configuration(
+        0.02 * jnp.sin(jnp.arange(model.num_internal_dofs)),
+        **(
+            {"base_pose": jnp.array([0.1, -0.2, 0.3, 1.0, 0.1, -0.2, 0.05])}
+            if floating_base
+            else {}
+        ),
+    )
+    q = model.normalize_configuration(q)
+    v = 0.03 * jnp.cos(jnp.arange(model.num_velocities))
+    phase = jnp.arange(batch, dtype=q.dtype)[:, None]
+    q_batch = q[None, :] * (0.95 + 0.05 * jnp.cos(phase))
+    v_batch = v[None, :] * jnp.cos(phase * 0.7)
+    for _ in range(2):
+        actual = model.dynamics_terms(q_batch, v_batch, backend="warp")
+        expected = model.dynamics_terms(q_batch, v_batch, backend="jax")
+        for a, b in zip(actual, expected, strict=True):
+            assert_allclose(a, b, rtol=2e-8, atol=2e-10)
+        assert jnp.array_equal(actual[0], jnp.swapaxes(actual[0], -1, -2))

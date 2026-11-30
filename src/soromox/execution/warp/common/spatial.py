@@ -298,3 +298,65 @@ def _diagonal_coadjoint_wrench(
         * _vector_value(derivative_first, derivative_second, use_first, base_row, 5)
         + linear[2],
     )
+
+
+@wp.func
+def _motion_action(matrix: wp.array2d[wp.float64], base: int, value: Vec6d) -> Vec6d:
+    """Apply a spatial motion transform using its repeated block structure.
+
+    Args:
+        matrix: Stacked six-row operators with blocks ``[R, 0; P, R]``.
+            Accepts SE(3) adjoints and their time derivatives.
+        base: First row of the selected operator in ``matrix``.
+        value: Spatial motion vector in angular-then-linear order.
+
+    Returns:
+        The operator times ``value`` as a six-component vector.
+    """
+    result = Vec6d()
+    for row in range(3):
+        for k in range(3):
+            result[row] += matrix[base + row, k] * value[k]
+            result[row + 3] += matrix[base + row + 3, k] * value[k]
+            result[row + 3] += matrix[base + row, k] * value[k + 3]
+    return result
+
+
+@wp.func
+def _force_action(matrix: wp.array2d[wp.float64], base: int, value: Vec6d) -> Vec6d:
+    """Apply the transpose of a spatial motion transform to a wrench.
+
+    Args:
+        matrix: Stacked six-row operators with blocks ``[R, 0; P, R]``.
+            Accepts SE(3) adjoints and their time derivatives.
+        base: First row of the selected operator in ``matrix``.
+        value: Spatial wrench in moment-then-force order.
+
+    Returns:
+        The transposed operator times ``value``, preserving motion-force duality.
+    """
+    result = Vec6d()
+    for row in range(3):
+        for k in range(3):
+            result[row] += matrix[base + k, row] * value[k]
+            result[row] += matrix[base + k + 3, row] * value[k + 3]
+            result[row + 3] += matrix[base + k, row] * value[k + 3]
+    return result
+
+
+@wp.func
+def _column_vector(values: wp.array2d[wp.float64], row: int, column: int) -> Vec6d:
+    """Read a spatial vector from a column of a flattened workspace.
+
+    Args:
+        values: Two-dimensional array containing stacked spatial vectors.
+        row: First of six consecutive rows to read.
+        column: Column containing the requested vector.
+
+    Returns:
+        Six-component vector read from ``values[row:row + 6, column]``.
+    """
+    result = Vec6d()
+    for k in range(6):
+        result[k] = values[row + k, column]
+    return result
