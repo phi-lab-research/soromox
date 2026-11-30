@@ -311,6 +311,23 @@ def run_worker(args, case, operation, mode, implementation, directory):
     return record, output.with_suffix(".npz")
 
 
+def assert_exclusive_gpu_workers(allowed_pids):
+    """Reject shared-GPU timings; this benchmark requires an idle GPU host."""
+    output = subprocess.check_output(
+        ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"],
+        text=True,
+    )
+    active = {
+        int(line.strip()) for line in output.splitlines() if line.strip().isdigit()
+    }
+    unexpected = active - set(allowed_pids)
+    if unexpected:
+        raise RuntimeError(
+            f"Other GPU compute processes are active: {sorted(unexpected)}. "
+            "Discard this timing pair and rerun when the GPU host is idle."
+        )
+
+
 def run_paired_workers(args, case, operation, mode, directory):
     """Keep source trees isolated while alternating samples at comparable load."""
     workers, logs, outputs = {}, {}, {}
@@ -383,6 +400,8 @@ def run_paired_workers(args, case, operation, mode, directory):
         print(f"Preparing paired {case} batch {args.batch}", flush=True)
         for label in workers:
             await_stage(label, "timing_ready")
+        if args.device == "gpu":
+            assert_exclusive_gpu_workers(process.pid for process in workers.values())
         print(f"Timing paired {case} batch {args.batch}", flush=True)
         for repetition in range(args.repeats):
             order = (
@@ -394,6 +413,8 @@ def run_paired_workers(args, case, operation, mode, directory):
                 workers[label].stdin.write(b"run\n")
                 workers[label].stdin.flush()
                 await_stage(label, "sample")
+        if args.device == "gpu":
+            assert_exclusive_gpu_workers(process.pid for process in workers.values())
         for process in workers.values():
             process.stdin.write(b"finish\n")
             process.stdin.flush()
