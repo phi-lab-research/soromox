@@ -2,6 +2,8 @@
 
 Soromox ships development benchmarking CLIs under `tools/benchmarks`:
 
+- `benchmark_gvs_construction.py` measures construction of fresh GVS designs,
+  including compilation reuse when numeric design parameters change.
 - `benchmark_system_methods.py` profiles individual model routines (forward kinematics,
   dynamics, etc.) to track JIT compile and steady-state execution costs.
 - `benchmark_model_based_control.py` profiles the default model-based controller
@@ -111,6 +113,30 @@ For `articulated_soft_robot`, the method benchmark includes both the default
 articulated-body forward dynamics path and a dense Jacobian-energy forward
 dynamics solve (`forward_dynamics_dense`). Comparing these two cases is useful
 for tracking ABA performance against the controller-facing dense dynamics API.
+
+## Benchmarking GVS construction
+
+`benchmark_gvs_construction.py` constructs three-segment, 54-DOF robots with
+17 interior quadrature points per segment and twelve tendons. Every build changes
+length, taper radii, density, elastic moduli, and reference strain while retaining
+the same structural layout. It measures one cold construction followed by batches
+of fresh models, synchronizing device work after every build.
+
+```bash
+python tools/benchmarks/benchmark_gvs_construction.py \
+  --device gpu --models 4 --repeats 3 \
+  --json /tmp/construction.json --arrays /tmp/construction-arrays.npz
+```
+
+Run the same script in separate processes with the baseline and candidate packages
+on `PYTHONPATH`. Compare the median batch time; the cold measurement includes
+compilation. `--arrays` exports twenty coefficient arrays from the final numeric
+variant for comparison across revisions. Use the same model and repeat counts for
+both runs so the final variant matches. `--device cpu` supports CPU measurements.
+
+Structural changes (basis family/order, quadrature count, or padded dimensions)
+can require new compilations. These timings describe numeric design changes with
+a fixed layout, rather than arbitrary topology changes.
 
 ## Benchmarking model-based control
 
