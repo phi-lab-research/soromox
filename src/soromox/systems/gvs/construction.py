@@ -85,27 +85,13 @@ def _resolve_structure(params: GVSParams, structure: GVSStructure) -> GVSStructu
     )
 
 
-def _basis_at_points(
-    segment: GVSSegmentStructure, points: Array, max_dof: int
-) -> Array:
-    """Evaluate a segment's strain basis at normalized quadrature points.
-
-    Args:
-        segment: Static segment layout supplying the strain basis.
-        points: Normalized material coordinates, shape ``(point_count,)``.
-        max_dof: Padded number of basis columns.
-
-    Returns:
-        Basis matrices of shape ``(point_count, 6, max_dof)``.
-    """
-    return _strain_basis_at_points(segment.basis, points, max_dof)
-
-
 @eqx.filter_jit
 def _strain_basis_at_points(
     basis: GVSStrainBasisStructure, points: Array, max_dof: int
 ) -> Array:
-    """Reuse compiled basis evaluation across numeric model changes.
+    """Evaluate a strain-basis specification at normalized material coordinates.
+
+    Reuse compiled evaluation across numeric model changes.
 
     Args:
         basis: Static basis family, strain selector, and polynomial orders.
@@ -168,7 +154,7 @@ def project_sectional_matrices(
     for index, segment in enumerate(structure.segments):
         points, weights, _ = gauss_quadrature(segment.num_gauss_points)
         length = params.link.length[index]
-        basis = _basis_at_points(segment, points, max_dof)
+        basis = _strain_basis_at_points(segment.basis, points, max_dof)
         if structure.scale_rotational_basis_by_length:
             basis = basis.at[:, :3, :].divide(length)
         local = sectional_matrix(index, length * points)
@@ -222,7 +208,7 @@ def material_operators_from_params(
     damping_operators = []
     for index, segment in enumerate(structure.segments):
         points, weights, _ = gauss_quadrature(segment.num_gauss_points)
-        basis = _basis_at_points(segment, points, max_dof)
+        basis = _strain_basis_at_points(segment.basis, points, max_dof)
         length = params.link.length[index]
         if structure.scale_rotational_basis_by_length:
             basis = basis.at[:, :3, :].divide(length)
