@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import equinox as eqx
 from jax import Array, vmap
 from jax import numpy as jnp
 
@@ -84,12 +85,26 @@ def _resolve_structure(params: GVSParams, structure: GVSStructure) -> GVSStructu
     )
 
 
-def _basis_at_points(
-    segment: GVSSegmentStructure, points: Array, max_dof: int
+@eqx.filter_jit
+def _strain_basis_at_points(
+    basis: GVSStrainBasisStructure, points: Array, max_dof: int
 ) -> Array:
-    function = _BASIS_FUNCTIONS[segment.basis.type]
-    selector = jnp.asarray(segment.basis.strain_selector)
-    order = jnp.asarray(segment.basis.basis_order)
+    """Evaluate a strain-basis specification at normalized material coordinates.
+
+    Reuse compiled evaluation across numeric model changes.
+
+    Args:
+        basis: Static basis family, strain selector, and polynomial orders.
+        points: Normalized material coordinates, shape ``(point_count,)``.
+        max_dof: Static padded number of basis columns.
+
+    Returns:
+        Basis matrices of shape ``(point_count, 6, max_dof)``. Coordinates
+        remain dynamic, so transformed calls can differentiate them.
+    """
+    function = _BASIS_FUNCTIONS[basis.type]
+    selector = jnp.asarray(basis.strain_selector)
+    order = jnp.asarray(basis.basis_order)
     return vmap(lambda point: function(point, selector, order, max_dof))(points)
 
 
@@ -139,7 +154,7 @@ def project_sectional_matrices(
     for index, segment in enumerate(structure.segments):
         points, weights, _ = gauss_quadrature(segment.num_gauss_points)
         length = params.link.length[index]
-        basis = _basis_at_points(segment, points, max_dof)
+        basis = _strain_basis_at_points(segment.basis, points, max_dof)
         if structure.scale_rotational_basis_by_length:
             basis = basis.at[:, :3, :].divide(length)
         local = sectional_matrix(index, length * points)
@@ -193,7 +208,7 @@ def material_operators_from_params(
     damping_operators = []
     for index, segment in enumerate(structure.segments):
         points, weights, _ = gauss_quadrature(segment.num_gauss_points)
-        basis = _basis_at_points(segment, points, max_dof)
+        basis = _strain_basis_at_points(segment.basis, points, max_dof)
         length = params.link.length[index]
         if structure.scale_rotational_basis_by_length:
             basis = basis.at[:, :3, :].divide(length)

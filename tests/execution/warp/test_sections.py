@@ -301,7 +301,7 @@ def test_mixed_gvs_material_projection():
         None. Numerical or compatibility assertions must pass.
     """
     from soromox.systems.gvs.construction import (
-        _basis_at_points,
+        _strain_basis_at_points,
         material_operators_from_params,
         section_dimensions_at_points,
     )
@@ -322,7 +322,7 @@ def test_mixed_gvs_material_projection():
     offsets = [0]
     for index, segment in enumerate(structure.segments):
         points, quadrature, _ = gauss_quadrature(segment.num_gauss_points)
-        basis = _basis_at_points(segment, points, system.max_dof)
+        basis = _strain_basis_at_points(segment.basis, points, system.max_dof)
         length = params.link.length[index]
         if structure.scale_rotational_basis_by_length:
             basis = basis.at[:, :3, :].divide(length)

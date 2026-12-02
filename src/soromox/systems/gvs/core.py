@@ -46,6 +46,7 @@ from soromox.systems.gvs._assembly import assign_gvs_runtime_arrays
 from soromox.systems.gvs._runtime import SegmentRuntimeData
 from soromox.systems.gvs.construction import (
     _resolve_structure,
+    _strain_basis_at_points,
     material_operators_from_params,
     params_and_structure_from_segments,
     section_dimensions_at_points,
@@ -630,7 +631,6 @@ class GVS(SoftRobot):
         """
         # === Joint attributes
         jointtype = joint_structure.type
-        jointtype_idx = Joint.JOINTTYPE_MAP[jointtype]
 
         dof_joint = Joint.DICT_JOINT_TYPE_DOF[jointtype]
         K_joint = jnp.asarray(joint_stiffness)
@@ -641,20 +641,20 @@ class GVS(SoftRobot):
             pitch=joint_structure.pitch,
         )
 
-        B_joint_full = lax.switch(
-            index=jointtype_idx,
-            branches=[
-                Joint.make_B_branch(B_fn=B_Revolute, dof_joint=1, max_dof=max_dof),
-                Joint.make_B_branch(B_fn=B_Prismatic, dof_joint=1, max_dof=max_dof),
-                Joint.make_B_branch(B_fn=B_Helical, dof_joint=1, max_dof=max_dof),
-                Joint.make_B_branch(B_fn=B_Cylindrical, dof_joint=2, max_dof=max_dof),
-                Joint.make_B_branch(B_fn=B_Planar, dof_joint=3, max_dof=max_dof),
-                Joint.make_B_branch(B_fn=B_Spherical, dof_joint=3, max_dof=max_dof),
-                Joint.make_B_branch(B_fn=B_Free, dof_joint=6, max_dof=max_dof),
-                Joint.make_B_branch(B_fn=B_Fixed, dof_joint=0, max_dof=max_dof),
-            ],
-            operand=joint_operand,
-        )
+        # The joint family is structural data, known before tracing.
+        joint_function = {
+            "revolute": B_Revolute,
+            "prismatic": B_Prismatic,
+            "helical": B_Helical,
+            "cylindrical": B_Cylindrical,
+            "planar": B_Planar,
+            "spherical": B_Spherical,
+            "free": B_Free,
+            "fixed": B_Fixed,
+        }[jointtype]
+        B_joint_full = Joint.make_B_branch(
+            B_fn=joint_function, dof_joint=dof_joint, max_dof=max_dof
+        )(joint_operand)
         strain_selector_joint = jnp.concatenate(
             [
                 jnp.ones(dof_joint, dtype=bool),
@@ -700,41 +700,12 @@ class GVS(SoftRobot):
             integration_points[1:] - integration_points[:-1]
         )  # Array of shape (num_integration_points - 1, )
 
-        B_branches = [
-            lambda operand: vmap(
-                lambda X: B_Monomial(X, operand[1], operand[2], max_dof)
-            )(operand[0]),
-            lambda operand: vmap(
-                lambda X: B_LegendrePolynomial(X, operand[1], operand[2], max_dof)
-            )(operand[0]),
-            lambda operand: vmap(
-                lambda X: B_Chebychev(X, operand[1], operand[2], max_dof)
-            )(operand[0]),
-            lambda operand: vmap(
-                lambda X: B_Fourier(X, operand[1], operand[2], max_dof)
-            )(operand[0]),
-            lambda operand: vmap(
-                lambda X: B_Gaussian(X, operand[1], operand[2], max_dof)
-            )(operand[0]),
-            lambda operand: vmap(lambda X: B_IMQ(X, operand[1], operand[2], max_dof))(
-                operand[0]
-            ),
-        ]
-
-        B_Xs = lax.switch(
-            index=basistype_idx,
-            branches=B_branches,
-            operand=(integration_points, Bdof, Bodr),
+        B_Xs = _strain_basis_at_points(basis_structure, integration_points, max_dof)
+        B_Z1 = _strain_basis_at_points(
+            basis_structure, integration_points[:-1] + self.Z1 * deltas, max_dof
         )
-        B_Z1 = lax.switch(
-            index=basistype_idx,
-            branches=B_branches,
-            operand=(integration_points[:-1] + self.Z1 * deltas, Bdof, Bodr),
-        )
-        B_Z2 = lax.switch(
-            index=basistype_idx,
-            branches=B_branches,
-            operand=(integration_points[:-1] + self.Z2 * deltas, Bdof, Bodr),
+        B_Z2 = _strain_basis_at_points(
+            basis_structure, integration_points[:-1] + self.Z2 * deltas, max_dof
         )
 
         # Compute the initial strain vectors at the integration points

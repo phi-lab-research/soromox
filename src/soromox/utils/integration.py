@@ -5,7 +5,9 @@ __all__ = [
 ]
 
 # For documentation purposes
-from jax import Array, lax
+from functools import partial
+
+from jax import Array, jit, lax
 from jax import numpy as jnp
 
 
@@ -27,6 +29,23 @@ def gauss_quadrature(
         nGauss (int): The number of Gauss points including boundary points, i.e., N_GQ + 2.
     """
 
+    nodes, weights = _gauss_quadrature_arrays(N_GQ, a, b)
+    return nodes, weights, N_GQ + 2
+
+
+@partial(jit, static_argnames=("N_GQ",))
+def _gauss_quadrature_arrays(N_GQ: int, a: Array, b: Array) -> tuple[Array, Array]:
+    """Evaluate a Gauss rule using an executable reusable for each order.
+
+    Args:
+        N_GQ: Number of interior Gauss nodes; static because it fixes shapes.
+        a: Lower interval bound, retained as a dynamic scalar.
+        b: Upper interval bound, retained as a dynamic scalar.
+
+    Returns:
+        Nodes and weights of shape ``(N_GQ + 2,)``, including zero-weight
+        endpoints, on the input device and at the active JAX precision.
+    """
     N = N_GQ - 1
     N1 = N + 1
     N2 = N + 2
@@ -106,7 +125,7 @@ def gauss_quadrature(
     # Add the boundary points
     Ws = jnp.concatenate([jnp.zeros((1,)), Ws, jnp.zeros((1,))], axis=0)
 
-    return Xs, Ws, N_GQ + 2
+    return Xs, Ws
 
 
 def scale_gaussian_quadrature(
