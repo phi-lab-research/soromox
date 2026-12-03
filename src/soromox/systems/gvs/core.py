@@ -575,8 +575,9 @@ class GVS(SoftRobot):
             (self.params.link.cross_section.coefficients[segment_idx], x),
         )
 
+    @staticmethod
+    @eqx.filter_jit
     def _build_segment_i(
-        self,
         link_structure: GVSLinkStructure,
         joint_structure: GVSJointStructure,
         basis_structure: GVSStrainBasisStructure,
@@ -589,45 +590,29 @@ class GVS(SoftRobot):
         cross_section_coefficients: Array,
         reference_strain: Array,
         joint_stiffness: Array,
+        z1: float,
+        z2: float,
     ) -> SegmentRuntimeData:
-        """
-        Construct the discretized model data for a single segment.
+        """Build padded segment arrays with a computation reusable across robots.
 
-        Args
-        ----
-        link_structure : GVSLinkStructure
-            Static cross-section family for the link.
-        joint_structure : GVSJointStructure
-            Static joint type and kinematic choices.
-        basis_structure : GVSStrainBasisStructure
-            Static strain basis definition for variable strain representation.
-        num_gauss_points : int
-            Number of Gauss-Legendre quadrature points for integration.
-        max_dof : int
-            Maximum number of DOFs to pad/truncate joint/link basis matrices.
-        max_num_integration_points : int
-            Maximum number of integration points for padding.
+        Args:
+            link_structure: Static cross-section geometry and profile metadata.
+            joint_structure: Static joint family, axis, and kinematic choices.
+            basis_structure: Static strain basis family, selectors, and orders.
+            num_gauss_points: Number of interior Gauss-Legendre points.
+            max_dof: Padded width of the joint and link coordinate arrays.
+            max_num_integration_points: Padded node count, including endpoints.
+            length: Physical link length in metres.
+            density: Material density in kilograms per cubic metre.
+            cross_section_coefficients: Packed section profile coefficients.
+            reference_strain: Six material-frame reference strain components.
+            joint_stiffness: Joint stiffness matrix before padding.
+            z1: First normalized Magnus quadrature location within a cell.
+            z2: Second normalized Magnus quadrature location within a cell.
 
-        Returns
-        -------
-        SegmentRuntimeData
-            Structured object containing:
-            - Length, number of integration points, DOFs
-            - Strain selection mask
-            - Padded Gauss points/weights
-            - Mass, stiffness, and damping matrices
-            - Joint and link basis matrices at integration points and Z1/Z2 midpoints
-            - Reference strains
-            - Joint stiffness matrix
-
-        Notes
-        -----
-        - Joint and link basis matrices are padded or truncated to `max_dof`
-        to match the global storage format.
-        - Link geometry properties are computed according to the section type
-        (circular, rectangular, elliptical) and can vary linearly along the length.
-        - The resulting data are suitable for direct concatenation into the
-        full-robot arrays.
+        Returns:
+            SegmentRuntimeData containing padded geometry, mass, basis,
+            reference-strain, joint-stiffness, and quadrature arrays.
         """
         # === Joint attributes
         jointtype = joint_structure.type
@@ -677,13 +662,11 @@ class GVS(SoftRobot):
         # === Basis attributes
         basetype = basis_structure.type
         basistype_idx = Basis.BASISTYPE_MAP[basetype]
-        Bdof = jnp.asarray(basis_structure.strain_selector).flatten()
-        Bodr = jnp.asarray(basis_structure.basis_order).flatten()
+        with jax.ensure_compile_time_eval():
+            Bdof = jnp.asarray(basis_structure.strain_selector).flatten()
+            Bodr = jnp.asarray(basis_structure.basis_order).flatten()
+            dof_link = int(Basis.DOF_BRANCHES[basistype_idx]((Bdof, Bodr)))
         xi_ref = jnp.asarray(reference_strain).reshape(6, 1)
-
-        dof_link = lax.switch(
-            index=basistype_idx, branches=Basis.DOF_BRANCHES, operand=(Bdof, Bodr)
-        )
         strain_selector_link = jnp.concatenate(
             [
                 jnp.ones(dof_link, dtype=jnp.bool_),
@@ -702,10 +685,10 @@ class GVS(SoftRobot):
 
         B_Xs = _strain_basis_at_points(basis_structure, integration_points, max_dof)
         B_Z1 = _strain_basis_at_points(
-            basis_structure, integration_points[:-1] + self.Z1 * deltas, max_dof
+            basis_structure, integration_points[:-1] + z1 * deltas, max_dof
         )
         B_Z2 = _strain_basis_at_points(
-            basis_structure, integration_points[:-1] + self.Z2 * deltas, max_dof
+            basis_structure, integration_points[:-1] + z2 * deltas, max_dof
         )
 
         # Compute the initial strain vectors at the integration points
@@ -713,8 +696,8 @@ class GVS(SoftRobot):
             return xi_ref  # TODO: allow to have an expression for xi_ref
 
         xi_ref_Xs = vmap(xi_reffn)(integration_points).squeeze()
-        xi_ref_Z1 = vmap(xi_reffn)(integration_points[:-1] + self.Z1 * deltas).squeeze()
-        xi_ref_Z2 = vmap(xi_reffn)(integration_points[:-1] + self.Z2 * deltas).squeeze()
+        xi_ref_Z1 = vmap(xi_reffn)(integration_points[:-1] + z1 * deltas).squeeze()
+        xi_ref_Z2 = vmap(xi_reffn)(integration_points[:-1] + z2 * deltas).squeeze()
 
         # Compute the mass, stiffness, and damping matrices at the integration points
         Ix_p, Iy_p, Iz_p, A_p = section_properties_at_points(

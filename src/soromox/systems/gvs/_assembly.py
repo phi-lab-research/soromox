@@ -2,6 +2,7 @@ __all__ = ["assign_gvs_runtime_arrays"]
 
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 
 from soromox.systems.gvs.params import GVSParams
@@ -59,7 +60,21 @@ def assign_gvs_runtime_arrays(
     g: list[float] | jnp.ndarray,
     p0: jnp.ndarray | None,
 ) -> None:
-    """Assemble padded runtime arrays from public GVS segment specs."""
+    """Assemble padded runtime arrays from public GVS segment specs.
+
+    Args:
+        model: GVS instance receiving the assembled arrays during construction.
+        segments: Static joint, link, basis, and quadrature specifications.
+        params: Canonical physical parameters for those segments.
+        max_dof: Common padded joint/link width, or None to infer the maximum.
+        max_num_gauss_points: Common quadrature padding, or None to infer it.
+        g: World-frame gravitational acceleration with shape ``(3,)``.
+        p0: Base quaternion and translation with shape ``(7,)``, or None for
+            the identity pose.
+
+    Returns:
+        None. Runtime fields are assigned to ``model``.
+    """
     _validate_segments(segments, params, max_dof, max_num_gauss_points)
 
     _set_model_field(model, "num_segments", len(segments))
@@ -112,44 +127,8 @@ def assign_gvs_runtime_arrays(
     n_segments = model.num_segments
     max_num_integration_points = model.max_num_integration_points
 
-    segment_lengths = jnp.empty((n_segments,), dtype=float)
-    num_integration_points = jnp.empty((n_segments,), dtype=int)
-    dofs_per_segment = jnp.empty((n_segments, 2), dtype=int)
-    integration_points = jnp.empty(
-        (n_segments, max_num_integration_points), dtype=float
-    )
-    integration_weights = jnp.empty(
-        (n_segments, max_num_integration_points), dtype=float
-    )
-
-    mass_matrices = jnp.empty(
-        (n_segments, max_num_integration_points, 6, 6), dtype=float
-    )
-    B_joint = jnp.empty((n_segments, 6, max_dof), dtype=float)
-    B_Xs = jnp.empty((n_segments, max_num_integration_points, 6, max_dof), dtype=float)
-    B_Z1 = jnp.empty(
-        (n_segments, max_num_integration_points - 1, 6, max_dof), dtype=float
-    )
-    B_Z2 = jnp.empty(
-        (n_segments, max_num_integration_points - 1, 6, max_dof), dtype=float
-    )
-
-    xi_ref_joint = jnp.empty((n_segments, 6), dtype=float)
-    xi_ref_Xs = jnp.empty((n_segments, max_num_integration_points, 6), dtype=float)
-    xi_ref_Z1 = jnp.empty((n_segments, max_num_integration_points - 1, 6), dtype=float)
-    xi_ref_Z2 = jnp.empty((n_segments, max_num_integration_points - 1, 6), dtype=float)
-    joint_stiffness = jnp.empty((n_segments, max_dof, max_dof), dtype=float)
-    strain_selector = jnp.zeros((n_segments, 2 * max_dof), dtype=jnp.bool_)
-
-    basis_type_index = jnp.empty((n_segments,), dtype=int)
-    basis_active_params = jnp.empty((n_segments, 6))
-    basis_order_params = jnp.empty((n_segments, 6))
-    cross_section_geometry = jnp.empty((n_segments,), dtype=jnp.int32)
-    radius_params = jnp.empty((n_segments, 2))
-    height_params = jnp.empty((n_segments, 2))
-    width_params = jnp.empty((n_segments, 2))
-    semi_major_params = jnp.empty((n_segments, 2))
-    semi_minor_params = jnp.empty((n_segments, 2))
+    segment_rows = []
+    section_profiles = []
 
     for i_segment, segment in enumerate(segments):
         joint_dof = Joint.DICT_JOINT_TYPE_DOF[segment.joint.type]
@@ -162,6 +141,8 @@ def assign_gvs_runtime_arrays(
         rectangular_pairs = pairs[:2] if geometry == 1 else [zero_pair, zero_pair]
         elliptical_pairs = pairs[:2] if geometry == 2 else [zero_pair, zero_pair]
         segment_data = model._build_segment_i(
+            z1=model.Z1,
+            z2=model.Z2,
             max_dof=max_dof,
             max_num_integration_points=max_num_integration_points,
             link_structure=segment.link,
@@ -177,76 +158,68 @@ def assign_gvs_runtime_arrays(
             joint_stiffness=params.joint.stiffness[i_segment, :joint_dof, :joint_dof],
         )
 
-        segment_lengths = segment_lengths.at[i_segment].set(segment_data.L)
-        num_integration_points = num_integration_points.at[i_segment].set(
-            segment_data.num_integration_points
-        )
-        dofs_per_segment = dofs_per_segment.at[i_segment].set(
-            segment_data.dofs_joint_link
-        )
-        integration_points = integration_points.at[i_segment].set(
-            segment_data.integration_points
-        )
-        integration_weights = integration_weights.at[i_segment].set(
-            segment_data.integration_weights
-        )
-        mass_matrices = mass_matrices.at[i_segment].set(segment_data.mass_matrices)
-        B_joint = B_joint.at[i_segment].set(segment_data.B_joint)
-        B_Xs = B_Xs.at[i_segment].set(segment_data.B_Xs)
-        B_Z1 = B_Z1.at[i_segment].set(segment_data.B_Z1)
-        B_Z2 = B_Z2.at[i_segment].set(segment_data.B_Z2)
-        xi_ref_joint = xi_ref_joint.at[i_segment].set(segment_data.xi_ref_joint)
-        xi_ref_Xs = xi_ref_Xs.at[i_segment].set(segment_data.xi_ref_Xs)
-        xi_ref_Z1 = xi_ref_Z1.at[i_segment].set(segment_data.xi_ref_Z1)
-        xi_ref_Z2 = xi_ref_Z2.at[i_segment].set(segment_data.xi_ref_Z2)
-        joint_stiffness = joint_stiffness.at[i_segment].set(
-            segment_data.joint_stiffness
-        )
-        strain_selector = strain_selector.at[i_segment].set(
-            segment_data.strain_selector
-        )
+        segment_rows.append(segment_data)
+        section_profiles.append((radius_pair, *rectangular_pairs, *elliptical_pairs))
 
-        basis = segment.basis
-        basis_type_index = basis_type_index.at[i_segment].set(
-            Basis.BASISTYPE_MAP[basis.type]
-        )
-        basis_active_params = basis_active_params.at[i_segment].set(
-            basis.strain_selector
-        )
-        basis_order_params = basis_order_params.at[i_segment].set(basis.basis_order)
-        cross_section_geometry = cross_section_geometry.at[i_segment].set(
-            int(segment.link.cross_section_geometry)
-        )
-        radius_params = radius_params.at[i_segment].set(radius_pair)
-        height_params = height_params.at[i_segment].set(rectangular_pairs[0])
-        width_params = width_params.at[i_segment].set(rectangular_pairs[1])
-        semi_major_params = semi_major_params.at[i_segment].set(elliptical_pairs[0])
-        semi_minor_params = semi_minor_params.at[i_segment].set(elliptical_pairs[1])
-
+    # Each segment is already padded. Stack its completed arrays once instead
+    # of allocating and scattering every row of every runtime array.
+    stacked = jax.tree.map(lambda *rows: jnp.stack(rows), *segment_rows)
+    segment_lengths = stacked.L.astype(float)
+    dofs_per_segment = stacked.dofs_joint_link.astype(int)
+    strain_selector = stacked.strain_selector.astype(bool)
     _set_model_field(model, "segment_lengths", segment_lengths)
-    _set_model_field(model, "num_integration_points", num_integration_points)
     _set_model_field(model, "dofs_per_segment", dofs_per_segment)
-    _set_model_field(model, "integration_points", integration_points)
-    _set_model_field(model, "integration_weights", integration_weights)
-    _set_model_field(model, "mass_matrices", mass_matrices)
-    _set_model_field(model, "B_joint", B_joint)
-    _set_model_field(model, "B_Xs", B_Xs)
-    _set_model_field(model, "B_Z1", B_Z1)
-    _set_model_field(model, "B_Z2", B_Z2)
-    _set_model_field(model, "xi_ref_joint", xi_ref_joint)
-    _set_model_field(model, "xi_ref_Xs", xi_ref_Xs)
-    _set_model_field(model, "xi_ref_Z1", xi_ref_Z1)
-    _set_model_field(model, "xi_ref_Z2", xi_ref_Z2)
-    _set_model_field(model, "joint_stiffness", joint_stiffness)
-    _set_model_field(model, "basis_type_index", basis_type_index)
-    _set_model_field(model, "basis_active_params", basis_active_params)
-    _set_model_field(model, "basis_order_params", basis_order_params)
-    _set_model_field(model, "cross_section_geometry_index", cross_section_geometry)
-    _set_model_field(model, "radius_params", radius_params)
-    _set_model_field(model, "height_params", height_params)
-    _set_model_field(model, "width_params", width_params)
-    _set_model_field(model, "semi_major_params", semi_major_params)
-    _set_model_field(model, "semi_minor_params", semi_minor_params)
+    for name in (
+        "num_integration_points",
+        "integration_points",
+        "integration_weights",
+        "mass_matrices",
+        "B_joint",
+        "B_Xs",
+        "B_Z1",
+        "B_Z2",
+        "xi_ref_joint",
+        "xi_ref_Xs",
+        "xi_ref_Z1",
+        "xi_ref_Z2",
+        "joint_stiffness",
+    ):
+        dtype = int if name == "num_integration_points" else float
+        _set_model_field(model, name, getattr(stacked, name).astype(dtype))
+    _set_model_field(
+        model,
+        "basis_type_index",
+        jnp.asarray([Basis.BASISTYPE_MAP[s.basis.type] for s in segments], dtype=int),
+    )
+    _set_model_field(
+        model,
+        "basis_active_params",
+        jnp.asarray([s.basis.strain_selector for s in segments], dtype=float),
+    )
+    _set_model_field(
+        model,
+        "basis_order_params",
+        jnp.asarray([s.basis.basis_order for s in segments], dtype=float),
+    )
+    _set_model_field(
+        model,
+        "cross_section_geometry_index",
+        jnp.asarray(
+            [int(s.link.cross_section_geometry) for s in segments], dtype=jnp.int32
+        ),
+    )
+    for name, profiles in zip(
+        (
+            "radius_params",
+            "height_params",
+            "width_params",
+            "semi_major_params",
+            "semi_minor_params",
+        ),
+        zip(*section_profiles, strict=True),
+        strict=True,
+    ):
+        _set_model_field(model, name, jnp.asarray(profiles, dtype=float))
 
     active_selector = jnp.concatenate(strain_selector, axis=0)
     _set_model_field(model, "active_dof_map", build_active_dof_basis(active_selector))

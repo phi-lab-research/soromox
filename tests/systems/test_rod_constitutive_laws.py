@@ -24,6 +24,7 @@ from soromox.systems import (
 )
 from soromox.systems.components import CrossSectionGeometry as Geometry
 from soromox.systems.components.cross_sections import section_properties
+from soromox.systems.gvs.construction import material_operators_from_params
 
 jax.config.update("jax_enable_x64", True)
 EFFECTIVE = RodConstitutiveLaw(
@@ -317,6 +318,38 @@ def test_invalid_eager_poisson_ratios_remain_rejected(nu):
         EFFECTIVE.shear_areas(
             Geometry.CIRCULAR, jnp.array([0.02]), poisson_ratio=jnp.array(nu)
         )
+
+
+@pytest.mark.parametrize("wall", [None, 0.002])
+@pytest.mark.parametrize(
+    "nu", [-1.0, 0.5001, float("nan"), float("inf"), -float("inf")]
+)
+def test_material_operators_reject_invalid_eager_cowper_ratios(wall, nu):
+    """Public material projection validates values before its compiled helper."""
+    robot = model(replace(link_spec("circular", wall=wall), constitutive_law=EFFECTIVE))
+    with pytest.raises(ValueError, match="Cowper shear requires"):
+        material_operators_from_params(
+            robot.params, robot.structure, poisson_ratios=jnp.array([nu])
+        )
+
+
+@pytest.mark.parametrize("wall", [None, 0.002])
+@pytest.mark.parametrize("nu", [-0.5, 0.0, 0.5])
+def test_material_operators_accept_valid_cowper_ratios_under_jit(wall, nu):
+    """Keep valid boundaries and closed-over material values usable under JIT."""
+    robot = model(replace(link_spec("circular", wall=wall), constitutive_law=EFFECTIVE))
+    ratios = jnp.array([nu])
+
+    def operators(params):
+        return material_operators_from_params(
+            params, robot.structure, poisson_ratios=ratios
+        )
+
+    expected = operators(robot.params)
+    actual = eqx.filter_jit(operators)(robot.params)
+    for eager, compiled in zip(expected, actual, strict=True):
+        assert_allclose(compiled, eager, atol=1e-12)
+        assert np.all(np.isfinite(compiled))
 
 
 @pytest.mark.parametrize("geometry", list(Geometry))

@@ -34,6 +34,12 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
+- GVS construction reuses compiled quadrature and strain-basis evaluations and
+  selects joint families directly, reducing repeated compilation when robot
+  parameters change ([PR #267](https://github.com/phi-lab-research/soromox/pull/267)).
+- GVS construction reuses compiled segment material and runtime calculations,
+  stacks padded segment arrays, and caches quaternion pose conversion
+  ([PR #268](https://github.com/phi-lab-research/soromox/pull/268)).
 - Faster recursive GVS dynamics in JAX and Warp, including native packed batches
   with heterogeneous sizes and mixed fixed/floating roots. Against `d82e0814`,
   benchmarks measured 1.40–2.82× faster JAX CPU forward dynamics (54–576 DOFs,

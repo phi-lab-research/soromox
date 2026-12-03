@@ -194,8 +194,8 @@ def material_operators_from_params(
 
     Raises:
         ValueError: If the parameters or structure contain incompatible profile
-            coefficients, unsupported cross-section data, or invalid quadrature
-            configuration.
+            coefficients, unsupported cross-section data, invalid quadrature
+            configuration, or invalid Poisson ratios for Cowper shear.
     """
     params.validate_for_update_against_structure(structure)
     max_dof = (
@@ -203,57 +203,71 @@ def material_operators_from_params(
         if structure.max_dof is None
         else int(structure.max_dof)
     )
-    young_operators = []
-    shear_operators = []
-    damping_operators = []
-    for index, segment in enumerate(structure.segments):
-        points, weights, _ = gauss_quadrature(segment.num_gauss_points)
-        basis = _strain_basis_at_points(segment.basis, points, max_dof)
-        length = params.link.length[index]
-        if structure.scale_rotational_basis_by_length:
-            basis = basis.at[:, :3, :].divide(length)
-        outer, inner = section_dimensions_at_points(
-            params.link.cross_section.coefficients[index], segment.link, points
+    # Validate before JIT turns even eager material inputs into tracers.
+    if poisson_ratios is not None:
+        for index, segment in enumerate(structure.segments):
+            law = segment.link.constitutive_law
+            geometry = segment.link.cross_section_geometry
+            if law.requires_poisson_ratio(geometry):
+                law.validate_poisson_ratio(geometry, poisson_ratios[index])
+    operators = [
+        _material_operators_for_link(
+            segment.link,
+            segment.basis,
+            segment.num_gauss_points,
+            max_dof,
+            structure.scale_rotational_basis_by_length,
+            params.link.length[index],
+            params.link.cross_section.coefficients[index],
+            jnp.zeros((), dtype=params.link.length.dtype)
+            if poisson_ratios is None
+            else poisson_ratios[index],
         )
-        geometry = segment.link.cross_section_geometry
-        young_diagonal, shear_diagonal, damping_diagonal = (
-            segment.link.constitutive_law.material_diagonals(
-                geometry,
-                outer,
-                inner,
-                poisson_ratio=0.0 if poisson_ratios is None else poisson_ratios[index],
-            )
-        )
+        for index, segment in enumerate(structure.segments)
+    ]
+    return tuple(jnp.stack(values) for values in zip(*operators, strict=True))
 
-        def project(
-            diagonal: Array,
-            basis: Array = basis,
-            length: Array = length,
-            weights: Array = weights,
-        ) -> Array:
-            """Integrate a unit-material diagonal through one link's strain basis.
 
-            Args:
-                diagonal: Sectional diagonal values, shape ``(num_points, 6)``.
-                basis: Strain bases, shape ``(num_points, 6, max_dof)``, including
-                    the model's rotational length scaling.
-                length: Physical link length [m].
-                weights: Dimensionless quadrature weights, shape ``(num_points,)``.
+@eqx.filter_jit
+def _material_operators_for_link(
+    link_structure: GVSLinkStructure,
+    basis_structure: GVSStrainBasisStructure,
+    num_gauss_points: int,
+    max_dof: int,
+    scale_rotational_basis_by_length: bool,
+    length: Array,
+    coefficients: Array,
+    poisson_ratio: Array,
+) -> tuple[Array, Array, Array]:
+    """Project one link's material responses with a reusable compiled computation.
 
-            Returns:
-                Generalized unit-material operator, shape ``(max_dof, max_dof)``.
-            """
-            return length * jnp.einsum(
-                "p,pri,pr,prj->ij", weights, basis, diagonal, basis
-            )
+    Args:
+        link_structure: Static cross-section geometry and profile metadata.
+        basis_structure: Static strain basis family, selectors, and orders.
+        num_gauss_points: Number of interior Gauss-Legendre points.
+        max_dof: Padded number of generalized coordinates for the link.
+        scale_rotational_basis_by_length: Whether to normalize rotational basis rows.
+        length: Physical link length in metres.
+        coefficients: Packed cross-section profile coefficients for the link.
+        poisson_ratio: Elastic Poisson ratio used for Cowper shear correction.
 
-        young_operators.append(project(young_diagonal))
-        shear_operators.append(project(shear_diagonal))
-        damping_operators.append(project(damping_diagonal))
-    return (
-        jnp.stack(young_operators),
-        jnp.stack(shear_operators),
-        jnp.stack(damping_operators),
+    Returns:
+        Young, shear, and damping operators, each shaped ``(max_dof, max_dof)``.
+    """
+    points, weights, _ = gauss_quadrature(num_gauss_points)
+    basis = _strain_basis_at_points(basis_structure, points, max_dof)
+    if scale_rotational_basis_by_length:
+        basis = basis.at[:, :3, :].divide(length)
+    outer, inner = section_dimensions_at_points(coefficients, link_structure, points)
+    diagonals = link_structure.constitutive_law.material_diagonals(
+        link_structure.cross_section_geometry,
+        outer,
+        inner,
+        poisson_ratio=poisson_ratio,
+    )
+    return tuple(
+        length * jnp.einsum("p,pri,pr,prj->ij", weights, basis, diagonal, basis)
+        for diagonal in diagonals
     )
 
 

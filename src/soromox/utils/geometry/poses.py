@@ -11,7 +11,7 @@ __all__ = [
 ]
 
 import jax.numpy as jnp
-from jax import Array, lax
+from jax import Array, jit, lax
 
 from soromox.utils.lie_algebra import so2
 
@@ -154,6 +154,7 @@ def planar_pose_from_transform(g: Array, eps: float | Array) -> Array:
     return jnp.concatenate([jnp.array([theta], dtype=g.dtype), p])
 
 
+@jit
 def quaternion_pose_to_transform(pose: Array) -> Array:
     """Construct an ``SE(3)`` transform from quaternion pose coordinates.
 
