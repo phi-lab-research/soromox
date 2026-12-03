@@ -992,6 +992,9 @@ class GVS(SoftRobot):
         That makes it suitable for geometry updates that keep the GVS
         discretization and generalized coordinates fixed.
 
+        Args:
+            link: Dynamic per-segment geometry, density, and material parameters.
+
         Returns:
             A tuple containing:
 
@@ -1089,11 +1092,11 @@ class GVS(SoftRobot):
             segment_end_positions,
             jnp.stack(mass_matrix_items),
             jnp.asarray(cross_section_geometry_items, dtype=jnp.int32),
-            jnp.stack(radius_param_items),
-            jnp.stack(height_param_items),
-            jnp.stack(width_param_items),
-            jnp.stack(semi_major_param_items),
-            jnp.stack(semi_minor_param_items),
+            jnp.asarray(radius_param_items, dtype=jnp.float64),
+            jnp.asarray(height_param_items, dtype=jnp.float64),
+            jnp.asarray(width_param_items, dtype=jnp.float64),
+            jnp.asarray(semi_major_param_items, dtype=jnp.float64),
+            jnp.asarray(semi_minor_param_items, dtype=jnp.float64),
         )
 
     def _reference_strain_runtime_arrays(
