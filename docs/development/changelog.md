@@ -34,6 +34,10 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
+- GVS `with_params()` preserves the explicit array types used by fresh
+  construction, avoiding extra JAX compilation when fresh and updated models
+  share geometry calculations
+  ([PR #269](https://github.com/phi-lab-research/soromox/pull/269)).
 - GVS construction reuses compiled quadrature and strain-basis evaluations and
   selects joint families directly, reducing repeated compilation when robot
   parameters change ([PR #267](https://github.com/phi-lab-research/soromox/pull/267)).

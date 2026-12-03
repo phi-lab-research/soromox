@@ -74,8 +74,16 @@ def _gvs_runtime_summary(robot: GVS):
 
 
 def _array_signature(tree):
+    """Describe array properties that affect JAX compilation reuse.
+
+    Args:
+        tree: Model or parameter PyTree to inspect.
+
+    Returns:
+        Shapes, dtypes, and weak-type flags for array leaves in tree order.
+    """
     return tuple(
-        (leaf.shape, leaf.dtype)
+        (leaf.shape, leaf.dtype, leaf.weak_type)
         for leaf in jax.tree.leaves(tree)
         if isinstance(leaf, Array)
     )
