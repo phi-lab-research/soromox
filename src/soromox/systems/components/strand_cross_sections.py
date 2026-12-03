@@ -4,13 +4,14 @@ from typing import Self
 
 import equinox as eqx
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from soromox.systems.components.cross_sections import (
     CrossSectionGeometry,
     section_inner_dimensions,
 )
-from soromox.systems.params import BaseSystemParams
+from soromox.systems.params import BaseSystemParams, _as_eager_numpy
 
 __all__ = ["StrandCrossSection"]
 
@@ -83,12 +84,18 @@ class StrandCrossSection(BaseSystemParams):
             raise ValueError("wall_thickness must be scalar.")
 
     def validate_values(self) -> None:
-        if not bool(
-            jnp.all(jnp.isfinite(self.outer_dimensions) & (self.outer_dimensions > 0))
-        ):
+        """Check concrete strand dimensions and any hollow cavity.
+
+        Returns:
+            None. Raises ValueError for nonpositive or nonfinite dimensions,
+            or wall thickness that closes the cavity.
+        """
+        dimensions = _as_eager_numpy(self.outer_dimensions)
+        if not np.all(np.isfinite(dimensions) & (dimensions > 0)):
             raise ValueError("Strand outer dimensions must be finite and positive.")
         if self.wall_thickness is not None:
-            if not bool(jnp.isfinite(self.wall_thickness) & (self.wall_thickness > 0)):
+            thickness = _as_eager_numpy(self.wall_thickness)
+            if not np.all(np.isfinite(thickness) & (thickness > 0)):
                 raise ValueError("wall_thickness must be finite and positive.")
             if not bool(jnp.all(self.inner_dimensions > 0)):
                 raise ValueError(

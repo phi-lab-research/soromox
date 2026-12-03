@@ -6,10 +6,11 @@ from collections.abc import Callable
 from typing import Any, cast
 
 import equinox as eqx
+import numpy as np
 from jax import Array, vmap
 from jax import numpy as jnp
 
-from soromox.systems.params import BaseSystemParams
+from soromox.systems.params import BaseSystemParams, _as_eager_numpy
 from soromox.utils.numerics import safe_divide, safe_norm
 
 
@@ -40,11 +41,14 @@ def _validate_nonnegative_values(value: Any, name: str) -> None:
 
     Raises:
         ValueError: If any value is negative or non-finite.
+
+    Returns:
+        None after successful validation.
     """
-    array = jnp.asarray(value)
-    if not bool(jnp.all(jnp.isfinite(array))):
+    array = _as_eager_numpy(value)
+    if not bool(np.all(np.isfinite(array))):
         raise ValueError(f"{name} must be finite, got {array}.")
-    if bool(jnp.any(array < 0.0)):
+    if bool(np.any(array < 0.0)):
         raise ValueError(f"{name} must be non-negative, got {array}.")
 
 

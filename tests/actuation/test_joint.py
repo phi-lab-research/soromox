@@ -18,6 +18,7 @@ from soromox.actuation import (
     ThreadlikeActuator,
     ThreadlikeRouting,
 )
+from soromox.actuation.joint import _validate_tendon_routing_values
 from soromox.systems import PCS, ArticulatedSoftRobot, PCSStructure, Pendulum
 
 
@@ -342,6 +343,21 @@ def test_passive_tendon_force_damping_energy_and_body_superposition():
         robot.damping_matrix(q), body.joint_damping + expected_passive_damping
     )
     assert_allclose(jax.grad(robot.elastic_energy)(q), robot.elastic_force(q))
+
+
+def test_articulated_routing_rank_and_contiguous_support():
+    """Preserve rank rejection and the prohibition on skipped joints.
+
+    Returns:
+        None. Checks accepted, rank-deficient and noncontiguous routes.
+    """
+    _validate_tendon_routing_values(
+        jnp.array([[1.0, 1.0, 0.0], [1.0, 2.0, 0.0]]), 3, "routing"
+    )
+    with pytest.raises(ValueError, match="full row rank"):
+        _validate_tendon_routing_values(jnp.ones((2, 3)), 3, "routing")
+    with pytest.raises(ValueError, match="skip joints"):
+        _validate_tendon_routing_values(jnp.array([[1.0, 0.0, 1.0]]), 3, "routing")
 
 
 def test_tendon_topology_validation_and_independent_parameter_updates():

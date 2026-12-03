@@ -9,9 +9,10 @@ from typing import TYPE_CHECKING, Any
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
-from soromox.systems.params import BaseSystemParams
+from soromox.systems.params import BaseSystemParams, _as_eager_numpy
 
 from ._geometry import guide_kinematics
 from .base import BaseThreadlikeRouting
@@ -147,9 +148,8 @@ class RoutingSpanParams(BaseSystemParams):
             result (None): ``None``. Invalid concrete geometry raises ValueError.
         """
         for offsets in (self.start_offset, self.end_offset):
-            if not bool(jnp.all(jnp.isfinite(offsets))) or bool(
-                jnp.any(offsets[:, 0] != 0)
-            ):
+            offsets = _as_eager_numpy(offsets)
+            if not np.isfinite(offsets).all() or np.any(offsets[:, 0] != 0):
                 raise ValueError(
                     "Offsets must be finite with zero longitudinal components."
                 )
@@ -190,8 +190,8 @@ class RoutingSpanParams(BaseSystemParams):
         """
         self.validate_values()
         if robot.is_planar and (
-            bool(jnp.any(self.start_offset[:, 2] != 0))
-            or bool(jnp.any(self.end_offset[:, 2] != 0))
+            bool(np.any(_as_eager_numpy(self.start_offset)[:, 2] != 0))
+            or bool(np.any(_as_eager_numpy(self.end_offset)[:, 2] != 0))
         ):
             raise ValueError("Planar routing requires zero z offsets.")
 

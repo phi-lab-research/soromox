@@ -23,6 +23,7 @@ from soromox.systems.components import (
 from soromox.systems.params import (
     BaseSoftRobotParams,
     BaseSystemParams,
+    _as_eager_numpy,
     _contains_tracer,
 )
 
@@ -179,15 +180,24 @@ class GVSParams(BaseSoftRobotParams):
                 )
 
     def validate_value_compatibility(self, structure: GVSStructure) -> None:
-        """Validate eager geometry values against the static GVS layout."""
+        """Validate concrete geometry values against the static GVS layout.
+
+        Args:
+            structure: Static segment geometry and profile layout.
+
+        Returns:
+            None. Raises ValueError for nonpositive active dimensions or
+            hollow profiles without a positive cavity at either endpoint.
+        """
         from soromox.systems.components.cross_sections import (
             evaluate_section_dimensions,
         )
 
+        coefficients = np.asarray(self.link.cross_section.coefficients)
         for index, segment in enumerate(structure.segments):
             count = sum(segment.link.cross_section_profile_parameter_counts)
-            active_coefficients = self.link.cross_section.coefficients[index, :count]
-            if not bool(jnp.all(active_coefficients > 0.0)):
+            active_coefficients = coefficients[index, :count]
+            if not bool(np.all(active_coefficients > 0.0)):
                 raise ValueError(
                     "Active cross-section coefficients must be strictly positive "
                     f"for GVS segment {index}."
@@ -358,16 +368,18 @@ class HelicoidalBackboneParams(BaseSystemParams):
             raise ValueError("admissible_strains must be a tuple of six booleans.")
 
     def validate_values(self) -> None:
+        """Check concrete endpoint stiffnesses and damping times.
+
+        Returns:
+            None. Rejects nonfinite values, nonpositive stiffness or negative
+            damping time constants.
+        """
         for name in ("stiffness_base", "stiffness_tip"):
-            values = getattr(self, name)
-            if not bool(jnp.all(jnp.isfinite(values) & (values > 0))):
+            values = _as_eager_numpy(getattr(self, name))
+            if not np.all(np.isfinite(values) & (values > 0)):
                 raise ValueError(f"{name} must be finite and positive.")
-        if not bool(
-            jnp.all(
-                jnp.isfinite(self.damping_time_constant)
-                & (self.damping_time_constant >= 0)
-            )
-        ):
+        damping_time = _as_eager_numpy(self.damping_time_constant)
+        if not np.all(np.isfinite(damping_time) & (damping_time >= 0)):
             raise ValueError("damping_time_constant must be finite and nonnegative.")
 
 

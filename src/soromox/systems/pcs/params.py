@@ -17,6 +17,7 @@ from soromox.systems.components import ContinuumLinkParams
 from soromox.systems.params import (
     BaseContinuumSoftRobotParams,
     BaseSoftRobotParams,
+    _as_eager_numpy,
 )
 
 
@@ -209,16 +210,16 @@ class ISupportParams(PCSParams):
                 areas, segment lengths, or chamber azimuths are invalid.
         """
         super().validate_values()
-        chamber_inner_radius = jnp.asarray(self.chamber_inner_radius)
-        chamber_outer_radius = jnp.asarray(self.chamber_outer_radius)
+        chamber_inner_radius = _as_eager_numpy(self.chamber_inner_radius)
+        chamber_outer_radius = _as_eager_numpy(self.chamber_outer_radius)
         if not bool(
-            jnp.all(
-                jnp.isfinite(chamber_inner_radius) & jnp.isfinite(chamber_outer_radius)
+            np.all(
+                np.isfinite(chamber_inner_radius) & np.isfinite(chamber_outer_radius)
             )
         ):
             raise ValueError("chamber radii entries must be finite")
         if not bool(
-            jnp.all(
+            np.all(
                 (chamber_inner_radius >= 0.0)
                 & (chamber_outer_radius > chamber_inner_radius)
             )
@@ -229,15 +230,15 @@ class ISupportParams(PCSParams):
             )
 
         if self.chamber_effective_pressure_area is not None:
-            effective_area = jnp.asarray(self.chamber_effective_pressure_area)
-            if not bool(jnp.all(jnp.isfinite(effective_area) & (effective_area > 0.0))):
+            effective_area = _as_eager_numpy(self.chamber_effective_pressure_area)
+            if not bool(np.all(np.isfinite(effective_area) & (effective_area > 0.0))):
                 raise ValueError(
                     "chamber_effective_pressure_area entries must be finite and positive"
                 )
 
         if self.chamber_azimuth_angles is not None:
             angles = jnp.asarray(self.chamber_azimuth_angles)
-            if not bool(jnp.all(jnp.isfinite(angles))):
+            if not np.isfinite(_as_eager_numpy(angles)).all():
                 raise ValueError("chamber_azimuth_angles entries must be finite")
             wrapped = jnp.mod(angles, 2.0 * jnp.pi)
             ordered = jnp.sort(wrapped, axis=-1)

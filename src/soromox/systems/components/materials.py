@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
-from soromox.systems.params import BaseSystemParams
+from soromox.systems.params import BaseSystemParams, _as_eager_numpy
 
 __all__ = ["IsotropicMaterialParams", "shear_modulus_from_poisson_ratio"]
 
@@ -135,14 +136,14 @@ class IsotropicMaterialParams(BaseSystemParams):
             field_value = getattr(self, name)
             if field_value is None:
                 continue
-            value = jnp.asarray(field_value)
-            finite = bool(jnp.all(jnp.isfinite(value)))
+            value = _as_eager_numpy(field_value)
+            finite = bool(np.all(np.isfinite(value)))
             if name == "material_damping_coefficient":
-                valid_domain = bool(jnp.all(value >= 0.0))
+                valid_domain = bool(np.all(value >= 0.0))
             elif name == "poisson_ratio":
-                valid_domain = bool(jnp.all((value > -1.0) & (value < 0.5)))
+                valid_domain = bool(np.all((value > -1.0) & (value < 0.5)))
             else:
-                valid_domain = bool(jnp.all(value > 0.0))
+                valid_domain = bool(np.all(value > 0.0))
             if not finite:
                 raise ValueError(f"{name} must contain only finite values.")
             if not valid_domain:

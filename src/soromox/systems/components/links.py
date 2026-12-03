@@ -5,9 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
-from soromox.systems.params import BaseSystemParams
+from soromox.systems.params import BaseSystemParams, _as_eager_numpy
 
 from .cross_sections import (
     CrossSectionGeometry,
@@ -24,24 +25,39 @@ __all__ = ["ContinuumLinkParams", "LinkSpec"]
 
 
 def _validate_symmetric(name: str, value: Array) -> None:
-    finite = bool(jnp.all(jnp.isfinite(value)))
-    symmetric = bool(jnp.allclose(value, jnp.swapaxes(value, -1, -2)))
-    if not finite:
+    """Check concrete matrices on the host without compiling validation kernels.
+
+    Args:
+        name: Parameter name used in validation errors.
+        value: Eager array of matrices with square trailing dimensions.
+
+    Returns:
+        None. Raises ValueError for nonfinite or asymmetric entries.
+    """
+    array = _as_eager_numpy(value)
+    if not np.isfinite(array).all():
         raise ValueError(f"{name} must contain only finite values.")
-    if not symmetric:
+    if not np.allclose(array, np.swapaxes(array, -1, -2), rtol=1e-5, atol=1e-8):
         raise ValueError(f"{name} must be symmetric in its trailing dimensions.")
 
 
 def _validate_finite_domain(
     name: str, value: Array | float, *, strictly_positive: bool = False
 ) -> None:
-    """Validate eager numeric values."""
-    array = jnp.asarray(value)
-    finite = bool(jnp.all(jnp.isfinite(array)))
-    positive = bool(jnp.all(array > 0.0)) if strictly_positive else True
-    if not finite:
+    """Validate concrete numeric values on the host.
+
+    Args:
+        name: Parameter name used in validation errors.
+        value: Eager array or scalar to validate.
+        strictly_positive: Whether every value must be greater than zero.
+
+    Returns:
+        None. Raises ValueError for nonfinite values or a violated domain.
+    """
+    array = _as_eager_numpy(value)
+    if not np.isfinite(array).all():
         raise ValueError(f"{name} must contain only finite values.")
-    if not positive:
+    if strictly_positive and not (array > 0.0).all():
         raise ValueError(f"{name} must be strictly positive.")
 
 
@@ -319,14 +335,14 @@ class LinkSpec:
         _validate_finite_domain("length", self.length, strictly_positive=True)
         _validate_finite_domain("density", self.density, strictly_positive=True)
         _validate_finite_domain("reference_strain", self.reference_strain)
-        reference_strain = jnp.asarray(self.reference_strain)
+        reference_strain = _as_eager_numpy(self.reference_strain)
         if reference_strain.ndim != 1 or reference_strain.size < 1:
             raise ValueError(
                 "reference_strain must be a nonempty one-dimensional array."
             )
         _validate_finite_domain(
             "cross_section_coefficients",
-            jnp.asarray(self.cross_section_coefficients),
+            self.cross_section_coefficients,
             strictly_positive=True,
         )
         material_stiffness = any(
@@ -369,9 +385,9 @@ class LinkSpec:
         if self.poisson_ratio is not None:
             _validate_finite_domain("poisson_ratio", self.poisson_ratio)
             valid_poisson_ratio = bool(
-                jnp.all(
-                    (jnp.asarray(self.poisson_ratio) > -1.0)
-                    & (jnp.asarray(self.poisson_ratio) < 0.5)
+                np.all(
+                    (_as_eager_numpy(self.poisson_ratio) > -1.0)
+                    & (_as_eager_numpy(self.poisson_ratio) < 0.5)
                 )
             )
             if not valid_poisson_ratio:
@@ -383,7 +399,7 @@ class LinkSpec:
                 "material_damping_coefficient", self.material_damping_coefficient
             )
             nonnegative_damping = bool(
-                jnp.all(jnp.asarray(self.material_damping_coefficient) >= 0.0)
+                np.all(_as_eager_numpy(self.material_damping_coefficient) >= 0.0)
             )
             if not nonnegative_damping:
                 raise ValueError("material_damping_coefficient must be nonnegative.")

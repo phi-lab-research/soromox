@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from soromox.systems.params import BaseSystemParams, _contains_tracer
+from soromox.systems.params import BaseSystemParams, _as_eager_numpy, _contains_tracer
 from soromox.utils.geometry.poses import transform_point
 
 from ._geometry import span_entry_position
@@ -89,7 +89,8 @@ class CircularLumenParams(BaseSystemParams):
         Returns:
             result (None): ``None``. Invalid concrete geometry raises ValueError.
         """
-        if not bool(jnp.all(jnp.isfinite(self.inner_radius) & (self.inner_radius > 0))):
+        radius = _as_eager_numpy(self.inner_radius)
+        if not np.all(np.isfinite(radius) & (radius > 0)):
             raise ValueError("Lumen radii must be finite and positive.")
 
     def _normalize_replacement(self, name, value):

@@ -34,6 +34,11 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
+- Eager validation of links, materials, pneumatic chambers, helicoidal
+  backbones, tendon routing, friction and poses uses host array checks to avoid
+  small JAX compilations. Input dtypes follow JAX's normalization policy, and
+  JIT/autodiff parameter updates retain their existing structure checks
+  ([PR #270](https://github.com/phi-lab-research/soromox/pull/270)).
 - GVS `with_params()` preserves the explicit array types used by fresh
   construction, avoiding extra JAX compilation when fresh and updated models
   share geometry calculations
