@@ -179,15 +179,24 @@ class GVSParams(BaseSoftRobotParams):
                 )
 
     def validate_value_compatibility(self, structure: GVSStructure) -> None:
-        """Validate eager geometry values against the static GVS layout."""
+        """Validate concrete geometry values against the static GVS layout.
+
+        Args:
+            structure: Static segment geometry and profile layout.
+
+        Returns:
+            None. Raises ValueError for nonpositive active dimensions or
+            hollow profiles without a positive cavity at either endpoint.
+        """
         from soromox.systems.components.cross_sections import (
             evaluate_section_dimensions,
         )
 
+        coefficients = np.asarray(self.link.cross_section.coefficients)
         for index, segment in enumerate(structure.segments):
             count = sum(segment.link.cross_section_profile_parameter_counts)
-            active_coefficients = self.link.cross_section.coefficients[index, :count]
-            if not bool(jnp.all(active_coefficients > 0.0)):
+            active_coefficients = coefficients[index, :count]
+            if not bool(np.all(active_coefficients > 0.0)):
                 raise ValueError(
                     "Active cross-section coefficients must be strictly positive "
                     f"for GVS segment {index}."

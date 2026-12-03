@@ -7,6 +7,7 @@ from enum import IntEnum
 from typing import Literal
 
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from soromox.systems.params import BaseSystemParams
@@ -52,8 +53,8 @@ class LinearProfile:
             ValueError: If either endpoint is non-finite or not strictly
                 positive.
         """
-        values = jnp.asarray([self.base, self.tip])
-        valid = bool(jnp.all(jnp.isfinite(values) & (values > 0.0)))
+        values = np.asarray([self.base, self.tip])
+        valid = bool(np.all(np.isfinite(values) & (values > 0.0)))
         if not valid:
             raise ValueError(
                 "LinearProfile base and tip must be finite and strictly positive."
@@ -107,12 +108,17 @@ class CrossSectionParams(BaseSystemParams):
             raise ValueError("cross-section coefficients must be non-empty.")
 
     def validate_values(self) -> None:
-        """Validate eager cross-section coefficient values."""
-        coefficients = jnp.asarray(self.coefficients)
+        """Validate concrete coefficient domains without JAX compilation.
+
+        Returns:
+            None. Raises ValueError for nonfinite or negative coefficients,
+            or for links with no positive section dimension.
+        """
+        coefficients = np.asarray(self.coefficients)
         finite_and_nonnegative = bool(
-            jnp.all(jnp.isfinite(coefficients) & (coefficients >= 0.0))
+            np.all(np.isfinite(coefficients) & (coefficients >= 0.0))
         )
-        positive_per_link = bool(jnp.all(jnp.any(coefficients > 0.0, axis=1)))
+        positive_per_link = bool(np.all(np.any(coefficients > 0.0, axis=1)))
         if not finite_and_nonnegative:
             raise ValueError(
                 "cross-section coefficients must be finite and nonnegative."

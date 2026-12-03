@@ -34,6 +34,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
+- Eager link and cross-section validation uses host array checks, avoiding JAX
+  compilation for finite-value, positivity, and symmetry checks during model
+  construction. Transformed parameter updates retain their tracer-safe checks.
 - GVS `with_params()` preserves the explicit array types used by fresh
   construction, avoiding extra JAX compilation when fresh and updated models
   share geometry calculations
