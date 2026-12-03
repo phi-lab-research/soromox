@@ -12,7 +12,8 @@ from dataclasses import fields
 from typing import Any, ClassVar, final
 
 import equinox as eqx
-from jax import Array, core, ensure_compile_time_eval, tree_util
+import numpy as np
+from jax import Array, core, dtypes, ensure_compile_time_eval, tree_util
 from jax import numpy as jnp
 
 DEFAULT_GRAVITY_MAGNITUDE = 9.81
@@ -23,14 +24,47 @@ def _contains_tracer(tree: Any) -> bool:
     return any(isinstance(leaf, core.Tracer) for leaf in tree_util.tree_leaves(tree))
 
 
+def _as_eager_numpy(value: Any) -> np.ndarray:
+    """Read concrete values using JAX's input dtype normalization.
+
+    Args:
+        value: Concrete array, scalar, or sequence accepted by ``jnp.asarray``.
+            Callers must exclude tracers before entering eager value checks.
+
+    Returns:
+        NumPy array with the dtype selected by JAX, including its X64 policy.
+        Device values are synchronized and transferred to the host as needed.
+        The original parameter and its placement are not modified.
+    """
+    if isinstance(value, Array) and value.dtype == dtypes.canonicalize_dtype(
+        value.dtype
+    ):
+        return np.asarray(value)
+    if isinstance(value, (bool, int, float, complex, np.generic, np.ndarray)):
+        array = np.asarray(value)
+        if array.dtype.kind in "biufc":
+            # Normalize host inputs without a round trip through the device.
+            return np.asarray(value, dtype=dtypes.canonicalize_dtype(array.dtype))
+    return np.asarray(jnp.asarray(value))
+
+
 def _validate_finite_array(
     name: str, value: Array, expected_shape: tuple[int, ...]
 ) -> Array:
-    """Validate an eager array's shape and finite values."""
+    """Validate an eager array's shape and finite values.
+
+    Args:
+        name: Parameter name used in errors.
+        value: Concrete input accepted by JAX.
+        expected_shape: Required array shape.
+
+    Returns:
+        JAX array with the original normalization and placement semantics.
+    """
     array = jnp.asarray(value)
     if array.shape != expected_shape:
         raise ValueError(f"{name} must have shape {expected_shape}, got {array.shape}.")
-    if not bool(jnp.isfinite(array).all()):
+    if not np.isfinite(_as_eager_numpy(array)).all():
         raise ValueError(f"{name} must contain only finite values.")
     return array
 

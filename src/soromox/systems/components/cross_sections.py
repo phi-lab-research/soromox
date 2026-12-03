@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from soromox.systems.params import BaseSystemParams
+from soromox.systems.params import BaseSystemParams, _as_eager_numpy
 
 __all__ = [
     "CrossSectionGeometry",
@@ -53,7 +53,7 @@ class LinearProfile:
             ValueError: If either endpoint is non-finite or not strictly
                 positive.
         """
-        values = np.asarray([self.base, self.tip])
+        values = _as_eager_numpy([self.base, self.tip])
         valid = bool(np.all(np.isfinite(values) & (values > 0.0)))
         if not valid:
             raise ValueError(
@@ -114,7 +114,7 @@ class CrossSectionParams(BaseSystemParams):
             None. Raises ValueError for nonfinite or negative coefficients,
             or for links with no positive section dimension.
         """
-        coefficients = np.asarray(self.coefficients)
+        coefficients = _as_eager_numpy(self.coefficients)
         finite_and_nonnegative = bool(
             np.all(np.isfinite(coefficients) & (coefficients >= 0.0))
         )

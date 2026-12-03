@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from soromox.systems.params import BaseSystemParams
+from soromox.systems.params import BaseSystemParams, _as_eager_numpy
 
 from .cross_sections import (
     CrossSectionGeometry,
@@ -34,7 +34,7 @@ def _validate_symmetric(name: str, value: Array) -> None:
     Returns:
         None. Raises ValueError for nonfinite or asymmetric entries.
     """
-    array = np.asarray(value)
+    array = _as_eager_numpy(value)
     if not np.isfinite(array).all():
         raise ValueError(f"{name} must contain only finite values.")
     if not np.allclose(array, np.swapaxes(array, -1, -2), rtol=1e-5, atol=1e-8):
@@ -54,7 +54,7 @@ def _validate_finite_domain(
     Returns:
         None. Raises ValueError for nonfinite values or a violated domain.
     """
-    array = np.asarray(value)
+    array = _as_eager_numpy(value)
     if not np.isfinite(array).all():
         raise ValueError(f"{name} must contain only finite values.")
     if strictly_positive and not (array > 0.0).all():
@@ -335,7 +335,7 @@ class LinkSpec:
         _validate_finite_domain("length", self.length, strictly_positive=True)
         _validate_finite_domain("density", self.density, strictly_positive=True)
         _validate_finite_domain("reference_strain", self.reference_strain)
-        reference_strain = np.asarray(self.reference_strain)
+        reference_strain = _as_eager_numpy(self.reference_strain)
         if reference_strain.ndim != 1 or reference_strain.size < 1:
             raise ValueError(
                 "reference_strain must be a nonempty one-dimensional array."
@@ -386,8 +386,8 @@ class LinkSpec:
             _validate_finite_domain("poisson_ratio", self.poisson_ratio)
             valid_poisson_ratio = bool(
                 np.all(
-                    (np.asarray(self.poisson_ratio) > -1.0)
-                    & (np.asarray(self.poisson_ratio) < 0.5)
+                    (_as_eager_numpy(self.poisson_ratio) > -1.0)
+                    & (_as_eager_numpy(self.poisson_ratio) < 0.5)
                 )
             )
             if not valid_poisson_ratio:
@@ -399,7 +399,7 @@ class LinkSpec:
                 "material_damping_coefficient", self.material_damping_coefficient
             )
             nonnegative_damping = bool(
-                np.all(np.asarray(self.material_damping_coefficient) >= 0.0)
+                np.all(_as_eager_numpy(self.material_damping_coefficient) >= 0.0)
             )
             if not nonnegative_damping:
                 raise ValueError("material_damping_coefficient must be nonnegative.")

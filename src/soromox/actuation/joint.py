@@ -5,10 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import equinox as eqx
+import numpy as np
 from jax import Array
 from jax import numpy as jnp
 
-from soromox.systems.params import BaseSystemParams
+from soromox.systems.params import BaseSystemParams, _as_eager_numpy
 
 if TYPE_CHECKING:
     from soromox.systems.soft_robot import SoftRobot
@@ -45,18 +46,28 @@ def _validate_tendon_routing_structure(matrix: Array, num_dofs: int, name: str) 
 
 
 def _validate_tendon_routing_values(matrix: Array, num_dofs: int, name: str) -> None:
-    """Validate concrete articulated tendon routing values."""
+    """Validate concrete articulated tendon routing values.
+
+    Args:
+        matrix: Routing coefficients with one row per tendon.
+        num_dofs: Number of joint columns.
+        name: Parameter name used in errors.
+
+    Returns:
+        None. Rejects dependent rows and routes that skip an intermediate joint.
+    """
     matrix = jnp.asarray(matrix)
     count = matrix.shape[0]
     if count > 0 and int(jnp.linalg.matrix_rank(matrix)) != count:
         raise ValueError(f"{name} must be full row rank.")
-    zero_mask = matrix == 0
-    column_indices = jnp.arange(num_dofs)[None, :]
-    first_zero = jnp.where(
-        jnp.any(zero_mask, axis=1), jnp.argmax(zero_mask, axis=1), num_dofs
+    values = _as_eager_numpy(matrix)
+    zero_mask = values == 0
+    column_indices = np.arange(num_dofs)[None, :]
+    first_zero = np.where(
+        np.any(zero_mask, axis=1), np.argmax(zero_mask, axis=1), num_dofs
     )
     after_first_zero = column_indices >= first_zero[:, None]
-    if not bool(jnp.all(jnp.where(after_first_zero, matrix == 0, True))):
+    if not np.all(np.where(after_first_zero, zero_mask, True)):
         raise ValueError(
             f"Tendons cannot skip joints in {name}; after the first zero in each "
             "row, all remaining entries must be zero."
@@ -224,8 +235,15 @@ class AffineGeneralizedCoordinateActuatorParams(BaseSystemParams):
                 raise ValueError(f"{name} must have shape ({count},).")
 
     def validate_values(self) -> None:
+        """Validate concrete transmission parameters and ordered bounds.
+
+        Returns:
+            None. Raises ValueError when a lower bound exceeds its upper bound.
+        """
         self.transmission.validate_values()
-        if not bool(jnp.all(self.lower_bounds <= self.upper_bounds)):
+        if not np.all(
+            _as_eager_numpy(self.lower_bounds) <= _as_eager_numpy(self.upper_bounds)
+        ):
             raise ValueError("lower_bounds must not exceed upper_bounds.")
 
 

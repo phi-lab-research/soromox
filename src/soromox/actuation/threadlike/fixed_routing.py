@@ -6,10 +6,11 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import equinox as eqx
+import numpy as np
 from jax import Array, vmap
 from jax import numpy as jnp
 
-from soromox.systems.params import BaseSystemParams
+from soromox.systems.params import BaseSystemParams, _as_eager_numpy
 
 if TYPE_CHECKING:
     from soromox.systems.soft_robot import SoftRobot
@@ -246,15 +247,19 @@ class LinearThreadlikeRoutingParams(BaseThreadlikeRoutingParams):
                 )
 
     def validate_values(self) -> None:
-        """Validate eager linear-routing values."""
-        intercept = jnp.asarray(self.intercept)
-        slope = jnp.asarray(self.slope)
-        if bool(jnp.any(intercept[:, 0] != 0.0)):
+        """Validate eager linear-routing values.
+
+        Returns:
+            None. Raises ValueError for nonzero longitudinal route components.
+        """
+        intercept = _as_eager_numpy(self.intercept)
+        slope = _as_eager_numpy(self.slope)
+        if bool(np.any(intercept[:, 0] != 0.0)):
             raise ValueError(
                 "intercept local-x components must be zero because the backbone "
                 "is aligned with the local x-axis."
             )
-        if bool(jnp.any(slope[:, 0] != 0.0)):
+        if bool(np.any(slope[:, 0] != 0.0)):
             raise ValueError(
                 "slope local-x components must be zero because the backbone is "
                 "aligned with the local x-axis."

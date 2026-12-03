@@ -23,6 +23,7 @@ from soromox.systems.components import (
 from soromox.systems.params import (
     BaseSoftRobotParams,
     BaseSystemParams,
+    _as_eager_numpy,
     _contains_tracer,
 )
 
@@ -367,16 +368,18 @@ class HelicoidalBackboneParams(BaseSystemParams):
             raise ValueError("admissible_strains must be a tuple of six booleans.")
 
     def validate_values(self) -> None:
+        """Check concrete endpoint stiffnesses and damping times.
+
+        Returns:
+            None. Rejects nonfinite values, nonpositive stiffness or negative
+            damping time constants.
+        """
         for name in ("stiffness_base", "stiffness_tip"):
-            values = getattr(self, name)
-            if not bool(jnp.all(jnp.isfinite(values) & (values > 0))):
+            values = _as_eager_numpy(getattr(self, name))
+            if not np.all(np.isfinite(values) & (values > 0)):
                 raise ValueError(f"{name} must be finite and positive.")
-        if not bool(
-            jnp.all(
-                jnp.isfinite(self.damping_time_constant)
-                & (self.damping_time_constant >= 0)
-            )
-        ):
+        damping_time = _as_eager_numpy(self.damping_time_constant)
+        if not np.all(np.isfinite(damping_time) & (damping_time >= 0)):
             raise ValueError("damping_time_constant must be finite and nonnegative.")
 
 
