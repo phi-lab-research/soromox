@@ -314,6 +314,32 @@ class RodConstitutiveLaw:
             and self.transverse_shear == TransverseShearRodModel.EFFECTIVE_AREA
         )
 
+    def validate_poisson_ratio(
+        self, geometry: CrossSectionGeometry, poisson_ratio: Array | float
+    ) -> None:
+        """Validate eager Poisson ratios for laws that require them.
+
+        Args:
+            geometry: Cross-section family selecting the shear law.
+            poisson_ratio: Supplied or modulus-derived elastic Poisson ratio.
+
+        Returns:
+            None. Traced values retain the existing JIT and autodiff behavior.
+
+        Raises:
+            ValueError: If Cowper shear receives a non-finite ratio or a value
+                outside ``(-1, 0.5]``.
+        """
+        if not self.requires_poisson_ratio(geometry):
+            return
+        nu = jnp.asarray(poisson_ratio)
+        valid_nu = jnp.all(jnp.isfinite(nu) & (nu > -1) & (nu <= 0.5))
+        # Operations on a concrete closed-over array can still trace under JIT.
+        if not _contains_tracer(valid_nu) and not bool(valid_nu):
+            raise ValueError(
+                "Cowper shear requires -1 < poisson_ratio <= 0.5, including when derived from E and G."
+            )
+
     def shear_areas(
         self,
         geometry: CrossSectionGeometry,
@@ -345,12 +371,7 @@ class RodConstitutiveLaw:
                 outer, None if inner is None else jnp.asarray(inner)
             )
         nu = jnp.asarray(poisson_ratio)
-        valid_nu = jnp.all(jnp.isfinite(nu) & (nu > -1) & (nu <= 0.5))
-        # Operations on a concrete closed-over array can still trace under JIT.
-        if not _contains_tracer(valid_nu) and not bool(valid_nu):
-            raise ValueError(
-                "Cowper shear requires -1 < poisson_ratio <= 0.5, including when derived from E and G."
-            )
+        self.validate_poisson_ratio(geometry, nu)
         ratio2 = (
             0.0 if inner is None else (jnp.asarray(inner)[..., 0] / outer[..., 0]) ** 2
         )

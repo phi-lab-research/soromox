@@ -194,8 +194,8 @@ def material_operators_from_params(
 
     Raises:
         ValueError: If the parameters or structure contain incompatible profile
-            coefficients, unsupported cross-section data, or invalid quadrature
-            configuration.
+            coefficients, unsupported cross-section data, invalid quadrature
+            configuration, or invalid Poisson ratios for Cowper shear.
     """
     params.validate_for_update_against_structure(structure)
     max_dof = (
@@ -203,6 +203,13 @@ def material_operators_from_params(
         if structure.max_dof is None
         else int(structure.max_dof)
     )
+    # Validate before JIT turns even eager material inputs into tracers.
+    if poisson_ratios is not None:
+        for index, segment in enumerate(structure.segments):
+            law = segment.link.constitutive_law
+            geometry = segment.link.cross_section_geometry
+            if law.requires_poisson_ratio(geometry):
+                law.validate_poisson_ratio(geometry, poisson_ratios[index])
     operators = [
         _material_operators_for_link(
             segment.link,
