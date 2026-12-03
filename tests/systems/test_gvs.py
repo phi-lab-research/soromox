@@ -707,6 +707,51 @@ def _analytic_strain_basis_values(family: str, points: onp.ndarray) -> onp.ndarr
     return 1 / onp.sqrt(1 + (4 * onp.sqrt(3) * distance) ** 2)
 
 
+def test_runtime_assembly_preserves_default_precision_with_float32_params():
+    """Keep runtime precision when stacking segments with lower-precision inputs.
+
+    Returns:
+        None. Assertions check padded arrays for fixed and revolute segments.
+    """
+    basis = StrainBasisSpec(
+        type="legendre",
+        strain_selector=[False, True, False, False, False, False],
+        basis_order=[0, 2, 0, 0, 0, 0],
+    )
+    segments = [
+        _basis_test_segment(basis, JointSpec.fixed()),
+        _basis_test_segment(basis, JointSpec.revolute(axis="z")),
+    ]
+    params, structure = GVS.params_from_segments(segments, max_dof=5)
+    params32 = jax.tree.map(
+        lambda value: (
+            value.astype(jnp.float32)
+            if jnp.issubdtype(value.dtype, jnp.floating)
+            else value
+        ),
+        params,
+    )
+    robot = GVS(params=params32, structure=structure)
+    reference = GVS(params=params, structure=structure)
+    for name in (
+        "segment_lengths",
+        "integration_points",
+        "integration_weights",
+        "mass_matrices",
+        "B_joint",
+        "B_Xs",
+        "B_Z1",
+        "B_Z2",
+        "xi_ref_joint",
+        "xi_ref_Xs",
+        "radius_params",
+    ):
+        actual = getattr(robot, name)
+        assert actual.dtype == jnp.float64
+        assert_allclose(actual, getattr(reference, name), rtol=2e-6, atol=1e-8)
+    assert_allclose(robot.dofs_per_segment, [[0, 3], [1, 3]])
+
+
 @pytest.mark.parametrize(
     "family", ["monomial", "legendre", "chebyshev", "fourier", "gaussian", "imq"]
 )
