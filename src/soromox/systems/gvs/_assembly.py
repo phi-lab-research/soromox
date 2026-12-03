@@ -141,6 +141,8 @@ def assign_gvs_runtime_arrays(
         rectangular_pairs = pairs[:2] if geometry == 1 else [zero_pair, zero_pair]
         elliptical_pairs = pairs[:2] if geometry == 2 else [zero_pair, zero_pair]
         segment_data = model._build_segment_i(
+            z1=model.Z1,
+            z2=model.Z2,
             max_dof=max_dof,
             max_num_integration_points=max_num_integration_points,
             link_structure=segment.link,
