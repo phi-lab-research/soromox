@@ -1,379 +1,262 @@
 __all__ = [
-    "joint_wrench_projection_jacobian",
     "joint_wrench_projection_jvp",
     "joint_twist_configuration_jacobian",
-    "joint_motion_subspace_with_derivatives",
+    "motion_subspace_with_derivatives",
+    "motion_subspace_wrench_jacobian",
 ]
 
 import jax.numpy as jnp
-from jax import Array, lax, vmap
+from jax import Array, vmap
 
 from soromox.utils.lie_algebra import se3
-from soromox.utils.numerics import safe_norm
-
-_THETA_SERIES_THRESHOLD = 1.0e-2
 
 
-def joint_motion_subspace_with_derivatives(
-    H,
-    B_xi,
-    xi_ref,
-    q,
+def motion_subspace_with_derivatives(
+    Magnus,
+    B_Magnus,
     qd,
     qdd,
     eps,
+    *,
+    B_Magnus_dot=None,
+    B_Magnus_ddot=None,
+    tangent_eps=None,
     q_directions=None,
-) -> tuple[Array, Array, Array, Array, Array, Array]:
+) -> tuple[Array, ...]:
+    """Return full derivative blocks for a linear or quadratic integrated twist.
+
+    ``B_Magnus = d(Magnus)/dq``, ``B_Magnus_dot = d(B_Magnus)/dt`` and
+    ``B_Magnus_ddot = d(B_Magnus)[qdd]`` have shape ``(6, local_dofs)``.
+    The increment is at most quadratic in configuration, so its Hessian is
+    constant. ``eps`` controls the pose evaluation; optional ``tangent_eps``
+    selects a separate tangent-map threshold, defaulting to ``eps``.
+
+    Returns ``g, S, Sd, deta_dq, detad_dq``, where
+    ``deta_dq = d(S@qd)/dq`` and ``detad_dq = d(S@qdd + Sd@qd)/dq``,
+    in the proximal spatial convention. The last four arrays have shape
+    ``(6, local_dofs)``. Velocities and accelerations are held fixed in
+    configuration derivatives.
+
+    Optional ``q_directions`` has shape ``(local_dofs, directions)`` and
+    contracts the last two outputs to shape ``(6, directions)``. Constant
+    bases perform this contraction inside the analytical kernel.
     """
-    Compute the joint transform, motion subspace, and derivatives.
+    tangent_eps = eps if tangent_eps is None else tangent_eps
+    if B_Magnus_dot is None and B_Magnus_ddot is None:
+        g, S, Sd, deta_dq, dS_qdd_dq, dSd_qd_dq = _integrated_twist_derivative_blocks(
+            Magnus,
+            B_Magnus,
+            B_Magnus @ qd,
+            B_Magnus @ qdd,
+            tangent_eps,
+            q_directions,
+            pose_eps=eps,
+        )
+        detad_dq = dS_qdd_dq + dSd_qd_dq
+        return g, S, Sd, deta_dq, detad_dq
+    B_Magnus_dot = jnp.zeros_like(B_Magnus) if B_Magnus_dot is None else B_Magnus_dot
+    B_Magnus_ddot = jnp.zeros_like(B_Magnus) if B_Magnus_ddot is None else B_Magnus_ddot
+    eye = jnp.eye(6, dtype=Magnus.dtype)
+    Magnusd = B_Magnus @ qd
+    Magnusdd = B_Magnus @ qdd + B_Magnus_dot @ qd
+    g, T, Td, deta_dMagnus, dT_Magnusdd_dMagnus, dTd_Magnusd_dMagnus = (
+        _integrated_twist_derivative_blocks(
+            Magnus,
+            eye,
+            Magnusd,
+            Magnusdd,
+            tangent_eps,
+            pose_eps=eps,
+        )
+    )
+    S = T @ B_Magnus
+    Sd = Td @ B_Magnus + T @ B_Magnus_dot
+    deta_dq = deta_dMagnus @ B_Magnus + T @ B_Magnus_dot
+    detad_dq = (
+        (dT_Magnusdd_dMagnus + dTd_Magnusd_dMagnus) @ B_Magnus
+        + (Td + deta_dMagnus) @ B_Magnus_dot
+        + T @ B_Magnus_ddot
+    )
+    if q_directions is not None:
+        deta_dq = deta_dq @ q_directions
+        detad_dq = detad_dq @ q_directions
+    return g, S, Sd, deta_dq, detad_dq
 
-    This helper evaluates the constant-strain soft-joint motion subspace over
-    an interval of arclength "H". The strain field is assumed constant over
-    the interval and parameterized as "xi = B_xi @ q + xi_ref". The returned
-    matrices are expressed in the local body-frame convention used by the PCS
-    kinematic recursions.
 
-    Args:
-        H: Scalar interval length or local arclength over which the constant
-            strain is integrated.
-        B_xi: Strain basis matrix with shape "(6, num_dofs)".
-        xi_ref: Reference strain vector with shape "(6,)".
-        q: Generalized coordinates with shape "(num_dofs,)".
-        qd: Generalized velocities with shape "(num_dofs,)".
-        qdd: Generalized accelerations with shape "(num_dofs,)".
-        eps: Small positive tolerance used to avoid singular divisions. The
-            small-angle formulas switch branches at a fixed ``1e-2`` threshold.
-        q_directions: Optional configuration directions with shape
-            ``(num_dofs, num_directions)``. When provided, the three
-            configuration derivatives are applied to these directions inside
-            their analytical series instead of being materialized in full.
+def motion_subspace_wrench_jacobian(
+    Magnus, B_Magnus, wrench, eps, *, Magnus_hessian_factors=None
+) -> Array:
+    """Differentiate ``(T(Magnus) @ B_Magnus).T @ wrench`` as a full block.
 
-    Returns:
-        A tuple "(g, S, Sd, dSdq_qd, dSdq_qdd, dSddq_qd)".
-
-        - g: Transformation matrix over the interval, shape "(4, 4)".
-        - S: Joint motion subspace over the interval, shape "(6, num_dofs)".
-        - Sd: Time derivative of S induced by qd, shape "(6, num_dofs)".
-        - dSdq_qd: Jacobian of ``S(q) @ qd`` with respect to ``q``.
-        - dSdq_qdd: Jacobian of ``S(q) @ qdd`` with respect to ``q``.
-        - dSddq_qd: Jacobian of ``Sd(q, qd) @ qd`` with respect to ``q``.
-
-        The derivative shapes are ``(6, num_dofs)`` when ``q_directions`` is
-        omitted and ``(6, num_directions)`` otherwise.
+    ``B_Magnus`` has shape ``(6, local_dofs)``. For a constant basis, omit
+    ``Magnus_hessian_factors``. For a quadratic Magnus increment, supply
+    ``(comm_coeff, B_Z1, B_Z2)``; the coefficient includes physical
+    cell length squared. These factors contract the Hessian without forming
+    a rank-three tensor. The wrench ``wrench`` is fixed in the proximal frame.
     """
-
-    I_theta = jnp.diag(jnp.array([1, 1, 1, 0, 0, 0]))
-    xi = B_xi @ q + xi_ref
-    Omega = H * xi
-    Z = H * B_xi
-    Omegad = Z @ qd
-
-    k = Omega[:3]
-    kd = Omegad[:3]
-    rotation_norm = safe_norm(Omega[:3])
-    theta = jnp.maximum(rotation_norm, eps)
-    thetad = (kd @ k) / theta
-
-    Omegahat = se3.hat(Omega)
-    Omegahatp2 = Omegahat @ Omegahat
-    Omegahatp3 = Omegahatp2 @ Omegahat
-
-    adjOmega = se3.small_adjoint(Omega)
-    adjOmegap2 = adjOmega @ adjOmega
-    adjOmegap3 = adjOmegap2 @ adjOmega
-    adjOmegap4 = adjOmegap3 @ adjOmega
-    adjOmegap = jnp.stack((adjOmega, adjOmegap2, adjOmegap3, adjOmegap4))
-
-    adjOmegad = se3.small_adjoint(Omegad)
-    adjOmegap2d = adjOmegad @ adjOmega + adjOmega @ adjOmegad
-    adjOmegap3d = adjOmegap2d @ adjOmega + adjOmegap2 @ adjOmegad
-    adjOmegap4d = adjOmegap3d @ adjOmega + adjOmegap3 @ adjOmegad
-    adjOmegapd = jnp.stack((adjOmegad, adjOmegap2d, adjOmegap3d, adjOmegap4d))
-
-    def _g_series_branch() -> tuple[Array, Array, Array, Array, Array, Array]:
-        # Keep the transform identical to the stable implementation used by
-        # the main PCS kinematics while using the small-angle derivative
-        # coefficients below.
-        g = se3.exp(Omega, eps=eps)
-        f = jnp.array([1 / 2, 1 / 6, 1 / 24, 1 / 120])
-        fd = jnp.zeros((4,))
-        fdd = jnp.zeros((4,))
-
-        T = (
-            jnp.eye(6)
-            + f[0] * adjOmegap[0]
-            + f[1] * adjOmegap[1]
-            + f[2] * adjOmegap[2]
-            + f[3] * adjOmegap[3]
-        )
-
-        Td = (
-            f[0] * adjOmegapd[0]
-            + f[1] * adjOmegapd[1]
-            + f[2] * adjOmegapd[2]
-            + f[3] * adjOmegapd[3]
-        )
-
-        return (f, fd, fdd, g, T, Td)
-
-    def _g_general_branch(
-        theta: Array,
-    ) -> tuple[Array, Array, Array, Array, Array, Array]:
-        tp2 = theta * theta
-        tp3 = tp2 * theta
-        tp4 = tp3 * theta
-        tp5 = tp4 * theta
-        tp6 = tp5 * theta
-        tp7 = tp6 * theta
-        costheta = jnp.cos(theta)
-        sintheta = jnp.sin(theta)
-
-        t1 = theta * sintheta
-        t2 = theta * costheta
-        t3 = -8 + (8 - tp2) * costheta + 5 * t1
-        t4 = -8 * theta + (15 - tp2) * sintheta - 7 * t2
-        t3d = 5 * sintheta + sintheta * (tp2 - 8) + 3 * theta * costheta
-        t4d = -8 + 5 * theta * sintheta + (15 - tp2) * costheta - 7 * costheta
-
-        f = jnp.stack(
-            (
-                (4 - 4 * costheta - t1) / (2 * tp2),
-                (4 * theta - 5 * sintheta + t2) / (2 * tp3),
-                (2 - 2 * costheta - t1) / (2 * tp4),
-                (2 * theta - 3 * sintheta + t2) / (2 * tp5),
-            )
-        )
-
-        fd = jnp.stack(
-            (
-                t3 / (2 * tp3),
-                t4 / (2 * tp4),
-                t3 / (2 * tp5),
-                t4 / (2 * tp6),
-            )
-        )
-
-        fdd = jnp.stack(
-            (
-                (theta * t3d - 3 * t3) / (2 * tp4),
-                (theta * t4d - 4 * t4) / (2 * tp5),
-                (theta * t3d - 5 * t3) / (2 * tp6),
-                (theta * t4d - 6 * t4) / (2 * tp7),
-            )
-        )
-
-        g = (
-            jnp.eye(4)
-            + Omegahat
-            + ((1 - costheta) / tp2) * Omegahatp2
-            + ((theta - sintheta) / tp3) * Omegahatp3
-        )
-
-        T = (
-            jnp.eye(6)
-            + f[0] * adjOmegap[0]
-            + f[1] * adjOmegap[1]
-            + f[2] * adjOmegap[2]
-            + f[3] * adjOmegap[3]
-        )
-
-        Td = (
-            fd[0] * thetad * adjOmegap[0]
-            + f[0] * adjOmegapd[0]
-            + fd[1] * thetad * adjOmegap[1]
-            + f[1] * adjOmegapd[1]
-            + fd[2] * thetad * adjOmegap[2]
-            + f[2] * adjOmegapd[2]
-            + fd[3] * thetad * adjOmegap[3]
-            + f[3] * adjOmegapd[3]
-        )
-
-        return (f, fd, fdd, g, T, Td)
-
-    f, fd, fdd, g, T, Td = lax.cond(
-        rotation_norm <= _THETA_SERIES_THRESHOLD,
-        lambda _: _g_series_branch(),
-        lambda _: _g_general_branch(theta),
-        operand=None,
+    wrench_jacobian = _integrated_wrench_projection_jacobian(
+        Magnus, B_Magnus, wrench, eps
+    )
+    if Magnus_hessian_factors is None:
+        return wrench_jacobian
+    comm_coeff, B_Z1, B_Z2 = Magnus_hessian_factors
+    tangent_wrench = se3.left_jacobian(Magnus, eps=eps).T @ wrench
+    wrench_basis_jacobian = B_Z1.T @ se3.coadjoint_bar(tangent_wrench) @ B_Z2
+    return wrench_jacobian + comm_coeff * (
+        wrench_basis_jacobian + wrench_basis_jacobian.T
     )
 
-    S = T @ Z
-    Sd = Td @ Z
-    Zqdd = Z @ qdd
-    Z_derivative = Z if q_directions is None else Z @ q_directions
+
+def _integrated_twist_derivative_blocks(
+    Magnus, B_Magnus, Magnusd, Magnusdd, eps, q_directions=None, *, pose_eps=None
+) -> tuple[Array, ...]:
+    """Shared closed-form blocks for a twist and arbitrary coordinate map.
+
+    PCS supplies its constant strain map directly; the variable-basis helper
+    uses twist-space blocks and applies the basis chain rule. Optional
+    contracted configuration directions retain the existing PCS fast path.
+    """
+
+    # Coefficient derivatives are with respect to x = ||Magnus[:3]||**2.
+    # Using x avoids divisions by the rotation angle, including at zero.
+    angle_sq = jnp.dot(Magnus[:3], Magnus[:3])
+    angle_sq_rate = 2.0 * jnp.dot(Magnus[:3], Magnusd[:3])
+    coefficients, coefficient_x_derivatives, coefficient_x_second_derivatives = (
+        se3._left_jacobian_coefficients_with_x_derivatives(angle_sq, eps)
+    )
+
+    ad_Magnus = se3.small_adjoint(Magnus)
+    ad_Magnus_p2 = ad_Magnus @ ad_Magnus
+    ad_Magnus_p3 = ad_Magnus_p2 @ ad_Magnus
+    ad_Magnus_p4 = ad_Magnus_p3 @ ad_Magnus
+    ad_Magnus_p = jnp.stack((ad_Magnus, ad_Magnus_p2, ad_Magnus_p3, ad_Magnus_p4))
+
+    ad_Magnusd = se3.small_adjoint(Magnusd)
+    ad_Magnus_p2d = ad_Magnusd @ ad_Magnus + ad_Magnus @ ad_Magnusd
+    ad_Magnus_p3d = ad_Magnus_p2d @ ad_Magnus + ad_Magnus_p2 @ ad_Magnusd
+    ad_Magnus_p4d = ad_Magnus_p3d @ ad_Magnus + ad_Magnus_p3 @ ad_Magnusd
+    ad_Magnus_pd = jnp.stack((ad_Magnusd, ad_Magnus_p2d, ad_Magnus_p3d, ad_Magnus_p4d))
+
+    identity = jnp.eye(6, dtype=Magnus.dtype)
+    g = se3.exp(Magnus, eps=eps if pose_eps is None else pose_eps)
+    T = identity + sum(coefficients[r] * ad_Magnus_p[r] for r in range(4))
+    Td = sum(
+        coefficient_x_derivatives[r] * angle_sq_rate * ad_Magnus_p[r]
+        + coefficients[r] * ad_Magnus_pd[r]
+        for r in range(4)
+    )
+    S = T @ B_Magnus
+    Sd = Td @ B_Magnus
+    Z_derivative = B_Magnus if q_directions is None else B_Magnus @ q_directions
+    angle_sq_directions = 2.0 * (Magnus[:3] @ Z_derivative[:3])
+    angle_sq_rate_directions = 2.0 * (Magnusd[:3] @ Z_derivative[:3])
 
     def _adjoint_power_or_eye(k: int) -> Array:
-        return jnp.eye(6) if k < 0 else adjOmegap[k]
+        return identity if k < 0 else ad_Magnus_p[k]
 
     def _sum_terms(terms) -> Array:
         return jnp.sum(jnp.stack(terms), axis=0)
 
-    def _S_series_branch() -> tuple[Array, Array, Array]:
-        dSdq_qd_terms = []
-        dSdq_qdd_terms = []
-        dSddq_qd_terms = []
-        for r in range(4):
-            for u in range(1, r + 2):
-                adjOmegap1 = _adjoint_power_or_eye(u - 2)
-                adjOmegap2 = _adjoint_power_or_eye(r - u)
+    dSdq_qd_terms = []
+    dSdq_qdd_terms = []
+    dSddq_qd_terms = []
+    for r in range(4):
+        adjr = ad_Magnus_p[r]
+        adjrd = ad_Magnus_pd[r]
 
-                dSdq_qd_terms.append(
-                    -f[r]
-                    * (
-                        adjOmegap1
-                        @ se3.small_adjoint(adjOmegap2 @ Omegad)
-                        @ Z_derivative
-                    )
-                )
-                dSdq_qdd_terms.append(
-                    -f[r]
-                    * (adjOmegap1 @ se3.small_adjoint(adjOmegap2 @ Zqdd) @ Z_derivative)
-                )
-
-                for p in range(1, u):
-                    adjOmegap3 = _adjoint_power_or_eye(p - 2)
-                    adjOmegap4 = _adjoint_power_or_eye(u - p - 2)
-
-                    dSddq_qd_terms.append(
-                        -f[r]
-                        * (
-                            adjOmegap3
-                            @ se3.small_adjoint(
-                                adjOmegap4 @ adjOmegapd[0] @ adjOmegap2 @ Omegad
-                            )
-                            @ Z_derivative
-                        )
-                    )
-
-                for p in range(1, r - u + 2):
-                    adjOmegap3 = _adjoint_power_or_eye(p - 2)
-                    adjOmegap4 = _adjoint_power_or_eye(r - u - p)
-
-                    dSddq_qd_terms.append(
-                        -f[r]
-                        * (
-                            adjOmegap1
-                            @ adjOmegapd[0]
-                            @ adjOmegap3
-                            @ se3.small_adjoint(adjOmegap4 @ Omegad)
-                            @ Z_derivative
-                        )
-                    )
-        return (
-            _sum_terms(dSdq_qd_terms),
-            _sum_terms(dSdq_qdd_terms),
-            _sum_terms(dSddq_qd_terms),
+        dSdq_qd_terms.append(
+            coefficient_x_derivatives[r]
+            * jnp.outer(
+                adjr @ Magnusd,
+                angle_sq_directions,
+            )
         )
 
-    def _S_general_branch(theta: Array) -> tuple[Array, Array, Array]:
-        dSdq_qd_terms = []
-        dSdq_qdd_terms = []
-        dSddq_qd_terms = []
-        for r in range(4):
-            adjr = adjOmegap[r]
-            adjrd = adjOmegapd[r]
+        dSdq_qdd_terms.append(
+            coefficient_x_derivatives[r]
+            * jnp.outer(
+                adjr @ Magnusdd,
+                angle_sq_directions,
+            )
+        )
+
+        term1 = jnp.outer(
+            (
+                coefficient_x_second_derivatives[r] * angle_sq_rate * adjr
+                + coefficient_x_derivatives[r] * adjrd
+            )
+            @ Magnusd,
+            angle_sq_directions,
+        )
+        term2 = coefficient_x_derivatives[r] * jnp.outer(
+            adjr @ Magnusd,
+            angle_sq_rate_directions,
+        )
+
+        dSddq_qd_terms.extend([term1, term2])
+        for u in range(1, r + 2):
+            ad_Magnus_p1 = _adjoint_power_or_eye(u - 2)
+            ad_Magnus_p2 = _adjoint_power_or_eye(r - u)
 
             dSdq_qd_terms.append(
-                (1 / theta)
-                * fd[r]
-                * jnp.outer(
-                    adjr @ Omegad,
-                    Omega @ (I_theta @ Z_derivative),
+                -coefficients[r]
+                * (
+                    ad_Magnus_p1
+                    @ se3.small_adjoint(ad_Magnus_p2 @ Magnusd)
+                    @ Z_derivative
                 )
             )
-
             dSdq_qdd_terms.append(
-                (1 / theta)
-                * fd[r]
-                * jnp.outer(
-                    adjr @ Zqdd,
-                    Omega @ (I_theta @ Z_derivative),
+                -coefficients[r]
+                * (
+                    ad_Magnus_p1
+                    @ se3.small_adjoint(ad_Magnus_p2 @ Magnusdd)
+                    @ Z_derivative
+                )
+            )
+            dSddq_qd_terms.append(
+                -coefficient_x_derivatives[r]
+                * angle_sq_rate
+                * (
+                    ad_Magnus_p1
+                    @ se3.small_adjoint(ad_Magnus_p2 @ Magnusd)
+                    @ Z_derivative
                 )
             )
 
-            term1 = (1 / theta) * jnp.outer(
-                ((fdd[r] * thetad) * adjr + fd[r] * adjrd) @ Omegad,
-                Omega @ (I_theta @ Z_derivative),
-            )
+            for p in range(1, u):
+                ad_Magnus_p3 = _adjoint_power_or_eye(p - 2)
+                ad_Magnus_p4 = _adjoint_power_or_eye(u - p - 2)
 
-            term2 = (
-                (1 / theta)
-                * fd[r]
-                * jnp.outer(
-                    adjr @ Omegad,
-                    (Omegad - (thetad / theta) * Omega) @ (I_theta @ Z_derivative),
-                )
-            )
-
-            dSddq_qd_terms.extend([term1, term2])
-            for u in range(1, r + 2):
-                adjOmegap1 = _adjoint_power_or_eye(u - 2)
-                adjOmegap2 = _adjoint_power_or_eye(r - u)
-
-                dSdq_qd_terms.append(
-                    -f[r]
-                    * (
-                        adjOmegap1
-                        @ se3.small_adjoint(adjOmegap2 @ Omegad)
-                        @ Z_derivative
-                    )
-                )
-                dSdq_qdd_terms.append(
-                    -f[r]
-                    * (adjOmegap1 @ se3.small_adjoint(adjOmegap2 @ Zqdd) @ Z_derivative)
-                )
                 dSddq_qd_terms.append(
-                    -fd[r]
-                    * thetad
+                    -coefficients[r]
                     * (
-                        adjOmegap1
-                        @ se3.small_adjoint(adjOmegap2 @ Omegad)
+                        ad_Magnus_p3
+                        @ se3.small_adjoint(
+                            ad_Magnus_p4 @ ad_Magnus_pd[0] @ ad_Magnus_p2 @ Magnusd
+                        )
                         @ Z_derivative
                     )
                 )
 
-                for p in range(1, u):
-                    adjOmegap3 = _adjoint_power_or_eye(p - 2)
-                    adjOmegap4 = _adjoint_power_or_eye(u - p - 2)
+            for p in range(1, r - u + 2):
+                ad_Magnus_p3 = _adjoint_power_or_eye(p - 2)
+                ad_Magnus_p4 = _adjoint_power_or_eye(r - u - p)
 
-                    dSddq_qd_terms.append(
-                        -f[r]
-                        * (
-                            adjOmegap3
-                            @ se3.small_adjoint(
-                                adjOmegap4 @ adjOmegapd[0] @ adjOmegap2 @ Omegad
-                            )
-                            @ Z_derivative
-                        )
+                dSddq_qd_terms.append(
+                    -coefficients[r]
+                    * (
+                        ad_Magnus_p1
+                        @ ad_Magnus_pd[0]
+                        @ ad_Magnus_p3
+                        @ se3.small_adjoint(ad_Magnus_p4 @ Magnusd)
+                        @ Z_derivative
                     )
+                )
 
-                for p in range(1, r - u + 2):
-                    adjOmegap3 = _adjoint_power_or_eye(p - 2)
-                    adjOmegap4 = _adjoint_power_or_eye(r - u - p)
-
-                    dSddq_qd_terms.append(
-                        -f[r]
-                        * (
-                            adjOmegap1
-                            @ adjOmegapd[0]
-                            @ adjOmegap3
-                            @ se3.small_adjoint(adjOmegap4 @ Omegad)
-                            @ Z_derivative
-                        )
-                    )
-
-        return (
-            _sum_terms(dSdq_qd_terms),
-            _sum_terms(dSdq_qdd_terms),
-            _sum_terms(dSddq_qd_terms),
-        )
-
-    dSdq_qd, dSdq_qdd, dSddq_qd = lax.cond(
-        rotation_norm <= _THETA_SERIES_THRESHOLD,
-        lambda _: _S_series_branch(),
-        lambda _: _S_general_branch(theta),
-        operand=None,
-    )
+    dSdq_qd = _sum_terms(dSdq_qd_terms)
+    dSdq_qdd = _sum_terms(dSdq_qdd_terms)
+    dSddq_qd = _sum_terms(dSddq_qd_terms)
 
     return (g, S, Sd, dSdq_qd, dSdq_qdd, dSddq_qd)
 
@@ -388,240 +271,111 @@ def joint_twist_configuration_jacobian(H, B_xi, xi_ref, q, qd, eps) -> Array:
         xi_ref: Reference strain vector, shape (6,).
         q: Generalized coordinates, shape (num_dofs,).
         qd: Generalized velocities, shape (num_dofs,).
-        eps: Small positive tolerance used to avoid singular divisions. The
-            small-angle formulas switch branches at a fixed ``1e-2`` threshold.
+        eps: Minimum small-angle threshold for the shared SE(3) coefficient
+            series. A dtype-aware threshold also protects near-zero evaluation.
 
     Returns:
         dSdq_qd: Jacobian of ``S(q) @ qd`` with respect to ``q``, shape
             ``(6, num_dofs)``.
     """
 
-    # Quantities required by both branches
     xi = B_xi @ q + xi_ref
-    Omega = H * xi
-    Z = H * B_xi
-    Omegad = Z @ qd
+    Magnus = H * xi
+    B_Magnus = H * B_xi
+    Magnusd = B_Magnus @ qd
 
-    rotation_norm = safe_norm(Omega[:3])
-    theta = jnp.maximum(rotation_norm, eps)
+    angle_sq = jnp.dot(Magnus[:3], Magnus[:3])
+    coefficients, coefficient_x_derivatives = (
+        se3._left_jacobian_coefficients_and_x_derivatives(angle_sq, eps)
+    )
 
     # Powers of ad_Omega
-    adjOmega = se3.small_adjoint(Omega)
-    adjOmegap2 = adjOmega @ adjOmega
-    adjOmegap3 = adjOmegap2 @ adjOmega
-    adjOmegap4 = adjOmegap3 @ adjOmega
+    ad_Magnus = se3.small_adjoint(Magnus)
+    ad_Magnus_p2 = ad_Magnus @ ad_Magnus
+    ad_Magnus_p3 = ad_Magnus_p2 @ ad_Magnus
+    ad_Magnus_p4 = ad_Magnus_p3 @ ad_Magnus
 
-    adjOmegap = jnp.stack(
+    ad_Magnus_p = jnp.stack(
         (
-            adjOmega,
-            adjOmegap2,
-            adjOmegap3,
-            adjOmegap4,
+            ad_Magnus,
+            ad_Magnus_p2,
+            ad_Magnus_p3,
+            ad_Magnus_p4,
         )
     )
 
-    I6 = jnp.eye(6, dtype=Omega.dtype)
+    I6 = jnp.eye(6, dtype=Magnus.dtype)
 
     def _adjoint_power_or_eye(k: int) -> Array:
-        return I6 if k < 0 else adjOmegap[k]
+        return I6 if k < 0 else ad_Magnus_p[k]
 
-    def _series_branch(_: Array) -> Array:
-        f = jnp.array(
-            [1 / 2, 1 / 6, 1 / 24, 1 / 120],
-            dtype=Omega.dtype,
+    angle_sq_directions = 2.0 * (Magnus[:3] @ B_Magnus[:3, :])
+
+    result = jnp.zeros_like(B_Magnus)
+
+    for r in range(4):
+        adjr = ad_Magnus_p[r]
+
+        result = result + coefficient_x_derivatives[r] * jnp.outer(
+            adjr @ Magnusd,
+            angle_sq_directions,
         )
 
-        result = jnp.zeros_like(Z)
+        for u in range(1, r + 2):
+            adj1 = _adjoint_power_or_eye(u - 2)
+            adj2 = _adjoint_power_or_eye(r - u)
 
-        for r in range(4):
-            for u in range(1, r + 2):
-                adj1 = _adjoint_power_or_eye(u - 2)
-                adj2 = _adjoint_power_or_eye(r - u)
-
-                result = result - f[r] * (adj1 @ se3.small_adjoint(adj2 @ Omegad) @ Z)
-
-        return result
-
-    def _general_branch(theta: Array) -> Array:
-        tp2 = theta * theta
-        tp3 = tp2 * theta
-        tp4 = tp3 * theta
-        tp5 = tp4 * theta
-        tp6 = tp5 * theta
-
-        costheta = jnp.cos(theta)
-        sintheta = jnp.sin(theta)
-
-        t1 = theta * sintheta
-        t2 = theta * costheta
-
-        t3 = -8 + (8 - tp2) * costheta + 5 * t1
-        t4 = -8 * theta + (15 - tp2) * sintheta - 7 * t2
-
-        f = jnp.stack(
-            (
-                (4 - 4 * costheta - t1) / (2 * tp2),
-                (4 * theta - 5 * sintheta + t2) / (2 * tp3),
-                (2 - 2 * costheta - t1) / (2 * tp4),
-                (2 * theta - 3 * sintheta + t2) / (2 * tp5),
-            )
-        )
-
-        fd = jnp.stack(
-            (
-                t3 / (2 * tp3),
-                t4 / (2 * tp4),
-                t3 / (2 * tp5),
-                t4 / (2 * tp6),
-            )
-        )
-
-        rotational_projection = Omega[:3] @ Z[:3, :]
-
-        result = jnp.zeros_like(Z)
-
-        for r in range(4):
-            adjr = adjOmegap[r]
-
-            result = result + (fd[r] / theta) * jnp.outer(
-                adjr @ Omegad,
-                rotational_projection,
+            result = result - coefficients[r] * (
+                adj1 @ se3.small_adjoint(adj2 @ Magnusd) @ B_Magnus
             )
 
-            for u in range(1, r + 2):
-                adj1 = _adjoint_power_or_eye(u - 2)
-                adj2 = _adjoint_power_or_eye(r - u)
+    return result
 
-                result = result - f[r] * (adj1 @ se3.small_adjoint(adj2 @ Omegad) @ Z)
 
-        return result
-
-    return lax.cond(
-        rotation_norm <= _THETA_SERIES_THRESHOLD,
-        _series_branch,
-        _general_branch,
-        operand=theta,
+def _integrated_wrench_projection_jacobian(Magnus, B_Magnus, wrench, eps) -> Array:
+    """Shared constant-map contraction of the tangent-map derivative."""
+    angle_sq = jnp.dot(Magnus[:3], Magnus[:3])
+    coefficients, coefficient_x_derivatives = (
+        se3._left_jacobian_coefficients_and_x_derivatives(angle_sq, eps)
     )
 
-
-def joint_wrench_projection_jacobian(H, B_xi, xi_ref, q, wrench, eps) -> Array:
-    """Compute ``d(S.T @ wrench) / dq`` without a rank-three ``dS/dq``.
-
-    The result is equivalent to evaluating
-    :func:`joint_twist_configuration_jacobian` for each velocity basis vector
-    and contracting each result with
-    ``wrench``. Coadjoint actions perform the wrench contraction before the
-    strain-basis products, avoiding the intermediate array with shape
-    ``(num_dofs, 6, num_dofs)``.
-
-    Args:
-        H: Scalar interval length.
-        B_xi: Strain basis matrix with shape ``(6, num_dofs)``.
-        xi_ref: Reference strain vector with shape ``(6,)``.
-        q: Generalized coordinates with shape ``(num_dofs,)``.
-        wrench: Spatial dual vector with shape ``(6,)``.
-        eps: Small positive tolerance used to avoid singular divisions.
-
-    Returns:
-        Jacobian of ``S(q).T @ wrench`` with respect to ``q``, with shape
-        ``(num_dofs, num_dofs)``.
-    """
-    xi = B_xi @ q + xi_ref
-    Omega = H * xi
-    Z = H * B_xi
-    rotation_norm = safe_norm(Omega[:3])
-    theta = jnp.maximum(rotation_norm, eps)
-
-    adjOmega = se3.small_adjoint(Omega)
-    adjOmegap2 = adjOmega @ adjOmega
-    adjOmegap3 = adjOmegap2 @ adjOmega
-    adjOmegap4 = adjOmegap3 @ adjOmega
-    adjOmegap = jnp.stack((adjOmega, adjOmegap2, adjOmegap3, adjOmegap4))
-    identity = jnp.eye(6, dtype=Omega.dtype)
+    ad_Magnus = se3.small_adjoint(Magnus)
+    ad_Magnus_p2 = ad_Magnus @ ad_Magnus
+    ad_Magnus_p3 = ad_Magnus_p2 @ ad_Magnus
+    ad_Magnus_p4 = ad_Magnus_p3 @ ad_Magnus
+    ad_Magnus_p = jnp.stack((ad_Magnus, ad_Magnus_p2, ad_Magnus_p3, ad_Magnus_p4))
+    identity = jnp.eye(6, dtype=Magnus.dtype)
 
     def adjoint_power_or_eye(power: int) -> Array:
-        return identity if power < 0 else adjOmegap[power]
+        return identity if power < 0 else ad_Magnus_p[power]
 
     def contracted_adjoint_term(adj1: Array, adj2: Array) -> Array:
-        direction_twists = adj2 @ Z
+        direction_twists = adj2 @ B_Magnus
         transported_wrench = adj1.T @ wrench
         coadjoint_actions = vmap(
             se3.coadjoint_action,
             in_axes=(1, None),
             out_axes=1,
         )(direction_twists, transported_wrench)
-        return coadjoint_actions.T @ Z
+        return coadjoint_actions.T @ B_Magnus
 
-    def series_branch(_: Array) -> Array:
-        coefficients = jnp.array(
-            [1 / 2, 1 / 6, 1 / 24, 1 / 120],
-            dtype=Omega.dtype,
+    angle_sq_directions = 2.0 * (Magnus[:3] @ B_Magnus[:3, :])
+
+    result = jnp.zeros((B_Magnus.shape[1], B_Magnus.shape[1]), dtype=Magnus.dtype)
+    for r in range(4):
+        directional_coefficients = wrench @ ad_Magnus_p[r] @ B_Magnus
+        result = result + (
+            coefficient_x_derivatives[r]
+            * jnp.outer(directional_coefficients, angle_sq_directions)
         )
-        result = jnp.zeros((q.shape[0], q.shape[0]), dtype=q.dtype)
-        for r in range(4):
-            for u in range(1, r + 2):
-                adj1 = adjoint_power_or_eye(u - 2)
-                adj2 = adjoint_power_or_eye(r - u)
-                result = result + coefficients[r] * contracted_adjoint_term(
-                    adj1,
-                    adj2,
-                )
-        return result
-
-    def general_branch(theta: Array) -> Array:
-        theta2 = theta * theta
-        theta3 = theta2 * theta
-        theta4 = theta3 * theta
-        theta5 = theta4 * theta
-        theta6 = theta5 * theta
-        cosine = jnp.cos(theta)
-        sine = jnp.sin(theta)
-        theta_sine = theta * sine
-        theta_cosine = theta * cosine
-        t3 = -8 + (8 - theta2) * cosine + 5 * theta_sine
-        t4 = -8 * theta + (15 - theta2) * sine - 7 * theta_cosine
-
-        coefficients = jnp.stack(
-            (
-                (4 - 4 * cosine - theta_sine) / (2 * theta2),
-                (4 * theta - 5 * sine + theta_cosine) / (2 * theta3),
-                (2 - 2 * cosine - theta_sine) / (2 * theta4),
-                (2 * theta - 3 * sine + theta_cosine) / (2 * theta5),
+        for u in range(1, r + 2):
+            adj1 = adjoint_power_or_eye(u - 2)
+            adj2 = adjoint_power_or_eye(r - u)
+            result = result + coefficients[r] * contracted_adjoint_term(
+                adj1,
+                adj2,
             )
-        )
-        coefficient_derivatives = jnp.stack(
-            (
-                t3 / (2 * theta3),
-                t4 / (2 * theta4),
-                t3 / (2 * theta5),
-                t4 / (2 * theta6),
-            )
-        )
-        rotational_projection = Omega[:3] @ Z[:3, :]
-
-        result = jnp.zeros((q.shape[0], q.shape[0]), dtype=q.dtype)
-        for r in range(4):
-            directional_coefficients = wrench @ adjOmegap[r] @ Z
-            result = result + (
-                coefficient_derivatives[r]
-                / theta
-                * jnp.outer(directional_coefficients, rotational_projection)
-            )
-            for u in range(1, r + 2):
-                adj1 = adjoint_power_or_eye(u - 2)
-                adj2 = adjoint_power_or_eye(r - u)
-                result = result + coefficients[r] * contracted_adjoint_term(
-                    adj1,
-                    adj2,
-                )
-        return result
-
-    return lax.cond(
-        rotation_norm <= _THETA_SERIES_THRESHOLD,
-        series_branch,
-        general_branch,
-        operand=theta,
-    )
+    return result
 
 
 def joint_wrench_projection_jvp(
@@ -635,7 +389,7 @@ def joint_wrench_projection_jvp(
 ) -> Array:
     """Apply ``d(S.T @ wrench) / dq`` to one or more directions.
 
-    This is the directional counterpart of :func:`joint_wrench_projection_jacobian`. It
+    This is the directional counterpart of :func:`motion_subspace_wrench_jacobian`. It
     contracts the configuration directions inside each analytical term and
     therefore never materializes the square generalized-coordinate Jacobian.
 
@@ -647,31 +401,34 @@ def joint_wrench_projection_jvp(
         wrench: Spatial dual vector with shape ``(6,)``.
         q_directions: Configuration directions with shape
             ``(num_dofs, num_directions)``.
-        eps: Small positive tolerance used to avoid singular divisions.
+        eps: Minimum small-angle threshold for the shared, dtype-aware SE(3)
+            coefficient series.
 
     Returns:
         Directional derivatives with shape
         ``(num_dofs, num_directions)``.
     """
     xi = B_xi @ q + xi_ref
-    Omega = H * xi
-    Z = H * B_xi
-    rotation_norm = safe_norm(Omega[:3])
-    theta = jnp.maximum(rotation_norm, eps)
+    Magnus = H * xi
+    B_Magnus = H * B_xi
+    angle_sq = jnp.dot(Magnus[:3], Magnus[:3])
+    coefficients, coefficient_x_derivatives = (
+        se3._left_jacobian_coefficients_and_x_derivatives(angle_sq, eps)
+    )
 
-    adjOmega = se3.small_adjoint(Omega)
-    adjOmegap2 = adjOmega @ adjOmega
-    adjOmegap3 = adjOmegap2 @ adjOmega
-    adjOmegap4 = adjOmegap3 @ adjOmega
-    adjOmegap = jnp.stack((adjOmega, adjOmegap2, adjOmegap3, adjOmegap4))
-    identity = jnp.eye(6, dtype=Omega.dtype)
-    direction_strains = Z @ q_directions
+    ad_Magnus = se3.small_adjoint(Magnus)
+    ad_Magnus_p2 = ad_Magnus @ ad_Magnus
+    ad_Magnus_p3 = ad_Magnus_p2 @ ad_Magnus
+    ad_Magnus_p4 = ad_Magnus_p3 @ ad_Magnus
+    ad_Magnus_p = jnp.stack((ad_Magnus, ad_Magnus_p2, ad_Magnus_p3, ad_Magnus_p4))
+    identity = jnp.eye(6, dtype=Magnus.dtype)
+    direction_strains = B_Magnus @ q_directions
 
     def adjoint_power_or_eye(power: int) -> Array:
-        return identity if power < 0 else adjOmegap[power]
+        return identity if power < 0 else ad_Magnus_p[power]
 
     def contracted_adjoint_term(adj1: Array, adj2: Array) -> Array:
-        coordinate_twists = adj2 @ Z
+        coordinate_twists = adj2 @ B_Magnus
         transported_wrench = adj1.T @ wrench
         coadjoint_actions = vmap(
             se3.coadjoint_action,
@@ -680,79 +437,23 @@ def joint_wrench_projection_jvp(
         )(coordinate_twists, transported_wrench)
         return coadjoint_actions.T @ direction_strains
 
-    def series_branch(_: Array) -> Array:
-        coefficients = jnp.array(
-            [1 / 2, 1 / 6, 1 / 24, 1 / 120],
-            dtype=Omega.dtype,
-        )
-        result = jnp.zeros(
-            (q.shape[0], q_directions.shape[1]),
-            dtype=q.dtype,
-        )
-        for r in range(4):
-            for u in range(1, r + 2):
-                adj1 = adjoint_power_or_eye(u - 2)
-                adj2 = adjoint_power_or_eye(r - u)
-                result = result + coefficients[r] * contracted_adjoint_term(
-                    adj1,
-                    adj2,
-                )
-        return result
+    angle_sq_directions = 2.0 * (Magnus[:3] @ direction_strains[:3, :])
 
-    def general_branch(theta: Array) -> Array:
-        theta2 = theta * theta
-        theta3 = theta2 * theta
-        theta4 = theta3 * theta
-        theta5 = theta4 * theta
-        theta6 = theta5 * theta
-        cosine = jnp.cos(theta)
-        sine = jnp.sin(theta)
-        theta_sine = theta * sine
-        theta_cosine = theta * cosine
-        t3 = -8 + (8 - theta2) * cosine + 5 * theta_sine
-        t4 = -8 * theta + (15 - theta2) * sine - 7 * theta_cosine
-
-        coefficients = jnp.stack(
-            (
-                (4 - 4 * cosine - theta_sine) / (2 * theta2),
-                (4 * theta - 5 * sine + theta_cosine) / (2 * theta3),
-                (2 - 2 * cosine - theta_sine) / (2 * theta4),
-                (2 * theta - 3 * sine + theta_cosine) / (2 * theta5),
-            )
-        )
-        coefficient_derivatives = jnp.stack(
-            (
-                t3 / (2 * theta3),
-                t4 / (2 * theta4),
-                t3 / (2 * theta5),
-                t4 / (2 * theta6),
-            )
-        )
-        rotational_direction = Omega[:3] @ direction_strains[:3, :]
-
-        result = jnp.zeros(
-            (q.shape[0], q_directions.shape[1]),
-            dtype=q.dtype,
-        )
-        for r in range(4):
-            directional_coefficients = wrench @ adjOmegap[r] @ Z
-            result = result + (
-                coefficient_derivatives[r]
-                / theta
-                * jnp.outer(directional_coefficients, rotational_direction)
-            )
-            for u in range(1, r + 2):
-                adj1 = adjoint_power_or_eye(u - 2)
-                adj2 = adjoint_power_or_eye(r - u)
-                result = result + coefficients[r] * contracted_adjoint_term(
-                    adj1,
-                    adj2,
-                )
-        return result
-
-    return lax.cond(
-        rotation_norm <= _THETA_SERIES_THRESHOLD,
-        series_branch,
-        general_branch,
-        operand=theta,
+    result = jnp.zeros(
+        (q.shape[0], q_directions.shape[1]),
+        dtype=q.dtype,
     )
+    for r in range(4):
+        directional_coefficients = wrench @ ad_Magnus_p[r] @ B_Magnus
+        result = result + (
+            coefficient_x_derivatives[r]
+            * jnp.outer(directional_coefficients, angle_sq_directions)
+        )
+        for u in range(1, r + 2):
+            adj1 = adjoint_power_or_eye(u - 2)
+            adj2 = adjoint_power_or_eye(r - u)
+            result = result + coefficients[r] * contracted_adjoint_term(
+                adj1,
+                adj2,
+            )
+    return result

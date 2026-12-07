@@ -64,8 +64,8 @@ from soromox.utils.integration import (
     scale_interior_gaussian_quadrature,
 )
 from soromox.utils.joint_motion_subspace import (
-    joint_motion_subspace_with_derivatives,
-    joint_wrench_projection_jacobian,
+    motion_subspace_with_derivatives,
+    motion_subspace_wrench_jacobian,
 )
 from soromox.utils.lie_algebra import se3, so3
 from soromox.utils.lie_algebra.constant_strain import se3 as constant_strain_se3
@@ -5110,18 +5110,10 @@ class PCS(SoftRobot):
             S,
             Sd,
             deta_dq,
-            dS_dq_qdd,
-            dSd_dq_qd,
-        ) = joint_motion_subspace_with_derivatives(
-            H,
-            B_xi_i,
-            xi_ref_i,
-            q,
-            qd,
-            qdd,
-            self.global_eps,
+            detad_dq,
+        ) = motion_subspace_with_derivatives(
+            H * (B_xi_i @ q + xi_ref_i), H * B_xi_i, qd, qdd, self.global_eps
         )
-        detad_dq = dS_dq_qdd + dSd_dq_qd
 
         return g_local, S, Sd, deta_dq, detad_dq
 
@@ -5947,13 +5939,8 @@ class PCS(SoftRobot):
             xi_ref_i = xi_ref_segments[segment_idx]
             H_i = H_steps[step_idx]
 
-            dSTF_res_dq = joint_wrench_projection_jacobian(
-                H_i,
-                B_xi_i,
-                xi_ref_i,
-                q,
-                F_res,
-                self.global_eps,
+            dSTF_res_dq = motion_subspace_wrench_jacobian(
+                H_i * (B_xi_i @ q + xi_ref_i), H_i * B_xi_i, F_res, self.global_eps
             )
 
             dID_dq = dID_dq + S_i.T @ dF_res_dq + dSTF_res_dq
