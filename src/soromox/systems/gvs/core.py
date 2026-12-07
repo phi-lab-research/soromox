@@ -92,11 +92,11 @@ from soromox.systems.gvs.structures import (
 from soromox.systems.soft_robot import SoftRobot
 from soromox.utils.geometry import poses
 from soromox.utils.integration import gauss_quadrature
-from soromox.utils.joint_motion_subspace import (
+from soromox.utils.lie_algebra import se3, so3
+from soromox.utils.motion_subspace import (
     motion_subspace_with_derivatives,
     motion_subspace_wrench_jacobian,
 )
-from soromox.utils.lie_algebra import se3, so3
 from soromox.utils.numerics import safe_divide, safe_norm, safe_normalize
 
 __all__ = ["GVS"]
@@ -5330,7 +5330,7 @@ class GVS(SoftRobot):
                 basis,
                 total,
                 self.tangent_eps,
-                Magnus_hessian_factors=(coefficient, b1, b2),
+                hessian_factors=(coefficient, b1, b2),
             )
             effort_q = effort_q.at[ids, :].add(s.T @ total_q, mode="drop")
             effort_q = effort_q.at[ids[:, None], ids[None, :]].add(
@@ -5370,8 +5370,8 @@ class GVS(SoftRobot):
                 qd,
                 qdd,
                 self.global_eps,
-                B_Magnus_dot=B_Magnus_rate(qd),
-                B_Magnus_ddot=B_Magnus_rate(qdd),
+                basis_dot=B_Magnus_rate(qd),
+                basis_acceleration=B_Magnus_rate(qdd),
                 tangent_eps=self.tangent_eps,
             )
             return (

@@ -40,7 +40,7 @@ SHARED_SOURCE_FILES = (
     "src/soromox/systems/_dynamics.py",
     "src/soromox/systems/soft_robot.py",
     "src/soromox/utils/lie_algebra/se3.py",
-    "src/soromox/utils/joint_motion_subspace.py",
+    "src/soromox/utils/motion_subspace.py",
     "tests/systems/benchmark_pcs_derivative_methods.py",
     "tests/systems/benchmark_gvs_derivative_methods.py",
 )
@@ -738,7 +738,12 @@ def main(system="pcs", argv=None):
             destination = args.output.parent / "worker_result.json"
             command = [
                 sys.executable,
-                str(ROOT / "tests" / "systems" / f"benchmark_{system}_derivative_methods.py"),
+                str(
+                    ROOT
+                    / "tests"
+                    / "systems"
+                    / f"benchmark_{system}_derivative_methods.py"
+                ),
                 "--worker",
                 str(n),
                 query,

@@ -2844,7 +2844,7 @@ def test_custom_effort_uses_local_fallback(derivative_case, monkeypatch):
         lambda m: m.actuators[0]._effort_model, model, NonlinearEffort()
     )
     assert model._supports_analytical_inertia()
-    assert not model._supports_analytical_dynamics()
+    assert model._supports_analytical_dynamics()
     calls = []
     if jax.default_backend() == "cpu":
         owner = type(model)

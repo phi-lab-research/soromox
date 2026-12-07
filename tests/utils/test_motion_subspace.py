@@ -7,13 +7,11 @@ import pytest
 from numpy.testing import assert_allclose
 from scipy.linalg import expm
 
-from soromox.utils.joint_motion_subspace import (
-    joint_twist_configuration_jacobian,
-    joint_wrench_projection_jvp,
+from soromox.utils.lie_algebra import se3
+from soromox.utils.motion_subspace import (
     motion_subspace_with_derivatives,
     motion_subspace_wrench_jacobian,
 )
-from soromox.utils.lie_algebra import se3
 
 jax.config.update("jax_enable_x64", True)
 
@@ -35,8 +33,8 @@ def test_constant_basis_fast_path_matches_zero_basis_rates():
         v,
         a,
         eps,
-        B_Magnus_dot=jnp.zeros_like(basis),
-        B_Magnus_ddot=jnp.zeros_like(basis),
+        basis_dot=jnp.zeros_like(basis),
+        basis_acceleration=jnp.zeros_like(basis),
     )
     for x, y in zip(actual, expected, strict=True):
         assert_allclose(x, y, rtol=1e-12, atol=1e-13)
@@ -82,7 +80,7 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
     zd = jax.jvp(basis, (q,), (v,))[1]
     zdd = jax.jvp(basis, (q,), (a,))[1]
     g, s, sd, r, acceleration_q = motion_subspace_with_derivatives(
-        omega, z, v, a, 1e-8, B_Magnus_dot=zd, B_Magnus_ddot=zdd
+        omega, z, v, a, 1e-8, basis_dot=zd, basis_acceleration=zdd
     )
     for actual, expected in (
         (g, se3.exp(omega, eps=1e-8)),
@@ -92,19 +90,42 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
         (acceleration_q, jax.jacfwd(acceleration)(q)),
         (
             motion_subspace_wrench_jacobian(
-                omega, z, wrench, 1e-8, Magnus_hessian_factors=(coefficient, b1, b2)
+                omega, z, wrench, 1e-8, hessian_factors=(coefficient, b1, b2)
             ),
             jax.jacfwd(lambda x: subspace(x).T @ wrench)(q),
         ),
     ):
         assert_allclose(actual, expected, rtol=1e-8, atol=2e-10)
+    directions = jnp.stack((v, a), axis=1)
+    contracted = motion_subspace_with_derivatives(
+        omega,
+        z,
+        v,
+        a,
+        1e-8,
+        basis_dot=zd,
+        basis_acceleration=zdd,
+        q_directions=directions,
+    )
+    assert_allclose(contracted[3], r @ directions, rtol=1e-8, atol=2e-10)
+    assert_allclose(contracted[4], acceleration_q @ directions, rtol=1e-8, atol=2e-10)
+    projected = motion_subspace_wrench_jacobian(
+        omega,
+        z,
+        wrench,
+        1e-8,
+        hessian_factors=(coefficient, b1, b2),
+        q_directions=directions,
+    )
+    expected = jax.jacfwd(lambda x: subspace(x).T @ wrench)(q) @ directions
+    assert_allclose(projected, expected, rtol=1e-8, atol=2e-10)
     jax.clear_caches()
 
 
 @pytest.mark.parametrize(
     "rotation, eps", [(1e-5, 1e-16), (1e-1, 1e-16), (1e-5, 0.1), (0.0, 0.1)]
 )
-def test_joint_motion_subspace_derivatives_match_autodiff(
+def test_motion_subspace_derivatives_match_autodiff(
     rotation: float, eps: float
 ) -> None:
     """Exercise both the stable-series and closed-form derivative branches."""
@@ -162,19 +183,6 @@ def test_joint_motion_subspace_derivatives_match_autodiff(
         acceleration_q, expected_dS_qdd_dq + expected_dSd_qd_dq, rtol=1e-8, atol=1e-10
     )
     assert_allclose(
-        joint_twist_configuration_jacobian(
-            interval_length,
-            strain_basis,
-            reference_strain,
-            q,
-            qd,
-            eps,
-        ),
-        expected_deta_dq,
-        rtol=1.0e-8,
-        atol=1.0e-10,
-    )
-    assert_allclose(
         motion_subspace_wrench_jacobian(
             interval_length * (strain_basis @ q + reference_strain),
             interval_length * strain_basis,
@@ -186,14 +194,12 @@ def test_joint_motion_subspace_derivatives_match_autodiff(
         atol=1.0e-10,
     )
     assert_allclose(
-        joint_wrench_projection_jvp(
-            interval_length,
-            strain_basis,
-            reference_strain,
-            q,
+        motion_subspace_wrench_jacobian(
+            interval_length * (strain_basis @ q + reference_strain),
+            interval_length * strain_basis,
             wrench,
-            q_directions,
             eps,
+            q_directions=q_directions,
         ),
         expected_dSTF_dq @ q_directions,
         rtol=1.0e-8,
@@ -227,7 +233,7 @@ def test_joint_motion_subspace_derivatives_match_autodiff(
     [(np.float32, False), (np.float32, True), (np.float64, True)],
 )
 @pytest.mark.parametrize("compiled", [False, True], ids=["eager", "jit"])
-def test_joint_derivatives_preserve_precision_near_series_cutoffs(
+def test_motion_subspace_derivatives_preserve_precision_near_series_cutoffs(
     dtype, x64_enabled: bool, compiled: bool
 ) -> None:
     """Check zero, both sides of the old/new cutoffs, and reduced coordinates."""
@@ -292,7 +298,6 @@ def test_joint_derivatives_preserve_precision_near_series_cutoffs(
                 motion_subspace_dot(q),
                 dq,
                 da + dc,
-                dq,
                 projection,
                 projection @ d64,
                 dq @ d64,
@@ -327,9 +332,10 @@ def test_joint_derivatives_preserve_precision_near_series_cutoffs(
             )
             return (
                 *full,
-                joint_twist_configuration_jacobian(h, b, ref, q, v, eps),
                 motion_subspace_wrench_jacobian(h * (b @ q + ref), h * b, force, eps),
-                joint_wrench_projection_jvp(h, b, ref, q, force, seeds, eps),
+                motion_subspace_wrench_jacobian(
+                    h * (b @ q + ref), h * b, force, eps, q_directions=seeds
+                ),
                 *contracted[3:],
             )
 
@@ -395,7 +401,7 @@ def _matrix_series_reference(h, basis, reference, q, velocity, acceleration, wre
 
 
 @pytest.mark.parametrize("num_dofs, h", [(2, 0.07), (5, 0.7), (6, 1.3)])
-def test_joint_derivatives_match_independent_matrix_series(num_dofs, h):
+def test_motion_subspace_derivatives_match_independent_matrix_series(num_dofs, h):
     """Validate dense bases, nonzero reference curvature, and large rotations."""
     rng = np.random.default_rng(85133 + num_dofs)
     basis = rng.normal(size=(6, num_dofs)) * 0.6

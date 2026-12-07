@@ -1,12 +1,15 @@
 """Analytical PCS rules must preserve the current model and execution contracts."""
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import pytest
 from numpy.testing import assert_allclose
 
-from soromox.actuation import ThreadlikeActuator, ThreadlikeRouting
+from soromox.actuation import ThreadlikeActuator, ThreadlikeImpedance, ThreadlikeRouting
+from soromox.actuation.core import EffortModel
 from soromox.actuation.friction import ThreadlikeFriction
+from soromox.autodiff import custom_jvp_mode
 from soromox.systems import PCS, LinkSpec, PCSStructure
 
 jax.config.update("jax_enable_x64", True)
@@ -63,7 +66,7 @@ def _inputs(model):
 @pytest.mark.usefixtures("analytical_derivatives")
 def test_extended_physics_preserves_dynamics_derivatives(kind):
     model = _model(kind)
-    assert not model._supports_analytical_dynamics()
+    assert model._supports_analytical_dynamics() == (kind == "friction")
     y, u, force = _inputs(model)
     direction = jnp.linspace(-0.01, 0.02, y.size)
 
@@ -165,4 +168,77 @@ def test_unconfigured_dynamics_use_autodiff(operation, monkeypatch):
             jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
         ):
             assert_allclose(a, b, rtol=1e-7, atol=1e-8)
+    jax.clear_caches()
+
+
+class NonlinearEffort(EffortModel):
+    def effort(self, control, coordinate, velocity):
+        return control**2 + coordinate + velocity**2
+
+
+class NonlinearImpedance(ThreadlikeImpedance):
+    def elastic_force(self, robot, q):
+        return super().elastic_force(robot, q) + q**3
+
+
+@pytest.mark.parametrize("kind", ["standard", "friction", "effort", "passive"])
+@pytest.mark.parametrize("custom_enabled", [False, True])
+def test_explicit_jacobians_keep_analytical_inertia(kind, custom_enabled, monkeypatch):
+    """Force laws and the JAX mode must not disable explicit inertial assembly."""
+    model = _model(kind)
+    if kind == "effort":
+        model = eqx.tree_at(
+            lambda m: m.actuators[0]._effort_model, model, NonlinearEffort()
+        )
+    elif kind == "passive":
+        routing = ThreadlikeRouting.linear(
+            intercept=jnp.array([[0.0, 0.01, 0.0]]),
+            slope=jnp.zeros((1, 3)),
+            start_segment_index=(0,),
+            end_segment_index=(0,),
+        )
+        model = eqx.tree_at(
+            lambda m: m.passive_elements,
+            model,
+            (
+                NonlinearImpedance(
+                    routing=routing,
+                    stiffness=jnp.array([10.0]),
+                    damping=jnp.array([0.1]),
+                    rest_length=jnp.array([0.09]),
+                ),
+            ),
+        )
+    assert model._supports_analytical_dynamics()
+    y, u, force = _inputs(model)
+    with custom_jvp_mode(False):
+        expected = jax.jit(
+            jax.jacfwd(
+                lambda state, control, external: model._forward_dynamics(
+                    0.0, state, (control, external)
+                ),
+                argnums=(0, 1, 2),
+            )
+        )(y, u, force)
+    jax.clear_caches()
+    calls = []
+    original = PCS._inverse_dynamics_jacobian_forward_pass
+
+    def observed(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Explicit Jacobians must use direct inertial assembly")
+
+    monkeypatch.setattr(PCS, "_inverse_dynamics_jacobian_forward_pass", observed)
+    monkeypatch.setattr(PCS, "_forward_dynamics", forbidden)
+    monkeypatch.setattr(PCS, "_inertial_force_state_pushforward", forbidden)
+    with custom_jvp_mode(custom_enabled):
+        actual = model.forward_dynamics_jacobians(0.0, y, (u, force))
+        state_only = model.forward_dynamics_state_jacobian(0.0, y, (u, force))
+    assert calls
+    for actual_block, expected_block in zip(actual, expected, strict=True):
+        assert_allclose(actual_block, expected_block, rtol=1e-7, atol=1e-8)
+    assert_allclose(state_only, expected[0], rtol=1e-7, atol=1e-8)
     jax.clear_caches()

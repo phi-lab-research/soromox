@@ -73,6 +73,35 @@ primitives, and implicit solvers retain their specified derivative algorithms.
 Execution backend selection is independent; see
 [Execution Devices and Backends](execution-devices-and-backends.md#differentiation).
 
+## Explicit PCS dynamics Jacobians
+
+For an algorithm that needs complete matrices, PCS provides explicit assembly:
+
+```python
+A = robot.forward_dynamics_state_jacobian(t, y, (u,))
+A, B, E = robot.forward_dynamics_jacobians(t, y, (u, tau_ext))
+```
+
+`A`, `B`, and `E` differentiate the packed state derivative with respect to
+state, actuator controls, and external generalized force. These methods are
+independent of `custom_jvp_mode`. Standard fixed-base PCS uses the analytical
+inertial recurrence and differentiates actuator and passive forces locally.
+Custom effort, routing, friction, or passive laws therefore retain analytical
+inertia assembly. Floating bases, custom inertia, subclasses, and auxiliary
+state layouts use autodiff of the complete dynamics.
+
+Calling `jax.jacfwd(robot.forward_dynamics, argnums=1)` or `jax.jacrev(...)`
+does not select this explicit assembly. With custom mode disabled, JAX
+differentiates the primal equations. With custom mode enabled, JAX builds the
+matrix from the registered directional rule: PCS uses an analytical inertial
+action for supported state directions on CPU and AD term actions on GPU.
+Model-parameter directions, including mixed state/parameter directions, use AD
+term actions. Unsupported inertia uses general AD.
+
+Use the explicit methods when the application needs these matrices. JVPs,
+VJPs, and scalar-loss gradients can use directional rules without allocating
+full matrices. The best-performing route depends on the model and device.
+
 ## Analytical support
 
 These tables describe custom mode for fixed-base models. **Analytical** means a

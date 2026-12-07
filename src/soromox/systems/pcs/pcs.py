@@ -63,12 +63,12 @@ from soromox.utils.integration import (
     scale_gaussian_quadrature,
     scale_interior_gaussian_quadrature,
 )
-from soromox.utils.joint_motion_subspace import (
+from soromox.utils.lie_algebra import se3, so3
+from soromox.utils.lie_algebra.constant_strain import se3 as constant_strain_se3
+from soromox.utils.motion_subspace import (
     motion_subspace_with_derivatives,
     motion_subspace_wrench_jacobian,
 )
-from soromox.utils.lie_algebra import se3, so3
-from soromox.utils.lie_algebra.constant_strain import se3 as constant_strain_se3
 from soromox.utils.numerics import safe_divide, safe_norm, safe_normalize
 
 
@@ -5000,20 +5000,16 @@ class PCS(SoftRobot):
         )
 
     def _supports_analytical_dynamics(self) -> bool:
-        """Check support for explicit full-Jacobian recurrences.
+        """Check whether explicit Jacobians can use the PCS inertial recurrence.
+
+        Actuator and passive-force derivatives are evaluated separately using
+        local autodiff, so their laws do not restrict the inertial recurrence.
 
         Returns:
-            Whether inertia, actuator laws, and passive elements support the dedicated
-            state recurrences. Product rules may use local autodiff for unsupported forces.
+            Whether inertia is supported and the state has no auxiliary entries.
+            Floating bases, custom inertia, and subclasses use general autodiff.
         """
-        return (
-            self._supports_analytical_inertia()
-            and all(supports_analytical_actuator(a) for a in self.actuators)
-            and all(
-                type(e) is ThreadlikeImpedance and type(e.routing) is ThreadlikeRouting
-                for e in self.passive_elements
-            )
-        )
+        return self._supports_analytical_inertia() and self.num_auxiliary_states == 0
 
     def _analytical_forward_dynamics_jvp(
         self, primals: tuple[Any, ...], tangents: tuple[Any, ...]
@@ -6260,7 +6256,7 @@ class PCS(SoftRobot):
         u: Array | None = None,
     ) -> tuple[Array, Array]:
         """
-        Return analytical ``dqdd/dq`` and ``dqdd/dqd``.
+        Return acceleration Jacobians ``dqdd/dq`` and ``dqdd/dqd``.
 
         The derivatives follow from the unconstrained PCS dynamics solve:
 
@@ -6410,9 +6406,13 @@ class PCS(SoftRobot):
         actuation_args: tuple | None = None,
     ) -> Array:
         """
-        Return the analytical state Jacobian ``d([qd, qdd]) / d([q, qd])``.
+        Return the state Jacobian of unconstrained forward dynamics.
 
-        The returned blocks follow the unconstrained PCS state ordering.
+        Standard fixed-base PCS uses analytical inertial Jacobians and local
+        autodiff of actuator and passive forces. Floating bases, custom inertia,
+        subclasses, and auxiliary states use autodiff of the complete dynamics.
+        This explicit API is independent of ``custom_jvp_mode``; ordinary
+        ``jax.jacfwd``/``jax.jacrev`` calls do not dispatch to this method.
 
         Args:
             t (Array): Current time. Shape is ``()``.
@@ -6430,20 +6430,7 @@ class PCS(SoftRobot):
             )(y)
         q, qd = jnp.split(y, 2)
 
-        if actuation_args is None:
-            u, tau_ext = None, None
-        elif len(actuation_args) == 1:
-            u = actuation_args[0]
-            tau_ext = None
-        elif len(actuation_args) == 2:
-            u, tau_ext = actuation_args
-        else:
-            raise ValueError("actuation_args must be a tuple of length 1 or 2.")
-
-        if u is None:
-            u = jnp.zeros((self.num_actuators,), dtype=q.dtype)
-        if tau_ext is None:
-            tau_ext = jnp.zeros((q.shape[0],), dtype=q.dtype)
+        u, tau_ext = self._actuation_inputs(actuation_args, y.dtype)
 
         yd, mass_matrix, factors = self._forward_dynamics_with_factors(
             t,
@@ -6475,7 +6462,10 @@ class PCS(SoftRobot):
         Return state, actuation-input, and external-force Jacobians.
 
         The returned tuple is ``(dyd_dy, dyd_du, dyd_dtau_ext)`` where
-        ``yd = forward_dynamics(t, y, actuation_args)``.
+        ``yd = forward_dynamics(t, y, actuation_args)``. Standard fixed-base PCS
+        combines analytical inertial Jacobians with local force autodiff.
+        Unsupported inertia or state layouts use complete-dynamics autodiff.
+        This explicit API is independent of ``custom_jvp_mode``.
 
         Args:
             t (Array): Current time. Shape is ``()``.
@@ -6492,20 +6482,7 @@ class PCS(SoftRobot):
             ``(self.state_size, self.num_velocities)``, respectively.
         """
         if not self._supports_analytical_dynamics():
-            if actuation_args is not None and len(actuation_args) not in (1, 2):
-                raise ValueError("actuation_args must be a tuple of length 1 or 2.")
-            u = None if actuation_args is None else actuation_args[0]
-            tau_ext = (
-                actuation_args[1]
-                if actuation_args is not None and len(actuation_args) == 2
-                else None
-            )
-            u = jnp.zeros((self.num_actuators,), dtype=y.dtype) if u is None else u
-            tau_ext = (
-                jnp.zeros((self.num_velocities,), dtype=y.dtype)
-                if tau_ext is None
-                else tau_ext
-            )
+            u, tau_ext = self._actuation_inputs(actuation_args, y.dtype)
             return jacfwd(
                 lambda state, control, force: self._forward_dynamics(
                     t, state, (control, force)
@@ -6514,20 +6491,7 @@ class PCS(SoftRobot):
             )(y, u, tau_ext)
         q, qd = jnp.split(y, 2)
 
-        if actuation_args is None:
-            u, tau_ext = None, None
-        elif len(actuation_args) == 1:
-            u = actuation_args[0]
-            tau_ext = None
-        elif len(actuation_args) == 2:
-            u, tau_ext = actuation_args
-        else:
-            raise ValueError("actuation_args must be a tuple of length 1 or 2.")
-
-        if u is None:
-            u = jnp.zeros((self.num_actuators,), dtype=q.dtype)
-        if tau_ext is None:
-            tau_ext = jnp.zeros((q.shape[0],), dtype=q.dtype)
+        u, tau_ext = self._actuation_inputs(actuation_args, y.dtype)
 
         yd, mass_matrix, factors = self._forward_dynamics_with_factors(
             t,
