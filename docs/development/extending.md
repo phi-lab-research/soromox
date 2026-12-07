@@ -429,6 +429,18 @@ adapters check `custom_jvp_enabled()` before invoking optional analytical hooks.
 Model hooks only decide whether their formulas support the requested physics.
 Explicit derivative methods retain their specified algorithms.
 
+For explicit dynamics matrices, `SoftRobot` assembles force blocks and reuses
+inertia factors. Override `Actuator.force_jacobians(robot, q, v, u)` or
+`PassiveElement.force_jacobians(robot, q, v)` to supply component derivatives;
+the defaults differentiate only that component. Actuators return configuration,
+velocity, and control blocks; passive elements return configuration and velocity
+blocks of positive required effort, which the assembler subtracts. Hosts can
+provide intrinsic stiffness/damping through `_material_force_jacobians` and
+material quadrature through `_affine_strain_quadrature`. The latter enables the
+shared fixed-routing length gradient and Hessian formulas. Return `None` from
+unsupported host hooks to retain autodiff. Overrides must preserve these
+contracts, including custom force laws in subclasses.
+
 Treat filtered `None` tangents as inactive inputs. Skip their contributions,
 share primal work across active directions, and keep the tangent expression
 linear. When a request needs AD for several inputs, differentiate them jointly

@@ -18,8 +18,10 @@ when the algorithm consumes their entries, as in many MPC linearizations.
 
 PCS and GVS also provide `forward_dynamics_state_jacobian` and
 `forward_dynamics_jacobians` for explicit state and input matrices. These use
-analytical inertial assembly where supported, with local force differentiation
-and autodiff fallbacks. They are independent of `custom_jvp_mode`; ordinary
+analytical inertia and component force derivatives where supported. Direct
+actuation, frictionless fixed routing, and linear material or threadlike
+spring/damping laws have analytical force blocks; other laws use component
+autodiff fallbacks. They are independent of `custom_jvp_mode`; ordinary
 `jacfwd` and `jacrev` calls follow the selected derivative mode.
 
 ## Choosing a derivative mode

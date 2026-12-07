@@ -14,7 +14,7 @@ from abc import abstractmethod
 from typing import TYPE_CHECKING, ClassVar, Literal, final
 
 import equinox as eqx
-from jax import Array, ensure_compile_time_eval
+from jax import Array, ensure_compile_time_eval, jacfwd
 from jax import numpy as jnp
 
 from soromox.systems.params import BaseSystemParams, _contains_tracer
@@ -171,6 +171,27 @@ class DirectEffort(EffortModel):
 class PassiveElement(eqx.Module):
     """Independent passive contribution to robot mechanics."""
 
+    def force_jacobians(
+        self, robot: SoftRobot, q: Array, v: Array
+    ) -> tuple[Array, Array]:
+        """Differentiate this element's required passive effort.
+
+        Override to provide analytical derivatives. The default differentiates
+        only this component, including any overridden elastic or damping law.
+
+        Args:
+            robot: Host robot.
+            q: Configuration, shape ``(nq,)``.
+            v: Generalized velocity, shape ``(nv,)``.
+
+        Returns:
+            Configuration and velocity Jacobians of positive required effort,
+            with shapes ``(nv, nq)`` and ``(nv, nv)``.
+        """
+        return jacfwd(lambda q, v: self.passive_force(robot, q, v), argnums=(0, 1))(
+            q, v
+        )
+
     @property
     @abstractmethod
     def params(self) -> BaseSystemParams: ...
@@ -230,6 +251,37 @@ class PassiveElement(eqx.Module):
 
 class Actuator(eqx.Module):
     """A transmission paired with an effort law and ordered channel metadata."""
+
+    def force_jacobians(
+        self, robot: SoftRobot, q: Array, v: Array, u: Array
+    ) -> tuple[Array, Array, Array]:
+        """Differentiate this actuator's generalized force.
+
+        Override to provide analytical derivatives. The default differentiates
+        only this component's transmission and effort law.
+
+        Args:
+            robot: Host robot with a fixed base.
+            q: Configuration, shape ``(nq,)``.
+            v: Generalized velocity, shape ``(nv,)``.
+            u: This actuator's controls, shape ``(num_channels,)``.
+
+        Returns:
+            Configuration, velocity, and input Jacobians with shapes
+            ``(nv, nq)``, ``(nv, nv)``, and ``(nv, num_channels)``.
+        """
+
+        def force(q, v, u):
+            coordinate_jacobian = (
+                self.transmission.coordinate_jacobian(robot, q)
+                if self.effort_model.requires_velocity
+                else None
+            )
+            return self.transmission.actuation_matrix(robot, q) @ self.efforts(
+                robot, q, u, qd=v, coordinate_jacobian=coordinate_jacobian
+            )
+
+        return jacfwd(force, argnums=(0, 1, 2))(q, v, u)
 
     @property
     @abstractmethod
@@ -426,6 +478,34 @@ class IdentityActuator(Actuator):
     _effort_model: DirectEffort
     _params: IdentityActuatorParams
     _metadata: ActuatorMetadata
+
+    def force_jacobians(
+        self, robot: SoftRobot, q: Array, v: Array, u: Array
+    ) -> tuple[Array, Array, Array]:
+        """Return exact direct-effort Jacobians, with AD for overridden laws.
+
+        Args:
+            robot: Fixed-base host robot.
+            q: Configuration, shape ``(nq,)``.
+            v: Generalized velocity, shape ``(nv,)``.
+            u: Controls, shape ``(num_channels,)``.
+
+        Returns:
+            Configuration, velocity, and input Jacobians of generalized force,
+            with shapes ``(nv, nq)``, ``(nv, nv)``, and ``(nv, num_channels)``.
+            Direct identity actuation returns zero, zero, and identity blocks.
+        """
+        if (
+            type(self) is not IdentityActuator
+            or type(self.transmission) is not IdentityTransmission
+            or type(self.effort_model) is not DirectEffort
+        ):
+            return super().force_jacobians(robot, q, v, u)
+        return (
+            jnp.zeros((v.size, q.size), dtype=q.dtype),
+            jnp.zeros((v.size, v.size), dtype=q.dtype),
+            jnp.eye(v.size, dtype=q.dtype),
+        )
 
     def __init__(self, num_channels: int) -> None:
         self._transmission = IdentityTransmission(num_channels)

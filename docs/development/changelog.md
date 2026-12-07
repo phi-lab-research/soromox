@@ -16,8 +16,10 @@ Describe the delta from the last release, not intermediate development changes.
 
 - Analytical PCS and GVS dynamics state derivatives through optional custom JAX
   rules and explicit state/input Jacobian assembly. Supported fixed-base models
-  retain analytical inertial derivatives with local differentiation of actuator
-  and passive forces; unsupported configurations use autodiff
+  share analytical force-Jacobian assembly for direct actuation, frictionless
+  fixed routing, and material or threadlike spring/damping laws. Unsupported
+  components use local autodiff while retaining analytical inertia; unsupported
+  model configurations use general autodiff
   ([PR #273](https://github.com/phi-lab-research/soromox/pull/273)).
 - `SoftRobot.inverse_dynamics(q, v, a)` for required generalized effort, including
   elastic and damping forces, and `passive_force(q, v)` for their combined effort.

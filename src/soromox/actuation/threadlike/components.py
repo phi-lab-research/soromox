@@ -22,6 +22,7 @@ from ..friction import (
     FrictionlessParams,
     ThreadlikeFriction,
 )
+from ._derivatives import direct_force_jacobians, impedance_force_jacobians
 from .base import BaseThreadlikeRouting
 from .fixed_routing import (
     BaseThreadlikeRoutingParams,
@@ -368,6 +369,38 @@ class ThreadlikeActuator(Actuator):
     _metadata: ActuatorMetadata
     name: str = eqx.field(static=True)
     kind: ThreadlikeKind = eqx.field(static=True)
+
+    def force_jacobians(
+        self, robot: SoftRobot, q: Array, v: Array, u: Array
+    ) -> tuple[Array, Array, Array]:
+        """Use analytical fixed-path force derivatives where supported.
+
+        Args:
+            robot: Fixed-base host robot.
+            q: Configuration, shape ``(nq,)``.
+            v: Generalized velocity, shape ``(nv,)``.
+            u: Controls, shape ``(num_channels,)``.
+
+        Returns:
+            Force Jacobians with shapes ``(nv, nq)``, ``(nv, nv)``, and
+            ``(nv, num_channels)``. Friction,
+            custom effort/transmission laws, other routing strategies, and
+            unsupported hosts use this component's autodiff fallback.
+        """
+        transmission = self.transmission
+        if (
+            type(self) is ThreadlikeActuator
+            and type(self.effort_model) is DirectEffort
+            and type(transmission) is ThreadlikeTransmission
+            and type(transmission.routing) is ThreadlikeRouting
+            and transmission.friction.is_frictionless
+        ):
+            result = direct_force_jacobians(
+                robot, q, u, transmission.routing, transmission.params.coordinate_scale
+            )
+            if result is not None:
+                return result
+        return super().force_jacobians(robot, q, v, u)
 
     def __init__(
         self,
@@ -733,6 +766,30 @@ class ThreadlikeImpedance(PassiveElement):
     _params: ThreadlikeImpedanceParams
     routing: BaseThreadlikeRouting
     name: str = eqx.field(static=True)
+
+    def force_jacobians(
+        self, robot: SoftRobot, q: Array, v: Array
+    ) -> tuple[Array, Array]:
+        """Differentiate routed spring and damping effort analytically.
+
+        Args:
+            robot: Host robot.
+            q: Configuration, shape ``(nq,)``.
+            v: Generalized velocity, shape ``(nv,)``.
+
+        Returns:
+            Configuration and velocity Jacobians of required passive effort,
+            with shapes ``(nv, nq)`` and ``(nv, nv)``. Overridden laws, other routing strategies, and unsupported hosts
+            use this component's autodiff fallback.
+        """
+        if (
+            type(self) is ThreadlikeImpedance
+            and type(self.routing) is ThreadlikeRouting
+        ):
+            result = impedance_force_jacobians(robot, q, v, self)
+            if result is not None:
+                return result
+        return super().force_jacobians(robot, q, v)
 
     def __init__(
         self,
