@@ -2,18 +2,103 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 from numpy.testing import assert_allclose
+from scipy.linalg import expm
 
 from soromox.utils.joint_motion_subspace import (
-    joint_motion_subspace_with_derivatives,
     joint_twist_configuration_jacobian,
-    joint_wrench_projection_jacobian,
     joint_wrench_projection_jvp,
+    motion_subspace_with_derivatives,
+    motion_subspace_wrench_jacobian,
 )
 from soromox.utils.lie_algebra import se3
 
 jax.config.update("jax_enable_x64", True)
+
+
+def test_constant_basis_fast_path_matches_zero_basis_rates():
+    basis = jnp.eye(6) * 0.2
+    q = jnp.linspace(-0.1, 0.15, 6)
+    v = jnp.linspace(0.05, -0.08, 6)
+    a = jnp.linspace(-0.03, 0.02, 6)
+    reference = jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    omega = basis @ q + reference
+    eps = 1e-8
+    expected = motion_subspace_with_derivatives(
+        1.0 * (basis @ q + reference), 1.0 * basis, v, a, eps
+    )
+    actual = motion_subspace_with_derivatives(
+        omega,
+        basis,
+        v,
+        a,
+        eps,
+        B_Magnus_dot=jnp.zeros_like(basis),
+        B_Magnus_ddot=jnp.zeros_like(basis),
+    )
+    for x, y in zip(actual, expected, strict=True):
+        assert_allclose(x, y, rtol=1e-12, atol=1e-13)
+    wrench = jnp.arange(6, dtype=q.dtype) * 0.1
+    assert_allclose(
+        motion_subspace_wrench_jacobian(omega, basis, wrench, eps),
+        jax.jacfwd(
+            lambda x: (se3.left_jacobian(basis @ x + reference, eps) @ basis).T @ wrench
+        )(q),
+        rtol=1e-10,
+        atol=1e-12,
+    )
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("dofs", [3, 9])
+@pytest.mark.parametrize("scale", [0.0, 1e-5, 0.7])
+def test_gvs_quadratic_subspace_blocks(dofs, scale):
+    """Check Magnus Hessian terms against independent primal differentiation."""
+    b1 = jnp.sin(jnp.arange(6 * dofs).reshape(6, dofs) + 0.4)
+    b2 = jnp.cos(jnp.arange(6 * dofs).reshape(6, dofs) * 0.3)
+    reference = jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    q = scale * jnp.linspace(-0.2, 0.3, dofs)
+    v = jnp.linspace(0.1, -0.2, dofs)
+    a = jnp.linspace(-0.15, 0.12, dofs)
+    wrench = jnp.linspace(-0.3, 0.5, 6)
+    coefficient = jnp.sqrt(3.0) * 0.2**2 / 12
+
+    def increment(position):
+        xi1, xi2 = b1 @ position + reference, b2 @ position + reference
+        return 0.1 * (xi1 + xi2) + coefficient * se3.small_adjoint(xi1) @ xi2
+
+    def basis(position):
+        return jax.jacfwd(increment)(position)
+
+    def subspace(position):
+        return se3.left_jacobian(increment(position), eps=1e-8) @ basis(position)
+
+    def acceleration(position):
+        return subspace(position) @ a + jax.jvp(subspace, (position,), (v,))[1] @ v
+
+    omega, z = increment(q), basis(q)
+    zd = jax.jvp(basis, (q,), (v,))[1]
+    zdd = jax.jvp(basis, (q,), (a,))[1]
+    g, s, sd, r, acceleration_q = motion_subspace_with_derivatives(
+        omega, z, v, a, 1e-8, B_Magnus_dot=zd, B_Magnus_ddot=zdd
+    )
+    for actual, expected in (
+        (g, se3.exp(omega, eps=1e-8)),
+        (s, subspace(q)),
+        (sd, jax.jvp(subspace, (q,), (v,))[1]),
+        (r, jax.jacfwd(lambda x: subspace(x) @ v)(q)),
+        (acceleration_q, jax.jacfwd(acceleration)(q)),
+        (
+            motion_subspace_wrench_jacobian(
+                omega, z, wrench, 1e-8, Magnus_hessian_factors=(coefficient, b1, b2)
+            ),
+            jax.jacfwd(lambda x: subspace(x).T @ wrench)(q),
+        ),
+    ):
+        assert_allclose(actual, expected, rtol=1e-8, atol=2e-10)
+    jax.clear_caches()
 
 
 @pytest.mark.parametrize(
@@ -60,13 +145,10 @@ def test_joint_motion_subspace_derivatives_match_autodiff(
         subspace,
         subspace_dot,
         deta_dq,
-        dS_qdd_dq,
-        dSd_qd_dq,
-    ) = joint_motion_subspace_with_derivatives(
-        interval_length,
-        strain_basis,
-        reference_strain,
-        q,
+        acceleration_q,
+    ) = motion_subspace_with_derivatives(
+        interval_length * (strain_basis @ q + reference_strain),
+        interval_length * strain_basis,
         qd,
         qdd,
         eps,
@@ -76,8 +158,9 @@ def test_joint_motion_subspace_derivatives_match_autodiff(
     assert_allclose(subspace, expected_subspace, rtol=1.0e-8, atol=1.0e-10)
     assert_allclose(subspace_dot, expected_subspace_dot, rtol=1.0e-8, atol=1.0e-10)
     assert_allclose(deta_dq, expected_deta_dq, rtol=1.0e-8, atol=1.0e-10)
-    assert_allclose(dS_qdd_dq, expected_dS_qdd_dq, rtol=1.0e-8, atol=1.0e-10)
-    assert_allclose(dSd_qd_dq, expected_dSd_qd_dq, rtol=1.0e-8, atol=1.0e-10)
+    assert_allclose(
+        acceleration_q, expected_dS_qdd_dq + expected_dSd_qd_dq, rtol=1e-8, atol=1e-10
+    )
     assert_allclose(
         joint_twist_configuration_jacobian(
             interval_length,
@@ -92,11 +175,9 @@ def test_joint_motion_subspace_derivatives_match_autodiff(
         atol=1.0e-10,
     )
     assert_allclose(
-        joint_wrench_projection_jacobian(
-            interval_length,
-            strain_basis,
-            reference_strain,
-            q,
+        motion_subspace_wrench_jacobian(
+            interval_length * (strain_basis @ q + reference_strain),
+            interval_length * strain_basis,
             wrench,
             eps,
         ),
@@ -119,15 +200,13 @@ def test_joint_motion_subspace_derivatives_match_autodiff(
         atol=1.0e-10,
     )
 
-    directional_results = joint_motion_subspace_with_derivatives(
-        interval_length,
-        strain_basis,
-        reference_strain,
-        q,
+    directional_results = motion_subspace_with_derivatives(
+        interval_length * (strain_basis @ q + reference_strain),
+        interval_length * strain_basis,
         qd,
         qdd,
         eps,
-        q_directions,
+        q_directions=q_directions,
     )
     assert_allclose(
         directional_results[3],
@@ -137,13 +216,229 @@ def test_joint_motion_subspace_derivatives_match_autodiff(
     )
     assert_allclose(
         directional_results[4],
-        expected_dS_qdd_dq @ q_directions,
+        (expected_dS_qdd_dq + expected_dSd_qd_dq) @ q_directions,
         rtol=1.0e-8,
         atol=1.0e-10,
     )
-    assert_allclose(
-        directional_results[5],
-        expected_dSd_qd_dq @ q_directions,
-        rtol=1.0e-8,
-        atol=1.0e-10,
+
+
+@pytest.mark.parametrize(
+    "dtype, x64_enabled",
+    [(np.float32, False), (np.float32, True), (np.float64, True)],
+)
+@pytest.mark.parametrize("compiled", [False, True], ids=["eager", "jit"])
+def test_joint_derivatives_preserve_precision_near_series_cutoffs(
+    dtype, x64_enabled: bool, compiled: bool
+) -> None:
+    """Check zero, both sides of the old/new cutoffs, and reduced coordinates."""
+    threshold = np.finfo(dtype).eps ** (1.0 / 14.0)
+    angles = np.array(
+        [
+            0.0,
+            1e-5,
+            0.0099,
+            0.01,
+            0.0101,
+            0.02,
+            0.1,
+            threshold * 0.999,
+            threshold * 1.001,
+            1.0,
+        ]
     )
+    H = np.array(0.7, dtype=dtype)
+    basis = np.eye(6, 5, dtype=dtype)
+    basis[5] = [0.1, -0.2, 0.0, 0.3, -0.1]
+    reference = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.03], dtype=dtype)
+    velocity = np.array([0.2, -0.3, 0.4, -0.1, 0.5], dtype=dtype)
+    acceleration = np.array([-0.4, 0.1, 0.3, 0.2, -0.2], dtype=dtype)
+    wrench = np.array([0.3, -0.2, 0.1, -0.4, 0.6, -0.5], dtype=dtype)
+    directions = np.stack([velocity, acceleration], axis=1)
+    configurations = np.zeros((angles.size, 5), dtype=dtype)
+    configurations[:, :3] = angles[:, None] * np.array([1, 2, -1]) / np.sqrt(6) / H
+    configurations[:, 3:] = [0.02, -0.01]
+    eps = 1e-8
+
+    # Differentiate the stable primal in double precision, including for the
+    # float32 cases. Round inputs first so the comparison uses the same states.
+    with jax.enable_x64(True):
+        h64, b64, ref64, v64, a64, f64, d64 = (
+            jnp.asarray(value, dtype=jnp.float64)
+            for value in (
+                H,
+                basis,
+                reference,
+                velocity,
+                acceleration,
+                wrench,
+                directions,
+            )
+        )
+
+        def motion_subspace(q):
+            return se3.left_jacobian(h64 * (b64 @ q + ref64), eps) @ (h64 * b64)
+
+        def motion_subspace_dot(q):
+            return jax.jvp(motion_subspace, (q,), (v64,))[1]
+
+        def expected_outputs(q):
+            dq = jax.jacfwd(lambda x: motion_subspace(x) @ v64)(q)
+            da = jax.jacfwd(lambda x: motion_subspace(x) @ a64)(q)
+            dc = jax.jacfwd(lambda x: motion_subspace_dot(x) @ v64)(q)
+            projection = jax.jacfwd(lambda x: motion_subspace(x).T @ f64)(q)
+            return (
+                se3.exp(h64 * (b64 @ q + ref64), eps),
+                motion_subspace(q),
+                motion_subspace_dot(q),
+                dq,
+                da + dc,
+                dq,
+                projection,
+                projection @ d64,
+                dq @ d64,
+                (da + dc) @ d64,
+            )
+
+        expected = jax.tree.map(
+            np.asarray,
+            jax.jit(jax.vmap(expected_outputs))(
+                jnp.asarray(configurations, dtype=jnp.float64)
+            ),
+        )
+
+    with jax.enable_x64(x64_enabled):
+        h, b, ref, v, a, force, seeds = (
+            jnp.asarray(value, dtype=dtype)
+            for value in (
+                H,
+                basis,
+                reference,
+                velocity,
+                acceleration,
+                wrench,
+                directions,
+            )
+        )
+
+        def actual_outputs(q):
+            full = motion_subspace_with_derivatives(h * (b @ q + ref), h * b, v, a, eps)
+            contracted = motion_subspace_with_derivatives(
+                h * (b @ q + ref), h * b, v, a, eps, q_directions=seeds
+            )
+            return (
+                *full,
+                joint_twist_configuration_jacobian(h, b, ref, q, v, eps),
+                motion_subspace_wrench_jacobian(h * (b @ q + ref), h * b, force, eps),
+                joint_wrench_projection_jvp(h, b, ref, q, force, seeds, eps),
+                *contracted[3:],
+            )
+
+        evaluate = jax.vmap(actual_outputs)
+        if compiled:
+            evaluate = jax.jit(evaluate)
+        actual = evaluate(jnp.asarray(configurations, dtype=dtype))
+        rtol, atol = (3e-5, 3e-6) if dtype == np.float32 else (1e-8, 1e-10)
+        for value, reference_value in zip(actual, expected, strict=True):
+            assert value.dtype == np.dtype(dtype)
+            assert_allclose(value, reference_value, rtol=rtol, atol=atol)
+
+
+def _matrix_series_reference(h, basis, reference, q, velocity, acceleration, wrench):
+    """Differentiate an unreduced matrix series without scalar SE(3) coefficients."""
+
+    def skew(value):
+        x, y, z = value
+        return np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+
+    def adjoint(value):
+        zero = np.zeros((3, 3))
+        return np.block([[skew(value[:3]), zero], [skew(value[3:]), skew(value[:3])]])
+
+    z = h * basis
+    omega = h * (basis @ q + reference)
+    omega_rate = z @ velocity
+    k = adjoint(omega)
+    rate_k = adjoint(omega_rate)
+    direction_k = np.stack([adjoint(column) for column in z.T])
+    term = np.eye(6)
+    rate = np.zeros((6, 6))
+    partial = np.zeros_like(direction_k)
+    mixed = np.zeros_like(direction_k)
+    tangent, tangent_rate = term.copy(), rate.copy()
+    tangent_partial, tangent_mixed = partial.copy(), mixed.copy()
+    # J_l = sum(ad_omega**degree / (degree + 1)!). Differentiate each
+    # matrix product directly, independently of the reduced polynomial.
+    for degree in range(1, 81):
+        denominator = degree + 1
+        term, rate, partial, mixed = (
+            term @ k / denominator,
+            (rate @ k + term @ rate_k) / denominator,
+            (partial @ k + term @ direction_k) / denominator,
+            (mixed @ k + partial @ rate_k + rate @ direction_k) / denominator,
+        )
+        tangent += term
+        tangent_rate += rate
+        tangent_partial += partial
+        tangent_mixed += mixed
+    hat = np.zeros((4, 4))
+    hat[:3, :3] = skew(omega[:3])
+    hat[:3, 3] = omega[3:]
+    return (
+        expm(hat),
+        tangent @ z,
+        tangent_rate @ z,
+        np.einsum("nij,j->in", tangent_partial, omega_rate),
+        np.einsum("nij,j->in", tangent_partial, z @ acceleration),
+        np.einsum("nij,j->in", tangent_mixed, omega_rate),
+        np.einsum("nij,jm,i->mn", tangent_partial, z, wrench),
+    )
+
+
+@pytest.mark.parametrize("num_dofs, h", [(2, 0.07), (5, 0.7), (6, 1.3)])
+def test_joint_derivatives_match_independent_matrix_series(num_dofs, h):
+    """Validate dense bases, nonzero reference curvature, and large rotations."""
+    rng = np.random.default_rng(85133 + num_dofs)
+    basis = rng.normal(size=(6, num_dofs)) * 0.6
+    samples, expected = [], []
+    for angle in (0.0, 1e-8, 0.0099, 0.0101, 0.075, 0.077, 0.1, 0.31, 0.33, 1, 3, 6):
+        q = rng.normal(size=num_dofs) * 0.1
+        velocity = rng.normal(size=num_dofs) * 0.3
+        acceleration = rng.normal(size=num_dofs) * 0.2
+        wrench = rng.normal(size=6)
+        axis = rng.normal(size=3)
+        axis /= np.linalg.norm(axis)
+        reference = np.array([0.0, 0, 0, 1, 0.05, -0.08])
+        reference[:3] = axis * angle / h - (basis @ q)[:3]
+        samples.append((q, reference, velocity, acceleration, wrench))
+        expected.append(
+            _matrix_series_reference(
+                h, basis, reference, q, velocity, acceleration, wrench
+            )
+        )
+
+    def evaluate(q, reference, velocity, acceleration, wrench):
+        return (
+            *motion_subspace_with_derivatives(
+                h * (jnp.asarray(basis) @ q + reference),
+                h * jnp.asarray(basis),
+                velocity,
+                acceleration,
+                1e-08,
+            ),
+            motion_subspace_wrench_jacobian(
+                h * (jnp.asarray(basis) @ q + reference),
+                h * jnp.asarray(basis),
+                wrench,
+                1e-08,
+            ),
+        )
+
+    actual = jax.jit(jax.vmap(evaluate))(
+        *(jnp.asarray(np.stack(values)) for values in zip(*samples, strict=True))
+    )
+    for value, reference_values in zip(
+        actual,
+        zip(*[(*e[:4], e[4] + e[5], e[6]) for e in expected], strict=True),
+        strict=True,
+    ):
+        assert_allclose(value, np.stack(reference_values), rtol=2e-9, atol=2e-10)
