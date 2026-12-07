@@ -1,4 +1,4 @@
-"""Analytical SE(3) motion-subspace derivatives for PCS and GVS intervals."""
+"""Analytical SE(3) motion-subspace derivatives of integrated twist mappings."""
 
 __all__ = [
     "motion_subspace_with_derivatives",
@@ -25,17 +25,16 @@ def motion_subspace_with_derivatives(
 ) -> tuple[Array, Array, Array, Array, Array]:
     """Evaluate an SE(3) motion subspace and its configuration derivatives.
 
-    The integrated twist ``omega(q)`` may be linear (PCS) or quadratic (GVS).
+    The integrated twist ``omega(q)`` may be affine or quadratic in configuration.
     Its Hessian must be constant. All spatial vectors use the proximal frame
     and angular-first ordering. With ``T = J_l(omega)``, the local velocity is
     ``eta = S @ qd`` and acceleration is ``etad = S @ qdd + Sd @ qd``.
     Configuration derivatives hold ``qd`` and ``qdd`` fixed.
 
     Args:
-        omega: Integrated twist, shape ``(6,)``. PCS supplies
-            ``H * (B_xi @ q + xi_ref)``; interval length is already included.
+        omega: Integrated twist, shape ``(6,)``, including any interval scaling.
         basis: Coordinate Jacobian ``d(omega)/dq``, shape ``(6, n)``.
-            PCS supplies ``H * B_xi``.
+            Includes the same integration scaling as ``omega``.
         qd: Local coordinate velocities, shape ``(n,)``.
         qdd: Local coordinate accelerations, shape ``(n,)``.
         eps: Small-angle threshold for the SE(3) exponential. Also used for
@@ -119,16 +118,17 @@ def motion_subspace_wrench_jacobian(
     expressions without materializing the square configuration Jacobian.
 
     Args:
-        omega: Integrated twist including interval length, shape ``(6,)``.
+        omega: Integrated twist, shape ``(6,)``, including any interval scaling.
         basis: Coordinate Jacobian ``d(omega)/dq``, shape ``(6, n)``.
         wrench: Proximal spatial wrench ``[moment, force]``, shape ``(6,)``.
         eps: Minimum small-angle threshold for dtype-aware SE(3) coefficients.
-        hessian_factors: Optional tuple ``(c, B1, B2)`` for a quadratic Magnus
-            increment containing ``c * [xi1(q), xi2(q)]``, with linear strains
-            ``xi1`` and ``xi2`` and their bases ``B1, B2`` of shape ``(6, n)``.
-            The scalar ``c`` includes interval length squared. These factors
-            supply the changing-basis contribution without forming a rank-three
-            Hessian. Omit when ``basis`` is constant.
+        hessian_factors: Optional tuple ``(c, B1, B2)`` for an increment whose
+            quadratic term is ``c * [xi1(q), xi2(q)]``, where the bracket is
+            the se(3) Lie bracket. The twist fields ``xi1`` and ``xi2`` are
+            affine in configuration, with coordinate Jacobians ``B1, B2`` of
+            shape ``(6, n)``. The scalar ``c`` includes integration scaling.
+            These factors supply the changing-basis contribution without forming
+            a rank-three Hessian. Omit when ``basis`` is constant.
         q_directions: Optional configuration directions, shape ``(n, k)``.
 
     Returns:
