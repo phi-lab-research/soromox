@@ -534,5 +534,5 @@ def test_shared_terms_composition_accepts_non_pcs_actions(active):
     expected = _dynamics.ad_terms_jvp(primals, tangents)
     for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):
         assert_allclose(a, b, rtol=1e-8, atol=1e-10)
-    assert bool(calls) is (active == "configuration")
+    assert bool(calls) is (active != "parameters")
     jax.clear_caches()

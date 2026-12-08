@@ -26,6 +26,11 @@ disabled, these APIs differentiate the complete dynamics. Spatial floating bases
 and custom sectional/tip inertia use the shared analytical inertial recurrence
 in both models.
 
+Standalone `inertia_matrix`, `gravitational_force`, `actuation_force`,
+`elastic_force`, and `passive_force` queries use the same analytical rules when
+custom mode is enabled. This also covers `potential_force` and the elastic and
+damping force derivative helpers. Parameter directions retain AD fallbacks.
+
 ## Choosing a derivative mode
 
 **Use autodiff by default.** Enable custom derivatives for the combinations below.

@@ -49,6 +49,11 @@ QUERIES = {
     "jacobian_q": ("jacobian", ("q",)),
     "jacobian_s": ("jacobian", ("s",)),
     "dynamics_terms_state": ("dynamics_terms", ("q", "v")),
+    "inertia_q": ("inertia_matrix", ("q",)),
+    "gravity_q": ("gravitational_force", ("q",)),
+    "elastic_force_q": ("elastic_force", ("q",)),
+    "passive_force_state": ("passive_force", ("q", "v")),
+    "actuation_force_all": ("actuation_force", ("q", "v", "u")),
     "forward_dynamics_state": ("forward_dynamics", ("y",)),
     "forward_dynamics_control": ("forward_dynamics", ("u",)),
     "forward_dynamics_all": ("forward_dynamics", ("y", "u", "external")),
@@ -122,6 +127,12 @@ def build_query(
             return getattr(model, method)(inputs["q"], inputs["s"])
         if method == "dynamics_terms":
             return model.dynamics_terms(inputs["q"], inputs["v"])
+        if method in ("inertia_matrix", "gravitational_force", "elastic_force"):
+            return getattr(model, method)(inputs["q"])
+        if method == "passive_force":
+            return model.passive_force(inputs["q"], inputs["v"])
+        if method == "actuation_force":
+            return model.actuation_force(inputs["q"], inputs["u"], inputs["v"])
         if method == "forward_dynamics":
             if explicit:
                 if query == "forward_dynamics_state":

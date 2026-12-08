@@ -30,7 +30,7 @@ from soromox.execution.types import (
     KinematicsOperation,
     KinematicsResult,
 )
-from soromox.systems import _energy
+from soromox.systems import _dynamics, _energy
 
 BatchExecutor = Callable[[DynamicsModel, Array, Array], DynamicsTerms]
 DynamicsActuationBatchExecutor = Callable[
@@ -123,11 +123,7 @@ def make_actuation_evaluator(
         primals: tuple[ActuationModel, Array, Array, Array],
         tangents: tuple[Any, Array | None, Array | None, Array | None],
     ) -> tuple[Array, Array]:
-        return eqx.filter_jvp(
-            lambda model_, q_, u_, qd_: model_._actuation_force(q_, u_, qd_),
-            primals,
-            tangents,
-        )
+        return _actuation_force_jvp(primals, tangents)
 
     return force_evaluator
 
@@ -501,6 +497,164 @@ def evaluate_dynamics_terms(model, q, qd):
 
 
 evaluate_dynamics_terms.def_jvp(_dynamics_terms_jvp)
+
+
+def _supports_component_rules(model):
+    """Check whether the host supplies shared force and standard state contracts.
+
+    Args:
+        model: Host whose analytical support is queried.
+
+    Returns:
+        Whether custom mode is enabled and the host supports component assembly.
+    """
+    support = getattr(model, "_supports_analytical_dynamics", None)
+    return custom_jvp_enabled() and support is not None and support()
+
+
+@eqx.filter_custom_jvp
+def evaluate_actuation_force(model, q, u, v):
+    """Evaluate the protected actuator force through a shared derivative boundary.
+
+    Args:
+        model: Actuation host.
+        q: Configuration, shape ``(nq,)``.
+        u: Controls, shape ``(nu,)``.
+        v: Velocity, shape ``(nv,)``.
+
+    Returns:
+        Actuator force, shape ``(nv,)``.
+    """
+    return model._actuation_force(q, u, v)
+
+
+def _actuation_force_jvp(primals, tangents):
+    """Use component directions for supported hosts, retaining joint AD otherwise.
+
+    Args:
+        primals: Model, configuration, controls, and velocity.
+        tangents: Corresponding directions, with ``None`` for inactive inputs.
+
+    Returns:
+        Generalized force and its direction, each shape ``(num_velocities,)``.
+    """
+    model, q, u, v = primals
+    dmodel, dq, du, dv = tangents
+    if _supports_component_rules(model):
+        return _dynamics.actuation_force_jvp((model, q, v, u), (dmodel, dq, dv, du))
+    return eqx.filter_jvp(
+        lambda model, q, u, v: model._actuation_force(q, u, v), primals, tangents
+    )
+
+
+evaluate_actuation_force.def_jvp(_actuation_force_jvp)
+
+
+@eqx.filter_custom_jvp
+def evaluate_passive_force(model, q, v):
+    """Evaluate required passive effort through the shared component boundary.
+
+    Args:
+        model: Passive-force host.
+        q: Configuration, shape ``(nq,)``.
+        v: Velocity, shape ``(nv,)``.
+
+    Returns:
+        Required passive effort, shape ``(nv,)``.
+    """
+    return model._passive_force(q, v)
+
+
+@evaluate_passive_force.def_jvp
+def _passive_force_jvp(primals, tangents):
+    """Share passive component directions with forward and inverse dynamics.
+
+    Args:
+        primals: Model, configuration, and velocity.
+        tangents: Corresponding directions, with ``None`` for inactive inputs.
+
+    Returns:
+        Generalized force and its direction, each shape ``(num_velocities,)``.
+    """
+    if _supports_component_rules(primals[0]):
+        return _dynamics.passive_force_jvp(primals, tangents)
+    return eqx.filter_jvp(
+        lambda model, q, v: model._passive_force(q, v), primals, tangents
+    )
+
+
+@eqx.filter_custom_jvp
+def evaluate_elastic_force(model, q):
+    """Evaluate the protected elastic force with shared passive derivatives.
+
+    Args:
+        model: Elastic-force host.
+        q: Configuration, shape ``(nq,)``.
+
+    Returns:
+        Required elastic effort, shape ``(nv,)``.
+    """
+    return model._elastic_force(q)
+
+
+@evaluate_elastic_force.def_jvp
+def _elastic_force_jvp(primals, tangents):
+    """Obtain elastic state derivatives from passive blocks at zero velocity.
+
+    Args:
+        primals: Model and configuration.
+        tangents: Corresponding directions, with ``None`` for inactive inputs.
+
+    Returns:
+        Generalized force and its direction, each shape ``(num_velocities,)``.
+    """
+    model, q = primals
+    dmodel, dq = tangents
+    if _supports_component_rules(model) and not _dynamics.has_tangent(dmodel):
+        velocity = jnp.zeros(model.num_velocities, dtype=q.dtype)
+        _, direction = _dynamics.passive_force_jvp(
+            (model, q, velocity), (dmodel, dq, None)
+        )
+        return model._elastic_force(q), direction
+    return eqx.filter_jvp(lambda model, q: model._elastic_force(q), primals, tangents)
+
+
+@eqx.filter_custom_jvp
+def evaluate_gravitational_force(model, q):
+    """Evaluate gravity while sharing the analytical dynamics-term recurrence.
+
+    Args:
+        model: Dynamics host.
+        q: Configuration, shape ``(nq,)``.
+
+    Returns:
+        Gravity effort, shape ``(nv,)``. The protected gravity primal is preserved.
+    """
+    return model._gravitational_force(q)
+
+
+@evaluate_gravitational_force.def_jvp
+def _gravitational_force_jvp(primals, tangents):
+    """Select the gravity direction from the existing dynamics-term rule.
+
+    Args:
+        primals: Model and configuration.
+        tangents: Corresponding directions, with ``None`` for inactive inputs.
+
+    Returns:
+        Generalized force and its direction, each shape ``(num_velocities,)``.
+    """
+    model, q = primals
+    dmodel, dq = tangents
+    hook = getattr(model, "_analytical_dynamics_terms_jvp", None)
+    if custom_jvp_enabled() and hook is not None and not _dynamics.has_tangent(dmodel):
+        velocity = jnp.zeros(model.num_velocities, dtype=q.dtype)
+        result = hook((model, q, velocity), (dmodel, dq, None))
+        if result is not None:
+            return model._gravitational_force(q), result[1][2]
+    return eqx.filter_jvp(
+        lambda model, q: model._gravitational_force(q), primals, tangents
+    )
 
 
 def make_dynamics_evaluator(
@@ -1039,6 +1193,11 @@ __all__ = [
     "BatchExecutor",
     "DynamicsActuationBatchExecutor",
     "KinematicsBatchExecutor",
+    "evaluate_actuation_force",
+    "evaluate_dynamics_terms",
+    "evaluate_elastic_force",
+    "evaluate_gravitational_force",
+    "evaluate_passive_force",
     "evaluate_forward_dynamics",
     "evaluate_inverse_dynamics",
     "evaluate_energy",

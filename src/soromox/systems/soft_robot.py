@@ -21,9 +21,13 @@ from soromox.actuation.core import (
 )
 from soromox.autodiff import custom_jvp_enabled
 from soromox.execution.transforms import (
+    evaluate_actuation_force,
+    evaluate_elastic_force,
     evaluate_energy,
+    evaluate_gravitational_force,
     evaluate_inverse_dynamics,
     evaluate_jacobian,
+    evaluate_passive_force,
     evaluate_pose,
 )
 from soromox.systems import _dynamics, _energy, _kinematics
@@ -2206,7 +2210,6 @@ class SoftRobot(DynamicalSystem):
         """
         ...
 
-    @abstractmethod
     def elastic_force(self, q: Array) -> Array:
         """
         Compute the elastic (stiffness) force.
@@ -2217,7 +2220,18 @@ class SoftRobot(DynamicalSystem):
         Returns:
             tau_el: Elastic force of shape (num_velocities,).
         """
-        ...
+        return evaluate_elastic_force(self, q)
+
+    def _elastic_force(self, q: Array) -> Array:
+        """Evaluate the protected elastic-force law.
+
+        Args:
+            q: Configuration, shape ``(num_coordinates,)``.
+
+        Returns:
+            Elastic generalized effort, shape ``(num_velocities,)``.
+        """
+        raise NotImplementedError("Provide elastic_force or its protected primal hook.")
 
     def gravitational_force(self, q: Array) -> Array:
         """
@@ -2229,7 +2243,7 @@ class SoftRobot(DynamicalSystem):
         Returns:
             G: Gravitational force of shape (num_velocities,).
         """
-        return self._gravitational_force(q)
+        return evaluate_gravitational_force(self, q)
 
     def potential_force(self, q: Array) -> Array:
         """
@@ -2256,7 +2270,26 @@ class SoftRobot(DynamicalSystem):
             Required passive effort, shape ``(num_velocities,)``, in
             ``M @ qdd + Cqd + G + passive_force = applied effort``.
         """
-        return self.elastic_force(q) + self.damping_matrix(q) @ qd
+        return evaluate_passive_force(self, q, qd)
+
+    def _passive_force(self, q: Array, qd: Array) -> Array:
+        """Evaluate elastic and damping effort without the passive custom rule.
+
+        Args:
+            q: Configuration, shape ``(num_coordinates,)``.
+            qd: Velocity, shape ``(num_velocities,)``.
+
+        Returns:
+            Required passive effort, shape ``(num_velocities,)``. Supported
+            hosts use the protected elastic primal; other hosts retain their
+            public constitutive overrides.
+        """
+        elastic = (
+            self._elastic_force(q)
+            if self._supports_analytical_dynamics()
+            else self.elastic_force(q)
+        )
+        return elastic + self.damping_matrix(q) @ qd
 
     @eqx.filter_jit
     def passive_force_jacobians(self, q: Array, v: Array) -> tuple[Array, Array]:
@@ -2270,24 +2303,52 @@ class SoftRobot(DynamicalSystem):
             Jacobians of ``passive_force(q, v)``, with shapes ``(nv, nq)``
             and ``(nv, nv)``, including intrinsic and installed passive laws.
         """
+        return self._passive_force_jacobians(q, v, damping_only=False)
+
+    def _passive_force_jacobians(self, q, v, *, damping_only):
+        """Assemble total passive or damping blocks with common floating projection.
+
+        Args:
+            q: Configuration, shape ``(nq,)``.
+            v: Velocity, shape ``(nv,)``.
+            damping_only: Exclude elastic terms before forming derivatives.
+
+        Returns:
+            Configuration and velocity Jacobians, shapes ``(nv, nq)`` and
+            ``(nv, nv)``, with component AD fallbacks for unsupported laws.
+        """
         if custom_jvp_enabled():
             if self.floating_base:
                 fixed = self._fixed_base_robot_at_pose()
                 if fixed._intrinsic_stiffness_and_damping() is not None:
                     _, internal = self.split_configuration(q)
                     nbq, nbv = self.num_base_coordinates, self.num_base_velocities
-                    dq, dv = fixed.passive_force_jacobians(internal, v[nbv:])
+                    dq, dv = fixed._passive_force_jacobians(
+                        internal, v[nbv:], damping_only=damping_only
+                    )
                     return jnp.pad(dq, ((nbv, 0), (nbq, 0))), jnp.pad(
                         dv, ((nbv, 0), (nbv, 0))
                     )
             material = self._intrinsic_stiffness_and_damping()
             if material is not None:
                 dq, dv = material
+                if damping_only:
+                    dq = jnp.zeros_like(dq)
                 for element in self.passive_elements:
-                    eq, ev = element.force_jacobians(self, q, v)
+                    derivative = (
+                        element.damping_force_jacobians
+                        if damping_only
+                        else element.force_jacobians
+                    )
+                    eq, ev = derivative(self, q, v)
                     dq, dv = dq + eq, dv + ev
                 return dq, dv
-        return jacfwd(self.passive_force, argnums=(0, 1))(q, v)
+        force = (
+            (lambda q, v: self.damping_matrix(q) @ v)
+            if damping_only
+            else self.passive_force
+        )
+        return jacfwd(force, argnums=(0, 1))(q, v)
 
     def _intrinsic_stiffness_and_damping(self):
         """Provide constant intrinsic passive-force matrices.
@@ -2334,10 +2395,7 @@ class SoftRobot(DynamicalSystem):
             ``(self.num_velocities, self.num_coordinates)`` and
             ``(self.num_velocities, self.num_velocities)``, respectively.
         """
-        return jacfwd(
-            lambda position, velocity: self.damping_matrix(position) @ velocity,
-            argnums=(0, 1),
-        )(q, qd)
+        return self._passive_force_jacobians(q, qd, damping_only=True)
 
     def _gravitational_force(self, q: Array) -> Array:
         """
@@ -2628,7 +2686,8 @@ class SoftRobot(DynamicalSystem):
             raise NotImplementedError(
                 "This system exposes only the JAX actuation_force implementation."
             )
-        return self._actuation_force(q, u, qd)
+        qd = jnp.zeros(self.num_velocities, dtype=q.dtype) if qd is None else qd
+        return evaluate_actuation_force(self, q, u, qd)
 
     @eqx.filter_jit
     def actuation_force_jacobians(self, q: Array, v: Array, u: Array):

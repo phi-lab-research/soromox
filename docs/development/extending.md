@@ -435,9 +435,17 @@ expose the individual force blocks. Override component
 `Actuator.force_jacobians(robot, q, v, u)` or
 `PassiveElement.force_jacobians(robot, q, v)` for specialized laws. Passive
 Jacobians describe positive required effort; the net-force assembler subtracts
-them. Shared forward/inverse directional rules contract these same blocks with
+them. `PassiveElement.damping_force_jacobians` supplies damping-only blocks without
+subtracting elastic terms, which may have a much larger scale.
+Shared forward/inverse directional rules contract these same blocks with
 active state and control directions, so new component derivatives support both
 matrix and product queries. Model-parameter directions retain joint AD.
+Standalone inertia and gravity queries share the dynamics-term recurrence;
+standalone actuation, elastic and passive forces share the component actions.
+Keep protected force primals separate from public custom-rule boundaries so AD
+fallbacks do not re-enter the same rule. PCS/GVS provide `_elastic_force`, and
+the shared `_passive_force` combines it with damping while preserving other
+hosts' public constitutive overrides.
 A linear host supplies `_intrinsic_stiffness_and_damping()` for its
 intrinsic matrices. Models with affine strains can implement the optional
 `_affine_strain_quadrature(q)` capability consumed by fixed routing; its contract

@@ -241,6 +241,25 @@ class PassiveElement(eqx.Module):
             q, v
         )
 
+    def damping_force_jacobians(
+        self, robot: SoftRobot, q: Array, v: Array
+    ) -> tuple[Array, Array]:
+        """Return state derivatives of this element's damping effort.
+
+        Args:
+            robot: Host robot.
+            q: Configuration, shape ``(nq,)``.
+            v: Velocity, shape ``(nv,)``.
+
+        Returns:
+            Configuration and velocity Jacobians, shapes ``(nv, nq)`` and
+            ``(nv, nv)``. The default differentiates only damping, avoiding
+            subtraction of elastic forces with potentially much larger scales.
+        """
+        return jacfwd(lambda q, v: self.damping_matrix(robot, q) @ v, argnums=(0, 1))(
+            q, v
+        )
+
     def elastic_energy(self, robot: SoftRobot, q: Array) -> Array:
         del robot
         return jnp.zeros((), dtype=q.dtype)

@@ -184,10 +184,10 @@ def passive_force_jvp(
     drobot, dq, dv = tangents
     if has_tangent(drobot) or not custom_jvp_enabled():
         value, direction = eqx.filter_jvp(
-            lambda model, q, v: model.passive_force(q, v), primals, tangents
+            lambda model, q, v: model._passive_force(q, v), primals, tangents
         )
         return value, instantiate(direction, value)
-    value = robot.passive_force(q, v)
+    value = robot._passive_force(q, v)
     direction = jnp.zeros_like(value)
     if dq is not None or dv is not None:
         force_q, force_v = robot.passive_force_jacobians(q, v)
@@ -195,6 +195,38 @@ def passive_force_jvp(
             direction = direction + force_q @ dq
         if dv is not None:
             direction = direction + force_v @ dv
+    return value, direction
+
+
+def actuation_force_jvp(primals: tuple, tangents: tuple) -> tuple[Array, Array]:
+    """Contract shared actuator blocks with active state and control directions.
+
+    Args:
+        primals: Model, configuration ``(nq,)``, velocity ``(nv,)``, and
+            controls ``(nu,)``.
+        tangents: Corresponding directions, with ``None`` for inactive inputs.
+
+    Returns:
+        Actuator force and its direction, each shape ``(nv,)``. Parameter
+        directions or disabled custom mode use joint AD of the protected primal.
+    """
+    robot, q, v, u = primals
+    drobot, dq, dv, du = tangents
+    if has_tangent(drobot) or not custom_jvp_enabled():
+        value, direction = eqx.filter_jvp(
+            lambda model, q, v, u: model._actuation_force(q, u, v), primals, tangents
+        )
+        return value, instantiate(direction, value)
+    value = robot._actuation_force(q, u, v)
+    direction = jnp.zeros_like(value)
+    if dq is not None or dv is not None or du is not None:
+        force_q, force_v, force_u = robot.actuation_force_jacobians(q, v, u)
+        if dq is not None:
+            direction = direction + force_q @ dq
+        if dv is not None:
+            direction = direction + force_v @ dv
+        if du is not None:
+            direction = direction + force_u @ du
     return value, direction
 
 
@@ -222,16 +254,9 @@ def applied_force_jvp(primals: tuple, tangents: tuple) -> tuple[Array, Array]:
         )
         return value, instantiate(direction, value)
     passive, dpassive = passive_force_jvp((robot, q, v), (drobot, dq, dv))
-    value = robot._actuation_force(q, u, v) + external - passive
-    direction = -dpassive
-    if dq is not None or dv is not None or du is not None:
-        force_q, force_v, force_u = robot.actuation_force_jacobians(q, v, u)
-        if dq is not None:
-            direction = direction + force_q @ dq
-        if dv is not None:
-            direction = direction + force_v @ dv
-        if du is not None:
-            direction = direction + force_u @ du
+    actuation, dactuation = actuation_force_jvp((robot, q, v, u), (drobot, dq, dv, du))
+    value = actuation + external - passive
+    direction = dactuation - dpassive
     if dext is not None:
         direction = direction + dext
     return value, direction

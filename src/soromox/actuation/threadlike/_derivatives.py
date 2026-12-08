@@ -106,7 +106,7 @@ def direct_force_jacobians(robot, q, u, routing, scale):
     )
 
 
-def impedance_force_jacobians(robot, q, v, element):
+def impedance_force_jacobians(robot, q, v, element, *, damping_only=False):
     """Differentiate required spring and damping effort from routed paths.
 
     Args:
@@ -114,6 +114,7 @@ def impedance_force_jacobians(robot, q, v, element):
         q: Configuration, shape ``(n,)``.
         v: Generalized velocity, shape ``(n,)``.
         element: Routed impedance with stiffness, damping, and rest lengths.
+        damping_only: Exclude elastic effort before forming derivatives.
 
     Returns:
         Configuration and velocity Jacobians of positive required passive
@@ -124,6 +125,8 @@ def impedance_force_jacobians(robot, q, v, element):
         return None
     lengths, gradient, hessian = geometry
     stiffness, damping = element.params.stiffness, element.params.damping
+    if damping_only:
+        stiffness = jnp.zeros_like(stiffness)
     effort = stiffness * (lengths - element.params.rest_length) + damping * (
         gradient @ v
     )

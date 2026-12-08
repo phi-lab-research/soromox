@@ -32,6 +32,7 @@ from soromox.execution import (
     dispatch_kinematics_abscissa_batched,
     evaluate_forward_dynamics,
 )
+from soromox.execution.transforms import evaluate_dynamics_terms
 from soromox.systems import _inertia_derivatives
 from soromox.systems.components import (
     ContinuumLinkParams,
@@ -5032,8 +5033,8 @@ class GVS(SoftRobot):
         Returns:
             Inertia matrix, shape ``(num_velocities, num_velocities)``.
         """
-        return self._assemble_dynamics_terms(
-            q, jnp.zeros((self.num_velocities,), dtype=q.dtype)
+        return evaluate_dynamics_terms(
+            self, q, jnp.zeros((self.num_velocities,), dtype=q.dtype)
         )[0]
 
     def _assemble_floating_dynamics_terms(
@@ -5141,7 +5142,7 @@ class GVS(SoftRobot):
         return self.K
 
     @eqx.filter_jit
-    def elastic_force(self, q: Array) -> Array:
+    def _elastic_force(self, q: Array) -> Array:
         """
         Compute the elastic forces of the robot.
 
