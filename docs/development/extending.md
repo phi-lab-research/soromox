@@ -435,7 +435,10 @@ expose the individual force blocks. Override component
 `Actuator.force_jacobians(robot, q, v, u)` or
 `PassiveElement.force_jacobians(robot, q, v)` for specialized laws. Passive
 Jacobians describe positive required effort; the net-force assembler subtracts
-them. A linear host supplies `_intrinsic_stiffness_and_damping()` for its
+them. Shared forward/inverse directional rules contract these same blocks with
+active state and control directions, so new component derivatives support both
+matrix and product queries. Model-parameter directions retain joint AD.
+A linear host supplies `_intrinsic_stiffness_and_damping()` for its
 intrinsic matrices. Models with affine strains can implement the optional
 `_affine_strain_quadrature(q)` capability consumed by fixed routing; its contract
 is documented on the model methods. Other geometries use the component fallback.

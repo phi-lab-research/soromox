@@ -4,15 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
-from typing import TYPE_CHECKING
 
 from jax import Array
 
 from soromox.systems import _dynamics
 from soromox.systems._dynamics import has_tangent
-
-if TYPE_CHECKING:
-    from soromox.systems.pcs.pcs import PCS
 
 
 def terms_jvp(primals: _dynamics.TermsPrimals, tangents: _dynamics.TermsTangents):
@@ -32,27 +28,6 @@ def terms_jvp(primals: _dynamics.TermsPrimals, tangents: _dynamics.TermsTangents
         else None
     )
     return _dynamics.terms_jvp(primals, tangents, state_action=action)
-
-
-def _force_action(robot: PCS) -> _dynamics.ForceStateAction:
-    """Bind the PCS material, actuation, and passive state actions.
-
-    Args:
-        robot: Fixed-base PCS model supporting the state recurrences.
-
-    Returns:
-        Callable accepting ``q, v, u, dq, dv`` and returning net applied-force direction.
-    """
-
-    def action(q, v, u, dq, dv):
-        return (
-            -robot.K_active @ dq
-            - robot.D_active @ dv
-            + robot._actuation_force_state_pushforward(q, u, dq, v, dv)
-            + robot._passive_force_state_pushforward(q, v, dq, dv)
-        )
-
-    return action
 
 
 def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward: bool):
@@ -75,11 +50,6 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
         if forward
         else (tangents[1] is not None or tangents[2] is not None)
     )
-    force_options = (
-        {"force_state_action": _force_action(robot)}
-        if forward and not robot.floating_base
-        else {}
-    )
     if parameter_active or not robot._supports_analytical_inertia():
         return compose(primals, tangents)
     if state_active:
@@ -90,9 +60,8 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
                 _dynamics.inertial_state_action,
                 robot._inertial_force_state_pushforward,
             ),
-            **force_options,
         )
-    return compose(primals, tangents, terms_action=terms_jvp, **force_options)
+    return compose(primals, tangents, terms_action=terms_jvp)
 
 
 def forward_dynamics_jvp(

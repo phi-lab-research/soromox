@@ -15,8 +15,9 @@ Describe the delta from the last release, not intermediate development changes.
 ### Added
 
 - Analytical PCS and GVS dynamics derivatives for fixed and floating bases,
-  shared component force Jacobians including Euclidean routing, and state/input
-  matrix assembly controlled by the derivative-mode setting on CPU and GPU
+  shared component force derivatives for matrices and directional rules including
+  Euclidean routing, and state/input matrix assembly controlled by the
+  derivative-mode setting on CPU and GPU
   ([PR #273](https://github.com/phi-lab-research/soromox/pull/273)).
 - `SoftRobot.inverse_dynamics(q, v, a)` for required generalized effort, including
   elastic and damping forces, and `passive_force(q, v)` for their combined effort.

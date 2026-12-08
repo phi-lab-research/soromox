@@ -35,8 +35,10 @@ class NonlinearImpedance(ThreadlikeImpedance):
         return super().elastic_force(robot, q) + 0.1 * q**3
 
 
-def _build_model(family, kind, segments=2, *, full=False, varying=False, scaled=False):
-    """Construct a fixed-base model with identity, routed, or mixed forces.
+def _build_model(
+    family, kind, segments=2, *, full=False, varying=False, scaled=False, floating=False
+):
+    """Construct a model with identity, routed, or mixed forces.
 
     Args:
         family: ``pcs`` or ``gvs``.
@@ -45,6 +47,7 @@ def _build_model(family, kind, segments=2, *, full=False, varying=False, scaled=
         full: Whether all six constant strains are active.
         varying: Include varying strain bases and a moving joint for GVS.
         scaled: Whether GVS rotational bases scale with link length.
+        floating: Whether to include a spatial floating base.
 
     Returns:
         Model with nonzero material damping and optional component forces.
@@ -115,6 +118,7 @@ def _build_model(family, kind, segments=2, *, full=False, varying=False, scaled=
             links,
             structure=PCSStructure(num_gauss_points=5, strain_selector=selector),
             backend="jax",
+            floating_base=floating,
             actuators=actuators,
             passive_elements=passive,
         )
@@ -141,6 +145,7 @@ def _build_model(family, kind, segments=2, *, full=False, varying=False, scaled=
                 for i, link in enumerate(links)
             ],
             backend="jax",
+            floating_base=floating,
             actuators=actuators,
             passive_elements=passive,
             scale_rotational_basis_by_length=scaled,
@@ -149,7 +154,7 @@ def _build_model(family, kind, segments=2, *, full=False, varying=False, scaled=
 
 
 def _inputs(model):
-    """Return nonzero state, controls, and external effort for a fixed-base model."""
+    """Return nonzero state, controls, and external effort."""
     q = jnp.linspace(-0.025, 0.035, model.num_coordinates)
     v = jnp.linspace(0.04, -0.03, model.num_velocities)
     u = jnp.linspace(0.03, 0.06, model.num_actuators)
@@ -438,16 +443,7 @@ def test_euclidean_force_jacobians(family, moving, monkeypatch):
         rtol=3e-6,
         atol=2e-7,
     )
-    if family == "pcs" and not moving:
-        direction = jnp.linspace(-0.01, 0.02, y.size)
-        action = jax.jit(
-            lambda y: jax.jvp(
-                lambda y: model.forward_dynamics(0.0, y, (u, external)),
-                (y,),
-                (direction,),
-            )[1]
-        )(y)
-        assert_allclose(action, expected_dynamics @ direction, rtol=3e-6, atol=2e-7)
+    _assert_dynamics_directions(model, q, v, u, external)
     jax.clear_caches()
 
 
@@ -466,3 +462,95 @@ def test_euclidean_distance_degeneracies():
     assert_allclose(length, 0.0)
     assert jnp.all(jnp.isnan(gradient))
     assert jnp.all(jnp.isnan(hessian))
+
+
+def _assert_dynamics_directions(model, q, v, u, external):
+    """Compare forward/inverse products and pullbacks against the primal AD laws."""
+    y = model.pack_state(q, v)
+    acceleration = jnp.linspace(0.01, 0.03, v.size)
+
+    def evaluate(y, u, external, acceleration):
+        def forward(y, u, f):
+            return model.forward_dynamics(0.0, y, (u, f))
+
+        inputs = (y, u, external)
+        directions = tuple(jnp.linspace(-0.01, 0.02, x.size) for x in inputs)
+        forward_jvp = jax.jvp(forward, inputs, directions)
+        forward_vjp = jax.vjp(forward, *inputs)[1](jnp.linspace(0.01, 0.02, y.size))
+        # Control-only directions must use the component input block as well.
+        control = jax.jvp(lambda u: forward(y, u, external), (u,), (directions[1],))[1]
+        position, velocity, _ = model.split_state(y)
+        inverse = model.inverse_dynamics
+        inverse_inputs = (position, velocity, acceleration)
+        inverse_directions = tuple(jnp.full_like(x, 0.01) for x in inverse_inputs)
+        inverse_jvp = jax.jvp(inverse, inverse_inputs, inverse_directions)
+        inverse_vjp = jax.vjp(inverse, *inverse_inputs)[1](
+            jnp.full_like(velocity, 0.02)
+        )
+        velocity_only = jax.jvp(
+            lambda v: inverse(position, v, acceleration),
+            (velocity,),
+            (inverse_directions[1],),
+        )[1]
+        return (
+            forward_jvp,
+            forward_vjp,
+            control,
+            inverse_jvp,
+            inverse_vjp,
+            velocity_only,
+        )
+
+    with custom_jvp_mode(False):
+        expected = jax.jit(evaluate)(y, u, external, acceleration)
+    # The derivative mode is captured at trace time; retrace the same callable.
+    jax.clear_caches()
+    with custom_jvp_mode(True):
+        actual = jax.jit(evaluate)(y, u, external, acceleration)
+    assert_tree(actual, expected, rtol=3e-6, atol=2e-7)
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
+@pytest.mark.parametrize("floating", [False, True])
+@pytest.mark.parametrize("kind", ["impedance", "mixed"])
+def test_directional_dynamics_share_component_dispatch(
+    family, floating, kind, monkeypatch
+):
+    model = _build_model(family, kind, segments=1, floating=floating)
+    q, v, u, external = _inputs(model)
+    if floating:
+        q = q.at[:4].set(jnp.array([0.1, -0.2, 0.15, 1.1]))
+    from soromox.systems import SoftRobot
+
+    calls = [0, 0]
+    actuator_blocks = SoftRobot.actuation_force_jacobians
+    passive_blocks = SoftRobot.passive_force_jacobians
+    actuator_ad, passive_ad = Actuator.force_jacobians, PassiveElement.force_jacobians
+
+    def actuation(*args):
+        calls[0] += 1
+        return actuator_blocks(*args)
+
+    def passive(*args):
+        calls[1] += 1
+        return passive_blocks(*args)
+
+    def fallback_actuator(component, *args):
+        assert kind == "mixed"
+        assert (
+            isinstance(component.effort_model, NonlinearEffort)
+            or not component.transmission.friction.is_frictionless
+        )
+        return actuator_ad(component, *args)
+
+    def fallback_passive(component, *args):
+        assert kind == "mixed" and isinstance(component, NonlinearImpedance)
+        return passive_ad(component, *args)
+
+    monkeypatch.setattr(SoftRobot, "actuation_force_jacobians", actuation)
+    monkeypatch.setattr(SoftRobot, "passive_force_jacobians", passive)
+    monkeypatch.setattr(Actuator, "force_jacobians", fallback_actuator)
+    monkeypatch.setattr(PassiveElement, "force_jacobians", fallback_passive)
+    _assert_dynamics_directions(model, q, v, u, external)
+    assert all(calls)
+    jax.clear_caches()

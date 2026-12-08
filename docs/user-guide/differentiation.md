@@ -117,7 +117,9 @@ spatial batches can also use AD.
 | Helicoidal | AD | AD | AD | AD |
 
 PCS and GVS inertial rules support fixed and spatial floating bases, including
-custom sectional and tip inertia. Custom actuator/passive laws use local AD.
+custom sectional and tip inertia. Forward and inverse directional rules reuse
+the same analytical component force blocks as explicit matrices, including
+control derivatives. Unsupported actuator/passive laws use local AD.
 Configuration and velocity term directions use analytical recurrences. Parameter
 derivatives, including mixed state/parameter requests, use AD.
 
