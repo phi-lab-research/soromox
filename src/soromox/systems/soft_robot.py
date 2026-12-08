@@ -19,6 +19,7 @@ from soromox.actuation.core import (
     IdentityActuator,
     PassiveElement,
 )
+from soromox.autodiff import custom_jvp_enabled
 from soromox.execution.transforms import (
     evaluate_energy,
     evaluate_inverse_dynamics,
@@ -90,110 +91,6 @@ class SoftRobot(DynamicalSystem):
     integration_weights: Array | None
     actuators: tuple[Actuator, ...]
     passive_elements: tuple[PassiveElement, ...]
-
-    def _affine_strain_quadrature(self, q: Array):
-        """Supply quadrature for analytical fixed-routing length derivatives.
-
-        Args:
-            q: Configuration, shape ``(num_coordinates,)``.
-
-        Returns:
-            ``None`` by default. Supporting hosts return segment indices,
-            global abscissae, physical quadrature weights, spatial strains,
-            and configuration-independent strain bases, with shapes ``(s,)``,
-            ``(s,)``, ``(s,)``, ``(s, 6)``, and ``(s, 6, nq)``. This contract
-            excludes joint guide contributions and requires ``nq == nv``.
-        """
-        return None
-
-    def _material_force_jacobians(self, q: Array, v: Array):
-        """Supply derivatives of intrinsic required elastic and damping effort.
-
-        Args:
-            q: Configuration, shape ``(nq,)``.
-            v: Generalized velocity, shape ``(nv,)``.
-
-        Returns:
-            ``None`` for general passive-force autodiff. Supporting hosts
-            return configuration and velocity blocks with shapes ``(nv, nq)``
-            and ``(nv, nv)``, excluding installed passive elements. Overrides
-            must match the host's elastic and damping laws.
-        """
-        return None
-
-    def _actuation_force_jacobians(self, q: Array, v: Array, u: Array):
-        """Assemble actuator derivatives using each component's implementation.
-
-        Args:
-            q: Configuration, shape ``(nq,)``.
-            v: Generalized velocity, shape ``(nv,)``.
-            u: Ordered controls, shape ``(num_actuators,)``.
-
-        Returns:
-            Configuration, velocity, and control Jacobians of actuator force,
-            with shapes ``(nv, nq)``, ``(nv, nv)``, and ``(nv, num_actuators)``.
-            Floating models and hosts overriding the protected full-force
-            calculation use autodiff of that calculation.
-        """
-        if self.floating_base or any(
-            getattr(type(self), name) is not getattr(SoftRobot, name)
-            for name in (
-                "_actuation_force",
-                "_actuation_matrix",
-                "actuator_efforts",
-                "actuator_coordinate_jacobian",
-            )
-        ):
-            return jacfwd(
-                lambda q, v, u: self._actuation_force(q, u, v), argnums=(0, 1, 2)
-            )(q, v, u)
-        force_q = jnp.zeros((v.size, q.size), dtype=q.dtype)
-        force_v = jnp.zeros((v.size, v.size), dtype=q.dtype)
-        inputs = []
-        start = 0
-        for actuator in self.actuators:
-            stop = start + actuator.num_channels
-            dq, dv, du = actuator.force_jacobians(self, q, v, u[start:stop])
-            force_q = force_q + dq
-            force_v = force_v + dv
-            inputs.append(du)
-            start = stop
-        force_u = (
-            jnp.concatenate(inputs, axis=1)
-            if inputs
-            else jnp.zeros((v.size, 0), dtype=q.dtype)
-        )
-        return force_q, force_v, force_u
-
-    def _applied_force_jacobians(self, q: Array, v: Array, u: Array):
-        """Assemble net force Jacobians with analytical component dispatch.
-
-        Args:
-            q: Configuration, shape ``(nq,)``.
-            v: Generalized velocity, shape ``(nv,)``.
-            u: Ordered controls, shape ``(num_actuators,)``.
-
-        Returns:
-            Configuration, velocity, and input Jacobians of actuation minus
-            required passive effort. Their shapes are ``(nv, nq)``,
-            ``(nv, nv)``, and ``(nv, num_actuators)``. Models without an
-            intrinsic-force hook use general AD; otherwise each component
-            selects its analytical formula or its own AD fallback.
-        """
-        material = self._material_force_jacobians(q, v)
-        if material is None:
-            return jacfwd(
-                lambda q, v, u: (
-                    self._actuation_force(q, u, v) - self.passive_force(q, v)
-                ),
-                argnums=(0, 1, 2),
-            )(q, v, u)
-        force_q, force_v, force_u = self._actuation_force_jacobians(q, v, u)
-        force_q, force_v = force_q - material[0], force_v - material[1]
-        for element in self.passive_elements:
-            dq, dv = element.force_jacobians(self, q, v)
-            force_q, force_v = force_q - dq, force_v - dv
-        return force_q, force_v, force_u
 
     def strain_and_basis(
         self, configuration: Array, segment_indices: Array, points: Array
@@ -2361,6 +2258,87 @@ class SoftRobot(DynamicalSystem):
         """
         return self.elastic_force(q) + self.damping_matrix(q) @ qd
 
+    @eqx.filter_jit
+    def passive_force_jacobians(self, q: Array, v: Array) -> tuple[Array, Array]:
+        """Return configuration and velocity derivatives of required passive effort.
+
+        Args:
+            q: Configuration, shape ``(num_coordinates,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
+
+        Returns:
+            Jacobians of ``passive_force(q, v)``, with shapes ``(nv, nq)``
+            and ``(nv, nv)``, including intrinsic and installed passive laws.
+        """
+        if custom_jvp_enabled():
+            if self.floating_base:
+                fixed = self._fixed_base_robot_at_pose()
+                if fixed._intrinsic_stiffness_and_damping() is not None:
+                    _, internal = self.split_configuration(q)
+                    nbq, nbv = self.num_base_coordinates, self.num_base_velocities
+                    dq, dv = fixed.passive_force_jacobians(internal, v[nbv:])
+                    return jnp.pad(dq, ((nbv, 0), (nbq, 0))), jnp.pad(
+                        dv, ((nbv, 0), (nbv, 0))
+                    )
+            material = self._intrinsic_stiffness_and_damping()
+            if material is not None:
+                dq, dv = material
+                for element in self.passive_elements:
+                    eq, ev = element.force_jacobians(self, q, v)
+                    dq, dv = dq + eq, dv + ev
+                return dq, dv
+        return jacfwd(self.passive_force, argnums=(0, 1))(q, v)
+
+    def _intrinsic_stiffness_and_damping(self):
+        """Provide constant intrinsic passive-force matrices.
+
+        Returns:
+            Stiffness and damping matrices for a linear constitutive law,
+            excluding installed passive elements, or ``None`` for a general law.
+        """
+        return None
+
+    @eqx.filter_jit
+    def elastic_force_derivative_q(self, q: Array) -> Array:
+        """
+        Return the elastic-force derivative, including installed passive elements.
+
+        Args:
+            q (Array): Generalized coordinates. Shape is
+                ``(self.num_coordinates,)``.
+
+        Returns:
+            Array: Derivative ``d(tau_el) / d(q)`` with shape
+            ``(self.num_velocities, self.num_coordinates)``.
+        """
+        return jacfwd(self.elastic_force)(q)
+
+    @eqx.filter_jit
+    def damping_force_derivatives(
+        self,
+        q: Array,
+        qd: Array,
+    ) -> tuple[Array, Array]:
+        """
+        Return damping-force derivatives, including installed passive elements.
+
+        Args:
+            q (Array): Generalized coordinates. Shape is
+                ``(self.num_coordinates,)``.
+            qd (Array): Active generalized velocities. Shape is
+                ``(self.num_velocities,)``.
+
+        Returns:
+            tuple[Array, Array]: Derivatives of ``damping_matrix(q) @ qd``
+            with respect to ``q`` and ``qd``. Their shapes are
+            ``(self.num_velocities, self.num_coordinates)`` and
+            ``(self.num_velocities, self.num_velocities)``, respectively.
+        """
+        return jacfwd(
+            lambda position, velocity: self.damping_matrix(position) @ velocity,
+            argnums=(0, 1),
+        )(q, qd)
+
     def _gravitational_force(self, q: Array) -> Array:
         """
         Protected gravitational-force hook.
@@ -2651,6 +2629,110 @@ class SoftRobot(DynamicalSystem):
                 "This system exposes only the JAX actuation_force implementation."
             )
         return self._actuation_force(q, u, qd)
+
+    @eqx.filter_jit
+    def actuation_force_jacobians(self, q: Array, v: Array, u: Array):
+        """Return actuator-force Jacobians at a state and control input.
+
+        Args:
+            q: Configuration, shape ``(nq,)``.
+            v: Generalized velocity, shape ``(nv,)``.
+            u: Ordered controls, shape ``(num_actuators,)``.
+
+        Returns:
+            Configuration, velocity, and control Jacobians of actuator force,
+            with shapes ``(nv, nq)``, ``(nv, nv)``, and ``(nv, num_actuators)``.
+
+        """
+        if not custom_jvp_enabled() or any(
+            getattr(type(self), name) is not getattr(SoftRobot, name)
+            for name in (
+                "_actuation_force",
+                "_actuation_matrix",
+                "actuator_efforts",
+                "actuator_coordinate_jacobian",
+            )
+        ):
+            return jacfwd(
+                lambda q, v, u: self._actuation_force(q, u, v), argnums=(0, 1, 2)
+            )(q, v, u)
+        if self.floating_base:
+            fixed = self._fixed_base_robot_at_pose()
+            _, internal = self.split_configuration(q)
+            nbq, nbv = self.num_base_coordinates, self.num_base_velocities
+            dq, dv, du = fixed.actuation_force_jacobians(internal, v[nbv:], u)
+            return (
+                jnp.pad(dq, ((nbv, 0), (nbq, 0))),
+                jnp.pad(dv, ((nbv, 0), (nbv, 0))),
+                jnp.pad(du, ((nbv, 0), (0, 0))),
+            )
+        force_q = jnp.zeros((v.size, q.size), dtype=q.dtype)
+        force_v = jnp.zeros((v.size, v.size), dtype=q.dtype)
+        inputs = []
+        start = 0
+        for actuator in self.actuators:
+            stop = start + actuator.num_channels
+            dq, dv, du = actuator.force_jacobians(self, q, v, u[start:stop])
+            force_q = force_q + dq
+            force_v = force_v + dv
+            inputs.append(du)
+            start = stop
+        force_u = (
+            jnp.concatenate(inputs, axis=1)
+            if inputs
+            else jnp.zeros((v.size, 0), dtype=q.dtype)
+        )
+        return force_q, force_v, force_u
+
+    @eqx.filter_jit
+    def actuation_force_derivative_q(
+        self,
+        q: Array,
+        u: Array,
+        qd: Array | None = None,
+    ) -> Array:
+        """
+        Return the actuation-force configuration derivative at fixed control and velocity.
+
+        Args:
+            q (Array): Generalized coordinates. Shape is
+                ``(self.num_coordinates,)``.
+            u (Array): Actuation inputs. Shape is ``(self.num_actuators,)``.
+            qd (Array, optional): Generalized velocities. Defaults to zero.
+
+        Returns:
+            Array: Derivative ``d(tau_u) / d(q)`` with shape
+            ``(self.num_velocities, self.num_coordinates)``.
+        """
+        qd = jnp.zeros((self.num_velocities,), dtype=q.dtype) if qd is None else qd
+        return self.actuation_force_jacobians(q, qd, u)[0]
+
+    @eqx.filter_jit
+    def actuation_force_derivative_u(
+        self,
+        q: Array,
+        u: Array | None = None,
+        qd: Array | None = None,
+    ) -> Array:
+        """
+        Return the actuation-force input derivative at the supplied operating point.
+
+        Omitted controls and velocities default to zero.
+
+        Args:
+            q (Array): Generalized coordinates. Shape is
+                ``(self.num_coordinates,)``.
+            u (Array, optional): Controls at the operating point. Defaults to zero.
+            qd (Array, optional): Generalized velocities. Defaults to zero.
+
+        Returns:
+            Array: Derivative ``d(tau_u) / d(u)`` with shape
+            ``(self.num_velocities, self.num_actuators)``.
+        """
+        if u is None:
+            u = jnp.zeros((self.num_actuators,), dtype=q.dtype)
+        qd = jnp.zeros((self.num_velocities,), dtype=q.dtype) if qd is None else qd
+        return self.actuation_force_jacobians(q, qd, u)[2]
 
     def passive_elastic_force(self, q: Array) -> Array:
         """
@@ -3112,6 +3194,244 @@ class SoftRobot(DynamicalSystem):
         auxiliary_dot = jnp.zeros_like(auxiliary_state)
         return jnp.concatenate([qdot, qdd, auxiliary_dot])
 
+    @eqx.filter_jit
+    def forward_dynamics_derivatives(
+        self,
+        q: Array,
+        qd: Array,
+        qdd: Array,
+        u: Array | None = None,
+    ) -> tuple[Array, Array]:
+        """
+        Return acceleration Jacobians ``dqdd/dq`` and ``dqdd/dqd``.
+
+        The derivatives follow from the unconstrained dynamics solve:
+
+        ``dqdd_dq = M \\ (dtau_dq - dID_dq)``
+        ``dqdd_dqd = M \\ (dtau_dqd - dID_dqd)``
+
+        For a fixed-base model with identity actuation and no installed passive
+        elements, ``dtau_dq = -K`` and ``dtau_dqd = -D``. Other component
+        laws contribute their configuration and velocity derivatives.
+
+        Args:
+            q (Array): Generalized coordinates. Shape is
+                ``(self.num_coordinates,)``.
+            qd (Array): Active generalized velocities. Shape is
+                ``(self.num_velocities,)``.
+            qdd (Array): Active generalized accelerations. Shape is
+                ``(self.num_velocities,)``.
+            u (Array, optional): Actuation inputs. Shape is
+                ``(self.num_actuators,)``. Defaults to a zero input.
+
+        Returns:
+            tuple[Array, Array]: Derivatives ``(dqdd_dq, dqdd_dqd)`` with shapes
+            ``(self.num_velocities, self.num_coordinates)`` and
+            ``(self.num_velocities, self.num_velocities)``, respectively.
+        """
+        if u is None:
+            u = jnp.zeros((self.num_actuators,), dtype=q.dtype)
+
+        mass_matrix = self.inertia_matrix(q)
+        return self._forward_dynamics_derivatives_with_inertia(
+            q,
+            qd,
+            qdd,
+            u,
+            mass_matrix,
+        )
+
+    @eqx.filter_jit
+    def forward_dynamics_input_derivatives(
+        self,
+        q: Array,
+        u: Array | None = None,
+        qd: Array | None = None,
+    ) -> tuple[Array, Array]:
+        """
+        Return ``dqdd/du`` and ``dqdd/dtau_ext`` at the supplied operating point.
+
+        Omitted controls and velocities default to zero.
+
+        ``tau_ext`` is the direct generalized-force input used by
+        ``forward_dynamics``. Its derivative is therefore ``M(q)^{-1}``.
+
+        Args:
+            q (Array): Generalized coordinates. Shape is
+                ``(self.num_coordinates,)``.
+            u (Array, optional): Controls at the operating point. Defaults to zero.
+            qd (Array, optional): Generalized velocities. Defaults to zero.
+
+        Returns:
+            tuple[Array, Array]: Derivatives ``(dqdd_du, dqdd_dtau_ext)``.
+            Their shapes are ``(self.num_velocities, self.num_actuators)`` and
+            ``(self.num_velocities, self.num_velocities)``, respectively.
+        """
+        mass_matrix = self.inertia_matrix(q)
+        return self._forward_dynamics_input_derivatives_with_inertia(
+            q, mass_matrix, u, qd
+        )
+
+    @eqx.filter_jit
+    def forward_dynamics_state_jacobian(
+        self,
+        t: Array,
+        y: Array,
+        actuation_args: tuple | None = None,
+    ) -> Array:
+        """
+        Return the state Jacobian of unconstrained forward dynamics.
+
+        The configured derivative mode selects analytical component assembly
+        or differentiation of the complete dynamics. Analytical mode composes
+        supported inertial and force blocks with local autodiff fallbacks.
+
+        Args:
+            t (Array): Current time. Shape is ``()``.
+            y (Array): Packed state with shape ``(self.state_size,)``.
+            actuation_args (tuple, optional): Tuple containing ``u`` with
+                shape ``(self.num_actuators,)`` and optionally ``tau_ext``
+                with shape ``(self.num_velocities,)``. Defaults to zero inputs.
+
+        Returns:
+            Array: State Jacobian with shape ``(self.state_size, self.state_size)``.
+        """
+        if not custom_jvp_enabled() or not self._supports_analytical_dynamics():
+            return jacfwd(
+                lambda state: self._forward_dynamics(t, state, actuation_args)
+            )(y)
+        q, qd, _ = self.split_state(y)
+
+        u, tau_ext = self._actuation_inputs(actuation_args, y.dtype)
+
+        yd, mass_matrix, factors = self._forward_dynamics_with_factors(
+            t,
+            y,
+            (u, tau_ext),
+        )
+        _, qdd, _ = self.split_state(yd)
+        dqdd_dq, dqdd_dqd = self._forward_dynamics_derivatives_with_inertia(
+            q,
+            qd,
+            qdd,
+            u,
+            mass_matrix,
+            factors,
+        )
+
+        kq, kv = jacfwd(self.configuration_derivative, argnums=(0, 1))(q, qd)
+        return jnp.block([[kq, kv], [dqdd_dq, dqdd_dqd]])
+
+    @eqx.filter_jit
+    def forward_dynamics_jacobians(
+        self,
+        t: Array,
+        y: Array,
+        actuation_args: tuple | None = None,
+    ) -> tuple[Array, Array, Array]:
+        """
+        Return state, actuation-input, and external-force Jacobians.
+
+        The configured derivative mode selects analytical component assembly
+        or differentiation of the complete dynamics. Analytical mode composes
+        supported inertial and force blocks with local autodiff fallbacks.
+
+        Args:
+            t (Array): Current time. Shape is ``()``.
+            y (Array): Packed state with shape ``(self.state_size,)``.
+            actuation_args (tuple, optional): Tuple containing ``u`` with
+                shape ``(self.num_actuators,)`` and optionally ``tau_ext``
+                with shape ``(self.num_velocities,)``. Defaults to zero inputs.
+
+        Returns:
+            tuple[Array, Array, Array]: State, actuation-input, and external
+            generalized-force Jacobians ``(dyd_dy, dyd_du, dyd_dtau_ext)``.
+            Their shapes are ``(self.state_size, self.state_size)``,
+            ``(self.state_size, self.num_actuators)``, and
+            ``(self.state_size, self.num_velocities)``, respectively.
+        """
+        if not custom_jvp_enabled() or not self._supports_analytical_dynamics():
+            u, tau_ext = self._actuation_inputs(actuation_args, y.dtype)
+            return jacfwd(
+                lambda state, control, force: self._forward_dynamics(
+                    t, state, (control, force)
+                ),
+                argnums=(0, 1, 2),
+            )(y, u, tau_ext)
+        q, qd, _ = self.split_state(y)
+
+        u, tau_ext = self._actuation_inputs(actuation_args, y.dtype)
+
+        yd, mass_matrix, factors = self._forward_dynamics_with_factors(
+            t,
+            y,
+            (u, tau_ext),
+        )
+        _, qdd, _ = self.split_state(yd)
+        force_q, force_v, force_u = self._applied_force_jacobians(q, qd, u)
+        dqdd_dq, dqdd_dqd = self._forward_dynamics_derivatives_with_inertia(
+            q,
+            qd,
+            qdd,
+            u,
+            mass_matrix,
+            factors,
+            force_jacobians=(force_q, force_v),
+        )
+        dqdd_du, dqdd_dtau_ext = self._forward_dynamics_input_derivatives_with_inertia(
+            q, mass_matrix, u, qd, factors, force_input_jacobian=force_u
+        )
+
+        kq, kv = jacfwd(self.configuration_derivative, argnums=(0, 1))(q, qd)
+        state = jnp.block([[kq, kv], [dqdd_dq, dqdd_dqd]])
+        return (
+            state,
+            jnp.concatenate((jnp.zeros((q.size, u.size), dtype=q.dtype), dqdd_du)),
+            jnp.concatenate(
+                (jnp.zeros((q.size, qd.size), dtype=q.dtype), dqdd_dtau_ext)
+            ),
+        )
+
+    def _supports_analytical_dynamics(self) -> bool:
+        """Report support for component assembly in the packed state layout.
+
+        Returns:
+            Whether this model supplies inertia derivative and state-layout hooks.
+        """
+        return False
+
+    def _forward_dynamics_with_factors(self, t, y, actuation_args=None):
+        """Evaluate forward dynamics and retain factors for explicit Jacobians.
+
+        Args:
+            t: Integration time.
+            y: Packed configuration and generalized velocity.
+            actuation_args: Optional control and external-effort tuple.
+
+        Returns:
+            State derivative, inertia matrix, and reusable inertia factors.
+        """
+        del t
+
+        # Split the state vector into configuration and velocity
+        q, qd, auxiliary = self.split_state(y)
+
+        u, tau_ext = self._actuation_inputs(actuation_args, y.dtype)
+
+        B, Cqd, G = self._assemble_dynamics_terms(q, qd)
+        tau_u = self._actuation_force(q, u, qd)
+
+        rhs = tau_u + tau_ext - Cqd - G - self.passive_force(q, qd)
+
+        factors = _dynamics.factor_inertia(B)
+        qdd = _dynamics.solve_factored(factors, rhs)
+
+        yd = self.pack_state(
+            self.configuration_derivative(q, qd), qdd, jnp.zeros_like(auxiliary)
+        )
+
+        return yd, B, factors
+
     def _actuation_inputs(self, args: tuple | None, dtype) -> tuple[Array, Array]:
         """Normalize optional controls and external generalized effort.
 
@@ -3132,6 +3452,25 @@ class SoftRobot(DynamicalSystem):
             if external is None
             else external,
         )
+
+    def _inertial_force_jacobians(self, q: Array, v: Array, acceleration: Array):
+        """Return state derivatives of inertial effort at fixed acceleration.
+
+        Args:
+            q: Configuration, shape ``(nq,)``.
+            v: Generalized velocity, shape ``(nv,)``.
+            acceleration: Fixed generalized acceleration, shape ``(nv,)``.
+
+        Returns:
+            Configuration and velocity Jacobians of ``M @ acceleration + Cqd + G``,
+            with shapes ``(nv, nq)`` and ``(nv, nv)``.
+        """
+
+        def effort(q, v):
+            mass, bias, gravity = self._assemble_dynamics_terms(q, v)
+            return mass @ acceleration + bias + gravity
+
+        return jacfwd(effort, argnums=(0, 1))(q, v)
 
     def _forward_dynamics_derivatives_with_inertia(
         self,
@@ -3159,7 +3498,10 @@ class SoftRobot(DynamicalSystem):
             Configuration and velocity Jacobians of acceleration, with shapes
             ``(nv, nq)`` and ``(nv, nv)``.
         """
-        dID_dq, dID_dqd = self._inertial_force_jacobians(q, qd, qdd)
+        if custom_jvp_enabled():
+            dID_dq, dID_dqd = self._inertial_force_jacobians(q, qd, qdd)
+        else:
+            dID_dq, dID_dqd = SoftRobot._inertial_force_jacobians(self, q, qd, qdd)
 
         if force_jacobians is None:
             force_jacobians = self._applied_force_jacobians(q, qd, u)[:2]
@@ -3197,7 +3539,7 @@ class SoftRobot(DynamicalSystem):
         if force_input_jacobian is None:
             u = jnp.zeros((self.num_actuators,), dtype=q.dtype) if u is None else u
             qd = jnp.zeros((self.num_velocities,), dtype=q.dtype) if qd is None else qd
-            force_input_jacobian = self._actuation_force_jacobians(q, qd, u)[2]
+            force_input_jacobian = self.actuation_force_jacobians(q, qd, u)[2]
         factors = _dynamics.factor_inertia(mass_matrix) if factors is None else factors
         derivatives = _dynamics.solve_factored(
             factors,
@@ -3212,6 +3554,23 @@ class SoftRobot(DynamicalSystem):
         return derivatives[:, : self.num_actuators], derivatives[
             :, self.num_actuators :
         ]
+
+    def _applied_force_jacobians(self, q: Array, v: Array, u: Array):
+        """Assemble net force Jacobians with analytical component dispatch.
+
+        Args:
+            q: Configuration, shape ``(nq,)``.
+            v: Generalized velocity, shape ``(nv,)``.
+            u: Ordered controls, shape ``(num_actuators,)``.
+
+        Returns:
+            Configuration, velocity, and input Jacobians of actuation minus
+            required passive effort. Their shapes are ``(nv, nq)``,
+            ``(nv, nv)``, and ``(nv, num_actuators)``. The configured derivative mode applies to every component.
+        """
+        aq, av, au = self.actuation_force_jacobians(q, v, u)
+        pq, pv = self.passive_force_jacobians(q, v)
+        return aq - pq, av - pv, au
 
     def _applied_force(self, q: Array, qd: Array, u: Array, external: Array) -> Array:
         """Assemble the net applied generalized force.

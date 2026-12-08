@@ -7,7 +7,7 @@ from soromox.utils.lie_algebra import so3
 from soromox.utils.numerics import safe_divide, safe_norm, safe_normalize
 
 
-def fixed_routing_length_derivatives(robot, q, routing):
+def path_length_derivatives(robot, q, routing):
     """Integrate path lengths, gradients, and Hessians for affine strains.
 
     The host supplies quadrature and a configuration-independent strain basis.
@@ -24,7 +24,10 @@ def fixed_routing_length_derivatives(robot, q, routing):
         and ``(p, n, n)``, or ``None`` when the host does not support the
         analytical geometry. Normalization uses the host's singularity policy.
     """
-    samples = robot._affine_strain_quadrature(q)
+    quadrature = getattr(robot, "_affine_strain_quadrature", None)
+    if quadrature is None:
+        return None
+    samples = quadrature(q)
     if samples is None:
         return None
     segments, points, weights, strains, bases = samples
@@ -81,7 +84,7 @@ def direct_force_jacobians(robot, q, u, routing, scale):
         with shapes ``(n, n)``, ``(n, n)``, and ``(n, p)``; or ``None`` for
         unsupported geometry.
     """
-    geometry = fixed_routing_length_derivatives(robot, q, routing)
+    geometry = path_length_derivatives(robot, q, routing)
     if geometry is None:
         return None
     _, gradient, hessian = geometry
@@ -105,7 +108,7 @@ def impedance_force_jacobians(robot, q, v, element):
         Configuration and velocity Jacobians of positive required passive
         effort, each shape ``(n, n)``, or ``None`` for unsupported geometry.
     """
-    geometry = fixed_routing_length_derivatives(robot, q, element.routing)
+    geometry = path_length_derivatives(robot, q, element.routing)
     if geometry is None:
         return None
     lengths, gradient, hessian = geometry

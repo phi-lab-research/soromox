@@ -7,7 +7,8 @@ Example:
         --queries forward_dynamics_state --representations jvp vjp jacfwd jacrev
 
 Analytical mode enables the package's custom rules, including their AD fallbacks.
-Both modes differentiate the same public methods with the JAX execution backend.
+Both modes use the JAX execution backend. The explicit representation measures
+the public state/input matrix APIs with the configured derivative mode.
 """
 
 from __future__ import annotations
@@ -65,6 +66,9 @@ QUERIES = {
     "rollout_control": ("rollout", ("u",)),
 }
 REPRESENTATIONS = ("jvp", "vjp", "jacfwd", "jacrev")
+EXPLICIT_QUERIES = frozenset(
+    {"forward_dynamics_state", "forward_dynamics_control", "forward_dynamics_all"}
+)
 
 
 def build_query(
@@ -74,6 +78,7 @@ def build_query(
     arc_length_fraction: float = 0.37,
     rollout_steps: int = 8,
     rollout_dt: float = 1e-4,
+    explicit: bool = False,
 ) -> tuple[Callable, tuple[jax.Array, ...]]:
     """Bind a public operation while leaving the selected inputs differentiable.
 
@@ -83,10 +88,13 @@ def build_query(
         arc_length_fraction: Interior location for scalar kinematics queries.
         rollout_steps: Number of fixed-base Euler steps for rollout queries.
         rollout_dt: Euler step duration.
+        explicit: Return matrices through the model's public dynamics Jacobian API.
 
     Returns:
         Callable and tuple of its array inputs. Other inputs remain constant.
     """
+    if explicit and query not in EXPLICIT_QUERIES:
+        raise ValueError(f"Explicit assembly is unavailable for {query}")
     q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
     v = jnp.linspace(-0.03, 0.04, model.num_velocities)
     if hasattr(model, "total_length"):
@@ -113,6 +121,17 @@ def build_query(
         if method == "dynamics_terms":
             return model.dynamics_terms(inputs["q"], inputs["v"])
         if method == "forward_dynamics":
+            if explicit:
+                if query == "forward_dynamics_state":
+                    return (
+                        model.forward_dynamics_state_jacobian(
+                            0.0, inputs["y"], (inputs["u"], inputs["external"])
+                        ),
+                    )
+                blocks = model.forward_dynamics_jacobians(
+                    0.0, inputs["y"], (inputs["u"], inputs["external"])
+                )
+                return (blocks[1],) if query == "forward_dynamics_control" else blocks
             return model.forward_dynamics(
                 0.0, inputs["y"], (inputs["u"], inputs["external"])
             )
@@ -252,7 +271,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--representations",
         nargs="+",
-        choices=REPRESENTATIONS,
+        choices=(*REPRESENTATIONS, "explicit"),
         default=list(REPRESENTATIONS),
     )
     parser.add_argument("--execution-repeats", type=int, default=10)
@@ -293,6 +312,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args.queries = (
         list(QUERIES) if "all" in args.queries else list(dict.fromkeys(args.queries))
     )
+    if "explicit" in args.representations and not set(args.queries) <= EXPLICIT_QUERIES:
+        parser.error(
+            "Explicit matrices support forward_dynamics_state, forward_dynamics_control, and forward_dynamics_all."
+        )
     return args
 
 
@@ -326,12 +349,17 @@ def run(args: argparse.Namespace) -> list[dict]:
                         rollout_dt=args.rollout_dt,
                     )
                     for representation in args.representations:
+                        selected = (
+                            build_query(model, query, explicit=True)[0]
+                            if representation == "explicit"
+                            else derivative(function, representation)
+                        )
                         measurements, outputs = {}, {}
                         for mode in ("autodiff", "analytical"):
                             jax.clear_caches()
                             with custom_jvp_mode(mode == "analytical"):
                                 measurements[mode], outputs[mode] = measure(
-                                    derivative(function, representation),
+                                    selected,
                                     inputs,
                                     args.execution_repeats,
                                     args.warmup_runs,

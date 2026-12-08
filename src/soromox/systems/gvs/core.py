@@ -4,7 +4,7 @@ from typing import Any, Self
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from jax import Array, jacfwd, lax, vmap
+from jax import Array, lax, vmap
 
 from soromox.actuation.core import Actuator, PassiveElement
 from soromox.actuation.friction import (
@@ -32,7 +32,6 @@ from soromox.execution import (
     dispatch_kinematics_abscissa_batched,
     evaluate_forward_dynamics,
 )
-from soromox.systems import _dynamics
 from soromox.systems.components import (
     ContinuumLinkParams,
     IsotropicMaterialParams,
@@ -4914,592 +4913,6 @@ class GVS(SoftRobot):
             weights = jnp.concatenate((weights, jnp.ones_like(weights[:, :1])), axis=1)
         return weights, g_quads, J_quads, Jd_or_Jd_qd_quads
 
-    def _material_force_jacobians(self, q: Array, v: Array):
-        """Return intrinsic material stiffness and damping blocks.
-
-        Args:
-            q: Configuration, shape ``(nq,)``.
-            v: Generalized velocity, shape ``(nv,)``.
-
-        Returns:
-            Constant required-force Jacobians, excluding passive elements,
-            or ``None`` for floating bases and subclasses with other laws.
-        """
-        if type(self) is not GVS or self.floating_base:
-            return None
-        return self.K, self.D_active
-
-    def _supports_analytical_inertia(self) -> bool:
-        """Whether the spatial fixed-base state recurrence applies to this model."""
-        return type(self) is GVS and not self.floating_base
-
-    def _supports_analytical_dynamics(self) -> bool:
-        """Whether explicit state Jacobians can use the fixed-base state layout.
-
-        Actuator and passive-force laws retain their own differentiation rules.
-        Distributed and tip spatial inertias are supported by the recurrence.
-        """
-        return self._supports_analytical_inertia() and self.num_auxiliary_states == 0
-
-    def _local_id_state_pushforward_kinematics(
-        self,
-        omega: Array,
-        basis: Array,
-        basis_dot: Array,
-        omega_direction: Array,
-        basis_direction: Array,
-        basis_dot_direction: Array,
-        velocity: Array,
-        velocity_direction: Array,
-    ) -> tuple[Array, ...]:
-        """Differentiate a local motion subspace and its convective acceleration.
-
-        ``basis`` is the coordinate Jacobian of the integrated twist ``omega``.
-        Its time and state derivatives include the quadratic Magnus terms.
-        All bases have shape ``(6, max_dof)``; coordinate vectors are local.
-        The returned inverse adjoint, basis, velocity, and convective term are
-        each paired with their state direction. No state autodiff is used.
-        """
-        omega_dot = basis @ velocity
-        omega_dot_direction = basis_direction @ velocity + basis @ velocity_direction
-        inverse_adjoint, tangent, tangent_dot, tangent_direction, mixed, rate = (
-            se3._kinematic_operators_with_state_directional_derivatives(
-                omega,
-                omega_dot,
-                omega_direction,
-                omega_dot_direction,
-                self.global_eps,
-                self.tangent_eps,
-            )
-        )
-        inverse_adjoint_direction = -inverse_adjoint @ se3.small_adjoint(
-            tangent @ omega_direction
-        )
-        subspace = tangent @ basis
-        subspace_direction = tangent_direction @ basis + tangent @ basis_direction
-        subspace_dot = tangent_dot @ basis + tangent @ basis_dot
-        subspace_dot_direction = (
-            (mixed + rate) @ basis
-            + tangent_dot @ basis_direction
-            + tangent_direction @ basis_dot
-            + tangent @ basis_dot_direction
-        )
-        return (
-            inverse_adjoint,
-            inverse_adjoint_direction,
-            subspace,
-            subspace_direction,
-            subspace @ velocity,
-            subspace_direction @ velocity + subspace @ velocity_direction,
-            subspace_dot @ velocity,
-            subspace_dot_direction @ velocity + subspace_dot @ velocity_direction,
-        )
-
-    def _magnus_id_state_pushforward_kinematics(
-        self,
-        length: Array,
-        H: Array,
-        q_i: Array,
-        qd_i: Array,
-        q_direction_i: Array,
-        qd_direction_i: Array,
-        B_Z1: Array,
-        B_Z2: Array,
-        xi_ref_Z1: Array,
-        xi_ref_Z2: Array,
-    ) -> tuple[Array, ...]:
-        """Evaluate one cell, including the Magnus basis Hessian contractions."""
-        B_Z1, B_Z2 = self._scaled_link_basis_pair(length, B_Z1, B_Z2)
-        xi_Z1 = B_Z1 @ q_i + xi_ref_Z1
-        xi_Z2 = B_Z2 @ q_i + xi_ref_Z2
-        Magnus, B_Magnus, comm_coeff = self._magnus_and_basis_from_strains(
-            length, H, xi_Z1, xi_Z2, B_Z1, B_Z2
-        )
-
-        def basis_derivative(direction):
-            return comm_coeff * (
-                se3.small_adjoint(B_Z1 @ direction) @ B_Z2
-                - se3.small_adjoint(B_Z2 @ direction) @ B_Z1
-            )
-
-        # The integrated twist is quadratic in q. Its basis is affine in q,
-        # so the variation of its time derivative depends only on dqd.
-        return self._local_id_state_pushforward_kinematics(
-            Magnus,
-            B_Magnus,
-            basis_derivative(qd_i),
-            B_Magnus @ q_direction_i,
-            basis_derivative(q_direction_i),
-            basis_derivative(qd_direction_i),
-            qd_i,
-            qd_direction_i,
-        )
-
-    def _recursive_state_pushforward_nodes(
-        self, q: Array, qd: Array, dq: Array, dv: Array
-    ):
-        """Prepare real joint/cell operators and their analytical state directions.
-
-        Node ordering, padded coordinate indices, and distributed/tip inertias
-        are shared with the primal recursive assembly. Operators are expressed
-        in each node's distal body frame.
-        """
-        qb, vb, dqb, dvb = (self._min_size_gathered(value) for value in (q, qd, dq, dv))
-        ji, ci, ck, order, indices, inertias = _gvs_dynamics._node_layout(self, q.dtype)
-
-        def body_terms(local):
-            x, dx, s, ds, v, dv, c, dc = local
-            return (
-                x,
-                dx,
-                x @ s,
-                dx @ s + x @ ds,
-                x @ v,
-                dx @ v + x @ dv,
-                x @ c,
-                dx @ c + x @ dc,
-            )
-
-        def joint(i):
-            basis = self.B_joint[i]
-            zero = jnp.zeros_like(basis)
-            return body_terms(
-                self._local_id_state_pushforward_kinematics(
-                    basis @ qb[i, 0] + self.xi_ref_joint[i],
-                    basis,
-                    zero,
-                    basis @ dqb[i, 0],
-                    zero,
-                    zero,
-                    vb[i, 0],
-                    dvb[i, 0],
-                )
-            )
-
-        def cell(i, k):
-            return body_terms(
-                self._magnus_id_state_pushforward_kinematics(
-                    self.segment_lengths[i],
-                    self.integration_points[i, k + 1] - self.integration_points[i, k],
-                    qb[i, 1],
-                    vb[i, 1],
-                    dqb[i, 1],
-                    dvb[i, 1],
-                    self.B_Z1[i, k],
-                    self.B_Z2[i, k],
-                    self.xi_ref_Z1[i, k],
-                    self.xi_ref_Z2[i, k],
-                )
-            )
-
-        joints = vmap(joint)(ji)
-        cells = vmap(cell)(ci, ck)
-        terms = jax.tree.map(
-            lambda a, b: jnp.concatenate((a, b), axis=0)[order], joints, cells
-        )
-        return terms, indices, inertias
-
-    def _recursive_dynamics_state_pushforward(
-        self,
-        q: Array,
-        qd: Array,
-        dq: Array,
-        dv: Array,
-        qdd: Array | None = None,
-    ) -> tuple[Array, Array]:
-        """Differentiate the forward motion and backward wrench sweeps.
-
-        With no acceleration, columns contain ``(M, Cqd, G)`` and their state
-        directions. A fixed ``qdd`` contracts inertial effort before either
-        sweep, avoiding mass matrices and body Jacobians in the derivative.
-        Model parameters and the root pose are held fixed.
-        """
-        local, indices, inertias = self._recursive_state_pushforward_nodes(
-            q, qd, dq, dv
-        )
-        n = self.num_velocities
-        vector_zero = jnp.zeros(6, dtype=q.dtype)
-        # Inertial-effort directions require only spatial vectors in the carry.
-        jacobian_zero = jnp.zeros((6, n if qdd is None else 0), dtype=q.dtype)
-        initial = (
-            jacobian_zero,
-            vector_zero,
-            vector_zero,
-            se3.adjoint_inverse(self.g0) @ self.g,
-            jacobian_zero,
-            vector_zero,
-            vector_zero,
-            vector_zero,
-        )
-        acceleration = (
-            jnp.zeros(n + 1, dtype=q.dtype) if qdd is None else jnp.pad(qdd, (0, 1))
-        )
-
-        def forward(carry, inputs):
-            j, velocity, bias, gravity, dj, dvelocity, dbias, dgravity = carry
-            operators, ids, inertia = inputs
-            x, dx, s, ds, local_v, dlocal_v, local_c, dlocal_c = operators
-            parent_v = x @ velocity
-            dparent_v = dx @ velocity + x @ dvelocity
-            next_v = parent_v + local_v
-            next_dv = dparent_v + dlocal_v
-            next_bias = (
-                x @ bias
-                + local_c
-                + se3.small_adjoint_action(parent_v, local_v)
-                + s @ acceleration[ids]
-            )
-            next_dbias = (
-                dx @ bias
-                + x @ dbias
-                + dlocal_c
-                + se3.small_adjoint_action(dparent_v, local_v)
-                + se3.small_adjoint_action(parent_v, dlocal_v)
-                + ds @ acceleration[ids]
-            )
-            next_g = x @ gravity
-            next_dg = dx @ gravity + x @ dgravity
-            if qdd is None:
-                next_j = (x @ j).at[:, ids].add(s, mode="drop")
-                next_dj = (dx @ j + x @ dj).at[:, ids].add(ds, mode="drop")
-            else:
-                next_j, next_dj = j, dj
-            state = (
-                next_j,
-                next_v,
-                next_bias,
-                next_g,
-                next_dj,
-                next_dv,
-                next_dbias,
-                next_dg,
-            )
-            momentum = spatial_mass_action(inertia, next_v)
-            dmomentum = spatial_mass_action(inertia, next_dv)
-            force = spatial_mass_action(inertia, next_bias) + se3.coadjoint_action(
-                next_v, momentum
-            )
-            dforce = (
-                spatial_mass_action(inertia, next_dbias)
-                + se3.coadjoint_action(next_dv, momentum)
-                + se3.coadjoint_action(next_v, dmomentum)
-            )
-            gravity_force = -spatial_mass_action(inertia, next_g)
-            dgravity_force = -spatial_mass_action(inertia, next_dg)
-            if qdd is None:
-                own = jnp.concatenate(
-                    (
-                        spatial_mass_action(inertia, next_j),
-                        force[:, None],
-                        gravity_force[:, None],
-                    ),
-                    axis=1,
-                )
-                down = jnp.concatenate(
-                    (
-                        spatial_mass_action(inertia, next_dj),
-                        dforce[:, None],
-                        dgravity_force[:, None],
-                    ),
-                    axis=1,
-                )
-            else:
-                own = (force + gravity_force)[:, None]
-                down = (dforce + dgravity_force)[:, None]
-            return state, (own, down)
-
-        _, (own, down) = lax.scan(forward, initial, (local, indices, inertias))
-
-        def backward(carry, inputs):
-            child, dchild = carry
-            x, dx, wrench, dwrench = inputs
-            total, dtotal = child + wrench, dchild + dwrench
-            return (x.T @ total, dx.T @ total + x.T @ dtotal), (total, dtotal)
-
-        (root, droot), (totals, dtotals) = lax.scan(
-            backward,
-            (jnp.zeros_like(own[0]), jnp.zeros_like(own[0])),
-            (local[0], local[1], own, down),
-            reverse=True,
-        )
-        base_j = jnp.zeros((6, n), dtype=q.dtype)
-        project = _gvs_dynamics._project_wrenches
-        result = project(self, local[2], totals, root, base_j)
-        direction = project(self, local[3], totals, root, base_j) + project(
-            self, local[2], dtotals, droot, base_j
-        )
-        return result, direction
-
-    @eqx.filter_jit
-    def _dynamics_terms_with_state_pushforward(
-        self, q: Array, qd: Array, q_direction: Array, qd_direction: Array
-    ) -> tuple[Array, Array, Array, Array, Array, Array]:
-        """Return ``M, Cqd, G, dM, dCqd, dG`` from analytical recursive sweeps.
-
-        Unsupported state layouts use differentiation of the protected primal.
-        """
-        if not self._supports_analytical_inertia():
-            values, directions = jax.jvp(
-                self._assemble_dynamics_terms, (q, qd), (q_direction, qd_direction)
-            )
-            return (*values, *directions)
-        values, directions = self._recursive_dynamics_state_pushforward(
-            q, qd, q_direction, qd_direction
-        )
-        return (
-            values[:, :-2],
-            values[:, -2],
-            values[:, -1],
-            directions[:, :-2],
-            directions[:, -2],
-            directions[:, -1],
-        )
-
-    @eqx.filter_jit
-    def _inertial_force_state_pushforward(
-        self,
-        q: Array,
-        qd: Array,
-        qdd: Array,
-        q_directions: Array,
-        qd_directions: Array,
-    ) -> Array:
-        """Apply the state derivative of inertial effort to direction columns.
-
-        Acceleration is held fixed; material and installed passive forces are
-        excluded. The contracted sweeps avoid assembling ``dM`` or ``dJ``.
-        """
-
-        def direction(dq, dv):
-            if not self._supports_analytical_inertia():
-
-                def effort(position, velocity):
-                    mass, bias, gravity = self._assemble_dynamics_terms(
-                        position, velocity
-                    )
-                    return mass @ qdd + bias + gravity
-
-                return jax.jvp(effort, (q, qd), (dq, dv))[1]
-            return self._recursive_dynamics_state_pushforward(q, qd, dq, dv, qdd)[1][
-                :, 0
-            ]
-
-        return vmap(direction, in_axes=(1, 1), out_axes=1)(q_directions, qd_directions)
-
-    @eqx.filter_jit
-    def _inertial_force_jacobians(
-        self,
-        q: Array,
-        qd: Array,
-        qdd: Array,
-    ) -> tuple[Array, Array]:
-        """Return the configuration and velocity Jacobians of inertial effort.
-
-        The acceleration derivative is the inertia matrix. Floating-base or
-        specialized subclass models retain their protected-primal autodiff.
-        """
-        if not self._supports_analytical_inertia():
-
-            def effort(position, velocity):
-                mass, bias, gravity = self._assemble_dynamics_terms(position, velocity)
-                return mass @ qdd + bias + gravity
-
-            return jacfwd(effort, argnums=(0, 1))(q, qd)
-        local, indices, inertias, states = self._inverse_dynamics_jacobian_forward_pass(
-            q, qd, qdd
-        )
-        n = self.num_velocities
-        z6 = jnp.zeros(6, dtype=q.dtype)
-        z6n = jnp.zeros((6, n), dtype=q.dtype)
-        znn = jnp.zeros((n, n), dtype=q.dtype)
-
-        def backward(carry, inputs):
-            child, child_q, child_v, effort_q, effort_v = carry
-            operators, ids, inertia, state = inputs
-            x, s, _, _, _, omega, basis, b1, b2, coefficient, _, _ = operators
-            velocity, acceleration, gravity, j, r, a, y = state
-
-            def mass(value):
-                return spatial_mass_action(inertia, value)
-
-            momentum = mass(velocity)
-            force = mass(acceleration - gravity) + se3.coadjoint_action(
-                velocity, momentum
-            )
-
-            def convective(block):
-                return (
-                    se3.coadjoint(velocity) @ mass(block)
-                    + se3.coadjoint_bar(momentum) @ block
-                )
-
-            force_q = child_q + mass(a - se3.small_adjoint(gravity) @ j) + convective(r)
-            force_v = child_v + mass(y) + convective(j)
-            total = x.T @ (child + force)
-            total_q = x.T @ force_q
-            total_v = x.T @ force_v
-            transport_q = se3.coadjoint_bar(total) @ s
-            total_q = total_q.at[:, ids].add(transport_q, mode="drop")
-            projection_q = motion_subspace_wrench_jacobian(
-                omega,
-                basis,
-                total,
-                self.tangent_eps,
-                hessian_factors=(coefficient, b1, b2),
-            )
-            effort_q = effort_q.at[ids, :].add(s.T @ total_q, mode="drop")
-            effort_q = effort_q.at[ids[:, None], ids[None, :]].add(
-                projection_q, mode="drop"
-            )
-            effort_v = effort_v.at[ids, :].add(s.T @ total_v, mode="drop")
-            return (total, total_q, total_v, effort_q, effort_v), None
-
-        result, _ = lax.scan(
-            backward,
-            (z6, z6n, z6n, znn, znn),
-            (local, indices, inertias, states),
-            reverse=True,
-        )
-        return result[3], result[4]
-
-    def _inverse_dynamics_jacobian_forward_pass(self, q, qd, qdd):
-        """Propagate full pose, twist and acceleration derivative blocks.
-
-        Local Magnus blocks come from closed-form motion-subspace helpers.
-        A single chain traversal propagates ``J, R, A, Y``; it neither seeds
-        coordinate directions nor calls the directional dynamics recurrence.
-        """
-        qb, vb, ab = (self._min_size_gathered(value) for value in (q, qd, qdd))
-        ji, ci, ck, order, indices, inertias = _gvs_dynamics._node_layout(self, q.dtype)
-
-        def operators(Magnus, B_Magnus, B_Z1, B_Z2, comm_coeff, qd, qdd):
-            def B_Magnus_rate(rate):
-                return comm_coeff * (
-                    se3.small_adjoint(B_Z1 @ rate) @ B_Z2
-                    - se3.small_adjoint(B_Z2 @ rate) @ B_Z1
-                )
-
-            g, S, Sd, deta_dq, detad_dq = motion_subspace_with_derivatives(
-                Magnus,
-                B_Magnus,
-                qd,
-                qdd,
-                self.global_eps,
-                basis_dot=B_Magnus_rate(qd),
-                basis_acceleration=B_Magnus_rate(qdd),
-                tangent_eps=self.tangent_eps,
-            )
-            return (
-                se3.adjoint_inverse(g),
-                S,
-                Sd,
-                deta_dq,
-                detad_dq,
-                Magnus,
-                B_Magnus,
-                B_Z1,
-                B_Z2,
-                comm_coeff,
-                S @ qd,
-                S @ qdd + Sd @ qd,
-            )
-
-        def joint(i):
-            basis = self.B_joint[i]
-            zero = jnp.zeros_like(basis)
-            return operators(
-                basis @ qb[i, 0] + self.xi_ref_joint[i],
-                basis,
-                zero,
-                zero,
-                jnp.array(0.0, dtype=q.dtype),
-                vb[i, 0],
-                ab[i, 0],
-            )
-
-        def cell(i, k):
-            length = self.segment_lengths[i]
-            h = self.integration_points[i, k + 1] - self.integration_points[i, k]
-            b1, b2 = self._scaled_link_basis_pair(
-                length, self.B_Z1[i, k], self.B_Z2[i, k]
-            )
-            omega, basis, coefficient = self._magnus_and_basis_from_strains(
-                length,
-                h,
-                b1 @ qb[i, 1] + self.xi_ref_Z1[i, k],
-                b2 @ qb[i, 1] + self.xi_ref_Z2[i, k],
-                b1,
-                b2,
-            )
-            return operators(omega, basis, b1, b2, coefficient, vb[i, 1], ab[i, 1])
-
-        joints, cells = vmap(joint)(ji), vmap(cell)(ci, ck)
-        local = jax.tree.map(lambda a, b: jnp.concatenate((a, b))[order], joints, cells)
-        n = self.num_velocities
-        z6 = jnp.zeros(6, dtype=q.dtype)
-        z6n = jnp.zeros((6, n), dtype=q.dtype)
-        initial = (z6, z6, se3.adjoint_inverse(self.g0) @ self.g, z6n, z6n, z6n, z6n)
-
-        def forward(carry, inputs):
-            velocity, acceleration, gravity, j, r, a, y = carry
-            operators, ids = inputs
-            x, s, sd, local_r, local_a, *_, relative_v, relative_a = operators
-
-            def embed(block):
-                return z6n.at[:, ids].add(block, mode="drop")
-
-            sb, rb = embed(s), embed(local_r)
-            plus_v = velocity + relative_v
-            plus_a = (
-                acceleration + relative_a + se3.small_adjoint(velocity) @ relative_v
-            )
-            next_j = x @ (j + sb)
-            next_r = x @ (r + rb + se3.small_adjoint(plus_v) @ sb)
-            next_a = x @ (
-                a
-                + embed(local_a)
-                - se3.small_adjoint(relative_v) @ r
-                + se3.small_adjoint(velocity) @ rb
-                + se3.small_adjoint(plus_a) @ sb
-            )
-            next_y = x @ (
-                y
-                + embed(sd + local_r)
-                - se3.small_adjoint(relative_v) @ j
-                + se3.small_adjoint(velocity) @ sb
-            )
-            state = (
-                x @ plus_v,
-                x @ plus_a,
-                x @ gravity,
-                next_j,
-                next_r,
-                next_a,
-                next_y,
-            )
-            return state, state
-
-        _, states = lax.scan(forward, initial, (local, indices))
-        return local, indices, inertias, states
-
-    def _analytical_dynamics_terms_jvp(self, primals, tangents):
-        """Supply the supported GVS state recurrence to term differentiation."""
-        if not self._supports_analytical_inertia():
-            return None
-        return _derivatives.terms_jvp(primals, tangents)
-
-    def _analytical_forward_dynamics_jvp(self, primals, tangents):
-        """Supply GVS state directions to shared forward-dynamics composition."""
-        if not self._supports_analytical_inertia():
-            return None
-        return _derivatives.forward_dynamics_jvp(primals, tangents)
-
-    def _analytical_inverse_dynamics_jvp(self, primals, tangents):
-        """Supply GVS state directions to shared inverse-dynamics composition."""
-        if not self._supports_analytical_inertia():
-            return None
-        return _derivatives.inverse_dynamics_jvp(primals, tangents)
-
     # The selected implementations own their JIT boundaries. Keeping this
     # transform-aware dispatcher outside ``filter_jit`` lets JVP and transpose
     # rules select JAX before a forward-only Warp primal is staged.
@@ -5777,6 +5190,17 @@ class GVS(SoftRobot):
             )
         return self.D_active + self.passive_damping_matrix(q)
 
+    def _intrinsic_stiffness_and_damping(self):
+        """Return constant intrinsic stiffness and damping matrices.
+
+        Returns:
+            Internal-coordinate stiffness and damping, or ``None`` when the
+            model uses a general constitutive law or a floating state layout.
+        """
+        if type(self) is not GVS or self.floating_base:
+            return None
+        return self.K, self.D_active
+
     def _elastic_energy(self, q: Array) -> Array:
         """Return body strain energy plus installed passive-element energy."""
         return 0.5 * q @ self.K @ q + self.passive_elastic_energy(q)
@@ -5930,9 +5354,10 @@ class GVS(SoftRobot):
             q: Configuration, shape ``(num_coordinates,)``.
 
         Returns:
-            Segment indices, global points, physical weights, strains, and
-            constant strain bases; see the SoftRobot contract. Floating bases
-            and subclasses use the general component derivative fallback.
+            Segment indices, global points, and physical weights, each shape
+            ``(s,)``; strains, shape ``(s, 6)``; and constant strain bases,
+            shape ``(s, 6, nq)``. Returns ``None`` for unsupported geometry.
+            Samples cover material links and exclude joint guide contributions.
         """
         if type(self) is not GVS or self.floating_base:
             return None
@@ -6522,359 +5947,671 @@ class GVS(SoftRobot):
             self, t, y, actuation_args, backend, GVS_DYNAMICS
         )
 
-    def _forward_dynamics_with_factors(self, t, y, actuation_args=None):
-        """Evaluate forward dynamics and retain factors for explicit Jacobians.
-
-        Args:
-            t: Integration time.
-            y: Packed configuration and generalized velocity.
-            actuation_args: Optional control and external-effort tuple.
+    def _supports_analytical_inertia(self) -> bool:
+        """Report support for the fixed-root inertial recurrence.
 
         Returns:
-            State derivative, inertia matrix, and reusable inertia factors.
+            Whether the model uses the standard fixed-base state and inertia layout.
         """
-        del t
+        return type(self) is GVS and not self.floating_base
 
-        # Split the state vector into configuration and velocity
-        q, qd, auxiliary = self.split_state(y)
+    def _supports_analytical_dynamics(self) -> bool:
+        """Report support for composing inertia and force derivative blocks.
 
-        u, tau_ext = self._actuation_inputs(actuation_args, y.dtype)
+        Returns:
+            Whether the model has the standard configuration/velocity state layout.
+            Each physical term selects its own derivative implementation.
+        """
+        return type(self) is GVS and self.num_auxiliary_states == 0
 
-        B, Cqd, G = self.dynamics_terms(q, qd, backend="jax")
-        tau_u = self.actuation_force(q, u, qd=qd, backend="jax")
+    def _local_id_state_pushforward_kinematics(
+        self,
+        omega: Array,
+        basis: Array,
+        basis_dot: Array,
+        omega_direction: Array,
+        basis_direction: Array,
+        basis_dot_direction: Array,
+        velocity: Array,
+        velocity_direction: Array,
+    ) -> tuple[Array, ...]:
+        """Evaluate local motion operators and their state directions.
 
-        rhs = tau_u + tau_ext - Cqd - G - self.passive_force(q, qd)
+        Args:
+            omega: Integrated twist, shape ``(6,)``.
+            basis: Twist coordinate Jacobian, shape ``(6, max_dof)``.
+            basis_dot: Time derivative of the basis, shape ``(6, max_dof)``.
+            omega_direction: Integrated-twist direction, shape ``(6,)``.
+            basis_direction: Basis direction, shape ``(6, max_dof)``.
+            basis_dot_direction: Direction of the basis time derivative, same shape.
+            velocity: Local generalized velocity, shape ``(max_dof,)``.
+            velocity_direction: Local velocity direction, shape ``(max_dof,)``.
 
-        factors = _dynamics.factor_inertia(B)
-        qdd = _dynamics.solve_factored(factors, rhs)
-
-        yd = self.pack_state(
-            self.configuration_derivative(q, qd), qdd, jnp.zeros_like(auxiliary)
+        Returns:
+            Eight arrays pairing the inverse adjoint, motion subspace, local
+            twist, and convective acceleration with their directions. Matrix
+            shapes are ``(6, 6)`` and ``(6, max_dof)``; vectors have shape ``(6,)``.
+        """
+        omega_dot = basis @ velocity
+        omega_dot_direction = basis_direction @ velocity + basis @ velocity_direction
+        inverse_adjoint, tangent, tangent_dot, tangent_direction, mixed, rate = (
+            se3._kinematic_operators_with_state_directional_derivatives(
+                omega,
+                omega_dot,
+                omega_direction,
+                omega_dot_direction,
+                self.global_eps,
+                self.tangent_eps,
+            )
+        )
+        inverse_adjoint_direction = -inverse_adjoint @ se3.small_adjoint(
+            tangent @ omega_direction
+        )
+        subspace = tangent @ basis
+        subspace_direction = tangent_direction @ basis + tangent @ basis_direction
+        subspace_dot = tangent_dot @ basis + tangent @ basis_dot
+        subspace_dot_direction = (
+            (mixed + rate) @ basis
+            + tangent_dot @ basis_direction
+            + tangent_direction @ basis_dot
+            + tangent @ basis_dot_direction
+        )
+        return (
+            inverse_adjoint,
+            inverse_adjoint_direction,
+            subspace,
+            subspace_direction,
+            subspace @ velocity,
+            subspace_direction @ velocity + subspace @ velocity_direction,
+            subspace_dot @ velocity,
+            subspace_dot_direction @ velocity + subspace_dot @ velocity_direction,
         )
 
-        return yd, B, factors
-
-    @eqx.filter_jit
-    def elastic_force_derivative_q(self, q: Array) -> Array:
-        """
-        Return the elastic-force derivative, including installed passive elements.
+    def _magnus_id_state_pushforward_kinematics(
+        self,
+        length: Array,
+        H: Array,
+        q_i: Array,
+        qd_i: Array,
+        q_direction_i: Array,
+        qd_direction_i: Array,
+        B_Z1: Array,
+        B_Z2: Array,
+        xi_ref_Z1: Array,
+        xi_ref_Z2: Array,
+    ) -> tuple[Array, ...]:
+        """Evaluate motion operators for one Magnus integration cell.
 
         Args:
-            q (Array): Generalized coordinates. Shape is
-                ``(self.num_coordinates,)``.
+            length: Physical segment length.
+            H: Cell length in normalized segment coordinates.
+            q_i: Local configuration, shape ``(max_dof,)``.
+            qd_i: Local velocity, shape ``(max_dof,)``.
+            q_direction_i: Local configuration direction, shape ``(max_dof,)``.
+            qd_direction_i: Local velocity direction, shape ``(max_dof,)``.
+            B_Z1: Strain basis at the first integration station, shape ``(6, max_dof)``.
+            B_Z2: Strain basis at the second station, same shape.
+            xi_ref_Z1: Reference strain at the first station, shape ``(6,)``.
+            xi_ref_Z2: Reference strain at the second station, shape ``(6,)``.
 
         Returns:
-            Array: Derivative ``d(tau_el) / d(q)`` with shape
-            ``(self.num_velocities, self.num_coordinates)``.
+            Inverse adjoint, subspace, local twist, and convective acceleration,
+            each paired with its direction, as in the local kinematics helper.
         """
-        return jacfwd(self.elastic_force)(q)
+        B_Z1, B_Z2 = self._scaled_link_basis_pair(length, B_Z1, B_Z2)
+        xi_Z1 = B_Z1 @ q_i + xi_ref_Z1
+        xi_Z2 = B_Z2 @ q_i + xi_ref_Z2
+        Magnus, B_Magnus, comm_coeff = self._magnus_and_basis_from_strains(
+            length, H, xi_Z1, xi_Z2, B_Z1, B_Z2
+        )
 
-    @eqx.filter_jit
-    def damping_force_derivatives(
+        def basis_derivative(direction):
+            return comm_coeff * (
+                se3.small_adjoint(B_Z1 @ direction) @ B_Z2
+                - se3.small_adjoint(B_Z2 @ direction) @ B_Z1
+            )
+
+        # The integrated twist is quadratic in q. Its basis is affine in q,
+        # so the variation of its time derivative depends only on dqd.
+        return self._local_id_state_pushforward_kinematics(
+            Magnus,
+            B_Magnus,
+            basis_derivative(qd_i),
+            B_Magnus @ q_direction_i,
+            basis_derivative(q_direction_i),
+            basis_derivative(qd_direction_i),
+            qd_i,
+            qd_direction_i,
+        )
+
+    def _recursive_state_pushforward_nodes(
+        self, q: Array, qd: Array, dq: Array, dv: Array
+    ):
+        """Prepare body-frame node operators and their state directions.
+
+        Args:
+            q: Configuration, shape ``(num_coordinates,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
+            dq: Configuration direction, shape ``(num_coordinates,)``.
+            dv: Velocity direction, shape ``(num_velocities,)``.
+
+        Returns:
+            Eight stacked operator arrays, node coordinate indices of shape
+            ``(nodes, max_dof)``, and distributed/tip spatial inertias. Nodes
+            follow the joint/cell traversal used by the primal dynamics.
+        """
+        qb, vb, dqb, dvb = (self._min_size_gathered(value) for value in (q, qd, dq, dv))
+        ji, ci, ck, order, indices, inertias = _gvs_dynamics._node_layout(self, q.dtype)
+
+        def body_terms(local):
+            x, dx, s, ds, v, dv, c, dc = local
+            return (
+                x,
+                dx,
+                x @ s,
+                dx @ s + x @ ds,
+                x @ v,
+                dx @ v + x @ dv,
+                x @ c,
+                dx @ c + x @ dc,
+            )
+
+        def joint(i):
+            basis = self.B_joint[i]
+            zero = jnp.zeros_like(basis)
+            return body_terms(
+                self._local_id_state_pushforward_kinematics(
+                    basis @ qb[i, 0] + self.xi_ref_joint[i],
+                    basis,
+                    zero,
+                    basis @ dqb[i, 0],
+                    zero,
+                    zero,
+                    vb[i, 0],
+                    dvb[i, 0],
+                )
+            )
+
+        def cell(i, k):
+            return body_terms(
+                self._magnus_id_state_pushforward_kinematics(
+                    self.segment_lengths[i],
+                    self.integration_points[i, k + 1] - self.integration_points[i, k],
+                    qb[i, 1],
+                    vb[i, 1],
+                    dqb[i, 1],
+                    dvb[i, 1],
+                    self.B_Z1[i, k],
+                    self.B_Z2[i, k],
+                    self.xi_ref_Z1[i, k],
+                    self.xi_ref_Z2[i, k],
+                )
+            )
+
+        joints = vmap(joint)(ji)
+        cells = vmap(cell)(ci, ck)
+        terms = jax.tree.map(
+            lambda a, b: jnp.concatenate((a, b), axis=0)[order], joints, cells
+        )
+        return terms, indices, inertias
+
+    def _recursive_dynamics_state_pushforward(
         self,
         q: Array,
         qd: Array,
+        dq: Array,
+        dv: Array,
+        qdd: Array | None = None,
     ) -> tuple[Array, Array]:
-        """
-        Return damping-force derivatives, including installed passive elements.
+        """Propagate motion directions forward and wrench directions backward.
+
+        Model parameters and the root pose are held fixed.
 
         Args:
-            q (Array): Generalized coordinates. Shape is
-                ``(self.num_coordinates,)``.
-            qd (Array): Active generalized velocities. Shape is
-                ``(self.num_velocities,)``.
+            q: Configuration, shape ``(num_coordinates,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
+            dq: Configuration direction, shape ``(num_coordinates,)``.
+            dv: Velocity direction, shape ``(num_velocities,)``.
+            qdd: Optional fixed acceleration, shape ``(num_velocities,)``.
 
         Returns:
-            tuple[Array, Array]: Derivatives of ``damping_matrix(q) @ qd``
-            with respect to ``q`` and ``qd``. Their shapes are
-            ``(self.num_velocities, self.num_coordinates)`` and
-            ``(self.num_velocities, self.num_velocities)``, respectively.
+            Generalized effort columns and their directions. With ``qdd=None``,
+            both arrays have shape ``(nv, nv + 2)`` and concatenate inertia,
+            convective effort, and gravity. With ``qdd`` supplied, both have
+            shape ``(nv, 1)`` and contain total inertial effort.
         """
-        return jacfwd(
-            lambda position, velocity: self.damping_matrix(position) @ velocity,
-            argnums=(0, 1),
-        )(q, qd)
+        local, indices, inertias = self._recursive_state_pushforward_nodes(
+            q, qd, dq, dv
+        )
+        n = self.num_velocities
+        vector_zero = jnp.zeros(6, dtype=q.dtype)
+        # Inertial-effort directions require only spatial vectors in the carry.
+        jacobian_zero = jnp.zeros((6, n if qdd is None else 0), dtype=q.dtype)
+        initial = (
+            jacobian_zero,
+            vector_zero,
+            vector_zero,
+            se3.adjoint_inverse(self.g0) @ self.g,
+            jacobian_zero,
+            vector_zero,
+            vector_zero,
+            vector_zero,
+        )
+        acceleration = (
+            jnp.zeros(n + 1, dtype=q.dtype) if qdd is None else jnp.pad(qdd, (0, 1))
+        )
+
+        def forward(carry, inputs):
+            j, velocity, bias, gravity, dj, dvelocity, dbias, dgravity = carry
+            operators, ids, inertia = inputs
+            x, dx, s, ds, local_v, dlocal_v, local_c, dlocal_c = operators
+            parent_v = x @ velocity
+            dparent_v = dx @ velocity + x @ dvelocity
+            next_v = parent_v + local_v
+            next_dv = dparent_v + dlocal_v
+            next_bias = (
+                x @ bias
+                + local_c
+                + se3.small_adjoint_action(parent_v, local_v)
+                + s @ acceleration[ids]
+            )
+            next_dbias = (
+                dx @ bias
+                + x @ dbias
+                + dlocal_c
+                + se3.small_adjoint_action(dparent_v, local_v)
+                + se3.small_adjoint_action(parent_v, dlocal_v)
+                + ds @ acceleration[ids]
+            )
+            next_g = x @ gravity
+            next_dg = dx @ gravity + x @ dgravity
+            if qdd is None:
+                next_j = (x @ j).at[:, ids].add(s, mode="drop")
+                next_dj = (dx @ j + x @ dj).at[:, ids].add(ds, mode="drop")
+            else:
+                next_j, next_dj = j, dj
+            state = (
+                next_j,
+                next_v,
+                next_bias,
+                next_g,
+                next_dj,
+                next_dv,
+                next_dbias,
+                next_dg,
+            )
+            momentum = spatial_mass_action(inertia, next_v)
+            dmomentum = spatial_mass_action(inertia, next_dv)
+            force = spatial_mass_action(inertia, next_bias) + se3.coadjoint_action(
+                next_v, momentum
+            )
+            dforce = (
+                spatial_mass_action(inertia, next_dbias)
+                + se3.coadjoint_action(next_dv, momentum)
+                + se3.coadjoint_action(next_v, dmomentum)
+            )
+            gravity_force = -spatial_mass_action(inertia, next_g)
+            dgravity_force = -spatial_mass_action(inertia, next_dg)
+            if qdd is None:
+                own = jnp.concatenate(
+                    (
+                        spatial_mass_action(inertia, next_j),
+                        force[:, None],
+                        gravity_force[:, None],
+                    ),
+                    axis=1,
+                )
+                down = jnp.concatenate(
+                    (
+                        spatial_mass_action(inertia, next_dj),
+                        dforce[:, None],
+                        dgravity_force[:, None],
+                    ),
+                    axis=1,
+                )
+            else:
+                own = (force + gravity_force)[:, None]
+                down = (dforce + dgravity_force)[:, None]
+            return state, (own, down)
+
+        _, (own, down) = lax.scan(forward, initial, (local, indices, inertias))
+
+        def backward(carry, inputs):
+            child, dchild = carry
+            x, dx, wrench, dwrench = inputs
+            total, dtotal = child + wrench, dchild + dwrench
+            return (x.T @ total, dx.T @ total + x.T @ dtotal), (total, dtotal)
+
+        (root, droot), (totals, dtotals) = lax.scan(
+            backward,
+            (jnp.zeros_like(own[0]), jnp.zeros_like(own[0])),
+            (local[0], local[1], own, down),
+            reverse=True,
+        )
+        base_j = jnp.zeros((6, n), dtype=q.dtype)
+        project = _gvs_dynamics._project_wrenches
+        result = project(self, local[2], totals, root, base_j)
+        direction = project(self, local[3], totals, root, base_j) + project(
+            self, local[2], dtotals, droot, base_j
+        )
+        return result, direction
 
     @eqx.filter_jit
-    def actuation_force_derivative_q(
-        self,
-        q: Array,
-        u: Array,
-        qd: Array | None = None,
-    ) -> Array:
-        """
-        Return the actuation-force configuration derivative at fixed control and velocity.
+    def _dynamics_terms_with_state_pushforward(
+        self, q: Array, qd: Array, q_direction: Array, qd_direction: Array
+    ) -> tuple[Array, Array, Array, Array, Array, Array]:
+        """Return dynamics terms and their state directional derivatives.
 
         Args:
-            q (Array): Generalized coordinates. Shape is
-                ``(self.num_coordinates,)``.
-            u (Array): Actuation inputs. Shape is ``(self.num_actuators,)``.
-            qd (Array, optional): Generalized velocities. Defaults to zero.
+            q: Configuration, shape ``(num_coordinates,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
+            q_direction: Configuration direction, shape ``(num_coordinates,)``.
+            qd_direction: Velocity direction, shape ``(num_velocities,)``.
 
         Returns:
-            Array: Derivative ``d(tau_u) / d(q)`` with shape
-            ``(self.num_velocities, self.num_coordinates)``.
+            ``M, Cqd, G, dM, dCqd, dG``. Inertia and its direction have shape
+            ``(nv, nv)``; the remaining effort vectors have shape ``(nv,)``.
         """
-        return jacfwd(lambda position: self._actuation_force(position, u, qd))(q)
+        if not self._supports_analytical_inertia():
+            values, directions = jax.jvp(
+                self._assemble_dynamics_terms, (q, qd), (q_direction, qd_direction)
+            )
+            return (*values, *directions)
+        values, directions = self._recursive_dynamics_state_pushforward(
+            q, qd, q_direction, qd_direction
+        )
+        return (
+            values[:, :-2],
+            values[:, -2],
+            values[:, -1],
+            directions[:, :-2],
+            directions[:, -2],
+            directions[:, -1],
+        )
 
     @eqx.filter_jit
-    def actuation_force_derivative_u(
-        self,
-        q: Array,
-        u: Array | None = None,
-        qd: Array | None = None,
-    ) -> Array:
-        """
-        Return the actuation-force input derivative at the supplied operating point.
-
-        Omitted controls and velocities default to zero.
-
-        Args:
-            q (Array): Generalized coordinates. Shape is
-                ``(self.num_coordinates,)``.
-            u (Array, optional): Controls at the operating point. Defaults to zero.
-            qd (Array, optional): Generalized velocities. Defaults to zero.
-
-        Returns:
-            Array: Derivative ``d(tau_u) / d(u)`` with shape
-            ``(self.num_velocities, self.num_actuators)``.
-        """
-        if u is None:
-            u = jnp.zeros((self.num_actuators,), dtype=q.dtype)
-        qd = jnp.zeros((self.num_velocities,), dtype=q.dtype) if qd is None else qd
-        return self._actuation_force_jacobians(q, qd, u)[2]
-
-    @eqx.filter_jit
-    def forward_dynamics_derivatives(
+    def _inertial_force_state_pushforward(
         self,
         q: Array,
         qd: Array,
         qdd: Array,
-        u: Array | None = None,
-    ) -> tuple[Array, Array]:
-        """
-        Return analytical ``dqdd/dq`` and ``dqdd/dqd``.
-
-        The derivatives follow from the unconstrained GVS dynamics solve:
-
-        ``dqdd_dq = M \\ (dtau_dq - dID_dq)``
-        ``dqdd_dqd = M \\ (dtau_dqd - dID_dqd)``
-
-        For fixed-base GVS with identity actuation and no installed passive
-        elements, ``dtau_dq = -K`` and ``dtau_dqd = -D``. Other component
-        laws contribute their configuration and velocity derivatives.
+        q_directions: Array,
+        qd_directions: Array,
+    ) -> Array:
+        """Apply the state derivative of inertial effort to direction columns.
 
         Args:
-            q (Array): Generalized coordinates. Shape is
-                ``(self.num_coordinates,)``.
-            qd (Array): Active generalized velocities. Shape is
-                ``(self.num_velocities,)``.
-            qdd (Array): Active generalized accelerations. Shape is
-                ``(self.num_velocities,)``.
-            u (Array, optional): Actuation inputs. Shape is
-                ``(self.num_actuators,)``. Defaults to a zero input.
+            q: Configuration, shape ``(num_coordinates,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
+            qdd: Fixed generalized acceleration, shape ``(num_velocities,)``.
+            q_directions: Configuration directions, shape ``(nq, k)``.
+            qd_directions: Velocity directions, shape ``(nv, k)``.
 
         Returns:
-            tuple[Array, Array]: Derivatives ``(dqdd_dq, dqdd_dqd)`` with shapes
-            ``(self.num_velocities, self.num_coordinates)`` and
-            ``(self.num_velocities, self.num_velocities)``, respectively.
+            Direction columns of ``M @ qdd + Cqd + G``, shape ``(nv, k)``.
         """
-        if u is None:
-            u = jnp.zeros((self.num_actuators,), dtype=q.dtype)
 
-        mass_matrix = self.inertia_matrix(q)
-        return self._forward_dynamics_derivatives_with_inertia(
-            q,
-            qd,
-            qdd,
-            u,
-            mass_matrix,
-        )
+        def direction(dq, dv):
+            if not self._supports_analytical_inertia():
+
+                def effort(position, velocity):
+                    mass, bias, gravity = self._assemble_dynamics_terms(
+                        position, velocity
+                    )
+                    return mass @ qdd + bias + gravity
+
+                return jax.jvp(effort, (q, qd), (dq, dv))[1]
+            return self._recursive_dynamics_state_pushforward(q, qd, dq, dv, qdd)[1][
+                :, 0
+            ]
+
+        return vmap(direction, in_axes=(1, 1), out_axes=1)(q_directions, qd_directions)
 
     @eqx.filter_jit
-    def forward_dynamics_input_derivatives(
+    def _inertial_force_jacobians(
         self,
         q: Array,
-        u: Array | None = None,
-        qd: Array | None = None,
+        qd: Array,
+        qdd: Array,
     ) -> tuple[Array, Array]:
-        """
-        Return ``dqdd/du`` and ``dqdd/dtau_ext`` at the supplied operating point.
-
-        Omitted controls and velocities default to zero.
-
-        ``tau_ext`` is the direct generalized-force input used by
-        ``forward_dynamics``. Its derivative is therefore ``M(q)^{-1}``.
+        """Return state Jacobians of inertial effort at fixed acceleration.
 
         Args:
-            q (Array): Generalized coordinates. Shape is
-                ``(self.num_coordinates,)``.
-            u (Array, optional): Controls at the operating point. Defaults to zero.
-            qd (Array, optional): Generalized velocities. Defaults to zero.
+            q: Configuration, shape ``(num_coordinates,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
+            qdd: Fixed generalized acceleration, shape ``(num_velocities,)``.
 
         Returns:
-            tuple[Array, Array]: Derivatives ``(dqdd_du, dqdd_dtau_ext)``.
-            Their shapes are ``(self.num_velocities, self.num_actuators)`` and
-            ``(self.num_velocities, self.num_velocities)``, respectively.
+            Configuration and velocity blocks of ``M @ qdd + Cqd + G``, with
+            shapes ``(nv, nq)`` and ``(nv, nv)``. The acceleration block is ``M``.
         """
-        mass_matrix = self.inertia_matrix(q)
-        return self._forward_dynamics_input_derivatives_with_inertia(
-            q, mass_matrix, u, qd
+        if not self._supports_analytical_inertia():
+            return super()._inertial_force_jacobians(q, qd, qdd)
+        local, indices, inertias, states = self._inverse_dynamics_jacobian_forward_pass(
+            q, qd, qdd
         )
+        n = self.num_velocities
+        z6 = jnp.zeros(6, dtype=q.dtype)
+        z6n = jnp.zeros((6, n), dtype=q.dtype)
+        znn = jnp.zeros((n, n), dtype=q.dtype)
 
-    @eqx.filter_jit
-    def forward_dynamics_state_jacobian(
-        self,
-        t: Array,
-        y: Array,
-        actuation_args: tuple | None = None,
-    ) -> Array:
-        """
-        Return the analytical state Jacobian ``d([qd, qdd]) / d([q, qd])``.
+        def backward(carry, inputs):
+            child, child_q, child_v, effort_q, effort_v = carry
+            operators, ids, inertia, state = inputs
+            x, s, _, _, _, omega, basis, b1, b2, coefficient, _, _ = operators
+            velocity, acceleration, gravity, j, r, a, y = state
 
-        The returned blocks follow the unconstrained GVS state ordering.
+            def mass(value):
+                return spatial_mass_action(inertia, value)
 
-        Args:
-            t (Array): Current time. Shape is ``()``.
-            y (Array): Packed state with shape ``(self.state_size,)``.
-            actuation_args (tuple, optional): Tuple containing ``u`` with
-                shape ``(self.num_actuators,)`` and optionally ``tau_ext``
-                with shape ``(self.num_velocities,)``. Defaults to zero inputs.
-
-        Returns:
-            Array: State Jacobian with shape ``(self.state_size, self.state_size)``.
-        """
-        if not self._supports_analytical_dynamics():
-            return jacfwd(
-                lambda state: self._forward_dynamics(t, state, actuation_args)
-            )(y)
-        q, qd = jnp.split(y, 2)
-
-        if actuation_args is None:
-            u, tau_ext = None, None
-        elif len(actuation_args) == 1:
-            u = actuation_args[0]
-            tau_ext = None
-        elif len(actuation_args) == 2:
-            u, tau_ext = actuation_args
-        else:
-            raise ValueError("actuation_args must be a tuple of length 1 or 2.")
-
-        if u is None:
-            u = jnp.zeros((self.num_actuators,), dtype=q.dtype)
-        if tau_ext is None:
-            tau_ext = jnp.zeros((q.shape[0],), dtype=q.dtype)
-
-        yd, mass_matrix, factors = self._forward_dynamics_with_factors(
-            t,
-            y,
-            (u, tau_ext),
-        )
-        _, qdd = jnp.split(yd, 2)
-        dqdd_dq, dqdd_dqd = self._forward_dynamics_derivatives_with_inertia(
-            q,
-            qd,
-            qdd,
-            u,
-            mass_matrix,
-            factors,
-        )
-
-        eye = jnp.eye(self.num_velocities, dtype=q.dtype)
-        zeros = jnp.zeros_like(eye)
-        return jnp.block([[zeros, eye], [dqdd_dq, dqdd_dqd]])
-
-    @eqx.filter_jit
-    def forward_dynamics_jacobians(
-        self,
-        t: Array,
-        y: Array,
-        actuation_args: tuple | None = None,
-    ) -> tuple[Array, Array, Array]:
-        """
-        Return state, actuation-input, and external-force Jacobians.
-
-        The returned tuple is ``(dyd_dy, dyd_du, dyd_dtau_ext)`` where
-        ``yd = forward_dynamics(t, y, actuation_args)``.
-
-        Args:
-            t (Array): Current time. Shape is ``()``.
-            y (Array): Packed state with shape ``(self.state_size,)``.
-            actuation_args (tuple, optional): Tuple containing ``u`` with
-                shape ``(self.num_actuators,)`` and optionally ``tau_ext``
-                with shape ``(self.num_velocities,)``. Defaults to zero inputs.
-
-        Returns:
-            tuple[Array, Array, Array]: State, actuation-input, and external
-            generalized-force Jacobians ``(dyd_dy, dyd_du, dyd_dtau_ext)``.
-            Their shapes are ``(self.state_size, self.state_size)``,
-            ``(self.state_size, self.num_actuators)``, and
-            ``(self.state_size, self.num_velocities)``, respectively.
-        """
-        if not self._supports_analytical_dynamics():
-            if actuation_args is not None and len(actuation_args) not in (1, 2):
-                raise ValueError("actuation_args must be a tuple of length 1 or 2.")
-            u = None if actuation_args is None else actuation_args[0]
-            tau_ext = (
-                actuation_args[1]
-                if actuation_args is not None and len(actuation_args) == 2
-                else None
+            momentum = mass(velocity)
+            force = mass(acceleration - gravity) + se3.coadjoint_action(
+                velocity, momentum
             )
-            u = jnp.zeros((self.num_actuators,), dtype=y.dtype) if u is None else u
-            tau_ext = (
-                jnp.zeros((self.num_velocities,), dtype=y.dtype)
-                if tau_ext is None
-                else tau_ext
+
+            def convective(block):
+                return (
+                    se3.coadjoint(velocity) @ mass(block)
+                    + se3.coadjoint_bar(momentum) @ block
+                )
+
+            force_q = child_q + mass(a - se3.small_adjoint(gravity) @ j) + convective(r)
+            force_v = child_v + mass(y) + convective(j)
+            total = x.T @ (child + force)
+            total_q = x.T @ force_q
+            total_v = x.T @ force_v
+            transport_q = se3.coadjoint_bar(total) @ s
+            total_q = total_q.at[:, ids].add(transport_q, mode="drop")
+            projection_q = motion_subspace_wrench_jacobian(
+                omega,
+                basis,
+                total,
+                eps=self.tangent_eps,
+                hessian_factors=(coefficient, b1, b2),
             )
-            return jacfwd(
-                lambda state, control, force: self._forward_dynamics(
-                    t, state, (control, force)
-                ),
-                argnums=(0, 1, 2),
-            )(y, u, tau_ext)
-        q, qd = jnp.split(y, 2)
+            effort_q = effort_q.at[ids, :].add(s.T @ total_q, mode="drop")
+            effort_q = effort_q.at[ids[:, None], ids[None, :]].add(
+                projection_q, mode="drop"
+            )
+            effort_v = effort_v.at[ids, :].add(s.T @ total_v, mode="drop")
+            return (total, total_q, total_v, effort_q, effort_v), None
 
-        if actuation_args is None:
-            u, tau_ext = None, None
-        elif len(actuation_args) == 1:
-            u = actuation_args[0]
-            tau_ext = None
-        elif len(actuation_args) == 2:
-            u, tau_ext = actuation_args
-        else:
-            raise ValueError("actuation_args must be a tuple of length 1 or 2.")
-
-        if u is None:
-            u = jnp.zeros((self.num_actuators,), dtype=q.dtype)
-        if tau_ext is None:
-            tau_ext = jnp.zeros((q.shape[0],), dtype=q.dtype)
-
-        yd, mass_matrix, factors = self._forward_dynamics_with_factors(
-            t,
-            y,
-            (u, tau_ext),
+        result, _ = lax.scan(
+            backward,
+            (z6, z6n, z6n, znn, znn),
+            (local, indices, inertias, states),
+            reverse=True,
         )
-        _, qdd = jnp.split(yd, 2)
-        force_q, force_v, force_u = self._applied_force_jacobians(q, qd, u)
-        dqdd_dq, dqdd_dqd = self._forward_dynamics_derivatives_with_inertia(
-            q,
-            qd,
-            qdd,
-            u,
-            mass_matrix,
-            factors,
-            force_jacobians=(force_q, force_v),
-        )
-        dqdd_du, dqdd_dtau_ext = self._forward_dynamics_input_derivatives_with_inertia(
-            q, mass_matrix, u, qd, factors, force_input_jacobian=force_u
-        )
+        return result[3], result[4]
 
-        eye = jnp.eye(self.num_velocities, dtype=q.dtype)
-        zeros = jnp.zeros_like(eye)
-        dyd_dy = jnp.block([[zeros, eye], [dqdd_dq, dqdd_dqd]])
-        zeros_du = jnp.zeros((q.shape[0], u.shape[0]), dtype=q.dtype)
-        zeros_tau = jnp.zeros((q.shape[0], q.shape[0]), dtype=q.dtype)
-        dyd_du = jnp.concatenate([zeros_du, dqdd_du], axis=0)
-        dyd_dtau_ext = jnp.concatenate([zeros_tau, dqdd_dtau_ext], axis=0)
+    def _inverse_dynamics_jacobian_forward_pass(self, q, qd, qdd):
+        """Propagate pose, twist, and acceleration derivative blocks along the chain.
 
-        return dyd_dy, dyd_du, dyd_dtau_ext
+        Args:
+            q: Configuration, shape ``(num_coordinates,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
+            qdd: Generalized acceleration, shape ``(num_velocities,)``.
+
+        Returns:
+            Local motion operators, node coordinate indices, spatial inertias,
+            and stacked body-frame states. Each state contains velocity,
+            acceleration, gravity (shape ``(6,)``), and the four derivative
+            blocks ``J, R, A, Y`` (shape ``(6, nv)``).
+        """
+        qb, vb, ab = (self._min_size_gathered(value) for value in (q, qd, qdd))
+        ji, ci, ck, order, indices, inertias = _gvs_dynamics._node_layout(self, q.dtype)
+
+        def operators(Magnus, B_Magnus, B_Z1, B_Z2, comm_coeff, qd, qdd):
+            def B_Magnus_rate(rate):
+                return comm_coeff * (
+                    se3.small_adjoint(B_Z1 @ rate) @ B_Z2
+                    - se3.small_adjoint(B_Z2 @ rate) @ B_Z1
+                )
+
+            g, S, Sd, deta_dq, detad_dq = motion_subspace_with_derivatives(
+                Magnus,
+                B_Magnus,
+                qd,
+                qdd,
+                eps=self.global_eps,
+                basis_dot=B_Magnus_rate(qd),
+                basis_acceleration=B_Magnus_rate(qdd),
+                tangent_eps=self.tangent_eps,
+            )
+            return (
+                se3.adjoint_inverse(g),
+                S,
+                Sd,
+                deta_dq,
+                detad_dq,
+                Magnus,
+                B_Magnus,
+                B_Z1,
+                B_Z2,
+                comm_coeff,
+                S @ qd,
+                S @ qdd + Sd @ qd,
+            )
+
+        def joint(i):
+            basis = self.B_joint[i]
+            zero = jnp.zeros_like(basis)
+            return operators(
+                basis @ qb[i, 0] + self.xi_ref_joint[i],
+                basis,
+                zero,
+                zero,
+                jnp.array(0.0, dtype=q.dtype),
+                vb[i, 0],
+                ab[i, 0],
+            )
+
+        def cell(i, k):
+            length = self.segment_lengths[i]
+            h = self.integration_points[i, k + 1] - self.integration_points[i, k]
+            b1, b2 = self._scaled_link_basis_pair(
+                length, self.B_Z1[i, k], self.B_Z2[i, k]
+            )
+            omega, basis, coefficient = self._magnus_and_basis_from_strains(
+                length,
+                h,
+                b1 @ qb[i, 1] + self.xi_ref_Z1[i, k],
+                b2 @ qb[i, 1] + self.xi_ref_Z2[i, k],
+                b1,
+                b2,
+            )
+            return operators(omega, basis, b1, b2, coefficient, vb[i, 1], ab[i, 1])
+
+        joints, cells = vmap(joint)(ji), vmap(cell)(ci, ck)
+        local = jax.tree.map(lambda a, b: jnp.concatenate((a, b))[order], joints, cells)
+        n = self.num_velocities
+        z6 = jnp.zeros(6, dtype=q.dtype)
+        z6n = jnp.zeros((6, n), dtype=q.dtype)
+        initial = (z6, z6, se3.adjoint_inverse(self.g0) @ self.g, z6n, z6n, z6n, z6n)
+
+        def forward(carry, inputs):
+            velocity, acceleration, gravity, j, r, a, y = carry
+            operators, ids = inputs
+            x, s, sd, local_r, local_a, *_, relative_v, relative_a = operators
+
+            def embed(block):
+                return z6n.at[:, ids].add(block, mode="drop")
+
+            sb, rb = embed(s), embed(local_r)
+            plus_v = velocity + relative_v
+            plus_a = (
+                acceleration + relative_a + se3.small_adjoint(velocity) @ relative_v
+            )
+            next_j = x @ (j + sb)
+            next_r = x @ (r + rb + se3.small_adjoint(plus_v) @ sb)
+            next_a = x @ (
+                a
+                + embed(local_a)
+                - se3.small_adjoint(relative_v) @ r
+                + se3.small_adjoint(velocity) @ rb
+                + se3.small_adjoint(plus_a) @ sb
+            )
+            next_y = x @ (
+                y
+                + embed(sd + local_r)
+                - se3.small_adjoint(relative_v) @ j
+                + se3.small_adjoint(velocity) @ sb
+            )
+            state = (
+                x @ plus_v,
+                x @ plus_a,
+                x @ gravity,
+                next_j,
+                next_r,
+                next_a,
+                next_y,
+            )
+            return state, state
+
+        _, states = lax.scan(forward, initial, (local, indices))
+        return local, indices, inertias, states
+
+    def _analytical_dynamics_terms_jvp(self, primals, tangents):
+        """Compose the model's state recurrence with dynamics terms derivatives.
+
+        Args:
+            primals: Model, configuration, and velocity.
+            tangents: Corresponding directions, with ``None`` for inactive inputs.
+
+        Returns:
+            Dynamics terms and their directions, or ``None`` when the model's
+            inertia/state layout requires the general differentiation path.
+        """
+        if not self._supports_analytical_inertia():
+            return None
+        return _derivatives.terms_jvp(primals, tangents)
+
+    def _analytical_forward_dynamics_jvp(self, primals, tangents):
+        """Compose the model's state recurrence with forward dynamics derivatives.
+
+        Args:
+            primals: Model, time, packed state, and optional actuation arguments.
+            tangents: Corresponding directions, with ``None`` for inactive inputs.
+
+        Returns:
+            Packed state derivative and its direction, or ``None`` when the model's
+            inertia/state layout requires the general differentiation path.
+        """
+        if not self._supports_analytical_inertia():
+            return None
+        return _derivatives.forward_dynamics_jvp(primals, tangents)
+
+    def _analytical_inverse_dynamics_jvp(self, primals, tangents):
+        """Compose the model's state recurrence with inverse dynamics derivatives.
+
+        Args:
+            primals: Model, configuration, velocity, and acceleration.
+            tangents: Corresponding directions, with ``None`` for inactive inputs.
+
+        Returns:
+            Required generalized effort and its direction, or ``None`` when the model's
+            inertia/state layout requires the general differentiation path.
+        """
+        if not self._supports_analytical_inertia():
+            return None
+        return _derivatives.inverse_dynamics_jvp(primals, tangents)

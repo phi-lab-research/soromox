@@ -66,7 +66,7 @@ def _inputs(model):
 @pytest.mark.usefixtures("analytical_derivatives")
 def test_extended_physics_preserves_dynamics_derivatives(kind):
     model = _model(kind)
-    assert model._supports_analytical_dynamics() == (kind == "friction")
+    assert model._supports_analytical_dynamics()
     y, u, force = _inputs(model)
     direction = jnp.linspace(-0.01, 0.02, y.size)
 
@@ -183,8 +183,10 @@ class NonlinearImpedance(ThreadlikeImpedance):
 
 @pytest.mark.parametrize("kind", ["standard", "friction", "effort", "passive"])
 @pytest.mark.parametrize("custom_enabled", [False, True])
-def test_explicit_jacobians_keep_analytical_inertia(kind, custom_enabled, monkeypatch):
-    """Force laws and the JAX mode must not disable explicit inertial assembly."""
+def test_explicit_jacobians_follow_mode_and_component_dispatch(
+    kind, custom_enabled, monkeypatch
+):
+    """The selected mode controls assembly for every installed force law."""
     model = _model(kind)
     if kind == "effort":
         model = eqx.tree_at(
@@ -232,12 +234,15 @@ def test_explicit_jacobians_keep_analytical_inertia(kind, custom_enabled, monkey
         raise AssertionError("Explicit Jacobians must use direct inertial assembly")
 
     monkeypatch.setattr(PCS, "_inverse_dynamics_jacobian_forward_pass", observed)
-    monkeypatch.setattr(PCS, "_forward_dynamics", forbidden)
+    if custom_enabled:
+        monkeypatch.setattr(PCS, "_forward_dynamics", forbidden)
+    else:
+        monkeypatch.setattr(PCS, "_inertial_force_jacobians", forbidden)
     monkeypatch.setattr(PCS, "_inertial_force_state_pushforward", forbidden)
     with custom_jvp_mode(custom_enabled):
         actual = model.forward_dynamics_jacobians(0.0, y, (u, force))
         state_only = model.forward_dynamics_state_jacobian(0.0, y, (u, force))
-    assert calls
+    assert bool(calls) is custom_enabled
     for actual_block, expected_block in zip(actual, expected, strict=True):
         assert_allclose(actual_block, expected_block, rtol=1e-7, atol=1e-8)
     assert_allclose(state_only, expected[0], rtol=1e-7, atol=1e-8)

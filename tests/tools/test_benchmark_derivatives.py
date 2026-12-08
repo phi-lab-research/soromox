@@ -156,3 +156,28 @@ def test_cli_exports_both_modes_on_requested_device(tmp_path):
     assert len(rows) == 2
     assert all(row["device"] == "cpu" and row["compile_time_s"] > 0 for row in rows)
     assert path.with_suffix(".csv").read_text().count("\n") == 3
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
+@pytest.mark.parametrize("query", sorted(benchmark.EXPLICIT_QUERIES))
+def test_explicit_matrix_queries_match_autodiff(family, query):
+    model = build_system(family, 1, 5)
+    primal, inputs = benchmark.build_query(model, query)
+    explicit, explicit_inputs = benchmark.build_query(model, query, explicit=True)
+    with custom_jvp_mode(False):
+        expected = jax.jit(benchmark.derivative(primal, "jacfwd"))(*inputs)
+    for enabled in (False, True):
+        jax.clear_caches()
+        with custom_jvp_mode(enabled):
+            actual = jax.jit(explicit)(*explicit_inputs)
+        assert benchmark.difference(expected, actual)[1] < 1e-7
+    jax.clear_caches()
+
+
+def test_explicit_cli_selection_and_invalid_queries():
+    args = benchmark.parse_args(
+        ["--queries", "forward_dynamics_all", "--representations", "explicit"]
+    )
+    assert args.representations == ["explicit"]
+    with pytest.raises(SystemExit):
+        benchmark.parse_args(["--queries", "pose_q", "--representations", "explicit"])

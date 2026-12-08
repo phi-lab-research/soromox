@@ -427,19 +427,20 @@ Kinematics adapters share pose derivative selection across the ordinary JAX
 and accelerated execution paths. Pose, geometric Jacobian, energy, and dynamics
 adapters check `custom_jvp_enabled()` before invoking optional analytical hooks.
 Model hooks only decide whether their formulas support the requested physics.
-Explicit derivative methods retain their specified algorithms.
+Public dynamics and force Jacobian methods follow the same mode setting.
 
 For explicit dynamics matrices, `SoftRobot` assembles force blocks and reuses
-inertia factors. Override `Actuator.force_jacobians(robot, q, v, u)` or
-`PassiveElement.force_jacobians(robot, q, v)` to supply component derivatives;
-the defaults differentiate only that component. Actuators return configuration,
-velocity, and control blocks; passive elements return configuration and velocity
-blocks of positive required effort, which the assembler subtracts. Hosts can
-provide intrinsic stiffness/damping through `_material_force_jacobians` and
-material quadrature through `_affine_strain_quadrature`. The latter enables the
-shared fixed-routing length gradient and Hessian formulas. Return `None` from
-unsupported host hooks to retain autodiff. Overrides must preserve these
-contracts, including custom force laws in subclasses.
+inertia factors. Public `actuation_force_jacobians` and `passive_force_jacobians`
+expose the individual force blocks. Override component
+`Actuator.force_jacobians(robot, q, v, u)` or
+`PassiveElement.force_jacobians(robot, q, v)` for specialized laws. Passive
+Jacobians describe positive required effort; the net-force assembler subtracts
+them. A linear host supplies `_intrinsic_stiffness_and_damping()` for its
+intrinsic matrices. Models with affine strains can implement the optional
+`_affine_strain_quadrature(q)` capability consumed by fixed routing; its contract
+is documented on the model methods. Other geometries use the component fallback.
+The packed-state assembly handles configuration rates separately from generalized
+acceleration, including the quaternion-rate map for floating bases.
 
 Treat filtered `None` tangents as inactive inputs. Skip their contributions,
 share primal work across active directions, and keep the tangent expression

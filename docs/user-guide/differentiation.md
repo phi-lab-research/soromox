@@ -21,8 +21,10 @@ PCS and GVS also provide `forward_dynamics_state_jacobian` and
 analytical inertia and component force derivatives where supported. Direct
 actuation, frictionless fixed routing, and linear material or threadlike
 spring/damping laws have analytical force blocks; other laws use component
-autodiff fallbacks. They are independent of `custom_jvp_mode`; ordinary
-`jacfwd` and `jacrev` calls follow the selected derivative mode.
+autodiff fallbacks when `custom_jvp_mode(True)` is enabled. With custom mode
+disabled, these APIs differentiate the complete dynamics. Floating-base and
+custom-inertia models can compose AD inertial blocks with component force
+derivatives in analytical mode.
 
 ## Choosing a derivative mode
 
@@ -75,9 +77,9 @@ use `set_custom_jvp_enabled(True)`; `False` restores autodiff. Custom mode combi
 analytical actions with AD fallbacks. The setting is process-wide and captured
 when tracing; existing compiled functions retain their mode.
 
-The switch applies to ordinary JAX transformations of system methods. Explicit
-analytical helpers such as `forward_dynamics_state_jacobian`, numerical-safety
-primitives, and implicit solvers retain their specified derivative algorithms.
+The switch applies to ordinary JAX transformations and public dynamics/force
+Jacobian APIs. Numerical-safety primitives and implicit solvers retain their
+specified derivative algorithms.
 Execution backend selection is independent; see
 [Execution Devices and Backends](execution-devices-and-backends.md#differentiation).
 

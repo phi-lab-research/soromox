@@ -16,6 +16,7 @@ from soromox.systems import (
     LinearProfile,
     LinkSpec,
     PCSStructure,
+    SoftRobot,
     StrainBasisSpec,
     _dynamics,
 )
@@ -166,8 +167,6 @@ def test_inertial_force_jacobians_and_direction_columns(kind):
 
 
 def test_explicit_inertial_jacobian_does_not_use_directional_sweeps(monkeypatch):
-    import importlib
-
     model = _model("heterogeneous", scaled=True)
     q, v, _, _ = _inputs(model)
     acceleration = jnp.linspace(-0.03, 0.04, v.size)
@@ -178,7 +177,7 @@ def test_explicit_inertial_jacobian_does_not_use_directional_sweeps(monkeypatch)
 
     monkeypatch.setattr(GVS, "_recursive_dynamics_state_pushforward", forbidden)
     monkeypatch.setattr(GVS, "_inertial_force_state_pushforward", forbidden)
-    monkeypatch.setattr(importlib.import_module(GVS.__module__), "jacfwd", forbidden)
+    monkeypatch.setattr(SoftRobot, "_inertial_force_jacobians", forbidden)
     actual = model._inertial_force_jacobians(q, v, acceleration)
 
     def effort(position, velocity):
@@ -189,6 +188,7 @@ def test_explicit_inertial_jacobian_does_not_use_directional_sweeps(monkeypatch)
     jax.clear_caches()
 
 
+@pytest.mark.usefixtures("analytical_derivatives")
 @pytest.mark.parametrize("kind", ["variable", "threadlike"])
 def test_forward_dynamics_jacobians_include_inputs_and_passive_forces(kind):
     model = _model(kind)

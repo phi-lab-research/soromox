@@ -4,15 +4,157 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import pytest
-from force_derivative_cases import build_model, inputs
 from numpy.testing import assert_allclose
 
-from soromox.actuation.core import Actuator, PassiveElement
-from soromox.actuation.threadlike._derivatives import fixed_routing_length_derivatives
+from soromox.actuation import ThreadlikeActuator, ThreadlikeImpedance, ThreadlikeRouting
+from soromox.actuation.core import Actuator, EffortModel, PassiveElement
+from soromox.actuation.friction import ThreadlikeFriction
+from soromox.actuation.threadlike._derivatives import path_length_derivatives
 from soromox.autodiff import custom_jvp_mode
-from soromox.systems import PCS, LinkSpec, PCSStructure
+from soromox.systems import (
+    GVS,
+    PCS,
+    GVSSegment,
+    JointSpec,
+    LinkSpec,
+    PCSStructure,
+    StrainBasisSpec,
+)
 
 jax.config.update("jax_enable_x64", True)
+pytestmark = pytest.mark.usefixtures("analytical_derivatives")
+
+
+class NonlinearEffort(EffortModel):
+    def effort(self, control, coordinate, velocity):
+        return control**2 + 0.2 * coordinate + velocity**2
+
+
+class NonlinearImpedance(ThreadlikeImpedance):
+    def elastic_force(self, robot, q):
+        return super().elastic_force(robot, q) + 0.1 * q**3
+
+
+def _build_model(family, kind, segments=2, *, full=False, varying=False, scaled=False):
+    """Construct a fixed-base model with identity, routed, or mixed forces.
+
+    Args:
+        family: ``pcs`` or ``gvs``.
+        kind: ``identity``, ``threadlike``, ``impedance``, ``mixed``, or ``empty``.
+        segments: Number of continuum links.
+        full: Whether all six constant strains are active.
+        varying: Include varying strain bases and a moving joint for GVS.
+        scaled: Whether GVS rotational bases scale with link length.
+
+    Returns:
+        Model with nonzero material damping and optional component forces.
+    """
+    links = [
+        LinkSpec.circular(
+            length=0.1 + 0.01 * i,
+            radius=0.02,
+            density=1000.0,
+            young_modulus=2e3,
+            shear_modulus=1e3,
+            material_damping_coefficient=0.01,
+            reference_strain=[0.02, -0.01, 0.03, 1.0, 0.01, -0.01],
+        )
+        for i in range(segments)
+    ]
+    routing = ThreadlikeRouting.linear(
+        intercept=jnp.array([[0.0, 0.01, 0.002], [0.0, -0.012, 0.003]]),
+        slope=jnp.array([[0.0, 0.002, -0.001], [0.0, -0.001, 0.002]]),
+        start_segment_index=(0, segments - 1),
+        end_segment_index=(segments - 1, segments - 1),
+    )
+    actuator = ThreadlikeActuator.tendons(routing)
+    actuator = actuator.update_params(
+        transmission=actuator.params.transmission.replace(
+            coordinate_scale=jnp.array([-1.0, 0.3])
+        )
+    )
+    actuators = (actuator,)
+    passive = ()
+    if kind in ("impedance", "mixed"):
+        element = ThreadlikeImpedance(
+            routing=routing,
+            stiffness=jnp.array([10.0, 20.0]),
+            damping=jnp.array([0.1, 0.2]),
+            rest_length=jnp.array([0.09 * segments, 0.09]),
+        )
+        passive = (element,)
+    if kind == "mixed":
+        nonlinear = eqx.tree_at(
+            lambda a: a._effort_model,
+            ThreadlikeActuator.push_rods(routing),
+            NonlinearEffort(),
+        )
+        friction = ThreadlikeActuator.tendons(
+            routing, friction=ThreadlikeFriction.capstan(coefficient=0.2)
+        )
+        actuators += (nonlinear, friction)
+        passive += (
+            NonlinearImpedance(
+                routing=routing,
+                stiffness=jnp.array([3.0, 5.0]),
+                damping=jnp.array([0.03, 0.02]),
+                rest_length=jnp.array([0.1 * segments, 0.1]),
+            ),
+        )
+    if kind == "identity":
+        actuators, passive = None, ()
+    elif kind == "empty":
+        actuators, passive = (), ()
+    if family == "pcs":
+        selector = (
+            None
+            if full
+            else jnp.tile(jnp.array([False, False, True, True, False, False]), segments)
+        )
+        model = PCS.from_links(
+            links,
+            structure=PCSStructure(num_gauss_points=5, strain_selector=selector),
+            backend="jax",
+            actuators=actuators,
+            passive_elements=passive,
+        )
+    else:
+        strain_selector = (
+            ("kappa_x", "kappa_y", "kappa_z", "sigma_x", "sigma_y", "sigma_z")
+            if full
+            else ("kappa_z", "sigma_x")
+        )
+        model = GVS.from_segments(
+            [
+                GVSSegment(
+                    link=link,
+                    joint=JointSpec.spherical()
+                    if varying and i == 1
+                    else JointSpec.fixed(),
+                    basis=StrainBasisSpec(
+                        type="legendre",
+                        strain_selector=strain_selector,
+                        basis_order=[0, 0, 1 if varying else 0, 0, 0, 0],
+                    ),
+                    num_gauss_points=5 + 2 * (i % 2) if varying else 5,
+                )
+                for i, link in enumerate(links)
+            ],
+            backend="jax",
+            actuators=actuators,
+            passive_elements=passive,
+            scale_rotational_basis_by_length=scaled,
+        )
+    return model
+
+
+def _inputs(model):
+    """Return nonzero state, controls, and external effort for a fixed-base model."""
+    q = jnp.linspace(-0.025, 0.035, model.num_coordinates)
+    v = jnp.linspace(0.04, -0.03, model.num_velocities)
+    u = jnp.linspace(0.03, 0.06, model.num_actuators)
+    external = jnp.linspace(-0.01, 0.015, v.size)
+    return q, v, u, external
 
 
 def assert_tree(actual, expected, rtol=1e-8, atol=1e-9):
@@ -21,10 +163,31 @@ def assert_tree(actual, expected, rtol=1e-8, atol=1e-9):
 
 
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
+def test_public_force_jacobians_bypass_component_rules_in_ad_mode(family, monkeypatch):
+    model = _build_model(family, "impedance", segments=1)
+    q, v, u, _ = _inputs(model)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("AD mode called an analytical component rule")
+
+    monkeypatch.setattr(ThreadlikeActuator, "force_jacobians", forbidden)
+    monkeypatch.setattr(ThreadlikeImpedance, "force_jacobians", forbidden)
+    monkeypatch.setattr(type(model), "_intrinsic_stiffness_and_damping", forbidden)
+    with custom_jvp_mode(False):
+        expected_actuation = jax.jacfwd(
+            lambda q, v, u: model._actuation_force(q, u, v), argnums=(0, 1, 2)
+        )(q, v, u)
+        expected_passive = jax.jacfwd(model.passive_force, argnums=(0, 1))(q, v)
+        assert_tree(model.actuation_force_jacobians(q, v, u), expected_actuation)
+        assert_tree(model.passive_force_jacobians(q, v), expected_passive)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
 @pytest.mark.parametrize("kind", ["identity", "threadlike", "impedance", "mixed"])
 def test_component_force_jacobians_match_primal_autodiff(family, kind, monkeypatch):
-    model = build_model(family, kind, varying=family == "gvs", scaled=True)
-    q, v, u, _ = inputs(model)
+    model = _build_model(family, kind, varying=family == "gvs", scaled=True)
+    q, v, u, _ = _inputs(model)
     with custom_jvp_mode(False):
         expected = jax.jit(
             jax.jacfwd(
@@ -57,11 +220,11 @@ def test_component_force_jacobians_match_primal_autodiff(family, kind, monkeypat
     "family,scaled", [("pcs", False), ("gvs", False), ("gvs", True)]
 )
 def test_fixed_routing_hessians_match_geometry_derivatives(family, scaled):
-    model = build_model(family, "threadlike", varying=family == "gvs", scaled=scaled)
-    q, _, _, _ = inputs(model)
+    model = _build_model(family, "threadlike", varying=family == "gvs", scaled=scaled)
+    q, _, _, _ = _inputs(model)
     routing = model.actuators[0].transmission.routing
     length, gradient, hessian = jax.jit(
-        lambda q: fixed_routing_length_derivatives(model, q, routing)
+        lambda q: path_length_derivatives(model, q, routing)
     )(q)
     assert_allclose(length, routing.path_lengths(model, q), rtol=1e-10, atol=1e-12)
     assert_allclose(
@@ -81,8 +244,8 @@ def test_fixed_routing_hessians_match_geometry_derivatives(family, scaled):
 
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
 def test_full_dynamics_jacobians_with_mixed_laws(family):
-    model = build_model(family, "mixed", segments=1)
-    q, v, u, external = inputs(model)
+    model = _build_model(family, "mixed", segments=1)
+    q, v, u, external = _inputs(model)
     y = model.pack_state(q, v)
     with custom_jvp_mode(False):
         expected = jax.jit(
@@ -91,7 +254,7 @@ def test_full_dynamics_jacobians_with_mixed_laws(family):
                 argnums=(0, 1, 2),
             )
         )(y, u, external)
-        actual = model.forward_dynamics_jacobians(0.0, y, (u, external))
+    actual = model.forward_dynamics_jacobians(0.0, y, (u, external))
     assert_tree(actual, expected, rtol=1e-7, atol=1e-8)
     assert_tree(
         model.forward_dynamics_state_jacobian(0.0, y, (u, external)),
@@ -121,8 +284,8 @@ def test_material_hook_does_not_assume_subclass_force_laws():
         structure=PCSStructure(num_gauss_points=5),
         backend="jax",
     )
-    q, v, u, _ = inputs(model)
-    assert model._material_force_jacobians(q, v) is None
+    q, v, u, _ = _inputs(model)
+    assert model._intrinsic_stiffness_and_damping() is None
     expected = jax.jacfwd(
         lambda q, v, u: model._actuation_force(q, u, v) - model.passive_force(q, v),
         argnums=(0, 1, 2),
@@ -132,8 +295,8 @@ def test_material_hook_does_not_assume_subclass_force_laws():
 
 
 def test_empty_component_collections():
-    model = build_model("pcs", "empty", segments=1)
-    q, v, u, _ = inputs(model)
+    model = _build_model("pcs", "empty", segments=1)
+    q, v, u, _ = _inputs(model)
     dq, dv, du = model._applied_force_jacobians(q, v, u)
     assert_allclose(dq, -model.K_active)
     assert_allclose(dv, -model.D_active)
@@ -142,11 +305,11 @@ def test_empty_component_collections():
 
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
 def test_component_force_jacobians_preserve_float32(family):
-    model = build_model(family, "impedance", segments=1)
+    model = _build_model(family, "impedance", segments=1)
     model = jax.tree.map(
         lambda x: x.astype(jnp.float32) if eqx.is_inexact_array(x) else x, model
     )
-    q, v, u, _ = (x.astype(jnp.float32) for x in inputs(model))
+    q, v, u, _ = (x.astype(jnp.float32) for x in _inputs(model))
     actual = model._applied_force_jacobians(q, v, u)
     expected = jax.jacfwd(
         lambda q, v, u: model._actuation_force(q, u, v) - model.passive_force(q, v),
@@ -176,21 +339,21 @@ def test_host_force_override_uses_autodiff():
         structure=PCSStructure(num_gauss_points=5),
         backend="jax",
     )
-    q, v, u, _ = inputs(model)
+    q, v, u, _ = _inputs(model)
     expected = jax.jacfwd(
         lambda q, v, u: model._actuation_force(q, u, v), argnums=(0, 1, 2)
     )(q, v, u)
-    assert_tree(model._actuation_force_jacobians(q, v, u), expected)
+    assert_tree(model.actuation_force_jacobians(q, v, u), expected)
     assert_tree(model.actuation_force_derivative_u(q, u, v), expected[2])
     jax.clear_caches()
 
 
 def test_collapsed_path_preserves_safe_normalization():
-    model = build_model("pcs", "threadlike", segments=1, full=True)
+    model = _build_model("pcs", "threadlike", segments=1, full=True)
     routing = model.actuators[0].transmission.routing
     routing = routing.update_params(slope=jnp.zeros_like(routing.params.slope))
     q = -model.xi_ref
-    _, gradient, hessian = fixed_routing_length_derivatives(model, q, routing)
+    _, gradient, hessian = path_length_derivatives(model, q, routing)
     assert_allclose(gradient, 0)
     assert_allclose(hessian, 0)
     expected = jax.jacfwd(lambda q: routing.path_velocity_jacobian(model, q))(q)

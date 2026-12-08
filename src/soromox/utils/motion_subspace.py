@@ -16,12 +16,12 @@ def motion_subspace_with_derivatives(
     basis: Array,
     qd: Array,
     qdd: Array,
-    eps: float | Array,
     *,
     basis_dot: Array | None = None,
     basis_acceleration: Array | None = None,
-    tangent_eps: float | Array | None = None,
     q_directions: Array | None = None,
+    eps: float | Array,
+    tangent_eps: float | Array | None = None,
 ) -> tuple[Array, Array, Array, Array, Array]:
     """Evaluate an SE(3) motion subspace and its configuration derivatives.
 
@@ -37,19 +37,19 @@ def motion_subspace_with_derivatives(
             Includes the same integration scaling as ``omega``.
         qd: Local coordinate velocities, shape ``(n,)``.
         qdd: Local coordinate accelerations, shape ``(n,)``.
-        eps: Small-angle threshold for the SE(3) exponential. Also used for
-            the dtype-aware tangent-map coefficient series unless overridden.
         basis_dot: Contraction ``D(basis)[qd]``, shape ``(6, n)``.
             Omit for a constant basis; otherwise supply this contraction.
         basis_acceleration: Contraction ``D(basis)[qdd]``, shape ``(6, n)``.
             Omit for a constant basis; otherwise supply this contraction.
             This equals the second time derivative of the basis only because
             ``omega`` is at most quadratic in configuration.
-        tangent_eps: Optional separate threshold for the tangent-map series.
-            Defaults to ``eps``; a dtype-aware threshold also applies.
         q_directions: Optional configuration directions, shape ``(n, k)``.
             Contracts the last two outputs; for a constant basis this happens
             inside the derivative kernel without forming full Jacobians.
+        eps: Small-angle threshold for the SE(3) exponential. Also used for
+            the dtype-aware tangent-map coefficient series unless overridden.
+        tangent_eps: Optional separate threshold for the tangent-map series.
+            Defaults to ``eps``; a dtype-aware threshold also applies.
 
     Returns:
         Tuple ``(g, S, Sd, deta_dq, detad_dq)``. ``g = exp(omega)`` has shape
@@ -106,10 +106,10 @@ def motion_subspace_wrench_jacobian(
     omega: Array,
     basis: Array,
     wrench: Array,
-    eps: float | Array,
     *,
     hessian_factors: tuple[float | Array, Array, Array] | None = None,
     q_directions: Array | None = None,
+    eps: float | Array,
 ) -> Array:
     """Differentiate the generalized effort ``S(q).T @ wrench``.
 
@@ -121,7 +121,6 @@ def motion_subspace_wrench_jacobian(
         omega: Integrated twist, shape ``(6,)``, including any interval scaling.
         basis: Coordinate Jacobian ``d(omega)/dq``, shape ``(6, n)``.
         wrench: Proximal spatial wrench ``[moment, force]``, shape ``(6,)``.
-        eps: Minimum small-angle threshold for dtype-aware SE(3) coefficients.
         hessian_factors: Optional tuple ``(c, B1, B2)`` for an increment whose
             quadratic term is ``c * [xi1(q), xi2(q)]``, where the bracket is
             the se(3) Lie bracket. The twist fields ``xi1`` and ``xi2`` are
@@ -130,6 +129,7 @@ def motion_subspace_wrench_jacobian(
             These factors supply the changing-basis contribution without forming
             a rank-three Hessian. Omit when ``basis`` is constant.
         q_directions: Optional configuration directions, shape ``(n, k)``.
+        eps: Minimum small-angle threshold for dtype-aware SE(3) coefficients.
 
     Returns:
         Configuration Jacobian of projected effort, shape ``(n, n)``, or its
@@ -210,114 +210,55 @@ def _integrated_twist_derivative_blocks(
     angle_sq_directions = 2.0 * (omega[:3] @ Z_derivative[:3])
     angle_sq_rate_directions = 2.0 * (omega_dot[:3] @ Z_derivative[:3])
 
-    def _adjoint_power_or_eye(k: int) -> Array:
-        return identity if k < 0 else ad_omega_p[k]
-
-    def _sum_terms(terms) -> Array:
-        return jnp.sum(jnp.stack(terms), axis=0)
-
-    dSdq_qd_terms = []
-    dSdq_qdd_terms = []
-    dSddq_qd_terms = []
+    # Differentiate A**r @ w recursively: D(A @ z) = -ad(z) @ Z + A @ Dz.
+    # The mixed block also propagates the time derivative of this recurrence.
+    velocity_power, acceleration_power = omega_dot, omega_ddot
+    rate_power = jnp.zeros_like(omega_dot)
+    velocity_q = jnp.zeros_like(Z_derivative)
+    acceleration_q = jnp.zeros_like(Z_derivative)
+    rate_q = jnp.zeros_like(Z_derivative)
+    deta = jnp.zeros_like(Z_derivative)
+    dacceleration = jnp.zeros_like(Z_derivative)
+    dconvective = jnp.zeros_like(Z_derivative)
     for r in range(4):
-        adjr = ad_omega_p[r]
-        adjrd = ad_omega_pd[r]
-
-        dSdq_qd_terms.append(
-            coefficient_x_derivatives[r]
-            * jnp.outer(
-                adjr @ omega_dot,
+        rate_q = (
+            ad_omega_dot @ velocity_q
+            - se3.small_adjoint(rate_power) @ Z_derivative
+            + ad_omega @ rate_q
+        )
+        rate_power = ad_omega_dot @ velocity_power + ad_omega @ rate_power
+        velocity_q = (
+            -se3.small_adjoint(velocity_power) @ Z_derivative + ad_omega @ velocity_q
+        )
+        acceleration_q = (
+            -se3.small_adjoint(acceleration_power) @ Z_derivative
+            + ad_omega @ acceleration_q
+        )
+        velocity_power = ad_omega @ velocity_power
+        acceleration_power = ad_omega @ acceleration_power
+        c, cx, cxx = (
+            coefficients[r],
+            coefficient_x_derivatives[r],
+            coefficient_x_second_derivatives[r],
+        )
+        deta = (
+            deta + cx * jnp.outer(velocity_power, angle_sq_directions) + c * velocity_q
+        )
+        dacceleration = (
+            dacceleration
+            + cx * jnp.outer(acceleration_power, angle_sq_directions)
+            + c * acceleration_q
+        )
+        dconvective = dconvective + (
+            jnp.outer(
+                cxx * angle_sq_rate * velocity_power + cx * rate_power,
                 angle_sq_directions,
             )
+            + cx * jnp.outer(velocity_power, angle_sq_rate_directions)
+            + cx * angle_sq_rate * velocity_q
+            + c * rate_q
         )
-
-        dSdq_qdd_terms.append(
-            coefficient_x_derivatives[r]
-            * jnp.outer(
-                adjr @ omega_ddot,
-                angle_sq_directions,
-            )
-        )
-
-        term1 = jnp.outer(
-            (
-                coefficient_x_second_derivatives[r] * angle_sq_rate * adjr
-                + coefficient_x_derivatives[r] * adjrd
-            )
-            @ omega_dot,
-            angle_sq_directions,
-        )
-        term2 = coefficient_x_derivatives[r] * jnp.outer(
-            adjr @ omega_dot,
-            angle_sq_rate_directions,
-        )
-
-        dSddq_qd_terms.extend([term1, term2])
-        for u in range(1, r + 2):
-            ad_omega_p1 = _adjoint_power_or_eye(u - 2)
-            ad_omega_p2 = _adjoint_power_or_eye(r - u)
-
-            dSdq_qd_terms.append(
-                -coefficients[r]
-                * (
-                    ad_omega_p1
-                    @ se3.small_adjoint(ad_omega_p2 @ omega_dot)
-                    @ Z_derivative
-                )
-            )
-            dSdq_qdd_terms.append(
-                -coefficients[r]
-                * (
-                    ad_omega_p1
-                    @ se3.small_adjoint(ad_omega_p2 @ omega_ddot)
-                    @ Z_derivative
-                )
-            )
-            dSddq_qd_terms.append(
-                -coefficient_x_derivatives[r]
-                * angle_sq_rate
-                * (
-                    ad_omega_p1
-                    @ se3.small_adjoint(ad_omega_p2 @ omega_dot)
-                    @ Z_derivative
-                )
-            )
-
-            for p in range(1, u):
-                ad_omega_p3 = _adjoint_power_or_eye(p - 2)
-                ad_omega_p4 = _adjoint_power_or_eye(u - p - 2)
-
-                dSddq_qd_terms.append(
-                    -coefficients[r]
-                    * (
-                        ad_omega_p3
-                        @ se3.small_adjoint(
-                            ad_omega_p4 @ ad_omega_pd[0] @ ad_omega_p2 @ omega_dot
-                        )
-                        @ Z_derivative
-                    )
-                )
-
-            for p in range(1, r - u + 2):
-                ad_omega_p3 = _adjoint_power_or_eye(p - 2)
-                ad_omega_p4 = _adjoint_power_or_eye(r - u - p)
-
-                dSddq_qd_terms.append(
-                    -coefficients[r]
-                    * (
-                        ad_omega_p1
-                        @ ad_omega_pd[0]
-                        @ ad_omega_p3
-                        @ se3.small_adjoint(ad_omega_p4 @ omega_dot)
-                        @ Z_derivative
-                    )
-                )
-
-    dSdq_qd = _sum_terms(dSdq_qd_terms)
-    dSdq_qdd = _sum_terms(dSdq_qdd_terms)
-    dSddq_qd = _sum_terms(dSddq_qd_terms)
-
-    return (g, S, Sd, dSdq_qd, dSdq_qdd, dSddq_qd)
+    return g, S, Sd, deta, dacceleration, dconvective
 
 
 def _integrated_wrench_projection_jacobian(

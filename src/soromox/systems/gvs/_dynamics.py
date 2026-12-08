@@ -325,7 +325,7 @@ def _project_wrenches(
     """Project node wrenches using the shared-coordinate layout.
 
     Accepting subspaces independently also supports the product rule in the
-    analytical state recurrence without materializing a node-by-DOF tensor.
+    analytical state recurrence using the shared rod-coordinate layout.
 
     Args:
         model: GVS model providing the shared-coordinate layout.
@@ -337,9 +337,8 @@ def _project_wrenches(
     Returns:
         Generalized-force columns, shape ``(num_velocities, columns)``.
     """
-    # Cells of one rod share coordinates. Contract their subspaces in one
-    # matrix product instead of materializing a node x local-DOF x global-DOF
-    # tensor followed by repeated scatter-adds into the same generalized rows.
+    # Cells of one rod share coordinates. Their subspaces and composite
+    # wrenches contribute to the same generalized-force block.
     blocks = []
     if model.floating_base:
         blocks.append(base_j[:, : model.num_base_velocities].T @ root)

@@ -168,20 +168,19 @@ Speedup is autodiff runtime divided by the selected mode's runtime.
 The tool consolidates the former `benchmark_derivative_paths.py` and
 `pcs_custom_jvp_speed_test.py` scripts. Use `--help` for the complete query list.
 
-For an isolated comparison of component force derivatives, run:
+Use `--representations explicit` with `forward_dynamics_state`,
+`forward_dynamics_control`, or `forward_dynamics_all` to compare the public
+matrix APIs in both derivative modes. For example:
 
 ```bash
-JAX_PLATFORMS=cpu taskset -c 0 python tests/systems/benchmark_force_jacobians.py \
-  --segments 1 8 --output /tmp/force-jacobians.json
+python tools/benchmarks/benchmark_derivatives.py \
+  --device cpu --systems pcs gvs --segment-counts 1 8 \
+  --queries forward_dynamics_all --representations explicit \
+  --json /tmp/dynamics-jacobians.json
 ```
 
-This measures complete PCS/GVS state, control, and external-force Jacobians,
-comparing analytical component dispatch with the previous force-autodiff
-strategy. Both retain the same analytical inertia and solves. It covers direct
-actuation, fixed routing, and routed spring/damping forces; checks agreement;
-and records compilation, synchronized execution samples, and source hashes.
-Choose a suitable CPU core as described above. These timings do not compare
-ordinary `jax.jacfwd(forward_dynamics)` or custom directional rules.
+The `forward_dynamics_all` query measures state, control, and external-force
+matrices together. Compilation is excluded from execution timings.
 
 ## Benchmarking parallel rollouts
 

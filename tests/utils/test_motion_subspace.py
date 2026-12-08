@@ -25,14 +25,14 @@ def test_constant_basis_fast_path_matches_zero_basis_rates():
     omega = basis @ q + reference
     eps = 1e-8
     expected = motion_subspace_with_derivatives(
-        1.0 * (basis @ q + reference), 1.0 * basis, v, a, eps
+        1.0 * (basis @ q + reference), 1.0 * basis, v, a, eps=eps
     )
     actual = motion_subspace_with_derivatives(
         omega,
         basis,
         v,
         a,
-        eps,
+        eps=eps,
         basis_dot=jnp.zeros_like(basis),
         basis_acceleration=jnp.zeros_like(basis),
     )
@@ -40,7 +40,7 @@ def test_constant_basis_fast_path_matches_zero_basis_rates():
         assert_allclose(x, y, rtol=1e-12, atol=1e-13)
     wrench = jnp.arange(6, dtype=q.dtype) * 0.1
     assert_allclose(
-        motion_subspace_wrench_jacobian(omega, basis, wrench, eps),
+        motion_subspace_wrench_jacobian(omega, basis, wrench, eps=eps),
         jax.jacfwd(
             lambda x: (se3.left_jacobian(basis @ x + reference, eps) @ basis).T @ wrench
         )(q),
@@ -80,7 +80,7 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
     zd = jax.jvp(basis, (q,), (v,))[1]
     zdd = jax.jvp(basis, (q,), (a,))[1]
     g, s, sd, r, acceleration_q = motion_subspace_with_derivatives(
-        omega, z, v, a, 1e-8, basis_dot=zd, basis_acceleration=zdd
+        omega, z, v, a, eps=1e-8, basis_dot=zd, basis_acceleration=zdd
     )
     for actual, expected in (
         (g, se3.exp(omega, eps=1e-8)),
@@ -90,7 +90,7 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
         (acceleration_q, jax.jacfwd(acceleration)(q)),
         (
             motion_subspace_wrench_jacobian(
-                omega, z, wrench, 1e-8, hessian_factors=(coefficient, b1, b2)
+                omega, z, wrench, eps=1e-8, hessian_factors=(coefficient, b1, b2)
             ),
             jax.jacfwd(lambda x: subspace(x).T @ wrench)(q),
         ),
@@ -102,7 +102,7 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
         z,
         v,
         a,
-        1e-8,
+        eps=1e-8,
         basis_dot=zd,
         basis_acceleration=zdd,
         q_directions=directions,
@@ -113,7 +113,7 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
         omega,
         z,
         wrench,
-        1e-8,
+        eps=1e-8,
         hessian_factors=(coefficient, b1, b2),
         q_directions=directions,
     )
@@ -172,7 +172,7 @@ def test_motion_subspace_derivatives_match_autodiff(
         interval_length * strain_basis,
         qd,
         qdd,
-        eps,
+        eps=eps,
     )
 
     assert_allclose(transform, expected_transform, rtol=1.0e-8, atol=1.0e-10)
@@ -187,7 +187,7 @@ def test_motion_subspace_derivatives_match_autodiff(
             interval_length * (strain_basis @ q + reference_strain),
             interval_length * strain_basis,
             wrench,
-            eps,
+            eps=eps,
         ),
         expected_dSTF_dq,
         rtol=1.0e-8,
@@ -198,7 +198,7 @@ def test_motion_subspace_derivatives_match_autodiff(
             interval_length * (strain_basis @ q + reference_strain),
             interval_length * strain_basis,
             wrench,
-            eps,
+            eps=eps,
             q_directions=q_directions,
         ),
         expected_dSTF_dq @ q_directions,
@@ -211,7 +211,7 @@ def test_motion_subspace_derivatives_match_autodiff(
         interval_length * strain_basis,
         qd,
         qdd,
-        eps,
+        eps=eps,
         q_directions=q_directions,
     )
     assert_allclose(
@@ -326,15 +326,19 @@ def test_motion_subspace_derivatives_preserve_precision_near_series_cutoffs(
         )
 
         def actual_outputs(q):
-            full = motion_subspace_with_derivatives(h * (b @ q + ref), h * b, v, a, eps)
+            full = motion_subspace_with_derivatives(
+                h * (b @ q + ref), h * b, v, a, eps=eps
+            )
             contracted = motion_subspace_with_derivatives(
-                h * (b @ q + ref), h * b, v, a, eps, q_directions=seeds
+                h * (b @ q + ref), h * b, v, a, eps=eps, q_directions=seeds
             )
             return (
                 *full,
-                motion_subspace_wrench_jacobian(h * (b @ q + ref), h * b, force, eps),
                 motion_subspace_wrench_jacobian(
-                    h * (b @ q + ref), h * b, force, eps, q_directions=seeds
+                    h * (b @ q + ref), h * b, force, eps=eps
+                ),
+                motion_subspace_wrench_jacobian(
+                    h * (b @ q + ref), h * b, force, eps=eps, q_directions=seeds
                 ),
                 *contracted[3:],
             )
@@ -429,13 +433,13 @@ def test_motion_subspace_derivatives_match_independent_matrix_series(num_dofs, h
                 h * jnp.asarray(basis),
                 velocity,
                 acceleration,
-                1e-08,
+                eps=1e-08,
             ),
             motion_subspace_wrench_jacobian(
                 h * (jnp.asarray(basis) @ q + reference),
                 h * jnp.asarray(basis),
                 wrench,
-                1e-08,
+                eps=1e-08,
             ),
         )
 

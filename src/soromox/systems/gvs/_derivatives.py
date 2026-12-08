@@ -3,7 +3,6 @@
 from functools import partial
 
 import jax
-import jax.numpy as jnp
 
 from soromox.systems import _dynamics
 
@@ -11,7 +10,7 @@ from soromox.systems import _dynamics
 def terms_jvp(
     primals: _dynamics.TermsPrimals, tangents: _dynamics.TermsTangents
 ) -> tuple[_dynamics.Terms, _dynamics.Terms]:
-    """Use state recurrences; model-parameter directions retain joint autodiff.
+    """Return dynamics terms and their directional derivatives.
 
     Args:
         primals: GVS model, configuration, and generalized velocity.
@@ -20,23 +19,13 @@ def terms_jvp(
     Returns:
         Dynamics terms and their directional derivatives.
     """
-    robot, q, velocity = primals
-    model_direction, dq, dv = tangents
-    if (
-        _dynamics.has_tangent(model_direction)
-        or not robot._supports_analytical_inertia()
-    ):
-        return _dynamics.ad_terms_jvp(primals, tangents)
-    if dq is None and dv is None:
-        values = robot._assemble_dynamics_terms(q, velocity)
-        return values, jax.tree.map(jnp.zeros_like, values)
-    values = robot._dynamics_terms_with_state_pushforward(
-        q,
-        velocity,
-        _dynamics.instantiate(dq, q),
-        _dynamics.instantiate(dv, velocity),
+    robot = primals[0]
+    action = (
+        robot._dynamics_terms_with_state_pushforward
+        if robot._supports_analytical_inertia()
+        else None
     )
-    return values[:3], values[3:]
+    return _dynamics.terms_jvp(primals, tangents, state_action=action)
 
 
 def forward_dynamics_jvp(
