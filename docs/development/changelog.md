@@ -18,7 +18,7 @@ Describe the delta from the last release, not intermediate development changes.
   shared component force derivatives for standalone queries, matrices and
   directional rules including Euclidean routing, shared configuration-rate
   derivatives including floating-base quaternions, and state/input matrix assembly
-  controlled by the derivative-mode setting on CPU and GPU
+  controlled by the derivative-mode setting
   ([PR #273](https://github.com/phi-lab-research/soromox/pull/273)).
 - `SoftRobot.inverse_dynamics(q, v, a)` for required generalized effort, including
   elastic and damping forces, and `passive_force(q, v)` for their combined effort.
@@ -67,8 +67,8 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Breaking changes
 
-- Autodiff is now the default for ordinary JAX transformations of system methods
-  on CPU and GPU. Enable optional analytical rules with `custom_jvp_mode(True)`
+- Autodiff is now the default for ordinary JAX transformations of system methods.
+  Enable optional analytical rules with `custom_jvp_mode(True)`
   or `set_custom_jvp_enabled(True)` before tracing. Existing compiled functions
   retain their traced mode. See [Differentiation](../user-guide/differentiation.md).
 

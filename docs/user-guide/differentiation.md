@@ -51,8 +51,8 @@ A geometric-Jacobian derivative differentiates the matrix `J(q, s)` itself.
 
 ### Dynamics
 
-Enable custom mode to request supported analytical dynamics derivatives on either
-device. Full matrices and directional products have separate implementations;
+Enable custom mode to request supported analytical dynamics derivatives.
+Full matrices and directional products have separate implementations;
 use `forward_dynamics_jacobians` when an application consumes complete matrices.
 Use JAX transformations for JVPs, VJPs and scalar-loss gradients. Benchmark the
 chosen representation on the target device before selecting it for performance.
@@ -64,7 +64,7 @@ parameter, and directional derivatives.
 
 ## Selecting the mode
 
-Autodiff is the package default on CPU and GPU. For a recommended custom workload,
+Autodiff is the package default. For a recommended custom workload,
 select the mode before the first compiled call:
 
 ```python
@@ -131,8 +131,6 @@ control derivatives. Unsupported actuator/passive laws use local AD.
 Configuration and velocity term directions use analytical recurrences. Parameter
 derivatives, including mixed state/parameter requests, use AD.
 
-Enabling custom mode selects supported analytical dynamics rules on both CPU
-and GPU. Device selection does not override the requested derivative mode.
 Measure your application's queries before changing the default; analytical
 rules do not guarantee a speedup.
 
