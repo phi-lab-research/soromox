@@ -22,6 +22,7 @@ from soromox.actuation.core import (
 from soromox.autodiff import custom_jvp_enabled
 from soromox.execution.transforms import (
     evaluate_actuation_force,
+    evaluate_configuration_rate,
     evaluate_elastic_force,
     evaluate_energy,
     evaluate_gravitational_force,
@@ -30,7 +31,7 @@ from soromox.execution.transforms import (
     evaluate_passive_force,
     evaluate_pose,
 )
-from soromox.systems import _dynamics, _energy, _kinematics
+from soromox.systems import _configuration, _dynamics, _energy, _kinematics
 from soromox.systems.dynamical_system import DynamicalSystem
 from soromox.systems.params import (
     validate_planar_base_pose,
@@ -553,21 +554,37 @@ class SoftRobot(DynamicalSystem):
         Returns:
             ``qdot`` with trailing dimension ``num_coordinates``. Spatial base
             angular velocity is world-frame and left-multiplies the quaternion.
+            Custom mode uses the shared analytical derivative of this map;
+            overrides are differentiated through their own implementations.
         """
         q = self._check_trailing_dimension("q", q, self.num_coordinates)
         v = self._check_trailing_dimension("v", v, self.num_velocities)
         q, v = broadcast_leading_axes(q, v)
-        if not self.floating_base:
-            return v
-        v_base, qd_internal = self.split_velocity(v)
-        assert v_base is not None
-        if self.is_planar:
-            return jnp.concatenate([v_base, qd_internal], axis=-1)
-        omega_quaternion = jnp.concatenate(
-            [v_base[..., :3], jnp.zeros_like(v_base[..., :1])], axis=-1
+        return evaluate_configuration_rate(
+            q, v, self.floating_base and not self.is_planar
         )
-        quaternion_dot = 0.5 * quaternion_multiply(omega_quaternion, q[..., :4])
-        return jnp.concatenate([quaternion_dot, v_base[..., 3:6], qd_internal], axis=-1)
+
+    def _configuration_rate_jacobians(self, q: Array, v: Array) -> tuple[Array, Array]:
+        """Select shared coordinate-rate blocks or AD for an overridden law.
+
+        Args:
+            q: Configuration, shape ``(num_coordinates,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
+
+        Returns:
+            Configuration and velocity Jacobians of the coordinate rate, shapes
+            ``(num_coordinates, num_coordinates)`` and
+            ``(num_coordinates, num_velocities)``.
+        """
+        if (
+            custom_jvp_enabled()
+            and type(self).configuration_derivative
+            is SoftRobot.configuration_derivative
+        ):
+            return _configuration.jacobians(
+                q, v, self.floating_base and not self.is_planar
+            )
+        return jacfwd(self.configuration_derivative, argnums=(0, 1))(q, v)
 
     def retract_configuration(self, q: Array, delta_v: Array) -> Array:
         """Retract a velocity-space increment onto configuration space.
@@ -3378,7 +3395,7 @@ class SoftRobot(DynamicalSystem):
             factors,
         )
 
-        kq, kv = jacfwd(self.configuration_derivative, argnums=(0, 1))(q, qd)
+        kq, kv = self._configuration_rate_jacobians(q, qd)
         return jnp.block([[kq, kv], [dqdd_dq, dqdd_dqd]])
 
     @eqx.filter_jit
@@ -3441,7 +3458,7 @@ class SoftRobot(DynamicalSystem):
             q, mass_matrix, u, qd, factors, force_input_jacobian=force_u
         )
 
-        kq, kv = jacfwd(self.configuration_derivative, argnums=(0, 1))(q, qd)
+        kq, kv = self._configuration_rate_jacobians(q, qd)
         state = jnp.block([[kq, kv], [dqdd_dq, dqdd_dqd]])
         return (
             state,

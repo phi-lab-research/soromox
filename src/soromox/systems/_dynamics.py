@@ -313,6 +313,7 @@ def forward_dynamics_jvp(
     else:
         inertial_direction = dm @ acceleration + dc + dg
     da = solve_factored(factors, dforce - inertial_direction)
+    # The standard map has a shared analytical JVP; overrides follow their own law.
     qdot, dqdot = eqx.filter_jvp(
         lambda model, q, v: model.configuration_derivative(q, v),
         (robot, q, v),

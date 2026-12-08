@@ -451,7 +451,12 @@ intrinsic matrices. Models with affine strains can implement the optional
 `_affine_strain_quadrature(q)` capability consumed by fixed routing; its contract
 is documented on the model methods. Other geometries use the component fallback.
 The packed-state assembly handles configuration rates separately from generalized
-acceleration, including the quaternion-rate map for floating bases.
+acceleration. The standard `configuration_derivative` map shares analytical
+products and matrix blocks from `systems/_configuration.py`, including the
+bilinear quaternion-rate law for spatial floating bases. Its custom boundary
+also covers standalone queries and mixed model/state directions. Overrides use
+AD of their own implementation; explicit assembly checks the method identity
+before selecting the standard blocks.
 
 PCS and GVS prepare local integration nodes for the shared analytical inertia
 recurrence in `systems/_inertia_derivatives.py`. It propagates motion directions

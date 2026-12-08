@@ -48,6 +48,7 @@ QUERIES = {
     "pose_s": ("forward_kinematics", ("s",)),
     "jacobian_q": ("jacobian", ("q",)),
     "jacobian_s": ("jacobian", ("s",)),
+    "configuration_rate_state": ("configuration_derivative", ("q", "v")),
     "dynamics_terms_state": ("dynamics_terms", ("q", "v")),
     "inertia_q": ("inertia_matrix", ("q",)),
     "gravity_q": ("gravitational_force", ("q",)),
@@ -148,6 +149,8 @@ def build_query(
             return model.forward_dynamics(
                 0.0, inputs["y"], (inputs["u"], inputs["external"])
             )
+        if method == "configuration_derivative":
+            return model.configuration_derivative(inputs["q"], inputs["v"])
         if method == "inverse_dynamics":
             return model.inverse_dynamics(inputs["q"], inputs["v"], inputs["a"])
         if method == "rollout":

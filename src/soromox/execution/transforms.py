@@ -30,7 +30,7 @@ from soromox.execution.types import (
     KinematicsOperation,
     KinematicsResult,
 )
-from soromox.systems import _dynamics, _energy
+from soromox.systems import _configuration, _dynamics, _energy
 
 BatchExecutor = Callable[[DynamicsModel, Array, Array], DynamicsTerms]
 DynamicsActuationBatchExecutor = Callable[
@@ -41,6 +41,42 @@ KinematicsBatchExecutor = Callable[
 ]
 ActuationMatrixBatchExecutor = Callable[[ActuationModel, Array], Array]
 ActuationForceBatchExecutor = Callable[[ActuationModel, Array, Array], Array]
+
+
+@eqx.filter_custom_jvp
+def evaluate_configuration_rate(q: Array, v: Array, spatial_floating: bool) -> Array:
+    """Evaluate the shared coordinate-rate map through its derivative boundary.
+
+    Args:
+        q: Configuration, trailing shape ``(nq,)``.
+        v: Velocity, trailing shape ``(nv,)``, broadcast with ``q``.
+        spatial_floating: Whether the map includes a spatial base quaternion.
+
+    Returns:
+        Coordinate rate with trailing shape ``(nq,)``.
+    """
+    return _configuration.rate(q, v, spatial_floating)
+
+
+@evaluate_configuration_rate.def_jvp
+def _configuration_rate_jvp(primals, tangents):
+    """Apply the standard rate derivative according to the selected mode.
+
+    Args:
+        primals: Configuration, velocity, and static spatial-base flag.
+        tangents: Corresponding directions, with ``None`` for inactive inputs.
+
+    Returns:
+        Coordinate rate and its direction, each with trailing shape ``(nq,)``.
+    """
+    if not custom_jvp_enabled():
+        return eqx.filter_jvp(_configuration.rate, primals, tangents)
+    q, v, spatial_floating = primals
+    dq, dv, _ = tangents
+    return (
+        _configuration.rate(q, v, spatial_floating),
+        _configuration.direction(q, v, dq, dv, spatial_floating),
+    )
 
 
 def make_actuation_evaluator(
@@ -1194,6 +1230,7 @@ __all__ = [
     "DynamicsActuationBatchExecutor",
     "KinematicsBatchExecutor",
     "evaluate_actuation_force",
+    "evaluate_configuration_rate",
     "evaluate_dynamics_terms",
     "evaluate_elastic_force",
     "evaluate_gravitational_force",

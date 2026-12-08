@@ -30,6 +30,9 @@ Standalone `inertia_matrix`, `gravitational_force`, `actuation_force`,
 `elastic_force`, and `passive_force` queries use the same analytical rules when
 custom mode is enabled. This also covers `potential_force` and the elastic and
 damping force derivative helpers. Parameter directions retain AD fallbacks.
+The shared `configuration_derivative` map also uses analytical derivatives,
+including floating-base quaternion rates, in standalone queries and dynamics.
+Overridden configuration-rate laws use AD.
 
 ## Choosing a derivative mode
 
