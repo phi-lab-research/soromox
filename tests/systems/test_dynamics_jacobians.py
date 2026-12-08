@@ -344,3 +344,65 @@ def test_rigid_floating_body_has_analytical_base_jacobians(family):
         actual = model.forward_dynamics_state_jacobian(0.0, y, (None, a))
     assert_allclose(actual, expected, rtol=1e-7, atol=1e-8, equal_nan=False)
     jax.clear_caches()
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
+def test_velocity_only_terms_use_analytical_rule(family, monkeypatch):
+    from soromox.systems import _dynamics
+
+    model = _model(family, "floating")
+    q = (
+        jnp.full(model.num_coordinates, 0.02)
+        .at[:4]
+        .set(jnp.array([0.1, -0.2, 0.1, 1.0]))
+    )
+    v = jnp.linspace(-0.1, 0.1, model.num_velocities)
+    with custom_jvp_mode(False):
+        expected = jax.jvp(
+            lambda v: model._assemble_dynamics_terms(q, v), (v,), (0.2 * v,)
+        )[1]
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Velocity-only state request selected inertial AD")
+
+    monkeypatch.setattr(_dynamics, "ad_terms_jvp", forbidden)
+    with custom_jvp_mode(True):
+        actual = jax.jit(
+            lambda v: jax.jvp(lambda v: model.dynamics_terms(q, v), (v,), (0.2 * v,))[1]
+        )(v)
+    for a, e in zip(actual, expected, strict=True):
+        assert_allclose(a, e, rtol=1e-7, atol=1e-9)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("forward", [False, True])
+def test_pcs_analytical_selection_is_device_independent(forward, monkeypatch):
+    from soromox.systems.pcs import _derivatives
+
+    model = _model("pcs", "standard")
+
+    def device_override(*args, cpu, default, **kwargs):
+        return default(*args)
+
+    monkeypatch.setattr(jax.lax, "platform_dependent", device_override)
+    primals = (
+        (model, 0.0, jnp.zeros(model.state_size), None)
+        if forward
+        else (
+            model,
+            jnp.zeros(model.num_coordinates),
+            jnp.zeros(model.num_velocities),
+            jnp.zeros(model.num_velocities),
+        )
+    )
+    tangents = (
+        (None, None, jnp.ones(model.state_size), None)
+        if forward
+        else (None, jnp.ones(model.num_coordinates), None, None)
+    )
+
+    def compose(primals, tangents, **kwargs):
+        assert kwargs.get("inertial_state_action") is not None
+        return True
+
+    assert _derivatives._select_rule(compose, primals, tangents, forward=forward)

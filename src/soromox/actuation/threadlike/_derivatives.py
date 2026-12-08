@@ -1,4 +1,4 @@
-"""Shared force derivatives for fixed material-frame threadlike paths."""
+"""Shared force derivatives for material-frame and Euclidean threadlike paths."""
 
 import jax.numpy as jnp
 from jax import vmap
@@ -8,22 +8,33 @@ from soromox.utils.numerics import safe_divide, safe_norm, safe_normalize
 
 
 def path_length_derivatives(robot, q, routing):
-    """Integrate path lengths, gradients, and Hessians for affine strains.
+    """Evaluate path lengths, gradients, and Hessians for supported routing.
 
-    The host supplies quadrature and a configuration-independent strain basis.
-    Routing offsets are fixed in the material frame. Only link contributions
-    are integrated, matching the fixed-routing forward calculation.
+    Material-frame routing integrates the host's affine strain basis.
+    Euclidean routing differentiates relative guide positions, including joint
+    connections, using the host's analytical motion increments.
 
     Args:
-        robot: Host implementing ``_affine_strain_quadrature``.
+        robot: Host implementing affine-strain quadrature or routing motion increments.
         q: Configuration, shape ``(n,)``.
-        routing: Fixed material-frame routing with ``p`` paths.
+        routing: Fixed material-frame or straight-span routing with ``p`` paths.
 
     Returns:
         Lengths, gradients, and Hessians with shapes ``(p,)``, ``(p, n)``,
         and ``(p, n, n)``, or ``None`` when the host does not support the
         analytical geometry. Normalization uses the host's singularity policy.
     """
+    from .fixed_routing import ThreadlikeRouting
+    from .straight_span import StraightSpanRouting
+
+    if type(routing) is StraightSpanRouting:
+        from ._euclidean_derivatives import (
+            path_length_derivatives as euclidean_derivatives,
+        )
+
+        return euclidean_derivatives(robot, q, routing)
+    if type(routing) is not ThreadlikeRouting:
+        return None
     quadrature = getattr(robot, "_affine_strain_quadrature", None)
     if quadrature is None:
         return None
@@ -73,10 +84,10 @@ def direct_force_jacobians(robot, q, u, routing, scale):
     """Differentiate a frictionless direct-effort path actuator.
 
     Args:
-        robot: Host providing affine-strain quadrature.
+        robot: Host providing analytical geometry for the selected routing.
         q: Configuration, shape ``(n,)``.
         u: Direct efforts, shape ``(p,)``.
-        routing: Fixed material-frame routing.
+        routing: Fixed material-frame or Euclidean routing.
         scale: Signed coordinate scales, shape ``(p,)``.
 
     Returns:
@@ -99,10 +110,10 @@ def impedance_force_jacobians(robot, q, v, element):
     """Differentiate required spring and damping effort from routed paths.
 
     Args:
-        robot: Host providing affine-strain quadrature.
+        robot: Host providing analytical geometry for the selected routing.
         q: Configuration, shape ``(n,)``.
         v: Generalized velocity, shape ``(n,)``.
-        element: Fixed-routing impedance with stiffness, damping, and rest lengths.
+        element: Routed impedance with stiffness, damping, and rest lengths.
 
     Returns:
         Configuration and velocity Jacobians of positive required passive

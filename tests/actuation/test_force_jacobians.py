@@ -359,3 +359,110 @@ def test_collapsed_path_preserves_safe_normalization():
     expected = jax.jacfwd(lambda q: routing.path_velocity_jacobian(model, q))(q)
     assert_tree(hessian, expected)
     jax.clear_caches()
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
+@pytest.mark.parametrize("moving", [False, True])
+def test_euclidean_force_jacobians(family, moving, monkeypatch):
+    from soromox.actuation import RoutingSpanParams, StraightSpanRouting
+    from soromox.actuation.threadlike._euclidean_derivatives import (
+        path_length_derivatives as geometry,
+    )
+
+    model = _build_model(family, "empty", varying=moving and family == "gvs")
+    # Two spans of one path include the connection between their joint guides.
+    starts = jnp.array([[0.0, 0.01, 0.003], [0.0, -0.008, 0.004]])
+    ends = jnp.array([[0.0, 0.012, -0.002], [0.0, -0.009, 0.005]])
+    routing = StraightSpanRouting(
+        RoutingSpanParams(starts, ends, (0, 0), (0, 1), (0, 1))
+    )
+    actuator = ThreadlikeActuator.tendons(routing)
+    passive = ThreadlikeImpedance(
+        routing=routing,
+        stiffness=jnp.array([4.0]),
+        damping=jnp.array([0.03]),
+        rest_length=jnp.array([0.2]),
+    )
+    model = type(model)(
+        model.params,
+        model.structure
+        if family == "gvs"
+        else PCSStructure(
+            num_gauss_points=5,
+            strain_selector=jnp.tile(
+                jnp.array([False, False, True, True, False, False]), 2
+            ),
+        ),
+        floating_base=moving,
+        actuators=(actuator,),
+        passive_elements=(passive,),
+        backend="jax",
+    )
+    q, v, u, external = _inputs(model)
+    if moving:
+        q = q.at[:4].set(jnp.array([0.1, -0.2, 0.15, 1.1]))
+
+    def lengths(q):
+        return routing.solve_routing(model, q, backend="jax").path_lengths
+
+    with custom_jvp_mode(False):
+        expected_geometry = (
+            lengths(q),
+            jax.jacfwd(lengths)(q),
+            jax.jacfwd(jax.jacfwd(lengths))(q),
+        )
+        expected = jax.jacfwd(
+            lambda q, v, u: model._actuation_force(q, u, v) - model.passive_force(q, v),
+            argnums=(0, 1, 2),
+        )(q, v, u)
+        y = model.pack_state(q, v)
+        expected_dynamics = jax.jit(
+            jax.jacfwd(lambda y: model._forward_dynamics(0.0, y, (u, external)))
+        )(y)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Euclidean routing used component AD")
+
+    monkeypatch.setattr(Actuator, "force_jacobians", forbidden)
+    monkeypatch.setattr(PassiveElement, "force_jacobians", forbidden)
+    assert_tree(
+        jax.jit(lambda q: geometry(model, q, routing))(q),
+        expected_geometry,
+        rtol=2e-6,
+        atol=1e-8,
+    )
+    assert_tree(model._applied_force_jacobians(q, v, u), expected, rtol=2e-6, atol=1e-8)
+    assert_tree(
+        model.forward_dynamics_state_jacobian(0.0, y, (u, external)),
+        expected_dynamics,
+        rtol=3e-6,
+        atol=2e-7,
+    )
+    if family == "pcs" and not moving:
+        direction = jnp.linspace(-0.01, 0.02, y.size)
+        action = jax.jit(
+            lambda y: jax.jvp(
+                lambda y: model.forward_dynamics(0.0, y, (u, external)),
+                (y,),
+                (direction,),
+            )[1]
+        )(y)
+        assert_allclose(action, expected_dynamics @ direction, rtol=3e-6, atol=2e-7)
+    jax.clear_caches()
+
+
+def test_euclidean_distance_degeneracies():
+    from soromox.actuation.threadlike._euclidean_derivatives import (
+        _distance_derivatives,
+    )
+
+    kinematics = (jnp.eye(4), jnp.zeros((6, 2)), jnp.zeros((6, 2, 2)))
+    offset = jnp.zeros(3)
+    length, gradient, hessian = _distance_derivatives(kinematics, offset, offset, True)
+    assert_allclose(length, 0.0)
+    assert_allclose(gradient, 0.0)
+    assert_allclose(hessian, 0.0)
+    length, gradient, hessian = _distance_derivatives(kinematics, offset, offset, False)
+    assert_allclose(length, 0.0)
+    assert jnp.all(jnp.isnan(gradient))
+    assert jnp.all(jnp.isnan(hessian))

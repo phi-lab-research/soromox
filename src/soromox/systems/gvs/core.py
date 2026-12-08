@@ -5491,6 +5491,45 @@ class GVS(SoftRobot):
             joints,
         )
 
+    def _routing_motion_increments(self, q):
+        """Prepare joint and Magnus increments for analytical guide geometry.
+
+        Args:
+            q: Configuration, shape ``(num_coordinates,)``.
+
+        Returns:
+            Per-link increment sequences and preceding joint increments, or
+            ``None`` for unsupported hosts. Each increment contains the twist,
+            its coordinate basis, two quadratic-term bases, and their coefficient.
+        """
+        if type(self) is not GVS or self.floating_base:
+            return None
+        links, joints = [], []
+        zero = jnp.zeros((6, q.size), dtype=q.dtype)
+        for i, segment in enumerate(self.structure.segments):
+            joint_basis = self.B_joint[i] @ self.active_dof_map_blocks[i, 0]
+            joints.append(
+                (joint_basis @ q + self.xi_ref_joint[i], joint_basis, zero, zero, 0.0)
+            )
+            cells = []
+            for k in range(segment.num_gauss_points + 1):
+                b1, b2 = self._scaled_link_basis_pair(
+                    self.segment_lengths[i], self.B_Z1[i, k], self.B_Z2[i, k]
+                )
+                b1 = b1 @ self.active_dof_map_blocks[i, 1]
+                b2 = b2 @ self.active_dof_map_blocks[i, 1]
+                omega, basis, coefficient = self._magnus_and_basis_from_strains(
+                    self.segment_lengths[i],
+                    self.integration_points[i, k + 1] - self.integration_points[i, k],
+                    b1 @ q + self.xi_ref_Z1[i, k],
+                    b2 @ q + self.xi_ref_Z2[i, k],
+                    b1,
+                    b2,
+                )
+                cells.append((omega, basis, b1, b2, coefficient))
+            links.append(tuple(cells))
+        return tuple(links), tuple(joints)
+
     def joint_kinematics(
         self, configuration: Array, segment: int
     ) -> tuple[Array, Array, Array]:

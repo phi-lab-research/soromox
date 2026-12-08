@@ -655,7 +655,7 @@ class ThreadlikeActuator(Actuator):
         Returns:
             Force Jacobians with shapes ``(nv, nq)``, ``(nv, nv)``, and
             ``(nv, num_channels)``. Friction,
-            custom effort/transmission laws, other routing strategies, and
+            custom effort/transmission laws, unsupported routing strategies, and
             unsupported hosts use this component's autodiff fallback.
         """
         transmission = self.transmission
@@ -663,7 +663,7 @@ class ThreadlikeActuator(Actuator):
             type(self) is ThreadlikeActuator
             and type(self.effort_model) is DirectEffort
             and type(transmission) is ThreadlikeTransmission
-            and type(transmission.routing) is ThreadlikeRouting
+            and type(transmission.routing) in (ThreadlikeRouting, StraightSpanRouting)
             and transmission.friction.is_frictionless
         ):
             result = direct_force_jacobians(
@@ -932,12 +932,13 @@ class ThreadlikeImpedance(PassiveElement):
 
         Returns:
             Configuration and velocity Jacobians of required passive effort,
-            with shapes ``(nv, nq)`` and ``(nv, nv)``. Overridden laws, other routing strategies, and unsupported hosts
-            use this component's autodiff fallback.
+            with shapes ``(nv, nq)`` and ``(nv, nv)``. Overridden laws, unsupported
+            routing strategies, and unsupported hosts use this component's
+            autodiff fallback.
         """
-        if (
-            type(self) is ThreadlikeImpedance
-            and type(self.routing) is ThreadlikeRouting
+        if type(self) is ThreadlikeImpedance and type(self.routing) in (
+            ThreadlikeRouting,
+            StraightSpanRouting,
         ):
             result = impedance_force_jacobians(robot, q, v, self)
             if result is not None:

@@ -309,12 +309,12 @@ def terms_jvp(
             for ``q, v, dq, dv``. A missing action selects autodiff.
 
     Returns:
-        Primal dynamics terms and their directional derivatives. Parameter and
-        velocity-only requests use one joint autodiff assembly.
+        Primal dynamics terms and their directional derivatives. Parameter
+        requests use one joint autodiff assembly.
     """
     robot, q, v = primals
     drobot, dq, dv = tangents
-    if has_tangent(drobot) or state_action is None or (dq is None and dv is not None):
+    if has_tangent(drobot) or state_action is None:
         return ad_terms_jvp(primals, tangents)
     if dq is None and dv is None:
         values = robot._assemble_dynamics_terms(q, v)

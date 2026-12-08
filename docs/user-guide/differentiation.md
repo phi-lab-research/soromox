@@ -19,9 +19,9 @@ when the algorithm consumes their entries, as in many MPC linearizations.
 PCS and GVS also provide `forward_dynamics_state_jacobian` and
 `forward_dynamics_jacobians` for explicit state and input matrices. These use
 analytical inertia and component force derivatives where supported. Direct
-actuation, frictionless fixed routing, and linear material or threadlike
-spring/damping laws have analytical force blocks; other laws use component
-autodiff fallbacks when `custom_jvp_mode(True)` is enabled. With custom mode
+actuation, frictionless material-frame or Euclidean routing, and linear material
+or threadlike spring/damping laws have analytical force blocks; other laws use
+component autodiff fallbacks when `custom_jvp_mode(True)` is enabled. With custom mode
 disabled, these APIs differentiate the complete dynamics. Spatial floating bases
 and custom sectional/tip inertia use the shared analytical inertial recurrence
 in both models.
@@ -43,12 +43,11 @@ A geometric-Jacobian derivative differentiates the matrix `J(q, s)` itself.
 
 ### Dynamics
 
-| Query | Model | CPU | GPU |
-|---|---|---|---|
-| Forward-dynamics full state Jacobian | Large, full-strain PCS | Custom | Autodiff |
-| Forward-dynamics state JVP or VJP | Large, full-strain PCS | Custom | Autodiff |
-| Control, mixed-input, parameter, or rollout gradients | All models | Autodiff | Autodiff |
-| All other dynamics derivatives | All models | Autodiff | Autodiff |
+Enable custom mode to request supported analytical dynamics derivatives on either
+device. Full matrices and directional products have separate implementations;
+use `forward_dynamics_jacobians` when an application consumes complete matrices.
+Use JAX transformations for JVPs, VJPs and scalar-loss gradients. Benchmark the
+chosen representation on the target device before selecting it for performance.
 
 ### Energy
 
@@ -119,12 +118,13 @@ spatial batches can also use AD.
 
 PCS and GVS inertial rules support fixed and spatial floating bases, including
 custom sectional and tip inertia. Custom actuator/passive laws use local AD.
-Velocity-only term directions and parameter derivatives, including mixed
-state/parameter requests, use AD.
+Configuration and velocity term directions use analytical recurrences. Parameter
+derivatives, including mixed state/parameter requests, use AD.
 
-Custom mode can improve state-derivative performance for larger PCS models on
-CPU. Prefer autodiff on GPU. Measure your application's derivative queries
-before changing the default; enabling custom mode does not guarantee a speedup.
+Enabling custom mode selects supported analytical dynamics rules on both CPU
+and GPU. Device selection does not override the requested derivative mode.
+Measure your application's queries before changing the default; analytical
+rules do not guarantee a speedup.
 
 For ill-conditioned models, check derivative accuracy with convergence tests or
 higher-precision references. Agreement between custom mode and AD alone is not

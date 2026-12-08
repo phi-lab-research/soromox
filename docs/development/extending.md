@@ -449,6 +449,12 @@ wrench projection handled centrally. Full matrices propagate all coordinate and
 velocity columns together; directional requests propagate only their supplied
 columns. Spatial inertias use the same diagonal/full storage as the primal.
 
+Euclidean routing consumes `_routing_motion_increments(q)`, an optional host
+capability that supplies relative joint and link increments with their twist
+bases. The shared routing derivative calculation composes their body Jacobians
+and configuration derivatives to obtain path-length Hessians, including the
+connections between prescribed guides.
+
 Treat filtered `None` tangents as inactive inputs. Skip their contributions,
 share primal work across active directions, and keep the tangent expression
 linear. When a request needs AD for several inputs, differentiate them jointly

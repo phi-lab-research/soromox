@@ -18,6 +18,8 @@ from soromox.actuation.friction import (
 )
 from soromox.actuation.threadlike import (
     BaseThreadlikeRoutingParams,
+    StraightSpanRouting,
+    ThreadlikeActuator,
     ThreadlikeImpedance,
     ThreadlikeRouting,
 )
@@ -1005,6 +1007,30 @@ class PCS(SoftRobot):
                 Jacobians, and identity joints; see the SoftRobot contract.
         """
         return constant_strain_segment_kinematics(self, configuration)
+
+    def _routing_motion_increments(self, q):
+        """Prepare analytical motion increments for relative guide geometry.
+
+        Args:
+            q: Configuration, shape ``(num_coordinates,)``.
+
+        Returns:
+            Per-link increment sequences and preceding joint increments, or
+            ``None`` for unsupported hosts. Each increment contains the twist,
+            its coordinate basis, two quadratic-term bases, and their coefficient.
+        """
+        if type(self) is not PCS or self.floating_base:
+            return None
+        strains, bases = self.strain_and_basis(
+            q, jnp.arange(self.num_segments), self.L_cum[1:]
+        )
+        zero = jnp.zeros((6, q.size), dtype=q.dtype)
+        joint = (jnp.zeros(6, dtype=q.dtype), zero, zero, zero, 0.0)
+        links = tuple(
+            ((self.L[i] * strains[i], self.L[i] * bases[i], zero, zero, 0.0),)
+            for i in range(self.num_segments)
+        )
+        return links, (joint,) * self.num_segments
 
     def _affine_strain_quadrature(self, q: Array):
         """Provide material quadrature for shared fixed-routing derivatives.
@@ -3650,6 +3676,12 @@ class PCS(SoftRobot):
                     * actuator.transmission.params.coordinate_scale[None, :]
                 )
                 force_tangent = force_tangent + moment_matrix_tangent @ u[start:stop]
+            elif (
+                type(actuator) is ThreadlikeActuator
+                and type(actuator.transmission.routing) is StraightSpanRouting
+            ):
+                fq, fv, _ = actuator.force_jacobians(self, q, qd, u[start:stop])
+                force_tangent = force_tangent + fq @ q_tangent + fv @ qd_tangent
             else:
 
                 def component_force(
@@ -3695,6 +3727,13 @@ class PCS(SoftRobot):
         """
         force_tangent = jnp.zeros((self.num_velocities,), dtype=q.dtype)
         for element in self.passive_elements:
+            if (
+                type(element) is ThreadlikeImpedance
+                and type(element.routing) is StraightSpanRouting
+            ):
+                fq, fv = element.force_jacobians(self, q, qd)
+                force_tangent = force_tangent - fq @ q_tangent - fv @ qd_tangent
+                continue
             if not (
                 type(element) is ThreadlikeImpedance
                 and type(element.routing) is ThreadlikeRouting

@@ -6,7 +6,6 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING
 
-import jax
 from jax import Array
 
 from soromox.systems import _dynamics
@@ -57,7 +56,7 @@ def _force_action(robot: PCS) -> _dynamics.ForceStateAction:
 
 
 def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward: bool):
-    """Select the PCS recurrence for the requested inputs and compilation target.
+    """Select the PCS recurrence for the requested inputs.
 
     Args:
         compose: Shared forward- or inverse-dynamics composition.
@@ -66,8 +65,8 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
         forward: Whether the request is forward dynamics.
 
     Returns:
-        Primal output and its direction. CPU state requests use a contracted
-        recurrence; accelerators use the shared term action.
+        Primal output and its direction. Supported state requests use the
+        analytical recurrence on every device.
     """
     robot = primals[0]
     parameter_active = has_tangent(tangents[0])
@@ -84,19 +83,14 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
     if parameter_active or not robot._supports_analytical_inertia():
         return compose(primals, tangents)
     if state_active:
-        # Use one state strategy per compilation target, independent of size.
-        # Accelerators differentiate terms with AD inside the shared solve.
-        return jax.lax.platform_dependent(
-            cpu=lambda: compose(
-                primals,
-                tangents,
-                inertial_state_action=partial(
-                    _dynamics.inertial_state_action,
-                    robot._inertial_force_state_pushforward,
-                ),
-                **force_options,
+        return compose(
+            primals,
+            tangents,
+            inertial_state_action=partial(
+                _dynamics.inertial_state_action,
+                robot._inertial_force_state_pushforward,
             ),
-            default=lambda: compose(primals, tangents),
+            **force_options,
         )
     return compose(primals, tangents, terms_action=terms_jvp, **force_options)
 
