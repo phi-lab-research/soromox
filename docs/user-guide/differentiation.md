@@ -119,17 +119,24 @@ spatial batches can also use AD.
 | Pendulum | AD | AD | AD | AD |
 | ArticulatedSoftRobot, McKibbenActuatedUMArm | AD | AD | AD | AD |
 | PlanarPCS, PlanarHSA | AD | AD | AD | AD |
-| PCS | Hybrid | Hybrid | Analytical | Analytical |
+| PCS | Analytical + component fallbacks | Analytical + component fallbacks | Analytical | Analytical |
 | ISupport | AD | AD | AD | AD |
-| GVS | Hybrid | Hybrid | Analytical | Analytical |
+| GVS | Analytical + component fallbacks | Analytical + component fallbacks | Analytical | Analytical |
 | Helicoidal | AD | AD | AD | AD |
 
-PCS and GVS inertial rules support fixed and spatial floating bases, including
-custom sectional and tip inertia. Forward and inverse directional rules reuse
-the same analytical component force blocks as explicit matrices, including
-control derivatives. Unsupported actuator/passive laws use local AD.
-Configuration and velocity term directions use analytical recurrences. Parameter
-derivatives, including mixed state/parameter requests, use AD.
+For PCS and GVS, **Analytical + component fallbacks** means analytical state
+derivatives for inertia, the standard configuration-rate map, and supported
+actuator/passive laws. An unsupported force law uses AD for that component.
+An overridden configuration-rate map uses AD for that map. With supported laws,
+the complete dynamics state derivative is analytical.
+
+The terms `(M, Cqd, G)` contain inertia, convective effort, and gravity; they
+exclude actuator and passive forces. Their state derivatives use analytical
+recurrences. The inverse-dynamics acceleration derivative is the inertia matrix
+`M`. These inertial rules support fixed and spatial floating bases, including
+custom sectional and tip inertia. Products and explicit matrices share the
+component force derivatives, including control derivatives. Model-parameter
+derivatives, including mixed state/parameter requests, retain AD fallbacks.
 
 Measure your application's queries before changing the default; analytical
 rules do not guarantee a speedup.
