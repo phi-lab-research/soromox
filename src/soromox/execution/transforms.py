@@ -44,18 +44,18 @@ ActuationForceBatchExecutor = Callable[[ActuationModel, Array, Array], Array]
 
 
 @eqx.filter_custom_jvp
-def evaluate_configuration_rate(q: Array, v: Array, spatial_floating: bool) -> Array:
+def evaluate_configuration_rate(q: Array, qd: Array, spatial_floating: bool) -> Array:
     """Evaluate the shared coordinate-rate map through its derivative boundary.
 
     Args:
         q: Configuration, trailing shape ``(nq,)``.
-        v: Velocity, trailing shape ``(nv,)``, broadcast with ``q``.
+        qd: Velocity, trailing shape ``(nv,)``, broadcast with ``q``.
         spatial_floating: Whether the map includes a spatial base quaternion.
 
     Returns:
         Coordinate rate with trailing shape ``(nq,)``.
     """
-    return _configuration.rate(q, v, spatial_floating)
+    return _configuration.rate(q, qd, spatial_floating)
 
 
 @evaluate_configuration_rate.def_jvp
@@ -71,11 +71,11 @@ def _configuration_rate_jvp(primals, tangents):
     """
     if not custom_jvp_enabled():
         return eqx.filter_jvp(_configuration.rate, primals, tangents)
-    q, v, spatial_floating = primals
-    dq, dv, _ = tangents
+    q, qd, spatial_floating = primals
+    dq, dqd, _ = tangents
     return (
-        _configuration.rate(q, v, spatial_floating),
-        _configuration.direction(q, v, dq, dv, spatial_floating),
+        _configuration.rate(q, qd, spatial_floating),
+        _configuration.direction(q, qd, dq, dqd, spatial_floating),
     )
 
 
@@ -549,19 +549,19 @@ def _supports_component_rules(model):
 
 
 @eqx.filter_custom_jvp
-def evaluate_actuation_force(model, q, u, v):
+def evaluate_actuation_force(model, q, u, qd):
     """Evaluate the protected actuator force through a shared derivative boundary.
 
     Args:
         model: Actuation host.
         q: Configuration, shape ``(nq,)``.
         u: Controls, shape ``(nu,)``.
-        v: Velocity, shape ``(nv,)``.
+        qd: Velocity, shape ``(nv,)``.
 
     Returns:
         Actuator force, shape ``(nv,)``.
     """
-    return model._actuation_force(q, u, v)
+    return model._actuation_force(q, u, qd)
 
 
 def _actuation_force_jvp(primals, tangents):
@@ -574,12 +574,12 @@ def _actuation_force_jvp(primals, tangents):
     Returns:
         Generalized force and its direction, each shape ``(num_velocities,)``.
     """
-    model, q, u, v = primals
-    dmodel, dq, du, dv = tangents
+    model, q, u, qd = primals
+    dmodel, dq, du, dqd = tangents
     if _supports_component_rules(model):
-        return _dynamics.actuation_force_jvp((model, q, v, u), (dmodel, dq, dv, du))
+        return _dynamics.actuation_force_jvp((model, q, qd, u), (dmodel, dq, dqd, du))
     return eqx.filter_jvp(
-        lambda model, q, u, v: model._actuation_force(q, u, v), primals, tangents
+        lambda model, q, u, qd: model._actuation_force(q, u, qd), primals, tangents
     )
 
 
@@ -587,18 +587,18 @@ evaluate_actuation_force.def_jvp(_actuation_force_jvp)
 
 
 @eqx.filter_custom_jvp
-def evaluate_passive_force(model, q, v):
+def evaluate_passive_force(model, q, qd):
     """Evaluate required passive effort through the shared component boundary.
 
     Args:
         model: Passive-force host.
         q: Configuration, shape ``(nq,)``.
-        v: Velocity, shape ``(nv,)``.
+        qd: Velocity, shape ``(nv,)``.
 
     Returns:
         Required passive effort, shape ``(nv,)``.
     """
-    return model._passive_force(q, v)
+    return model._passive_force(q, qd)
 
 
 @evaluate_passive_force.def_jvp
@@ -615,7 +615,7 @@ def _passive_force_jvp(primals, tangents):
     if _supports_component_rules(primals[0]):
         return _dynamics.passive_force_jvp(primals, tangents)
     return eqx.filter_jvp(
-        lambda model, q, v: model._passive_force(q, v), primals, tangents
+        lambda model, q, qd: model._passive_force(q, qd), primals, tangents
     )
 
 

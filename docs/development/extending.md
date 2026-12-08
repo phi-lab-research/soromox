@@ -301,11 +301,11 @@ def actuation_matrix(self, q: jax.Array) -> jax.Array:
     """
     ...
 
-def _assemble_dynamics_terms(self, q, v):
+def _assemble_dynamics_terms(self, q, qd):
     """Return the shared JAX equations for forward and inverse dynamics."""
     return (
         self.inertia_matrix(q),
-        self.coriolis_matrix(q, v) @ v,
+        self.coriolis_matrix(q, qd) @ qd,
         self.gravitational_force(q),
     )
 ```
@@ -432,8 +432,8 @@ Public dynamics and force Jacobian methods follow the same mode setting.
 For explicit dynamics matrices, `SoftRobot` assembles force blocks and reuses
 inertia factors. Public `actuation_force_jacobians` and `passive_force_jacobians`
 expose the individual force blocks. Override component
-`Actuator.force_jacobians(robot, q, v, u)` or
-`PassiveElement.force_jacobians(robot, q, v)` for specialized laws. Passive
+`Actuator.force_jacobians(robot, q, qd, u)` or
+`PassiveElement.force_jacobians(robot, q, qd)` for specialized laws. Passive
 Jacobians describe positive required effort; the net-force assembler subtracts
 them. `PassiveElement.damping_force_jacobians` supplies damping-only blocks without
 subtracting elastic terms, which may have a much larger scale.

@@ -55,8 +55,8 @@ def _inputs(model):
     q = jnp.full((model.num_coordinates,), 0.02)
     if model.floating_base:
         q = q.at[:4].set(jnp.array([0.0, 0.0, 0.0, 1.0]))
-    v = jnp.full((model.num_velocities,), 0.01)
-    y = model.pack_state(q, v)
+    qd = jnp.full((model.num_velocities,), 0.01)
+    y = model.pack_state(q, qd)
     u = jnp.full((model.num_actuators,), 0.03)
     force = jnp.full((model.num_velocities,), 0.01)
     return y, u, force
@@ -134,7 +134,7 @@ def test_unconfigured_dynamics_use_autodiff(operation, monkeypatch):
     assert custom_jvp_enabled() is False
     model = _model()
     y, u, force = _inputs(model)
-    q, v = model.split_state(y)[:2]
+    q, qd = model.split_state(y)[:2]
 
     def forbidden(*args, **kwargs):
         raise AssertionError("default mode entered analytical dynamics composition")
@@ -149,9 +149,9 @@ def test_unconfigured_dynamics_use_autodiff(operation, monkeypatch):
             return fn(0.0, x, (u, force))
         if operation == "inverse":
             fn = model.inverse_dynamics if public else model._inverse_dynamics
-            return fn(x, v, v)
+            return fn(x, qd, qd)
         fn = model.dynamics_terms if public else model._assemble_dynamics_terms
-        return fn(x, v)
+        return fn(x, qd)
 
     def public(x):
         return output(x, True)

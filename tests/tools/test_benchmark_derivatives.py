@@ -189,10 +189,10 @@ def test_floating_benchmark_model_and_configuration(family):
     assert args.floating_base
     model = build_system(family, 1, 5, floating_base=True)
     _, (state,) = benchmark.build_query(model, "forward_dynamics_state")
-    q, v, _ = model.split_state(state)
+    q, qd, _ = model.split_state(state)
     assert model.num_coordinates == model.num_velocities + 1
     assert q.shape == (model.num_coordinates,)
-    assert v.shape == (model.num_velocities,)
+    assert qd.shape == (model.num_velocities,)
     assert_allclose(q[:4], jnp.array([0.12, -0.2, 0.1, 1.1]))
 
 

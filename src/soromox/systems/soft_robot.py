@@ -440,37 +440,37 @@ class SoftRobot(DynamicalSystem):
         base_velocity, qd_internal = broadcast_leading_axes(base_velocity, qd_internal)
         return jnp.concatenate([base_velocity, qd_internal], -1)
 
-    def split_velocity(self, v: Array) -> tuple[Array | None, Array]:
+    def split_velocity(self, qd: Array) -> tuple[Array | None, Array]:
         """Split total velocity into base and internal components.
 
         Args:
-            v: Generalized velocity with trailing dimension ``num_velocities``.
+            qd: Generalized velocity with trailing dimension ``num_velocities``.
 
         Returns:
-            ``(v_base, qd_internal)``. ``v_base`` is ``None`` for fixed robots.
+            ``(qd_base, qd_internal)``. ``qd_base`` is ``None`` for fixed robots.
         """
-        v = self._check_trailing_dimension("v", v, self.num_velocities)
+        qd = self._check_trailing_dimension("qd", qd, self.num_velocities)
         if not self.floating_base:
-            return None, v
-        return v[..., : self.num_base_velocities], v[..., self.num_base_velocities :]
+            return None, qd
+        return qd[..., : self.num_base_velocities], qd[..., self.num_base_velocities :]
 
     def pack_state(
-        self, q: Array, v: Array, auxiliary_state: Array | None = None
+        self, q: Array, qd: Array, auxiliary_state: Array | None = None
     ) -> Array:
         """Pack configuration, velocity, and optional auxiliary state.
 
         Args:
             q: Configuration with trailing dimension ``num_coordinates``.
-            v: Velocity with trailing dimension ``num_velocities``.
+            qd: Velocity with trailing dimension ``num_velocities``.
             auxiliary_state: Optional state with trailing dimension
                 ``num_auxiliary_states``. Omission uses zeros.
 
         Returns:
-            State ``[q, v, auxiliary]`` with broadcast leading axes and trailing
+            State ``[q, qd, auxiliary]`` with broadcast leading axes and trailing
             dimension ``state_size``.
         """
         q = self._check_trailing_dimension("q", q, self.num_coordinates)
-        v = self._check_trailing_dimension("v", v, self.num_velocities)
+        qd = self._check_trailing_dimension("qd", qd, self.num_velocities)
         if auxiliary_state is None:
             auxiliary_state = jnp.zeros(
                 (*q.shape[:-1], self.num_auxiliary_states), dtype=q.dtype
@@ -478,8 +478,8 @@ class SoftRobot(DynamicalSystem):
         auxiliary_state = self._check_trailing_dimension(
             "auxiliary_state", auxiliary_state, self.num_auxiliary_states
         )
-        q, v, auxiliary_state = broadcast_leading_axes(q, v, auxiliary_state)
-        return jnp.concatenate([q, v, auxiliary_state], axis=-1)
+        q, qd, auxiliary_state = broadcast_leading_axes(q, qd, auxiliary_state)
+        return jnp.concatenate([q, qd, auxiliary_state], axis=-1)
 
     def split_state(self, y: Array) -> tuple[Array, Array, Array]:
         """Split a state with unequal configuration and velocity dimensions.
@@ -488,7 +488,7 @@ class SoftRobot(DynamicalSystem):
             y: State with trailing dimension ``state_size``.
 
         Returns:
-            ``(q, v, auxiliary_state)`` with preserved leading axes.
+            ``(q, qd, auxiliary_state)`` with preserved leading axes.
         """
         y = self._check_trailing_dimension("y", y, self.state_size)
         q_end = self.num_coordinates
@@ -541,15 +541,15 @@ class SoftRobot(DynamicalSystem):
         """
         if not self.floating_base or self.is_planar:
             return y
-        q, v, auxiliary_state = self.split_state(y)
-        return self.pack_state(self.normalize_configuration(q), v, auxiliary_state)
+        q, qd, auxiliary_state = self.split_state(y)
+        return self.pack_state(self.normalize_configuration(q), qd, auxiliary_state)
 
-    def configuration_derivative(self, q: Array, v: Array) -> Array:
+    def configuration_derivative(self, q: Array, qd: Array) -> Array:
         """Map generalized velocity to the derivative of stored coordinates.
 
         Args:
             q: Configuration with trailing dimension ``num_coordinates``.
-            v: Velocity with trailing dimension ``num_velocities``.
+            qd: Velocity with trailing dimension ``num_velocities``.
 
         Returns:
             ``qdot`` with trailing dimension ``num_coordinates``. Spatial base
@@ -558,18 +558,18 @@ class SoftRobot(DynamicalSystem):
             overrides are differentiated through their own implementations.
         """
         q = self._check_trailing_dimension("q", q, self.num_coordinates)
-        v = self._check_trailing_dimension("v", v, self.num_velocities)
-        q, v = broadcast_leading_axes(q, v)
+        qd = self._check_trailing_dimension("qd", qd, self.num_velocities)
+        q, qd = broadcast_leading_axes(q, qd)
         return evaluate_configuration_rate(
-            q, v, self.floating_base and not self.is_planar
+            q, qd, self.floating_base and not self.is_planar
         )
 
-    def _configuration_rate_jacobians(self, q: Array, v: Array) -> tuple[Array, Array]:
+    def _configuration_rate_jacobians(self, q: Array, qd: Array) -> tuple[Array, Array]:
         """Select shared coordinate-rate blocks or AD for an overridden law.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
-            v: Generalized velocity, shape ``(num_velocities,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
             Configuration and velocity Jacobians of the coordinate rate, shapes
@@ -582,9 +582,9 @@ class SoftRobot(DynamicalSystem):
             is SoftRobot.configuration_derivative
         ):
             return _configuration.jacobians(
-                q, v, self.floating_base and not self.is_planar
+                q, qd, self.floating_base and not self.is_planar
             )
-        return jacfwd(self.configuration_derivative, argnums=(0, 1))(q, v)
+        return jacfwd(self.configuration_derivative, argnums=(0, 1))(q, qd)
 
     def retract_configuration(self, q: Array, delta_v: Array) -> Array:
         """Retract a velocity-space increment onto configuration space.
@@ -1502,7 +1502,7 @@ class SoftRobot(DynamicalSystem):
         return g_ps, J_ps, Jd_ps
 
     def _floating_base_body_kinematics(
-        self, q: Array, v: Array
+        self, q: Array, qd: Array
     ) -> tuple[Array, Array, Array, Array]:
         """
         Initialize a floating-base body-frame recurrence.
@@ -1516,14 +1516,14 @@ class SoftRobot(DynamicalSystem):
         Args:
             q: Total floating-base configuration with shape
                 ``(num_coordinates,)``.
-            v: Total floating-base generalized velocity with shape
+            qd: Total floating-base generalized velocity with shape
                 ``(num_velocities,)``.
 
         Returns:
             Tuple ``(J_base, Jd_v_base, velocity_base, gravity_base)`` expressed
             in the runtime base frame.
         """
-        base_velocity, _ = self.split_velocity(v)
+        base_velocity, _ = self.split_velocity(qd)
         assert base_velocity is not None
         transform = self.base_transform_from_configuration(q)
         jacobian = self._floating_base_body_jacobian(q)
@@ -1863,7 +1863,7 @@ class SoftRobot(DynamicalSystem):
     def _augment_floating_body_kinematics(
         self,
         q: Array,
-        v: Array,
+        qd: Array,
         relative_transforms: Array,
         jacobians_internal: Array,
         jacobian_dot_velocity_internal: Array,
@@ -1878,7 +1878,7 @@ class SoftRobot(DynamicalSystem):
         Args:
             q: Total floating-base configuration with shape
                 ``(num_coordinates,)``.
-            v: Total generalized velocity with shape ``(num_velocities,)``.
+            qd: Total generalized velocity with shape ``(num_velocities,)``.
             relative_transforms: Base-relative body transforms with arbitrary
                 leading dimensions.
             jacobians_internal: Body Jacobians with the same leading dimensions
@@ -1891,7 +1891,7 @@ class SoftRobot(DynamicalSystem):
             Tuple ``(J, Jd_v, velocity, gravity)`` with the original leading
             dimensions and total generalized-velocity columns.
         """
-        _, qd_internal = self.split_velocity(v)
+        _, qd_internal = self.split_velocity(qd)
         spatial_dimension = 3 if self.is_planar else 6
         transform_dimension = 3 if self.is_planar else 4
         leading_shape = relative_transforms.shape[:-2]
@@ -1909,7 +1909,7 @@ class SoftRobot(DynamicalSystem):
             jacobian_dot_velocity_base,
             velocity_base,
             gravity_base,
-        ) = self._floating_base_body_kinematics(q, v)
+        ) = self._floating_base_body_kinematics(q, qd)
         adjoint_inverse_function = (
             se2.adjoint_inverse if self.is_planar else se3.adjoint_inverse
         )
@@ -1942,7 +1942,7 @@ class SoftRobot(DynamicalSystem):
         )
 
     def _assemble_floating_dynamics_terms(
-        self, q: Array, v: Array
+        self, q: Array, qd: Array
     ) -> tuple[Array, Array, Array]:
         """
         Assemble statically specialized floating-base dynamics terms.
@@ -1953,7 +1953,7 @@ class SoftRobot(DynamicalSystem):
         Args:
             q: Total floating-base configuration with shape
                 ``(num_coordinates,)``.
-            v: Total generalized velocity with shape ``(num_velocities,)``.
+            qd: Total generalized velocity with shape ``(num_velocities,)``.
 
         Returns:
             Tuple ``(M, Cv, G)`` in total generalized velocities.
@@ -1982,21 +1982,21 @@ class SoftRobot(DynamicalSystem):
             (self.num_internal_dofs, self.num_internal_dofs), dtype=q_internal.dtype
         )
 
-    def _floating_coriolis_matrix(self, q: Array, v: Array) -> Array:
+    def _floating_coriolis_matrix(self, q: Array, qd: Array) -> Array:
         """
-        Return a matrix realization satisfying ``C(q, v) @ v == Cv``.
+        Return a matrix realization satisfying ``C(q, qd) @ qd == Cqd``.
 
         Args:
             q: Total floating-base configuration with shape
                 ``(num_coordinates,)``.
-            v: Total generalized velocity with shape ``(num_velocities,)``.
+            qd: Total generalized velocity with shape ``(num_velocities,)``.
 
         Returns:
             Coriolis matrix with shape ``(num_velocities, num_velocities)``.
         """
         return 0.5 * jacfwd(
             lambda velocity: self._assemble_floating_dynamics_terms(q, velocity)[1]
-        )(v)
+        )(qd)
 
     # -----------------------------------------
     # Kinematics implementation helpers
@@ -2309,25 +2309,25 @@ class SoftRobot(DynamicalSystem):
         return elastic + self.damping_matrix(q) @ qd
 
     @eqx.filter_jit
-    def passive_force_jacobians(self, q: Array, v: Array) -> tuple[Array, Array]:
+    def passive_force_jacobians(self, q: Array, qd: Array) -> tuple[Array, Array]:
         """Return configuration and velocity derivatives of required passive effort.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
-            v: Generalized velocity, shape ``(num_velocities,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
-            Jacobians of ``passive_force(q, v)``, with shapes ``(nv, nq)``
+            Jacobians of ``passive_force(q, qd)``, with shapes ``(nv, nq)``
             and ``(nv, nv)``, including intrinsic and installed passive laws.
         """
-        return self._passive_force_jacobians(q, v, damping_only=False)
+        return self._passive_force_jacobians(q, qd, damping_only=False)
 
-    def _passive_force_jacobians(self, q, v, *, damping_only):
+    def _passive_force_jacobians(self, q, qd, *, damping_only):
         """Assemble total passive or damping blocks with common floating projection.
 
         Args:
             q: Configuration, shape ``(nq,)``.
-            v: Velocity, shape ``(nv,)``.
+            qd: Velocity, shape ``(nv,)``.
             damping_only: Exclude elastic terms before forming derivatives.
 
         Returns:
@@ -2340,15 +2340,15 @@ class SoftRobot(DynamicalSystem):
                 if fixed._intrinsic_stiffness_and_damping() is not None:
                     _, internal = self.split_configuration(q)
                     nbq, nbv = self.num_base_coordinates, self.num_base_velocities
-                    dq, dv = fixed._passive_force_jacobians(
-                        internal, v[nbv:], damping_only=damping_only
+                    dq, dqd = fixed._passive_force_jacobians(
+                        internal, qd[nbv:], damping_only=damping_only
                     )
                     return jnp.pad(dq, ((nbv, 0), (nbq, 0))), jnp.pad(
-                        dv, ((nbv, 0), (nbv, 0))
+                        dqd, ((nbv, 0), (nbv, 0))
                     )
             material = self._intrinsic_stiffness_and_damping()
             if material is not None:
-                dq, dv = material
+                dq, dqd = material
                 if damping_only:
                     dq = jnp.zeros_like(dq)
                 for element in self.passive_elements:
@@ -2357,15 +2357,15 @@ class SoftRobot(DynamicalSystem):
                         if damping_only
                         else element.force_jacobians
                     )
-                    eq, ev = derivative(self, q, v)
-                    dq, dv = dq + eq, dv + ev
-                return dq, dv
+                    eq, ev = derivative(self, q, qd)
+                    dq, dqd = dq + eq, dqd + ev
+                return dq, dqd
         force = (
-            (lambda q, v: self.damping_matrix(q) @ v)
+            (lambda q, qd: self.damping_matrix(q) @ qd)
             if damping_only
             else self.passive_force
         )
-        return jacfwd(force, argnums=(0, 1))(q, v)
+        return jacfwd(force, argnums=(0, 1))(q, qd)
 
     def _intrinsic_stiffness_and_damping(self):
         """Provide constant intrinsic passive-force matrices.
@@ -2707,12 +2707,12 @@ class SoftRobot(DynamicalSystem):
         return evaluate_actuation_force(self, q, u, qd)
 
     @eqx.filter_jit
-    def actuation_force_jacobians(self, q: Array, v: Array, u: Array):
+    def actuation_force_jacobians(self, q: Array, qd: Array, u: Array):
         """Return actuator-force Jacobians at a state and control input.
 
         Args:
             q: Configuration, shape ``(nq,)``.
-            v: Generalized velocity, shape ``(nv,)``.
+            qd: Generalized velocity, shape ``(nv,)``.
             u: Ordered controls, shape ``(num_actuators,)``.
 
         Returns:
@@ -2730,35 +2730,35 @@ class SoftRobot(DynamicalSystem):
             )
         ):
             return jacfwd(
-                lambda q, v, u: self._actuation_force(q, u, v), argnums=(0, 1, 2)
-            )(q, v, u)
+                lambda q, qd, u: self._actuation_force(q, u, qd), argnums=(0, 1, 2)
+            )(q, qd, u)
         if self.floating_base:
             fixed = self._fixed_base_robot_at_pose()
             _, internal = self.split_configuration(q)
             nbq, nbv = self.num_base_coordinates, self.num_base_velocities
-            dq, dv, du = fixed.actuation_force_jacobians(internal, v[nbv:], u)
+            dq, dqd, du = fixed.actuation_force_jacobians(internal, qd[nbv:], u)
             return (
                 jnp.pad(dq, ((nbv, 0), (nbq, 0))),
-                jnp.pad(dv, ((nbv, 0), (nbv, 0))),
+                jnp.pad(dqd, ((nbv, 0), (nbv, 0))),
                 jnp.pad(du, ((nbv, 0), (0, 0))),
             )
-        force_q = jnp.zeros((v.size, q.size), dtype=q.dtype)
-        force_v = jnp.zeros((v.size, v.size), dtype=q.dtype)
+        force_q = jnp.zeros((qd.size, q.size), dtype=q.dtype)
+        force_qd = jnp.zeros((qd.size, qd.size), dtype=q.dtype)
         inputs = []
         start = 0
         for actuator in self.actuators:
             stop = start + actuator.num_channels
-            dq, dv, du = actuator.force_jacobians(self, q, v, u[start:stop])
+            dq, dqd, du = actuator.force_jacobians(self, q, qd, u[start:stop])
             force_q = force_q + dq
-            force_v = force_v + dv
+            force_qd = force_qd + dqd
             inputs.append(du)
             start = stop
         force_u = (
             jnp.concatenate(inputs, axis=1)
             if inputs
-            else jnp.zeros((v.size, 0), dtype=q.dtype)
+            else jnp.zeros((qd.size, 0), dtype=q.dtype)
         )
-        return force_q, force_v, force_u
+        return force_q, force_qd, force_u
 
     @eqx.filter_jit
     def actuation_force_derivative_q(
@@ -3244,7 +3244,7 @@ class SoftRobot(DynamicalSystem):
 
         Args:
             t: Current time (scalar).
-            y: State ``[q, v, auxiliary]`` with shape ``(state_size,)``.
+            y: State ``[q, qd, auxiliary]`` with shape ``(state_size,)``.
             actuation_args: Optional tuple containing actuation inputs:
                 - (u,): Control input u
                 - (u, tau_ext): Control input u and external forces tau_ext
@@ -3395,8 +3395,8 @@ class SoftRobot(DynamicalSystem):
             factors,
         )
 
-        kq, kv = self._configuration_rate_jacobians(q, qd)
-        return jnp.block([[kq, kv], [dqdd_dq, dqdd_dqd]])
+        kq, kqd = self._configuration_rate_jacobians(q, qd)
+        return jnp.block([[kq, kqd], [dqdd_dq, dqdd_dqd]])
 
     @eqx.filter_jit
     def forward_dynamics_jacobians(
@@ -3444,7 +3444,7 @@ class SoftRobot(DynamicalSystem):
             (u, tau_ext),
         )
         _, qdd, _ = self.split_state(yd)
-        force_q, force_v, force_u = self._applied_force_jacobians(q, qd, u)
+        force_q, force_qd, force_u = self._applied_force_jacobians(q, qd, u)
         dqdd_dq, dqdd_dqd = self._forward_dynamics_derivatives_with_inertia(
             q,
             qd,
@@ -3452,14 +3452,14 @@ class SoftRobot(DynamicalSystem):
             u,
             mass_matrix,
             factors,
-            force_jacobians=(force_q, force_v),
+            force_jacobians=(force_q, force_qd),
         )
         dqdd_du, dqdd_dtau_ext = self._forward_dynamics_input_derivatives_with_inertia(
             q, mass_matrix, u, qd, factors, force_input_jacobian=force_u
         )
 
-        kq, kv = self._configuration_rate_jacobians(q, qd)
-        state = jnp.block([[kq, kv], [dqdd_dq, dqdd_dqd]])
+        kq, kqd = self._configuration_rate_jacobians(q, qd)
+        state = jnp.block([[kq, kqd], [dqdd_dq, dqdd_dqd]])
         return (
             state,
             jnp.concatenate((jnp.zeros((q.size, u.size), dtype=q.dtype), dqdd_du)),
@@ -3529,12 +3529,12 @@ class SoftRobot(DynamicalSystem):
             else external,
         )
 
-    def _inertial_force_jacobians(self, q: Array, v: Array, acceleration: Array):
+    def _inertial_force_jacobians(self, q: Array, qd: Array, acceleration: Array):
         """Return state derivatives of inertial effort at fixed acceleration.
 
         Args:
             q: Configuration, shape ``(nq,)``.
-            v: Generalized velocity, shape ``(nv,)``.
+            qd: Generalized velocity, shape ``(nv,)``.
             acceleration: Fixed generalized acceleration, shape ``(nv,)``.
 
         Returns:
@@ -3542,11 +3542,11 @@ class SoftRobot(DynamicalSystem):
             with shapes ``(nv, nq)`` and ``(nv, nv)``.
         """
 
-        def effort(q, v):
-            mass, bias, gravity = self._assemble_dynamics_terms(q, v)
+        def effort(q, qd):
+            mass, bias, gravity = self._assemble_dynamics_terms(q, qd)
             return mass @ acceleration + bias + gravity
 
-        return jacfwd(effort, argnums=(0, 1))(q, v)
+        return jacfwd(effort, argnums=(0, 1))(q, qd)
 
     def _forward_dynamics_derivatives_with_inertia(
         self,
@@ -3631,12 +3631,12 @@ class SoftRobot(DynamicalSystem):
             :, self.num_actuators :
         ]
 
-    def _applied_force_jacobians(self, q: Array, v: Array, u: Array):
+    def _applied_force_jacobians(self, q: Array, qd: Array, u: Array):
         """Assemble net force Jacobians with analytical component dispatch.
 
         Args:
             q: Configuration, shape ``(nq,)``.
-            v: Generalized velocity, shape ``(nv,)``.
+            qd: Generalized velocity, shape ``(nv,)``.
             u: Ordered controls, shape ``(num_actuators,)``.
 
         Returns:
@@ -3644,8 +3644,8 @@ class SoftRobot(DynamicalSystem):
             required passive effort. Their shapes are ``(nv, nq)``,
             ``(nv, nv)``, and ``(nv, num_actuators)``. The configured derivative mode applies to every component.
         """
-        aq, av, au = self.actuation_force_jacobians(q, v, u)
-        pq, pv = self.passive_force_jacobians(q, v)
+        aq, av, au = self.actuation_force_jacobians(q, qd, u)
+        pq, pv = self.passive_force_jacobians(q, qd)
         return aq - pq, av - pv, au
 
     def _applied_force(self, q: Array, qd: Array, u: Array, external: Array) -> Array:
@@ -3676,14 +3676,16 @@ class SoftRobot(DynamicalSystem):
             Packed state derivative with zero auxiliary-state derivatives.
         """
         del t
-        q, v, auxiliary = self.split_state(y)
+        q, qd, auxiliary = self.split_state(y)
         u, external = self._actuation_inputs(actuation_args, y.dtype)
-        mass, convective, gravity = self._assemble_dynamics_terms(q, v)
+        mass, convective, gravity = self._assemble_dynamics_terms(q, qd)
         acceleration = self._solve_inertia(
-            mass, self._applied_force(q, v, u, external) - convective - gravity
+            mass, self._applied_force(q, qd, u, external) - convective - gravity
         )
         return self.pack_state(
-            self.configuration_derivative(q, v), acceleration, jnp.zeros_like(auxiliary)
+            self.configuration_derivative(q, qd),
+            acceleration,
+            jnp.zeros_like(auxiliary),
         )
 
     def inverse_dynamics(self, q: Array, qd: Array, qdd: Array) -> Array:

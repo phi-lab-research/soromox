@@ -6,6 +6,10 @@ from jax import vmap
 from soromox.utils.lie_algebra import so3
 from soromox.utils.numerics import safe_divide, safe_norm, safe_normalize
 
+from ._euclidean_derivatives import path_length_derivatives as euclidean_derivatives
+from .fixed_routing import ThreadlikeRouting
+from .straight_span import StraightSpanRouting
+
 
 def path_length_derivatives(robot, q, routing):
     """Evaluate path lengths, gradients, and Hessians for supported routing.
@@ -24,14 +28,7 @@ def path_length_derivatives(robot, q, routing):
         and ``(p, n, n)``, or ``None`` when the host does not support the
         analytical geometry. Normalization uses the host's singularity policy.
     """
-    from .fixed_routing import ThreadlikeRouting
-    from .straight_span import StraightSpanRouting
-
     if type(routing) is StraightSpanRouting:
-        from ._euclidean_derivatives import (
-            path_length_derivatives as euclidean_derivatives,
-        )
-
         return euclidean_derivatives(robot, q, routing)
     if type(routing) is not ThreadlikeRouting:
         return None
@@ -106,13 +103,13 @@ def direct_force_jacobians(robot, q, u, routing, scale):
     )
 
 
-def impedance_force_jacobians(robot, q, v, element, *, damping_only=False):
+def impedance_force_jacobians(robot, q, qd, element, *, damping_only=False):
     """Differentiate required spring and damping effort from routed paths.
 
     Args:
         robot: Host providing analytical geometry for the selected routing.
         q: Configuration, shape ``(n,)``.
-        v: Generalized velocity, shape ``(n,)``.
+        qd: Generalized velocity, shape ``(n,)``.
         element: Routed impedance with stiffness, damping, and rest lengths.
         damping_only: Exclude elastic effort before forming derivatives.
 
@@ -128,10 +125,10 @@ def impedance_force_jacobians(robot, q, v, element, *, damping_only=False):
     if damping_only:
         stiffness = jnp.zeros_like(stiffness)
     effort = stiffness * (lengths - element.params.rest_length) + damping * (
-        gradient @ v
+        gradient @ qd
     )
     effort_q = stiffness[:, None] * gradient + damping[:, None] * jnp.einsum(
-        "pij,i->pj", hessian, v
+        "pij,i->pj", hessian, qd
     )
     return (
         jnp.einsum("p,pij->ij", effort, hessian) + gradient.T @ effort_q,

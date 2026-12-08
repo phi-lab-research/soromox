@@ -112,8 +112,8 @@ def _inputs(model):
         q = q.at[:4].set(jnp.array([0.0, 0.0, 0.0, 1.0]))
     qd = jnp.linspace(0.04, -0.03, model.num_velocities)
     dq = jnp.linspace(-0.12, 0.15, q.size)
-    dv = jnp.linspace(0.05, -0.1, qd.size)
-    return q, qd, dq, dv
+    dqd = jnp.linspace(0.05, -0.1, qd.size)
+    return q, qd, dq, dqd
 
 
 def _assert_tree(actual, expected, *, rtol=2e-7, atol=2e-9):
@@ -125,16 +125,16 @@ def _assert_tree(actual, expected, *, rtol=2e-7, atol=2e-9):
 @pytest.mark.parametrize("scaled", [False, True])
 def test_terms_state_pushforward_matches_autodiff_and_finite_difference(kind, scaled):
     model = _model(kind, scaled=scaled)
-    q, qd, dq, dv = _inputs(model)
+    q, qd, dq, dqd = _inputs(model)
     eps = 1e-5
     for position in (jnp.zeros_like(q), q):
-        actual = model._dynamics_terms_with_state_pushforward(position, qd, dq, dv)
+        actual = model._dynamics_terms_with_state_pushforward(position, qd, dq, dqd)
         values, directions = jax.jvp(
-            model._assemble_dynamics_terms, (position, qd), (dq, dv)
+            model._assemble_dynamics_terms, (position, qd), (dq, dqd)
         )
         _assert_tree(actual, (*values, *directions))
-        plus = model._assemble_dynamics_terms(position + eps * dq, qd + eps * dv)
-        minus = model._assemble_dynamics_terms(position - eps * dq, qd - eps * dv)
+        plus = model._assemble_dynamics_terms(position + eps * dq, qd + eps * dqd)
+        minus = model._assemble_dynamics_terms(position - eps * dq, qd - eps * dqd)
         _assert_tree(
             actual[3:],
             jax.tree.map(lambda p, m: (p - m) / (2 * eps), plus, minus),
@@ -147,18 +147,18 @@ def test_terms_state_pushforward_matches_autodiff_and_finite_difference(kind, sc
 @pytest.mark.parametrize("kind", ["variable", "heterogeneous", "inertia"])
 def test_inertial_force_jacobians_and_direction_columns(kind):
     model = _model(kind)
-    q, qd, dq, dv = _inputs(model)
+    q, qd, dq, dqd = _inputs(model)
     qdd = jnp.linspace(-0.03, 0.02, qd.size)
 
-    def effort(q, v, a):
-        mass, bias, gravity = model._assemble_dynamics_terms(q, v)
+    def effort(q, qd, a):
+        mass, bias, gravity = model._assemble_dynamics_terms(q, qd)
         return mass @ a + bias + gravity
 
     expected = jax.jacfwd(effort, argnums=(0, 1, 2))(q, qd, qdd)
     _assert_tree(model._inertial_force_jacobians(q, qd, qdd), expected[:2])
     assert_allclose(model.inertia_matrix(q), expected[2], rtol=1e-9, atol=1e-11)
     q_seeds = jnp.stack((dq, q), axis=1)
-    v_seeds = jnp.stack((dv, qd), axis=1)
+    v_seeds = jnp.stack((dqd, qd), axis=1)
     _assert_tree(
         model._inertial_force_state_pushforward(q, qd, qdd, q_seeds, v_seeds),
         expected[0] @ q_seeds + expected[1] @ v_seeds,
@@ -168,8 +168,8 @@ def test_inertial_force_jacobians_and_direction_columns(kind):
 
 def test_explicit_inertial_jacobian_does_not_use_directional_sweeps(monkeypatch):
     model = _model("heterogeneous", scaled=True)
-    q, v, _, _ = _inputs(model)
-    acceleration = jnp.linspace(-0.03, 0.04, v.size)
+    q, qd, _, _ = _inputs(model)
+    acceleration = jnp.linspace(-0.03, 0.04, qd.size)
     jax.clear_caches()
 
     def forbidden(*args, **kwargs):
@@ -178,13 +178,13 @@ def test_explicit_inertial_jacobian_does_not_use_directional_sweeps(monkeypatch)
     monkeypatch.setattr(GVS, "_recursive_dynamics_state_pushforward", forbidden)
     monkeypatch.setattr(GVS, "_inertial_force_state_pushforward", forbidden)
     monkeypatch.setattr(SoftRobot, "_inertial_force_jacobians", forbidden)
-    actual = model._inertial_force_jacobians(q, v, acceleration)
+    actual = model._inertial_force_jacobians(q, qd, acceleration)
 
     def effort(position, velocity):
         mass, bias, gravity = model._assemble_dynamics_terms(position, velocity)
         return mass @ acceleration + bias + gravity
 
-    _assert_tree(actual, jax.jacfwd(effort, argnums=(0, 1))(q, v))
+    _assert_tree(actual, jax.jacfwd(effort, argnums=(0, 1))(q, qd))
     jax.clear_caches()
 
 
@@ -219,8 +219,8 @@ def test_forward_dynamics_jacobians_include_inputs_and_passive_forces(kind):
 @pytest.mark.parametrize("operation", ["terms", "forward", "inverse"])
 def test_custom_state_jvp_and_vjp_use_the_recurrence(operation, monkeypatch):
     model = _model()
-    q, qd, dq, dv = _inputs(model)
-    y, dy = model.pack_state(q, qd), jnp.concatenate((dq, dv))
+    q, qd, dq, dqd = _inputs(model)
+    y, dy = model.pack_state(q, qd), jnp.concatenate((dq, dqd))
     u = jnp.full((model.num_actuators,), 0.02)
     force = jnp.full_like(qd, 0.01)
     if operation == "terms":
@@ -270,7 +270,7 @@ def test_custom_state_jvp_and_vjp_use_the_recurrence(operation, monkeypatch):
 @pytest.mark.usefixtures("analytical_derivatives")
 def test_model_parameter_and_floating_state_directions_match_autodiff(monkeypatch):
     model = _model()
-    q, qd, dq, dv = _inputs(model)
+    q, qd, dq, dqd = _inputs(model)
     rho = model.params.link.density
 
     def parameterized(density, position, velocity, public):
@@ -278,7 +278,7 @@ def test_model_parameter_and_floating_state_directions_match_autodiff(monkeypatc
         fn = updated.dynamics_terms if public else updated._assemble_dynamics_terms
         return fn(position, velocity)
 
-    primals, tangents = (rho, q, qd), (0.01 * rho, dq, dv)
+    primals, tangents = (rho, q, qd), (0.01 * rho, dq, dqd)
     _assert_tree(
         jax.jvp(lambda *x: parameterized(*x, True), primals, tangents),
         jax.jvp(lambda *x: parameterized(*x, False), primals, tangents),
@@ -290,22 +290,22 @@ def test_model_parameter_and_floating_state_directions_match_autodiff(monkeypatc
         raise AssertionError("Floating state directions used the inertia AD fallback")
 
     monkeypatch.setattr(_dynamics, "ad_terms_jvp", forbidden)
-    q, qd, dq, dv = _inputs(floating)
+    q, qd, dq, dqd = _inputs(floating)
     _assert_tree(
-        jax.jvp(floating.dynamics_terms, (q, qd), (dq, dv)),
-        jax.jvp(floating._assemble_dynamics_terms, (q, qd), (dq, dv)),
+        jax.jvp(floating.dynamics_terms, (q, qd), (dq, dqd)),
+        jax.jvp(floating._assemble_dynamics_terms, (q, qd), (dq, dqd)),
     )
     jax.clear_caches()
 
 
 def test_default_mode_optional_inputs_and_float32():
     model = _model()
-    q, qd, dq, dv = _inputs(model)
+    q, qd, dq, dqd = _inputs(model)
     y = model.pack_state(q, qd)
     with custom_jvp_mode(False):
         _assert_tree(
-            jax.jvp(model.dynamics_terms, (q, qd), (dq, dv)),
-            jax.jvp(model._assemble_dynamics_terms, (q, qd), (dq, dv)),
+            jax.jvp(model.dynamics_terms, (q, qd), (dq, dqd)),
+            jax.jvp(model._assemble_dynamics_terms, (q, qd), (dq, dqd)),
         )
     reference = jax.jacfwd(lambda state: model._forward_dynamics(0.0, state))(y)
     _assert_tree(model.forward_dynamics_state_jacobian(0.0, y), reference)
@@ -318,9 +318,9 @@ def test_default_mode_optional_inputs_and_float32():
         model,
     )
     actual = single._dynamics_terms_with_state_pushforward(
-        *(x.astype(jnp.float32) for x in (q, qd, dq, dv))
+        *(x.astype(jnp.float32) for x in (q, qd, dq, dqd))
     )
-    expected = model._dynamics_terms_with_state_pushforward(q, qd, dq, dv)
+    expected = model._dynamics_terms_with_state_pushforward(q, qd, dq, dqd)
     for value in actual:
         assert value.dtype == jnp.float32
     _assert_tree(actual, expected, rtol=2e-4, atol=2e-6)
@@ -365,9 +365,9 @@ def test_constant_basis_state_derivatives_match_pcs():
 @pytest.mark.usefixtures("analytical_derivatives")
 def test_state_rules_support_second_derivatives():
     model = _model()
-    q, qd, dq, dv = _inputs(model)
+    q, qd, dq, dqd = _inputs(model)
     y = model.pack_state(q, qd)
-    direction = jnp.concatenate((dq, dv))
+    direction = jnp.concatenate((dq, dqd))
 
     def loss(state, public):
         position, velocity = jnp.split(state, 2)

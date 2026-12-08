@@ -19,18 +19,18 @@ jax.config.update("jax_enable_x64", True)
 def test_constant_basis_fast_path_matches_zero_basis_rates():
     basis = jnp.eye(6) * 0.2
     q = jnp.linspace(-0.1, 0.15, 6)
-    v = jnp.linspace(0.05, -0.08, 6)
+    qd = jnp.linspace(0.05, -0.08, 6)
     a = jnp.linspace(-0.03, 0.02, 6)
     reference = jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
     omega = basis @ q + reference
     eps = 1e-8
     expected = motion_subspace_with_derivatives(
-        1.0 * (basis @ q + reference), 1.0 * basis, v, a, eps=eps
+        1.0 * (basis @ q + reference), 1.0 * basis, qd, a, eps=eps
     )
     actual = motion_subspace_with_derivatives(
         omega,
         basis,
-        v,
+        qd,
         a,
         eps=eps,
         basis_dot=jnp.zeros_like(basis),
@@ -58,7 +58,7 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
     b2 = jnp.cos(jnp.arange(6 * dofs).reshape(6, dofs) * 0.3)
     reference = jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
     q = scale * jnp.linspace(-0.2, 0.3, dofs)
-    v = jnp.linspace(0.1, -0.2, dofs)
+    qd = jnp.linspace(0.1, -0.2, dofs)
     a = jnp.linspace(-0.15, 0.12, dofs)
     wrench = jnp.linspace(-0.3, 0.5, 6)
     coefficient = jnp.sqrt(3.0) * 0.2**2 / 12
@@ -74,19 +74,19 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
         return se3.left_jacobian(increment(position), eps=1e-8) @ basis(position)
 
     def acceleration(position):
-        return subspace(position) @ a + jax.jvp(subspace, (position,), (v,))[1] @ v
+        return subspace(position) @ a + jax.jvp(subspace, (position,), (qd,))[1] @ qd
 
     omega, z = increment(q), basis(q)
-    zd = jax.jvp(basis, (q,), (v,))[1]
+    zd = jax.jvp(basis, (q,), (qd,))[1]
     zdd = jax.jvp(basis, (q,), (a,))[1]
     g, s, sd, r, acceleration_q = motion_subspace_with_derivatives(
-        omega, z, v, a, eps=1e-8, basis_dot=zd, basis_acceleration=zdd
+        omega, z, qd, a, eps=1e-8, basis_dot=zd, basis_acceleration=zdd
     )
     for actual, expected in (
         (g, se3.exp(omega, eps=1e-8)),
         (s, subspace(q)),
-        (sd, jax.jvp(subspace, (q,), (v,))[1]),
-        (r, jax.jacfwd(lambda x: subspace(x) @ v)(q)),
+        (sd, jax.jvp(subspace, (q,), (qd,))[1]),
+        (r, jax.jacfwd(lambda x: subspace(x) @ qd)(q)),
         (acceleration_q, jax.jacfwd(acceleration)(q)),
         (
             motion_subspace_wrench_jacobian(
@@ -96,11 +96,11 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
         ),
     ):
         assert_allclose(actual, expected, rtol=1e-8, atol=2e-10)
-    directions = jnp.stack((v, a), axis=1)
+    directions = jnp.stack((qd, a), axis=1)
     contracted = motion_subspace_with_derivatives(
         omega,
         z,
-        v,
+        qd,
         a,
         eps=1e-8,
         basis_dot=zd,
@@ -312,7 +312,7 @@ def test_motion_subspace_derivatives_preserve_precision_near_series_cutoffs(
         )
 
     with jax.enable_x64(x64_enabled):
-        h, b, ref, v, a, force, seeds = (
+        h, b, ref, qd, a, force, seeds = (
             jnp.asarray(value, dtype=dtype)
             for value in (
                 H,
@@ -327,10 +327,10 @@ def test_motion_subspace_derivatives_preserve_precision_near_series_cutoffs(
 
         def actual_outputs(q):
             full = motion_subspace_with_derivatives(
-                h * (b @ q + ref), h * b, v, a, eps=eps
+                h * (b @ q + ref), h * b, qd, a, eps=eps
             )
             contracted = motion_subspace_with_derivatives(
-                h * (b @ q + ref), h * b, v, a, eps=eps, q_directions=seeds
+                h * (b @ q + ref), h * b, qd, a, eps=eps, q_directions=seeds
             )
             return (
                 *full,

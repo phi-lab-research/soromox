@@ -156,10 +156,10 @@ def _build_model(
 def _inputs(model):
     """Return nonzero state, controls, and external effort."""
     q = jnp.linspace(-0.025, 0.035, model.num_coordinates)
-    v = jnp.linspace(0.04, -0.03, model.num_velocities)
+    qd = jnp.linspace(0.04, -0.03, model.num_velocities)
     u = jnp.linspace(0.03, 0.06, model.num_actuators)
-    external = jnp.linspace(-0.01, 0.015, v.size)
-    return q, v, u, external
+    external = jnp.linspace(-0.01, 0.015, qd.size)
+    return q, qd, u, external
 
 
 def assert_tree(actual, expected, rtol=1e-8, atol=1e-9):
@@ -170,7 +170,7 @@ def assert_tree(actual, expected, rtol=1e-8, atol=1e-9):
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
 def test_public_force_jacobians_bypass_component_rules_in_ad_mode(family, monkeypatch):
     model = _build_model(family, "impedance", segments=1)
-    q, v, u, _ = _inputs(model)
+    q, qd, u, _ = _inputs(model)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("AD mode called an analytical component rule")
@@ -180,11 +180,11 @@ def test_public_force_jacobians_bypass_component_rules_in_ad_mode(family, monkey
     monkeypatch.setattr(type(model), "_intrinsic_stiffness_and_damping", forbidden)
     with custom_jvp_mode(False):
         expected_actuation = jax.jacfwd(
-            lambda q, v, u: model._actuation_force(q, u, v), argnums=(0, 1, 2)
-        )(q, v, u)
-        expected_passive = jax.jacfwd(model.passive_force, argnums=(0, 1))(q, v)
-        assert_tree(model.actuation_force_jacobians(q, v, u), expected_actuation)
-        assert_tree(model.passive_force_jacobians(q, v), expected_passive)
+            lambda q, qd, u: model._actuation_force(q, u, qd), argnums=(0, 1, 2)
+        )(q, qd, u)
+        expected_passive = jax.jacfwd(model.passive_force, argnums=(0, 1))(q, qd)
+        assert_tree(model.actuation_force_jacobians(q, qd, u), expected_actuation)
+        assert_tree(model.passive_force_jacobians(q, qd), expected_passive)
     jax.clear_caches()
 
 
@@ -192,16 +192,16 @@ def test_public_force_jacobians_bypass_component_rules_in_ad_mode(family, monkey
 @pytest.mark.parametrize("kind", ["identity", "threadlike", "impedance", "mixed"])
 def test_component_force_jacobians_match_primal_autodiff(family, kind, monkeypatch):
     model = _build_model(family, kind, varying=family == "gvs", scaled=True)
-    q, v, u, _ = _inputs(model)
+    q, qd, u, _ = _inputs(model)
     with custom_jvp_mode(False):
         expected = jax.jit(
             jax.jacfwd(
-                lambda q, v, u: (
-                    model._actuation_force(q, u, v) - model.passive_force(q, v)
+                lambda q, qd, u: (
+                    model._actuation_force(q, u, qd) - model.passive_force(q, qd)
                 ),
                 argnums=(0, 1, 2),
             )
-        )(q, v, u)
+        )(q, qd, u)
     calls = [0, 0]
     actuator_ad, passive_ad = Actuator.force_jacobians, PassiveElement.force_jacobians
 
@@ -215,7 +215,9 @@ def test_component_force_jacobians_match_primal_autodiff(family, kind, monkeypat
 
     monkeypatch.setattr(Actuator, "force_jacobians", actuator_fallback)
     monkeypatch.setattr(PassiveElement, "force_jacobians", passive_fallback)
-    actual = jax.jit(lambda q, v, u: model._applied_force_jacobians(q, v, u))(q, v, u)
+    actual = jax.jit(lambda q, qd, u: model._applied_force_jacobians(q, qd, u))(
+        q, qd, u
+    )
     assert_tree(actual, expected)
     assert calls == ([2, 1] if kind == "mixed" else [0, 0])
     jax.clear_caches()
@@ -250,8 +252,8 @@ def test_fixed_routing_hessians_match_geometry_derivatives(family, scaled):
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
 def test_full_dynamics_jacobians_with_mixed_laws(family):
     model = _build_model(family, "mixed", segments=1)
-    q, v, u, external = _inputs(model)
-    y = model.pack_state(q, v)
+    q, qd, u, external = _inputs(model)
+    y = model.pack_state(q, qd)
     with custom_jvp_mode(False):
         expected = jax.jit(
             jax.jacfwd(
@@ -289,23 +291,23 @@ def test_material_hook_does_not_assume_subclass_force_laws():
         structure=PCSStructure(num_gauss_points=5),
         backend="jax",
     )
-    q, v, u, _ = _inputs(model)
+    q, qd, u, _ = _inputs(model)
     assert model._intrinsic_stiffness_and_damping() is None
     expected = jax.jacfwd(
-        lambda q, v, u: model._actuation_force(q, u, v) - model.passive_force(q, v),
+        lambda q, qd, u: model._actuation_force(q, u, qd) - model.passive_force(q, qd),
         argnums=(0, 1, 2),
-    )(q, v, u)
-    assert_tree(model._applied_force_jacobians(q, v, u), expected)
+    )(q, qd, u)
+    assert_tree(model._applied_force_jacobians(q, qd, u), expected)
     jax.clear_caches()
 
 
 def test_empty_component_collections():
     model = _build_model("pcs", "empty", segments=1)
-    q, v, u, _ = _inputs(model)
-    dq, dv, du = model._applied_force_jacobians(q, v, u)
+    q, qd, u, _ = _inputs(model)
+    dq, dqd, du = model._applied_force_jacobians(q, qd, u)
     assert_allclose(dq, -model.K_active)
-    assert_allclose(dv, -model.D_active)
-    assert du.shape == (v.size, 0)
+    assert_allclose(dqd, -model.D_active)
+    assert du.shape == (qd.size, 0)
 
 
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
@@ -314,12 +316,12 @@ def test_component_force_jacobians_preserve_float32(family):
     model = jax.tree.map(
         lambda x: x.astype(jnp.float32) if eqx.is_inexact_array(x) else x, model
     )
-    q, v, u, _ = (x.astype(jnp.float32) for x in _inputs(model))
-    actual = model._applied_force_jacobians(q, v, u)
+    q, qd, u, _ = (x.astype(jnp.float32) for x in _inputs(model))
+    actual = model._applied_force_jacobians(q, qd, u)
     expected = jax.jacfwd(
-        lambda q, v, u: model._actuation_force(q, u, v) - model.passive_force(q, v),
+        lambda q, qd, u: model._actuation_force(q, u, qd) - model.passive_force(q, qd),
         argnums=(0, 1, 2),
-    )(q, v, u)
+    )(q, qd, u)
     assert all(x.dtype == jnp.float32 for x in actual)
     assert_tree(actual, expected, rtol=2e-5, atol=2e-7)
     jax.clear_caches()
@@ -344,12 +346,12 @@ def test_host_force_override_uses_autodiff():
         structure=PCSStructure(num_gauss_points=5),
         backend="jax",
     )
-    q, v, u, _ = _inputs(model)
+    q, qd, u, _ = _inputs(model)
     expected = jax.jacfwd(
-        lambda q, v, u: model._actuation_force(q, u, v), argnums=(0, 1, 2)
-    )(q, v, u)
-    assert_tree(model.actuation_force_jacobians(q, v, u), expected)
-    assert_tree(model.actuation_force_derivative_u(q, u, v), expected[2])
+        lambda q, qd, u: model._actuation_force(q, u, qd), argnums=(0, 1, 2)
+    )(q, qd, u)
+    assert_tree(model.actuation_force_jacobians(q, qd, u), expected)
+    assert_tree(model.actuation_force_derivative_u(q, u, qd), expected[2])
     jax.clear_caches()
 
 
@@ -403,7 +405,7 @@ def test_euclidean_force_jacobians(family, moving, monkeypatch):
         passive_elements=(passive,),
         backend="jax",
     )
-    q, v, u, external = _inputs(model)
+    q, qd, u, external = _inputs(model)
     if moving:
         q = q.at[:4].set(jnp.array([0.1, -0.2, 0.15, 1.1]))
 
@@ -417,10 +419,12 @@ def test_euclidean_force_jacobians(family, moving, monkeypatch):
             jax.jacfwd(jax.jacfwd(lengths))(q),
         )
         expected = jax.jacfwd(
-            lambda q, v, u: model._actuation_force(q, u, v) - model.passive_force(q, v),
+            lambda q, qd, u: (
+                model._actuation_force(q, u, qd) - model.passive_force(q, qd)
+            ),
             argnums=(0, 1, 2),
-        )(q, v, u)
-        y = model.pack_state(q, v)
+        )(q, qd, u)
+        y = model.pack_state(q, qd)
         expected_dynamics = jax.jit(
             jax.jacfwd(lambda y: model._forward_dynamics(0.0, y, (u, external)))
         )(y)
@@ -436,14 +440,16 @@ def test_euclidean_force_jacobians(family, moving, monkeypatch):
         rtol=2e-6,
         atol=1e-8,
     )
-    assert_tree(model._applied_force_jacobians(q, v, u), expected, rtol=2e-6, atol=1e-8)
+    assert_tree(
+        model._applied_force_jacobians(q, qd, u), expected, rtol=2e-6, atol=1e-8
+    )
     assert_tree(
         model.forward_dynamics_state_jacobian(0.0, y, (u, external)),
         expected_dynamics,
         rtol=3e-6,
         atol=2e-7,
     )
-    _assert_dynamics_directions(model, q, v, u, external)
+    _assert_dynamics_directions(model, q, qd, u, external)
     jax.clear_caches()
 
 
@@ -464,10 +470,10 @@ def test_euclidean_distance_degeneracies():
     assert jnp.all(jnp.isnan(hessian))
 
 
-def _assert_dynamics_directions(model, q, v, u, external):
+def _assert_dynamics_directions(model, q, qd, u, external):
     """Compare forward/inverse products and pullbacks against the primal AD laws."""
-    y = model.pack_state(q, v)
-    acceleration = jnp.linspace(0.01, 0.03, v.size)
+    y = model.pack_state(q, qd)
+    acceleration = jnp.linspace(0.01, 0.03, qd.size)
 
     def evaluate(y, u, external, acceleration):
         def forward(y, u, f):
@@ -488,7 +494,7 @@ def _assert_dynamics_directions(model, q, v, u, external):
             jnp.full_like(velocity, 0.02)
         )
         velocity_only = jax.jvp(
-            lambda v: inverse(position, v, acceleration),
+            lambda qd: inverse(position, qd, acceleration),
             (velocity,),
             (inverse_directions[1],),
         )[1]
@@ -517,7 +523,7 @@ def test_directional_dynamics_share_component_dispatch(
     family, floating, kind, monkeypatch
 ):
     model = _build_model(family, kind, segments=1, floating=floating)
-    q, v, u, external = _inputs(model)
+    q, qd, u, external = _inputs(model)
     if floating:
         q = q.at[:4].set(jnp.array([0.1, -0.2, 0.15, 1.1]))
     from soromox.systems import SoftRobot
@@ -551,6 +557,6 @@ def test_directional_dynamics_share_component_dispatch(
     monkeypatch.setattr(SoftRobot, "passive_force_jacobians", passive)
     monkeypatch.setattr(Actuator, "force_jacobians", fallback_actuator)
     monkeypatch.setattr(PassiveElement, "force_jacobians", fallback_passive)
-    _assert_dynamics_directions(model, q, v, u, external)
+    _assert_dynamics_directions(model, q, qd, u, external)
     assert all(calls)
     jax.clear_caches()

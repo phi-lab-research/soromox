@@ -2951,10 +2951,10 @@ class PCS(SoftRobot):
         return C_full
 
     def _assemble_floating_dynamics_terms(
-        self, q: Array, v: Array
+        self, q: Array, qd: Array
     ) -> tuple[Array, Array, Array]:
         """Use the augmented chain assembly for floating-base matrix queries."""
-        return self._assemble_dynamics_terms(q, v)
+        return self._assemble_dynamics_terms(q, qd)
 
     @eqx.filter_jit
     def coriolis_matrix(self, q: Array, qd: Array) -> Array:
@@ -4776,7 +4776,7 @@ class PCS(SoftRobot):
             t: Current integration time. PCS dynamics are autonomous, so the
                 value is accepted for solver compatibility but is not otherwise
                 used.
-            y: State ``[q, v, auxiliary]`` with shape ``(state_size,)``.
+            y: State ``[q, qd, auxiliary]`` with shape ``(state_size,)``.
             actuation_args: Optional tuple containing the actuation input ``u``
                 and, optionally, an external generalized force ``tau_ext``. A
                 one-element tuple is interpreted as ``(u,)`` and a two-element
@@ -5576,13 +5576,13 @@ class PCS(SoftRobot):
             + steps.reshape(-1, 1) * references[segment]
         )
         operators = vmap(
-            lambda w, b, v, a: _inertia_derivatives.local_operators(
+            lambda w, b, qd, a: _inertia_derivatives.local_operators(
                 w,
                 b,
                 jnp.zeros_like(b),
                 jnp.zeros_like(b),
                 0.0,
-                v,
+                qd,
                 a,
                 eps=self.global_eps,
                 tangent_eps=self.tangent_eps,
@@ -5844,7 +5844,7 @@ class PCS(SoftRobot):
                 return mass @ qdd + convective + gravity
 
             return vmap(
-                lambda dq, dv: jvp(inertial_force, (q, qd), (dq, dv))[1],
+                lambda dq, dqd: jvp(inertial_force, (q, qd), (dq, dqd))[1],
                 in_axes=(1, 1),
                 out_axes=1,
             )(q_directions, qd_directions)

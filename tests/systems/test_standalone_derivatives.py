@@ -64,13 +64,13 @@ def _model(family, floating, kind):
     return model.update_link_params(tip_inertia=(0.001 * transform.T @ transform)[None])
 
 
-def _queries(model, q, v, u):
+def _queries(model, q, qd, u):
     return (
         model.inertia_matrix(q),
         model.gravitational_force(q),
-        model.actuation_force(q, u, v),
+        model.actuation_force(q, u, qd),
         model.elastic_force(q),
-        model.passive_force(q, v),
+        model.passive_force(q, qd),
         model.potential_force(q),
     )
 
@@ -80,22 +80,22 @@ def _queries(model, q, v, u):
 @pytest.mark.parametrize("kind", ["material", "euclidean", "mixed"])
 def test_standalone_products_matrices_and_dispatch(family, floating, kind, monkeypatch):
     model = _model(family, floating, kind)
-    q, v, u, _ = _inputs(model)
+    q, qd, u, _ = _inputs(model)
     if floating:
         q = q.at[:4].set(jnp.array([0.1, -0.2, 0.15, 1.1]))
-    inputs = (q, v, u)
+    inputs = (q, qd, u)
     directions = tuple(jnp.full_like(x, 0.01) for x in inputs)
 
-    def evaluate(q, v, u):
-        def fn(q, v, u):
-            return _queries(model, q, v, u)
+    def evaluate(q, qd, u):
+        def fn(q, qd, u):
+            return _queries(model, q, qd, u)
 
-        primal, direction = jax.jvp(fn, (q, v, u), directions)
-        pullback = jax.vjp(fn, q, v, u)[1](jax.tree.map(jnp.ones_like, primal))
-        matrices = jax.jacfwd(fn, argnums=(0, 1, 2))(q, v, u)
+        primal, direction = jax.jvp(fn, (q, qd, u), directions)
+        pullback = jax.vjp(fn, q, qd, u)[1](jax.tree.map(jnp.ones_like, primal))
+        matrices = jax.jacfwd(fn, argnums=(0, 1, 2))(q, qd, u)
         helpers = (
             model.elastic_force_derivative_q(q),
-            model.damping_force_derivatives(q, v),
+            model.damping_force_derivatives(q, qd),
         )
         return primal, direction, pullback, matrices, helpers
 
@@ -139,7 +139,7 @@ def test_standalone_products_matrices_and_dispatch(family, floating, kind, monke
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
 def test_standalone_mixed_parameter_directions_use_ad(family, monkeypatch):
     model = _model(family, True, "material")
-    q, v, u, _ = _inputs(model)
+    q, qd, u, _ = _inputs(model)
     q = q.at[:4].set(jnp.array([0.1, -0.2, 0.15, 1.1]))
 
     def parameterized(scale, q, u):
@@ -147,7 +147,7 @@ def test_standalone_mixed_parameter_directions_use_ad(family, monkeypatch):
             density=scale * model.params.link.density,
             stiffness=scale * model.params.link.stiffness,
         )
-        return _queries(updated, q, v, u)
+        return _queries(updated, q, qd, u)
 
     def evaluate(scale, q, u):
         return jax.jvp(
@@ -211,13 +211,13 @@ def test_damping_derivatives_preserve_float32_with_large_stiffness(
     model = jax.tree.map(
         lambda x: x.astype(jnp.float32) if eqx.is_inexact_array(x) else x, model
     )
-    q, v, _, _ = (x.astype(jnp.float32) for x in _inputs(model))
+    q, qd, _, _ = (x.astype(jnp.float32) for x in _inputs(model))
     q = q.at[:4].set(jnp.array([0.1, -0.2, 0.15, 1.1], dtype=jnp.float32))
-    v = 100 * v
+    qd = 100 * qd
     with custom_jvp_mode(False):
         expected = jax.jit(
-            jax.jacfwd(lambda q, v: model.damping_matrix(q) @ v, argnums=(0, 1))
-        )(q, v)
+            jax.jacfwd(lambda q, qd: model.damping_matrix(q) @ qd, argnums=(0, 1))
+        )(q, qd)
     jax.clear_caches()
 
     def forbidden(*args, **kwargs):
@@ -225,7 +225,7 @@ def test_damping_derivatives_preserve_float32_with_large_stiffness(
 
     monkeypatch.setattr(PassiveElement, "damping_force_jacobians", forbidden)
     with custom_jvp_mode(True):
-        actual = model.damping_force_derivatives(q, v)
+        actual = model.damping_force_derivatives(q, qd)
     assert all(x.dtype == jnp.float32 for x in actual)
     assert jnp.max(jnp.abs(expected[0])) > 1e-7
     assert_tree(actual, expected, rtol=3e-5, atol=1e-8)
@@ -235,7 +235,7 @@ def test_damping_derivatives_preserve_float32_with_large_stiffness(
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
 def test_disabled_mode_skips_standalone_analytical_rules(family, monkeypatch):
     model = _model(family, False, "material")
-    q, v, u, _ = _inputs(model)
+    q, qd, u, _ = _inputs(model)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("Disabled mode entered an analytical rule")
@@ -247,6 +247,6 @@ def test_disabled_mode_skips_standalone_analytical_rules(family, monkeypatch):
     monkeypatch.setattr(SoftRobot, "passive_force_jacobians", forbidden)
     jax.clear_caches()
     with custom_jvp_mode(False):
-        actual = jax.jit(jax.jacfwd(lambda q: _queries(model, q, v, u)))(q)
+        actual = jax.jit(jax.jacfwd(lambda q: _queries(model, q, qd, u)))(q)
     assert all(jnp.all(jnp.isfinite(x)) for x in jax.tree.leaves(actual))
     jax.clear_caches()

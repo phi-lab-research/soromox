@@ -122,18 +122,18 @@ def _prepare(model: GVS, q: Array, qd: Array):
     if model.floating_base:
         q = model.normalize_configuration(q)
         _, internal_q = model.split_configuration(q)
-        _, internal_v = model.split_velocity(qd)
+        _, internal_qd = model.split_velocity(qd)
         base_j, base_bias, base_v, base_g = model._floating_base_body_kinematics(q, qd)
         base_j = jnp.pad(base_j, ((0, 0), (0, model.num_internal_dofs)))
         base_pose = model.base_transform_from_configuration(q)
     else:
-        internal_q, internal_v = q, qd
+        internal_q, internal_qd = q, qd
         base_j = jnp.zeros((6, n), dtype=q.dtype)
         base_bias = base_v = jnp.zeros(6, dtype=q.dtype)
         base_g = se3.adjoint_inverse(model.g0) @ model.g
         base_pose = model.g0
     qb = model._min_size_gathered(internal_q)
-    vb = model._min_size_gathered(internal_v)
+    vb = model._min_size_gathered(internal_qd)
 
     def joint(i):
         """Evaluate a joint in its child body frame.

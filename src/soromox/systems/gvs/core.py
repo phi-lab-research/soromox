@@ -6122,7 +6122,7 @@ class GVS(SoftRobot):
         )
 
     def _recursive_state_pushforward_nodes(
-        self, q: Array, qd: Array, dq: Array, dv: Array
+        self, q: Array, qd: Array, dq: Array, dqd: Array
     ):
         """Prepare body-frame node operators and their state directions.
 
@@ -6130,14 +6130,16 @@ class GVS(SoftRobot):
             q: Configuration, shape ``(num_coordinates,)``.
             qd: Generalized velocity, shape ``(num_velocities,)``.
             dq: Configuration direction, shape ``(num_coordinates,)``.
-            dv: Velocity direction, shape ``(num_velocities,)``.
+            dqd: Velocity direction, shape ``(num_velocities,)``.
 
         Returns:
             Eight stacked operator arrays, node coordinate indices of shape
             ``(nodes, max_dof)``, and distributed/tip spatial inertias. Nodes
             follow the joint/cell traversal used by the primal dynamics.
         """
-        qb, vb, dqb, dvb = (self._min_size_gathered(value) for value in (q, qd, dq, dv))
+        qb, vb, dqb, dvb = (
+            self._min_size_gathered(value) for value in (q, qd, dq, dqd)
+        )
         ji, ci, ck, order, indices, inertias = _gvs_dynamics._node_layout(self, q.dtype)
 
         def body_terms(local):
@@ -6197,7 +6199,7 @@ class GVS(SoftRobot):
         q: Array,
         qd: Array,
         dq: Array,
-        dv: Array,
+        dqd: Array,
         qdd: Array | None = None,
     ) -> tuple[Array, Array]:
         """Propagate motion directions forward and wrench directions backward.
@@ -6208,7 +6210,7 @@ class GVS(SoftRobot):
             q: Configuration, shape ``(num_coordinates,)``.
             qd: Generalized velocity, shape ``(num_velocities,)``.
             dq: Configuration direction, shape ``(num_coordinates,)``.
-            dv: Velocity direction, shape ``(num_velocities,)``.
+            dqd: Velocity direction, shape ``(num_velocities,)``.
             qdd: Optional fixed acceleration, shape ``(num_velocities,)``.
 
         Returns:
@@ -6218,7 +6220,7 @@ class GVS(SoftRobot):
             shape ``(nv, 1)`` and contain total inertial effort.
         """
         local, indices, inertias = self._recursive_state_pushforward_nodes(
-            q, qd, dq, dv
+            q, qd, dq, dqd
         )
         n = self.num_velocities
         vector_zero = jnp.zeros(6, dtype=q.dtype)
@@ -6397,7 +6399,7 @@ class GVS(SoftRobot):
                 self, q, qd, qdd, q_directions, qd_directions
             )
 
-        def direction(dq, dv):
+        def direction(dq, dqd):
             if not self._supports_analytical_inertia():
 
                 def effort(position, velocity):
@@ -6406,8 +6408,8 @@ class GVS(SoftRobot):
                     )
                     return mass @ qdd + bias + gravity
 
-                return jax.jvp(effort, (q, qd), (dq, dv))[1]
-            return self._recursive_dynamics_state_pushforward(q, qd, dq, dv, qdd)[1][
+                return jax.jvp(effort, (q, qd), (dq, dqd))[1]
+            return self._recursive_dynamics_state_pushforward(q, qd, dq, dqd, qdd)[1][
                 :, 0
             ]
 
@@ -6449,22 +6451,22 @@ class GVS(SoftRobot):
             Padding uses the out-of-range index ``num_velocities``.
         """
         _, internal_q = self.split_configuration(q)
-        _, internal_v = self.split_velocity(qd)
+        _, internal_qd = self.split_velocity(qd)
         _, internal_a = self.split_velocity(qdd)
         qb, vb, ab = (
             self._min_size_gathered(value)
-            for value in (internal_q, internal_v, internal_a)
+            for value in (internal_q, internal_qd, internal_a)
         )
         ji, ci, ck, order, indices, inertias = _gvs_dynamics._node_layout(self, q.dtype)
 
-        def operators(omega, basis, b1, b2, coefficient, v, a):
+        def operators(omega, basis, b1, b2, coefficient, qd, a):
             return _inertia_derivatives.local_operators(
                 omega,
                 basis,
                 b1,
                 b2,
                 coefficient,
-                v,
+                qd,
                 a,
                 eps=self.global_eps,
                 tangent_eps=self.tangent_eps,

@@ -99,25 +99,25 @@ def test_pack_and_split_helpers_broadcast_leading_axes() -> None:
         ]
     )
     q = robot.pack_configuration(q_internal, base_pose=jnp.array([0.2, 0.3, -0.1]))
-    v = robot.pack_velocity(
+    qd = robot.pack_velocity(
         jnp.zeros((robot.num_internal_dofs,)),
         base_velocity=jnp.array([[0.1, -0.2, 0.3], [-0.1, 0.2, -0.3]]),
     )
-    y = robot.pack_state(q, v)
+    y = robot.pack_state(q, qd)
 
     q_base, q_internal_actual = robot.split_configuration(q)
-    v_base, qd_internal_actual = robot.split_velocity(v)
+    qd_base, qd_internal_actual = robot.split_velocity(qd)
     q_actual, v_actual, auxiliary = robot.split_state(y)
     assert q_base is not None
-    assert v_base is not None
+    assert qd_base is not None
     assert q.shape == (2, robot.num_coordinates)
-    assert v.shape == (2, robot.num_velocities)
+    assert qd.shape == (2, robot.num_velocities)
     assert y.shape == (2, robot.state_size)
     assert_allclose(q_base, jnp.broadcast_to(jnp.array([0.2, 0.3, -0.1]), (2, 3)))
     assert_allclose(q_internal_actual, q_internal)
     assert_allclose(qd_internal_actual, 0.0)
     assert_allclose(q_actual, q)
-    assert_allclose(v_actual, v)
+    assert_allclose(v_actual, qd)
     assert auxiliary.shape == (2, 0)
 
 
@@ -161,15 +161,15 @@ def test_configuration_derivative_matches_retraction_tangent() -> None:
         jnp.linspace(-0.02, 0.03, robot.num_internal_dofs),
         base_pose=jnp.array([0.2, -0.1, 0.3, 0.9, 0.1, -0.2, 0.4]),
     )
-    v = robot.pack_velocity(
+    qd = robot.pack_velocity(
         jnp.linspace(0.03, -0.02, robot.num_internal_dofs),
         base_velocity=jnp.array([0.2, -0.1, 0.3, 0.4, -0.2, 0.1]),
     )
     epsilon = 1.0e-6
-    finite_difference = (robot.retract_configuration(q, epsilon * v) - q) / epsilon
+    finite_difference = (robot.retract_configuration(q, epsilon * qd) - q) / epsilon
     assert_allclose(
         finite_difference,
-        robot.configuration_derivative(q, v),
+        robot.configuration_derivative(q, qd),
         rtol=2.0e-6,
         atol=2.0e-7,
     )
@@ -180,14 +180,14 @@ def test_fixed_mount_update_and_public_state_projection() -> None:
     q_internal = jnp.zeros((floating.num_internal_dofs,))
     base_pose = jnp.array([0.0, 0.0, 0.0, 1.0, 0.2, -0.1, 0.3])
     q = floating.pack_configuration(q_internal, base_pose=base_pose)
-    v = floating.pack_velocity(jnp.zeros((floating.num_internal_dofs,)))
-    y = floating.pack_state(q.at[:4].multiply(1.8), v)
+    qd = floating.pack_velocity(jnp.zeros((floating.num_internal_dofs,)))
+    y = floating.pack_state(q.at[:4].multiply(1.8), qd)
 
     projected = floating.project_state(y)
     projected_q, projected_v, projected_auxiliary = floating.split_state(projected)
     assert_allclose(jnp.linalg.norm(projected_q[:4]), 1.0)
     assert_allclose(projected_q[4:], q[4:])
-    assert_allclose(projected_v, v)
+    assert_allclose(projected_v, qd)
     assert projected_auxiliary.shape == (0,)
     assert_allclose(floating.base_transform_from_configuration(q)[:3, 3], base_pose[4:])
 
@@ -240,39 +240,44 @@ def test_required_effort_and_shared_derivative_composition(factory, floating_bas
     q = robot.pack_configuration(
         jnp.linspace(-0.02, 0.03, robot.num_internal_dofs), base_pose=base_pose
     )
-    v = jnp.linspace(-0.02, 0.04, robot.num_velocities)
+    qd = jnp.linspace(-0.02, 0.04, robot.num_velocities)
     a = jnp.linspace(0.01, 0.03, robot.num_velocities)
-    dq, dv, da = jnp.full_like(q, 0.01), jnp.full_like(v, 0.02), jnp.full_like(a, 0.03)
-    effort = robot.inverse_dynamics(q, v, a)
-    assert_allclose(
-        robot.passive_force(q, v), robot.elastic_force(q) + robot.damping_matrix(q) @ v
+    dq, dqd, da = (
+        jnp.full_like(q, 0.01),
+        jnp.full_like(qd, 0.02),
+        jnp.full_like(a, 0.03),
     )
-    y = robot.pack_state(q, v)
+    effort = robot.inverse_dynamics(q, qd, a)
+    assert_allclose(
+        robot.passive_force(q, qd),
+        robot.elastic_force(q) + robot.damping_matrix(q) @ qd,
+    )
+    y = robot.pack_state(q, qd)
     result = robot.forward_dynamics(0.0, y, (jnp.zeros(robot.num_actuators), effort))
     assert_allclose(robot.split_state(result)[1], a, rtol=1e-6, atol=1e-8)
     expected = jax.jit(
-        lambda q, v, a: jax.jvp(robot._inverse_dynamics, (q, v, a), (dq, dv, da))
-    )(q, v, a)
+        lambda q, qd, a: jax.jvp(robot._inverse_dynamics, (q, qd, a), (dq, dqd, da))
+    )(q, qd, a)
     actual = jax.jit(
-        lambda q, v, a: jax.jvp(robot.inverse_dynamics, (q, v, a), (dq, dv, da))
-    )(q, v, a)
+        lambda q, qd, a: jax.jvp(robot.inverse_dynamics, (q, qd, a), (dq, dqd, da))
+    )(q, qd, a)
     shared = eqx.filter_jit(_dynamics.inverse_dynamics_jvp)(
-        (robot, q, v, a), (jax.tree.map(lambda _: None, robot), dq, dv, da)
+        (robot, q, qd, a), (jax.tree.map(lambda _: None, robot), dq, dqd, da)
     )
     for candidate in (actual, shared):
         for value, reference in zip(candidate, expected, strict=True):
             assert_allclose(value, reference, rtol=1e-6, atol=1e-8)
     cotangent = jnp.linspace(0.1, 0.2, robot.num_velocities)
     actual_vjp = jax.jit(
-        lambda q, v, a: jax.vjp(robot.inverse_dynamics, q, v, a)[1](cotangent)
-    )(q, v, a)
+        lambda q, qd, a: jax.vjp(robot.inverse_dynamics, q, qd, a)[1](cotangent)
+    )(q, qd, a)
     expected_vjp = jax.jit(
-        lambda q, v, a: jax.vjp(robot._inverse_dynamics, q, v, a)[1](cotangent)
-    )(q, v, a)
+        lambda q, qd, a: jax.vjp(robot._inverse_dynamics, q, qd, a)[1](cotangent)
+    )(q, qd, a)
     for actual, expected in zip(actual_vjp, expected_vjp, strict=True):
         assert_allclose(actual, expected, rtol=1e-6, atol=1e-8)
     args = (jnp.zeros(robot.num_actuators), effort)
-    dy = robot.pack_state(dq, dv)
+    dy = robot.pack_state(dq, dqd)
     expected = eqx.filter_jit(
         lambda y: jax.jvp(lambda y: robot._forward_dynamics(0.0, y, args), (y,), (dy,))
     )(y)
@@ -321,14 +326,14 @@ def test_shared_energy_derivatives_compose(factory, floating_base, monkeypatch):
     q = robot.pack_configuration(
         jnp.linspace(-0.02, 0.03, robot.num_internal_dofs), base_pose=base_pose
     )
-    v = jnp.linspace(-0.03, 0.04, robot.num_velocities)
+    qd = jnp.linspace(-0.03, 0.04, robot.num_velocities)
     assert_allclose(
-        robot.kinetic_energy(q, v),
-        0.5 * v @ robot.inertia_matrix(q) @ v,
+        robot.kinetic_energy(q, qd),
+        0.5 * qd @ robot.inertia_matrix(q) @ qd,
         rtol=1e-6,
         atol=1e-8,
     )
-    dq, dv = jnp.full_like(q, 0.01), jnp.full_like(v, 0.02)
+    dq, dqd = jnp.full_like(q, 0.01), jnp.full_like(qd, 0.02)
     original = type(robot)._analytical_energy_jvp
 
     def forbidden(*args, **kwargs):
@@ -340,20 +345,20 @@ def test_shared_energy_derivatives_compose(factory, floating_base, monkeypatch):
         )
         for kind in ("kinetic", "gravitational", "elastic", "potential", "total"):
 
-            def fn(q, v, kind=kind):
+            def fn(q, qd, kind=kind):
                 method = getattr(robot, f"{kind}_energy")
-                return method(q, v) if kind in ("kinetic", "total") else method(q)
+                return method(q, qd) if kind in ("kinetic", "total") else method(q)
 
-            def raw(q, v, kind=kind):
-                return _energy.evaluate(robot, q, v, kind)
+            def raw(q, qd, kind=kind):
+                return _energy.evaluate(robot, q, qd, kind)
 
             def derivatives(function):
                 return jax.jit(
-                    lambda q, v: (
-                        jax.jvp(function, (q, v), (dq, dv)),
-                        jax.grad(function, argnums=(0, 1))(q, v),
+                    lambda q, qd: (
+                        jax.jvp(function, (q, qd), (dq, dqd)),
+                        jax.grad(function, argnums=(0, 1))(q, qd),
                     )
-                )(q, v)
+                )(q, qd)
 
             with custom_jvp_mode(enabled):
                 actual = derivatives(fn)
@@ -370,8 +375,8 @@ def test_energy_derivatives_avoid_execution_dispatch(factory, monkeypatch):
     """Energy values and derivatives use protected JAX equations on every backend."""
     robot = factory(floating_base=False)
     q = jnp.linspace(-0.02, 0.03, robot.num_coordinates)
-    v = jnp.linspace(-0.03, 0.04, robot.num_velocities)
-    dq, dv = jnp.ones_like(q), jnp.ones_like(v)
+    qd = jnp.linspace(-0.03, 0.04, robot.num_velocities)
+    dq, dqd = jnp.ones_like(q), jnp.ones_like(qd)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("energy derivative entered dynamics execution dispatch")
@@ -380,13 +385,13 @@ def test_energy_derivatives_avoid_execution_dispatch(factory, monkeypatch):
     for enabled in (False, True):
         with custom_jvp_mode(enabled):
             fn = jax.jit(
-                lambda q, v: (
-                    jax.jvp(robot.total_energy, (q, v), (dq, dv)),
-                    jax.grad(robot.total_energy, argnums=(0, 1))(q, v),
-                    jax.grad(lambda v: robot.kinetic_energy(q, v))(v),
+                lambda q, qd: (
+                    jax.jvp(robot.total_energy, (q, qd), (dq, dqd)),
+                    jax.grad(robot.total_energy, argnums=(0, 1))(q, qd),
+                    jax.grad(lambda qd: robot.kinetic_energy(q, qd))(qd),
                 )
             )
-            result = fn(q, v)
+            result = fn(q, qd)
         assert all(jnp.all(jnp.isfinite(x)) for x in jax.tree.leaves(result))
         jax.clear_caches()
 
@@ -394,7 +399,7 @@ def test_energy_derivatives_avoid_execution_dispatch(factory, monkeypatch):
 def test_pcs_composite_energies_use_ad_gravity(monkeypatch):
     robot = _spatial_robot(floating_base=False)
     q = jnp.linspace(-0.02, 0.03, robot.num_coordinates)
-    v = jnp.linspace(-0.03, 0.04, robot.num_velocities)
+    qd = jnp.linspace(-0.03, 0.04, robot.num_velocities)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("PCS energy requested analytical gravity")
@@ -404,7 +409,7 @@ def test_pcs_composite_energies_use_ad_gravity(monkeypatch):
 
         def fn(q, public, kind=kind):
             method = getattr(robot, f"{kind}_energy" if public else f"_{kind}_energy")
-            return method(q, v) if kind == "total" else method(q)
+            return method(q, qd) if kind == "total" else method(q)
 
         with custom_jvp_mode(True):
             actual = jax.jit(jax.grad(lambda q: fn(q, True)))(q)
@@ -479,19 +484,19 @@ def test_passive_force_override_is_shared_by_forward_and_inverse(factory, enable
     base = factory(floating_base=False)
     family = type(base)
 
-    def passive_force(self, q, v):
-        return family.passive_force(self, q, v) + 0.2 * jnp.sin(q) + 0.3 * v**3
+    def passive_force(self, q, qd):
+        return family.passive_force(self, q, qd) + 0.2 * jnp.sin(q) + 0.3 * qd**3
 
     model_type = type("CustomPassiveRobot", (family,), {"passive_force": passive_force})
     robot = factory(floating_base=False, model_type=model_type)
     q = jnp.linspace(-0.02, 0.03, robot.num_coordinates)
-    v = jnp.linspace(0.01, 0.04, robot.num_velocities)
-    a = jnp.full_like(v, 0.1)
-    y = robot.pack_state(q, v)
+    qd = jnp.linspace(0.01, 0.04, robot.num_velocities)
+    a = jnp.full_like(qd, 0.1)
+    y = robot.pack_state(q, qd)
 
     def roundtrip(state):
-        q, v, _ = robot.split_state(state)
-        required = robot.inverse_dynamics(q, v, a)
+        q, qd, _ = robot.split_state(state)
+        required = robot.inverse_dynamics(q, qd, a)
         result = robot.forward_dynamics(0.0, state, (None, required))
         return robot.split_state(result)[1]
 
@@ -511,7 +516,7 @@ def test_passive_force_override_is_shared_by_forward_and_inverse(factory, enable
 def test_shared_terms_composition_accepts_non_pcs_actions(active):
     robot = _planar_robot(floating_base=False)
     q = jnp.array([0.02, 0.01, -0.03])
-    v = jnp.array([0.1, -0.2, 0.3])
+    qd = jnp.array([0.1, -0.2, 0.3])
     dmodel = jax.tree.map(
         lambda value: (
             jnp.zeros_like(value)
@@ -521,15 +526,15 @@ def test_shared_terms_composition_accepts_non_pcs_actions(active):
         robot,
     )
     dq = None if active == "velocity" else jnp.ones_like(q)
-    dv = jnp.ones_like(v)
+    dqd = jnp.ones_like(qd)
     calls = []
 
-    def state_action(q, v, dq, dv):
+    def state_action(q, qd, dq, dqd):
         calls.append(True)
-        values, directions = jax.jvp(robot._assemble_dynamics_terms, (q, v), (dq, dv))
+        values, directions = jax.jvp(robot._assemble_dynamics_terms, (q, qd), (dq, dqd))
         return (*values, *directions)
 
-    primals, tangents = (robot, q, v), (dmodel, dq, dv)
+    primals, tangents = (robot, q, qd), (dmodel, dq, dqd)
     actual = _dynamics.terms_jvp(primals, tangents, state_action=state_action)
     expected = _dynamics.ad_terms_jvp(primals, tangents)
     for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):

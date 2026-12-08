@@ -147,7 +147,7 @@ an accuracy guarantee.
 
 ### Energy
 
-| Model | Gravitational: `q` | Elastic: `q` | Kinetic: `(q, v)` | Potential / total |
+| Model | Gravitational: `q` | Elastic: `q` | Kinetic: `(q, qd)` | Potential / total |
 |---|---|---|---|---|
 | Pendulum | Analytical | Analytical | Hybrid | Analytical / Hybrid |
 | ArticulatedSoftRobot, McKibbenActuatedUMArm | Analytical | Analytical | Hybrid | Analytical / Hybrid |
@@ -160,7 +160,7 @@ compose their contributions. Parameter and floating-base requests use joint AD.
 
 ## Examples
 
-The snippets assume valid `q`, velocity `v`, state `y = robot.pack_state(q, v)`,
+The snippets assume valid `q`, velocity `qd`, state `y = robot.pack_state(q, qd)`,
 controls `u`, acceleration `a`, time `t`, backbone coordinate `s`, and matching
 tangent directions.
 
@@ -175,14 +175,14 @@ pose, pose_s = jax.jvp(lambda s: robot.forward_kinematics(q, s),
 # Dynamics: continuous-time state and control matrices.
 field = lambda y, u: robot.forward_dynamics(t, y, (u,))
 A, B = jax.jacfwd(field, argnums=(0, 1))(y, u)
-terms, dterms = jax.jvp(robot.dynamics_terms, (q, v), (dq, dv))
-Dq, Dv, Da = jax.jacfwd(robot.inverse_dynamics, argnums=(0, 1, 2))(q, v, a)
+terms, dterms = jax.jvp(robot.dynamics_terms, (q, qd), (dq, dqd))
+Dq, Dqd, Da = jax.jacfwd(robot.inverse_dynamics, argnums=(0, 1, 2))(q, qd, a)
 
 # Energy: gradients of a scalar objective.
-dE_dq, dE_dv = jax.grad(robot.total_energy, argnums=(0, 1))(q, v)
+dE_dq, dE_dqd = jax.grad(robot.total_energy, argnums=(0, 1))(q, qd)
 ```
 
-`inverse_dynamics(q, v, a)` returns `M @ a + Cqd + G + passive_force(q, v)`.
+`inverse_dynamics(q, qd, a)` returns `M @ a + Cqd + G + passive_force(q, qd)`.
 Subtract external effort before allocating actuator controls.
 
 For discrete-time matrices or rollout losses, differentiate the integration step

@@ -224,40 +224,40 @@ class PassiveElement(eqx.Module):
         return self.elastic_force(robot, q) + self.damping_matrix(robot, q) @ qd
 
     def force_jacobians(
-        self, robot: SoftRobot, q: Array, v: Array
+        self, robot: SoftRobot, q: Array, qd: Array
     ) -> tuple[Array, Array]:
         """Return the state Jacobians of this element's required passive effort.
 
         Args:
             robot: Host robot.
             q: Configuration, shape ``(nq,)``.
-            v: Generalized velocity, shape ``(nv,)``.
+            qd: Generalized velocity, shape ``(nv,)``.
 
         Returns:
             Configuration and velocity Jacobians of positive required effort,
             with shapes ``(nv, nq)`` and ``(nv, nv)``.
         """
-        return jacfwd(lambda q, v: self.passive_force(robot, q, v), argnums=(0, 1))(
-            q, v
+        return jacfwd(lambda q, qd: self.passive_force(robot, q, qd), argnums=(0, 1))(
+            q, qd
         )
 
     def damping_force_jacobians(
-        self, robot: SoftRobot, q: Array, v: Array
+        self, robot: SoftRobot, q: Array, qd: Array
     ) -> tuple[Array, Array]:
         """Return state derivatives of this element's damping effort.
 
         Args:
             robot: Host robot.
             q: Configuration, shape ``(nq,)``.
-            v: Velocity, shape ``(nv,)``.
+            qd: Velocity, shape ``(nv,)``.
 
         Returns:
             Configuration and velocity Jacobians, shapes ``(nv, nq)`` and
             ``(nv, nv)``. The default differentiates only damping, avoiding
             subtraction of elastic forces with potentially much larger scales.
         """
-        return jacfwd(lambda q, v: self.damping_matrix(robot, q) @ v, argnums=(0, 1))(
-            q, v
+        return jacfwd(lambda q, qd: self.damping_matrix(robot, q) @ qd, argnums=(0, 1))(
+            q, qd
         )
 
     def elastic_energy(self, robot: SoftRobot, q: Array) -> Array:
@@ -376,14 +376,14 @@ class Actuator(eqx.Module):
         return self.effort_model.effort(control, coordinate, velocity)
 
     def force_jacobians(
-        self, robot: SoftRobot, q: Array, v: Array, u: Array
+        self, robot: SoftRobot, q: Array, qd: Array, u: Array
     ) -> tuple[Array, Array, Array]:
         """Return state and control Jacobians of this actuator's generalized force.
 
         Args:
             robot: Host robot with a fixed base.
             q: Configuration, shape ``(nq,)``.
-            v: Generalized velocity, shape ``(nv,)``.
+            qd: Generalized velocity, shape ``(nv,)``.
             u: This actuator's controls, shape ``(num_channels,)``.
 
         Returns:
@@ -391,17 +391,17 @@ class Actuator(eqx.Module):
             ``(nv, nq)``, ``(nv, nv)``, and ``(nv, num_channels)``.
         """
 
-        def force(q, v, u):
+        def force(q, qd, u):
             coordinate_jacobian = (
                 self.transmission.coordinate_jacobian(robot, q)
                 if self.effort_model.requires_velocity
                 else None
             )
             return self.transmission.actuation_matrix(robot, q) @ self.efforts(
-                robot, q, u, qd=v, coordinate_jacobian=coordinate_jacobian
+                robot, q, u, qd=qd, coordinate_jacobian=coordinate_jacobian
             )
 
-        return jacfwd(force, argnums=(0, 1, 2))(q, v, u)
+        return jacfwd(force, argnums=(0, 1, 2))(q, qd, u)
 
     def validate_structure_for_robot(self, robot: SoftRobot) -> None:
         """Validate tracer-safe component compatibility with ``robot``."""
@@ -519,14 +519,14 @@ class IdentityActuator(Actuator):
         return self._metadata
 
     def force_jacobians(
-        self, robot: SoftRobot, q: Array, v: Array, u: Array
+        self, robot: SoftRobot, q: Array, qd: Array, u: Array
     ) -> tuple[Array, Array, Array]:
         """Return state and control Jacobians of direct generalized actuation.
 
         Args:
             robot: Fixed-base host robot.
             q: Configuration, shape ``(nq,)``.
-            v: Generalized velocity, shape ``(nv,)``.
+            qd: Generalized velocity, shape ``(nv,)``.
             u: Controls, shape ``(num_channels,)``.
 
         Returns:
@@ -539,11 +539,11 @@ class IdentityActuator(Actuator):
             or type(self.transmission) is not IdentityTransmission
             or type(self.effort_model) is not DirectEffort
         ):
-            return super().force_jacobians(robot, q, v, u)
+            return super().force_jacobians(robot, q, qd, u)
         return (
-            jnp.zeros((v.size, q.size), dtype=q.dtype),
-            jnp.zeros((v.size, v.size), dtype=q.dtype),
-            jnp.eye(v.size, dtype=q.dtype),
+            jnp.zeros((qd.size, q.size), dtype=q.dtype),
+            jnp.zeros((qd.size, qd.size), dtype=q.dtype),
+            jnp.eye(qd.size, dtype=q.dtype),
         )
 
     def validate_structure_for_robot(self, robot: SoftRobot) -> None:

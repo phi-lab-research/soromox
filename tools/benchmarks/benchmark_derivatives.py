@@ -48,23 +48,23 @@ QUERIES = {
     "pose_s": ("forward_kinematics", ("s",)),
     "jacobian_q": ("jacobian", ("q",)),
     "jacobian_s": ("jacobian", ("s",)),
-    "configuration_rate_state": ("configuration_derivative", ("q", "v")),
-    "dynamics_terms_state": ("dynamics_terms", ("q", "v")),
+    "configuration_rate_state": ("configuration_derivative", ("q", "qd")),
+    "dynamics_terms_state": ("dynamics_terms", ("q", "qd")),
     "inertia_q": ("inertia_matrix", ("q",)),
     "gravity_q": ("gravitational_force", ("q",)),
     "elastic_force_q": ("elastic_force", ("q",)),
-    "passive_force_state": ("passive_force", ("q", "v")),
-    "actuation_force_all": ("actuation_force", ("q", "v", "u")),
+    "passive_force_state": ("passive_force", ("q", "qd")),
+    "actuation_force_all": ("actuation_force", ("q", "qd", "u")),
     "forward_dynamics_state": ("forward_dynamics", ("y",)),
     "forward_dynamics_control": ("forward_dynamics", ("u",)),
     "forward_dynamics_all": ("forward_dynamics", ("y", "u", "external")),
-    "inverse_dynamics_state": ("inverse_dynamics", ("q", "v")),
+    "inverse_dynamics_state": ("inverse_dynamics", ("q", "qd")),
     "inverse_dynamics_acceleration": ("inverse_dynamics", ("a",)),
-    "inverse_dynamics_all": ("inverse_dynamics", ("q", "v", "a")),
+    "inverse_dynamics_all": ("inverse_dynamics", ("q", "qd", "a")),
     **{
         f"{kind}_energy_state": (
             f"{kind}_energy",
-            ("q", "v") if kind in ("kinetic", "total") else ("q",),
+            ("q", "qd") if kind in ("kinetic", "total") else ("q",),
         )
         for kind in ("gravitational", "elastic", "kinetic", "potential", "total")
     },
@@ -104,7 +104,7 @@ def build_query(
     q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
     if model.floating_base:
         q = q.at[:4].set(jnp.array([0.12, -0.2, 0.1, 1.1]))
-    v = jnp.linspace(-0.03, 0.04, model.num_velocities)
+    qd = jnp.linspace(-0.03, 0.04, model.num_velocities)
     if hasattr(model, "total_length"):
         length = model.total_length
     elif hasattr(model, "segment_lengths"):
@@ -113,11 +113,11 @@ def build_query(
         length = jnp.sum(model.L)
     context = {
         "q": q,
-        "v": v,
-        "y": model.pack_state(q, v),
+        "qd": qd,
+        "y": model.pack_state(q, qd),
         "u": jnp.zeros(model.num_actuators),
-        "external": jnp.zeros_like(v),
-        "a": jnp.full_like(v, 0.01),
+        "external": jnp.zeros_like(qd),
+        "a": jnp.full_like(qd, 0.01),
         "s": jnp.asarray(arc_length_fraction) * length,
     }
     method, names = QUERIES[query]
@@ -127,13 +127,13 @@ def build_query(
         if method in ("forward_kinematics", "jacobian"):
             return getattr(model, method)(inputs["q"], inputs["s"])
         if method == "dynamics_terms":
-            return model.dynamics_terms(inputs["q"], inputs["v"])
+            return model.dynamics_terms(inputs["q"], inputs["qd"])
         if method in ("inertia_matrix", "gravitational_force", "elastic_force"):
             return getattr(model, method)(inputs["q"])
         if method == "passive_force":
-            return model.passive_force(inputs["q"], inputs["v"])
+            return model.passive_force(inputs["q"], inputs["qd"])
         if method == "actuation_force":
-            return model.actuation_force(inputs["q"], inputs["u"], inputs["v"])
+            return model.actuation_force(inputs["q"], inputs["u"], inputs["qd"])
         if method == "forward_dynamics":
             if explicit:
                 if query == "forward_dynamics_state":
@@ -150,9 +150,9 @@ def build_query(
                 0.0, inputs["y"], (inputs["u"], inputs["external"])
             )
         if method == "configuration_derivative":
-            return model.configuration_derivative(inputs["q"], inputs["v"])
+            return model.configuration_derivative(inputs["q"], inputs["qd"])
         if method == "inverse_dynamics":
-            return model.inverse_dynamics(inputs["q"], inputs["v"], inputs["a"])
+            return model.inverse_dynamics(inputs["q"], inputs["qd"], inputs["a"])
         if method == "rollout":
 
             def advance(state, _):
@@ -163,7 +163,7 @@ def build_query(
             return jax.lax.scan(advance, inputs["y"], None, length=rollout_steps)[0]
         energy = getattr(model, method)
         return (
-            energy(inputs["q"], inputs["v"])
+            energy(inputs["q"], inputs["qd"])
             if method in ("kinetic_energy", "total_energy")
             else energy(inputs["q"])
         )
