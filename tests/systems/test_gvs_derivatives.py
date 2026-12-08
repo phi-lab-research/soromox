@@ -268,7 +268,7 @@ def test_custom_state_jvp_and_vjp_use_the_recurrence(operation, monkeypatch):
 
 
 @pytest.mark.usefixtures("analytical_derivatives")
-def test_model_parameter_directions_and_floating_states_keep_autodiff():
+def test_model_parameter_and_floating_state_directions_match_autodiff(monkeypatch):
     model = _model()
     q, qd, dq, dv = _inputs(model)
     rho = model.params.link.density
@@ -284,7 +284,12 @@ def test_model_parameter_directions_and_floating_states_keep_autodiff():
         jax.jvp(lambda *x: parameterized(*x, False), primals, tangents),
     )
     floating = _model("floating")
-    assert not floating._supports_analytical_inertia()
+    assert floating._supports_analytical_inertia()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Floating state directions used the inertia AD fallback")
+
+    monkeypatch.setattr(_dynamics, "ad_terms_jvp", forbidden)
     q, qd, dq, dv = _inputs(floating)
     _assert_tree(
         jax.jvp(floating.dynamics_terms, (q, qd), (dq, dv)),

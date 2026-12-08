@@ -35,9 +35,11 @@ def _model(family, kind):
             [link],
             structure=PCSStructure(
                 num_gauss_points=5,
-                strain_selector=jnp.array([False, False, True, True, False, False]),
+                strain_selector=jnp.zeros(6, dtype=bool)
+                if kind == "rigid"
+                else jnp.array([False, False, True, True, False, False]),
             ),
-            floating_base=kind == "floating",
+            floating_base=kind in ("floating", "rigid"),
             backend="jax",
         )
     else:
@@ -48,13 +50,16 @@ def _model(family, kind):
                     joint=JointSpec.fixed(),
                     basis=StrainBasisSpec(
                         type="legendre",
-                        strain_selector=("kappa_z", "sigma_x"),
+                        strain_selector=()
+                        if kind == "rigid"
+                        else ("kappa_z", "sigma_x"),
                         basis_order=0,
                     ),
                     num_gauss_points=5,
                 )
             ],
-            floating_base=kind == "floating",
+            max_dof=1 if kind == "rigid" else None,
+            floating_base=kind in ("floating", "rigid"),
             backend="jax",
         )
     if kind == "custom_inertia":
@@ -108,4 +113,234 @@ def test_full_jacobians_follow_mode_and_preserve_components(
     for a, e in zip((*actual, state), (*expected, expected[0]), strict=True):
         assert jnp.all(jnp.isfinite(a))
         assert_allclose(a, e, rtol=1e-7, atol=1e-7)
+    jax.clear_caches()
+
+
+def _floating_model(family, custom):
+    links = [
+        LinkSpec.circular(
+            length=length,
+            radius=0.02,
+            density=1000.0,
+            young_modulus=2e3,
+            shear_modulus=1e3,
+            reference_strain=[0.02, -0.01, 0.03, 1.0, 0.01, 0.0],
+        )
+        for length in (0.13, 0.09)
+    ]
+    if family == "pcs":
+        model = PCS.from_links(
+            links,
+            structure=PCSStructure(
+                num_gauss_points=5,
+                strain_selector=jnp.array(
+                    [
+                        False,
+                        True,
+                        True,
+                        True,
+                        False,
+                        False,
+                        False,
+                        False,
+                        True,
+                        True,
+                        False,
+                        False,
+                    ]
+                ),
+            ),
+            floating_base=True,
+            backend="jax",
+        )
+    else:
+        model = GVS.from_segments(
+            [
+                GVSSegment(
+                    link=link,
+                    joint=JointSpec.fixed() if i == 0 else JointSpec.spherical(),
+                    basis=StrainBasisSpec(
+                        type="legendre",
+                        strain_selector=("kappa_z", "sigma_x"),
+                        basis_order=[0, 0, 1, 0, 0, 0],
+                    ),
+                    num_gauss_points=5 + i,
+                )
+                for i, link in enumerate(links)
+            ],
+            floating_base=True,
+            backend="jax",
+            scale_rotational_basis_by_length=True,
+        )
+    if custom:
+        from soromox.systems.components.inertia import spatial_inertia
+
+        sectional = spatial_inertia(
+            jnp.array(1.2), jnp.array([0.01, -0.003, 0.004]), 0.002 * jnp.eye(3)
+        )
+        tip = spatial_inertia(
+            jnp.array(0.03), jnp.array([0.002, 0.004, 0.01]), 0.0001 * jnp.eye(3)
+        )
+        model = model.update_link_params(
+            sectional_inertia=jnp.stack((sectional, 1.1 * sectional)),
+            tip_inertia=jnp.stack((tip, 1.3 * tip)),
+        )
+    return model
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
+@pytest.mark.parametrize("custom", [False, True])
+def test_floating_inertia_blocks_directions_and_dynamics(family, custom, monkeypatch):
+    from soromox.systems import SoftRobot
+
+    model = _floating_model(family, custom)
+    q = (
+        jnp.linspace(-0.04, 0.06, model.num_coordinates)
+        .at[:4]
+        .set(jnp.array([0.2, -0.3, 0.15, -1.1]))
+    )
+    v = jnp.linspace(-0.11, 0.08, model.num_velocities)
+    a = jnp.linspace(0.04, -0.03, v.size)
+    dq = jnp.sin(jnp.arange(q.size * 3).reshape(q.size, 3)) * 0.02
+    dv = jnp.cos(jnp.arange(v.size * 3).reshape(v.size, 3)) * 0.03
+    u = jnp.linspace(0.01, 0.03, model.num_actuators)
+    state = model.pack_state(q, v)
+    direction = model.pack_state(dq[:, 0], dv[:, 0])
+
+    def effort(q, v):
+        m, c, g = model._assemble_dynamics_terms(q, v)
+        return m @ a + c + g
+
+    with custom_jvp_mode(False):
+        expected = jax.jit(jax.jacfwd(effort, argnums=(0, 1)))(q, v)
+        terms, dterms = jax.jit(
+            lambda q, v, dq, dv: jax.jvp(
+                model._assemble_dynamics_terms, (q, v), (dq, dv)
+            )
+        )(q, v, dq[:, 0], dv[:, 0])
+        full = jax.jit(
+            jax.jacfwd(
+                lambda y, u, e: model._forward_dynamics(0.0, y, (u, e)),
+                argnums=(0, 1, 2),
+            )
+        )(state, u, a)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Analytical inertia requested a primal AD fallback")
+
+    monkeypatch.setattr(SoftRobot, "_inertial_force_jacobians", forbidden)
+    with monkeypatch.context() as m:
+        m.setattr(type(model), "_assemble_dynamics_terms", forbidden)
+        actual = model._inertial_force_jacobians(q, v, a)
+        actions = model._inertial_force_state_pushforward(q, v, a, dq, dv)
+    for result, reference in zip(actual, expected, strict=True):
+        assert_allclose(result, reference, rtol=2e-7, atol=1e-8, equal_nan=False)
+    assert_allclose(
+        actions,
+        expected[0] @ dq + expected[1] @ dv,
+        rtol=2e-7,
+        atol=1e-8,
+        equal_nan=False,
+    )
+    actual_terms = model._dynamics_terms_with_state_pushforward(
+        q, v, dq[:, 0], dv[:, 0]
+    )
+    for result, reference in zip(actual_terms, (*terms, *dterms), strict=True):
+        assert_allclose(result, reference, rtol=2e-7, atol=1e-8, equal_nan=False)
+    with custom_jvp_mode(True):
+        actual_full = model.forward_dynamics_jacobians(0.0, state, (u, a))
+        action = jax.jit(
+            lambda y, d: jax.jvp(
+                lambda y: model.forward_dynamics(0.0, y, (u, a)), (y,), (d,)
+            )[1]
+        )(state, direction)
+        transpose = jax.jit(
+            jax.grad(lambda y: jnp.sum(model.forward_dynamics(0.0, y, (u, a))))
+        )(state)
+    for result, reference in zip(actual_full, full, strict=True):
+        assert_allclose(result, reference, rtol=3e-6, atol=2e-6, equal_nan=False)
+    assert_allclose(action, full[0] @ direction, rtol=3e-6, atol=2e-6, equal_nan=False)
+    assert_allclose(
+        transpose, full[0].sum(axis=0), rtol=3e-6, atol=2e-6, equal_nan=False
+    )
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize(
+    "quaternion", [(0.0, 0.0, 0.0, 1.0), (1.2, 0.0, 0.0, 0.0), (0.2, -0.3, 0.1, -1.1)]
+)
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_root_motion_directions_include_quaternion_normalization(quaternion, dtype):
+    import equinox as eqx
+
+    from soromox.systems._inertia_derivatives import root_state
+
+    model = jax.tree.map(
+        lambda x: x.astype(dtype) if eqx.is_inexact_array(x) else x,
+        _model("pcs", "floating"),
+    )
+    q = (
+        jnp.zeros(model.num_coordinates, dtype=dtype)
+        .at[:4]
+        .set(jnp.array(quaternion, dtype=dtype))
+    )
+    v = jnp.linspace(-0.3, 0.2, model.num_velocities, dtype=dtype)
+    a = -0.2 * v
+    dq = jnp.linspace(0.1, -0.1, q.size, dtype=dtype)
+    dv = 0.3 * v
+
+    def motion(q, v):
+        base, bias, velocity, gravity = model._floating_base_body_kinematics(q, v)
+        return jnp.concatenate((velocity, base @ a[:6] + bias, gravity))
+
+    expected, direction = jax.jvp(motion, (q, v), (dq, dv))
+    state, _, _ = root_state(model, q, v, a, dq[:, None], dv[:, None])
+    tol = 2e-6 if dtype == jnp.float32 else 1e-12
+    assert_allclose(
+        jnp.concatenate(state[:3]), expected, rtol=tol, atol=tol, equal_nan=False
+    )
+    assert_allclose(
+        jnp.concatenate(state[3:])[:, 0], direction, rtol=tol, atol=tol, equal_nan=False
+    )
+    assert all(x.dtype == dtype for x in state)
+    radial = jnp.zeros_like(q).at[:4].set(q[:4])
+    state, _, rotation = root_state(
+        model, q, v, a, radial[:, None], jnp.zeros_like(dv[:, None])
+    )
+    assert_allclose(rotation, 0.0, atol=tol)
+    assert_allclose(jnp.concatenate(state[3:]), 0.0, atol=tol)
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
+def test_rigid_floating_body_has_analytical_base_jacobians(family):
+    model = _model(family, "rigid")
+    assert model.num_internal_dofs == 0
+    q = jnp.array([0.1, -0.2, 0.3, 0.9, 0.02, 0.01, -0.03])
+    v = jnp.linspace(-0.1, 0.2, 6)
+    a = -0.1 * v
+    dq = jnp.linspace(0.02, -0.03, 7)
+    dv = 0.2 * v
+
+    def effort(q, v):
+        m, c, g = model._assemble_dynamics_terms(q, v)
+        return m @ a + c + g
+
+    blocks = model._inertial_force_jacobians(q, v, a)
+    step = 1e-5
+    difference = (
+        effort(q + step * dq, v + step * dv) - effort(q - step * dq, v - step * dv)
+    ) / (2 * step)
+    assert_allclose(
+        blocks[0] @ dq + blocks[1] @ dv,
+        difference,
+        rtol=1e-6,
+        atol=1e-9,
+        equal_nan=False,
+    )
+    y = model.pack_state(q, v)
+    with custom_jvp_mode(False):
+        expected = jax.jacfwd(lambda y: model._forward_dynamics(0.0, y, (None, a)))(y)
+    with custom_jvp_mode(True):
+        actual = model.forward_dynamics_state_jacobian(0.0, y, (None, a))
+    assert_allclose(actual, expected, rtol=1e-7, atol=1e-8, equal_nan=False)
     jax.clear_caches()

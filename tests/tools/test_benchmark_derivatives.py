@@ -181,3 +181,23 @@ def test_explicit_cli_selection_and_invalid_queries():
     assert args.representations == ["explicit"]
     with pytest.raises(SystemExit):
         benchmark.parse_args(["--queries", "pose_q", "--representations", "explicit"])
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
+def test_floating_benchmark_model_and_configuration(family):
+    args = benchmark.parse_args(["--systems", family, "--floating-base"])
+    assert args.floating_base
+    model = build_system(family, 1, 5, floating_base=True)
+    _, (state,) = benchmark.build_query(model, "forward_dynamics_state")
+    q, v, _ = model.split_state(state)
+    assert model.num_coordinates == model.num_velocities + 1
+    assert q.shape == (model.num_coordinates,)
+    assert v.shape == (model.num_velocities,)
+    assert_allclose(q[:4], jnp.array([0.12, -0.2, 0.1, 1.1]))
+
+
+def test_floating_benchmark_rejects_unsupported_models():
+    with pytest.raises(SystemExit):
+        benchmark.parse_args(["--systems", "pendulum", "--floating-base"])
+    with pytest.raises(ValueError, match="Floating-base benchmarks"):
+        build_system("pendulum", 1, 5, floating_base=True)

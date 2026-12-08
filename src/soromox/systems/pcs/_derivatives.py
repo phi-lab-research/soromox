@@ -76,7 +76,11 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
         if forward
         else (tangents[1] is not None or tangents[2] is not None)
     )
-    force_options = {"force_state_action": _force_action(robot)} if forward else {}
+    force_options = (
+        {"force_state_action": _force_action(robot)}
+        if forward and not robot.floating_base
+        else {}
+    )
     if parameter_active or not robot._supports_analytical_inertia():
         return compose(primals, tangents)
     if state_active:

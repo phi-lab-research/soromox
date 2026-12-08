@@ -96,6 +96,8 @@ def build_query(
     if explicit and query not in EXPLICIT_QUERIES:
         raise ValueError(f"Explicit assembly is unavailable for {query}")
     q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
+    if model.floating_base:
+        q = q.at[:4].set(jnp.array([0.12, -0.2, 0.1, 1.1]))
     v = jnp.linspace(-0.03, 0.04, model.num_velocities)
     if hasattr(model, "total_length"):
         length = model.total_length
@@ -263,6 +265,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--segment-counts", nargs="+", type=int, default=[1])
     parser.add_argument("--gauss-points", type=int, default=5)
     parser.add_argument(
+        "--floating-base",
+        action="store_true",
+        help="Include runtime base motion for PCS/GVS",
+    )
+    parser.add_argument(
         "--queries",
         nargs="+",
         choices=(*QUERIES, "all"),
@@ -309,6 +316,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args.systems = (
         list(SYSTEMS) if "all" in args.systems else list(dict.fromkeys(args.systems))
     )
+    if args.floating_base and not set(args.systems) <= {"pcs", "gvs"}:
+        parser.error("Floating-base benchmarks currently support PCS and GVS.")
     args.queries = (
         list(QUERIES) if "all" in args.queries else list(dict.fromkeys(args.queries))
     )
@@ -338,7 +347,9 @@ def run(args: argparse.Namespace) -> list[dict]:
         for name in args.systems:
             sizes = [1] if name in FIXED_SIZE_SYSTEMS else args.segment_counts
             for size in sizes:
-                model = build_system(name, size, args.gauss_points)
+                model = build_system(
+                    name, size, args.gauss_points, floating_base=args.floating_base
+                )
                 gauss, _ = system_gauss_point_metadata(model)
                 for query in args.queries:
                     function, inputs = build_query(
@@ -385,6 +396,7 @@ def run(args: argparse.Namespace) -> list[dict]:
                                         "num_segments",
                                         getattr(model, "num_links", size),
                                     ),
+                                    "floating_base": model.floating_base,
                                     "coordinates": model.num_coordinates,
                                     "velocities": model.num_velocities,
                                     "gauss_points": gauss,

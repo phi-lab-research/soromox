@@ -442,6 +442,13 @@ is documented on the model methods. Other geometries use the component fallback.
 The packed-state assembly handles configuration rates separately from generalized
 acceleration, including the quaternion-rate map for floating bases.
 
+PCS and GVS prepare local integration nodes for the shared analytical inertia
+recurrence in `systems/_inertia_derivatives.py`. It propagates motion directions
+forward and wrench directions backward, with quaternion normalization and root
+wrench projection handled centrally. Full matrices propagate all coordinate and
+velocity columns together; directional requests propagate only their supplied
+columns. Spatial inertias use the same diagonal/full storage as the primal.
+
 Treat filtered `None` tangents as inactive inputs. Skip their contributions,
 share primal work across active directions, and keep the tangent expression
 linear. When a request needs AD for several inputs, differentiate them jointly

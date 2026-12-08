@@ -35,6 +35,7 @@ from soromox.execution import (
     dispatch_kinematics_abscissa_batched,
     evaluate_forward_dynamics,
 )
+from soromox.systems import _inertia_derivatives
 from soromox.systems.components import (
     ContinuumLinkParams,
     CrossSectionGeometry,
@@ -4620,11 +4621,11 @@ class PCS(SoftRobot):
         Segment power preparation is shared by every quadrature point and the
         segment tip. The recurrence propagates the body Jacobian, convective
         acceleration, and gravity together with one contracted state
-        direction. Floating states and custom inertia use the current JAX
-        assembly instead of this fixed-base analytical recurrence.
+        direction. Floating states and custom inertia use the shared spatial
+        motion-node derivative recurrence.
 
         Args:
-            q: Active generalized coordinates, shape ``(self.num_velocities,)``.
+            q: Generalized coordinates, shape ``(self.num_coordinates,)``.
             qd: Active generalized velocities, shape ``(self.num_velocities,)``.
             q_direction: Contracted configuration direction with the same
                 shape as ``q``.
@@ -4638,15 +4639,17 @@ class PCS(SoftRobot):
             ``(self.num_velocities, self.num_velocities)`` and all vectors have shape
             ``(self.num_velocities,)``.
         """
-        if self.floating_base or self._has_custom_inertia:
+        if not self._supports_analytical_inertia():
             values, directions = jvp(
-                lambda position, velocity: self.dynamics_terms(
-                    position, velocity, backend="jax"
-                ),
-                (q, qd),
-                (q_direction, qd_direction),
+                self._assemble_dynamics_terms, (q, qd), (q_direction, qd_direction)
             )
             return (*values, *directions)
+        if (
+            self.floating_base or self._has_custom_inertia
+        ) and self._supports_analytical_inertia():
+            return _inertia_derivatives.dynamics_terms_pushforward(
+                self, q, qd, q_direction, qd_direction
+            )
         xi, xid, B_xi_segments = self._dynamics_strain_inputs(q, qd)
         configuration_directions = (self.B_xi @ q_direction).reshape(
             self.num_segments,
@@ -5025,13 +5028,9 @@ class PCS(SoftRobot):
         """Check whether the spatial recurrence covers this model.
 
         Returns:
-            Whether the model is standard fixed-base PCS without custom inertia.
+            Whether the model uses the standard spatial state and inertia layout.
         """
-        return (
-            type(self) is PCS
-            and not self.floating_base
-            and not self._has_custom_inertia
-        )
+        return type(self) is PCS
 
     def _supports_analytical_dynamics(self) -> bool:
         """Report support for composing inertia and force derivative blocks.
@@ -5770,6 +5769,65 @@ class PCS(SoftRobot):
             pose_directions_local,
         )
 
+    def _inertial_derivative_nodes(self, q, qd, qdd):
+        """Prepare constant-strain integration nodes for shared inertia derivatives.
+
+        Args:
+            q: Configuration, shape ``(num_coordinates,)``.
+            qd: Generalized velocity, shape ``(num_velocities,)``.
+            qdd: Fixed acceleration, shape ``(num_velocities,)``.
+
+        Returns:
+            Stacked local motion/derivative operators, padded global velocity
+            indices ``(nodes, max_local_dofs)``, and weighted spatial inertias.
+            Each segment includes its terminal node to transport downstream motion.
+        """
+        _, qi = self.split_configuration(q)
+        _, vi = self.split_velocity(qd)
+        _, ai = self.split_velocity(qdd)
+        points, _ = vmap(scale_gaussian_quadrature, in_axes=(None, None, 0, 0))(
+            self.integration_points,
+            self.integration_weights,
+            self.L_cum[:-1],
+            self.L_cum[1:],
+        )
+        steps = jnp.diff(points, axis=1)
+        ids, mask = self._segment_local_dof_layout()
+        bases = self.B_xi.reshape(self.num_segments, 6, self.num_internal_dofs)
+        bases = vmap(lambda b, i, m: b[:, i] * m[None])(bases, ids, mask)
+        references = self.xi_ref.reshape(self.num_segments, 6)
+        segment = jnp.repeat(jnp.arange(self.num_segments), steps.shape[1])
+        local_ids = ids[segment]
+        local_mask = mask[segment]
+        basis = steps.reshape(-1, 1, 1) * bases[segment]
+        omega = (
+            jnp.einsum("nij,nj->ni", basis, qi[local_ids] * local_mask)
+            + steps.reshape(-1, 1) * references[segment]
+        )
+        operators = vmap(
+            lambda w, b, v, a: _inertia_derivatives.local_operators(
+                w,
+                b,
+                jnp.zeros_like(b),
+                jnp.zeros_like(b),
+                0.0,
+                v,
+                a,
+                eps=self.global_eps,
+                tangent_eps=self.tangent_eps,
+                quadratic=False,
+            )
+        )(omega, basis, vi[local_ids] * local_mask, ai[local_ids] * local_mask)
+        inertias = self.weighted_inertias
+        if not self._has_custom_inertia:
+            inertias = jnp.concatenate(
+                (inertias, jnp.zeros_like(inertias[:, :1])), axis=1
+            )
+        indices = jnp.where(
+            local_mask, local_ids + self.num_base_velocities, self.num_velocities
+        )
+        return operators, indices, inertias.reshape(-1, inertias.shape[-1])
+
     @eqx.filter_jit
     def _inertial_force_jacobians(
         self,
@@ -5805,6 +5863,10 @@ class PCS(SoftRobot):
             ``dID/dqdd`` is the generalized inertia matrix and should be
             obtained from the forward-dynamics primal or ``inertia_matrix``.
         """
+        if (
+            self.floating_base or self._has_custom_inertia
+        ) and self._supports_analytical_inertia():
+            return _inertia_derivatives.inertial_force_jacobians(self, q, qd, qdd)
         if not self._supports_analytical_inertia():
             return super()._inertial_force_jacobians(q, qd, qdd)
         (
@@ -5996,6 +6058,12 @@ class PCS(SoftRobot):
             The directional inverse-dynamics derivatives with shape
             ``(self.num_velocities, num_directions)``.
         """
+        if (
+            self.floating_base or self._has_custom_inertia
+        ) and self._supports_analytical_inertia():
+            return _inertia_derivatives.inertial_force_directions(
+                self, q, qd, qdd, q_directions, qd_directions
+            )
         if not self._supports_analytical_inertia():
 
             def inertial_force(q_value, qd_value):

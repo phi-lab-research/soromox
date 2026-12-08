@@ -180,7 +180,9 @@ python tools/benchmarks/benchmark_derivatives.py \
 ```
 
 The `forward_dynamics_all` query measures state, control, and external-force
-matrices together. Compilation is excluded from execution timings.
+matrices together. Add `--floating-base` for PCS/GVS models with runtime base
+motion; exported rows include the base type and configuration/velocity sizes.
+Compilation is excluded from execution timings.
 
 ## Benchmarking parallel rollouts
 

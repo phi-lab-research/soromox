@@ -22,9 +22,9 @@ analytical inertia and component force derivatives where supported. Direct
 actuation, frictionless fixed routing, and linear material or threadlike
 spring/damping laws have analytical force blocks; other laws use component
 autodiff fallbacks when `custom_jvp_mode(True)` is enabled. With custom mode
-disabled, these APIs differentiate the complete dynamics. Floating-base and
-custom-inertia models can compose AD inertial blocks with component force
-derivatives in analytical mode.
+disabled, these APIs differentiate the complete dynamics. Spatial floating bases
+and custom sectional/tip inertia use the shared analytical inertial recurrence
+in both models.
 
 ## Choosing a derivative mode
 
@@ -117,10 +117,10 @@ spatial batches can also use AD.
 | GVS | Hybrid | Hybrid | Analytical | Analytical |
 | Helicoidal | AD | AD | AD | AD |
 
-PCS rules require standard fixed-base inertia. Custom actuator/passive laws use
-local AD; floating bases and custom inertia use general AD. Velocity-only term
-directions and parameter derivatives, including mixed state/parameter requests,
-use AD.
+PCS and GVS inertial rules support fixed and spatial floating bases, including
+custom sectional and tip inertia. Custom actuator/passive laws use local AD.
+Velocity-only term directions and parameter derivatives, including mixed
+state/parameter requests, use AD.
 
 Custom mode can improve state-derivative performance for larger PCS models on
 CPU. Prefer autodiff on GPU. Measure your application's derivative queries
