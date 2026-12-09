@@ -11,6 +11,8 @@ from jax import Array, vmap
 from jax import numpy as jnp
 
 from soromox.systems.params import BaseSystemParams, _as_eager_numpy
+from soromox.utils.lie_algebra import so3
+from soromox.utils.numerics import safe_divide, safe_norm, safe_normalize
 
 if TYPE_CHECKING:
     from soromox.systems.soft_robot import SoftRobot
@@ -528,6 +530,62 @@ class ThreadlikeRouting(BaseThreadlikeRouting):
         _, internal = robot.split_configuration(q)
         jacobian = robot._threadlike_path_length_jacobian(internal, self)
         return jnp.pad(jacobian, ((0, 0), (robot.num_base_velocities, 0)))
+
+    def path_length_derivatives(self, robot, q):
+        """Integrate path lengths and their configuration derivatives.
+
+        Args:
+            robot: Host providing affine-strain quadrature.
+            q: Configuration, shape ``(n,)``.
+
+        Returns:
+            Lengths ``(p,)``, gradients ``(p, n)``, and Hessians ``(p, n, n)``
+            for the ``p`` paths, or ``None`` when analytical quadrature is
+            unavailable. Normalization uses the host's singularity policy.
+        """
+        quadrature = getattr(robot, "_affine_strain_quadrature", None)
+        if quadrature is None:
+            return None
+        samples = quadrature(q)
+        if samples is None:
+            return None
+        segments, points, weights, strains, bases = samples
+
+        def sample(segment, point, strain, basis):
+            def path(params, start, end):
+                offset = self.offset(params, point)
+                offset_derivative = self.derivative(params, point)
+                tangent_map = jnp.concatenate(
+                    (-so3.skew(offset), jnp.eye(3, dtype=q.dtype)), axis=1
+                )
+                tangent = tangent_map @ strain + offset_derivative
+                tangent_basis = tangent_map @ basis
+                norm = safe_norm(tangent)
+                unit = safe_normalize(tangent, eps=robot.global_eps)
+                unit_derivative = safe_divide(
+                    jnp.eye(3, dtype=q.dtype) - jnp.outer(unit, unit),
+                    norm,
+                    robot.global_eps,
+                )
+                active = (start <= segment) & (segment <= end)
+                return (
+                    active * norm,
+                    active * (unit @ tangent_basis),
+                    active * (tangent_basis.T @ unit_derivative @ tangent_basis),
+                )
+
+            return vmap(path)(
+                self.params,
+                self.params.start_segment_index_array,
+                self.params.end_segment_index_array,
+            )
+
+        lengths, gradients, hessians = vmap(sample)(segments, points, strains, bases)
+        return (
+            jnp.einsum("s,sp->p", weights, lengths),
+            jnp.einsum("s,spi->pi", weights, gradients),
+            jnp.einsum("s,spij->pij", weights, hessians),
+        )
 
     def path_force_matrix(
         self, robot: SoftRobot, q: Array, *, friction: ThreadlikeFriction

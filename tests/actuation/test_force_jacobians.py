@@ -372,9 +372,6 @@ def test_collapsed_path_preserves_safe_normalization():
 @pytest.mark.parametrize("moving", [False, True])
 def test_euclidean_force_jacobians(family, moving, monkeypatch):
     from soromox.actuation import RoutingSpanParams, StraightSpanRouting
-    from soromox.actuation.threadlike._euclidean_derivatives import (
-        path_length_derivatives as geometry,
-    )
 
     model = _build_model(family, "empty", varying=moving and family == "gvs")
     # Two spans of one path include the connection between their joint guides.
@@ -435,7 +432,7 @@ def test_euclidean_force_jacobians(family, moving, monkeypatch):
     monkeypatch.setattr(Actuator, "force_jacobians", forbidden)
     monkeypatch.setattr(PassiveElement, "force_jacobians", forbidden)
     assert_tree(
-        jax.jit(lambda q: geometry(model, q, routing))(q),
+        jax.jit(lambda q: routing.path_length_derivatives(model, q))(q),
         expected_geometry,
         rtol=2e-6,
         atol=1e-8,
@@ -454,7 +451,7 @@ def test_euclidean_force_jacobians(family, moving, monkeypatch):
 
 
 def test_euclidean_distance_degeneracies():
-    from soromox.actuation.threadlike._euclidean_derivatives import (
+    from soromox.actuation.threadlike.straight_span import (
         _distance_derivatives,
     )
 
