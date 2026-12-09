@@ -5540,22 +5540,18 @@ class PCS(SoftRobot):
             pose_directions_local,
         )
 
-    def _inertial_derivative_nodes(self, q, qd, qdd):
-        """Prepare constant-strain integration nodes for shared inertia derivatives.
+    def _inertial_motion_nodes(self, q):
+        """Prepare constant-strain cells shared by matrix and product rules.
 
         Args:
-            q: Configuration, shape ``(num_coordinates,)``.
-            qd: Generalized velocity, shape ``(num_velocities,)``.
-            qdd: Fixed acceleration, shape ``(num_velocities,)``.
+            q: Configuration, shape ``(nq,)``.
 
         Returns:
-            Stacked local motion/derivative operators, padded global velocity
-            indices ``(nodes, max_local_dofs)``, and weighted spatial inertias.
-            Each segment includes its terminal node to transport downstream motion.
+            Integrated twists ``(nodes, 6)``, local bases ``(nodes, 6, m)``,
+            global velocity indices ``(nodes, m)``, and weighted spatial inertias.
+            Padded indices equal ``num_velocities``.
         """
         _, qi = self.split_configuration(q)
-        _, vi = self.split_velocity(qd)
-        _, ai = self.split_velocity(qdd)
         points, _ = vmap(scale_gaussian_quadrature, in_axes=(None, None, 0, 0))(
             self.integration_points,
             self.integration_weights,
@@ -5575,6 +5571,28 @@ class PCS(SoftRobot):
             jnp.einsum("nij,nj->ni", basis, qi[local_ids] * local_mask)
             + steps.reshape(-1, 1) * references[segment]
         )
+        inertias = self.weighted_inertias
+        if not self._has_custom_inertia:
+            inertias = jnp.concatenate(
+                (inertias, jnp.zeros_like(inertias[:, :1])), axis=1
+            )
+        indices = jnp.where(
+            local_mask, local_ids + self.num_base_velocities, self.num_velocities
+        )
+        return omega, basis, indices, inertias.reshape(-1, inertias.shape[-1])
+
+    def _inertial_derivative_nodes(self, q, qd, qdd):
+        """Prepare local blocks for shared inertial-effort Jacobians.
+
+        Args:
+            q: Configuration, shape ``(nq,)``.
+            qd: Generalized velocity, shape ``(nv,)``.
+            qdd: Fixed acceleration, shape ``(nv,)``.
+
+        Returns:
+            Local operator arrays, global velocity indices, and weighted inertias.
+        """
+        omega, basis, indices, inertias = self._inertial_motion_nodes(q)
         operators = vmap(
             lambda w, b, qd, a: _inertia_derivatives.local_operators(
                 w,
@@ -5588,16 +5606,74 @@ class PCS(SoftRobot):
                 tangent_eps=self.tangent_eps,
                 quadratic=False,
             )
-        )(omega, basis, vi[local_ids] * local_mask, ai[local_ids] * local_mask)
-        inertias = self.weighted_inertias
-        if not self._has_custom_inertia:
-            inertias = jnp.concatenate(
-                (inertias, jnp.zeros_like(inertias[:, :1])), axis=1
-            )
-        indices = jnp.where(
-            local_mask, local_ids + self.num_base_velocities, self.num_velocities
+        )(omega, basis, jnp.pad(qd, (0, 1))[indices], jnp.pad(qdd, (0, 1))[indices])
+        return operators, indices, inertias
+
+    def _project_inertial_wrenches(self, subspaces, totals, root, base_j, indices):
+        """Sum cell contributions before scattering segment effort columns.
+
+        Args:
+            subspaces: Local body subspaces, shape ``(nodes, 6, m)``.
+            totals: Composite wrenches, shape ``(nodes, 6, columns)``.
+            root: Composite root wrench, shape ``(6, columns)``.
+            base_j: Root motion map, shape ``(6, nv)``.
+            indices: Global velocity indices, shape ``(nodes, m)``.
+
+        Returns:
+            Generalized effort columns, shape ``(nv, columns)``.
+        """
+        n = self.num_segments
+        cells = subspaces.shape[0] // n
+        local_size, columns = subspaces.shape[-1], totals.shape[-1]
+        subspaces = subspaces.reshape(n, cells * 6, local_size)
+        totals = totals.reshape(n, cells * 6, columns)
+        efforts = jnp.swapaxes(subspaces, 1, 2) @ totals
+        ids = indices.reshape(n, cells, local_size)[:, 0]
+        result = jnp.zeros((self.num_velocities, columns), dtype=totals.dtype)
+        result = result.at[ids.reshape(-1)].add(
+            efforts.reshape(-1, columns), mode="drop"
         )
-        return operators, indices, inertias.reshape(-1, inertias.shape[-1])
+        return result + base_j.T @ root if self.floating_base else result
+
+    def _recursive_state_pushforward_nodes(self, q, qd, dq, dqd):
+        """Prepare local body operators contracted with one state direction.
+
+        Args:
+            q: Configuration, shape ``(nq,)``.
+            qd: Generalized velocity, shape ``(nv,)``.
+            dq: Configuration direction, shape ``(nq,)``.
+            dqd: Velocity direction, shape ``(nv,)``.
+
+        Returns:
+            Paired body operators and directions, global velocity indices,
+            and weighted spatial inertias for the shared forward/backward scan.
+        """
+        omega, basis, indices, inertias = self._inertial_motion_nodes(q)
+        q_indices = indices + self.num_base_coordinates - self.num_base_velocities
+        local_dq = jnp.pad(dq, (0, 1))[q_indices]
+
+        def local(w, b, qd, dq, dqd):
+            zero = jnp.zeros_like(b)
+            return _inertia_derivatives.local_operators_pushforward(
+                self,
+                w,
+                b,
+                zero,
+                b @ dq,
+                zero,
+                zero,
+                qd,
+                dqd,
+            )
+
+        operators = vmap(local)(
+            omega,
+            basis,
+            jnp.pad(qd, (0, 1))[indices],
+            local_dq,
+            jnp.pad(dqd, (0, 1))[indices],
+        )
+        return operators, indices, inertias
 
     @eqx.filter_jit
     def _inertial_force_jacobians(

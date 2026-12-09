@@ -4,7 +4,7 @@ from functools import partial
 
 import jax
 
-from soromox.systems import _dynamics
+from soromox.systems import _dynamics, _inertia_derivatives
 
 
 def terms_jvp(
@@ -66,9 +66,7 @@ def inverse_dynamics_jvp(
     return _dynamics.inverse_dynamics_jvp(
         primals,
         tangents,
-        terms_action=terms_jvp,
-        inertial_state_action=partial(
-            _dynamics.inertial_state_action,
-            primals[0]._inertial_force_state_pushforward,
+        inertial_effort_action=partial(
+            _inertia_derivatives.inertial_force_pushforward, primals[0]
         ),
     )

@@ -408,3 +408,78 @@ def test_pcs_analytical_selection_is_device_independent(forward, monkeypatch):
         return True
 
     assert _derivatives._select_rule(compose, primals, tangents, forward=forward)
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
+@pytest.mark.parametrize("custom", [False, True])
+def test_floating_products_share_motion_sweeps_without_mass_assembly(
+    family, custom, monkeypatch
+):
+    """Term products need one sweep; inverse products need no mass matrix."""
+    from soromox.systems import _inertia_derivatives
+
+    model = _floating_model(family, custom)
+    q = jnp.linspace(-0.03, 0.04, model.num_coordinates)
+    q = q.at[:4].set(jnp.array([0.2, -0.1, 0.3, -1.1]))
+    qd = jnp.linspace(0.03, -0.02, model.num_velocities)
+    qdd = jnp.linspace(-0.04, 0.06, model.num_velocities)
+    inputs = (q, qd, qdd)
+    tangents = tuple(jnp.sin(jnp.arange(x.size) + 0.2) * 0.03 for x in inputs)
+
+    def evaluate(q, qd, qdd):
+        return model.dynamics_terms(q, qd), model.inverse_dynamics(q, qd, qdd)
+
+    def products(*point):
+        value, tangent = jax.jvp(evaluate, point, tangents)
+        reverse = jax.vjp(evaluate, *point)[1](jax.tree.map(jnp.ones_like, value))
+        return value, tangent, reverse
+
+    with custom_jvp_mode(False):
+        expected = jax.jit(products)(*inputs)
+    jax.clear_caches()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Directional rules repeated inertial assembly")
+
+    # These are the two costly paths that the shared recurrence replaces.
+    monkeypatch.setattr(type(model), "_assemble_dynamics_terms", forbidden)
+    monkeypatch.setattr(_inertia_derivatives, "inertial_force_directions", forbidden)
+    with custom_jvp_mode(True):
+        actual = jax.jit(products)(*inputs)
+    for result, reference in zip(
+        jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+    ):
+        assert_allclose(result, reference, rtol=3e-7, atol=2e-8, equal_nan=False)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
+def test_inverse_mixed_parameter_state_and_acceleration_directions(family, monkeypatch):
+    from soromox.systems import _inertia_derivatives
+
+    model = _model(family, "floating")
+    q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
+    q = q.at[:4].set(jnp.array([0.1, -0.2, 0.05, 1.2]))
+    qd = jnp.linspace(-0.02, 0.04, model.num_velocities)
+    qdd = jnp.linspace(0.03, -0.05, model.num_velocities)
+    inputs = (jnp.array(1.0), q, qd, qdd)
+    tangents = tuple(jnp.full_like(x, 0.02) for x in inputs)
+
+    def inverse(scale, q, qd, qdd):
+        updated = model.update_link_params(density=scale * model.params.link.density)
+        return updated.inverse_dynamics(q, qd, qdd)
+
+    evaluate = jax.jit(lambda *x: jax.jvp(inverse, x, tangents))
+    with custom_jvp_mode(False):
+        expected = evaluate(*inputs)
+    jax.clear_caches()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Parameter direction entered the state-only recurrence")
+
+    monkeypatch.setattr(_inertia_derivatives, "inertial_force_pushforward", forbidden)
+    with custom_jvp_mode(True):
+        actual = evaluate(*inputs)
+    for result, reference in zip(actual, expected, strict=True):
+        assert_allclose(result, reference, rtol=3e-7, atol=2e-8, equal_nan=False)
+    jax.clear_caches()

@@ -59,8 +59,10 @@ Describe the delta from the last release, not intermediate development changes.
   Small GPU systems can remain slower. See [PR #263](https://github.com/phi-lab-research/soromox/pull/263)
   for timings and memory costs, and [PR #265](https://github.com/phi-lab-research/soromox/pull/265)
   for packed Newton-Cosserat simulation results.
-- PCS dynamics derivatives reuse inertia factors and share evaluations across
-  active directions. Kinetic-energy values and velocity derivatives share the
+- PCS and GVS dynamics derivatives reuse inertia factors. Shared spatial
+  recurrences compute inertia-term values and their directions together, and
+  inverse-dynamics products without assembling a mass matrix.
+  Kinetic-energy values and velocity derivatives share the
   efficient `inertia_matrix` computation for PCS, PlanarPCS, and GVS.
 
 ### Deprecated

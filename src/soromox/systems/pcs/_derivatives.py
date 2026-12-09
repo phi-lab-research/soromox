@@ -7,7 +7,7 @@ from functools import partial
 
 from jax import Array
 
-from soromox.systems import _dynamics
+from soromox.systems import _dynamics, _inertia_derivatives
 from soromox.systems._dynamics import has_tangent
 
 
@@ -52,6 +52,14 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
     )
     if parameter_active or not robot._supports_analytical_inertia():
         return compose(primals, tangents)
+    if not forward and (robot.floating_base or robot._has_custom_inertia):
+        return compose(
+            primals,
+            tangents,
+            inertial_effort_action=partial(
+                _inertia_derivatives.inertial_force_pushforward, robot
+            ),
+        )
     if state_active:
         return compose(
             primals,

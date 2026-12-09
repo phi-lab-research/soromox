@@ -31,6 +31,9 @@ InverseTangents = tuple[Any, Array | None, Array | None, Array | None]
 TermsAction = Callable[[TermsPrimals, TermsTangents], tuple[Terms, Terms]]
 StateTermsAction = Callable[[Array, Array, Array, Array], tuple[Array, ...]]
 InertialStateAction = Callable[[Array, Array, Array, Array, Array], Array]
+InertialEffortAction = Callable[
+    [Array, Array, Array, Array, Array, Array], tuple[Array, Array]
+]
 
 
 class InertiaFactors(NamedTuple):
@@ -333,6 +336,7 @@ def inverse_dynamics_jvp(
     *,
     terms_action: TermsAction = ad_terms_jvp,
     inertial_state_action: InertialStateAction | None = None,
+    inertial_effort_action: InertialEffortAction | None = None,
 ) -> tuple[Array, Array]:
     """Compose required-effort derivatives from inertial and passive forces.
 
@@ -341,14 +345,27 @@ def inverse_dynamics_jvp(
         tangents: Corresponding directions; inactive leaves are ``None``.
         terms_action: Composition returning primal and directional ``(M, Cqd, G)``.
         inertial_state_action: Optional ``(q, qd, a, dq, dqd)`` action for contracted inertial effort.
+        inertial_effort_action: Optional fused ``(q, qd, a, dq, dqd, da)``
+            recurrence returning inertial effort and its direction without a mass matrix.
 
     Returns:
         Required effort and its direction, each of shape ``(num_velocities,)``.
-        Acceleration-only requests reuse the primal inertia.
+        Fused recurrences apply acceleration directions without forming inertia.
     """
     robot, q, qd, acceleration = primals
     drobot, dq, dqd, da = tangents
     parameter_active = has_tangent(drobot)
+    passive, dpassive = passive_force_jvp((robot, q, qd), (drobot, dq, dqd))
+    if not parameter_active and inertial_effort_action is not None:
+        effort, direction = inertial_effort_action(
+            q,
+            qd,
+            acceleration,
+            instantiate(dq, q),
+            instantiate(dqd, qd),
+            instantiate(da, acceleration),
+        )
+        return effort + passive, direction + dpassive
     state_active = dq is not None or dqd is not None
     if parameter_active:
         terms_action = ad_terms_jvp
@@ -367,7 +384,6 @@ def inverse_dynamics_jvp(
             (robot, q, qd), (drobot, dq, dqd)
         )
         direction = dm @ acceleration + dc + dg
-    passive, dpassive = passive_force_jvp((robot, q, qd), (drobot, dq, dqd))
     direction = direction + dpassive
     if da is not None:
         direction = direction + mass @ da

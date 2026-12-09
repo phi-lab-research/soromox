@@ -260,6 +260,8 @@ def test_custom_state_jvp_and_vjp_use_the_recurrence(operation, monkeypatch):
         # Dynamics state products must contract acceleration directly, rather
         # than constructing mass-matrix derivatives as an intermediate.
         monkeypatch.setattr(GVS, "_dynamics_terms_with_state_pushforward", forbidden)
+    if operation == "inverse":
+        monkeypatch.setattr(GVS, "_assemble_dynamics_terms", forbidden)
     _assert_tree(
         jax.jit(lambda x, d: jax.jvp(public, (x,), (d,)))(point, direction), expected
     )

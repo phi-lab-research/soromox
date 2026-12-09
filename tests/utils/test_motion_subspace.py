@@ -452,3 +452,45 @@ def test_motion_subspace_derivatives_match_independent_matrix_series(num_dofs, h
         strict=True,
     ):
         assert_allclose(value, np.stack(reference_values), rtol=2e-9, atol=2e-10)
+
+
+@pytest.mark.parametrize("scale", [0.0, 1e-5, 0.4])
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_body_jacobian_directional_operators_match_autodiff(scale, dtype):
+    """Right-Jacobian products avoid transporting left-Jacobian derivatives."""
+    # Compare derivative algorithms at full float32 matmul precision on GPU.
+    with jax.default_matmul_precision("highest"):
+        omega = jnp.array(
+            [scale, -0.3 * scale, 0.2 * scale, 0.1, -0.2, 0.3], dtype=dtype
+        )
+        qd, dq, dqd = (
+            jnp.linspace(-0.04 + shift, 0.06 + shift, 6, dtype=dtype)
+            for shift in (0.0, 0.01, -0.02)
+        )
+        eps = 1e-6
+
+        def tangent(x):
+            return se3.left_jacobian(-x, eps=eps)
+
+        x, t, td, dt, mixed, rate = (
+            se3._kinematic_operators_with_state_directional_derivatives(
+                omega, qd, dq, dqd, eps, eps, right=True
+            )
+        )
+        expected = (
+            se3.adjoint_inverse(se3.exp(omega, eps=eps)),
+            tangent(omega),
+            jax.jvp(tangent, (omega,), (qd,))[1],
+            jax.jvp(tangent, (omega,), (dq,))[1],
+            jax.jvp(lambda z: jax.jvp(tangent, (z,), (qd,))[1], (omega,), (dq,))[1],
+            jax.jvp(tangent, (omega,), (dqd,))[1],
+        )
+        for actual, reference in zip(
+            (x, t, td, dt, mixed, rate), expected, strict=True
+        ):
+            assert_allclose(
+                actual,
+                reference,
+                rtol=2e-5,
+                atol=2e-7 if dtype == jnp.float32 else 1e-10,
+            )
