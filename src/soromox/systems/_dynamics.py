@@ -322,8 +322,8 @@ def forward_dynamics_jvp(
         (robot, q, qd, u, external), (drobot, dq, dqd, du, dext)
     )
 
-    factors = factor_inertia(mass)
-    acceleration = solve_factored(factors, force - convective - gravity)
+    solve = robot._prepare_inertia_solver(q, mass)
+    acceleration = solve(force - convective - gravity)
     if prepared_action is not None:
         inertial_direction = prepared_action(acceleration)
     elif contracted:
@@ -332,7 +332,7 @@ def forward_dynamics_jvp(
         inertial_direction = jnp.zeros_like(qd)
     else:
         inertial_direction = dm @ acceleration + dc + dg
-    da = solve_factored(factors, dforce - inertial_direction)
+    da = solve(dforce - inertial_direction)
     # The standard map has a shared analytical JVP; overrides follow their own law.
     qdot, dqdot = eqx.filter_jvp(
         lambda model, q, qd: model.configuration_derivative(q, qd),

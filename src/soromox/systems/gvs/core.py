@@ -5029,6 +5029,28 @@ class GVS(SoftRobot):
             return None
         return _derivatives.forward_dynamics_jvp(primals, tangents)
 
+    def _prepare_inertia_solver(self, q: Array, inertia: Array):
+        """Reuse the spatial block solve in analytical dynamics APIs."""
+        if not self._supports_analytical_inertia():
+            return super()._prepare_inertia_solver(q, inertia)
+        return _gvs_dynamics.prepare_inertia_solver(self, q, inertia)
+
+    def _cpu_forward_dynamics(self, t, y, actuation_args=None):
+        """Return the serial spatial solve when this model supports it."""
+        if not self._supports_analytical_inertia():
+            return None
+        return _gvs_dynamics.forward_dynamics(self, t, y, actuation_args)
+
+    def _forward_dynamics(self, t, y, actuation_args=None):
+        if not self._supports_analytical_inertia():
+            return super()._forward_dynamics(t, y, actuation_args)
+        dense = super()._forward_dynamics
+        return lax.platform_dependent(
+            y,
+            cpu=lambda state: self._cpu_forward_dynamics(t, state, actuation_args),
+            default=lambda state: dense(t, state, actuation_args),
+        )
+
     def _solve_inertia(self, inertia: Array, rhs: Array) -> Array:
         """Solve the positive-definite generalized mass system.
 

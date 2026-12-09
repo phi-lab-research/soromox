@@ -57,6 +57,20 @@ use `forward_dynamics_jacobians` when an application consumes complete matrices.
 Use JAX transformations for JVPs, VJPs and scalar-loss gradients. Benchmark the
 chosen representation on the target device before selecting it for performance.
 
+GVS CPU forward dynamics solve the spatial inertia equations by eliminating
+segment coordinates from tip to base, then recovering accelerations from base
+to tip. This avoids assembling and factoring the poorly conditioned global mass
+matrix of long rods. It applies in both modes, without a segment-count threshold.
+Derivatives use the corresponding implicit inertia equation. Ordinary mode uses
+AD for the spatial action; custom mode uses analytical inertial derivatives.
+Explicit dynamics Jacobians reuse the same spatial solver. Accelerator execution
+retains its dense mass solve.
+
+For float32 GPU accuracy checks against a float64 reference, select
+`jax.default_matmul_precision("highest")` before tracing. Reduced matrix-product
+precision can otherwise dominate the comparison, independently of the selected
+derivative mode.
+
 ### Energy
 
 Use **autodiff for all energy gradients**, including configuration, velocity,

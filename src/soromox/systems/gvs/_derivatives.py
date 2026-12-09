@@ -2,6 +2,7 @@
 
 from functools import partial
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 
@@ -58,7 +59,7 @@ def _prepared_state_columns(residuals, dq, dqd):
     )
 
 
-def _prepare_forward_state_action(model, q, qd, dq, dqd):
+def _prepare_forward_motion(model, q, qd, dq, dqd):
     """Evaluate local motion once for both primal terms and inertial directions."""
     # The analytical node rule is already linear in its direction arguments.
     # Linearizing only those arguments separates its reusable primal operands
@@ -77,7 +78,7 @@ def _prepare_forward_state_action(model, q, qd, dq, dqd):
     if model.floating_base:
         base_j = base_j.at[:, :6].set(base)
     nodes = spatial._Nodes(local[0], local[2], local[4], local[6], indices, inertias)
-    terms = spatial._assemble_prepared(model, nodes, (base_j, velocity, bias, gravity))
+    initial = (base_j, velocity, bias, gravity)
 
     def action(acceleration):
         # Keep the complete directional calculation inside the dispatch boundary:
@@ -92,7 +93,52 @@ def _prepare_forward_state_action(model, q, qd, dq, dqd):
             scalar_transpose=_prepared_state_pullback,
         )[:, 0]
 
-    return terms, action
+    return nodes, initial, action
+
+
+def _prepare_forward_state_action(model, q, qd, dq, dqd):
+    nodes, initial, action = _prepare_forward_motion(model, q, qd, dq, dqd)
+    return spatial._assemble_prepared(model, nodes, initial), action
+
+
+def _cpu_forward_jvp(primals, tangents, prepared=None):
+    model, _, y, args = primals
+    dmodel, _, dy, dargs = tangents
+    if _dynamics.has_tangent(dmodel):
+        return eqx.filter_jvp(spatial.forward_dynamics, primals, tangents)
+    q, qd, auxiliary = model.split_state(y)
+    dq, dqd, _ = (None, None, None) if dy is None else model.split_state(dy)
+    if dy is None:
+        nodes, initial, _ = spatial._prepare(model, q, qd)
+
+        def action(acceleration):
+            return jnp.zeros_like(acceleration)
+    else:
+        nodes, initial, action = (
+            _prepare_forward_motion(model, q, qd, dq, dqd)
+            if prepared is None
+            else prepared
+        )
+    u, external = model._actuation_inputs(args, y.dtype)
+    du = None if dargs is None else dargs[0]
+    dext = dargs[1] if dargs is not None and len(dargs) == 2 else None
+    force, dforce = _dynamics.applied_force_jvp(
+        (model, q, qd, u, external), (dmodel, dq, dqd, du, dext)
+    )
+    solve = spatial.prepare_articulated_solver(model, nodes, initial)
+    acceleration = solve(force - spatial.inertial_bias(model, nodes, initial))
+    da = solve(dforce - action(acceleration))
+    qdot, dqdot = eqx.filter_jvp(
+        lambda m, q, v: m.configuration_derivative(q, v),
+        (model, q, qd),
+        (dmodel, dq, dqd),
+    )
+    return (
+        model.pack_state(qdot, acceleration, jnp.zeros_like(auxiliary)),
+        model.pack_state(
+            _dynamics.instantiate(dqdot, qdot), da, jnp.zeros_like(auxiliary)
+        ),
+    )
 
 
 def forward_dynamics_jvp(
@@ -107,14 +153,32 @@ def forward_dynamics_jvp(
     Returns:
         Packed state derivative and its direction, sharing an inertia solve.
     """
+    if primals[0]._supports_analytical_inertia():
+        prepared = None
+        if tangents[2] is not None and not _dynamics.has_tangent(tangents[0]):
+            q, qd, _ = primals[0].split_state(primals[2])
+            dq, dqd, _ = primals[0].split_state(tangents[2])
+            prepared = _prepare_forward_motion(primals[0], q, qd, dq, dqd)
+        return jax.lax.platform_dependent(
+            cpu=lambda: _cpu_forward_jvp(primals, tangents, prepared),
+            default=lambda: _dense_forward_jvp(primals, tangents, prepared),
+        )
+    return _dense_forward_jvp(primals, tangents)
+
+
+def _dense_forward_jvp(primals, tangents, prepared=None):
+    def prepare(q, qd, dq, dqd):
+        if prepared is None:
+            return _prepare_forward_state_action(primals[0], q, qd, dq, dqd)
+        nodes, initial, action = prepared
+        return spatial._assemble_prepared(primals[0], nodes, initial), action
+
     return _dynamics.forward_dynamics_jvp(
         primals,
         tangents,
         terms_action=terms_jvp,
         prepare_state_action=(
-            partial(_prepare_forward_state_action, primals[0])
-            if primals[0]._supports_analytical_inertia()
-            else None
+            prepare if primals[0]._supports_analytical_inertia() else None
         ),
         inertial_state_action=partial(
             _dynamics.inertial_state_action,

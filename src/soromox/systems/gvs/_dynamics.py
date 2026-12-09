@@ -19,6 +19,7 @@ import jax
 import jax.numpy as jnp
 from jax import Array, lax
 
+from soromox.systems import _dynamics as shared_dynamics
 from soromox.systems.components.inertia import has_custom_inertia, spatial_mass_action
 from soromox.systems.gvs.primitives import Joint
 from soromox.utils.lie_algebra import se3
@@ -458,3 +459,84 @@ def coriolis_matrix(model: GVS, q: Array, qd: Array) -> Array:
         velocity, momentum
     )
     return _backward(model, nodes, own, initial[0])
+
+
+def inertia_action(model: GVS, nodes: _Nodes, base_j: Array, acceleration: Array):
+    """Apply physical inertia through spatial sweeps without assembling M.
+
+    This action avoids multiplying large, nearly cancelling entries of the
+    generalized mass matrix. It supports fixed/floating bases and diagonal or
+    full node inertias; padded coordinate indices contribute zero.
+    """
+
+    def step(parent, inputs):
+        inverse_adjoint, subspace, indices = inputs
+        local = jnp.take(acceleration, indices, mode="fill", fill_value=0)
+        value = inverse_adjoint @ parent + subspace @ local
+        return value, value
+
+    _, body_acceleration = lax.scan(
+        step,
+        base_j @ acceleration,
+        (nodes.inverse_adjoints, nodes.subspaces, nodes.indices),
+    )
+    wrench = spatial_mass_action(nodes.inertias, body_acceleration)
+    return _backward(model, nodes, wrench[..., None], base_j)[:, 0]
+
+
+def inertial_bias(model, nodes, initial):
+    """Accumulate convective and gravity forces without mass-matrix columns."""
+    _, velocity, bias, gravity = _motion(nodes, initial, mass=False)
+    momentum = spatial_mass_action(nodes.inertias, velocity)
+    wrench = spatial_mass_action(nodes.inertias, bias - gravity) + jax.vmap(
+        se3.coadjoint_action
+    )(velocity, momentum)
+    return _backward(model, nodes, wrench[..., None], initial[0])[:, 0]
+
+
+def prepare_articulated_solver(model, nodes, initial):
+    """Differentiate the spatial inertia equation with a reusable block solve."""
+    from soromox.systems.gvs import _articulated
+
+    factored = _articulated.factor(model, nodes, initial[0])
+
+    def solve(rhs):
+        if rhs.ndim == 2:
+            return jax.vmap(solve, in_axes=1, out_axes=1)(rhs)
+        return lax.custom_linear_solve(
+            lambda value: inertia_action(model, nodes, initial[0], value),
+            rhs,
+            solve=lambda _, value: factored(value),
+            symmetric=True,
+        )
+
+    return solve
+
+
+def forward_dynamics(model, t, y, args):
+    """Solve serial GVS dynamics without assembling a global mass matrix."""
+    del t
+    q, qd, auxiliary = model.split_state(y)
+    u, external = model._actuation_inputs(args, y.dtype)
+    nodes, initial, _ = _prepare(model, q, qd)
+    solve = prepare_articulated_solver(model, nodes, initial)
+    acceleration = solve(
+        model._applied_force(q, qd, u, external) - inertial_bias(model, nodes, initial)
+    )
+    return model.pack_state(
+        model.configuration_derivative(q, qd), acceleration, jnp.zeros_like(auxiliary)
+    )
+
+
+def prepare_inertia_solver(model: GVS, q: Array, mass: Array):
+    """Use spatial block elimination on CPU and a dense solve on accelerators."""
+    factors = shared_dynamics.factor_inertia(mass)
+    nodes, initial, _ = _prepare(
+        model, q, jnp.zeros(model.num_velocities, dtype=q.dtype)
+    )
+    articulated = prepare_articulated_solver(model, nodes, initial)
+    return lambda rhs: lax.platform_dependent(
+        rhs,
+        cpu=articulated,
+        default=lambda value: shared_dynamics.solve_factored(factors, value),
+    )

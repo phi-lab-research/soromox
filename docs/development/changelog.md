@@ -88,6 +88,11 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Fixed
 
+- GVS CPU forward dynamics use spatial block elimination and differentiate
+  the inertia equation implicitly. This reduces amplified
+  roundoff in long, fully active rods in both AD and analytical modes, including
+  explicit state/input Jacobians. Accelerator solves retain their routing.
+
 - Disabling custom derivatives also bypasses optional analytical kinematics rules
   in shared execution adapters.
 

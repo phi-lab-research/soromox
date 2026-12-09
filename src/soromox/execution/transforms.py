@@ -1139,7 +1139,28 @@ def _evaluate_forward_dynamics_jvp(
 
 
 @eqx.filter_jit
-def _assemble_forward_dynamics(
+def _assemble_forward_dynamics(model, t, y, actuation_args, *, backend, capabilities):
+    """Select an optional CPU spatial solve before assembling dense terms."""
+    hook = getattr(model, "_cpu_forward_dynamics", None)
+    requested = model.backend if backend is None else backend
+
+    def dense(state):
+        return _assemble_dense_forward_dynamics(
+            model, t, state, actuation_args, backend=backend, capabilities=capabilities
+        )
+
+    if hook is None or requested not in ("jax", "auto"):
+        return dense(y)
+
+    def cpu(state):
+        result = hook(t, state, actuation_args)
+        return dense(state) if result is None else result
+
+    return jax.lax.platform_dependent(y, cpu=cpu, default=dense)
+
+
+@eqx.filter_jit
+def _assemble_dense_forward_dynamics(
     model: ForwardDynamicsModel,
     t: Array,
     y: Array,
