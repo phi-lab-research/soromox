@@ -64,6 +64,8 @@ Describe the delta from the last release, not intermediate development changes.
   inverse-dynamics products without assembling a mass matrix. Local motion
   derivatives contract polynomial actions into vectors; wrench projection
   derivatives and node forces are evaluated in batches around the serial sweeps.
+  GVS and floating-base/custom-inertia PCS forward rules select scalar inertia
+  actions for individual JVPs/VJPs and share column assembly for full Jacobians.
   Kinetic-energy values and velocity derivatives share the
   efficient `inertia_matrix` computation for PCS, PlanarPCS, and GVS.
 

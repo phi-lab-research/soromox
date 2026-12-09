@@ -487,3 +487,134 @@ def test_inverse_mixed_parameter_state_and_acceleration_directions(family, monke
     for result, reference in zip(actual, expected, strict=True):
         assert_allclose(result, reference, rtol=3e-7, atol=2e-8, equal_nan=False)
     jax.clear_caches()
+
+
+@pytest.mark.parametrize(
+    "family,kind",
+    [
+        ("pcs", "floating"),
+        ("pcs", "custom_inertia"),
+        ("gvs", "standard"),
+        ("gvs", "floating"),
+    ],
+)
+@pytest.mark.parametrize("matrices", [False, True])
+def test_forward_inertia_dispatch_separates_products_and_matrices(
+    family, kind, matrices, monkeypatch
+):
+    """Products use the scalar recurrence; both Jacobian transforms use columns."""
+    from soromox.systems import _inertia_derivatives
+
+    model = _model(family, kind)
+    q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
+    if model.floating_base:
+        q = q.at[:4].set(jnp.array([0.2, -0.1, 0.3, 1.1]))
+    qd = jnp.linspace(-0.03, 0.04, model.num_velocities)
+    state = model.pack_state(q, qd)
+
+    def f(y):
+        return model.forward_dynamics(0.0, y)
+
+    def query(y):
+        if matrices:
+            return jax.jacfwd(f)(y), jax.jacrev(f)(y)
+        return jax.jvp(f, (y,), (jnp.cos(y) * 0.03,)), jax.vjp(f, y)[1](
+            jnp.sin(y) + 0.1
+        )
+
+    with custom_jvp_mode(False):
+        expected = jax.jit(query)(state)
+    jax.clear_caches()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Inertia dispatch selected the wrong direction kernel")
+
+    monkeypatch.setattr(
+        _inertia_derivatives,
+        "_scalar_state_action" if matrices else "_column_state_action",
+        forbidden,
+    )
+    with custom_jvp_mode(True):
+        actual = jax.jit(query)(state)
+    for value, reference in zip(
+        jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+    ):
+        assert_allclose(value, reference, rtol=3e-7, atol=2e-8, equal_nan=False)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
+def test_floating_direction_dispatch_float32(family):
+    """Preserve float32 products and full matrices through the primitive boundary."""
+    import equinox as eqx
+
+    model = jax.tree.map(
+        lambda x: x.astype(jnp.float32) if eqx.is_inexact_array(x) else x,
+        # Full sectional inertia keeps the float32 solve well-conditioned.
+        _model(family, "floating").update_link_params(
+            length=jnp.array([1.0]),
+            sectional_inertia=jnp.eye(6)[None],
+            tip_inertia=0.1 * jnp.eye(6)[None],
+        ),
+    )
+    q = jnp.linspace(-0.02, 0.03, model.num_coordinates, dtype=jnp.float32)
+    q = q.at[:4].set(jnp.array([0.2, -0.1, 0.3, 1.1], dtype=jnp.float32))
+    qd = jnp.linspace(-0.03, 0.04, model.num_velocities, dtype=jnp.float32)
+    y = model.pack_state(q, qd)
+
+    def f(y):
+        return model.forward_dynamics(0.0, y)
+
+    def evaluate(y):
+        return (
+            jax.jvp(f, (y,), (jnp.cos(y) * 0.03,)),
+            jax.vjp(f, y)[1](jnp.sin(y) + 0.1),
+            jax.jacfwd(f)(y),
+            jax.jacrev(f)(y),
+        )
+
+    with jax.default_matmul_precision("highest"):
+        with custom_jvp_mode(False):
+            expected = jax.jit(evaluate)(y)
+        jax.clear_caches()
+        with custom_jvp_mode(True):
+            actual = jax.jit(evaluate)(y)
+    for value, reference in zip(
+        jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+    ):
+        assert value.dtype == jnp.float32
+        # Float32 solves amplify roundoff in small Jacobian entries. The
+        # float64 dispatch tests check the derivative formulas more tightly.
+        assert_allclose(value, reference, rtol=4e-4, atol=1e-4, equal_nan=False)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
+def test_floating_state_batches_and_forward_hessian_vectors(family):
+    """Compose the inertia primitive with state batches and higher derivatives."""
+    model = _model(family, "floating")
+    q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
+    q = q.at[:4].set(jnp.array([0.2, -0.1, 0.3, 1.1]))
+    qd = jnp.linspace(-0.03, 0.04, model.num_velocities)
+    y = model.pack_state(q, qd)
+    weights = jnp.linspace(-0.02, 0.03, y.size)
+    direction = jnp.cos(y) * 0.01
+
+    def f(y):
+        return model.forward_dynamics(0.0, y)
+
+    def query(y):
+        matrices = jax.vmap(jax.jacfwd(f))(jnp.stack((y, y + direction)))
+        hvp = jax.jvp(jax.grad(lambda x: weights @ f(x)), (y,), (direction,))[1]
+        return matrices, hvp
+
+    with custom_jvp_mode(False):
+        expected = jax.jit(query)(y)
+    jax.clear_caches()
+    with custom_jvp_mode(True):
+        actual = jax.jit(query)(y)
+    for value, reference in zip(
+        jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+    ):
+        assert_allclose(value, reference, rtol=3e-6, atol=2e-7, equal_nan=False)
+    jax.clear_caches()

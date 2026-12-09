@@ -4,6 +4,7 @@ import jax.numpy as jnp
 from jax import Array, lax, vmap
 
 from soromox.systems.components.inertia import spatial_mass_action
+from soromox.utils._linear_action import linear_action
 from soromox.utils.lie_algebra import se3, so3
 from soromox.utils.motion_subspace import (
     motion_subspace_with_derivatives,
@@ -606,3 +607,58 @@ def inertial_force_pushforward(model, q, qd, qdd, dq, dqd, dqdd):
         return value, directions[:, 0]
     value, direction = dynamics_pushforward(model, q, qd, dq, dqd, qdd, dqdd)
     return value[:, 0], direction[:, 0]
+
+
+def _scalar_state_action(residuals, dq, dqd):
+    """Return the inertial-effort direction for a model/state residual tuple.
+
+    Args:
+        residuals: Model, configuration, velocity, and fixed acceleration.
+        dq: Configuration direction, shape ``(nq,)``.
+        dqd: Velocity direction, shape ``(nv,)``.
+
+    Returns:
+        Effort direction, shape ``(nv,)``.
+    """
+    model, q, qd, qdd = residuals
+    return dynamics_pushforward(model, q, qd, dq, dqd, qdd)[1][:, 0]
+
+
+def _column_state_action(residuals, dq, dqd):
+    """Return inertial-effort columns sharing local derivative preparation.
+
+    Args:
+        residuals: Model, configuration, velocity, and fixed acceleration.
+        dq: Configuration directions, shape ``(nq, k)``.
+        dqd: Velocity directions, shape ``(nv, k)``.
+
+    Returns:
+        Effort directions, shape ``(nv, k)``.
+    """
+    model, q, qd, qdd = residuals
+    return inertial_force_directions(model, q, qd, qdd, dq, dqd)
+
+
+def inertial_state_directions(model, q, qd, qdd, dq, dqd):
+    """Apply inertia derivatives with scalar or batched direction assembly.
+
+    Args:
+        model: Host providing analytical motion and inertia nodes.
+        q: Configuration, shape ``(nq,)``.
+        qd: Generalized velocity, shape ``(nv,)``.
+        qdd: Fixed acceleration, shape ``(nv,)``.
+        dq: Configuration directions, shape ``(nq, k)``.
+        dqd: Velocity directions, shape ``(nv, k)``.
+
+    Returns:
+        Inertial-effort directions, shape ``(nv, k)``. One direction uses
+        the scalar recurrence; JAX batches and explicit columns share local
+        derivative blocks. Transposed actions follow the same batching policy.
+    """
+    return linear_action(
+        _scalar_state_action,
+        _column_state_action,
+        (model, q, qd, qdd),
+        (dq, dqd),
+        qd.size,
+    )

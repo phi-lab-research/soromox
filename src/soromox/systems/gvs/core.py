@@ -6210,24 +6210,17 @@ class GVS(SoftRobot):
             Direction columns of ``M @ qdd + Cqd + G``, shape ``(nv, k)``.
         """
 
-        if self.floating_base and self._supports_analytical_inertia():
-            return _inertia_derivatives.inertial_force_directions(
+        if self._supports_analytical_inertia():
+            return _inertia_derivatives.inertial_state_directions(
                 self, q, qd, qdd, q_directions, qd_directions
             )
 
+        def effort(position, velocity):
+            mass, bias, gravity = self._assemble_dynamics_terms(position, velocity)
+            return mass @ qdd + bias + gravity
+
         def direction(dq, dqd):
-            if not self._supports_analytical_inertia():
-
-                def effort(position, velocity):
-                    mass, bias, gravity = self._assemble_dynamics_terms(
-                        position, velocity
-                    )
-                    return mass @ qdd + bias + gravity
-
-                return jax.jvp(effort, (q, qd), (dq, dqd))[1]
-            return self._recursive_dynamics_state_pushforward(q, qd, dq, dqd, qdd)[1][
-                :, 0
-            ]
+            return jax.jvp(effort, (q, qd), (dq, dqd))[1]
 
         return vmap(direction, in_axes=(1, 1), out_axes=1)(q_directions, qd_directions)
 

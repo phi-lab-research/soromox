@@ -5908,7 +5908,7 @@ class PCS(SoftRobot):
         if (
             self.floating_base or self._has_custom_inertia
         ) and self._supports_analytical_inertia():
-            return _inertia_derivatives.inertial_force_directions(
+            return _inertia_derivatives.inertial_state_directions(
                 self, q, qd, qdd, q_directions, qd_directions
             )
         if not self._supports_analytical_inertia():
