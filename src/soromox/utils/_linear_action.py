@@ -19,8 +19,8 @@ from jax.interpreters import ad, batching, mlir
 
 
 @dataclass(frozen=True)
-class _Action:
-    """Hashable metadata for a linear map and its residual PyTree.
+class _LinearActionSpec:
+    """Static specification of linear-action kernels and their residual PyTree.
 
     Attributes:
         scalar: Vector implementation of the map.
@@ -94,7 +94,7 @@ def linear_action(
     mask = tuple(eqx.is_array(x) for x in leaves)
     arrays = [x for x, active in zip(leaves, mask, strict=True) if active]
     static = tuple(x for x, active in zip(leaves, mask, strict=True) if not active)
-    spec = _Action(
+    spec = _LinearActionSpec(
         scalar,
         columns,
         scalar_transpose,
