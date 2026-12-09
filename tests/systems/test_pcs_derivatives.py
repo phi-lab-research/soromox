@@ -10,7 +10,7 @@ from soromox.actuation import ThreadlikeActuator, ThreadlikeImpedance, Threadlik
 from soromox.actuation.core import EffortModel
 from soromox.actuation.friction import ThreadlikeFriction
 from soromox.autodiff import custom_jvp_mode
-from soromox.systems import PCS, LinkSpec, PCSStructure, _inertia_derivatives
+from soromox.systems import PCS, LinkSpec, PCSStructure, SoftRobot, _inertia_derivatives
 
 jax.config.update("jax_enable_x64", True)
 
@@ -246,4 +246,42 @@ def test_explicit_jacobians_follow_mode_and_component_dispatch(
     for actual_block, expected_block in zip(actual, expected, strict=True):
         assert_allclose(actual_block, expected_block, rtol=1e-7, atol=1e-8)
     assert_allclose(state_only, expected[0], rtol=1e-7, atol=1e-8)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("kind", ["standard", "floating", "inertia"])
+def test_forward_avoids_dense_mass_and_preserves_physics(monkeypatch, kind):
+    """Check primal physics and forbid dense assembly in both CPU modes.
+
+    Args:
+        monkeypatch: Pytest method patch fixture.
+        kind: Physical model variant.
+
+    Returns:
+        None.
+    """
+    m = _model(kind)
+    y, u, external = _inputs(m)
+    expected = SoftRobot._forward_dynamics(m, 0.0, y, (u, external))
+
+    def forbidden(*args, **kwargs):
+        """Reject dense dynamics assembly.
+
+        Args:
+            args: Unused positional inputs.
+            kwargs: Unused keyword inputs.
+
+        Returns:
+            Never returns; raises an assertion failure.
+        """
+        raise AssertionError("CPU forward dynamics assembled dense inertia")
+
+    for enabled in (False, True):
+        with custom_jvp_mode(enabled):
+            actual = eqx.filter_jit(m.forward_dynamics)(0.0, y, (u, external))
+            assert_allclose(actual, expected, rtol=1e-7, atol=2e-5)
+    monkeypatch.setattr(PCS, "_assemble_dynamics_terms", forbidden)
+    assert_allclose(
+        m._cpu_forward_dynamics(0.0, y, (u, external)), expected, rtol=1e-7, atol=2e-5
+    )
     jax.clear_caches()

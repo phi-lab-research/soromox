@@ -5,10 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import partial
 
-from jax import Array
+from jax import Array, lax
 
 from soromox.systems import _dynamics, _inertia_derivatives
 from soromox.systems._dynamics import has_tangent
+from soromox.systems.pcs import _spatial
 
 
 def terms_jvp(primals: _dynamics.TermsPrimals, tangents: _dynamics.TermsTangents):
@@ -79,6 +80,13 @@ def forward_dynamics_jvp(
     Returns:
         Packed state derivative and its direction.
     """
+    if primals[0]._supports_analytical_inertia():
+        return lax.platform_dependent(
+            cpu=lambda: _spatial.jvp(primals, tangents),
+            default=lambda: _select_rule(
+                _dynamics.forward_dynamics_jvp, primals, tangents, forward=True
+            ),
+        )
     return _select_rule(_dynamics.forward_dynamics_jvp, primals, tangents, forward=True)
 
 
