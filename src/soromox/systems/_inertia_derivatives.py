@@ -710,7 +710,21 @@ def inertial_state_directions(model, q, qd, qdd, dq, dqd):
         (model, q, qd, qdd),
         (dq, dqd),
         qd.size,
+        scalar_transpose=_scalar_inertial_state_pullback,
     )
+
+
+def _scalar_inertial_state_pullback(residuals, cotangent):
+    """Pull back inertial effort with acceleration held fixed.
+
+    Args:
+        residuals: Model, configuration, velocity, and fixed acceleration.
+        cotangent: Generalized-effort cotangent, shape ``(nv,)``.
+
+    Returns:
+        Configuration and velocity cotangents, shapes ``(nq,)`` and ``(nv,)``.
+    """
+    return inertial_force_pullback(*residuals, cotangent)[:2]
 
 
 def _scalar_inertial_pullback(residuals, cotangent):

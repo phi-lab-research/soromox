@@ -493,6 +493,7 @@ def test_inverse_mixed_parameter_state_and_acceleration_directions(family, monke
 @pytest.mark.parametrize(
     "family,kind",
     [
+        ("pcs", "standard"),
         ("pcs", "floating"),
         ("pcs", "custom_inertia"),
         ("gvs", "standard"),
@@ -539,7 +540,7 @@ def test_inertia_dispatch_separates_products_and_matrices(
         "_scalar_inertial_action" if matrices else "_column_inertial_action",
         forbidden,
     )
-    if operation == "inverse" and matrices:
+    if matrices:
         monkeypatch.setattr(_inertia_derivatives, "inertial_force_pullback", forbidden)
     with custom_jvp_mode(True):
         actual = jax.jit(query)(state)
@@ -649,8 +650,11 @@ def test_floating_state_batches_and_hessian_vectors(family, operation):
         ("gvs", "rigid"),
     ],
 )
-def test_inverse_vjp_uses_shared_reverse_recurrence(family, kind, monkeypatch):
-    """Scalar inverse pullbacks bypass transposition of the global JVP."""
+@pytest.mark.parametrize("operation", ["forward", "inverse"])
+def test_dynamics_vjp_uses_shared_reverse_recurrence(
+    family, kind, operation, monkeypatch
+):
+    """Scalar dynamics pullbacks bypass transposition of the global JVP."""
     from soromox.systems import _inertia_derivatives
 
     model = _model(family, kind)
@@ -662,6 +666,15 @@ def test_inverse_vjp_uses_shared_reverse_recurrence(family, kind, monkeypatch):
     weights = jnp.sin(jnp.arange(qd.size) + 0.3)
 
     def evaluate(q, qd, qdd):
+        if operation == "forward":
+            y = model.pack_state(q, qd)
+            u = jnp.full(model.num_actuators, 0.03)
+
+            def forward(y, u, external):
+                return model.forward_dynamics(0.0, y, (u, external))
+
+            value, pullback = jax.vjp(forward, y, u, qdd)
+            return value, pullback(jnp.sin(jnp.arange(y.size) + 0.3))
         value, pullback = jax.vjp(model.inverse_dynamics, q, qd, qdd)
         return value, pullback(weights)
 
@@ -670,7 +683,9 @@ def test_inverse_vjp_uses_shared_reverse_recurrence(family, kind, monkeypatch):
     jax.clear_caches()
 
     def forbidden(*args, **kwargs):
-        raise AssertionError("Inverse VJP transposed the global directional recurrence")
+        raise AssertionError(
+            "Dynamics VJP transposed the global directional recurrence"
+        )
 
     monkeypatch.setattr(_inertia_derivatives, "_scalar_inertial_action", forbidden)
     with custom_jvp_mode(True):

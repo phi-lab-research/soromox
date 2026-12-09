@@ -2850,12 +2850,8 @@ def test_custom_effort_uses_local_fallback(derivative_case, monkeypatch):
     assert model._supports_analytical_inertia()
     assert model._supports_analytical_dynamics()
     calls = []
-    if jax.default_backend() == "cpu":
-        owner = type(model)
-        state_action = "_inertial_force_state_pushforward"
-    else:
-        owner = _derivatives._dynamics
-        state_action = "forward_dynamics_jvp"
+    owner = _derivatives._inertia_derivatives
+    state_action = "inertial_state_directions"
     original = getattr(owner, state_action)
 
     def observed(*args, **kwargs):
@@ -2875,9 +2871,7 @@ def test_custom_effort_uses_local_fallback(derivative_case, monkeypatch):
     _assert_derivative_tree(
         jax.jvp(public, primals, directions), jax.jvp(reference, primals, directions)
     )
-    assert (
-        calls
-    )  # Component fallback retains the platform-selected derivative composition.
+    assert calls  # The force fallback retains the analytical inertia recurrence.
     _assert_derivative_tree(
         jax.jacrev(public, argnums=(0, 1))(*primals),
         jax.jacrev(reference, argnums=(0, 1))(*primals),
@@ -2948,20 +2942,11 @@ def test_state_platform_paths(derivative_case):
 
 @pytest.mark.parametrize("forward", [True, False], ids=["forward", "inverse"])
 @pytest.mark.parametrize("num_velocities", [6, 64, 66])
-@pytest.mark.parametrize("platform", ["cpu", "cuda"])
-def test_state_derivative_strategy_preserves_platform_routing(
-    monkeypatch, forward, num_velocities, platform
-):
-    """Each platform keeps one state strategy across the former size boundary."""
+def test_state_derivative_strategy_uses_shared_recurrence(forward, num_velocities):
+    """Supported state requests select shared inertia actions for each model size."""
     model = SimpleNamespace(
         num_velocities=num_velocities,
         _supports_analytical_inertia=lambda: True,
-        _inertial_force_state_pushforward=lambda *args: None,
-    )
-    monkeypatch.setattr(
-        jax.lax,
-        "platform_dependent",
-        lambda **branches: branches["cpu" if platform == "cpu" else "default"](),
     )
     actions = _derivatives._select_rule(
         lambda primals, tangents, **kwargs: kwargs,
@@ -2969,12 +2954,19 @@ def test_state_derivative_strategy_preserves_platform_routing(
         (None, None, jnp.ones(1), None),
         forward=forward,
     )
-    if platform == "cpu":
-        assert "inertial_state_action" in actions
-        assert "terms_action" not in actions
-        assert ("force_state_action" in actions) == forward
+    if forward:
+        action = actions["inertial_state_action"]
+        assert action.func is _derivatives._dynamics.inertial_state_action
+        assert (
+            action.args[0].func
+            is _derivatives._inertia_derivatives.inertial_state_directions
+        )
     else:
-        assert actions == {}
+        action = actions["inertial_effort_action"]
+        assert (
+            action.func is _derivatives._inertia_derivatives.inertial_force_pushforward
+        )
+    assert len(actions) == 1
 
 
 @pytest.mark.parametrize("forward", [True, False], ids=["forward", "inverse"])

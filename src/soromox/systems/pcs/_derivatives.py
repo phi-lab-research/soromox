@@ -61,7 +61,7 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
             tangents,
             inertial_state_action=partial(
                 _dynamics.inertial_state_action,
-                robot._inertial_force_state_pushforward,
+                partial(_inertia_derivatives.inertial_state_directions, robot),
             ),
         )
     return compose(primals, tangents, terms_action=terms_jvp)

@@ -10,7 +10,7 @@ from soromox.actuation import ThreadlikeActuator, ThreadlikeImpedance, Threadlik
 from soromox.actuation.core import EffortModel
 from soromox.actuation.friction import ThreadlikeFriction
 from soromox.autodiff import custom_jvp_mode
-from soromox.systems import PCS, LinkSpec, PCSStructure
+from soromox.systems import PCS, LinkSpec, PCSStructure, _inertia_derivatives
 
 jax.config.update("jax_enable_x64", True)
 
@@ -104,7 +104,7 @@ def test_input_and_external_tangents_skip_state_recurrence(monkeypatch):
         raise AssertionError("An input tangent must not evaluate the state recurrence")
 
     monkeypatch.setattr(PCS, "_dynamics_terms_with_state_pushforward", forbidden)
-    monkeypatch.setattr(PCS, "_inertial_force_state_pushforward", forbidden)
+    monkeypatch.setattr(_inertia_derivatives, "inertial_state_directions", forbidden)
     directions = (jnp.ones_like(u), jnp.ones_like(force))
     expected = jax.jvp(
         lambda control, external: model._forward_dynamics(0.0, y, (control, external)),
