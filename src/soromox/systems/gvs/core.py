@@ -5292,6 +5292,32 @@ class GVS(SoftRobot):
         """
         return _inertia_derivatives.dynamics_pushforward(self, q, qd, dq, dqd, qdd)
 
+    def _has_constant_link_strain(self) -> bool:
+        """Check whether every link has a structurally constant strain basis.
+
+        Args:
+            None.
+
+        Returns:
+            True for zero-order polynomial bases on all active strains of every
+            link. Reference strain is already one constant six-vector per link
+            in GVSParams. Other families and mixed-order chains retain the
+            general Magnus formulas. The decision uses static structure only,
+            so it remains valid under JIT and physical-parameter updates.
+        """
+        return all(
+            segment.basis.type in ("monomial", "legendre", "chebyshev")
+            and all(
+                not active or order == 0
+                for active, order in zip(
+                    segment.basis.strain_selector,
+                    segment.basis.basis_order,
+                    strict=True,
+                )
+            )
+            for segment in self.structure.segments
+        )
+
     def _recursive_state_pushforward_nodes(
         self, q: Array, qd: Array, dq: Array, dqd: Array
     ):
@@ -5410,14 +5436,19 @@ class GVS(SoftRobot):
             b1, b2 = self._scaled_link_basis_pair(
                 length, self.B_Z1[i, k], self.B_Z2[i, k]
             )
-            omega, basis, coefficient = self._magnus_and_basis_from_strains(
-                length,
-                h,
-                b1 @ qb[i, 1] + self.xi_ref_Z1[i, k],
-                b2 @ qb[i, 1] + self.xi_ref_Z2[i, k],
-                b1,
-                b2,
-            )
+            if self._has_constant_link_strain():
+                omega = length * h * (b1 @ qb[i, 1] + self.xi_ref_Z1[i, k])
+                basis = length * h * b1
+                coefficient = jnp.zeros((), dtype=q.dtype)
+            else:
+                omega, basis, coefficient = self._magnus_and_basis_from_strains(
+                    length,
+                    h,
+                    b1 @ qb[i, 1] + self.xi_ref_Z1[i, k],
+                    b2 @ qb[i, 1] + self.xi_ref_Z2[i, k],
+                    b1,
+                    b2,
+                )
             return operators(omega, basis, b1, b2, coefficient, vb[i, 1], ab[i, 1])
 
         joints, cells = vmap(joint)(ji), vmap(cell)(ci, ck)
@@ -5457,6 +5488,22 @@ class GVS(SoftRobot):
             directions, as in the local kinematics helper.
         """
         B_Z1, B_Z2 = self._scaled_link_basis_pair(length, B_Z1, B_Z2)
+        if self._has_constant_link_strain():
+            # Equal strains at both stations eliminate the Magnus commutator
+            # and every state derivative of its basis.
+            basis = length * H * B_Z1
+            zero = jnp.zeros_like(basis)
+            return _inertia_derivatives.local_operators_pushforward(
+                self,
+                length * H * (B_Z1 @ q_i + xi_ref_Z1),
+                basis,
+                zero,
+                basis @ q_direction_i,
+                zero,
+                zero,
+                qd_i,
+                qd_direction_i,
+            )
         xi_Z1 = B_Z1 @ q_i + xi_ref_Z1
         xi_Z2 = B_Z2 @ q_i + xi_ref_Z2
         Magnus, B_Magnus, comm_coeff = self._magnus_and_basis_from_strains(
