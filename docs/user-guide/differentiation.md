@@ -52,9 +52,6 @@ A geometric-Jacobian derivative differentiates the matrix `J(q, s)` itself.
 ### Dynamics
 
 Enable custom mode to request supported analytical dynamics derivatives.
-PCS and GVS use the same spatial block-elimination algorithm for both
-differentiation modes on CPU. This improves numerical accuracy for long chains,
-though small PCS models can incur additional runtime overhead.
 Full matrices and directional products have separate implementations;
 use `forward_dynamics_jacobians` when an application consumes complete matrices.
 Use JAX transformations for JVPs, VJPs and scalar-loss gradients. Benchmark the

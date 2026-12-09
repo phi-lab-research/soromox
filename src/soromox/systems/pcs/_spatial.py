@@ -1,4 +1,10 @@
-"""Spatial CPU forward dynamics and implicit derivatives for PCS."""
+"""Spatial forward dynamics and implicit derivatives for PCS.
+
+The JAX operations are device-independent. Current dispatch selects this solver
+on CPU and retains the existing dense factorization on accelerators. That routing
+preserves accelerator behavior; it is not a restriction of the spatial algorithm
+or a measured performance comparison with the dense solver on GPU.
+"""
 
 import equinox as eqx
 import jax
@@ -190,7 +196,7 @@ def forward(model, t, y, args=None):
 
 
 def jvp(primals, tangents):
-    """Compose state actions and spatial solves for CPU derivatives.
+    """Compose state actions and spatial solves for implicit derivatives.
 
     Args:
         primals: Model, time, state, and actuation tuple.
