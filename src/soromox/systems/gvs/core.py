@@ -146,8 +146,8 @@ class GVS(SoftRobot):
         active_dof_map: Basis matrix mapping active DOFs into the full padded
             joint/link coordinate space.
         backend_params: Optional tuning parameters for the GVS execution
-            backend. The default uses 128 cooperative threads for models with
-            at most 64 active coordinates and 192 for larger models.
+            backend. The default rounds the coordinate count plus two force columns
+            up to a multiple of 64 threads, capped at 320.
         scale_rotational_basis_by_length: If True, apply scaling to the angular component of the strain basis matrix for improved numerical stability.
         segment_lengths, segment_end_positions: Length of each link, and cumulative link lengths.
         num_integration_points: Number of integration/evaluation points for each link.
