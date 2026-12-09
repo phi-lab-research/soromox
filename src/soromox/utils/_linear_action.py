@@ -25,6 +25,7 @@ class _Action:
     Attributes:
         scalar: Vector implementation of the map.
         columns: Column implementation of the same map.
+        scalar_transpose: Optional vector implementation of the transposed map.
         tree: Residual PyTree structure.
         mask: Whether each residual leaf is a dynamic array.
         static: Non-array residual leaves in flattening order.
@@ -34,6 +35,7 @@ class _Action:
 
     scalar: Callable
     columns: Callable
+    scalar_transpose: Callable | None
     tree: jax.tree_util.PyTreeDef
     mask: tuple[bool, ...]
     static: tuple[Any, ...]
@@ -65,7 +67,9 @@ class _Action:
         )
 
 
-def linear_action(scalar, columns, residuals, directions, output_size):
+def linear_action(
+    scalar, columns, residuals, directions, output_size, *, scalar_transpose=None
+):
     """Apply a linear map, sharing preparation across batched directions.
 
     Args:
@@ -77,6 +81,9 @@ def linear_action(scalar, columns, residuals, directions, output_size):
             All matrices have the same column count and floating-point dtype;
             the map must return that dtype.
         output_size: Number of components of the output vector.
+        scalar_transpose: Optional callable ``(residuals, cotangent) -> tuple``
+            returning one vector per direction input. Multiple cotangent columns
+            at the same residual point use the transpose of ``columns``.
 
     Returns:
         Direction matrix with shape ``(output_size, k)``. A single column uses
@@ -90,6 +97,7 @@ def linear_action(scalar, columns, residuals, directions, output_size):
     spec = _Action(
         scalar,
         columns,
+        scalar_transpose,
         tree,
         mask,
         static,
@@ -120,6 +128,11 @@ def _implementation(*args, spec, transpose):
         return spec.columns(residuals, *values)
 
     if transpose:
+        if width == 1 and spec.scalar_transpose is not None:
+            return [
+                x[:, None]
+                for x in spec.scalar_transpose(residuals, directions[0][:, 0])
+            ]
         inputs = tuple(
             jax.ShapeDtypeStruct((n, width), directions[0].dtype)
             for n in spec.input_sizes

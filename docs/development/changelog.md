@@ -68,7 +68,8 @@ Describe the delta from the last release, not intermediate development changes.
   actions for individual JVPs/VJPs and share column assembly for full Jacobians.
   Inverse rules share this dispatch for all supported PCS/GVS inertia. Scalar
   recurrences use body pose variations and combine gravity with acceleration
-  during the motion sweep.
+  during the motion sweep. Inverse VJPs use a shared virtual-work reverse
+  recurrence, while batched cotangents share column preparation.
   Kinetic-energy values and velocity derivatives share the
   efficient `inertia_matrix` computation for PCS, PlanarPCS, and GVS.
 

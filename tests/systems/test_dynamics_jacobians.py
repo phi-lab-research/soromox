@@ -539,6 +539,8 @@ def test_inertia_dispatch_separates_products_and_matrices(
         "_scalar_inertial_action" if matrices else "_column_inertial_action",
         forbidden,
     )
+    if operation == "inverse" and matrices:
+        monkeypatch.setattr(_inertia_derivatives, "inertial_force_pullback", forbidden)
     with custom_jvp_mode(True):
         actual = jax.jit(query)(state)
     for value, reference in zip(
@@ -632,4 +634,49 @@ def test_floating_state_batches_and_hessian_vectors(family, operation):
         jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
     ):
         assert_allclose(value, reference, rtol=3e-6, atol=2e-7, equal_nan=False)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize(
+    "family,kind",
+    [
+        ("pcs", "standard"),
+        ("pcs", "floating"),
+        ("pcs", "custom_inertia"),
+        ("pcs", "rigid"),
+        ("gvs", "standard"),
+        ("gvs", "floating"),
+        ("gvs", "rigid"),
+    ],
+)
+def test_inverse_vjp_uses_shared_reverse_recurrence(family, kind, monkeypatch):
+    """Scalar inverse pullbacks bypass transposition of the global JVP."""
+    from soromox.systems import _inertia_derivatives
+
+    model = _model(family, kind)
+    q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
+    if model.floating_base:
+        q = q.at[:4].set(jnp.array([0.2, -0.1, 0.3, 1.1]))
+    qd = jnp.linspace(-0.03, 0.04, model.num_velocities)
+    qdd = 0.2 * qd
+    weights = jnp.sin(jnp.arange(qd.size) + 0.3)
+
+    def evaluate(q, qd, qdd):
+        value, pullback = jax.vjp(model.inverse_dynamics, q, qd, qdd)
+        return value, pullback(weights)
+
+    with custom_jvp_mode(False):
+        expected = jax.jit(evaluate)(q, qd, qdd)
+    jax.clear_caches()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Inverse VJP transposed the global directional recurrence")
+
+    monkeypatch.setattr(_inertia_derivatives, "_scalar_inertial_action", forbidden)
+    with custom_jvp_mode(True):
+        actual = jax.jit(evaluate)(q, qd, qdd)
+    for result, reference in zip(
+        jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+    ):
+        assert_allclose(result, reference, rtol=3e-7, atol=2e-8, equal_nan=False)
     jax.clear_caches()

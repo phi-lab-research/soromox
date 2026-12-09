@@ -1,5 +1,6 @@
 """Analytical inertial-effort derivatives for serial spatial motion nodes."""
 
+import jax
 import jax.numpy as jnp
 from jax import Array, lax, vmap
 
@@ -66,6 +67,27 @@ def local_operators(
     )
 
 
+def _quaternion_rotation_jacobian(quaternion):
+    """Map a stored quaternion variation to a body angular variation.
+
+    Args:
+        quaternion: Nonzero scalar-last quaternion, shape ``(4,)``. Its norm
+            is included in the derivative of normalization.
+
+    Returns:
+        Body angular-variation map, shape ``(3, 4)``.
+    """
+    xyz, w = quaternion[:3], quaternion[3]
+    return (
+        2
+        * jnp.concatenate(
+            (w * jnp.eye(3, dtype=quaternion.dtype) - so3.skew(xyz), -xyz[:, None]),
+            axis=1,
+        )
+        / jnp.dot(quaternion, quaternion)
+    )
+
+
 def root_state(model, q, qd, a, dq, dqd):
     """Initialize body motion and analytical directions at a spatial root.
 
@@ -98,12 +120,7 @@ def root_state(model, q, qd, a, dq, dqd):
             directions[:3],
         )
     base, bias, velocity, gravity = model._floating_base_body_kinematics(q, qd)
-    # Body angular perturbation of the normalized scalar-last quaternion.
-    xyz, w = q[:3], q[3]
-    rotation_q = 2 * jnp.concatenate(
-        (w * jnp.eye(3, dtype=q.dtype) - so3.skew(xyz), -xyz[:, None]), axis=1
-    )
-    rotation = rotation_q @ dq[:4] / jnp.dot(q[:4], q[:4])
+    rotation = _quaternion_rotation_jacobian(q[:4]) @ dq[:4]
 
     def rotate_direction(value):
         return jnp.concatenate(
@@ -634,6 +651,7 @@ def inertial_force_pushforward(model, q, qd, qdd, dq, dqd, dqdd):
         (model, q, qd, qdd),
         (dq[:, None], dqd[:, None], dqdd[:, None]),
         qd.size,
+        scalar_transpose=_scalar_inertial_pullback,
     )[:, 0]
     return value, direction
 
@@ -693,3 +711,155 @@ def inertial_state_directions(model, q, qd, qdd, dq, dqd):
         (dq, dqd),
         qd.size,
     )
+
+
+def _scalar_inertial_pullback(residuals, cotangent):
+    """Apply the shared reverse recurrence at a model/state residual point.
+
+    Args:
+        residuals: Model, configuration, velocity, and acceleration.
+        cotangent: Generalized-effort cotangent, shape ``(nv,)``.
+
+    Returns:
+        Configuration, velocity, and acceleration cotangents.
+    """
+    return inertial_force_pullback(*residuals, cotangent)
+
+
+def inertial_force_pullback(model, q, qd, qdd, cotangent):
+    """Pull back inertial effort through motion and virtual-work recurrences.
+
+    Virtual velocities satisfy ``w_i = X_i @ w_parent + S_i @ cotangent_i``.
+    Consequently, ``cotangent @ effort = sum(w_i @ force_i)``. One reverse
+    motion sweep differentiates this scalar pairing. Local motion pullbacks
+    transpose the analytical direction formulas; no complete dynamics Jacobian
+    or mass matrix is assembled.
+
+    Args:
+        model: Host supplying local motion operators and wrench projection.
+        q: Configuration, shape ``(nq,)``.
+        qd: Generalized velocity, shape ``(nv,)``.
+        qdd: Generalized acceleration, shape ``(nv,)``.
+        cotangent: Generalized-effort cotangent, shape ``(nv,)``.
+
+    Returns:
+        Configuration, velocity, and acceleration cotangents with shapes
+        ``(nq,)``, ``(nv,)``, and ``(nv,)``.
+    """
+    zero_q, zero_qd = jnp.zeros_like(q), jnp.zeros_like(qd)
+    local, indices, inertias = model._recursive_state_pushforward_nodes(
+        q, qd, zero_q, zero_qd
+    )
+    x, _, s, _, local_v, _, local_c, _ = local
+    local_a = jnp.pad(qdd, (0, 1))[indices]
+    local_w = jnp.pad(cotangent, (0, 1))[indices]
+    root_motion, base, _ = root_state(
+        model, q, qd, qdd, zero_q[:, None], zero_qd[:, None]
+    )
+    root_v, root_a, root_g = root_motion[:3]
+    root_w = base @ cotangent[:6] if model.floating_base else jnp.zeros_like(root_v)
+
+    def forward(state, inputs):
+        velocity, acceleration, virtual = state
+        transform, subspace, relative_v, relative_c, a, w = inputs
+        parent_v = transform @ velocity
+        parent_a = transform @ acceleration
+        parent_w = transform @ virtual
+        state = (
+            parent_v + relative_v,
+            parent_a
+            + relative_c
+            + se3.small_adjoint_action(parent_v, relative_v)
+            + subspace @ a,
+            parent_w + subspace @ w,
+        )
+        return state, (*state, parent_v, parent_a, parent_w)
+
+    _, states = lax.scan(
+        forward,
+        (root_v, root_a - root_g, root_w),
+        (x, s, local_v, local_c, local_a, local_w),
+    )
+    dual_inertias = (
+        inertias
+        if inertias.shape[-1] == 6
+        else jnp.swapaxes(inertias.reshape(-1, 6, 6), -1, -2).reshape(-1, 36)
+    )
+
+    def node_pullback(inertia, dual_inertia, velocity, acceleration, virtual):
+        momentum = spatial_mass_action(inertia, velocity)
+        force = spatial_mass_action(inertia, acceleration) + se3.coadjoint_action(
+            velocity, momentum
+        )
+        velocity_bar = se3.coadjoint_bar(momentum).T @ virtual - spatial_mass_action(
+            dual_inertia, se3.small_adjoint_action(velocity, virtual)
+        )
+        return velocity_bar, spatial_mass_action(dual_inertia, virtual), force
+
+    own = vmap(node_pullback)(inertias, dual_inertias, *states[:3])
+
+    def reverse(carry, inputs):
+        child_v, child_a, child_w = carry
+        transform, relative_v, a, w, parent_v, parent_a, parent_w, fv, fa, fw = inputs
+        velocity_bar, acceleration_bar, virtual_bar = (
+            child_v + fv,
+            child_a + fa,
+            child_w + fw,
+        )
+        parent_velocity_bar = velocity_bar + se3.coadjoint_action(
+            relative_v, acceleration_bar
+        )
+        relative_velocity_bar = velocity_bar - se3.coadjoint_action(
+            parent_v, acceleration_bar
+        )
+        pose_bar = -(
+            se3.coadjoint_action(parent_v, parent_velocity_bar)
+            + se3.coadjoint_action(parent_a, acceleration_bar)
+            + se3.coadjoint_action(parent_w, virtual_bar)
+        )
+        subspace_bar = jnp.outer(acceleration_bar, a) + jnp.outer(virtual_bar, w)
+        parent = (
+            transform.T @ parent_velocity_bar,
+            transform.T @ acceleration_bar,
+            transform.T @ virtual_bar,
+        )
+        return parent, (pose_bar, subspace_bar, relative_velocity_bar, acceleration_bar)
+
+    root_bars, local_bars = lax.scan(
+        reverse,
+        (jnp.zeros(6, dtype=q.dtype),) * 3,
+        (x, local_v, local_a, local_w, *states[3:], *own),
+        reverse=True,
+    )
+
+    def local_directions(dq, dqd):
+        operators = model._recursive_state_pushforward_nodes(q, qd, dq, dqd)[0]
+        return operators[1], operators[3], operators[5], operators[7]
+
+    q_bar, qd_bar = jax.linear_transpose(local_directions, zero_q, zero_qd)(local_bars)
+    base_j = jnp.zeros((6, qd.size), dtype=q.dtype)
+    if model.floating_base:
+        base_j = base_j.at[:, :6].set(base)
+    qdd_bar = model._project_inertial_wrenches(
+        s, local_bars[3][..., None], root_bars[1][:, None], base_j, indices
+    )[:, 0]
+    if model.floating_base:
+        velocity_bar, acceleration_bar, virtual_bar = root_bars
+        velocity_bar = velocity_bar + jnp.concatenate(
+            (
+                jnp.cross(acceleration_bar[3:], root_v[3:]),
+                jnp.cross(root_v[:3], acceleration_bar[3:]),
+            )
+        )
+        proper_a = base @ qdd[:6] - root_g
+        rotation_bar = -(
+            jnp.cross(root_v[:3], velocity_bar[:3])
+            + jnp.cross(root_v[3:], velocity_bar[3:])
+            + jnp.cross(proper_a[:3], acceleration_bar[:3])
+            + jnp.cross(proper_a[3:], acceleration_bar[3:])
+            + jnp.cross(root_w[:3], virtual_bar[:3])
+            + jnp.cross(root_w[3:], virtual_bar[3:])
+        )
+        q_bar = q_bar.at[:4].add(_quaternion_rotation_jacobian(q[:4]).T @ rotation_bar)
+        qd_bar = qd_bar.at[:6].add(base.T @ velocity_bar)
+    return q_bar, qd_bar, qdd_bar

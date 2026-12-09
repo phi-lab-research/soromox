@@ -10,7 +10,7 @@ from soromox.utils._linear_action import linear_action
 jax.config.update("jax_enable_x64", True)
 
 
-def _functions(allowed=None):
+def _functions(allowed=None, use_pullback=False):
     a = jnp.sin(jnp.arange(12.0).reshape(4, 3) + 0.2)
     b = jnp.cos(jnp.arange(8.0).reshape(4, 2) + 0.3)
 
@@ -27,6 +27,12 @@ def _functions(allowed=None):
         x, y = residuals
         return jnp.cos(a @ x + b @ y)[:, None] * (a @ dx + b @ dy)
 
+    def pullback(residuals, cotangent):
+        assert allowed in (None, "transpose")
+        x, y = residuals
+        weighted = jnp.cos(a @ x + b @ y) * cotangent
+        return a.T @ weighted, b.T @ weighted
+
     @jax.custom_jvp
     def custom(x, y):
         return raw(x, y)
@@ -34,7 +40,12 @@ def _functions(allowed=None):
     @custom.defjvp
     def rule(primals, tangents):
         return raw(*primals), linear_action(
-            scalar, columns, primals, tuple(x[:, None] for x in tangents), 4
+            scalar,
+            columns,
+            primals,
+            tuple(x[:, None] for x in tangents),
+            4,
+            scalar_transpose=pullback if use_pullback else None,
         )[:, 0]
 
     return raw, custom
@@ -47,8 +58,12 @@ def _assert_tree(actual, expected):
 
 
 @pytest.mark.parametrize("query", ["jvp", "vjp", "jacfwd", "jacrev"])
-def test_scalar_and_matrix_dispatch(query):
-    raw, custom = _functions("scalar" if query in ("jvp", "vjp") else "columns")
+@pytest.mark.parametrize("use_pullback", [False, True])
+def test_scalar_and_matrix_dispatch(query, use_pullback):
+    allowed = "scalar" if query in ("jvp", "vjp") else "columns"
+    if use_pullback and query == "vjp":
+        allowed = "transpose"
+    raw, custom = _functions(allowed, use_pullback)
     x, y = jnp.arange(3.0) * 0.1, jnp.arange(2.0) * 0.2
 
     def transform(f):
@@ -65,8 +80,9 @@ def test_scalar_and_matrix_dispatch(query):
 @pytest.mark.parametrize(
     "query", ["jvp", "vjp", "jacfwd", "jacrev", "hessian", "remat"]
 )
-def test_nested_state_batches_and_higher_derivatives(query):
-    raw, custom = _functions()
+@pytest.mark.parametrize("use_pullback", [False, True])
+def test_nested_state_batches_and_higher_derivatives(query, use_pullback):
+    raw, custom = _functions(use_pullback=use_pullback)
     x = jnp.arange(6.0).reshape(2, 3) * 0.1
     y = jnp.arange(4.0).reshape(2, 2) * 0.2
 
