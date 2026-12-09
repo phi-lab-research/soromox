@@ -16,6 +16,8 @@ import jax.numpy as jnp
 from jax import Array
 from jax.scipy.linalg import cho_solve
 
+from soromox.autodiff import custom_jvp_enabled
+
 if TYPE_CHECKING:
     from soromox.systems.soft_robot import SoftRobot
 
@@ -29,7 +31,9 @@ InverseTangents = tuple[Any, Array | None, Array | None, Array | None]
 TermsAction = Callable[[TermsPrimals, TermsTangents], tuple[Terms, Terms]]
 StateTermsAction = Callable[[Array, Array, Array, Array], tuple[Array, ...]]
 InertialStateAction = Callable[[Array, Array, Array, Array, Array], Array]
-ForceStateAction = Callable[[Array, Array, Array, Array, Array], Array]
+InertialEffortAction = Callable[
+    [Array, Array, Array, Array, Array, Array], tuple[Array, Array]
+]
 
 
 class InertiaFactors(NamedTuple):
@@ -165,13 +169,110 @@ def ad_terms_jvp(primals: TermsPrimals, tangents: TermsTangents) -> tuple[Terms,
     )
 
 
+def passive_force_jvp(
+    primals: TermsPrimals, tangents: TermsTangents
+) -> tuple[Array, Array]:
+    """Apply shared passive-force blocks to configuration and velocity directions.
+
+    Args:
+        primals: Model, configuration ``(nq,)``, and velocity ``(nv,)``.
+        tangents: Corresponding directions, with ``None`` for inactive inputs.
+
+    Returns:
+        Required passive effort and its direction, each shape ``(nv,)``.
+        Enabled custom mode uses analytical component blocks with local AD
+        fallbacks. Parameter directions and disabled mode use joint AD.
+    """
+    robot, q, qd = primals
+    drobot, dq, dqd = tangents
+    if has_tangent(drobot) or not custom_jvp_enabled():
+        value, direction = eqx.filter_jvp(
+            lambda model, q, qd: model._passive_force(q, qd), primals, tangents
+        )
+        return value, instantiate(direction, value)
+    value = robot._passive_force(q, qd)
+    direction = jnp.zeros_like(value)
+    if dq is not None or dqd is not None:
+        force_q, force_qd = robot.passive_force_jacobians(q, qd)
+        if dq is not None:
+            direction = direction + force_q @ dq
+        if dqd is not None:
+            direction = direction + force_qd @ dqd
+    return value, direction
+
+
+def actuation_force_jvp(primals: tuple, tangents: tuple) -> tuple[Array, Array]:
+    """Contract shared actuator blocks with active state and control directions.
+
+    Args:
+        primals: Model, configuration ``(nq,)``, velocity ``(nv,)``, and
+            controls ``(nu,)``.
+        tangents: Corresponding directions, with ``None`` for inactive inputs.
+
+    Returns:
+        Actuator force and its direction, each shape ``(nv,)``. Parameter
+        directions or disabled custom mode use joint AD of the protected primal.
+    """
+    robot, q, qd, u = primals
+    drobot, dq, dqd, du = tangents
+    if has_tangent(drobot) or not custom_jvp_enabled():
+        value, direction = eqx.filter_jvp(
+            lambda model, q, qd, u: model._actuation_force(q, u, qd), primals, tangents
+        )
+        return value, instantiate(direction, value)
+    value = robot._actuation_force(q, u, qd)
+    direction = jnp.zeros_like(value)
+    if dq is not None or dqd is not None or du is not None:
+        force_q, force_qd, force_u = robot.actuation_force_jacobians(q, qd, u)
+        if dq is not None:
+            direction = direction + force_q @ dq
+        if dqd is not None:
+            direction = direction + force_qd @ dqd
+        if du is not None:
+            direction = direction + force_u @ du
+    return value, direction
+
+
+def applied_force_jvp(primals: tuple, tangents: tuple) -> tuple[Array, Array]:
+    """Apply shared component blocks to state, control, and external-force directions.
+
+    Args:
+        primals: Model, configuration ``(nq,)``, velocity ``(nv,)``, controls
+            ``(nu,)``, and external generalized force ``(nv,)``.
+        tangents: Corresponding directions, with ``None`` for inactive inputs.
+
+    Returns:
+        Net applied force and its direction, each shape ``(nv,)``. Actuator
+        blocks and required passive blocks share the explicit matrix dispatch,
+        including floating-base projection and component AD fallbacks. Parameter
+        directions and disabled custom mode differentiate the full force law.
+    """
+    robot, q, qd, u, external = primals
+    drobot, dq, dqd, du, dext = tangents
+    if has_tangent(drobot) or not custom_jvp_enabled():
+        value, direction = eqx.filter_jvp(
+            lambda model, q, qd, u, external: model._applied_force(q, qd, u, external),
+            primals,
+            tangents,
+        )
+        return value, instantiate(direction, value)
+    passive, dpassive = passive_force_jvp((robot, q, qd), (drobot, dq, dqd))
+    actuation, dactuation = actuation_force_jvp(
+        (robot, q, qd, u), (drobot, dq, dqd, du)
+    )
+    value = actuation + external - passive
+    direction = dactuation - dpassive
+    if dext is not None:
+        direction = direction + dext
+    return value, direction
+
+
 def forward_dynamics_jvp(
     primals: ForwardPrimals,
     tangents: ForwardTangents,
     *,
     terms_action: TermsAction = ad_terms_jvp,
     inertial_state_action: InertialStateAction | None = None,
-    force_state_action: ForceStateAction | None = None,
 ) -> tuple[Array, Array]:
     """Differentiate ``M a = applied - c - g`` with one reusable factorization.
 
@@ -179,8 +280,7 @@ def forward_dynamics_jvp(
         primals: Model, time, packed state, and optional actuation arguments.
         tangents: Corresponding directions; inactive leaves are ``None``.
         terms_action: Bound composition returning primal and directional ``(M, Cqd, G)``.
-        inertial_state_action: Optional ``(q, v, a, dq, dv)`` action for contracted inertial effort.
-        force_state_action: Optional ``(q, v, u, dq, dv)`` action for net applied force.
+        inertial_state_action: Optional ``(q, qd, a, dq, dqd)`` action for contracted inertial effort.
 
     Returns:
         Primal packed state derivative and its direction. Parameter inputs use joint
@@ -188,54 +288,41 @@ def forward_dynamics_jvp(
     """
     robot, _, y, args = primals
     drobot, _, dy, dargs = tangents
-    q, v, auxiliary = robot.split_state(y)
-    dq, dv, _ = (None, None, None) if dy is None else robot.split_state(dy)
+    q, qd, auxiliary = robot.split_state(y)
+    dq, dqd, _ = (None, None, None) if dy is None else robot.split_state(dy)
     u, external = robot._actuation_inputs(args, y.dtype)
     du = None if dargs is None else dargs[0]
     dext = dargs[1] if dargs is not None and len(dargs) == 2 else None
     parameter_active = has_tangent(drobot)
     if parameter_active:
         terms_action = ad_terms_jvp
-        inertial_state_action = force_state_action = None
+        inertial_state_action = None
     contracted = dy is not None and inertial_state_action is not None
     if (dy is None and not parameter_active) or contracted:
-        mass, convective, gravity = robot._assemble_dynamics_terms(q, v)
+        mass, convective, gravity = robot._assemble_dynamics_terms(q, qd)
     else:
         (mass, convective, gravity), (dm, dc, dg) = terms_action(
-            (robot, q, v), (drobot, dq, dv)
+            (robot, q, qd), (drobot, dq, dqd)
         )
 
-    if dy is not None and force_state_action is not None:
-        force = robot._applied_force(q, v, u, external)
-        dforce = force_state_action(q, v, u, dq, dv)
-        if du is not None:
-            _, control_direction = jax.jvp(
-                lambda control: robot._actuation_force(q, control, v), (u,), (du,)
-            )
-            dforce = dforce + control_direction
-        if dext is not None:
-            dforce = dforce + dext
-    else:
-        force, dforce = eqx.filter_jvp(
-            lambda model, q, v, u, external: model._applied_force(q, v, u, external),
-            (robot, q, v, u, external),
-            (drobot, dq, dv, du, dext),
-        )
-        dforce = instantiate(dforce, force)
+    force, dforce = applied_force_jvp(
+        (robot, q, qd, u, external), (drobot, dq, dqd, du, dext)
+    )
 
     factors = factor_inertia(mass)
     acceleration = solve_factored(factors, force - convective - gravity)
     if contracted:
-        inertial_direction = inertial_state_action(q, v, acceleration, dq, dv)
+        inertial_direction = inertial_state_action(q, qd, acceleration, dq, dqd)
     elif dy is None and not parameter_active:
-        inertial_direction = jnp.zeros_like(v)
+        inertial_direction = jnp.zeros_like(qd)
     else:
         inertial_direction = dm @ acceleration + dc + dg
     da = solve_factored(factors, dforce - inertial_direction)
+    # The standard map has a shared analytical JVP; overrides follow their own law.
     qdot, dqdot = eqx.filter_jvp(
-        lambda model, q, v: model.configuration_derivative(q, v),
-        (robot, q, v),
-        (drobot, dq, dv),
+        lambda model, q, qd: model.configuration_derivative(q, qd),
+        (robot, q, qd),
+        (drobot, dq, dqd),
     )
     return (
         robot.pack_state(qdot, acceleration, jnp.zeros_like(auxiliary)),
@@ -249,6 +336,7 @@ def inverse_dynamics_jvp(
     *,
     terms_action: TermsAction = ad_terms_jvp,
     inertial_state_action: InertialStateAction | None = None,
+    inertial_effort_action: InertialEffortAction | None = None,
 ) -> tuple[Array, Array]:
     """Compose required-effort derivatives from inertial and passive forces.
 
@@ -256,39 +344,47 @@ def inverse_dynamics_jvp(
         primals: Model, configuration, velocity, and acceleration.
         tangents: Corresponding directions; inactive leaves are ``None``.
         terms_action: Composition returning primal and directional ``(M, Cqd, G)``.
-        inertial_state_action: Optional ``(q, v, a, dq, dv)`` action for contracted inertial effort.
+        inertial_state_action: Optional ``(q, qd, a, dq, dqd)`` action for contracted inertial effort.
+        inertial_effort_action: Optional ``(q, qd, a, dq, dqd, da)``
+            recurrence returning inertial effort and its direction without a mass matrix.
 
     Returns:
         Required effort and its direction, each of shape ``(num_velocities,)``.
-        Acceleration-only requests reuse the primal inertia.
+        Inertial recurrences apply acceleration directions without forming inertia.
     """
-    robot, q, v, acceleration = primals
-    drobot, dq, dv, da = tangents
+    robot, q, qd, acceleration = primals
+    drobot, dq, dqd, da = tangents
     parameter_active = has_tangent(drobot)
-    state_active = dq is not None or dv is not None
+    passive, dpassive = passive_force_jvp((robot, q, qd), (drobot, dq, dqd))
+    if not parameter_active and inertial_effort_action is not None:
+        effort, direction = inertial_effort_action(
+            q,
+            qd,
+            acceleration,
+            instantiate(dq, q),
+            instantiate(dqd, qd),
+            instantiate(da, acceleration),
+        )
+        return effort + passive, direction + dpassive
+    state_active = dq is not None or dqd is not None
     if parameter_active:
         terms_action = ad_terms_jvp
         inertial_state_action = None
     if not parameter_active and (not state_active or inertial_state_action is not None):
-        mass, convective, gravity = robot._assemble_dynamics_terms(q, v)
+        mass, convective, gravity = robot._assemble_dynamics_terms(q, qd)
         direction = (
             inertial_state_action(
-                q, v, acceleration, instantiate(dq, q), instantiate(dv, v)
+                q, qd, acceleration, instantiate(dq, q), instantiate(dqd, qd)
             )
             if state_active
-            else jnp.zeros_like(v)
+            else jnp.zeros_like(qd)
         )
     else:
         (mass, convective, gravity), (dm, dc, dg) = terms_action(
-            (robot, q, v), (drobot, dq, dv)
+            (robot, q, qd), (drobot, dq, dqd)
         )
         direction = dm @ acceleration + dc + dg
-    passive, dpassive = eqx.filter_jvp(
-        lambda model, q, v: model.passive_force(q, v),
-        (robot, q, v),
-        (drobot, dq, dv),
-    )
-    direction = direction + instantiate(dpassive, passive)
+    direction = direction + dpassive
     if da is not None:
         direction = direction + mass @ da
     return mass @ acceleration + convective + gravity + passive, direction
@@ -306,30 +402,30 @@ def terms_jvp(
         primals: Model, configuration, and generalized velocity.
         tangents: Corresponding directions, with ``None`` for inactive leaves.
         state_action: Optional bound recurrence returning ``M, c, g, dM, dc, dg``
-            for ``q, v, dq, dv``. A missing action selects autodiff.
+            for ``q, qd, dq, dqd``. A missing action selects autodiff.
 
     Returns:
-        Primal dynamics terms and their directional derivatives. Parameter and
-        velocity-only requests use one joint autodiff assembly.
+        Primal dynamics terms and their directional derivatives. Parameter
+        requests use one joint autodiff assembly.
     """
-    robot, q, v = primals
-    drobot, dq, dv = tangents
-    if has_tangent(drobot) or state_action is None or (dq is None and dv is not None):
+    robot, q, qd = primals
+    drobot, dq, dqd = tangents
+    if has_tangent(drobot) or state_action is None:
         return ad_terms_jvp(primals, tangents)
-    if dq is None and dv is None:
-        values = robot._assemble_dynamics_terms(q, v)
+    if dq is None and dqd is None:
+        values = robot._assemble_dynamics_terms(q, qd)
         return values, jax.tree.map(jnp.zeros_like, values)
-    values = state_action(q, v, instantiate(dq, q), instantiate(dv, v))
+    values = state_action(q, qd, instantiate(dq, q), instantiate(dqd, qd))
     return values[:3], values[3:]
 
 
 def inertial_state_action(
     pushforward: InertialStateAction,
     q: Array,
-    v: Array,
+    qd: Array,
     acceleration: Array,
     dq: Array,
-    dv: Array,
+    dqd: Array,
 ) -> Array:
     """Apply a model's matrix-direction recurrence to one state direction.
 
@@ -337,12 +433,12 @@ def inertial_state_action(
         pushforward: Bound recurrence accepting configuration/velocity direction
             matrices and returning inertial-force direction columns.
         q: Configuration, shape ``(nq,)``.
-        v: Velocity, shape ``(nv,)``.
+        qd: Velocity, shape ``(nv,)``.
         acceleration: Fixed acceleration, shape ``(nv,)``.
         dq: Configuration direction, shape ``(nq,)``.
-        dv: Velocity direction, shape ``(nv,)``.
+        dqd: Velocity direction, shape ``(nv,)``.
 
     Returns:
         Inertial-force direction, shape ``(nv,)``.
     """
-    return pushforward(q, v, acceleration, dq[:, None], dv[:, None])[:, 0]
+    return pushforward(q, qd, acceleration, dq[:, None], dqd[:, None])[:, 0]

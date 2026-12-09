@@ -16,6 +16,24 @@ model parameters are differentiable.
 Use products for directional sensitivities and scalar losses. Form full matrices
 when the algorithm consumes their entries, as in many MPC linearizations.
 
+PCS and GVS also provide `forward_dynamics_state_jacobian` and
+`forward_dynamics_jacobians` for explicit state and input matrices. These use
+analytical inertia and component force derivatives where supported. Direct
+actuation, frictionless material-frame or Euclidean routing, and linear material
+or threadlike spring/damping laws have analytical force blocks; other laws use
+component autodiff fallbacks when `custom_jvp_mode(True)` is enabled. With custom mode
+disabled, these APIs differentiate the complete dynamics. Spatial floating bases
+and custom sectional/tip inertia use the shared analytical inertial recurrence
+in both models.
+
+Standalone `inertia_matrix`, `gravitational_force`, `actuation_force`,
+`elastic_force`, and `passive_force` queries use the same analytical rules when
+custom mode is enabled. This also covers `potential_force` and the elastic and
+damping force derivative helpers. Parameter directions retain AD fallbacks.
+The shared `configuration_derivative` map also uses analytical derivatives,
+including floating-base quaternion rates, in standalone queries and dynamics.
+Overridden configuration-rate laws use AD.
+
 ## Choosing a derivative mode
 
 **Use autodiff by default.** Enable custom derivatives for the combinations below.
@@ -33,12 +51,11 @@ A geometric-Jacobian derivative differentiates the matrix `J(q, s)` itself.
 
 ### Dynamics
 
-| Query | Model | CPU | GPU |
-|---|---|---|---|
-| Forward-dynamics full state Jacobian | Large, full-strain PCS | Custom | Autodiff |
-| Forward-dynamics state JVP or VJP | Large, full-strain PCS | Custom | Autodiff |
-| Control, mixed-input, parameter, or rollout gradients | All models | Autodiff | Autodiff |
-| All other dynamics derivatives | All models | Autodiff | Autodiff |
+Enable custom mode to request supported analytical dynamics derivatives.
+Full matrices and directional products have separate implementations;
+use `forward_dynamics_jacobians` when an application consumes complete matrices.
+Use JAX transformations for JVPs, VJPs and scalar-loss gradients. Benchmark the
+chosen representation on the target device before selecting it for performance.
 
 ### Energy
 
@@ -47,7 +64,7 @@ parameter, and directional derivatives.
 
 ## Selecting the mode
 
-Autodiff is the package default on CPU and GPU. For a recommended custom workload,
+Autodiff is the package default. For a recommended custom workload,
 select the mode before the first compiled call:
 
 ```python
@@ -67,9 +84,9 @@ use `set_custom_jvp_enabled(True)`; `False` restores autodiff. Custom mode combi
 analytical actions with AD fallbacks. The setting is process-wide and captured
 when tracing; existing compiled functions retain their mode.
 
-The switch applies to ordinary JAX transformations of system methods. Explicit
-analytical helpers such as `forward_dynamics_state_jacobian`, numerical-safety
-primitives, and implicit solvers retain their specified derivative algorithms.
+The switch applies to ordinary JAX transformations and public dynamics/force
+Jacobian APIs. Numerical-safety primitives and implicit solvers retain their
+specified derivative algorithms.
 Execution backend selection is independent; see
 [Execution Devices and Backends](execution-devices-and-backends.md#differentiation).
 
@@ -102,18 +119,27 @@ spatial batches can also use AD.
 | Pendulum | AD | AD | AD | AD |
 | ArticulatedSoftRobot, McKibbenActuatedUMArm | AD | AD | AD | AD |
 | PlanarPCS, PlanarHSA | AD | AD | AD | AD |
-| PCS | Hybrid | Hybrid | Analytical | Analytical |
+| PCS | Analytical + component fallbacks | Analytical + component fallbacks | Analytical | Analytical |
 | ISupport | AD | AD | AD | AD |
-| GVS, Helicoidal | AD | AD | AD | AD |
+| GVS | Analytical + component fallbacks | Analytical + component fallbacks | Analytical | Analytical |
+| Helicoidal | AD | AD | AD | AD |
 
-PCS rules require standard fixed-base inertia. Custom actuator/passive laws use
-local AD; floating bases and custom inertia use general AD. Velocity-only term
-directions and parameter derivatives, including mixed state/parameter requests,
-use AD.
+For PCS and GVS, **Analytical + component fallbacks** means analytical state
+derivatives for inertia, the standard configuration-rate map, and supported
+actuator/passive laws. An unsupported force law uses AD for that component.
+An overridden configuration-rate map uses AD for that map. With supported laws,
+the complete dynamics state derivative is analytical.
 
-Custom mode can improve state-derivative performance for larger PCS models on
-CPU. Prefer autodiff on GPU. Measure your application's derivative queries
-before changing the default; enabling custom mode does not guarantee a speedup.
+The terms `(M, Cqd, G)` contain inertia, convective effort, and gravity; they
+exclude actuator and passive forces. Their state derivatives use analytical
+recurrences. The inverse-dynamics acceleration derivative is the inertia matrix
+`M`. These inertial rules support fixed and spatial floating bases, including
+custom sectional and tip inertia. Products and explicit matrices share the
+component force derivatives, including control derivatives. Model-parameter
+derivatives, including mixed state/parameter requests, retain AD fallbacks.
+
+Measure your application's queries before changing the default; analytical
+rules do not guarantee a speedup.
 
 For ill-conditioned models, check derivative accuracy with convergence tests or
 higher-precision references. Agreement between custom mode and AD alone is not
@@ -121,7 +147,7 @@ an accuracy guarantee.
 
 ### Energy
 
-| Model | Gravitational: `q` | Elastic: `q` | Kinetic: `(q, v)` | Potential / total |
+| Model | Gravitational: `q` | Elastic: `q` | Kinetic: `(q, qd)` | Potential / total |
 |---|---|---|---|---|
 | Pendulum | Analytical | Analytical | Hybrid | Analytical / Hybrid |
 | ArticulatedSoftRobot, McKibbenActuatedUMArm | Analytical | Analytical | Hybrid | Analytical / Hybrid |
@@ -134,7 +160,7 @@ compose their contributions. Parameter and floating-base requests use joint AD.
 
 ## Examples
 
-The snippets assume valid `q`, velocity `v`, state `y = robot.pack_state(q, v)`,
+The snippets assume valid `q`, velocity `qd`, state `y = robot.pack_state(q, qd)`,
 controls `u`, acceleration `a`, time `t`, backbone coordinate `s`, and matching
 tangent directions.
 
@@ -149,14 +175,14 @@ pose, pose_s = jax.jvp(lambda s: robot.forward_kinematics(q, s),
 # Dynamics: continuous-time state and control matrices.
 field = lambda y, u: robot.forward_dynamics(t, y, (u,))
 A, B = jax.jacfwd(field, argnums=(0, 1))(y, u)
-terms, dterms = jax.jvp(robot.dynamics_terms, (q, v), (dq, dv))
-Dq, Dv, Da = jax.jacfwd(robot.inverse_dynamics, argnums=(0, 1, 2))(q, v, a)
+terms, dterms = jax.jvp(robot.dynamics_terms, (q, qd), (dq, dqd))
+Dq, Dqd, Da = jax.jacfwd(robot.inverse_dynamics, argnums=(0, 1, 2))(q, qd, a)
 
 # Energy: gradients of a scalar objective.
-dE_dq, dE_dv = jax.grad(robot.total_energy, argnums=(0, 1))(q, v)
+dE_dq, dE_dqd = jax.grad(robot.total_energy, argnums=(0, 1))(q, qd)
 ```
 
-`inverse_dynamics(q, v, a)` returns `M @ a + Cqd + G + passive_force(q, v)`.
+`inverse_dynamics(q, qd, a)` returns `M @ a + Cqd + G + passive_force(q, qd)`.
 Subtract external effort before allocating actuator controls.
 
 For discrete-time matrices or rollout losses, differentiate the integration step

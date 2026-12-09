@@ -1,13 +1,16 @@
 """Analytical PCS rules must preserve the current model and execution contracts."""
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import pytest
 from numpy.testing import assert_allclose
 
-from soromox.actuation import ThreadlikeActuator, ThreadlikeRouting
+from soromox.actuation import ThreadlikeActuator, ThreadlikeImpedance, ThreadlikeRouting
+from soromox.actuation.core import EffortModel
 from soromox.actuation.friction import ThreadlikeFriction
-from soromox.systems import PCS, LinkSpec, PCSStructure
+from soromox.autodiff import custom_jvp_mode
+from soromox.systems import PCS, LinkSpec, PCSStructure, _inertia_derivatives
 
 jax.config.update("jax_enable_x64", True)
 
@@ -52,8 +55,8 @@ def _inputs(model):
     q = jnp.full((model.num_coordinates,), 0.02)
     if model.floating_base:
         q = q.at[:4].set(jnp.array([0.0, 0.0, 0.0, 1.0]))
-    v = jnp.full((model.num_velocities,), 0.01)
-    y = model.pack_state(q, v)
+    qd = jnp.full((model.num_velocities,), 0.01)
+    y = model.pack_state(q, qd)
     u = jnp.full((model.num_actuators,), 0.03)
     force = jnp.full((model.num_velocities,), 0.01)
     return y, u, force
@@ -63,7 +66,7 @@ def _inputs(model):
 @pytest.mark.usefixtures("analytical_derivatives")
 def test_extended_physics_preserves_dynamics_derivatives(kind):
     model = _model(kind)
-    assert not model._supports_analytical_dynamics()
+    assert model._supports_analytical_dynamics()
     y, u, force = _inputs(model)
     direction = jnp.linspace(-0.01, 0.02, y.size)
 
@@ -101,7 +104,7 @@ def test_input_and_external_tangents_skip_state_recurrence(monkeypatch):
         raise AssertionError("An input tangent must not evaluate the state recurrence")
 
     monkeypatch.setattr(PCS, "_dynamics_terms_with_state_pushforward", forbidden)
-    monkeypatch.setattr(PCS, "_inertial_force_state_pushforward", forbidden)
+    monkeypatch.setattr(_inertia_derivatives, "inertial_state_directions", forbidden)
     directions = (jnp.ones_like(u), jnp.ones_like(force))
     expected = jax.jvp(
         lambda control, external: model._forward_dynamics(0.0, y, (control, external)),
@@ -131,7 +134,7 @@ def test_unconfigured_dynamics_use_autodiff(operation, monkeypatch):
     assert custom_jvp_enabled() is False
     model = _model()
     y, u, force = _inputs(model)
-    q, v = model.split_state(y)[:2]
+    q, qd = model.split_state(y)[:2]
 
     def forbidden(*args, **kwargs):
         raise AssertionError("default mode entered analytical dynamics composition")
@@ -146,9 +149,9 @@ def test_unconfigured_dynamics_use_autodiff(operation, monkeypatch):
             return fn(0.0, x, (u, force))
         if operation == "inverse":
             fn = model.inverse_dynamics if public else model._inverse_dynamics
-            return fn(x, v, v)
+            return fn(x, qd, qd)
         fn = model.dynamics_terms if public else model._assemble_dynamics_terms
-        return fn(x, v)
+        return fn(x, qd)
 
     def public(x):
         return output(x, True)
@@ -165,4 +168,82 @@ def test_unconfigured_dynamics_use_autodiff(operation, monkeypatch):
             jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
         ):
             assert_allclose(a, b, rtol=1e-7, atol=1e-8)
+    jax.clear_caches()
+
+
+class NonlinearEffort(EffortModel):
+    def effort(self, control, coordinate, velocity):
+        return control**2 + coordinate + velocity**2
+
+
+class NonlinearImpedance(ThreadlikeImpedance):
+    def elastic_force(self, robot, q):
+        return super().elastic_force(robot, q) + q**3
+
+
+@pytest.mark.parametrize("kind", ["standard", "friction", "effort", "passive"])
+@pytest.mark.parametrize("custom_enabled", [False, True])
+def test_explicit_jacobians_follow_mode_and_component_dispatch(
+    kind, custom_enabled, monkeypatch
+):
+    """The selected mode controls assembly for every installed force law."""
+    model = _model(kind)
+    if kind == "effort":
+        model = eqx.tree_at(
+            lambda m: m.actuators[0]._effort_model, model, NonlinearEffort()
+        )
+    elif kind == "passive":
+        routing = ThreadlikeRouting.linear(
+            intercept=jnp.array([[0.0, 0.01, 0.0]]),
+            slope=jnp.zeros((1, 3)),
+            start_segment_index=(0,),
+            end_segment_index=(0,),
+        )
+        model = eqx.tree_at(
+            lambda m: m.passive_elements,
+            model,
+            (
+                NonlinearImpedance(
+                    routing=routing,
+                    stiffness=jnp.array([10.0]),
+                    damping=jnp.array([0.1]),
+                    rest_length=jnp.array([0.09]),
+                ),
+            ),
+        )
+    assert model._supports_analytical_dynamics()
+    y, u, force = _inputs(model)
+    with custom_jvp_mode(False):
+        expected = jax.jit(
+            jax.jacfwd(
+                lambda state, control, external: model._forward_dynamics(
+                    0.0, state, (control, external)
+                ),
+                argnums=(0, 1, 2),
+            )
+        )(y, u, force)
+    jax.clear_caches()
+    calls = []
+    original = PCS._inverse_dynamics_jacobian_forward_pass
+
+    def observed(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Explicit Jacobians must use direct inertial assembly")
+
+    monkeypatch.setattr(PCS, "_inverse_dynamics_jacobian_forward_pass", observed)
+    if custom_enabled:
+        monkeypatch.setattr(PCS, "_forward_dynamics", forbidden)
+    else:
+        monkeypatch.setattr(PCS, "_inertial_force_jacobians", forbidden)
+    monkeypatch.setattr(PCS, "_inertial_force_state_pushforward", forbidden)
+    with custom_jvp_mode(custom_enabled):
+        actual = model.forward_dynamics_jacobians(0.0, y, (u, force))
+        state_only = model.forward_dynamics_state_jacobian(0.0, y, (u, force))
+    assert bool(calls) is custom_enabled
+    for actual_block, expected_block in zip(actual, expected, strict=True):
+        assert_allclose(actual_block, expected_block, rtol=1e-7, atol=1e-8)
+    assert_allclose(state_only, expected[0], rtol=1e-7, atol=1e-8)
     jax.clear_caches()

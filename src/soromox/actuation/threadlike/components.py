@@ -22,6 +22,7 @@ from ..friction import (
     FrictionlessParams,
     ThreadlikeFriction,
 )
+from ._derivatives import direct_force_jacobians, impedance_force_jacobians
 from .base import BaseThreadlikeRouting
 from .fixed_routing import (
     BaseThreadlikeRoutingParams,
@@ -640,6 +641,38 @@ class ThreadlikeActuator(Actuator):
             kind=self.kind,
         )
 
+    def force_jacobians(
+        self, robot: SoftRobot, q: Array, qd: Array, u: Array
+    ) -> tuple[Array, Array, Array]:
+        """Return state and control Jacobians of the routed actuator force.
+
+        Args:
+            robot: Fixed-base host robot.
+            q: Configuration, shape ``(nq,)``.
+            qd: Generalized velocity, shape ``(nv,)``.
+            u: Controls, shape ``(num_channels,)``.
+
+        Returns:
+            Force Jacobians with shapes ``(nv, nq)``, ``(nv, nv)``, and
+            ``(nv, num_channels)``. Friction,
+            custom effort/transmission laws, unsupported routing strategies, and
+            unsupported hosts use this component's autodiff fallback.
+        """
+        transmission = self.transmission
+        if (
+            type(self) is ThreadlikeActuator
+            and type(self.effort_model) is DirectEffort
+            and type(transmission) is ThreadlikeTransmission
+            and type(transmission.routing) in (ThreadlikeRouting, StraightSpanRouting)
+            and transmission.friction.is_frictionless
+        ):
+            result = direct_force_jacobians(
+                robot, q, u, transmission.routing, transmission.params.coordinate_scale
+            )
+            if result is not None:
+                return result
+        return super().force_jacobians(robot, q, qd, u)
+
     def validate_structure_for_robot(self, robot: SoftRobot) -> None:
         """Validate routing and friction structure for the host robot."""
         self.transmission.routing.validate_structure_for_robot(robot)
@@ -886,6 +919,64 @@ class ThreadlikeImpedance(PassiveElement):
         """Return generalized viscous damping from the routed paths."""
         jacobian = self.path_length_jacobian(robot, q)
         return jacobian.T @ (self.params.damping[:, None] * jacobian)
+
+    def force_jacobians(
+        self, robot: SoftRobot, q: Array, qd: Array
+    ) -> tuple[Array, Array]:
+        """Return state Jacobians of routed spring and damping effort.
+
+        Args:
+            robot: Host robot.
+            q: Configuration, shape ``(nq,)``.
+            qd: Generalized velocity, shape ``(nv,)``.
+
+        Returns:
+            Configuration and velocity Jacobians of required passive effort,
+            with shapes ``(nv, nq)`` and ``(nv, nv)``. Overridden laws, unsupported
+            routing strategies, and unsupported hosts use this component's
+            autodiff fallback.
+        """
+        return self._force_jacobians(robot, q, qd, damping_only=False)
+
+    def damping_force_jacobians(self, robot, q, qd):
+        """Return analytical damping-force blocks for supported routing.
+
+        Args:
+            robot: Host robot.
+            q: Configuration, shape ``(nq,)``.
+            qd: Velocity, shape ``(nv,)``.
+
+        Returns:
+            Configuration and velocity Jacobians, shapes ``(nv, nq)`` and
+            ``(nv, nv)``. Unsupported laws use component AD of damping alone.
+        """
+        return self._force_jacobians(robot, q, qd, damping_only=True)
+
+    def _force_jacobians(self, robot, q, qd, *, damping_only):
+        """Select shared routing derivatives for total passive or damping effort.
+
+        Args:
+            robot: Host robot.
+            q: Configuration, shape ``(nq,)``.
+            qd: Velocity, shape ``(nv,)``.
+            damping_only: Exclude the elastic contribution.
+
+        Returns:
+            Configuration and velocity Jacobians, shapes ``(nv, nq)`` and ``(nv, nv)``.
+        """
+        if type(self) is ThreadlikeImpedance and type(self.routing) in (
+            ThreadlikeRouting,
+            StraightSpanRouting,
+        ):
+            result = impedance_force_jacobians(
+                robot, q, qd, self, damping_only=damping_only
+            )
+            if result is not None:
+                return result
+        fallback = (
+            super().damping_force_jacobians if damping_only else super().force_jacobians
+        )
+        return fallback(robot, q, qd)
 
     def elastic_energy(self, robot: SoftRobot, q: Array) -> Array:
         """Return elastic energy stored in the routed springs."""

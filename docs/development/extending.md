@@ -301,11 +301,11 @@ def actuation_matrix(self, q: jax.Array) -> jax.Array:
     """
     ...
 
-def _assemble_dynamics_terms(self, q, v):
+def _assemble_dynamics_terms(self, q, qd):
     """Return the shared JAX equations for forward and inverse dynamics."""
     return (
         self.inertia_matrix(q),
-        self.coriolis_matrix(q, v) @ v,
+        self.coriolis_matrix(q, qd) @ qd,
         self.gravitational_force(q),
     )
 ```
@@ -427,7 +427,49 @@ Kinematics adapters share pose derivative selection across the ordinary JAX
 and accelerated execution paths. Pose, geometric Jacobian, energy, and dynamics
 adapters check `custom_jvp_enabled()` before invoking optional analytical hooks.
 Model hooks only decide whether their formulas support the requested physics.
-Explicit derivative methods retain their specified algorithms.
+Public dynamics and force Jacobian methods follow the same mode setting.
+
+For explicit dynamics matrices, `SoftRobot` assembles force blocks and reuses
+inertia factors. Public `actuation_force_jacobians` and `passive_force_jacobians`
+expose the individual force blocks. Override component
+`Actuator.force_jacobians(robot, q, qd, u)` or
+`PassiveElement.force_jacobians(robot, q, qd)` for specialized laws. Passive
+Jacobians describe positive required effort; the net-force assembler subtracts
+them. `PassiveElement.damping_force_jacobians` supplies damping-only blocks without
+subtracting elastic terms, which may have a much larger scale.
+Shared forward/inverse directional rules contract these same blocks with
+active state and control directions, so new component derivatives support both
+matrix and product queries. Model-parameter directions retain joint AD.
+Standalone inertia and gravity queries share the dynamics-term recurrence;
+standalone actuation, elastic and passive forces share the component actions.
+Keep protected force primals separate from public custom-rule boundaries so AD
+fallbacks do not re-enter the same rule. PCS/GVS provide `_elastic_force`, and
+the shared `_passive_force` combines it with damping while preserving other
+hosts' public constitutive overrides.
+A linear host supplies `_intrinsic_stiffness_and_damping()` for its
+intrinsic matrices. Models with affine strains can implement the optional
+`_affine_strain_quadrature(q)` capability consumed by fixed routing; its contract
+is documented on the model methods. Other geometries use the component fallback.
+The packed-state assembly handles configuration rates separately from generalized
+acceleration. The standard `configuration_derivative` map shares analytical
+products and matrix blocks from `systems/_configuration.py`, including the
+bilinear quaternion-rate law for spatial floating bases. Its custom boundary
+also covers standalone queries and mixed model/state directions. Overrides use
+AD of their own implementation; explicit assembly checks the method identity
+before selecting the standard blocks.
+
+PCS and GVS prepare local integration nodes for the shared analytical inertia
+recurrence in `systems/_inertia_derivatives.py`. It propagates motion directions
+forward and wrench directions backward, with quaternion normalization and root
+wrench projection handled centrally. Full matrices propagate all coordinate and
+velocity columns together; directional requests propagate only their supplied
+columns. Spatial inertias use the same diagonal/full storage as the primal.
+
+Euclidean routing consumes `_routing_motion_increments(q)`, an optional host
+capability that supplies relative joint and link increments with their twist
+bases. The shared routing derivative calculation composes their body Jacobians
+and configuration derivatives to obtain path-length Hessians, including the
+connections between prescribed guides.
 
 Treat filtered `None` tangents as inactive inputs. Skip their contributions,
 share primal work across active directions, and keep the tangent expression

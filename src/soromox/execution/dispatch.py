@@ -7,6 +7,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from soromox.execution.transforms import (
+    evaluate_actuation_force,
     evaluate_dynamics_terms,
     evaluate_forward_kinematics,
     evaluate_inertial_jacobian,
@@ -221,7 +222,7 @@ def dispatch_actuation_force(
         warp_supported=eligible and capabilities.force_enabled,
     )
     if selected == "jax":
-        return model._actuation_force(q, u, qd)
+        return evaluate_actuation_force(model, q, u, qd)
     evaluator = get_actuation_evaluator(capabilities.warp_executor, "force")
     return evaluator(model, q, u, qd)  # type: ignore[operator]
 

@@ -168,6 +168,22 @@ Speedup is autodiff runtime divided by the selected mode's runtime.
 The tool consolidates the former `benchmark_derivative_paths.py` and
 `pcs_custom_jvp_speed_test.py` scripts. Use `--help` for the complete query list.
 
+Use `--representations explicit` with `forward_dynamics_state`,
+`forward_dynamics_control`, or `forward_dynamics_all` to compare the public
+matrix APIs in both derivative modes. For example:
+
+```bash
+python tools/benchmarks/benchmark_derivatives.py \
+  --device cpu --systems pcs gvs --segment-counts 1 8 \
+  --queries forward_dynamics_all --representations explicit \
+  --json /tmp/dynamics-jacobians.json
+```
+
+The `forward_dynamics_all` query measures state, control, and external-force
+matrices together. Add `--floating-base` for PCS/GVS models with runtime base
+motion; exported rows include the base type and configuration/velocity sizes.
+Compilation is excluded from execution timings.
+
 ## Benchmarking parallel rollouts
 
 The Section IVb generator and publication plotter are available in

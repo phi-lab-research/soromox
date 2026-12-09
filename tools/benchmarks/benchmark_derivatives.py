@@ -7,7 +7,8 @@ Example:
         --queries forward_dynamics_state --representations jvp vjp jacfwd jacrev
 
 Analytical mode enables the package's custom rules, including their AD fallbacks.
-Both modes differentiate the same public methods with the JAX execution backend.
+Both modes use the JAX execution backend. The explicit representation measures
+the public state/input matrix APIs with the configured derivative mode.
 """
 
 from __future__ import annotations
@@ -47,17 +48,23 @@ QUERIES = {
     "pose_s": ("forward_kinematics", ("s",)),
     "jacobian_q": ("jacobian", ("q",)),
     "jacobian_s": ("jacobian", ("s",)),
-    "dynamics_terms_state": ("dynamics_terms", ("q", "v")),
+    "configuration_rate_state": ("configuration_derivative", ("q", "qd")),
+    "dynamics_terms_state": ("dynamics_terms", ("q", "qd")),
+    "inertia_q": ("inertia_matrix", ("q",)),
+    "gravity_q": ("gravitational_force", ("q",)),
+    "elastic_force_q": ("elastic_force", ("q",)),
+    "passive_force_state": ("passive_force", ("q", "qd")),
+    "actuation_force_all": ("actuation_force", ("q", "qd", "u")),
     "forward_dynamics_state": ("forward_dynamics", ("y",)),
     "forward_dynamics_control": ("forward_dynamics", ("u",)),
     "forward_dynamics_all": ("forward_dynamics", ("y", "u", "external")),
-    "inverse_dynamics_state": ("inverse_dynamics", ("q", "v")),
+    "inverse_dynamics_state": ("inverse_dynamics", ("q", "qd")),
     "inverse_dynamics_acceleration": ("inverse_dynamics", ("a",)),
-    "inverse_dynamics_all": ("inverse_dynamics", ("q", "v", "a")),
+    "inverse_dynamics_all": ("inverse_dynamics", ("q", "qd", "a")),
     **{
         f"{kind}_energy_state": (
             f"{kind}_energy",
-            ("q", "v") if kind in ("kinetic", "total") else ("q",),
+            ("q", "qd") if kind in ("kinetic", "total") else ("q",),
         )
         for kind in ("gravitational", "elastic", "kinetic", "potential", "total")
     },
@@ -65,6 +72,9 @@ QUERIES = {
     "rollout_control": ("rollout", ("u",)),
 }
 REPRESENTATIONS = ("jvp", "vjp", "jacfwd", "jacrev")
+EXPLICIT_QUERIES = frozenset(
+    {"forward_dynamics_state", "forward_dynamics_control", "forward_dynamics_all"}
+)
 
 
 def build_query(
@@ -74,6 +84,7 @@ def build_query(
     arc_length_fraction: float = 0.37,
     rollout_steps: int = 8,
     rollout_dt: float = 1e-4,
+    explicit: bool = False,
 ) -> tuple[Callable, tuple[jax.Array, ...]]:
     """Bind a public operation while leaving the selected inputs differentiable.
 
@@ -83,12 +94,17 @@ def build_query(
         arc_length_fraction: Interior location for scalar kinematics queries.
         rollout_steps: Number of fixed-base Euler steps for rollout queries.
         rollout_dt: Euler step duration.
+        explicit: Return matrices through the model's public dynamics Jacobian API.
 
     Returns:
         Callable and tuple of its array inputs. Other inputs remain constant.
     """
+    if explicit and query not in EXPLICIT_QUERIES:
+        raise ValueError(f"Explicit assembly is unavailable for {query}")
     q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
-    v = jnp.linspace(-0.03, 0.04, model.num_velocities)
+    if model.floating_base:
+        q = q.at[:4].set(jnp.array([0.12, -0.2, 0.1, 1.1]))
+    qd = jnp.linspace(-0.03, 0.04, model.num_velocities)
     if hasattr(model, "total_length"):
         length = model.total_length
     elif hasattr(model, "segment_lengths"):
@@ -97,11 +113,11 @@ def build_query(
         length = jnp.sum(model.L)
     context = {
         "q": q,
-        "v": v,
-        "y": model.pack_state(q, v),
+        "qd": qd,
+        "y": model.pack_state(q, qd),
         "u": jnp.zeros(model.num_actuators),
-        "external": jnp.zeros_like(v),
-        "a": jnp.full_like(v, 0.01),
+        "external": jnp.zeros_like(qd),
+        "a": jnp.full_like(qd, 0.01),
         "s": jnp.asarray(arc_length_fraction) * length,
     }
     method, names = QUERIES[query]
@@ -111,13 +127,32 @@ def build_query(
         if method in ("forward_kinematics", "jacobian"):
             return getattr(model, method)(inputs["q"], inputs["s"])
         if method == "dynamics_terms":
-            return model.dynamics_terms(inputs["q"], inputs["v"])
+            return model.dynamics_terms(inputs["q"], inputs["qd"])
+        if method in ("inertia_matrix", "gravitational_force", "elastic_force"):
+            return getattr(model, method)(inputs["q"])
+        if method == "passive_force":
+            return model.passive_force(inputs["q"], inputs["qd"])
+        if method == "actuation_force":
+            return model.actuation_force(inputs["q"], inputs["u"], inputs["qd"])
         if method == "forward_dynamics":
+            if explicit:
+                if query == "forward_dynamics_state":
+                    return (
+                        model.forward_dynamics_state_jacobian(
+                            0.0, inputs["y"], (inputs["u"], inputs["external"])
+                        ),
+                    )
+                blocks = model.forward_dynamics_jacobians(
+                    0.0, inputs["y"], (inputs["u"], inputs["external"])
+                )
+                return (blocks[1],) if query == "forward_dynamics_control" else blocks
             return model.forward_dynamics(
                 0.0, inputs["y"], (inputs["u"], inputs["external"])
             )
+        if method == "configuration_derivative":
+            return model.configuration_derivative(inputs["q"], inputs["qd"])
         if method == "inverse_dynamics":
-            return model.inverse_dynamics(inputs["q"], inputs["v"], inputs["a"])
+            return model.inverse_dynamics(inputs["q"], inputs["qd"], inputs["a"])
         if method == "rollout":
 
             def advance(state, _):
@@ -128,7 +163,7 @@ def build_query(
             return jax.lax.scan(advance, inputs["y"], None, length=rollout_steps)[0]
         energy = getattr(model, method)
         return (
-            energy(inputs["q"], inputs["v"])
+            energy(inputs["q"], inputs["qd"])
             if method in ("kinetic_energy", "total_energy")
             else energy(inputs["q"])
         )
@@ -244,6 +279,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--segment-counts", nargs="+", type=int, default=[1])
     parser.add_argument("--gauss-points", type=int, default=5)
     parser.add_argument(
+        "--floating-base",
+        action="store_true",
+        help="Include runtime base motion for PCS/GVS",
+    )
+    parser.add_argument(
         "--queries",
         nargs="+",
         choices=(*QUERIES, "all"),
@@ -252,7 +292,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--representations",
         nargs="+",
-        choices=REPRESENTATIONS,
+        choices=(*REPRESENTATIONS, "explicit"),
         default=list(REPRESENTATIONS),
     )
     parser.add_argument("--execution-repeats", type=int, default=10)
@@ -290,9 +330,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args.systems = (
         list(SYSTEMS) if "all" in args.systems else list(dict.fromkeys(args.systems))
     )
+    if args.floating_base and not set(args.systems) <= {"pcs", "gvs"}:
+        parser.error("Floating-base benchmarks currently support PCS and GVS.")
     args.queries = (
         list(QUERIES) if "all" in args.queries else list(dict.fromkeys(args.queries))
     )
+    if "explicit" in args.representations and not set(args.queries) <= EXPLICIT_QUERIES:
+        parser.error(
+            "Explicit matrices support forward_dynamics_state, forward_dynamics_control, and forward_dynamics_all."
+        )
     return args
 
 
@@ -315,7 +361,9 @@ def run(args: argparse.Namespace) -> list[dict]:
         for name in args.systems:
             sizes = [1] if name in FIXED_SIZE_SYSTEMS else args.segment_counts
             for size in sizes:
-                model = build_system(name, size, args.gauss_points)
+                model = build_system(
+                    name, size, args.gauss_points, floating_base=args.floating_base
+                )
                 gauss, _ = system_gauss_point_metadata(model)
                 for query in args.queries:
                     function, inputs = build_query(
@@ -326,12 +374,17 @@ def run(args: argparse.Namespace) -> list[dict]:
                         rollout_dt=args.rollout_dt,
                     )
                     for representation in args.representations:
+                        selected = (
+                            build_query(model, query, explicit=True)[0]
+                            if representation == "explicit"
+                            else derivative(function, representation)
+                        )
                         measurements, outputs = {}, {}
                         for mode in ("autodiff", "analytical"):
                             jax.clear_caches()
                             with custom_jvp_mode(mode == "analytical"):
                                 measurements[mode], outputs[mode] = measure(
-                                    derivative(function, representation),
+                                    selected,
                                     inputs,
                                     args.execution_repeats,
                                     args.warmup_runs,
@@ -357,6 +410,7 @@ def run(args: argparse.Namespace) -> list[dict]:
                                         "num_segments",
                                         getattr(model, "num_links", size),
                                     ),
+                                    "floating_base": model.floating_base,
                                     "coordinates": model.num_coordinates,
                                     "velocities": model.num_velocities,
                                     "gauss_points": gauss,

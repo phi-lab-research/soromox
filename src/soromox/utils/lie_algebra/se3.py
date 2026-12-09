@@ -618,6 +618,8 @@ def _kinematic_operators_with_state_directional_derivatives(
     rate_direction: Array,
     adjoint_eps: float | Array,
     tangent_eps: float | Array,
+    *,
+    right: bool = False,
 ) -> tuple[Array, Array, Array, Array, Array, Array]:
     """Evaluate analytical inverse-adjoint and Jacobian state derivatives.
 
@@ -627,10 +629,11 @@ def _kinematic_operators_with_state_directional_derivatives(
         configuration_direction: Accumulated configuration direction.
         rate_direction: Accumulated velocity direction.
         adjoint_eps: Small-angle threshold for the adjoint exponential.
-        tangent_eps: Small-angle threshold for left-Jacobian coefficients.
+        tangent_eps: Small-angle threshold for Jacobian coefficients.
+        right: Return the right Jacobian and its directions in the body frame.
 
     Returns:
-        Tuple containing the inverse adjoint, left Jacobian, its derivatives
+        Tuple containing the inverse adjoint, selected Jacobian, its derivatives
         along ``velocity_direction`` and ``configuration_direction``, their
         mixed derivative, and its derivative along ``rate_direction``.
     """
@@ -720,6 +723,13 @@ def _kinematic_operators_with_state_directional_derivatives(
     coefficients, derivatives, second_derivatives = (
         _left_jacobian_coefficients_with_x_derivatives(angle_sq, tangent_eps)
     )
+    if right:
+        # J_r(xi) = J_l(-xi): odd matrix powers change sign. The same
+        # coefficient signs apply to every first and mixed derivative.
+        coefficients, derivatives, second_derivatives = (
+            tuple((-value if i % 2 == 0 else value) for i, value in enumerate(values))
+            for values in (coefficients, derivatives, second_derivatives)
+        )
     velocity_coefficient_derivatives = tuple(
         derivative * angle_sq_velocity for derivative in derivatives
     )

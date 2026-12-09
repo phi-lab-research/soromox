@@ -6,9 +6,6 @@ Jacobians propagate backward. The mass matrix is d(ID)/d(acceleration),
 assembled analytically, without differentiating an inverse-dynamics call or
 forming J.T @ inertia @ J at every quadrature point.
 
-The implementation follows the recursion in SoRoSim++
-(https://github.com/GVSRobotics/sorosimpp/), using SoRoMoX's Lie operators
-and physical conventions.
 These internal helpers assemble inertial and gravitational terms. The public
 GVS methods add passive and applied forces.
 """
@@ -54,6 +51,58 @@ class _Nodes(NamedTuple):
     inertias: Array
 
 
+def _node_layout(model: GVS, dtype: jnp.dtype) -> tuple[Array, ...]:
+    """Share node ordering, coordinate indices, and inertias with state rules.
+
+    Args:
+        model: GVS model with static chain structure and current parameters.
+        dtype: Floating-point dtype for massless-node inertias.
+
+    Returns:
+        Joint segment indices, cell segment and cell indices, the serial
+        permutation, global coordinate indices, and weighted node inertias.
+    """
+    # Evaluate only real nodes. Fixed joints are identity transforms in the
+    # canonical GVS representation; a final massless tip cannot affect forces.
+    structure = model.structure.segments
+    full = has_custom_inertia(model.params.link)
+    joint_segments = [i for i, seg in enumerate(structure) if seg.joint.type != "fixed"]
+    cell_segments, cell_indices, mass_indices, ordering = [], [], [], []
+    for i, seg in enumerate(structure):
+        if i in joint_segments:
+            ordering.append(joint_segments.index(i))
+        count = seg.num_gauss_points + 1
+        if not full and i == model.num_segments - 1:
+            count -= 1
+        for k in range(count):
+            ordering.append(len(joint_segments) + len(cell_segments))
+            cell_segments.append(i)
+            cell_indices.append(k)
+            mass_indices.append(
+                model.max_num_gauss_points if k == seg.num_gauss_points else k
+            )
+    ji = jnp.array(joint_segments, dtype=jnp.int32)
+    ci = jnp.array(cell_segments, dtype=jnp.int32)
+    ck = jnp.array(cell_indices, dtype=jnp.int32)
+    order = jnp.array(ordering, dtype=jnp.int32)
+    n = model.num_velocities
+    base_width = model.num_base_velocities if model.floating_base else 0
+    indices = jnp.where(model.gather_mask, model.gather_indices + base_width, n)
+    indices = jnp.concatenate((indices[ji, 0], indices[ci, 1]), axis=0)[order]
+    packed = model.weighted_inertias
+    if not full:
+        packed = jnp.concatenate((packed, jnp.zeros_like(packed[:, :1])), axis=1)
+    cell_masses = packed[ci, jnp.array(mass_indices, dtype=jnp.int32)]
+    masses = jnp.concatenate(
+        (
+            jnp.zeros((len(joint_segments), packed.shape[-1]), dtype=dtype),
+            cell_masses,
+        ),
+        axis=0,
+    )[order]
+    return ji, ci, ck, order, indices, masses
+
+
 def _prepare(model: GVS, q: Array, qd: Array):
     """Evaluate independent local joint and Magnus-cell operators.
 
@@ -73,20 +122,18 @@ def _prepare(model: GVS, q: Array, qd: Array):
     if model.floating_base:
         q = model.normalize_configuration(q)
         _, internal_q = model.split_configuration(q)
-        _, internal_v = model.split_velocity(qd)
+        _, internal_qd = model.split_velocity(qd)
         base_j, base_bias, base_v, base_g = model._floating_base_body_kinematics(q, qd)
         base_j = jnp.pad(base_j, ((0, 0), (0, model.num_internal_dofs)))
-        base_width = model.num_base_velocities
         base_pose = model.base_transform_from_configuration(q)
     else:
-        internal_q, internal_v = q, qd
+        internal_q, internal_qd = q, qd
         base_j = jnp.zeros((6, n), dtype=q.dtype)
         base_bias = base_v = jnp.zeros(6, dtype=q.dtype)
         base_g = se3.adjoint_inverse(model.g0) @ model.g
-        base_width = 0
         base_pose = model.g0
     qb = model._min_size_gathered(internal_q)
-    vb = model._min_size_gathered(internal_v)
+    vb = model._min_size_gathered(internal_qd)
 
     def joint(i):
         """Evaluate a joint in its child body frame.
@@ -130,47 +177,12 @@ def _prepare(model: GVS, q: Array, qd: Array):
         bias = x @ (td @ (z @ vb[i, 1]) + t @ (zd @ vb[i, 1]))
         return g, x, s, velocity, bias
 
-    # Evaluate only real nodes. Fixed joints are identity transforms in the
-    # canonical GVS representation; a final massless tip cannot affect forces.
-    structure = model.structure.segments
-    full = has_custom_inertia(model.params.link)
-    joint_segments = [i for i, seg in enumerate(structure) if seg.joint.type != "fixed"]
-    cell_segments, cell_indices, mass_indices, ordering = [], [], [], []
-    for i, seg in enumerate(structure):
-        if i in joint_segments:
-            ordering.append(joint_segments.index(i))
-        count = seg.num_gauss_points + 1
-        if not full and i == model.num_segments - 1:
-            count -= 1
-        for k in range(count):
-            ordering.append(len(joint_segments) + len(cell_segments))
-            cell_segments.append(i)
-            cell_indices.append(k)
-            mass_indices.append(
-                model.max_num_gauss_points if k == seg.num_gauss_points else k
-            )
-    ji = jnp.array(joint_segments, dtype=jnp.int32)
-    ci = jnp.array(cell_segments, dtype=jnp.int32)
-    ck = jnp.array(cell_indices, dtype=jnp.int32)
-    order = jnp.array(ordering, dtype=jnp.int32)
+    ji, ci, ck, order, indices, masses = _node_layout(model, q.dtype)
     joints = jax.vmap(joint)(ji)
     links = jax.vmap(cell)(ci, ck)
     terms = jax.tree.map(
         lambda a, b: jnp.concatenate((a, b), axis=0)[order], joints, links
     )
-    indices = jnp.where(model.gather_mask, model.gather_indices + base_width, n)
-    indices = jnp.concatenate((indices[ji, 0], indices[ci, 1]), axis=0)[order]
-    packed = model.weighted_inertias
-    if not full:
-        packed = jnp.concatenate((packed, jnp.zeros_like(packed[:, :1])), axis=1)
-    cell_masses = packed[ci, jnp.array(mass_indices, dtype=jnp.int32)]
-    masses = jnp.concatenate(
-        (
-            jnp.zeros((len(joint_segments), packed.shape[-1]), dtype=q.dtype),
-            cell_masses,
-        ),
-        axis=0,
-    )[order]
     return (
         _Nodes(*terms, indices, masses),
         (base_j, base_v, base_bias, base_g),
@@ -304,9 +316,30 @@ def _backward(model: GVS, nodes: _Nodes, own: Array, base_j: Array):
         (nodes.inverse_adjoints, own),
         reverse=True,
     )
-    # Cells of one rod share coordinates. Contract their subspaces in one
-    # matrix product instead of materializing a node x local-DOF x global-DOF
-    # tensor followed by repeated scatter-adds into the same generalized rows.
+    return _project_wrenches(model, nodes.subspaces, totals, root, base_j)
+
+
+def _project_wrenches(
+    model: GVS, subspaces: Array, totals: Array, root: Array, base_j: Array
+) -> Array:
+    """Project node wrenches using the shared-coordinate layout.
+
+    Accepting subspaces independently also supports the product rule in the
+    analytical state recurrence using the shared rod-coordinate layout.
+
+    Args:
+        model: GVS model providing the shared-coordinate layout.
+        subspaces: Local motion subspaces, shape ``(nodes, 6, max_dof)``,
+            expressed in the same frames as ``totals``.
+        totals: Composite node wrenches, shape ``(nodes, 6, columns)``.
+        root: Composite root wrench, shape ``(6, columns)``.
+        base_j: Root body Jacobian, shape ``(6, num_velocities)``.
+
+    Returns:
+        Generalized-force columns, shape ``(num_velocities, columns)``.
+    """
+    # Cells of one rod share coordinates. Their subspaces and composite
+    # wrenches contribute to the same generalized-force block.
     blocks = []
     if model.floating_base:
         blocks.append(base_j[:, : model.num_base_velocities].T @ root)
@@ -315,7 +348,7 @@ def _backward(model: GVS, nodes: _Nodes, own: Array, base_j: Array):
     for i, segment in enumerate(model.structure.segments):
         joint_dofs = min(Joint.DICT_JOINT_TYPE_DOF[segment.joint.type], model.max_dof)
         if joint_dofs:
-            blocks.append(nodes.subspaces[node, :, :joint_dofs].T @ totals[node])
+            blocks.append(subspaces[node, :, :joint_dofs].T @ totals[node])
             node += 1
         link_dofs = model.active_dof_prefixes[i] - prefix - joint_dofs
         prefix = model.active_dof_prefixes[i]
@@ -323,16 +356,16 @@ def _backward(model: GVS, nodes: _Nodes, own: Array, base_j: Array):
         if not has_custom_inertia(model.params.link) and i == model.num_segments - 1:
             count -= 1
         if link_dofs:
-            subspaces = nodes.subspaces[node : node + count, :, :link_dofs].reshape(
+            link_subspaces = subspaces[node : node + count, :, :link_dofs].reshape(
                 count * 6, link_dofs
             )
-            composite = totals[node : node + count].reshape(count * 6, own.shape[-1])
-            blocks.append(subspaces.T @ composite)
+            composite = totals[node : node + count].reshape(count * 6, totals.shape[-1])
+            blocks.append(link_subspaces.T @ composite)
         node += count
     return (
         jnp.concatenate(blocks, axis=0)
         if blocks
-        else jnp.zeros((0, own.shape[-1]), dtype=own.dtype)
+        else jnp.zeros((0, totals.shape[-1]), dtype=totals.dtype)
     )
 
 

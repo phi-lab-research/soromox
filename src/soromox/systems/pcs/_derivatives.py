@@ -4,16 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
-from typing import TYPE_CHECKING
 
-import jax
 from jax import Array
 
-from soromox.systems import _dynamics
+from soromox.systems import _dynamics, _inertia_derivatives
 from soromox.systems._dynamics import has_tangent
-
-if TYPE_CHECKING:
-    from soromox.systems.pcs.pcs import PCS
 
 
 def terms_jvp(primals: _dynamics.TermsPrimals, tangents: _dynamics.TermsTangents):
@@ -35,29 +30,8 @@ def terms_jvp(primals: _dynamics.TermsPrimals, tangents: _dynamics.TermsTangents
     return _dynamics.terms_jvp(primals, tangents, state_action=action)
 
 
-def _force_action(robot: PCS) -> _dynamics.ForceStateAction:
-    """Bind the PCS material, actuation, and passive state actions.
-
-    Args:
-        robot: Fixed-base PCS model supporting the state recurrences.
-
-    Returns:
-        Callable accepting ``q, v, u, dq, dv`` and returning net applied-force direction.
-    """
-
-    def action(q, v, u, dq, dv):
-        return (
-            -robot.K_active @ dq
-            - robot.D_active @ dv
-            + robot._actuation_force_state_pushforward(q, u, dq, v, dv)
-            + robot._passive_force_state_pushforward(q, v, dq, dv)
-        )
-
-    return action
-
-
 def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward: bool):
-    """Select the PCS recurrence for the requested inputs and compilation target.
+    """Select the PCS recurrence for the requested inputs.
 
     Args:
         compose: Shared forward- or inverse-dynamics composition.
@@ -66,35 +40,31 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
         forward: Whether the request is forward dynamics.
 
     Returns:
-        Primal output and its direction. CPU state requests use a contracted
-        recurrence; accelerators use the shared term action.
+        Primal output and its direction, with analytical actions for supported
+        state inputs and AD for model-parameter directions.
     """
     robot = primals[0]
     parameter_active = has_tangent(tangents[0])
-    state_active = (
-        tangents[2] is not None
-        if forward
-        else (tangents[1] is not None or tangents[2] is not None)
-    )
-    force_options = {"force_state_action": _force_action(robot)} if forward else {}
     if parameter_active or not robot._supports_analytical_inertia():
         return compose(primals, tangents)
-    if state_active:
-        # Use one state strategy per compilation target, independent of size.
-        # Accelerators differentiate terms with AD inside the shared solve.
-        return jax.lax.platform_dependent(
-            cpu=lambda: compose(
-                primals,
-                tangents,
-                inertial_state_action=partial(
-                    _dynamics.inertial_state_action,
-                    robot._inertial_force_state_pushforward,
-                ),
-                **force_options,
+    if not forward:
+        return compose(
+            primals,
+            tangents,
+            inertial_effort_action=partial(
+                _inertia_derivatives.inertial_force_pushforward, robot
             ),
-            default=lambda: compose(primals, tangents),
         )
-    return compose(primals, tangents, terms_action=terms_jvp, **force_options)
+    if tangents[2] is not None:
+        return compose(
+            primals,
+            tangents,
+            inertial_state_action=partial(
+                _dynamics.inertial_state_action,
+                partial(_inertia_derivatives.inertial_state_directions, robot),
+            ),
+        )
+    return compose(primals, tangents, terms_action=terms_jvp)
 
 
 def forward_dynamics_jvp(

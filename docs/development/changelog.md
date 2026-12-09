@@ -14,12 +14,14 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
-- Analytical PCS dynamics-term and forward-dynamics state Jacobians and
-  directional derivatives, available through ordinary JAX transformations when
-  custom derivatives are enabled. Explicit helpers provide state and input
-  Jacobians for fixed-base PCS models.
-- `SoftRobot.inverse_dynamics(q, v, a)` for required generalized effort, including
-  elastic and damping forces, and `passive_force(q, v)` for their combined effort.
+- Analytical PCS and GVS dynamics derivatives for fixed and floating bases,
+  shared component force derivatives for standalone queries, matrices and
+  directional rules including Euclidean routing, shared configuration-rate
+  derivatives including floating-base quaternions, and state/input matrix assembly
+  controlled by the derivative-mode setting
+  ([PR #273](https://github.com/phi-lab-research/soromox/pull/273)).
+- `SoftRobot.inverse_dynamics(q, qd, a)` for required generalized effort, including
+  elastic and damping forces, and `passive_force(q, qd)` for their combined effort.
 
 ### Changed
 
@@ -57,16 +59,25 @@ Describe the delta from the last release, not intermediate development changes.
   Small GPU systems can remain slower. See [PR #263](https://github.com/phi-lab-research/soromox/pull/263)
   for timings and memory costs, and [PR #265](https://github.com/phi-lab-research/soromox/pull/265)
   for packed Newton-Cosserat simulation results.
-- PCS dynamics derivatives reuse inertia factors and share evaluations across
-  active directions. Kinetic-energy values and velocity derivatives share the
+- PCS and GVS dynamics derivatives reuse inertia factors. Shared spatial
+  recurrences compute inertia-term values and their directions together, and
+  inverse-dynamics products without assembling a mass matrix. Local motion
+  derivatives contract polynomial actions into vectors; wrench projection
+  derivatives and node forces are evaluated in batches around the serial sweeps.
+  PCS and GVS forward and inverse rules select scalar inertia actions for
+  individual JVPs/VJPs and share column assembly for full Jacobians. Scalar
+  recurrences use body pose variations and combine gravity with acceleration
+  during the motion sweep. Forward and inverse VJPs use a shared virtual-work
+  reverse recurrence, while batched cotangents share column preparation.
+  Kinetic-energy values and velocity derivatives share the
   efficient `inertia_matrix` computation for PCS, PlanarPCS, and GVS.
 
 ### Deprecated
 
 ### Breaking changes
 
-- Autodiff is now the default for ordinary JAX transformations of system methods
-  on CPU and GPU. Enable optional analytical rules with `custom_jvp_mode(True)`
+- Autodiff is now the default for ordinary JAX transformations of system methods.
+  Enable optional analytical rules with `custom_jvp_mode(True)`
   or `set_custom_jvp_enabled(True)` before tracing. Existing compiled functions
   retain their traced mode. See [Differentiation](../user-guide/differentiation.md).
 

@@ -11,6 +11,7 @@ from soromox.systems import (
     ISupportParams,
     ISupportStructure,
     McKibbenActuatedUMArm,
+    PCSStructure,
     PlanarHSA,
     PlanarHSAParams,
     PlanarHSAStructure,
@@ -38,13 +39,16 @@ FIXED_SIZE_SYSTEMS = frozenset({"mckibben_umarm", "planar_hsa"})
 ASSETS = Path(__file__).resolve().parents[2] / "assets" / "robot_parameters"
 
 
-def build_system(name: str, size: int, gauss_points: int) -> SoftRobot:
-    """Construct a fixed-base model with differentiable execution.
+def build_system(
+    name: str, size: int, gauss_points: int, *, floating_base: bool = False
+) -> SoftRobot:
+    """Construct a model with differentiable execution.
 
     Args:
         name: Name in ``SYSTEMS``.
         size: Link/segment count for scalable models. Asset models retain their size.
         gauss_points: Quadrature nodes for continuum models; GVS requires at least five.
+        floating_base: Include runtime base motion for PCS or GVS.
 
     Returns:
         Model using the JAX execution backend where configurable.
@@ -52,6 +56,8 @@ def build_system(name: str, size: int, gauss_points: int) -> SoftRobot:
     Raises:
         ValueError: If the system name or quadrature count is unsupported.
     """
+    if floating_base and name not in ("pcs", "gvs"):
+        raise ValueError("Floating-base benchmarks currently support PCS and GVS")
     registry = get_system_registry()
     if name in registry:
         config = registry[name]
@@ -59,12 +65,22 @@ def build_system(name: str, size: int, gauss_points: int) -> SoftRobot:
             raise ValueError(
                 f"{name} requires at least {config.min_gauss_points} Gauss points"
             )
-        return build_system_with_gauss_points(
+        model = build_system_with_gauss_points(
             config,
             size,
             gauss_points if config.supports_gauss_points else None,
             backend="jax",
         )
+        if floating_base:
+            model = type(model)(
+                model.params,
+                PCSStructure(num_gauss_points=gauss_points)
+                if name == "pcs"
+                else model.structure,
+                floating_base=True,
+                backend="jax",
+            )
+        return model
     if name == "mckibben_umarm":
         return McKibbenActuatedUMArm.from_cached_parameters(
             ASSETS / "mckibben_umarm" / "reference_parameters.npz"

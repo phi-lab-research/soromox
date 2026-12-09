@@ -2721,36 +2721,36 @@ def test_terms_and_inverse_dynamics_compose(derivative_case):
         rest_length=jnp.array([0.09, 0.1]),
     )
     model = eqx.tree_at(lambda m: m.passive_elements, model, (passive,))
-    q, v = jnp.split(inputs.y, 2)
+    q, qd = jnp.split(inputs.y, 2)
     acceleration = jnp.array([0.03, -0.02])
     direction = jnp.array([0.01, 0.02])
     _assert_derivative_tree(
-        jax.jvp(model.dynamics_terms, (q, v), (direction, direction)),
-        jax.jvp(model._assemble_dynamics_terms, (q, v), (direction, direction)),
+        jax.jvp(model.dynamics_terms, (q, qd), (direction, direction)),
+        jax.jvp(model._assemble_dynamics_terms, (q, qd), (direction, direction)),
     )
 
-    def reference(q, v, a):
-        return model._inverse_dynamics(q, v, a)
+    def reference(q, qd, a):
+        return model._inverse_dynamics(q, qd, a)
 
     _assert_derivative_tree(
         jax.jvp(
             model.inverse_dynamics,
-            (q, v, acceleration),
+            (q, qd, acceleration),
             (direction, direction, direction),
         ),
-        jax.jvp(reference, (q, v, acceleration), (direction, direction, direction)),
+        jax.jvp(reference, (q, qd, acceleration), (direction, direction, direction)),
     )
     _assert_derivative_tree(
-        jax.jacrev(model.inverse_dynamics, argnums=(0, 1, 2))(q, v, acceleration),
-        jax.jacrev(reference, argnums=(0, 1, 2))(q, v, acceleration),
+        jax.jacrev(model.inverse_dynamics, argnums=(0, 1, 2))(q, qd, acceleration),
+        jax.jacrev(reference, argnums=(0, 1, 2))(q, qd, acceleration),
     )
-    effort = model.inverse_dynamics(q, v, acceleration)
+    effort = model.inverse_dynamics(q, qd, acceleration)
     result = model.forward_dynamics(0.0, inputs.y, (jnp.zeros_like(inputs.u), effort))
     assert_allclose(result[q.size :], acceleration, rtol=1e-8, atol=1e-9)
     # Explicit environment axes and vmap must agree for the public term API.
     _assert_derivative_tree(
-        model.dynamics_terms(jnp.stack((q, q)), jnp.stack((v, v))),
-        jax.vmap(model.dynamics_terms)(jnp.stack((q, q)), jnp.stack((v, v))),
+        model.dynamics_terms(jnp.stack((q, q)), jnp.stack((qd, qd))),
+        jax.vmap(model.dynamics_terms)(jnp.stack((q, q)), jnp.stack((qd, qd))),
     )
     jax.clear_caches()
 
@@ -2759,7 +2759,7 @@ def test_acceleration_only_inverse_dynamics_skips_state_actions(
     derivative_case, monkeypatch
 ):
     model, inputs = derivative_case
-    q, v = jnp.split(inputs.y, 2)
+    q, qd = jnp.split(inputs.y, 2)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("inactive state recurrence evaluated")
@@ -2769,16 +2769,18 @@ def test_acceleration_only_inverse_dynamics_skips_state_actions(
     )
     monkeypatch.setattr(type(model), "_inertial_force_state_pushforward", forbidden)
     result = jax.jvp(
-        lambda a: model.inverse_dynamics(q, v, a), (v,), (jnp.ones_like(v),)
+        lambda a: model.inverse_dynamics(q, qd, a), (qd,), (jnp.ones_like(qd),)
     )[1]
-    assert_allclose(result, model._assemble_dynamics_terms(q, v)[0] @ jnp.ones_like(v))
+    assert_allclose(
+        result, model._assemble_dynamics_terms(q, qd)[0] @ jnp.ones_like(qd)
+    )
 
 
 def test_velocity_only_terms_skip_configuration_recurrence(
     derivative_case, monkeypatch
 ):
     model, inputs = derivative_case
-    q, v = jnp.split(inputs.y, 2)
+    q, qd = jnp.split(inputs.y, 2)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("inactive configuration recurrence evaluated")
@@ -2786,9 +2788,11 @@ def test_velocity_only_terms_skip_configuration_recurrence(
     monkeypatch.setattr(
         type(model), "_dynamics_terms_with_state_pushforward", forbidden
     )
-    actual = jax.jvp(lambda v: model.dynamics_terms(q, v), (v,), (jnp.ones_like(v),))
+    actual = jax.jvp(
+        lambda qd: model.dynamics_terms(q, qd), (qd,), (jnp.ones_like(qd),)
+    )
     expected = jax.jvp(
-        lambda v: model._assemble_dynamics_terms(q, v), (v,), (jnp.ones_like(v),)
+        lambda qd: model._assemble_dynamics_terms(q, qd), (qd,), (jnp.ones_like(qd),)
     )
     _assert_derivative_tree(actual, expected)
 
@@ -2844,14 +2848,10 @@ def test_custom_effort_uses_local_fallback(derivative_case, monkeypatch):
         lambda m: m.actuators[0]._effort_model, model, NonlinearEffort()
     )
     assert model._supports_analytical_inertia()
-    assert not model._supports_analytical_dynamics()
+    assert model._supports_analytical_dynamics()
     calls = []
-    if jax.default_backend() == "cpu":
-        owner = type(model)
-        state_action = "_inertial_force_state_pushforward"
-    else:
-        owner = _derivatives._dynamics
-        state_action = "forward_dynamics_jvp"
+    owner = _derivatives._inertia_derivatives
+    state_action = "inertial_state_directions"
     original = getattr(owner, state_action)
 
     def observed(*args, **kwargs):
@@ -2871,9 +2871,7 @@ def test_custom_effort_uses_local_fallback(derivative_case, monkeypatch):
     _assert_derivative_tree(
         jax.jvp(public, primals, directions), jax.jvp(reference, primals, directions)
     )
-    assert (
-        calls
-    )  # Component fallback retains the platform-selected derivative composition.
+    assert calls  # The force fallback retains the analytical inertia recurrence.
     _assert_derivative_tree(
         jax.jacrev(public, argnums=(0, 1))(*primals),
         jax.jacrev(reference, argnums=(0, 1))(*primals),
@@ -2883,7 +2881,7 @@ def test_custom_effort_uses_local_fallback(derivative_case, monkeypatch):
 
 def test_inverse_dynamics_model_parameter_gradients(derivative_case):
     model, inputs = derivative_case
-    q, v = jnp.split(inputs.y, 2)
+    q, qd = jnp.split(inputs.y, 2)
     acceleration = jnp.array([0.03, -0.02])
 
     def evaluate(parameters, analytical):
@@ -2897,8 +2895,8 @@ def test_inverse_dynamics_model_parameter_gradients(derivative_case):
             )
         )
         if analytical:
-            return updated.inverse_dynamics(q, v, acceleration)
-        return updated._inverse_dynamics(q, v, acceleration)
+            return updated.inverse_dynamics(q, qd, acceleration)
+        return updated._inverse_dynamics(q, qd, acceleration)
 
     for transform in (jax.jacfwd, jax.jacrev):
         actual = jax.jit(transform(lambda p: evaluate(p, True)))(
@@ -2925,13 +2923,13 @@ def test_state_platform_paths(derivative_case):
             jax.jit(transform(public))(inputs.y),
             jax.jit(transform(reference))(inputs.y),
         )
-    q, v = jnp.split(inputs.y, 2)
+    q, qd = jnp.split(inputs.y, 2)
 
     def required(q):
-        return model.inverse_dynamics(q, v, v)
+        return model.inverse_dynamics(q, qd, qd)
 
     def raw(q):
-        return model._inverse_dynamics(q, v, v)
+        return model._inverse_dynamics(q, qd, qd)
 
     _assert_derivative_tree(
         jax.jit(jax.jacfwd(required))(q), jax.jit(jax.jacfwd(raw))(q)
@@ -2944,20 +2942,11 @@ def test_state_platform_paths(derivative_case):
 
 @pytest.mark.parametrize("forward", [True, False], ids=["forward", "inverse"])
 @pytest.mark.parametrize("num_velocities", [6, 64, 66])
-@pytest.mark.parametrize("platform", ["cpu", "cuda"])
-def test_state_derivative_strategy_preserves_platform_routing(
-    monkeypatch, forward, num_velocities, platform
-):
-    """Each platform keeps one state strategy across the former size boundary."""
+def test_state_derivative_strategy_uses_shared_recurrence(forward, num_velocities):
+    """Supported state requests select shared inertia actions for each model size."""
     model = SimpleNamespace(
         num_velocities=num_velocities,
         _supports_analytical_inertia=lambda: True,
-        _inertial_force_state_pushforward=lambda *args: None,
-    )
-    monkeypatch.setattr(
-        jax.lax,
-        "platform_dependent",
-        lambda **branches: branches["cpu" if platform == "cpu" else "default"](),
     )
     actions = _derivatives._select_rule(
         lambda primals, tangents, **kwargs: kwargs,
@@ -2965,12 +2954,19 @@ def test_state_derivative_strategy_preserves_platform_routing(
         (None, None, jnp.ones(1), None),
         forward=forward,
     )
-    if platform == "cpu":
-        assert "inertial_state_action" in actions
-        assert "terms_action" not in actions
-        assert ("force_state_action" in actions) == forward
+    if forward:
+        action = actions["inertial_state_action"]
+        assert action.func is _derivatives._dynamics.inertial_state_action
+        assert (
+            action.args[0].func
+            is _derivatives._inertia_derivatives.inertial_state_directions
+        )
     else:
-        assert actions == {}
+        action = actions["inertial_effort_action"]
+        assert (
+            action.func is _derivatives._inertia_derivatives.inertial_force_pushforward
+        )
+    assert len(actions) == 1
 
 
 @pytest.mark.parametrize("forward", [True, False], ids=["forward", "inverse"])
