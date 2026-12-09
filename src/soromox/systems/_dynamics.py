@@ -31,6 +31,9 @@ InverseTangents = tuple[Any, Array | None, Array | None, Array | None]
 TermsAction = Callable[[TermsPrimals, TermsTangents], tuple[Terms, Terms]]
 StateTermsAction = Callable[[Array, Array, Array, Array], tuple[Array, ...]]
 InertialStateAction = Callable[[Array, Array, Array, Array, Array], Array]
+PreparedStateAction = Callable[
+    [Array, Array, Array, Array], tuple[Terms, Callable[[Array], Array]]
+]
 InertialEffortAction = Callable[
     [Array, Array, Array, Array, Array, Array], tuple[Array, Array]
 ]
@@ -273,6 +276,7 @@ def forward_dynamics_jvp(
     *,
     terms_action: TermsAction = ad_terms_jvp,
     inertial_state_action: InertialStateAction | None = None,
+    prepare_state_action: PreparedStateAction | None = None,
 ) -> tuple[Array, Array]:
     """Differentiate ``M a = applied - c - g`` with one reusable factorization.
 
@@ -281,6 +285,9 @@ def forward_dynamics_jvp(
         tangents: Corresponding directions; inactive leaves are ``None``.
         terms_action: Bound composition returning primal and directional ``(M, Cqd, G)``.
         inertial_state_action: Optional ``(q, qd, a, dq, dqd)`` action for contracted inertial effort.
+        prepare_state_action: Optional ``(q, qd, dq, dqd)`` factory returning
+            primal terms and an acceleration-to-inertial-direction callable.
+            It shares local motion between mass assembly and the state action.
 
     Returns:
         Primal packed state derivative and its direction. Parameter inputs use joint
@@ -297,8 +304,14 @@ def forward_dynamics_jvp(
     if parameter_active:
         terms_action = ad_terms_jvp
         inertial_state_action = None
+        prepare_state_action = None
     contracted = dy is not None and inertial_state_action is not None
-    if (dy is None and not parameter_active) or contracted:
+    prepared_action = None
+    if dy is not None and prepare_state_action is not None:
+        (mass, convective, gravity), prepared_action = prepare_state_action(
+            q, qd, dq, dqd
+        )
+    elif (dy is None and not parameter_active) or contracted:
         mass, convective, gravity = robot._assemble_dynamics_terms(q, qd)
     else:
         (mass, convective, gravity), (dm, dc, dg) = terms_action(
@@ -311,7 +324,9 @@ def forward_dynamics_jvp(
 
     factors = factor_inertia(mass)
     acceleration = solve_factored(factors, force - convective - gravity)
-    if contracted:
+    if prepared_action is not None:
+        inertial_direction = prepared_action(acceleration)
+    elif contracted:
         inertial_direction = inertial_state_action(q, qd, acceleration, dq, dqd)
     elif dy is None and not parameter_active:
         inertial_direction = jnp.zeros_like(qd)

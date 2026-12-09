@@ -177,9 +177,9 @@ def small_model():
 def test_spatial_kinematics_and_mass_as_inverse_dynamics_derivative():
     model = small_model()
     q, v = state(model)
-    nodes, initial, base_pose = _dynamics._prepare(model, q, v)
+    nodes, initial, (transforms, base_pose) = _dynamics._prepare(model, q, v)
     jacobians, velocities, biases, _ = _dynamics._motion(nodes, initial)
-    poses = base_pose @ jax.lax.associative_scan(jnp.matmul, nodes.transforms)
+    poses = base_pose @ jax.lax.associative_scan(jnp.matmul, transforms)
     g, j, jd = model.integration_kinematics(q, v)
     assert_allclose(poses[1:], g[0], rtol=1.0e-10, atol=1.0e-12)
     assert_allclose(jacobians[1:], j[0], rtol=1.0e-10, atol=1.0e-12)

@@ -31,7 +31,6 @@ class _Nodes(NamedTuple):
     """Local spatial operators in serial chain order.
 
     Attributes:
-        transforms: Parent-to-node poses, shape ``(nodes, 4, 4)``.
         inverse_adjoints: Parent motion transport, shape ``(nodes, 6, 6)``.
         subspaces: Local body motion subspaces, shape ``(nodes, 6, max_dof)``.
         velocities: Relative body velocities, shape ``(nodes, 6)``.
@@ -42,7 +41,6 @@ class _Nodes(NamedTuple):
             storage or ``(nodes, 36)`` for row-major full matrices.
     """
 
-    transforms: Array
     inverse_adjoints: Array
     subspaces: Array
     velocities: Array
@@ -116,7 +114,8 @@ def _prepare(model: GVS, q: Array, qd: Array):
 
     Returns:
         Local node operators; the root body Jacobian, velocity, acceleration
-        bias and gravity; and the root pose of shape ``(4, 4)``.
+        bias and gravity; and a pair of local poses ``(nodes, 4, 4)`` and
+        the root pose ``(4, 4)`` for kinematic validation.
     """
     n = model.num_velocities
     if model.floating_base:
@@ -184,9 +183,9 @@ def _prepare(model: GVS, q: Array, qd: Array):
         lambda a, b: jnp.concatenate((a, b), axis=0)[order], joints, links
     )
     return (
-        _Nodes(*terms, indices, masses),
+        _Nodes(*terms[1:], indices, masses),
         (base_j, base_v, base_bias, base_g),
-        base_pose,
+        (terms[0], base_pose),
     )
 
 
@@ -383,6 +382,11 @@ def assemble_dynamics_terms(model: GVS, q: Array, qd: Array):
         Passive and applied forces are excluded.
     """
     nodes, initial, _ = _prepare(model, q, qd)
+    return _assemble_prepared(model, nodes, initial)
+
+
+def _assemble_prepared(model: GVS, nodes: _Nodes, initial):
+    """Assemble terms from local motion, also reused by the state JVP."""
     # Form each node's inertia actions in the forward sweep; only these are
     # needed by the reverse pass, so intermediate motion histories stay local.
     own = _motion(nodes, initial, inertia_actions=True)

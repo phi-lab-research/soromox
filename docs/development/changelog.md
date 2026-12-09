@@ -36,6 +36,11 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
+- GVS analytical forward-dynamics JVPs share local motion preparation with
+  primal mass assembly. Reverse products retain the shared analytical reverse
+  recurrence, full Jacobians retain column assembly, and parameter directions
+  retain their autodiff fallback.
+
 - Eager validation of links, materials, pneumatic chambers, helicoidal
   backbones, tendon routing, friction and poses uses host array checks to avoid
   small JAX compilations. Input dtypes follow JAX's normalization policy, and

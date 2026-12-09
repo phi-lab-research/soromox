@@ -542,6 +542,10 @@ def test_inertia_dispatch_separates_products_and_matrices(
     )
     if matrices:
         monkeypatch.setattr(_inertia_derivatives, "inertial_force_pullback", forbidden)
+    if family == "gvs" and matrices and operation == "forward":
+        from soromox.systems.gvs import _derivatives as gvs_derivatives
+
+        monkeypatch.setattr(gvs_derivatives, "_prepared_state_action", forbidden)
     with custom_jvp_mode(True):
         actual = jax.jit(query)(state)
     for value, reference in zip(
@@ -688,10 +692,75 @@ def test_dynamics_vjp_uses_shared_reverse_recurrence(
         )
 
     monkeypatch.setattr(_inertia_derivatives, "_scalar_inertial_action", forbidden)
+    if family == "gvs" and operation == "forward":
+        from soromox.systems.gvs import _derivatives as gvs_derivatives
+
+        monkeypatch.setattr(gvs_derivatives, "_prepared_state_action", forbidden)
     with custom_jvp_mode(True):
         actual = jax.jit(evaluate)(q, qd, qdd)
     for result, reference in zip(
         jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
     ):
         assert_allclose(result, reference, rtol=3e-7, atol=2e-8, equal_nan=False)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("kind", ["standard", "floating", "custom_inertia", "rigid"])
+def test_gvs_forward_product_prepares_motion_once(kind, monkeypatch):
+    model = _model("gvs", kind)
+    q = jnp.full(model.num_coordinates, 0.02)
+    if model.floating_base:
+        q = q.at[:4].set(jnp.array([0.12, -0.2, 0.1, 1.1]))
+    y = model.pack_state(q, jnp.full(model.num_velocities, 0.01))
+    direction = jnp.sin(jnp.arange(y.size) + 0.2) * 0.03
+
+    def product(y):
+        return jax.jvp(
+            lambda state: model.forward_dynamics(0.0, state), (y,), (direction,)
+        )
+
+    with custom_jvp_mode(False):
+        expected = jax.jit(product)(y)
+    jax.clear_caches()
+    original = GVS._recursive_state_pushforward_nodes
+    calls = []
+
+    def prepare(*args):
+        calls.append(True)
+        return original(*args)
+
+    def forbidden(*args):
+        raise AssertionError("Forward JVP repeated primal motion preparation")
+
+    monkeypatch.setattr(GVS, "_recursive_state_pushforward_nodes", prepare)
+    monkeypatch.setattr(GVS, "_assemble_dynamics_terms", forbidden)
+    with custom_jvp_mode(True):
+        actual = jax.jit(product)(y)
+    assert len(calls) == 1
+    for value, reference in zip(actual, expected, strict=True):
+        assert_allclose(value, reference, rtol=3e-7, atol=2e-8, equal_nan=False)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("kind", ["standard", "floating"])
+def test_shared_gvs_forward_motion_preserves_second_derivatives(kind):
+    model = _model("gvs", kind)
+    q = jnp.full(model.num_coordinates, 0.02)
+    if model.floating_base:
+        q = q.at[:4].set(jnp.array([0.12, -0.2, 0.1, 1.1]))
+    y = model.pack_state(q, jnp.full(model.num_velocities, 0.01))
+    direction = jnp.sin(jnp.arange(y.size) + 0.2) * 0.03
+    seed = jnp.cos(jnp.arange(y.size) + 0.4)
+
+    def product(state):
+        gradient = jax.grad(lambda x: jnp.vdot(seed, model.forward_dynamics(0.0, x)))
+        return jax.jvp(gradient, (state,), (direction,))
+
+    with custom_jvp_mode(False):
+        expected = jax.jit(product)(y)
+    jax.clear_caches()
+    with custom_jvp_mode(True):
+        actual = jax.jit(product)(y)
+    for value, reference in zip(actual, expected, strict=True):
+        assert_allclose(value, reference, rtol=2e-6, atol=2e-7, equal_nan=False)
     jax.clear_caches()
