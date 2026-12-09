@@ -5029,6 +5029,58 @@ class GVS(SoftRobot):
             return None
         return _derivatives.forward_dynamics_jvp(primals, tangents)
 
+    def _prepare_inertia_solver(self, q: Array, inertia: Array):
+        """Prepare the solver reused by analytical dynamics APIs.
+
+        Args:
+            q: Configuration, shape (num_coordinates,).
+            inertia: Dense inertia matrix, shape (num_velocities, num_velocities).
+
+        Returns:
+            Callable accepting force vectors or columns and returning accelerations;
+            unsupported layouts use the base implementation.
+        """
+        if not self._supports_analytical_inertia():
+            return super()._prepare_inertia_solver(q, inertia)
+        return _gvs_dynamics.prepare_inertia_solver(self, q, inertia)
+
+    def _cpu_forward_dynamics(self, t, y, actuation_args=None):
+        """Evaluate the optional CPU spatial forward-dynamics path.
+
+        Args:
+            t: Integration time, accepted for the autonomous dynamics interface.
+            y: Packed configuration, velocity, and auxiliary state.
+            actuation_args: Optional (control,) or (control, external_force) tuple.
+
+        Returns:
+            Packed state derivative with zero auxiliary rates, or None when the model
+            requires the general execution path.
+        """
+        if not self._supports_analytical_inertia():
+            return None
+        return _gvs_dynamics.forward_dynamics(self, t, y, actuation_args)
+
+    def _forward_dynamics(self, t, y, actuation_args=None):
+        """Select spatial CPU or dense accelerator forward dynamics.
+
+        Args:
+            t: Integration time, accepted for the autonomous dynamics interface.
+            y: Packed configuration, velocity, and auxiliary state.
+            actuation_args: Optional (control,) or (control, external_force) tuple.
+
+        Returns:
+            Packed state derivative with the same shape as y; unsupported layouts use
+            the base implementation.
+        """
+        if not self._supports_analytical_inertia():
+            return super()._forward_dynamics(t, y, actuation_args)
+        dense = super()._forward_dynamics
+        return lax.platform_dependent(
+            y,
+            cpu=lambda state: self._cpu_forward_dynamics(t, state, actuation_args),
+            default=lambda state: dense(t, state, actuation_args),
+        )
+
     def _solve_inertia(self, inertia: Array, rhs: Array) -> Array:
         """Solve the positive-definite generalized mass system.
 

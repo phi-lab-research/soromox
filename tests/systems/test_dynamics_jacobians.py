@@ -505,7 +505,18 @@ def test_inverse_mixed_parameter_state_and_acceleration_directions(family, monke
 def test_inertia_dispatch_separates_products_and_matrices(
     family, kind, matrices, operation, monkeypatch
 ):
-    """Products use the scalar recurrence; both Jacobian transforms use columns."""
+    """Check separate scalar-product and full-matrix derivative dispatch.
+
+    Args:
+        family: Parametrized model family.
+        kind: Parametrized model layout and physics.
+        matrices: Whether to check matrix rather than scalar-product dispatch.
+        operation: Forward or inverse dynamics operation under test.
+        monkeypatch: Pytest fixture installing dispatch sentinels.
+
+    Returns:
+        None; assertions compare results and enforce the expected dispatch.
+    """
     from soromox.systems import _inertia_derivatives
 
     model = _model(family, kind)
@@ -542,6 +553,10 @@ def test_inertia_dispatch_separates_products_and_matrices(
     )
     if matrices:
         monkeypatch.setattr(_inertia_derivatives, "inertial_force_pullback", forbidden)
+    if family == "gvs" and matrices and operation == "forward":
+        from soromox.systems.gvs import _derivatives as gvs_derivatives
+
+        monkeypatch.setattr(gvs_derivatives, "_prepared_state_action", forbidden)
     with custom_jvp_mode(True):
         actual = jax.jit(query)(state)
     for value, reference in zip(
@@ -654,7 +669,17 @@ def test_floating_state_batches_and_hessian_vectors(family, operation):
 def test_dynamics_vjp_uses_shared_reverse_recurrence(
     family, kind, operation, monkeypatch
 ):
-    """Scalar dynamics pullbacks bypass transposition of the global JVP."""
+    """Check that scalar dynamics pullbacks use the analytical reverse recurrence.
+
+    Args:
+        family: Parametrized model family.
+        kind: Parametrized model layout and physics.
+        operation: Forward or inverse dynamics operation under test.
+        monkeypatch: Pytest fixture installing dispatch sentinels.
+
+    Returns:
+        None; assertions compare results and enforce the expected dispatch.
+    """
     from soromox.systems import _inertia_derivatives
 
     model = _model(family, kind)
@@ -688,10 +713,124 @@ def test_dynamics_vjp_uses_shared_reverse_recurrence(
         )
 
     monkeypatch.setattr(_inertia_derivatives, "_scalar_inertial_action", forbidden)
+    if family == "gvs" and operation == "forward":
+        from soromox.systems.gvs import _derivatives as gvs_derivatives
+
+        monkeypatch.setattr(gvs_derivatives, "_prepared_state_action", forbidden)
     with custom_jvp_mode(True):
         actual = jax.jit(evaluate)(q, qd, qdd)
     for result, reference in zip(
         jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
     ):
         assert_allclose(result, reference, rtol=3e-7, atol=2e-8, equal_nan=False)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("kind", ["standard", "floating", "custom_inertia", "rigid"])
+def test_gvs_forward_product_prepares_motion_once(kind, monkeypatch):
+    """Check that a GVS forward product prepares local motion once.
+
+    Args:
+        kind: Parametrized model layout and physics.
+        monkeypatch: Pytest fixture installing dispatch sentinels.
+
+    Returns:
+        None; assertions compare results and enforce the expected dispatch.
+    """
+    model = _model("gvs", kind)
+    q = jnp.full(model.num_coordinates, 0.02)
+    if model.floating_base:
+        q = q.at[:4].set(jnp.array([0.12, -0.2, 0.1, 1.1]))
+    y = model.pack_state(q, jnp.full(model.num_velocities, 0.01))
+    direction = jnp.sin(jnp.arange(y.size) + 0.2) * 0.03
+
+    def product(y):
+        """Evaluate a state JVP for the captured GVS model.
+
+        Args:
+            y: Packed configuration and velocity.
+
+        Returns:
+            Primal state derivative and its directional derivative.
+        """
+        return jax.jvp(
+            lambda state: model.forward_dynamics(0.0, state), (y,), (direction,)
+        )
+
+    with custom_jvp_mode(False):
+        expected = jax.jit(product)(y)
+    jax.clear_caches()
+    original = GVS._recursive_state_pushforward_nodes
+    calls = []
+
+    def prepare(*args):
+        """Count calls to the original local-motion preparation.
+
+        Args:
+            *args: Model and state-direction arguments forwarded to the original helper.
+
+        Returns:
+            The original helper result, after recording one invocation.
+        """
+        calls.append(True)
+        return original(*args)
+
+    def forbidden(*args):
+        """Reject duplicate primal assembly during the forward JVP.
+
+        Args:
+            *args: Arguments supplied to the forbidden assembly path.
+
+        Returns:
+            Never returns; raises AssertionError if invoked.
+        """
+        raise AssertionError("Forward JVP repeated primal motion preparation")
+
+    monkeypatch.setattr(GVS, "_recursive_state_pushforward_nodes", prepare)
+    monkeypatch.setattr(GVS, "_assemble_dynamics_terms", forbidden)
+    with custom_jvp_mode(True):
+        actual = jax.jit(product)(y)
+    assert len(calls) == 1
+    for value, reference in zip(actual, expected, strict=True):
+        assert_allclose(value, reference, rtol=3e-7, atol=2e-8, equal_nan=False)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("kind", ["standard", "floating"])
+def test_shared_gvs_forward_motion_preserves_second_derivatives(kind):
+    """Check second derivatives through the shared GVS motion preparation.
+
+    Args:
+        kind: Parametrized model layout and physics.
+
+    Returns:
+        None; assertions compare results and enforce the expected dispatch.
+    """
+    model = _model("gvs", kind)
+    q = jnp.full(model.num_coordinates, 0.02)
+    if model.floating_base:
+        q = q.at[:4].set(jnp.array([0.12, -0.2, 0.1, 1.1]))
+    y = model.pack_state(q, jnp.full(model.num_velocities, 0.01))
+    direction = jnp.sin(jnp.arange(y.size) + 0.2) * 0.03
+    seed = jnp.cos(jnp.arange(y.size) + 0.4)
+
+    def product(state):
+        """Differentiate a scalar dynamics gradient along the captured direction.
+
+        Args:
+            state: Packed configuration and velocity.
+
+        Returns:
+            Scalar-loss gradient and its directional derivative.
+        """
+        gradient = jax.grad(lambda x: jnp.vdot(seed, model.forward_dynamics(0.0, x)))
+        return jax.jvp(gradient, (state,), (direction,))
+
+    with custom_jvp_mode(False):
+        expected = jax.jit(product)(y)
+    jax.clear_caches()
+    with custom_jvp_mode(True):
+        actual = jax.jit(product)(y)
+    for value, reference in zip(actual, expected, strict=True):
+        assert_allclose(value, reference, rtol=2e-6, atol=2e-7, equal_nan=False)
     jax.clear_caches()

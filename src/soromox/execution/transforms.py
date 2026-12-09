@@ -1139,7 +1139,56 @@ def _evaluate_forward_dynamics_jvp(
 
 
 @eqx.filter_jit
-def _assemble_forward_dynamics(
+def _assemble_forward_dynamics(model, t, y, actuation_args, *, backend, capabilities):
+    """Select the optional CPU spatial solve or shared dense execution path.
+
+    Args:
+        model: System implementing the forward-dynamics execution contract.
+        t: Integration time accepted by the model.
+        y: Packed configuration, velocity, and auxiliary state.
+        actuation_args: Optional control and external-force tuple.
+        backend: Requested execution backend, or None for the model setting.
+        capabilities: Optional family capabilities for fused primal execution.
+
+    Returns:
+        Packed state derivative with the same shape as y.
+    """
+    hook = getattr(model, "_cpu_forward_dynamics", None)
+    requested = model.backend if backend is None else backend
+
+    def dense(state):
+        """Evaluate forward dynamics through the shared dense backend path.
+
+        Args:
+            state: Packed state for the captured model and actuation inputs.
+
+        Returns:
+            Packed state derivative with the same shape as state.
+        """
+        return _assemble_dense_forward_dynamics(
+            model, t, state, actuation_args, backend=backend, capabilities=capabilities
+        )
+
+    if hook is None or requested not in ("jax", "auto"):
+        return dense(y)
+
+    def cpu(state):
+        """Use the model CPU hook when supported, otherwise shared dense execution.
+
+        Args:
+            state: Packed state for the captured model and actuation inputs.
+
+        Returns:
+            Packed state derivative with the same shape as state.
+        """
+        result = hook(t, state, actuation_args)
+        return dense(state) if result is None else result
+
+    return jax.lax.platform_dependent(y, cpu=cpu, default=dense)
+
+
+@eqx.filter_jit
+def _assemble_dense_forward_dynamics(
     model: ForwardDynamicsModel,
     t: Array,
     y: Array,

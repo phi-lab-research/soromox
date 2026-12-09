@@ -25,7 +25,18 @@ from soromox.systems.components.inertia import spatial_inertia
 jax.config.update("jax_enable_x64", True)
 
 
-def _model(kind="variable", *, scaled=False):
+def _model(kind="variable", *, scaled=False, fixed_joint=False):
+    """Construct the GVS model used by derivative regression checks.
+
+    Args:
+        kind: Model variant selecting joint, basis, inertia, or actuation features.
+        scaled: Whether rotational basis values are scaled by segment length.
+        fixed_joint: Whether to use a fixed root joint, avoiding redundant floating-base
+            DOFs.
+
+    Returns:
+        Configured GVS model for the requested test variant.
+    """
     segments = [
         GVSSegment(
             link=LinkSpec.circular(
@@ -37,7 +48,7 @@ def _model(kind="variable", *, scaled=False):
                 material_damping_coefficient=0.01,
                 reference_strain=[0.1, -0.05, 0.03, 1.0, 0.02, 0.0],
             ),
-            joint=JointSpec.spherical(),
+            joint=JointSpec(type="fixed") if fixed_joint else JointSpec.spherical(),
             basis=StrainBasisSpec(
                 type="legendre",
                 strain_selector=("kappa_y", "kappa_z", "sigma_x"),
@@ -301,6 +312,14 @@ def test_model_parameter_and_floating_state_directions_match_autodiff(monkeypatc
 
 
 def test_default_mode_optional_inputs_and_float32():
+    """Check default differentiation, optional inputs, and float32 accuracy.
+
+    Args:
+        None.
+
+    Returns:
+        None; assertions verify derivatives and expected input errors.
+    """
     model = _model()
     q, qd, dq, dqd = _inputs(model)
     y = model.pack_state(q, qd)
@@ -319,10 +338,12 @@ def test_default_mode_optional_inputs_and_float32():
         ),
         model,
     )
-    actual = single._dynamics_terms_with_state_pushforward(
-        *(x.astype(jnp.float32) for x in (q, qd, dq, dqd))
-    )
-    expected = model._dynamics_terms_with_state_pushforward(q, qd, dq, dqd)
+    # Compare full float32 arithmetic with the float64 reference on every device.
+    with jax.default_matmul_precision("highest"):
+        actual = single._dynamics_terms_with_state_pushforward(
+            *(x.astype(jnp.float32) for x in (q, qd, dq, dqd))
+        )
+        expected = model._dynamics_terms_with_state_pushforward(q, qd, dq, dqd)
     for value in actual:
         assert value.dtype == jnp.float32
     _assert_tree(actual, expected, rtol=2e-4, atol=2e-6)
@@ -384,4 +405,119 @@ def test_state_rules_support_second_derivatives():
         )
 
     _assert_tree(hessian_product(True), hessian_product(False), rtol=2e-6, atol=2e-8)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("kind", ["variable", "heterogeneous", "floating", "inertia"])
+def test_recursive_mass_action_and_articulated_solve(kind):
+    """Check spatial inertia actions and solves across supported model layouts.
+
+    Args:
+        kind: Parametrized variable-basis, heterogeneous, floating, or full-inertia
+            layout.
+
+    Returns:
+        None; assertions compare physical mass actions and recovered accelerations.
+    """
+    from soromox.systems.gvs import _dynamics as spatial
+
+    # A massless spherical root joint plus a floating base has redundant DOFs.
+    model = _model(kind, fixed_joint=kind == "floating")
+    q, qd, _, _ = _inputs(model)
+    acceleration = jnp.linspace(-0.3, 0.4, model.num_velocities)
+    nodes, initial, _ = spatial._prepare(model, q, qd)
+    mass, _, _ = spatial._assemble_prepared(model, nodes, initial)
+    action = spatial.inertia_action(model, nodes, initial[0], acceleration)
+    assert_allclose(action, mass @ acceleration, rtol=2e-12, atol=2e-12)
+    solve = spatial.prepare_inertia_solver(model, q, mass)
+    assert_allclose(solve(action), acceleration, rtol=2e-9, atol=2e-9)
+    columns = jnp.stack((action, -2 * action), axis=1)
+    assert_allclose(
+        jax.vmap(solve, in_axes=1, out_axes=1)(columns),
+        jnp.stack((acceleration, -2 * acceleration), axis=1),
+        rtol=2e-9,
+        atol=2e-9,
+    )
+    jax.clear_caches()
+
+
+@pytest.mark.skipif(jax.default_backend() != "cpu", reason="CPU articulated solve")
+def test_long_gvs_jacobians_against_extended_precision_reference():
+    """Check all mode/direction combinations and independent reference entries for a long rod.
+
+    Args:
+        None.
+
+    Returns:
+        None; assertions use the benchmark tolerance and extended-precision reference
+        values.
+    """
+    from soromox.systems.components import (
+        RodConstitutiveLaw,
+        TorsionRodModel,
+        TransverseShearRodModel,
+    )
+
+    segment = GVSSegment(
+        link=LinkSpec.circular(
+            constitutive_law=RodConstitutiveLaw(
+                transverse_shear=TransverseShearRodModel.UNIFORM,
+                torsion=TorsionRodModel.POLAR_MOMENT,
+            ),
+            young_modulus=1e6,
+            shear_modulus=1e6 / 2.9,
+            density=980.0,
+            material_damping_coefficient=2.5e3,
+            length=0.25,
+            radius=0.02,
+            reference_strain=[0, 0, 0, 1, 0, 0],
+        ),
+        joint=JointSpec(type="fixed"),
+        basis=StrainBasisSpec(type="legendre", strain_selector=[1] * 6, basis_order=0),
+        num_gauss_points=5,
+    )
+    model = GVS.from_segments(
+        [segment] * 32, gravity=jnp.array([0.0, 0.0, 9.81]), backend="jax"
+    )
+    keys = jax.random.split(jax.random.PRNGKey(0), 4)
+    q = 1e-3 * jax.random.normal(keys[0], (model.num_coordinates,))
+    qd = 1e-3 * jax.random.normal(keys[1], (model.num_velocities,))
+    state = model.pack_state(q, qd)
+    control = jnp.zeros(model.num_actuators)
+    rows = jnp.array([206, 199, 200, 199, 198, 234, 235])
+    columns = jnp.array([88, 71, 82, 14, 37, 61, 8])
+    reference = jnp.array(
+        [
+            4.041654678941109607,
+            48.754412317687523017,
+            4.5070921906596491022,
+            -0.49937699057786431582,
+            -0.544687026555876071,
+            -32.851369825660952456,
+            7.0778314178446678943e-5,
+        ]
+    )
+    jacobians = []
+    for enabled in (False, True):
+        with custom_jvp_mode(enabled):
+
+            def dynamics(value):
+                """Evaluate forward dynamics with the captured fixed control.
+
+                Args:
+                    value: Packed configuration and velocity.
+
+                Returns:
+                    Packed state derivative with the same shape as value.
+                """
+                return model.forward_dynamics(0.0, value, (control,))
+
+            for transform in (jax.jacfwd, jax.jacrev):
+                jacobian = jax.jit(transform(dynamics))(state)
+                assert_allclose(
+                    jacobian[rows, columns], reference, rtol=1e-7, atol=2e-5
+                )
+                jacobians.append(jacobian)
+    for jacobian in jacobians[1:]:
+        assert_allclose(jacobian, jacobians[0], rtol=1e-7, atol=2e-5)
     jax.clear_caches()

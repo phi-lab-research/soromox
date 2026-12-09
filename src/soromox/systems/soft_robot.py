@@ -3196,6 +3196,21 @@ class SoftRobot(DynamicalSystem):
         G = self.gravitational_force(q)
         return M, Cqd, G
 
+    def _prepare_inertia_solver(self, q: Array, inertia: Array):
+        """Prepare reusable inertia solves for explicit dynamics derivatives.
+
+        Args:
+            q: Configuration, accepted so model families can provide spatial solvers.
+            inertia: Positive-definite inertia matrix, shape (num_velocities,
+                num_velocities).
+
+        Returns:
+            Callable mapping force vectors or columns to accelerations using shared
+            factors.
+        """
+        factors = _dynamics.factor_inertia(inertia)
+        return lambda rhs: _dynamics.solve_factored(factors, rhs)
+
     def _solve_inertia(self, inertia: Array, rhs: Array) -> Array:
         """
         Solve an active-coordinate inertia system for an acceleration vector.
@@ -3203,8 +3218,8 @@ class SoftRobot(DynamicalSystem):
         Soft-robot inertia matrices are symmetric positive definite. The CPU
         path uses a Cholesky factorization for lower latency on the small dense
         systems common in this package. Accelerators use a diagonally equilibrated
-        Cholesky solve with implicit differentiation. This platform-level dispatch
-        is shared by all soft-robot implementations without model-size heuristics.
+        Cholesky solve with implicit differentiation. This default implementation
+        dispatches by platform without model-size heuristics.
 
         Args:
             inertia: Active-coordinate inertia matrix with shape
@@ -3380,7 +3395,7 @@ class SoftRobot(DynamicalSystem):
 
         u, tau_ext = self._actuation_inputs(actuation_args, y.dtype)
 
-        yd, mass_matrix, factors = self._forward_dynamics_with_factors(
+        yd, mass_matrix, solve = self._forward_dynamics_with_solver(
             t,
             y,
             (u, tau_ext),
@@ -3392,7 +3407,7 @@ class SoftRobot(DynamicalSystem):
             qdd,
             u,
             mass_matrix,
-            factors,
+            solve,
         )
 
         kq, kqd = self._configuration_rate_jacobians(q, qd)
@@ -3438,7 +3453,7 @@ class SoftRobot(DynamicalSystem):
 
         u, tau_ext = self._actuation_inputs(actuation_args, y.dtype)
 
-        yd, mass_matrix, factors = self._forward_dynamics_with_factors(
+        yd, mass_matrix, solve = self._forward_dynamics_with_solver(
             t,
             y,
             (u, tau_ext),
@@ -3451,11 +3466,11 @@ class SoftRobot(DynamicalSystem):
             qdd,
             u,
             mass_matrix,
-            factors,
+            solve,
             force_jacobians=(force_q, force_qd),
         )
         dqdd_du, dqdd_dtau_ext = self._forward_dynamics_input_derivatives_with_inertia(
-            q, mass_matrix, u, qd, factors, force_input_jacobian=force_u
+            q, mass_matrix, u, qd, solve, force_input_jacobian=force_u
         )
 
         kq, kqd = self._configuration_rate_jacobians(q, qd)
@@ -3476,8 +3491,8 @@ class SoftRobot(DynamicalSystem):
         """
         return False
 
-    def _forward_dynamics_with_factors(self, t, y, actuation_args=None):
-        """Evaluate forward dynamics and retain factors for explicit Jacobians.
+    def _forward_dynamics_with_solver(self, t, y, actuation_args=None):
+        """Evaluate forward dynamics and retain a solver for explicit Jacobians.
 
         Args:
             t: Integration time.
@@ -3485,7 +3500,7 @@ class SoftRobot(DynamicalSystem):
             actuation_args: Optional control and external-effort tuple.
 
         Returns:
-            State derivative, inertia matrix, and reusable inertia factors.
+            State derivative, inertia matrix, and a reusable inertia solver.
         """
         del t
 
@@ -3499,14 +3514,14 @@ class SoftRobot(DynamicalSystem):
 
         rhs = tau_u + tau_ext - Cqd - G - self.passive_force(q, qd)
 
-        factors = _dynamics.factor_inertia(B)
-        qdd = _dynamics.solve_factored(factors, rhs)
+        solve = self._prepare_inertia_solver(q, B)
+        qdd = solve(rhs)
 
         yd = self.pack_state(
             self.configuration_derivative(q, qd), qdd, jnp.zeros_like(auxiliary)
         )
 
-        return yd, B, factors
+        return yd, B, solve
 
     def _actuation_inputs(self, args: tuple | None, dtype) -> tuple[Array, Array]:
         """Normalize optional controls and external generalized effort.
@@ -3555,10 +3570,10 @@ class SoftRobot(DynamicalSystem):
         qdd: Array,
         u: Array,
         mass_matrix: Array,
-        factors=None,
+        solve=None,
         force_jacobians=None,
     ) -> tuple[Array, Array]:
-        """Compute acceleration state derivatives using shared inertia factors.
+        """Compute acceleration state derivatives using a shared inertia solver.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
@@ -3566,7 +3581,7 @@ class SoftRobot(DynamicalSystem):
             qdd: Generalized acceleration, shape ``(num_velocities,)``.
             u: Actuator controls, shape ``(num_actuators,)``.
             mass_matrix: Inertia matrix, shape ``(nv, nv)``.
-            factors: Optional previously computed inertia factors.
+            solve: Optional previously prepared inertia solver.
             force_jacobians: Optional precomputed net-force configuration and
                 velocity Jacobians, each with ``nv`` rows.
 
@@ -3583,9 +3598,9 @@ class SoftRobot(DynamicalSystem):
             force_jacobians = self._applied_force_jacobians(q, qd, u)[:2]
         dtau_dq, dtau_dqd = force_jacobians
 
-        factors = _dynamics.factor_inertia(mass_matrix) if factors is None else factors
-        derivatives = _dynamics.solve_factored(
-            factors, jnp.concatenate((dtau_dq - dID_dq, dtau_dqd - dID_dqd), axis=1)
+        solve = self._prepare_inertia_solver(q, mass_matrix) if solve is None else solve
+        derivatives = solve(
+            jnp.concatenate((dtau_dq - dID_dq, dtau_dqd - dID_dqd), axis=1)
         )
         return derivatives[:, : q.size], derivatives[:, q.size :]
 
@@ -3595,17 +3610,17 @@ class SoftRobot(DynamicalSystem):
         mass_matrix: Array,
         u: Array | None = None,
         qd: Array | None = None,
-        factors=None,
+        solve=None,
         force_input_jacobian=None,
     ) -> tuple[Array, Array]:
-        """Compute acceleration input derivatives using shared inertia factors.
+        """Compute acceleration input derivatives using a shared inertia solver.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
             mass_matrix: Inertia matrix, shape ``(nv, nv)``.
             u: Optional controls; defaults to zero.
             qd: Optional velocity; defaults to zero.
-            factors: Optional previously computed inertia factors.
+            solve: Optional previously prepared inertia solver.
             force_input_jacobian: Optional actuator input Jacobian with shape
                 ``(nv, num_actuators)``.
 
@@ -3616,9 +3631,8 @@ class SoftRobot(DynamicalSystem):
             u = jnp.zeros((self.num_actuators,), dtype=q.dtype) if u is None else u
             qd = jnp.zeros((self.num_velocities,), dtype=q.dtype) if qd is None else qd
             force_input_jacobian = self.actuation_force_jacobians(q, qd, u)[2]
-        factors = _dynamics.factor_inertia(mass_matrix) if factors is None else factors
-        derivatives = _dynamics.solve_factored(
-            factors,
+        solve = self._prepare_inertia_solver(q, mass_matrix) if solve is None else solve
+        derivatives = solve(
             jnp.concatenate(
                 (
                     force_input_jacobian,

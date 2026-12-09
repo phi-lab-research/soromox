@@ -442,6 +442,8 @@ def dynamics_pushforward(
     dqd: Array,
     qdd: Array | None = None,
     dqdd: Array | None = None,
+    *,
+    prepared=None,
 ) -> tuple[Array, Array]:
     """Propagate motion directions forward and wrench directions backward.
 
@@ -455,6 +457,8 @@ def dynamics_pushforward(
         dqd: Velocity direction, shape ``(num_velocities,)``.
         qdd: Optional acceleration, shape ``(num_velocities,)``.
         dqdd: Its direction, or ``None`` for zero.
+        prepared: Optional local operators, indices and inertias already evaluated
+            for these state directions. Primal dynamics can share these operators.
 
     Returns:
         Generalized effort columns and their directions. With ``qdd=None``,
@@ -462,7 +466,11 @@ def dynamics_pushforward(
         convective effort, and gravity. With ``qdd`` supplied, both have
         shape ``(nv, 1)`` and contain total inertial effort.
     """
-    local, indices, inertias = model._recursive_state_pushforward_nodes(q, qd, dq, dqd)
+    local, indices, inertias = (
+        model._recursive_state_pushforward_nodes(q, qd, dq, dqd)
+        if prepared is None
+        else prepared
+    )
     n = model.num_velocities
     root_motion, base, rotation = root_state(
         model,
