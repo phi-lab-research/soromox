@@ -631,7 +631,6 @@ def _kinematic_operators_with_state_directional_derivatives(
         adjoint_eps: Small-angle threshold for the adjoint exponential.
         tangent_eps: Small-angle threshold for Jacobian coefficients.
         right: Return the right Jacobian and its directions in the body frame.
-            The inverse adjoint is unchanged.
 
     Returns:
         Tuple containing the inverse adjoint, selected Jacobian, its derivatives

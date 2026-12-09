@@ -6125,7 +6125,7 @@ class GVS(SoftRobot):
         """Project composite wrenches with the primal shared-coordinate layout.
 
         Args:
-            subspaces: Local body subspaces, shape ``(nodes, 6, max_dof)``.
+            subspaces: Local subspaces in the wrench frames, shape ``(nodes, 6, max_dof)``.
             totals: Composite wrenches, shape ``(nodes, 6, columns)``.
             root: Composite root wrench, shape ``(6, columns)``.
             base_j: Root motion map, shape ``(6, nv)``.

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -7,6 +9,7 @@ import pytest
 from numpy.testing import assert_allclose
 from scipy.linalg import expm
 
+from soromox.systems._inertia_derivatives import local_operators_pushforward
 from soromox.utils.lie_algebra import se3
 from soromox.utils.motion_subspace import (
     motion_subspace_with_derivatives,
@@ -119,6 +122,36 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
     )
     expected = jax.jacfwd(lambda x: subspace(x).T @ wrench)(q) @ directions
     assert_allclose(projected, expected, rtol=1e-8, atol=2e-10)
+
+    def body_motion(position, velocity):
+        def body_subspace(point):
+            return se3.left_jacobian(-increment(point), eps=1e-8) @ basis(point)
+
+        body = body_subspace(position)
+        return (
+            se3.adjoint_inverse(se3.exp(increment(position), eps=1e-8)),
+            body,
+            body @ velocity,
+            jax.jvp(body_subspace, (position,), (velocity,))[1] @ velocity,
+        )
+
+    velocity_direction = -0.3 * a
+    actual = local_operators_pushforward(
+        SimpleNamespace(global_eps=1e-8, tangent_eps=1e-8),
+        omega,
+        z,
+        zd,
+        z @ a,
+        zdd,
+        jax.jvp(basis, (q,), (velocity_direction,))[1],
+        qd,
+        velocity_direction,
+    )
+    values, tangents = jax.jvp(body_motion, (q, qd), (a, velocity_direction))
+    for result, reference_value in zip(actual[::2], values, strict=True):
+        assert_allclose(result, reference_value, rtol=1e-8, atol=2e-10)
+    for result, reference_value in zip(actual[1::2], tangents, strict=True):
+        assert_allclose(result, reference_value, rtol=1e-8, atol=2e-10)
     jax.clear_caches()
 
 

@@ -5613,7 +5613,7 @@ class PCS(SoftRobot):
         """Sum cell contributions before scattering segment effort columns.
 
         Args:
-            subspaces: Local body subspaces, shape ``(nodes, 6, m)``.
+            subspaces: Local subspaces in the wrench frames, shape ``(nodes, 6, m)``.
             totals: Composite wrenches, shape ``(nodes, 6, columns)``.
             root: Composite root wrench, shape ``(6, columns)``.
             base_j: Root motion map, shape ``(6, nv)``.

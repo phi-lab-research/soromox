@@ -1,7 +1,7 @@
 """Analytical inertial-effort derivatives for serial spatial motion nodes."""
 
 import jax.numpy as jnp
-from jax import Array, lax
+from jax import Array, lax, vmap
 
 from soromox.systems.components.inertia import spatial_mass_action
 from soromox.utils.lie_algebra import se3, so3
@@ -179,19 +179,24 @@ def inertial_force_with_directions(model, q, qd, a, dq, dqd, da=None):
     if da is not None and model.floating_base:
         initial = (*initial[:4], initial[4] + base @ da[:6], initial[5])
 
+    # Gravity shares acceleration transport, so combine them before the scan.
+    velocity, acceleration, gravity, dvelocity, dacceleration, dgravity = initial
+    initial = (velocity, acceleration - gravity, dvelocity, dacceleration - dgravity)
+
     def forward(state, inputs):
-        velocity, acceleration, gravity, dvelocity, dacceleration, dgravity = state
+        velocity, acceleration, dvelocity, dacceleration = state
         operators, qi, vi, ai = inputs
         x, s, sd, r, aq, *_, relative_v, relative_a = operators
         pose_direction = s @ qi
         local_dvelocity = r @ qi + s @ vi
         local_dacceleration = aq @ qi + (sd + r) @ vi + s @ ai
         plus_v = velocity + relative_v
-        plus_a = acceleration + relative_a + se3.small_adjoint(velocity) @ relative_v
+        plus_a = (
+            acceleration + relative_a + se3.small_adjoint_action(velocity, relative_v)
+        )
         state = (
             x @ plus_v,
             x @ plus_a,
-            x @ gravity,
             x
             @ (
                 dvelocity + local_dvelocity + se3.small_adjoint(plus_v) @ pose_direction
@@ -204,29 +209,48 @@ def inertial_force_with_directions(model, q, qd, a, dq, dqd, da=None):
                 + se3.small_adjoint(velocity) @ local_dvelocity
                 + se3.small_adjoint(plus_a) @ pose_direction
             ),
-            x @ (dgravity + se3.small_adjoint(gravity) @ pose_direction),
         )
         return state, state
 
     _, states = lax.scan(forward, initial, (local, local_dq, local_dv, local_da))
 
-    def backward(carry, inputs):
-        child, dchild, value, effort = carry
-        operators, ids, inertia, state, qi = inputs
-        x, s, _, _, _, omega, basis, b1, b2, coefficient, _, _ = operators
-        velocity, acceleration, gravity, dvelocity, dacceleration, dgravity = state
+    def node_force(inertia, state):
+        velocity, acceleration, dvelocity, dacceleration = state
         momentum = spatial_mass_action(inertia, velocity)
-        force = spatial_mass_action(
-            inertia, acceleration - gravity
-        ) + se3.coadjoint_action(velocity, momentum)
+        force = spatial_mass_action(inertia, acceleration) + se3.coadjoint_action(
+            velocity, momentum
+        )
         dforce = (
-            spatial_mass_action(inertia, dacceleration - dgravity)
+            spatial_mass_action(inertia, dacceleration)
             + se3.coadjoint(velocity) @ spatial_mass_action(inertia, dvelocity)
             + se3.coadjoint_bar(momentum) @ dvelocity
         )
+        return force, dforce
+
+    # Node forces and projections are independent across the chain. Only wrench
+    # transport needs the serial backward sweep.
+    forces, dforces = vmap(node_force)(inertias, states)
+
+    def backward(carry, inputs):
+        child, dchild = carry
+        x, s, force, dforce, qi = inputs
         total = x.T @ (child + force)
         dtotal = x.T @ (dchild + dforce) + se3.coadjoint_bar(total) @ (s @ qi)
-        projection = motion_subspace_wrench_jacobian(
+        return (total, dtotal), (total, dtotal)
+
+    (root, droot), (totals, dtotals) = lax.scan(
+        backward,
+        (
+            jnp.zeros(6, dtype=q.dtype),
+            jnp.zeros((6, dq.shape[1]), dtype=q.dtype),
+        ),
+        (local[0], local[1], forces, dforces, local_dq),
+        reverse=True,
+    )
+
+    def project_direction(operators, total, qi):
+        _, _, _, _, _, omega, basis, b1, b2, coefficient, _, _ = operators
+        return motion_subspace_wrench_jacobian(
             omega,
             basis,
             total,
@@ -234,28 +258,21 @@ def inertial_force_with_directions(model, q, qd, a, dq, dqd, da=None):
             q_directions=qi,
             eps=model.tangent_eps,
         )
-        value = value.at[ids].add(s.T @ total, mode="drop")
-        effort = effort.at[ids].add(s.T @ dtotal + projection, mode="drop")
-        return (total, dtotal, value, effort), None
 
-    (root, droot, value, effort), _ = lax.scan(
-        backward,
-        (
-            jnp.zeros(6, dtype=q.dtype),
-            jnp.zeros((6, dq.shape[1]), dtype=q.dtype),
-            jnp.zeros_like(qd),
-            jnp.zeros((qd.size, dq.shape[1]), dtype=q.dtype),
-        ),
-        (local, indices, inertias, states, local_dq),
-        reverse=True,
-    )
+    projection = vmap(project_direction)(local, totals, local_dq)
+    base_j = jnp.zeros((6, qd.size), dtype=q.dtype)
+    if model.floating_base:
+        base_j = base_j.at[:, :6].set(base)
+    project = model._project_inertial_wrenches
+    value = project(local[1], totals[..., None], root[:, None], base_j, indices)[:, 0]
+    effort = project(local[1], dtotals, droot, base_j, indices)
+    effort = effort.at[indices].add(projection, mode="drop")
     if model.floating_base:
         # d(B.T @ F) includes rotation of the body wrench into world axes.
         projection = -base.T @ jnp.concatenate(
             (so3.skew(root[:3]) @ rotation, so3.skew(root[3:]) @ rotation)
         )
-        value = value.at[:6].add(base.T @ root)
-        effort = effort.at[:6].add(base.T @ droot + projection)
+        effort = effort.at[:6].add(projection)
     return value, effort
 
 
@@ -334,12 +351,12 @@ def local_operators_pushforward(
     """
     omega_dot = basis @ qd
     omega_dot_direction = basis_direction @ qd + basis @ dqd
-    inverse_adjoint, tangent, tangent_dot, tangent_direction, mixed, rate = (
+    inverse_adjoint, tangent, _, tangent_direction, _, _ = (
         se3._kinematic_operators_with_state_directional_derivatives(
             omega,
-            omega_dot,
+            jnp.zeros_like(omega),
             omega_direction,
-            omega_dot_direction,
+            jnp.zeros_like(omega),
             model.global_eps,
             model.tangent_eps,
             right=True,
@@ -350,13 +367,44 @@ def local_operators_pushforward(
     )
     subspace = tangent @ basis
     subspace_direction = tangent_direction @ basis + tangent @ basis_direction
-    subspace_dot = tangent_dot @ basis + tangent @ basis_dot
-    subspace_dot_direction = (
-        (mixed + rate) @ basis
-        + tangent_dot @ basis_direction
-        + tangent_direction @ basis_dot
-        + tangent @ basis_dot_direction
+    # Differentiate the polynomial action on the local twist rate directly.
+    # This keeps mixed derivatives as six-vectors throughout the recurrence.
+    angle_sq = omega[:3] @ omega[:3]
+    coefficients, first, second = se3._left_jacobian_coefficients_with_x_derivatives(
+        angle_sq, model.tangent_eps
     )
+    angle_rate = 2 * (omega[:3] @ omega_dot[:3])
+    angle_direction = 2 * (omega[:3] @ omega_direction[:3])
+    angle_rate_direction = 2 * (
+        omega_direction[:3] @ omega_dot[:3] + omega[:3] @ omega_dot_direction[:3]
+    )
+    power = omega_dot
+    dpower = omega_dot_direction
+    rate_power = basis_dot @ qd
+    drate_power = basis_dot_direction @ qd + basis_dot @ dqd
+    convective, dconvective = rate_power, drate_power
+    for i, (c, cx, cxx) in enumerate(zip(coefficients, first, second, strict=True)):
+        drate_power = (
+            se3.small_adjoint_action(omega_dot_direction, power)
+            + se3.small_adjoint_action(omega_dot, dpower)
+            + se3.small_adjoint_action(omega_direction, rate_power)
+            + se3.small_adjoint_action(omega, drate_power)
+        )
+        rate_power = se3.small_adjoint_action(
+            omega_dot, power
+        ) + se3.small_adjoint_action(omega, rate_power)
+        dpower = se3.small_adjoint_action(
+            omega_direction, power
+        ) + se3.small_adjoint_action(omega, dpower)
+        power = se3.small_adjoint_action(omega, power)
+        sign = -1 if i % 2 == 0 else 1
+        convective = convective + sign * (cx * angle_rate * power + c * rate_power)
+        dconvective = dconvective + sign * (
+            (cxx * angle_direction * angle_rate + cx * angle_rate_direction) * power
+            + cx * angle_rate * dpower
+            + cx * angle_direction * rate_power
+            + c * drate_power
+        )
     return (
         inverse_adjoint,
         inverse_adjoint_direction,
@@ -364,8 +412,8 @@ def local_operators_pushforward(
         subspace_direction,
         subspace @ qd,
         subspace_direction @ qd + subspace @ dqd,
-        subspace_dot @ qd,
-        subspace_dot_direction @ qd + subspace_dot @ dqd,
+        convective,
+        dconvective,
     )
 
 

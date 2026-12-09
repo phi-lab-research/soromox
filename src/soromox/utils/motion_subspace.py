@@ -6,7 +6,7 @@ __all__ = [
 ]
 
 import jax.numpy as jnp
-from jax import Array, vmap
+from jax import Array
 
 from soromox.utils.lie_algebra import se3
 
@@ -283,40 +283,19 @@ def _integrated_wrench_projection_jacobian(
         se3._left_jacobian_coefficients_and_x_derivatives(angle_sq, eps)
     )
 
-    ad_omega = se3.small_adjoint(omega)
-    ad_omega_p2 = ad_omega @ ad_omega
-    ad_omega_p3 = ad_omega_p2 @ ad_omega
-    ad_omega_p4 = ad_omega_p3 @ ad_omega
-    ad_omega_p = jnp.stack((ad_omega, ad_omega_p2, ad_omega_p3, ad_omega_p4))
-    identity = jnp.eye(6, dtype=omega.dtype)
-
-    def adjoint_power_or_eye(power: int) -> Array:
-        return identity if power < 0 else ad_omega_p[power]
-
-    def contracted_adjoint_term(adj1: Array, adj2: Array) -> Array:
-        coordinate_twists = adj2 @ basis
-        transported_wrench = adj1.T @ wrench
-        coadjoint_actions = vmap(
-            se3.coadjoint_action,
-            in_axes=(1, None),
-            out_axes=1,
-        )(coordinate_twists, transported_wrench)
-        return coadjoint_actions.T @ direction_twists
-
-    angle_sq_directions = 2.0 * (omega[:3] @ direction_twists[:3, :])
-
-    result = jnp.zeros((basis.shape[1], direction_twists.shape[1]), dtype=omega.dtype)
-    for r in range(4):
-        directional_coefficients = wrench @ ad_omega_p[r] @ basis
-        result = result + (
-            coefficient_x_derivatives[r]
-            * jnp.outer(directional_coefficients, angle_sq_directions)
+    # Differentiate transposed polynomial powers acting on the wrench. The
+    # six-column twist derivative is independent of the requested seed count.
+    transpose_adjoint = se3.small_adjoint(omega).T
+    power = wrench
+    power_derivative = jnp.zeros((6, 6), dtype=omega.dtype)
+    derivative = jnp.zeros_like(power_derivative)
+    angle_gradient = jnp.concatenate((2 * omega[:3], jnp.zeros(3, dtype=omega.dtype)))
+    for c, cx in zip(coefficients, coefficient_x_derivatives, strict=True):
+        power_derivative = transpose_adjoint @ power_derivative - se3.coadjoint_bar(
+            power
         )
-        for u in range(1, r + 2):
-            adj1 = adjoint_power_or_eye(u - 2)
-            adj2 = adjoint_power_or_eye(r - u)
-            result = result + coefficients[r] * contracted_adjoint_term(
-                adj1,
-                adj2,
-            )
-    return result
+        power = transpose_adjoint @ power
+        derivative = (
+            derivative + c * power_derivative + cx * jnp.outer(power, angle_gradient)
+        )
+    return basis.T @ derivative @ direction_twists

@@ -329,7 +329,8 @@ def _project_wrenches(
 
     Args:
         model: GVS model providing the shared-coordinate layout.
-        subspaces: Local body motion subspaces, shape ``(nodes, 6, max_dof)``.
+        subspaces: Local motion subspaces, shape ``(nodes, 6, max_dof)``,
+            expressed in the same frames as ``totals``.
         totals: Composite node wrenches, shape ``(nodes, 6, columns)``.
         root: Composite root wrench, shape ``(6, columns)``.
         base_j: Root body Jacobian, shape ``(6, num_velocities)``.

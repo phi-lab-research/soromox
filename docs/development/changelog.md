@@ -61,7 +61,9 @@ Describe the delta from the last release, not intermediate development changes.
   for packed Newton-Cosserat simulation results.
 - PCS and GVS dynamics derivatives reuse inertia factors. Shared spatial
   recurrences compute inertia-term values and their directions together, and
-  inverse-dynamics products without assembling a mass matrix.
+  inverse-dynamics products without assembling a mass matrix. Local motion
+  derivatives contract polynomial actions into vectors; wrench projection
+  derivatives and node forces are evaluated in batches around the serial sweeps.
   Kinetic-energy values and velocity derivatives share the
   efficient `inertia_matrix` computation for PCS, PlanarPCS, and GVS.
 

@@ -432,7 +432,11 @@ def test_floating_products_share_motion_sweeps_without_mass_assembly(
     def products(*point):
         value, tangent = jax.jvp(evaluate, point, tangents)
         reverse = jax.vjp(evaluate, *point)[1](jax.tree.map(jnp.ones_like, value))
-        return value, tangent, reverse
+        matrices = tuple(
+            transform(model.inverse_dynamics, argnums=(0, 1, 2))(*point)
+            for transform in (jax.jacfwd, jax.jacrev)
+        )
+        return value, tangent, reverse, matrices
 
     with custom_jvp_mode(False):
         expected = jax.jit(products)(*inputs)
