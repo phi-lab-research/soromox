@@ -26,6 +26,17 @@ jax.config.update("jax_enable_x64", True)
 
 
 def _model(kind="variable", *, scaled=False, fixed_joint=False):
+    """Construct the GVS model used by derivative regression checks.
+
+    Args:
+        kind: Model variant selecting joint, basis, inertia, or actuation features.
+        scaled: Whether rotational basis values are scaled by segment length.
+        fixed_joint: Whether to use a fixed root joint, avoiding redundant floating-base
+            DOFs.
+
+    Returns:
+        Configured GVS model for the requested test variant.
+    """
     segments = [
         GVSSegment(
             link=LinkSpec.circular(
@@ -301,6 +312,14 @@ def test_model_parameter_and_floating_state_directions_match_autodiff(monkeypatc
 
 
 def test_default_mode_optional_inputs_and_float32():
+    """Check default differentiation, optional inputs, and float32 accuracy.
+
+    Args:
+        None.
+
+    Returns:
+        None; assertions verify derivatives and expected input errors.
+    """
     model = _model()
     q, qd, dq, dqd = _inputs(model)
     y = model.pack_state(q, qd)
@@ -391,7 +410,15 @@ def test_state_rules_support_second_derivatives():
 
 @pytest.mark.parametrize("kind", ["variable", "heterogeneous", "floating", "inertia"])
 def test_recursive_mass_action_and_articulated_solve(kind):
-    """The spatial solve must include joints, full inertias and the base."""
+    """Check spatial inertia actions and solves across supported model layouts.
+
+    Args:
+        kind: Parametrized variable-basis, heterogeneous, floating, or full-inertia
+            layout.
+
+    Returns:
+        None; assertions compare physical mass actions and recovered accelerations.
+    """
     from soromox.systems.gvs import _dynamics as spatial
 
     # A massless spherical root joint plus a floating base has redundant DOFs.
@@ -416,11 +443,14 @@ def test_recursive_mass_action_and_articulated_solve(kind):
 
 @pytest.mark.skipif(jax.default_backend() != "cpu", reason="CPU articulated solve")
 def test_long_gvs_jacobians_against_extended_precision_reference():
-    """Long rods amplify mass-assembly rounding, even when AD directions agree.
+    """Check all mode/direction combinations and independent reference entries for a long rod.
 
-    Reference entries use independent extended-precision complex-step dynamics:
-    Taylor SE(3) operators, direct J.T I J quadrature and long-double Cholesky.
-    They do not differentiate or evaluate the production dynamics kernels.
+    Args:
+        None.
+
+    Returns:
+        None; assertions use the benchmark tolerance and extended-precision reference
+        values.
     """
     from soromox.systems.components import (
         RodConstitutiveLaw,
@@ -472,6 +502,14 @@ def test_long_gvs_jacobians_against_extended_precision_reference():
         with custom_jvp_mode(enabled):
 
             def dynamics(value):
+                """Evaluate forward dynamics with the captured fixed control.
+
+                Args:
+                    value: Packed configuration and velocity.
+
+                Returns:
+                    Packed state derivative with the same shape as value.
+                """
                 return model.forward_dynamics(0.0, value, (control,))
 
             for transform in (jax.jacfwd, jax.jacrev):

@@ -175,6 +175,14 @@ def small_model():
 
 
 def test_spatial_kinematics_and_mass_as_inverse_dynamics_derivative():
+    """Check body motion and the inertia derivative of inverse dynamics.
+
+    Args:
+        None.
+
+    Returns:
+        None; assertions compare independent kinematics and mass evaluations.
+    """
     model = small_model()
     q, v = state(model)
     nodes, initial, (transforms, base_pose) = _dynamics._prepare(model, q, v)

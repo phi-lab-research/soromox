@@ -387,7 +387,16 @@ def assemble_dynamics_terms(model: GVS, q: Array, qd: Array):
 
 
 def _assemble_prepared(model: GVS, nodes: _Nodes, initial):
-    """Assemble terms from local motion, also reused by the state JVP."""
+    """Assemble dynamics terms from already prepared local motion.
+
+    Args:
+        model: GVS model supplying the coordinate layout.
+        nodes: Local body operators, coordinate indices, and weighted spatial inertias.
+        initial: Root body Jacobian, velocity, acceleration bias, and gravity.
+
+    Returns:
+        Mass matrix (nv, nv), convective force (nv,), and gravity force (nv,).
+    """
     # Form each node's inertia actions in the forward sweep; only these are
     # needed by the reverse pass, so intermediate motion histories stay local.
     own = _motion(nodes, initial, inertia_actions=True)
@@ -462,14 +471,29 @@ def coriolis_matrix(model: GVS, q: Array, qd: Array) -> Array:
 
 
 def inertia_action(model: GVS, nodes: _Nodes, base_j: Array, acceleration: Array):
-    """Apply physical inertia through spatial sweeps without assembling M.
+    """Apply physical inertia through spatial sweeps without assembling a mass matrix.
 
-    This action avoids multiplying large, nearly cancelling entries of the
-    generalized mass matrix. It supports fixed/floating bases and diagonal or
-    full node inertias; padded coordinate indices contribute zero.
+    Args:
+        model: GVS model supplying the coordinate layout and base type.
+        nodes: Local body operators and weighted spatial inertias in chain order.
+        base_j: Root body velocity map, shape (6, num_velocities).
+        acceleration: Generalized acceleration, shape (num_velocities,).
+
+    Returns:
+        Generalized inertial force, shape (num_velocities,); padded coordinates
+        contribute zero.
     """
 
     def step(parent, inputs):
+        """Propagate one node acceleration from its parent.
+
+        Args:
+            parent: Parent spatial acceleration, shape (6,).
+            inputs: Node inverse adjoint, motion subspace, and coordinate indices.
+
+        Returns:
+            Node spatial acceleration as both the next carry and scan output.
+        """
         inverse_adjoint, subspace, indices = inputs
         local = jnp.take(acceleration, indices, mode="fill", fill_value=0)
         value = inverse_adjoint @ parent + subspace @ local
@@ -485,7 +509,16 @@ def inertia_action(model: GVS, nodes: _Nodes, base_j: Array, acceleration: Array
 
 
 def inertial_bias(model, nodes, initial):
-    """Accumulate convective and gravity forces without mass-matrix columns."""
+    """Accumulate convective and gravity forces without mass-matrix columns.
+
+    Args:
+        model: GVS model supplying the coordinate projection.
+        nodes: Local body operators and weighted spatial inertias.
+        initial: Root body Jacobian, velocity, acceleration bias, and gravity.
+
+    Returns:
+        Combined convective and gravity force, shape (num_velocities,).
+    """
     _, velocity, bias, gravity = _motion(nodes, initial, mass=False)
     momentum = spatial_mass_action(nodes.inertias, velocity)
     wrench = spatial_mass_action(nodes.inertias, bias - gravity) + jax.vmap(
@@ -495,12 +528,30 @@ def inertial_bias(model, nodes, initial):
 
 
 def prepare_articulated_solver(model, nodes, initial):
-    """Differentiate the spatial inertia equation with a reusable block solve."""
+    """Prepare an implicit spatial inertia solve with reusable local factors.
+
+    Args:
+        model: GVS model supplying segment layout and base type.
+        nodes: Local body operators and weighted spatial inertias.
+        initial: Root body Jacobian, velocity, acceleration bias, and gravity.
+
+    Returns:
+        Callable accepting force vectors or columns and returning generalized
+        accelerations; AD differentiates the spatial inertia equation.
+    """
     from soromox.systems.gvs import _articulated
 
     factored = _articulated.factor(model, nodes, initial[0])
 
     def solve(rhs):
+        """Solve one or several forces and differentiate the spatial equation implicitly.
+
+        Args:
+            rhs: Generalized force vector (nv,) or force columns (nv, columns).
+
+        Returns:
+            Generalized accelerations with the same shape as rhs.
+        """
         if rhs.ndim == 2:
             return jax.vmap(solve, in_axes=1, out_axes=1)(rhs)
         return lax.custom_linear_solve(
@@ -514,7 +565,18 @@ def prepare_articulated_solver(model, nodes, initial):
 
 
 def forward_dynamics(model, t, y, args):
-    """Solve serial GVS dynamics without assembling a global mass matrix."""
+    """Evaluate serial GVS forward dynamics with spatial block elimination.
+
+    Args:
+        model: GVS model and its physical parameters.
+        t: Integration time, accepted for the autonomous dynamics interface.
+        y: Packed configuration, velocity, and auxiliary state.
+        args: Optional (control,) or (control, external_force) tuple.
+
+    Returns:
+        Packed configuration rate, generalized acceleration, and zero auxiliary rates,
+        with the same shape as y.
+    """
     del t
     q, qd, auxiliary = model.split_state(y)
     u, external = model._actuation_inputs(args, y.dtype)
@@ -529,7 +591,16 @@ def forward_dynamics(model, t, y, args):
 
 
 def prepare_inertia_solver(model: GVS, q: Array, mass: Array):
-    """Use spatial block elimination on CPU and a dense solve on accelerators."""
+    """Select reusable spatial CPU or dense accelerator inertia solves.
+
+    Args:
+        model: GVS model supplying local motion and physical inertias.
+        q: Configuration, shape (num_coordinates,).
+        mass: Dense inertia matrix (nv, nv), used by the accelerator branch.
+
+    Returns:
+        Callable mapping force vectors or columns to accelerations of the same shape.
+    """
     factors = shared_dynamics.factor_inertia(mass)
     nodes, initial, _ = _prepare(
         model, q, jnp.zeros(model.num_velocities, dtype=q.dtype)

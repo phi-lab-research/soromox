@@ -16,10 +16,16 @@ from soromox.systems.gvs.primitives import Joint
 
 
 def factor(model, nodes, base_j):
-    """Prepare segment blocks and their articulated Cholesky factors.
+    """Prepare reusable spatial block factors for a serial GVS chain.
 
-    Inactive padded coordinates receive an isolated unit block. They have zero
-    motion maps and forces, and do not alter any physical generalized coordinate.
+    Args:
+        model: GVS model supplying segment DOF counts, node layout, and base type.
+        nodes: Local body operators and weighted inertias in serial node order.
+        base_j: Root body velocity map, shape (6, num_velocities).
+
+    Returns:
+        A callable solving inertia systems for vector or matrix right-hand sides.
+        Padded coordinates use isolated unit blocks and do not alter physical DOFs.
     """
     structure = model.structure.segments
     widths = []
@@ -44,6 +50,16 @@ def factor(model, nodes, base_j):
         ids = jnp.where((ids >= 0) & (ids < dofs), ids, width)
 
         def scatter(value, local_indices):
+            """Map padded node columns into a segment-local motion subspace.
+
+            Args:
+                value: Node motion columns, shape (6, padded_node_dofs).
+                local_indices: Segment-local column indices; out-of-range entries are
+                    padding.
+
+            Returns:
+                Motion subspace of shape (6, padded_segment_dofs), with padding dropped.
+            """
             return (
                 jnp.zeros((6, width), dtype=value.dtype)
                 .at[:, local_indices]
@@ -72,6 +88,17 @@ def factor(model, nodes, base_j):
     )
 
     def local_blocks(x, s, inertia):
+        """Accumulate distributed inertia blocks within one segment.
+
+        Args:
+            x: Node-to-parent inverse adjoints, shape (nodes_per_segment, 6, 6).
+            s: Local motion maps, shape (nodes_per_segment, 6, padded_segment_dofs).
+            inertia: Weighted diagonal or packed full spatial inertias at each node.
+
+        Returns:
+            Terminal transport and motion map, followed by parent, coupling, and local
+            inertia blocks.
+        """
         identity = jnp.eye(6, dtype=x.dtype)
         zero = jnp.zeros((6, width), dtype=x.dtype)
         initial = (
@@ -83,6 +110,17 @@ def factor(model, nodes, base_j):
         )
 
         def step(carry, inputs):
+            """Transport motion maps and accumulate one node contribution.
+
+            Args:
+                carry: Current transport, local Jacobian, and parent/coupling/local
+                    inertia blocks.
+                inputs: Node inverse adjoint, local motion map, and weighted spatial
+                    inertia.
+
+            Returns:
+                Updated block-assembly carry and None as the unused scan output.
+            """
             transport, jacobian, parent, cross, local = carry
             xi, si, mass = inputs
             transport = xi @ transport
@@ -103,6 +141,17 @@ def factor(model, nodes, base_j):
     local = local + jax.vmap(jnp.diag)((~masks).astype(local.dtype))
 
     def eliminate(child, inputs):
+        """Eliminate local coordinates from a segment and its descendants.
+
+        Args:
+            child: Articulated spatial inertia of the downstream chain, shape (6, 6).
+            inputs: Terminal transport, motion map, and parent/coupling/local inertia
+                blocks.
+
+        Returns:
+            Parent articulated inertia and the segment Cholesky factor and recovery
+            gain.
+        """
         x, s, a, b, d = inputs
         coupling = b + x.T @ child @ s
         diagonal = d + s.T @ child @ s
@@ -128,7 +177,26 @@ def factor(model, nodes, base_j):
         root_factor = jnp.linalg.cholesky(0.5 * (root_mass + root_mass.T))
 
     def solve(rhs):
+        """Solve an inertia system using the prepared segment factors.
+
+        Args:
+            rhs: Generalized force vector (nv,) or force columns (nv, columns).
+
+        Returns:
+            Generalized accelerations with the same shape as rhs.
+        """
+
         def backward(load, inputs):
+            """Reduce a segment force and transport its effective load upstream.
+
+            Args:
+                load: Downstream effective spatial load, shape (6,) or (6, columns).
+                inputs: Segment transport, motion map, factor, recovery gain, and local
+                    force.
+
+            Returns:
+                Effective parent load and the unconstrained local acceleration.
+            """
             x, s, chol, projection, force = inputs
             reduced = force + s.T @ load
             free = cho_solve((chol, True), reduced) if width else reduced
@@ -156,6 +224,17 @@ def factor(model, nodes, base_j):
             zero = base_map @ base_acceleration
 
         def forward(parent_acceleration, inputs):
+            """Recover segment acceleration from the parent acceleration.
+
+            Args:
+                parent_acceleration: Parent spatial acceleration, shape (6,) or (6,
+                    columns).
+                inputs: Segment transport, motion map, recovery gain, and unconstrained
+                    acceleration.
+
+            Returns:
+                Terminal spatial acceleration and local generalized acceleration.
+            """
             x, s, projection, unconstrained = inputs
             acceleration = unconstrained - projection @ parent_acceleration
             return x @ parent_acceleration + s @ acceleration, acceleration

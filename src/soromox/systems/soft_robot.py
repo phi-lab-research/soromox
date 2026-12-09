@@ -3197,7 +3197,17 @@ class SoftRobot(DynamicalSystem):
         return M, Cqd, G
 
     def _prepare_inertia_solver(self, q: Array, inertia: Array):
-        """Prepare reusable inertia solves for explicit dynamics derivatives."""
+        """Prepare reusable inertia solves for explicit dynamics derivatives.
+
+        Args:
+            q: Configuration, accepted so model families can provide spatial solvers.
+            inertia: Positive-definite inertia matrix, shape (num_velocities,
+                num_velocities).
+
+        Returns:
+            Callable mapping force vectors or columns to accelerations using shared
+            factors.
+        """
         factors = _dynamics.factor_inertia(inertia)
         return lambda rhs: _dynamics.solve_factored(factors, rhs)
 

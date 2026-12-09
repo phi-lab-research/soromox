@@ -33,7 +33,17 @@ def terms_jvp(
 
 
 def _prepared_state_action(residuals, dq, dqd):
-    """Apply a single direction using the motion already needed for mass assembly."""
+    """Apply one inertial state direction using prepared local motion.
+
+    Args:
+        residuals: Model, state, solved acceleration, prepared primal node operators,
+            indices, inertias, and local directional callable.
+        dq: Configuration direction, shape (num_coordinates,).
+        dqd: Velocity direction, shape (num_velocities,).
+
+    Returns:
+        Inertial-effort direction, shape (num_velocities,).
+    """
     model, q, qd, acceleration, primal, indices, inertias, local_action = residuals
     directions = local_action(dq, dqd)[0][1::2]
     local = tuple(
@@ -45,14 +55,33 @@ def _prepared_state_action(residuals, dq, dqd):
 
 
 def _prepared_state_pullback(residuals, cotangent):
-    """Retain the shared analytical reverse recurrence for single pullbacks."""
+    """Evaluate the analytical reverse recurrence for one effort cotangent.
+
+    Args:
+        residuals: Model, state, solved acceleration, prepared primal node operators,
+            indices, inertias, and local directional callable.
+        cotangent: Generalized inertial-effort cotangent, shape (num_velocities,).
+
+    Returns:
+        Configuration and velocity cotangents in the scalar linear-action layout.
+    """
     return _inertia_derivatives._scalar_inertial_state_pullback(
         residuals[:4], cotangent
     )
 
 
 def _prepared_state_columns(residuals, dq, dqd):
-    """Full Jacobians share derivative blocks instead of batching scalar sweeps."""
+    """Assemble shared blocks for multiple inertial state directions.
+
+    Args:
+        residuals: Model, state, solved acceleration, prepared primal node operators,
+            indices, inertias, and local directional callable.
+        dq: Configuration directions, shape (num_coordinates, columns).
+        dqd: Velocity directions, shape (num_velocities, columns).
+
+    Returns:
+        Inertial-effort direction columns, shape (num_velocities, columns).
+    """
     model, q, qd, acceleration, *_ = residuals
     return _inertia_derivatives._column_inertial_action(
         (model, q, qd, acceleration), dq, dqd
@@ -60,7 +89,19 @@ def _prepared_state_columns(residuals, dq, dqd):
 
 
 def _prepare_forward_motion(model, q, qd, dq, dqd):
-    """Evaluate local motion once for both primal terms and inertial directions."""
+    """Prepare local motion once for primal forces and analytical directions.
+
+    Args:
+        model: GVS model and its physical parameters.
+        q: Configuration, shape (num_coordinates,).
+        qd: Generalized velocity, shape (num_velocities,).
+        dq: Configuration direction with the same shape as q.
+        dqd: Velocity direction with the same shape as qd.
+
+    Returns:
+        Node operators, initial root motion, and a callable mapping acceleration to the
+        inertial-effort state direction.
+    """
     # The analytical node rule is already linear in its direction arguments.
     # Linearizing only those arguments separates its reusable primal operands
     # from the directional work, without differentiating the state kinematics.
@@ -84,6 +125,16 @@ def _prepare_forward_motion(model, q, qd, dq, dqd):
         # Keep the complete directional calculation inside the dispatch boundary:
         # a batched transpose can then select column assembly without propagating
         # zero cotangents through an unused scalar preparation graph.
+        """Apply the prepared inertial state direction at a solved acceleration.
+
+        Args:
+            acceleration: Generalized acceleration held fixed in the state derivative,
+                shape (nv,).
+
+        Returns:
+            Directional derivative of M(q) @ acceleration + c(q, qd) + g(q), shape
+            (nv,).
+        """
         return linear_action(
             _prepared_state_action,
             _prepared_state_columns,
@@ -97,11 +148,36 @@ def _prepare_forward_motion(model, q, qd, dq, dqd):
 
 
 def _prepare_forward_state_action(model, q, qd, dq, dqd):
+    """Compose dense dynamics terms with a prepared state-direction action.
+
+    Args:
+        model: GVS model and its physical parameters.
+        q: Configuration, shape (num_coordinates,).
+        qd: Generalized velocity, shape (num_velocities,).
+        dq: Configuration direction with the same shape as q.
+        dqd: Velocity direction with the same shape as qd.
+
+    Returns:
+        The tuple (mass, convective force, gravity force) and an acceleration-to-
+        direction callable.
+    """
     nodes, initial, action = _prepare_forward_motion(model, q, qd, dq, dqd)
     return spatial._assemble_prepared(model, nodes, initial), action
 
 
 def _cpu_forward_jvp(primals, tangents, prepared=None):
+    """Differentiate forward dynamics using spatial block elimination.
+
+    Args:
+        primals: Model, time, packed state, and optional actuation arguments.
+        tangents: Corresponding directions, with None for inactive inputs.
+        prepared: Optional nodes, root motion, and inertial-direction callable shared
+            across platform branches.
+
+    Returns:
+        Packed state derivative and its direction, each with the same shape as the input
+        state.
+    """
     model, _, y, args = primals
     dmodel, _, dy, dargs = tangents
     if _dynamics.has_tangent(dmodel):
@@ -112,6 +188,15 @@ def _cpu_forward_jvp(primals, tangents, prepared=None):
         nodes, initial, _ = spatial._prepare(model, q, qd)
 
         def action(acceleration):
+            """Return the inactive inertial state contribution.
+
+            Args:
+                acceleration: Solved generalized acceleration used to select shape and
+                    dtype.
+
+            Returns:
+                A zero inertial-effort direction with the same shape as acceleration.
+            """
             return jnp.zeros_like(acceleration)
     else:
         nodes, initial, action = (
@@ -167,7 +252,32 @@ def forward_dynamics_jvp(
 
 
 def _dense_forward_jvp(primals, tangents, prepared=None):
+    """Compose the dense dynamics derivative rule for accelerator execution.
+
+    Args:
+        primals: Model, time, packed state, and optional actuation arguments.
+        tangents: Corresponding directions, with None for inactive inputs.
+        prepared: Optional nodes, root motion, and inertial-direction callable shared
+            across platform branches.
+
+    Returns:
+        Packed state derivative and its direction, each with the same shape as the input
+        state.
+    """
+
     def prepare(q, qd, dq, dqd):
+        """Reuse or prepare the dense terms and state action.
+
+        Args:
+            q: Configuration, shape (num_coordinates,).
+            qd: Generalized velocity, shape (num_velocities,).
+            dq: Configuration direction with the same shape as q.
+            dqd: Velocity direction with the same shape as qd.
+
+        Returns:
+            Dense mass, convective and gravity terms, paired with the acceleration-to-
+            direction callable.
+        """
         if prepared is None:
             return _prepare_forward_state_action(primals[0], q, qd, dq, dqd)
         nodes, initial, action = prepared

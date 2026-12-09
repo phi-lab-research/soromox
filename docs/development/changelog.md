@@ -36,11 +36,6 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
-- GVS analytical forward-dynamics JVPs share local motion preparation with
-  primal mass assembly. Reverse products retain the shared analytical reverse
-  recurrence, full Jacobians retain column assembly, and parameter directions
-  retain their autodiff fallback.
-
 - Eager validation of links, materials, pneumatic chambers, helicoidal
   backbones, tendon routing, friction and poses uses host array checks to avoid
   small JAX compilations. Input dtypes follow JAX's normalization policy, and
@@ -87,11 +82,6 @@ Describe the delta from the last release, not intermediate development changes.
   retain their traced mode. See [Differentiation](../user-guide/differentiation.md).
 
 ### Fixed
-
-- GVS CPU forward dynamics use spatial block elimination and differentiate
-  the inertia equation implicitly. This reduces amplified
-  roundoff in long, fully active rods in both AD and analytical modes, including
-  explicit state/input Jacobians. Accelerator solves retain their routing.
 
 - Disabling custom derivatives also bypasses optional analytical kinematics rules
   in shared execution adapters.
