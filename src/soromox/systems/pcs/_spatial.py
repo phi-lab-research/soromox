@@ -209,14 +209,6 @@ def jvp(primals, tangents):
         nodes, initial = prepare(model, q, v)
 
         def action(a):
-            """Apply the physical inertia equation.
-
-            Args:
-                a: Generalized acceleration.
-
-            Returns:
-                Generalized inertial effort.
-            """
             """Return zero for an inactive state direction.
 
             Args:

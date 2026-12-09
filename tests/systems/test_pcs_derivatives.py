@@ -285,3 +285,38 @@ def test_forward_avoids_dense_mass_and_preserves_physics(monkeypatch, kind):
         m._cpu_forward_dynamics(0.0, y, (u, external)), expected, rtol=1e-7, atol=2e-5
     )
     jax.clear_caches()
+
+
+def test_spatial_forward_parameter_direction_matches_autodiff():
+    """Preserve the model-parameter fallback through the spatial equation.
+
+    Args:
+        None.
+
+    Returns:
+        None.
+    """
+    model = _model()
+    y, u, external = _inputs(model)
+
+    def dynamics(density):
+        """Evaluate dynamics with an updated density.
+
+        Args:
+            density: Per-link density array.
+
+        Returns:
+            Packed state derivative.
+        """
+        updated = model.update_link_params(density=density)
+        return updated.forward_dynamics(0.0, y, (u, external))
+
+    density = model.params.link.density
+    direction = 0.01 * density
+    with custom_jvp_mode(False):
+        expected = jax.jvp(dynamics, (density,), (direction,))
+    with custom_jvp_mode(True):
+        actual = jax.jvp(dynamics, (density,), (direction,))
+    for a, b in zip(actual, expected, strict=True):
+        assert_allclose(a, b, rtol=1e-7, atol=2e-5)
+    jax.clear_caches()
