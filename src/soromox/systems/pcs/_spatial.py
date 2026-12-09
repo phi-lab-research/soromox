@@ -1,10 +1,4 @@
-"""Spatial forward dynamics and implicit derivatives for PCS.
-
-The JAX operations are device-independent. Current dispatch selects this solver
-on CPU and retains the existing dense factorization on accelerators. That routing
-preserves accelerator behavior; it is not a restriction of the spatial algorithm
-or a measured performance comparison with the dense solver on GPU.
-"""
+"""Spatial forward dynamics and implicit derivatives for PCS."""
 
 import equinox as eqx
 import jax
