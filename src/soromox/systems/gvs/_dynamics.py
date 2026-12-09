@@ -19,7 +19,6 @@ import jax
 import jax.numpy as jnp
 from jax import Array, lax
 
-from soromox.systems import _dynamics as shared_dynamics
 from soromox.systems.components.inertia import has_custom_inertia, spatial_mass_action
 from soromox.systems.gvs.primitives import Joint
 from soromox.utils.lie_algebra import se3
@@ -590,24 +589,17 @@ def forward_dynamics(model, t, y, args):
     )
 
 
-def prepare_inertia_solver(model: GVS, q: Array, mass: Array):
-    """Select reusable spatial CPU or dense accelerator inertia solves.
+def prepare_inertia_solver(model: GVS, q: Array):
+    """Prepare reusable spatial inertia solves.
 
     Args:
         model: GVS model supplying local motion and physical inertias.
         q: Configuration, shape (num_coordinates,).
-        mass: Dense inertia matrix (nv, nv), used by the accelerator branch.
 
     Returns:
-        Callable mapping force vectors or columns to accelerations of the same shape.
+        Callable solving force vectors or columns on the executing device.
     """
-    factors = shared_dynamics.factor_inertia(mass)
     nodes, initial, _ = _prepare(
         model, q, jnp.zeros(model.num_velocities, dtype=q.dtype)
     )
-    articulated = prepare_articulated_solver(model, nodes, initial)
-    return lambda rhs: lax.platform_dependent(
-        rhs,
-        cpu=articulated,
-        default=lambda value: shared_dynamics.solve_factored(factors, value),
-    )
+    return prepare_articulated_solver(model, nodes, initial)

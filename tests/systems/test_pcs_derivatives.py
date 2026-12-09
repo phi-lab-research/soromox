@@ -262,7 +262,7 @@ def test_forward_avoids_dense_mass_and_preserves_physics(monkeypatch, kind):
     """
     m = _model(kind)
     y, u, external = _inputs(m)
-    expected = SoftRobot._forward_dynamics(m, 0.0, y, (u, external))
+    expected = SoftRobot._dense_forward_dynamics(m, 0.0, y, (u, external))
 
     def forbidden(*args, **kwargs):
         """Reject dense dynamics assembly.
@@ -282,7 +282,10 @@ def test_forward_avoids_dense_mass_and_preserves_physics(monkeypatch, kind):
             assert_allclose(actual, expected, rtol=1e-7, atol=2e-5)
     monkeypatch.setattr(PCS, "_assemble_dynamics_terms", forbidden)
     assert_allclose(
-        m._cpu_forward_dynamics(0.0, y, (u, external)), expected, rtol=1e-7, atol=2e-5
+        m._spatial_forward_dynamics(0.0, y, (u, external)),
+        expected,
+        rtol=1e-7,
+        atol=2e-5,
     )
     jax.clear_caches()
 

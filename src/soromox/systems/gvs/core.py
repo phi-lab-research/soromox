@@ -22,6 +22,7 @@ from soromox.execution import (
     GVS_ACTUATION,
     GVS_DYNAMICS,
     GVS_KINEMATICS,
+    DynamicsSolver,
     ExecutionBackend,
     GVSBackendParams,
     default_gvs_block_dim,
@@ -310,6 +311,7 @@ class GVS(SoftRobot):
         backend_params: GVSBackendParams | None = None,
         base_pose: Array | None = None,
         floating_base: bool = False,
+        dynamics_solver: DynamicsSolver = "auto",
         **kwargs: Any,
     ) -> None:
         """Initialize a GVS robot from typed parameters and static structure.
@@ -331,6 +333,8 @@ class GVS(SoftRobot):
                 arithmetic, but add compiled branches and can increase JAX
                 compilation time. The default is 4; a value of 1 uses one
                 full-width reduction branch.
+            dynamics_solver: Forward solver: auto, dense, or spatial. This
+                static setting also applies to derivatives and explicit Jacobians.
             backend: Preferred execution backend for accelerated GVS methods.
                 ``"auto"`` selects Warp on GPU and JAX on CPU. Currently the
                 Warp implementation covers supported kinematics and dynamics
@@ -368,7 +372,10 @@ class GVS(SoftRobot):
         structure = _resolve_structure(params, structure)
         resolved_base_pose = None if floating_base else base_pose
         super().__init__(
-            base_pose=resolved_base_pose, floating_base=floating_base, **kwargs
+            base_pose=resolved_base_pose,
+            floating_base=floating_base,
+            dynamics_solver=dynamics_solver,
+            **kwargs,
         )
         self.params = params
         self.structure = structure
@@ -5029,57 +5036,29 @@ class GVS(SoftRobot):
             return None
         return _derivatives.forward_dynamics_jvp(primals, tangents)
 
-    def _prepare_inertia_solver(self, q: Array, inertia: Array):
-        """Prepare the solver reused by analytical dynamics APIs.
+    def _prepare_spatial_inertia_solver(self, q):
+        """Prepare the model-specific spatial factors for explicit Jacobians.
 
         Args:
-            q: Configuration, shape (num_coordinates,).
-            inertia: Dense inertia matrix, shape (num_velocities, num_velocities).
+            q: Configuration vector.
 
         Returns:
-            Callable accepting force vectors or columns and returning accelerations;
-            unsupported layouts use the base implementation.
+            A callable solving force vectors or columns.
         """
-        if not self._supports_analytical_inertia():
-            return super()._prepare_inertia_solver(q, inertia)
-        return _gvs_dynamics.prepare_inertia_solver(self, q, inertia)
+        return _gvs_dynamics.prepare_inertia_solver(self, q)
 
-    def _cpu_forward_dynamics(self, t, y, actuation_args=None):
-        """Evaluate the optional CPU spatial forward-dynamics path.
+    def _spatial_forward_dynamics(self, t, y, actuation_args=None):
+        """Evaluate spatial forward dynamics on the executing JAX device.
 
         Args:
-            t: Integration time, accepted for the autonomous dynamics interface.
-            y: Packed configuration, velocity, and auxiliary state.
-            actuation_args: Optional (control,) or (control, external_force) tuple.
+            t: Integration time.
+            y: Packed state.
+            actuation_args: Optional control and external-force tuple.
 
         Returns:
-            Packed state derivative with zero auxiliary rates, or None when the model
-            requires the general execution path.
+            Packed state derivative with zero auxiliary rates.
         """
-        if not self._supports_analytical_inertia():
-            return None
         return _gvs_dynamics.forward_dynamics(self, t, y, actuation_args)
-
-    def _forward_dynamics(self, t, y, actuation_args=None):
-        """Select spatial CPU or dense accelerator forward dynamics.
-
-        Args:
-            t: Integration time, accepted for the autonomous dynamics interface.
-            y: Packed configuration, velocity, and auxiliary state.
-            actuation_args: Optional (control,) or (control, external_force) tuple.
-
-        Returns:
-            Packed state derivative with the same shape as y; unsupported layouts use
-            the base implementation.
-        """
-        if not self._supports_analytical_inertia():
-            return super()._forward_dynamics(t, y, actuation_args)
-        dense = super()._forward_dynamics
-        return lax.platform_dependent(
-            y,
-            cpu=lambda state: self._cpu_forward_dynamics(t, state, actuation_args),
-            default=lambda state: dense(t, state, actuation_args),
-        )
 
     def _solve_inertia(self, inertia: Array, rhs: Array) -> Array:
         """Solve the positive-definite generalized mass system.
@@ -5165,6 +5144,10 @@ class GVS(SoftRobot):
         if not self._supports_analytical_inertia():
             return None
         return _derivatives.inverse_dynamics_jvp(primals, tangents)
+
+    def _supports_spatial_solver(self) -> bool:
+        """Report support for spatial forward dynamics, independently of AD mode."""
+        return type(self) is GVS
 
     def _supports_analytical_inertia(self) -> bool:
         """Report support for analytical serial-chain inertia derivatives.

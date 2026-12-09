@@ -429,7 +429,7 @@ def test_recursive_mass_action_and_articulated_solve(kind):
     mass, _, _ = spatial._assemble_prepared(model, nodes, initial)
     action = spatial.inertia_action(model, nodes, initial[0], acceleration)
     assert_allclose(action, mass @ acceleration, rtol=2e-12, atol=2e-12)
-    solve = spatial.prepare_inertia_solver(model, q, mass)
+    solve = spatial.prepare_inertia_solver(model, q)
     assert_allclose(solve(action), acceleration, rtol=2e-9, atol=2e-9)
     columns = jnp.stack((action, -2 * action), axis=1)
     assert_allclose(

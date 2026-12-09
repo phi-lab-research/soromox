@@ -158,6 +158,17 @@ an accuracy guarantee.
 Kinetic rules use inertia and convective-force actions. Potential/total energies
 compose their contributions. Parameter and floating-base requests use joint AD.
 
+## Forward-dynamics solver selection
+
+`dynamics_solver="auto"` preserves the existing device routing. For a controlled
+comparison, use `robot.with_dynamics_solver("dense")` or
+`robot.with_dynamics_solver("spatial")`. The choice applies to both ordinary AD
+and custom derivatives, including explicit dynamics Jacobian methods.
+Model-parameter directions retain AD through the selected solver. The solver
+choice and `custom_jvp_enabled` are independent static settings. See
+[forward-dynamics solvers](execution-devices-and-backends.md#choosing-a-forward-dynamics-solver)
+for supported models and backend combinations.
+
 ## Examples
 
 The snippets assume valid `q`, velocity `qd`, state `y = robot.pack_state(q, qd)`,

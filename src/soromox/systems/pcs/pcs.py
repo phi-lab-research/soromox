@@ -24,6 +24,7 @@ from soromox.execution import (
     PCS_ACTUATION,
     PCS_DYNAMICS,
     PCS_KINEMATICS,
+    DynamicsSolver,
     ExecutionBackend,
     PCSBackendParams,
     dispatch_actuation_force,
@@ -341,6 +342,7 @@ class PCS(SoftRobot):
         backend_params: PCSBackendParams | None = None,
         base_pose: Array | None = None,
         floating_base: bool = False,
+        dynamics_solver: DynamicsSolver = "auto",
         **kwargs: Any,
     ):
         """Initialize a spatial PCS model from typed parameters.
@@ -353,6 +355,8 @@ class PCS(SoftRobot):
                 model.
             passive_elements: Optional passive element or tuple of passive
                 elements. Pass ``None`` or an empty tuple to disable them.
+            dynamics_solver: Forward solver: auto, dense, or spatial. This
+                static setting also applies to derivatives and explicit Jacobians.
             backend: Preferred execution backend for accelerated methods.
             backend_params: Optional tuning parameters for accelerated PCS
                 execution. Defaults to a 192-thread persistent Warp block.
@@ -374,7 +378,10 @@ class PCS(SoftRobot):
             )
         resolved_base_pose = None if floating_base else base_pose
         super().__init__(
-            base_pose=resolved_base_pose, floating_base=floating_base, **kwargs
+            base_pose=resolved_base_pose,
+            floating_base=floating_base,
+            dynamics_solver=dynamics_solver,
+            **kwargs,
         )
         if structure is None:
             structure = PCSStructure()
@@ -4795,6 +4802,10 @@ class PCS(SoftRobot):
             self, t, y, actuation_args, backend, PCS_DYNAMICS
         )
 
+    def _supports_spatial_solver(self) -> bool:
+        """Report support for spatial forward dynamics, independently of AD mode."""
+        return type(self) is PCS
+
     def _supports_analytical_inertia(self) -> bool:
         """Check whether the spatial recurrence covers this model.
 
@@ -4812,57 +4823,29 @@ class PCS(SoftRobot):
         """
         return type(self) is PCS and self.num_auxiliary_states == 0
 
-    def _prepare_inertia_solver(self, q: Array, inertia: Array):
-        """Prepare the solver reused by analytical dynamics APIs.
+    def _prepare_spatial_inertia_solver(self, q):
+        """Prepare the model-specific spatial factors for explicit Jacobians.
 
         Args:
-            q: Configuration, shape (num_coordinates,).
-            inertia: Dense inertia matrix, shape (num_velocities, num_velocities).
+            q: Configuration vector.
 
         Returns:
-            Callable accepting force vectors or columns and returning accelerations;
-            unsupported layouts use the base implementation.
+            A callable solving force vectors or columns.
         """
-        if not self._supports_analytical_inertia():
-            return super()._prepare_inertia_solver(q, inertia)
-        return _spatial.prepare_inertia_solver(self, q, inertia)
+        return _spatial.prepare_inertia_solver(self, q)
 
-    def _cpu_forward_dynamics(self, t, y, actuation_args=None):
-        """Evaluate the optional CPU spatial forward-dynamics path.
+    def _spatial_forward_dynamics(self, t, y, actuation_args=None):
+        """Evaluate spatial forward dynamics on the executing JAX device.
 
         Args:
-            t: Integration time, accepted for the autonomous dynamics interface.
-            y: Packed configuration, velocity, and auxiliary state.
-            actuation_args: Optional (control,) or (control, external_force) tuple.
+            t: Integration time.
+            y: Packed state.
+            actuation_args: Optional control and external-force tuple.
 
         Returns:
-            Packed state derivative with zero auxiliary rates, or None when the model
-            requires the general execution path.
+            Packed state derivative with zero auxiliary rates.
         """
-        if not self._supports_analytical_inertia():
-            return None
         return _spatial.forward(self, t, y, actuation_args)
-
-    def _forward_dynamics(self, t, y, actuation_args=None):
-        """Select spatial CPU or dense accelerator forward dynamics.
-
-        Args:
-            t: Integration time, accepted for the autonomous dynamics interface.
-            y: Packed configuration, velocity, and auxiliary state.
-            actuation_args: Optional (control,) or (control, external_force) tuple.
-
-        Returns:
-            Packed state derivative with the same shape as y; unsupported layouts use
-            the base implementation.
-        """
-        if not self._supports_analytical_inertia():
-            return super()._forward_dynamics(t, y, actuation_args)
-        dense = super()._forward_dynamics
-        return lax.platform_dependent(
-            y,
-            cpu=lambda state: self._cpu_forward_dynamics(t, state, actuation_args),
-            default=lambda state: dense(t, state, actuation_args),
-        )
 
     def _analytical_forward_dynamics_jvp(
         self, primals: tuple[Any, ...], tangents: tuple[Any, ...]

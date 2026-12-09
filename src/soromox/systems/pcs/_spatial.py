@@ -237,23 +237,16 @@ def jvp(primals, tangents):
     )
 
 
-def prepare_inertia_solver(model, q, inertia):
-    """Select the CPU spatial solver or existing accelerator factorization.
+def prepare_inertia_solver(model, q):
+    """Prepare reusable spatial inertia solves.
 
     Args:
         model: PCS model.
         q: Configuration vector.
-        inertia: Dense generalized inertia matrix.
 
     Returns:
-        Callable solving vector or matrix force inputs.
+        Callable solving vector or matrix force inputs on the executing device.
     """
-    factors = shared.factor_inertia(inertia)
-    spatial_solve = solver(
+    return solver(
         model, *prepare(model, q, jnp.zeros(model.num_velocities, dtype=q.dtype))
-    )
-    return lambda rhs: jax.lax.platform_dependent(
-        rhs,
-        cpu=spatial_solve,
-        default=lambda value: shared.solve_factored(factors, value),
     )

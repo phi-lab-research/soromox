@@ -8,6 +8,7 @@ from typing import Literal, Protocol
 from jax import Array
 
 ExecutionBackend = Literal["auto", "jax", "warp"]
+DynamicsSolver = Literal["auto", "dense", "spatial"]
 WarpExecutorKey = Literal["gvs", "pcs"]
 DynamicsTerms = tuple[Array, Array, Array]
 DynamicsActuationTerms = tuple[Array, Array, Array, Array]

@@ -6,6 +6,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
+from soromox.execution.solvers import dispatch_dynamics_solver
 from soromox.systems import _dynamics, _inertia_derivatives
 from soromox.systems.gvs import _dynamics as spatial
 from soromox.utils._linear_action import linear_action
@@ -165,7 +166,7 @@ def _prepare_forward_state_action(model, q, qd, dq, dqd):
     return spatial._assemble_prepared(model, nodes, initial), action
 
 
-def _cpu_forward_jvp(primals, tangents, prepared=None):
+def _spatial_forward_jvp(primals, tangents, prepared=None):
     """Differentiate forward dynamics using spatial block elimination.
 
     Args:
@@ -244,9 +245,11 @@ def forward_dynamics_jvp(
             q, qd, _ = primals[0].split_state(primals[2])
             dq, dqd, _ = primals[0].split_state(tangents[2])
             prepared = _prepare_forward_motion(primals[0], q, qd, dq, dqd)
-        return jax.lax.platform_dependent(
-            cpu=lambda: _cpu_forward_jvp(primals, tangents, prepared),
-            default=lambda: _dense_forward_jvp(primals, tangents, prepared),
+        return dispatch_dynamics_solver(
+            primals[0],
+            spatial=lambda: _spatial_forward_jvp(primals, tangents, prepared),
+            dense=lambda: _dense_forward_jvp(primals, tangents, prepared),
+            backend="jax",
         )
     return _dense_forward_jvp(primals, tangents)
 
