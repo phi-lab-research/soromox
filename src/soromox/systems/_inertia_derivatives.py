@@ -346,9 +346,10 @@ def local_operators_pushforward(
         dqd: Local velocity direction, shape ``(max_dof,)``.
 
     Returns:
-        Eight body-frame arrays pairing the inverse adjoint, motion subspace, local
-        twist, and convective acceleration with their directions. Matrix
-        shapes are ``(6, 6)`` and ``(6, max_dof)``; vectors have shape ``(6,)``.
+        Inverse adjoint ``(6, 6)``, body pose variation ``(6,)``, motion subspace
+        and its direction ``(6, max_dof)``, and local velocity/convective
+        acceleration paired with their directions ``(6,)``. The pose variation
+        represents transport derivatives through spatial cross products.
     """
     omega_dot = basis @ qd
     omega_dot_direction = basis_direction @ qd + basis @ dqd
@@ -363,9 +364,7 @@ def local_operators_pushforward(
             right=True,
         )
     )
-    inverse_adjoint_direction = (
-        -se3.small_adjoint(tangent @ omega_direction) @ inverse_adjoint
-    )
+    pose_direction = tangent @ omega_direction
     subspace = tangent @ basis
     subspace_direction = tangent_direction @ basis + tangent @ basis_direction
     # Differentiate the polynomial action on the local twist rate directly.
@@ -408,7 +407,7 @@ def local_operators_pushforward(
         )
     return (
         inverse_adjoint,
-        inverse_adjoint_direction,
+        pose_direction,
         subspace,
         subspace_direction,
         subspace @ qd,
@@ -471,6 +470,13 @@ def dynamics_pushforward(
         base_dj = base_dj.at[:, :6].set(base_direction)
         if dqdd is not None:
             dbias = dbias + base @ dqdd[:6]
+    # Total effort transports gravity with acceleration; separate term queries
+    # retain the gravity column for callers that need it independently.
+    if qdd is not None:
+        bias = bias - gravity
+        dbias = dbias - dgravity
+        gravity = jnp.zeros_like(gravity)
+        dgravity = jnp.zeros_like(dgravity)
     initial = (
         base_j if qdd is None else base_j[:, :0],
         velocity,
@@ -490,10 +496,10 @@ def dynamics_pushforward(
 
     def forward(carry, inputs):
         j, velocity, bias, gravity, dj, dvelocity, dbias, dgravity = carry
-        operators, ids, inertia = inputs
-        x, dx, s, ds, local_v, dlocal_v, local_c, dlocal_c = operators
+        operators, ids = inputs
+        x, pose_direction, s, ds, local_v, dlocal_v, local_c, dlocal_c = operators
         parent_v = x @ velocity
-        dparent_v = dx @ velocity + x @ dvelocity
+        dparent_v = -se3.small_adjoint_action(pose_direction, parent_v) + x @ dvelocity
         next_v = parent_v + local_v
         next_dv = dparent_v + dlocal_v
         next_bias = (
@@ -503,7 +509,7 @@ def dynamics_pushforward(
             + s @ acceleration[ids]
         )
         next_dbias = (
-            dx @ bias
+            -se3.small_adjoint_action(pose_direction, x @ bias)
             + x @ dbias
             + dlocal_c
             + se3.small_adjoint_action(dparent_v, local_v)
@@ -511,11 +517,19 @@ def dynamics_pushforward(
             + ds @ acceleration[ids]
             + s @ acceleration_direction[ids]
         )
-        next_g = x @ gravity
-        next_dg = dx @ gravity + x @ dgravity
+        next_g = x @ gravity if qdd is None else gravity
+        next_dg = (
+            -se3.small_adjoint_action(pose_direction, next_g) + x @ dgravity
+            if qdd is None
+            else dgravity
+        )
         if qdd is None:
             next_j = (x @ j).at[:, ids].add(s, mode="drop")
-            next_dj = (dx @ j + x @ dj).at[:, ids].add(ds, mode="drop")
+            next_dj = (
+                (-se3.small_adjoint(pose_direction) @ (x @ j) + x @ dj)
+                .at[:, ids]
+                .add(ds, mode="drop")
+            )
         else:
             next_j, next_dj = j, dj
         state = (
@@ -528,6 +542,12 @@ def dynamics_pushforward(
             next_dbias,
             next_dg,
         )
+        return state, state
+
+    _, states = lax.scan(forward, initial, (local, indices))
+
+    def node_force(inertia, state):
+        next_j, next_v, next_bias, next_g, next_dj, next_dv, next_dbias, next_dg = state
         momentum = spatial_mass_action(inertia, next_v)
         dmomentum = spatial_mass_action(inertia, next_dv)
         force = spatial_mass_action(inertia, next_bias) + se3.coadjoint_action(
@@ -560,15 +580,18 @@ def dynamics_pushforward(
         else:
             own = (force + gravity_force)[:, None]
             down = (dforce + dgravity_force)[:, None]
-        return state, (own, down)
+        return own, down
 
-    _, (own, down) = lax.scan(forward, initial, (local, indices, inertias))
+    own, down = vmap(node_force)(inertias, states)
 
     def backward(carry, inputs):
         child, dchild = carry
-        x, dx, wrench, dwrench = inputs
+        x, pose_direction, wrench, dwrench = inputs
         total, dtotal = child + wrench, dchild + dwrench
-        return (x.T @ total, dx.T @ total + x.T @ dtotal), (total, dtotal)
+        return (x.T @ total, x.T @ (se3.coadjoint(pose_direction) @ total + dtotal)), (
+            total,
+            dtotal,
+        )
 
     (root, droot), (totals, dtotals) = lax.scan(
         backward,
@@ -586,7 +609,7 @@ def dynamics_pushforward(
 
 
 def inertial_force_pushforward(model, q, qd, qdd, dq, dqd, dqdd):
-    """Compute inertial effort and a complete direction without forming inertia.
+    """Compute inertial effort and a direction using shared scalar/column dispatch.
 
     Args:
         model: Host supplying local motion operators and analytical derivative nodes.
@@ -599,44 +622,52 @@ def inertial_force_pushforward(model, q, qd, qdd, dq, dqd, dqdd):
 
     Returns:
         Inertial effort ``M @ qdd + Cqd + G`` and its direction, both ``(nv,)``.
+        Individual products use the scalar recurrence; batched directions and
+        cotangents share local derivative blocks. Neither path forms inertia.
     """
-    if model.floating_base:
-        value, directions = inertial_force_with_directions(
-            model, q, qd, qdd, dq[:, None], dqd[:, None], dqdd[:, None]
-        )
-        return value, directions[:, 0]
-    value, direction = dynamics_pushforward(model, q, qd, dq, dqd, qdd, dqdd)
-    return value[:, 0], direction[:, 0]
+    value = dynamics_pushforward(
+        model, q, qd, jnp.zeros_like(q), jnp.zeros_like(qd), qdd
+    )[0][:, 0]
+    direction = linear_action(
+        _scalar_inertial_action,
+        _column_inertial_action,
+        (model, q, qd, qdd),
+        (dq[:, None], dqd[:, None], dqdd[:, None]),
+        qd.size,
+    )[:, 0]
+    return value, direction
 
 
-def _scalar_state_action(residuals, dq, dqd):
+def _scalar_inertial_action(residuals, dq, dqd, dqdd=None):
     """Return the inertial-effort direction for a model/state residual tuple.
 
     Args:
-        residuals: Model, configuration, velocity, and fixed acceleration.
+        residuals: Model, configuration, velocity, and acceleration.
         dq: Configuration direction, shape ``(nq,)``.
         dqd: Velocity direction, shape ``(nv,)``.
+        dqdd: Optional acceleration direction, shape ``(nv,)``.
 
     Returns:
         Effort direction, shape ``(nv,)``.
     """
     model, q, qd, qdd = residuals
-    return dynamics_pushforward(model, q, qd, dq, dqd, qdd)[1][:, 0]
+    return dynamics_pushforward(model, q, qd, dq, dqd, qdd, dqdd)[1][:, 0]
 
 
-def _column_state_action(residuals, dq, dqd):
+def _column_inertial_action(residuals, dq, dqd, dqdd=None):
     """Return inertial-effort columns sharing local derivative preparation.
 
     Args:
-        residuals: Model, configuration, velocity, and fixed acceleration.
+        residuals: Model, configuration, velocity, and acceleration.
         dq: Configuration directions, shape ``(nq, k)``.
         dqd: Velocity directions, shape ``(nv, k)``.
+        dqdd: Optional acceleration directions, shape ``(nv, k)``.
 
     Returns:
         Effort directions, shape ``(nv, k)``.
     """
     model, q, qd, qdd = residuals
-    return inertial_force_directions(model, q, qd, qdd, dq, dqd)
+    return inertial_force_with_directions(model, q, qd, qdd, dq, dqd, dqdd)[1]
 
 
 def inertial_state_directions(model, q, qd, qdd, dq, dqd):
@@ -656,8 +687,8 @@ def inertial_state_directions(model, q, qd, qdd, dq, dqd):
         derivative blocks. Transposed actions follow the same batching policy.
     """
     return linear_action(
-        _scalar_state_action,
-        _column_state_action,
+        _scalar_inertial_action,
+        _column_inertial_action,
         (model, q, qd, qdd),
         (dq, dqd),
         qd.size,

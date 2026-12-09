@@ -345,12 +345,12 @@ def inverse_dynamics_jvp(
         tangents: Corresponding directions; inactive leaves are ``None``.
         terms_action: Composition returning primal and directional ``(M, Cqd, G)``.
         inertial_state_action: Optional ``(q, qd, a, dq, dqd)`` action for contracted inertial effort.
-        inertial_effort_action: Optional fused ``(q, qd, a, dq, dqd, da)``
+        inertial_effort_action: Optional ``(q, qd, a, dq, dqd, da)``
             recurrence returning inertial effort and its direction without a mass matrix.
 
     Returns:
         Required effort and its direction, each of shape ``(num_velocities,)``.
-        Fused recurrences apply acceleration directions without forming inertia.
+        Inertial recurrences apply acceleration directions without forming inertia.
     """
     robot, q, qd, acceleration = primals
     drobot, dq, dqd, da = tangents

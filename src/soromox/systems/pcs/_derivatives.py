@@ -40,19 +40,14 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
         forward: Whether the request is forward dynamics.
 
     Returns:
-        Primal output and its direction. Supported state requests use the
-        analytical recurrence on every device.
+        Primal output and its direction, with analytical actions for supported
+        state inputs and AD for model-parameter directions.
     """
     robot = primals[0]
     parameter_active = has_tangent(tangents[0])
-    state_active = (
-        tangents[2] is not None
-        if forward
-        else (tangents[1] is not None or tangents[2] is not None)
-    )
     if parameter_active or not robot._supports_analytical_inertia():
         return compose(primals, tangents)
-    if not forward and (robot.floating_base or robot._has_custom_inertia):
+    if not forward:
         return compose(
             primals,
             tangents,
@@ -60,7 +55,7 @@ def _select_rule(compose: Callable, primals: tuple, tangents: tuple, *, forward:
                 _inertia_derivatives.inertial_force_pushforward, robot
             ),
         )
-    if state_active:
+    if tangents[2] is not None:
         return compose(
             primals,
             tangents,

@@ -5645,8 +5645,9 @@ class PCS(SoftRobot):
             dqd: Velocity direction, shape ``(nv,)``.
 
         Returns:
-            Paired body operators and directions, global velocity indices,
-            and weighted spatial inertias for the shared forward/backward scan.
+            Inverse adjoints, body pose variations, and paired motion operators
+            and directions; global velocity indices and weighted spatial
+            inertias for the shared forward/backward scan.
         """
         omega, basis, indices, inertias = self._inertial_motion_nodes(q)
         q_indices = indices + self.num_base_coordinates - self.num_base_velocities

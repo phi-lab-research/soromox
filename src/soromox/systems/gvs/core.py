@@ -6028,8 +6028,9 @@ class GVS(SoftRobot):
             xi_ref_Z2: Reference strain at the second station, shape ``(6,)``.
 
         Returns:
-            Inverse adjoint, subspace, local twist, and convective acceleration,
-            each paired with its direction, as in the local kinematics helper.
+            Inverse adjoint and body pose variation, followed by subspace,
+            local velocity, and convective acceleration paired with their
+            directions, as in the local kinematics helper.
         """
         B_Z1, B_Z2 = self._scaled_link_basis_pair(length, B_Z1, B_Z2)
         xi_Z1 = B_Z1 @ q_i + xi_ref_Z1
@@ -6070,7 +6071,8 @@ class GVS(SoftRobot):
             dqd: Velocity direction, shape ``(num_velocities,)``.
 
         Returns:
-            Eight stacked operator arrays, node coordinate indices of shape
+            Stacked inverse adjoints, body pose variations, and paired local
+            motion operators/directions; node coordinate indices of shape
             ``(nodes, max_dof)``, and distributed/tip spatial inertias. Nodes
             follow the joint/cell traversal used by the primal dynamics.
         """

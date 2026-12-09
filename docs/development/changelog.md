@@ -66,6 +66,9 @@ Describe the delta from the last release, not intermediate development changes.
   derivatives and node forces are evaluated in batches around the serial sweeps.
   GVS and floating-base/custom-inertia PCS forward rules select scalar inertia
   actions for individual JVPs/VJPs and share column assembly for full Jacobians.
+  Inverse rules share this dispatch for all supported PCS/GVS inertia. Scalar
+  recurrences use body pose variations and combine gravity with acceleration
+  during the motion sweep.
   Kinetic-energy values and velocity derivatives share the
   efficient `inertia_matrix` computation for PCS, PlanarPCS, and GVS.
 

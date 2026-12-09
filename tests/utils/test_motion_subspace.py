@@ -150,7 +150,9 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
     values, tangents = jax.jvp(body_motion, (q, qd), (a, velocity_direction))
     for result, reference_value in zip(actual[::2], values, strict=True):
         assert_allclose(result, reference_value, rtol=1e-8, atol=2e-10)
-    for result, reference_value in zip(actual[1::2], tangents, strict=True):
+    transport_direction = -se3.small_adjoint(actual[1]) @ actual[0]
+    actual_tangents = (transport_direction, *actual[3::2])
+    for result, reference_value in zip(actual_tangents, tangents, strict=True):
         assert_allclose(result, reference_value, rtol=1e-8, atol=2e-10)
     jax.clear_caches()
 

@@ -404,7 +404,8 @@ def test_pcs_analytical_selection_is_device_independent(forward, monkeypatch):
     )
 
     def compose(primals, tangents, **kwargs):
-        assert kwargs.get("inertial_state_action") is not None
+        action = "inertial_state_action" if forward else "inertial_effort_action"
+        assert kwargs.get(action) is not None
         return True
 
     assert _derivatives._select_rule(compose, primals, tangents, forward=forward)
@@ -499,8 +500,9 @@ def test_inverse_mixed_parameter_state_and_acceleration_directions(family, monke
     ],
 )
 @pytest.mark.parametrize("matrices", [False, True])
-def test_forward_inertia_dispatch_separates_products_and_matrices(
-    family, kind, matrices, monkeypatch
+@pytest.mark.parametrize("operation", ["forward", "inverse"])
+def test_inertia_dispatch_separates_products_and_matrices(
+    family, kind, matrices, operation, monkeypatch
 ):
     """Products use the scalar recurrence; both Jacobian transforms use columns."""
     from soromox.systems import _inertia_derivatives
@@ -513,13 +515,16 @@ def test_forward_inertia_dispatch_separates_products_and_matrices(
     state = model.pack_state(q, qd)
 
     def f(y):
-        return model.forward_dynamics(0.0, y)
+        if operation == "forward":
+            return model.forward_dynamics(0.0, y)
+        q, qd, _ = model.split_state(y)
+        return model.inverse_dynamics(q, qd, 0.2 * qd)
 
     def query(y):
         if matrices:
             return jax.jacfwd(f)(y), jax.jacrev(f)(y)
         return jax.jvp(f, (y,), (jnp.cos(y) * 0.03,)), jax.vjp(f, y)[1](
-            jnp.sin(y) + 0.1
+            jnp.full_like(f(y), 0.1)
         )
 
     with custom_jvp_mode(False):
@@ -531,7 +536,7 @@ def test_forward_inertia_dispatch_separates_products_and_matrices(
 
     monkeypatch.setattr(
         _inertia_derivatives,
-        "_scalar_state_action" if matrices else "_column_state_action",
+        "_scalar_inertial_action" if matrices else "_column_inertial_action",
         forbidden,
     )
     with custom_jvp_mode(True):
@@ -544,7 +549,8 @@ def test_forward_inertia_dispatch_separates_products_and_matrices(
 
 
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
-def test_floating_direction_dispatch_float32(family):
+@pytest.mark.parametrize("operation", ["forward", "inverse"])
+def test_floating_direction_dispatch_float32(family, operation):
     """Preserve float32 products and full matrices through the primitive boundary."""
     import equinox as eqx
 
@@ -563,12 +569,15 @@ def test_floating_direction_dispatch_float32(family):
     y = model.pack_state(q, qd)
 
     def f(y):
-        return model.forward_dynamics(0.0, y)
+        if operation == "forward":
+            return model.forward_dynamics(0.0, y)
+        q, qd, _ = model.split_state(y)
+        return model.inverse_dynamics(q, qd, 0.2 * qd)
 
     def evaluate(y):
         return (
             jax.jvp(f, (y,), (jnp.cos(y) * 0.03,)),
-            jax.vjp(f, y)[1](jnp.sin(y) + 0.1),
+            jax.vjp(f, y)[1](jnp.full_like(f(y), 0.1)),
             jax.jacfwd(f)(y),
             jax.jacrev(f)(y),
         )
@@ -590,18 +599,24 @@ def test_floating_direction_dispatch_float32(family):
 
 
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
-def test_floating_state_batches_and_forward_hessian_vectors(family):
+@pytest.mark.parametrize("operation", ["forward", "inverse"])
+def test_floating_state_batches_and_hessian_vectors(family, operation):
     """Compose the inertia primitive with state batches and higher derivatives."""
     model = _model(family, "floating")
     q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
     q = q.at[:4].set(jnp.array([0.2, -0.1, 0.3, 1.1]))
     qd = jnp.linspace(-0.03, 0.04, model.num_velocities)
     y = model.pack_state(q, qd)
-    weights = jnp.linspace(-0.02, 0.03, y.size)
+    weights = jnp.linspace(
+        -0.02, 0.03, y.size if operation == "forward" else model.num_velocities
+    )
     direction = jnp.cos(y) * 0.01
 
     def f(y):
-        return model.forward_dynamics(0.0, y)
+        if operation == "forward":
+            return model.forward_dynamics(0.0, y)
+        q, qd, _ = model.split_state(y)
+        return model.inverse_dynamics(q, qd, 0.2 * qd)
 
     def query(y):
         matrices = jax.vmap(jax.jacfwd(f))(jnp.stack((y, y + direction)))
