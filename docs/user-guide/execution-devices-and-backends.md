@@ -1,12 +1,11 @@
 # Execution Devices and Backends
 
-SoRoMoX execution separates device placement, execution backend, and the forward-dynamics solver:
+SoRoMoX execution is governed by two connected but separate choices:
 
 | Layer | Choices | Controls |
 |---|---|---|
 | **Device** | CPU or GPU | Where arrays and compiled computations run; selected through the JAX installation, runtime configuration, and array placement |
 | **Backend** | `"auto"`, `"jax"`, or `"warp"` | Which implementation supported system methods use on that device |
-| **Dynamics solver** | `"auto"`, `"dense"`, or `"spatial"` | How forward dynamics solves for generalized accelerations |
 
 The backend setting does not select a device or transfer arrays between devices.
 For most applications, configure JAX for the intended CPU or GPU and leave
@@ -95,45 +94,6 @@ table below gives the complete family-level distinction.
     Choose the model backend during construction. It is part of the model's
     compiled structure, so changing it creates a different compilation rather
     than a runtime branch inside every dynamics call.
-
-## Choosing a forward-dynamics solver
-
-Set `dynamics_solver` when constructing PCS or GVS, or use
-`robot.with_dynamics_solver(...)` to obtain a copy with another static choice:
-
-```python
-from soromox.systems import PCS
-
-# `links` is a sequence of LinkSpec objects.
-robot = PCS.from_links(links, backend="jax", dynamics_solver="auto")
-dense_robot = robot.with_dynamics_solver("dense")
-spatial_robot = robot.with_dynamics_solver("spatial")
-
-# The setting also governs JVP/VJP, jacfwd/jacrev, and explicit Jacobian APIs.
-ydot = spatial_robot.forward_dynamics(t, y, (u,))
-A = spatial_robot.forward_dynamics_state_jacobian(t, y, (u,))
-```
-
-| Solver | Behavior |
-|---|---|
-| `"auto"` | Preserves current routing: supported PCS and GVS use spatial block elimination on CPU with the JAX/auto backend, and dense dynamics on accelerators. Other model layouts and an explicit Warp backend retain the dense path. |
-| `"dense"` | Explicitly assembles and solves the generalized inertia system on either device. The backend still controls supported term assembly. |
-| `"spatial"` | Explicitly uses the JAX spatial solver on CPU or GPU for supported PCS and GVS layouts. An unsupported model or an explicit `backend="warp"` request raises `ValueError`. |
-
-The solver is part of the model's static compilation configuration. Changing it
-creates a new compilation and does not mutate the original model. Parameter
-updates preserve the selection. There is no segment-count crossover in `auto`.
-The spatial implementation currently supports the concrete PCS and GVS classes;
-other families and subclasses retain their existing automatic dense fallback.
-
-Solver selection is independent of `custom_jvp_enabled`. Ordinary AD
-differentiates the chosen JAX solver. When custom derivatives are enabled,
-supported state actions use the same solver, while model-parameter directions
-retain their AD fallback through that solver. Differentiating an automatic or
-explicit Warp forward path continues to use JAX. An explicitly incompatible
-spatial/Warp combination is rejected in both primal and differentiated calls.
-This option does not change `dynamics_terms`, inverse dynamics, device placement,
-or the time integrator used for a rollout.
 
 ## Choosing a device and backend for performance
 

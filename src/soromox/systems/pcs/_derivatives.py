@@ -7,7 +7,7 @@ from functools import partial
 
 from jax import Array
 
-from soromox.execution.solvers import dispatch_dynamics_solver
+from soromox.execution.solvers import dispatch_inertia_solver
 from soromox.systems import _dynamics, _inertia_derivatives
 from soromox.systems._dynamics import has_tangent
 from soromox.systems.pcs import _spatial
@@ -82,7 +82,7 @@ def forward_dynamics_jvp(
         Packed state derivative and its direction.
     """
     if primals[0]._supports_analytical_inertia():
-        return dispatch_dynamics_solver(
+        return dispatch_inertia_solver(
             primals[0],
             spatial=lambda: _spatial.jvp(primals, tangents),
             dense=lambda: _select_rule(

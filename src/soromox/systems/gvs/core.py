@@ -22,9 +22,9 @@ from soromox.execution import (
     GVS_ACTUATION,
     GVS_DYNAMICS,
     GVS_KINEMATICS,
-    DynamicsSolver,
     ExecutionBackend,
     GVSBackendParams,
+    InertiaSolver,
     default_gvs_block_dim,
     dispatch_actuation_force,
     dispatch_actuation_matrix,
@@ -311,7 +311,7 @@ class GVS(SoftRobot):
         backend_params: GVSBackendParams | None = None,
         base_pose: Array | None = None,
         floating_base: bool = False,
-        dynamics_solver: DynamicsSolver = "auto",
+        inertia_solver: InertiaSolver = "auto",
         **kwargs: Any,
     ) -> None:
         """Initialize a GVS robot from typed parameters and static structure.
@@ -333,13 +333,18 @@ class GVS(SoftRobot):
                 arithmetic, but add compiled branches and can increase JAX
                 compilation time. The default is 4; a value of 1 uses one
                 full-width reduction branch.
-            dynamics_solver: Forward solver: auto, dense, or spatial. This
-                static setting also applies to derivatives and explicit Jacobians.
+            inertia_solver: Static implementation of the inertia equation within
+                forward dynamics. ``"auto"`` uses spatial block elimination on
+                CPU with JAX/auto and dense factorization on accelerators or with
+                explicit Warp. ``"dense"`` forces the dense inertia solve;
+                ``"spatial"`` forces JAX spatial elimination on CPU or GPU.
+                Applies to forward evaluation and its derivatives. See
+                ``with_inertia_solver`` for supported combinations.
             backend: Preferred execution backend for accelerated GVS methods.
                 ``"auto"`` selects Warp on GPU and JAX on CPU. Currently the
                 Warp implementation covers supported kinematics and dynamics
                 operations. Transformations that request derivatives always
-                use JAX.
+                use JAX. JAX array placement selects the device.
             backend_params: Optional tuning parameters for accelerated GVS
                 execution. The default block size is selected from the model's
                 active coordinate count.
@@ -374,7 +379,7 @@ class GVS(SoftRobot):
         super().__init__(
             base_pose=resolved_base_pose,
             floating_base=floating_base,
-            dynamics_solver=dynamics_solver,
+            inertia_solver=inertia_solver,
             **kwargs,
         )
         self.params = params
@@ -486,7 +491,9 @@ class GVS(SoftRobot):
                 compiled branches for less zero-padded arithmetic. The default
                 is 4; a value of 1 uses one full-width reduction branch.
             **kwargs: Additional keyword arguments forwarded to the GVS
-                constructor, such as actuators or passive elements.
+                constructor, including ``inertia_solver``, ``backend``, actuators,
+                or passive elements. See ``with_inertia_solver``
+                for solver choices and device routing.
 
         Returns:
             A fully initialized GVS model.

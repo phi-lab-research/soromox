@@ -24,8 +24,8 @@ from soromox.execution import (
     PCS_ACTUATION,
     PCS_DYNAMICS,
     PCS_KINEMATICS,
-    DynamicsSolver,
     ExecutionBackend,
+    InertiaSolver,
     PCSBackendParams,
     dispatch_actuation_force,
     dispatch_actuation_matrix,
@@ -314,7 +314,9 @@ class PCS(SoftRobot):
             base_pose: Optional base translation and unit quaternion with shape
                 ``(7,)``.
             **kwargs: Additional keyword arguments forwarded to the PCS
-                constructor, such as actuators or passive elements.
+                constructor, including ``inertia_solver``, ``backend``, actuators,
+                or passive elements. See ``with_inertia_solver``
+                for solver choices and device routing.
 
         Returns:
             A fully initialized spatial PCS model.
@@ -342,7 +344,7 @@ class PCS(SoftRobot):
         backend_params: PCSBackendParams | None = None,
         base_pose: Array | None = None,
         floating_base: bool = False,
-        dynamics_solver: DynamicsSolver = "auto",
+        inertia_solver: InertiaSolver = "auto",
         **kwargs: Any,
     ):
         """Initialize a spatial PCS model from typed parameters.
@@ -355,9 +357,18 @@ class PCS(SoftRobot):
                 model.
             passive_elements: Optional passive element or tuple of passive
                 elements. Pass ``None`` or an empty tuple to disable them.
-            dynamics_solver: Forward solver: auto, dense, or spatial. This
-                static setting also applies to derivatives and explicit Jacobians.
+            inertia_solver: Static implementation of the inertia equation within
+                forward dynamics. ``"auto"`` uses spatial block elimination on
+                CPU with JAX/auto and dense factorization on accelerators or with
+                explicit Warp. ``"dense"`` forces the dense inertia solve;
+                ``"spatial"`` forces JAX spatial elimination on CPU or GPU.
+                Applies to forward evaluation and its derivatives. See
+                ``with_inertia_solver`` for supported combinations.
             backend: Preferred execution backend for accelerated methods.
+                ``"auto"`` uses Warp for supported GPU operations and JAX
+                otherwise; ``"jax"`` selects JAX; ``"warp"`` requires supported
+                Warp execution. JAX array placement selects the device, and
+                derivative transformations use JAX.
             backend_params: Optional tuning parameters for accelerated PCS
                 execution. Defaults to a 192-thread persistent Warp block.
             **kwargs: Additional keyword arguments forwarded to
@@ -380,7 +391,7 @@ class PCS(SoftRobot):
         super().__init__(
             base_pose=resolved_base_pose,
             floating_base=floating_base,
-            dynamics_solver=dynamics_solver,
+            inertia_solver=inertia_solver,
             **kwargs,
         )
         if structure is None:

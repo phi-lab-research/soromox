@@ -402,7 +402,7 @@ def test_floating_pcs_squared_loss_hessian_matches_high_precision(analytical):
     """
     from soromox import custom_jvp_mode
 
-    model = make_model("pcs", True).with_dynamics_solver("spatial")
+    model = make_model("pcs", True).with_inertia_solver("spatial")
     q = model.normalize_configuration(
         jnp.concatenate(
             (

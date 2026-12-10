@@ -158,25 +158,6 @@ an accuracy guarantee.
 Kinetic rules use inertia and convective-force actions. Potential/total energies
 compose their contributions. Parameter and floating-base requests use joint AD.
 
-## Forward-dynamics solver selection
-
-`dynamics_solver="auto"` preserves the existing device routing. For a controlled
-comparison, use `robot.with_dynamics_solver("dense")` or
-`robot.with_dynamics_solver("spatial")`. The choice applies to both ordinary AD
-and custom derivatives, including explicit dynamics Jacobian methods.
-Model-parameter directions retain AD through the selected solver. The solver
-choice and `custom_jvp_enabled` are independent static settings.
-
-PCS spatial dynamics share the exponential and tangent-map calculations during
-motion preparation. Floating-base inertia solves use body coordinates internally
-and return accelerations in the usual world-frame coordinates. In custom mode,
-base-quaternion directions differentiate the body-frame bias with AD and the
-rotation maps analytically, reusing the inertia factors. This avoids cancellation
-of large rotation-dependent terms. Other state directions retain the analytical
-recurrence, and parameter directions retain their existing AD fallback. See
-[forward-dynamics solvers](execution-devices-and-backends.md#choosing-a-forward-dynamics-solver)
-for supported models and backend combinations.
-
 ## Examples
 
 The snippets assume valid `q`, velocity `qd`, state `y = robot.pack_state(q, qd)`,

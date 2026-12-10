@@ -61,10 +61,10 @@ from soromox.execution.types import (
     DynamicsCapabilities,
     DynamicsEvaluator,
     DynamicsModel,
-    DynamicsSolver,
     DynamicsTerms,
     ExecutionBackend,
     ForwardDynamicsModel,
+    InertiaSolver,
     KinematicsCapabilities,
     KinematicsEvaluator,
     KinematicsModel,
@@ -74,7 +74,7 @@ from soromox.execution.types import (
 )
 
 __all__ = [
-    "DynamicsSolver",
+    "InertiaSolver",
     "select_execution_backend",
     "AbscissaBatchedKinematicsEvaluator",
     "ActuationCapabilities",

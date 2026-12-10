@@ -1,18 +1,18 @@
-"""Static forward-dynamics solver policy, independent of derivative mode."""
+"""Static inertia-solver policy for forward dynamics and derivatives."""
 
 from collections.abc import Callable
 from typing import Any
 
 import jax
 
-from soromox.execution.types import DynamicsSolver, ExecutionBackend
+from soromox.execution.types import ExecutionBackend, InertiaSolver
 
 
-def validate_dynamics_solver(solver: DynamicsSolver) -> DynamicsSolver:
+def validate_inertia_solver(solver: InertiaSolver) -> InertiaSolver:
     """Validate a static solver name.
 
     Args:
-        solver: Requested forward-dynamics solver.
+        solver: Requested inertia solver.
 
     Returns:
         The validated solver name.
@@ -21,11 +21,11 @@ def validate_dynamics_solver(solver: DynamicsSolver) -> DynamicsSolver:
         ValueError: The name is not auto, dense, or spatial.
     """
     if not isinstance(solver, str) or solver not in ("auto", "dense", "spatial"):
-        raise ValueError("dynamics_solver must be 'auto', 'dense', or 'spatial'.")
+        raise ValueError("inertia_solver must be 'auto', 'dense', or 'spatial'.")
     return solver
 
 
-def select_dynamics_solver(model, *, backend: ExecutionBackend | None = None):
+def select_inertia_solver(model, *, backend: ExecutionBackend | None = None):
     """Resolve static capabilities while retaining device-dependent auto routing.
 
     Args:
@@ -40,18 +40,18 @@ def select_dynamics_solver(model, *, backend: ExecutionBackend | None = None):
         ValueError: Spatial was explicitly requested for an unsupported model
             or with the forward-only Warp backend.
     """
-    choice = validate_dynamics_solver(getattr(model, "dynamics_solver", "auto"))
+    choice = validate_inertia_solver(getattr(model, "inertia_solver", "auto"))
     requested = getattr(model, "backend", "jax") if backend is None else backend
     capability = getattr(model, "_supports_spatial_solver", None)
     supported = capability is not None and capability()
     if choice == "spatial":
         if not supported:
             raise ValueError(
-                f"Spatial dynamics solver is unsupported for {type(model).__name__}."
+                f"Spatial inertia solver is unsupported for {type(model).__name__}."
             )
         if requested not in ("auto", "jax"):
             raise ValueError(
-                "The spatial dynamics solver requires backend='jax' or 'auto'."
+                "The spatial inertia solver requires backend='jax' or 'auto'."
             )
         return "spatial"
     if choice == "dense" or not supported or requested not in ("auto", "jax"):
@@ -59,7 +59,7 @@ def select_dynamics_solver(model, *, backend: ExecutionBackend | None = None):
     return "auto"
 
 
-def dispatch_dynamics_solver(
+def dispatch_inertia_solver(
     model,
     dense: Callable,
     spatial: Callable,
@@ -78,7 +78,7 @@ def dispatch_dynamics_solver(
     Returns:
         The selected implementation's output pytree.
     """
-    choice = select_dynamics_solver(model, backend=backend)
+    choice = select_inertia_solver(model, backend=backend)
     if choice == "dense":
         return dense(*args)
     if choice == "spatial":

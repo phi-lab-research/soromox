@@ -5,9 +5,9 @@ import jax.numpy as jnp
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
 
-from soromox import DynamicsSolver, custom_jvp_mode
-from soromox.execution import DynamicsSolver as ExecutionDynamicsSolver
-from soromox.execution.solvers import dispatch_dynamics_solver
+from soromox import InertiaSolver, custom_jvp_mode
+from soromox.execution import InertiaSolver as ExecutionInertiaSolver
+from soromox.execution.solvers import dispatch_inertia_solver
 from soromox.execution.transforms import _assemble_dense_forward_dynamics
 from soromox.systems import (
     GVS,
@@ -48,7 +48,7 @@ def model(family, solver="auto", *, backend="jax", floating=False):
             structure=PCSStructure(num_gauss_points=5),
             backend=backend,
             floating_base=floating,
-            dynamics_solver=solver,
+            inertia_solver=solver,
         )
     return GVS.from_segments(
         [
@@ -65,7 +65,7 @@ def model(family, solver="auto", *, backend="jax", floating=False):
         ],
         backend=backend,
         floating_base=floating,
-        dynamics_solver=solver,
+        inertia_solver=solver,
     )
 
 
@@ -80,8 +80,8 @@ def inputs(m):
 
 def reference(m, y, u, force):
     """Call a named primal implementation without automatic routing."""
-    spatial = m.dynamics_solver == "spatial" or (
-        m.dynamics_solver == "auto" and jax.default_backend() == "cpu"
+    spatial = m.inertia_solver == "spatial" or (
+        m.inertia_solver == "auto" and jax.default_backend() == "cpu"
     )
     if spatial:
         return m._spatial_forward_dynamics(0.0, y, (u, force))
@@ -183,7 +183,7 @@ def test_parameter_fallback_and_rollout_gradient(family, solver):
     for got, want in zip(actual, expected, strict=True):
         assert_allclose(got, want, rtol=1e-7, atol=2e-5)
     assert (
-        m.update_link_params(density=m.params.link.density * 1.1).dynamics_solver
+        m.update_link_params(density=m.params.link.density * 1.1).inertia_solver
         == solver
     )
 
@@ -216,19 +216,19 @@ def test_explicit_choice_does_not_trace_other_primal(monkeypatch, family, solver
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
 def test_static_selection_errors_and_capability_independence(monkeypatch, family):
     """Validate settings without tying solver support to analytical AD support."""
-    assert DynamicsSolver is ExecutionDynamicsSolver
+    assert InertiaSolver is ExecutionInertiaSolver
     m = model(family)
-    assert m.dynamics_solver == "auto"
-    changed = m.with_dynamics_solver("dense")
-    assert m.dynamics_solver == "auto" and changed.dynamics_solver == "dense"
+    assert m.inertia_solver == "auto"
+    changed = m.with_inertia_solver("dense")
+    assert m.inertia_solver == "auto" and changed.inertia_solver == "dense"
     for invalid in (None, "bad", 1):
-        with pytest.raises(ValueError, match="dynamics_solver"):
+        with pytest.raises(ValueError, match="inertia_solver"):
             model(family, invalid)
-        with pytest.raises(ValueError, match="dynamics_solver"):
-            m.with_dynamics_solver(invalid)
+        with pytest.raises(ValueError, match="inertia_solver"):
+            m.with_inertia_solver(invalid)
     with pytest.raises(ValueError, match="backend"):
         model(family, "spatial", backend="warp")
-    spatial = m.with_dynamics_solver("spatial")
+    spatial = m.with_inertia_solver("spatial")
     y, u, force = inputs(spatial)
     with pytest.raises(ValueError, match="backend"):
         spatial.forward_dynamics(0.0, y, (u, force), backend="warp")
@@ -247,7 +247,7 @@ def test_auto_device_policy_and_unsupported_subclass(family):
     """Auto uses spatial on CPU and dense elsewhere; subclasses stay dense."""
     m = model(family)
     actual = jax.jit(
-        lambda x: dispatch_dynamics_solver(m, lambda x: x + 1, lambda x: x + 2, x)
+        lambda x: dispatch_inertia_solver(m, lambda x: x + 1, lambda x: x + 2, x)
     )(jnp.array(0.0))
     assert_array_equal(actual, 2.0 if jax.default_backend() == "cpu" else 1.0)
     cls = type(m)
@@ -262,12 +262,12 @@ def test_auto_device_policy_and_unsupported_subclass(family):
     )
     assert not subclass._supports_spatial_solver()
     with pytest.raises(ValueError, match="unsupported"):
-        subclass.with_dynamics_solver("spatial")
+        subclass.with_inertia_solver("spatial")
     y, u, force = inputs(subclass)
     with custom_jvp_mode(True):
         assert_allclose(
             jax.jit(lambda yy: subclass.forward_dynamics(0.0, yy, (u, force)))(y),
-            reference(subclass.with_dynamics_solver("dense"), y, u, force),
+            reference(subclass.with_inertia_solver("dense"), y, u, force),
             rtol=1e-7,
             atol=2e-5,
         )
@@ -284,7 +284,7 @@ def test_planar_pcs_preserves_dense_fallback():
         reference_strain=[0.0, 1.0, 0.0],
     )
     m = PlanarPCS.from_links([link], backend="jax")
-    dense = m.with_dynamics_solver("dense")
+    dense = m.with_inertia_solver("dense")
     y, u, force = inputs(m)
     with custom_jvp_mode(True):
         for candidate in (m, dense):
@@ -298,6 +298,6 @@ def test_planar_pcs_preserves_dense_fallback():
             expected = jax.jit(jax.jacfwd(lambda yy: reference(dense, yy, u, force)))(y)
             assert_allclose(actual, expected, rtol=1e-7, atol=2e-5)
     with pytest.raises(ValueError, match="unsupported"):
-        m.with_dynamics_solver("spatial")
+        m.with_inertia_solver("spatial")
     with pytest.raises(ValueError, match="unsupported"):
-        PlanarPCS.from_links([link], dynamics_solver="spatial")
+        PlanarPCS.from_links([link], inertia_solver="spatial")

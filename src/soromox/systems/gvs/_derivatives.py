@@ -6,7 +6,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
-from soromox.execution.solvers import dispatch_dynamics_solver
+from soromox.execution.solvers import dispatch_inertia_solver
 from soromox.systems import _dynamics, _inertia_derivatives
 from soromox.systems.gvs import _dynamics as spatial
 from soromox.utils._linear_action import linear_action
@@ -245,7 +245,7 @@ def forward_dynamics_jvp(
             q, qd, _ = primals[0].split_state(primals[2])
             dq, dqd, _ = primals[0].split_state(tangents[2])
             prepared = _prepare_forward_motion(primals[0], q, qd, dq, dqd)
-        return dispatch_dynamics_solver(
+        return dispatch_inertia_solver(
             primals[0],
             spatial=lambda: _spatial_forward_jvp(primals, tangents, prepared),
             dense=lambda: _dense_forward_jvp(primals, tangents, prepared),

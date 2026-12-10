@@ -866,9 +866,8 @@ def _exp_with_left_jacobian_and_directional_derivative(
     r"""Evaluate ``exp(xi)``, ``J_l(xi)``, and ``D J_l(xi)[xid]`` together.
 
     This private execution kernel exploits the block structure of
-    ``ad_xi`` and the ``so(3)`` minimal polynomial. PCS and GVS spatial
-    recurrences use it to share intermediate calculations for these three
-    operators.
+    ``ad_xi`` and the ``so(3)`` minimal polynomial to share intermediate
+    calculations for these three operators.
 
     Separate thresholds preserve the caller's numerical policies for the
     group exponential and left Jacobian.

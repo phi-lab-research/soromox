@@ -11,7 +11,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from soromox.autodiff import custom_jvp_enabled
-from soromox.execution.solvers import dispatch_dynamics_solver, select_dynamics_solver
+from soromox.execution.solvers import dispatch_inertia_solver, select_inertia_solver
 from soromox.execution.types import (
     AbscissaBatchedKinematicsEvaluator,
     ActuationForceEvaluator,
@@ -1109,7 +1109,7 @@ def _evaluate_forward_dynamics_jvp(
             _backend_tangent,
             capabilities_tangent,
         ) = tangents
-    select_dynamics_solver(model, backend=_backend)
+    select_inertia_solver(model, backend=_backend)
     analytical_jvp = getattr(model, "_analytical_forward_dynamics_jvp", None)
     if custom_jvp_enabled() and analytical_jvp is not None:
         result = analytical_jvp(
@@ -1155,7 +1155,7 @@ def _assemble_forward_dynamics(model, t, y, actuation_args, *, backend, capabili
     Returns:
         Packed state derivative with the same shape as y.
     """
-    return dispatch_dynamics_solver(
+    return dispatch_inertia_solver(
         model,
         lambda state: _assemble_dense_forward_dynamics(
             model, t, state, actuation_args, backend=backend, capabilities=capabilities
