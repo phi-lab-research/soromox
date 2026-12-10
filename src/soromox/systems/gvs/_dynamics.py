@@ -195,6 +195,22 @@ def _prepare(model: GVS, q: Array, qd: Array):
     )
 
 
+def _body_inertia_actions(inertia, jacobian, velocity, bias, gravity):
+    """Return mass-Jacobian, convective, and gravity wrench columns at one node."""
+    momentum = spatial_mass_action(inertia, velocity)
+    force = spatial_mass_action(inertia, bias) + se3.coadjoint_action(
+        velocity, momentum
+    )
+    return jnp.concatenate(
+        (
+            spatial_mass_action(inertia, jacobian),
+            force[:, None],
+            -spatial_mass_action(inertia, gravity)[:, None],
+        ),
+        axis=-1,
+    )
+
+
 def _motion(
     nodes: _Nodes,
     initial,
@@ -255,18 +271,7 @@ def _motion(
             j = (x @ j).at[:, ids].add(s, mode="drop")
         state = j, velocity, bias, gravity
         if inertia_actions:
-            momentum = spatial_mass_action(inertia, velocity)
-            force = spatial_mass_action(inertia, bias) + se3.coadjoint_action(
-                velocity, momentum
-            )
-            own = jnp.concatenate(
-                (
-                    spatial_mass_action(inertia, j),
-                    force[:, None],
-                    -spatial_mass_action(inertia, gravity)[:, None],
-                ),
-                axis=-1,
-            )
+            own = _body_inertia_actions(inertia, j, velocity, bias, gravity)
             return state, own
         return state, state
 
@@ -406,6 +411,22 @@ def _assemble_prepared(model: GVS, nodes: _Nodes, initial):
     Returns:
         Mass matrix (nv, nv), convective force (nv,), and gravity force (nv,).
     """
+    # Dense projection has quadratic per-node cost in the coordinate count.
+    # Keep the recursive assembly for larger models; the measured CPU crossover
+    # lies between 48 and 96 velocities for the representative GVS chains.
+    if not model._uses_linear_strain and model.num_velocities <= 48:
+        # Project all weighted body quantities together. This avoids a backward
+        # scan of small matrix products for general strain fields. The forward
+        # sweep already provides the body Jacobians needed for this contraction.
+        jacobians, velocities, biases, gravity = _motion(nodes, initial)
+        own = jax.vmap(_body_inertia_actions)(
+            nodes.inertias, jacobians, velocities, biases, gravity
+        )
+        dofs = model.num_velocities
+        rows = jacobians.shape[0] * jacobians.shape[1]
+        result = jacobians.reshape(rows, dofs).T @ own.reshape(rows, dofs + 2)
+        return result[:, :-2], result[:, -2], result[:, -1]
+
     # Form each node's inertia actions in the forward sweep; only these are
     # needed by the reverse pass, so intermediate motion histories stay local.
     own = _motion(nodes, initial, inertia_actions=True)

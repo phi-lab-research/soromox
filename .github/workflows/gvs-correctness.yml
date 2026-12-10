@@ -57,6 +57,10 @@ jobs:
             -k 'left_jacobian_rate_action'
           python -m pytest tests/systems/test_gvs.py -q \
             -k 'transformed_dynamics_energy_and_power or sectional_material_and_parameter_updates'
+      - name: Inertial projection values and derivatives
+        run: |
+          python -m pytest tests/systems/test_gvs_derivatives.py -q \
+            -k 'inertial_actions_and_shared_columns or batched_inertial_terms_match_inverse_dynamics or inertial_terms_for_large_general_chain'
       - name: Cached tip values and derivatives
         run: |
           python -m pytest tests/systems/test_gvs.py -q \
@@ -131,7 +135,7 @@ jobs:
           python -m pytest tests/systems/test_gvs.py -q \
             -k 'mixed_chain_jacobians_rates_and_batches or fixed_basis_pose_queries or fixed_basis_tip or boundaries_scaling or lower_precision_coordinates or sum_and_magnus_motion_include_nonlinear_acceleration'
           python -m pytest tests/systems/test_gvs_derivatives.py -q \
-            -k 'local_motion_actions or builtin_dynamics_requires_no_autodiff_transforms'
+            -k 'local_motion_actions or builtin_dynamics_requires_no_autodiff_transforms or inertial_actions_and_shared_columns or batched_inertial_terms_match_inverse_dynamics or inertial_terms_for_large_general_chain'
           python -m pytest tests/lie_algebra/test_se3.py -q \
             -k 'left_jacobian_rate_action'
           python -m pytest tests/systems/test_gvs.py -q \

@@ -666,7 +666,9 @@ def test_local_motion_actions(kind, s):
     )
 
 
-def _parameterized_model(kind="sigmoid", *, floating=False, mixed=False, **components):
+def _parameterized_model(
+    kind="sigmoid", *, floating=False, mixed=False, repeats=1, **components
+):
     """Exercise the normal GVS interface with amplitude and shape coordinates."""
     field = {
         "sigmoid": SigmoidStrainParameterization(components=("kappa_z",)),
@@ -696,7 +698,7 @@ def _parameterized_model(kind="sigmoid", *, floating=False, mixed=False, **compo
             num_gauss_points=count,
         )
 
-    segments = [segment(field, JointSpec.fixed(), 5)]
+    segments = [segment(field, JointSpec.fixed(), 5)] * repeats
     if mixed:
         segments.append(
             segment(
@@ -785,6 +787,16 @@ def test_inertial_actions_and_shared_columns(kind, floating, mixed):
         return gvs_dynamics.inverse_dynamics(model, q, v, a)
 
     expected = jax.jvp(effort, (q, v, a), (dq, dv, dv * 0.4))
+
+    def assembled_effort(q, v, a):
+        mass, bias, gravity = gvs_dynamics.assemble_dynamics_terms(model, q, v)
+        return mass @ a + bias + gravity
+
+    _assert_tree(jax.jvp(assembled_effort, (q, v, a), (dq, dv, dv * 0.4)), expected)
+    _assert_tree(
+        jax.vjp(assembled_effort, q, v, a)[1](v),
+        jax.vjp(effort, q, v, a)[1](v),
+    )
     value, direction = _inertia_derivatives.dynamics_pushforward(
         model, q, v, dq, dv, a, dv * 0.4
     )
@@ -798,6 +810,54 @@ def test_inertial_actions_and_shared_columns(kind, floating, mixed):
         _inertia_derivatives.inertial_force_pullback(model, q, v, a, v),
         expected_pullback,
     )
+    jax.clear_caches()
+
+
+def _terms_from_inverse_dynamics(model, q, qd):
+    """Recover M, Cqd and G through the separate backward force recurrence."""
+    zero = jnp.zeros(model.num_velocities, dtype=q.dtype)
+
+    def effort(acceleration):
+        return gvs_dynamics.inverse_dynamics(model, q, qd, acceleration)
+
+    gravity = gvs_dynamics.inverse_dynamics(model, q, zero, zero)
+    return jax.jacfwd(effort)(zero), effort(zero) - gravity, gravity
+
+
+@pytest.mark.parametrize("kind", ["sigmoid", "gaussian", "sum"])
+def test_batched_inertial_terms_match_inverse_dynamics(kind):
+    model = _parameterized_model(kind, mixed=True)
+    q, qd, dq, dqd = _parameterized_inputs(model, kind)
+    offsets = jnp.linspace(-0.1, 0.1, 32)
+    configurations = q + offsets[:, None] * dq
+    velocities = qd + offsets[:, None] * dqd
+    velocities = velocities.at[-1].set(0)
+    actual = jax.jit(lambda q, v: model.dynamics_terms(q, v))(
+        configurations, velocities
+    )
+    expected = jax.jit(
+        jax.vmap(lambda q, v: _terms_from_inverse_dynamics(model, q, v))
+    )(configurations, velocities)
+    _assert_tree(actual, expected, rtol=2e-9, atol=1e-11)
+    # The packed vmap path used by callers must agree with direct batch inputs.
+    packed = jax.vmap(model.pack_state)(configurations, velocities)
+
+    def query(state):
+        q, v, _ = model.split_state(state)
+        return model.dynamics_terms(q, v)
+
+    _assert_tree(jax.jit(jax.vmap(query))(packed), expected, rtol=2e-9, atol=1e-11)
+    jax.clear_caches()
+
+
+def test_inertial_terms_for_large_general_chain():
+    # Exercise the recursive fallback beyond the dense-projection size limit.
+    model = _parameterized_model(repeats=17)
+    q = jnp.tile(jnp.array([0.45, 2.3, 0.4]), 17)
+    qd = jnp.linspace(-0.12, 0.13, model.num_velocities)
+    actual = jax.jit(lambda q, v: model.dynamics_terms(q, v))(q, qd)
+    expected = jax.jit(lambda q, v: _terms_from_inverse_dynamics(model, q, v))(q, qd)
+    _assert_tree(actual, expected, rtol=2e-9, atol=1e-11)
     jax.clear_caches()
 
 
