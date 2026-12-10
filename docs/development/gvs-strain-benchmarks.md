@@ -33,7 +33,113 @@ preliminary GPU latency runs. The benchmark script is
   comparison below additionally measures nine points. These are small representative layouts;
   the measurements do not establish a bound for all model sizes or quadrature choices.
 
-## JAX CPU cell and material projection (2026-12-10)
+## JAX inertial projection (2026-12-10)
+
+General JAX inertial queries form the mass, velocity-bias, and gravity columns by
+projecting weighted body quantities with their body Jacobians in one contraction.
+The forward sweep already calculates these Jacobians. This removes a backward
+scan of small matrix products from the general assembly. Projection is limited
+to at most 48 velocity coordinates to avoid its quadratic
+per-node arithmetic cost on larger chains. Larger general models and fixed-basis
+models retain their existing recursive assembly; both paths share the same
+body-wrench formulas.
+Inverse dynamics and analytical directional rules retain the backward recurrence,
+providing a separate reference for the changed assembly. Ordinary CPU forward
+dynamics retains its articulated solve. Built-in ordinary mechanics needs no AD transforms.
+
+This section supersedes the inertial timings and invocation-sensitivity findings
+in the earlier cell/material sweep below. Source: `dbf028b266a9c720acb8412a0d64f9cb4376992f`.
+[Raw measurements and validation](benchmarks/gvs-jax-inertial-projection.json)
+include invocation controls, compiler estimates, exact commands, and test summaries.
+Each table entry is one fresh-process median of 500 synchronized warmed evaluations.
+All fields have six coordinates and nine Gauss points per segment; timings are
+milliseconds for the entire query. Ratios are relative to fixed Legendre.
+
+### Current JAX CPU inertial terms, batch 32
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.57076 | 0.28817 (0.50×) | 0.28866 (0.51×) | 0.29215 (0.51×) |
+| 4 | 9 | 1.84922 | 1.41626 (0.77×) | 1.42294 (0.77×) | 1.42974 (0.77×) |
+
+### Invocation controls and tradeoffs
+
+Eight fresh processes cover relative/absolute script paths, the original output
+prefix and source path, reordered queries, and an isolated four-segment query.
+Their four-segment sigmoid medians span **1.40881–1.41626 ms**.
+The paired original-command control measures **1.60827 → 1.41554 ms (12.0% less)**.
+The historical 3.04 ms slowdown did not recur in that baseline replay, so its precise
+low-level cause remains unproven. The new implementation avoids the observed
+regression in these controls; this is not a guarantee against all host timing noise.
+
+Disabling asynchronous CPU dispatch did not materially change the old query.
+A diagnostic single-thread Eigen setting reduced its cost, while explicitly
+expanding small products into elementwise sums made it slower. These experiments
+point to the execution of many small products as an avoidable cost, but do not
+identify an allocator or compiler defect. No global runtime settings are changed.
+The direct projection's estimated batch FLOPs increase from 7.13 to 14.33 million
+while elapsed time decreases: kernel efficiency and dependency structure matter
+more here than the arithmetic count alone. These are XLA estimates, not hardware
+counters; host performance-counter access was unavailable.
+
+The paired fixed-basis four-segment batch query measures **1.85803 → 1.84922 ms**;
+all saved fixed-basis CPU outputs are bitwise identical. One-segment fixed-basis
+batch latency remains sensitive to invocation context despite unchanged algebra;
+this sweep measured 0.56939 → 0.57076 ms, and the final control measured 0.36226 ms
+with identical outputs. Compare fields within the matched table
+rather than mixing timings from different sweeps.
+
+### Larger-chain controls
+
+At eight segments (48 coordinates), the prototype is approximately neutral:
+batch-32 latency is 4.62792 → 4.69173 ms, while single-state latency is
+0.18371 → 0.17887 ms. At sixteen segments (96 coordinates), unrestricted
+projection regresses from 0.47823 to 0.60762 ms for one state and from
+37.30468 to 43.44674 ms for batch 32. The final dispatch therefore keeps the
+recursive assembly above 48 coordinates. The raw `guard-scale` results validate
+that fallback against the original outputs and timings: 0.48724 ms for one state
+and 37.28040 ms for batch 32. A shared 51-coordinate
+inertial-reference test exercises it on CPU and CUDA. The cutoff is conservative
+for these measured layouts, not an assertion of an optimal crossover on every CPU.
+The primary small-model measurements use the same projection path before adding
+this static guard; `guard-*` runs measure the final dispatch.
+
+### Current JAX CPU forward dynamics, one state
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.03980 | 0.04240 (1.07×) | 0.04417 (1.11×) | 0.04852 (1.22×) |
+| 4 | 9 | 0.11050 | 0.12191 (1.10×) | 0.11910 (1.08×) | 0.13535 (1.22×) |
+
+### Current JAX CPU forward dynamics, batch 32
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.50477 | 0.49916 (0.99×) | 0.49370 (0.98×) | 0.50616 (1.00×) |
+| 4 | 9 | 2.41058 | 2.28156 (0.95×) | 2.27836 (0.95×) | 2.29143 (0.95×) |
+
+### Current JAX CPU tip pose, one state
+
+Both paths request only the pose at a closed-over tip abscissa.
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.00834 | 0.01090 (1.31×) | 0.01098 (1.32×) | 0.01906 (2.29×) |
+| 4 | 9 | 0.02822 | 0.02666 (0.94×) | 0.02651 (0.94×) | 0.04473 (1.59×) |
+
+### Current JAX CUDA controls
+
+Four segments; synchronized host-observed latency, including launch/synchronization
+cost. GPU access is asserted. Native Warp kernels retain their existing measurements.
+
+| Operation | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| --- | ---: | ---: | ---: | ---: |
+| Inertial terms, one state | 1.00552 | 0.83893 (0.83×) | 0.85458 (0.85×) | 1.76548 (1.76×) |
+| Inertial terms, batch 32 | 1.14810 | 0.98424 (0.86×) | 0.99879 (0.87×) | 1.92771 (1.68×) |
+| Forward dynamics, one state | 1.15028 | 1.15548 (1.00×) | 1.16056 (1.01×) | 2.30790 (2.01×) |
+| Tip pose, one state | 0.29685 | 0.31792 (1.07×) | 0.31779 (1.07×) | 1.20275 (4.05×) |
+
+## Earlier JAX CPU cell and material projection (2026-12-10)
 
 The remaining CPU cost came from repeated segment-level execution of the same
 SE(3) cell algebra, constructing a full tangent-rate matrix to use only one
@@ -118,7 +224,8 @@ The following are min–max ranges across the same three current-code processes,
 | Mixed | 1 | 0.04722–0.04836 | 0.32831–0.33011 | 0.50556–0.51040 |
 | Mixed | 4 | 0.13329–0.13489 | 1.62698–1.63306 | 2.28333–2.29043 |
 
-The four-segment sigmoid inertial-only query is a remaining limitation: the
+At that revision, the four-segment sigmoid inertial-only query showed the
+following limitation (superseded by the projection controls above): the
 regular sweep measures **3.04 ms**, slower than the frozen reference's **1.91–1.92
 ms**. An unmodified absolute-path invocation measures **1.61 ms**, while the same
 script invoked relatively measures **3.05 ms**. Collecting compiler diagnostics

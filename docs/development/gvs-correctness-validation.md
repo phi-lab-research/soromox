@@ -4,6 +4,37 @@ Configuration-dependent strain parameterizations use the shared GVS system,
 derivative, and native Warp tests. This report records the additional validation
 for PR #280. It complements the [performance report](gvs-strain-benchmarks.md).
 
+## JAX inertial projection
+
+Direct projection passed **51 selected case/device checks (32 CPU, 19 CUDA)**
+in the existing shared GVS tests. CUDA runs explicitly assert a GPU device.
+
+- Three new batch-32 cases cover sigmoid, Gaussian pulse, and composed fields,
+  moving joints, noncanonical fixed-basis children, heterogeneous quadrature,
+  distinct states, and zero velocity. Both direct batch inputs and a packed-state
+  `vmap` agree with the separate inverse-dynamics recurrence for mass, bias, and gravity.
+- A 51-coordinate general chain checks the large-model recursive fallback
+  against inverse dynamics on CPU and CUDA.
+- Five extended inertial-action cases compare the projected `M @ qdd + Cqd + G`
+  and its JVP/VJP to backward inverse dynamics and existing analytical directions.
+  They include a floating base, custom fields, full sectional/tip inertia, and mixed chains.
+- Existing independent continuum integrals, physical identities, coordinate-transform
+  references, degenerate fields, public higher derivatives, custom-field parameter/rollout
+  gradients, and no-AD guards validate the shared mechanics. Native public CUDA routing
+  remains checked for sigmoid, Gaussian pulse, and mixed fields.
+
+The benchmark controls also passed **164 saved-array comparisons**
+with `rtol=3e-8, atol=3e-9`; the paired fixed-basis CPU arrays are bitwise identical.
+One additional mixed-model CUDA acceleration comparison is recorded separately:
+two entries exceed this tolerance, with a maximum relative difference of `7.30e-8`.
+Its mass condition number is `1.51e10`; CPU and CUDA solve backward errors are
+`1.71e-18` and `1.27e-18`. Both satisfy the same mechanical equation to near machine
+precision. No output tolerance was widened to count this as an ordinary array pass.
+[Raw results](benchmarks/gvs-jax-inertial-projection.json) record exact selections,
+counts, timings, references, and invocation controls. The new and extended tests
+are selected by the existing CPU workflow and its opt-in CUDA job. These are
+selected local checks, not a full-repository run or hosted GPU workflow result.
+
 ## JAX cell and material projection
 
 The JAX cell batching, contracted tangent-rate action, and combined material

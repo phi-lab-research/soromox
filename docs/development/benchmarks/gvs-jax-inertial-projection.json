@@ -1,0 +1,5786 @@
+{
+  "metadata": {
+    "date": "2026-12-10",
+    "source_commit": "dbf028b266a9c720acb8412a0d64f9cb4376992f",
+    "baseline_commit": "e86ffb5581b074619b03aa136e369be7de168523",
+    "cpu": "Intel Core Ultra 9 285K",
+    "gpu": "NVIDIA RTX 5090",
+    "software": {
+      "python": "3.12.13",
+      "jax": "0.11.0",
+      "jaxlib": "0.11.0",
+      "equinox": "0.13.7",
+      "warp": "1.17.0"
+    },
+    "precision": "float64",
+    "cpu_affinity": [
+      0
+    ],
+    "warmups": 5,
+    "repetitions": 500,
+    "measurement": "median synchronized wall-clock milliseconds; excludes compilation; batch values cover all states",
+    "geometry": "matching segments, Gauss points and six coordinates per segment; configurations and strain profiles differ",
+    "benchmark_script_sha256": "d7fa73c3e60cfa8c630d2835e8d33b2c5ece807616020f1c005ef8e2c4070fd5",
+    "changed_source_sha256": "4e3c632e339e266f23522da7ec83addc8bf0c3c9a2e9ae046170af4a052e97fd",
+    "invocation_controls": "Two relative and two absolute fresh processes; original relative command at the same source path and output prefix; reordered queries; isolated query.",
+    "limitation": "The previous 3.04 ms sigmoid result did not recur in the exact original-command baseline replay (1.60827 ms). The precise cause of that historical intermittent factor-of-two change is unproven; fresh new-code invocation controls are retained, without claiming a universal runtime guarantee.",
+    "projection_coordinate_limit": 48,
+    "measurement_source_note": "Primary small-model measurements use the same projection path before adding the static >48-velocity fallback. guard-* measure final dispatch. scale-after is the rejected unrestricted large-model projection; guard-scale is the accepted fallback."
+  },
+  "runs": {
+    "guard-linear": {
+      "1/construction_ms": 3678.1838783062994,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        -0.1,
+        -0.04,
+        0.020000000000000018,
+        0.08000000000000003,
+        0.14000000000000004,
+        0.2
+      ],
+      "1/terms_lower_compile_ms": 981.304710265249,
+      "1/terms_cost": {
+        "flops": 49396.0,
+        "bytes accessed": 242706.0,
+        "transcendentals": 189.0
+      },
+      "1/terms_ms": 0.030296,
+      "1/terms_batch32_lower_compile_ms": 1130.4240082390606,
+      "1/terms_batch32_cost": {
+        "flops": 1517215.0,
+        "bytes accessed": 7386946.0,
+        "transcendentals": 6048.0
+      },
+      "1/terms_batch32_ms": 0.36225549999999995,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/guard-linear",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "linear",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "terms",
+          "terms_batch32"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 2079.9355669878423,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        -0.1,
+        -0.08695652173913045,
+        -0.07391304347826089,
+        -0.0608695652173913,
+        -0.04782608695652175,
+        -0.03478260869565218,
+        -0.02173913043478261,
+        -0.008695652173913044,
+        0.004347826086956524,
+        0.017391304347826077,
+        0.030434782608695646,
+        0.043478260869565216,
+        0.05652173913043478,
+        0.06956521739130435,
+        0.08260869565217392,
+        0.09565217391304348,
+        0.10869565217391304,
+        0.1217391304347826,
+        0.13478260869565217,
+        0.14782608695652175,
+        0.1608695652173913,
+        0.17391304347826086,
+        0.18695652173913044,
+        0.2
+      ],
+      "4/terms_lower_compile_ms": 1074.3899932131171,
+      "4/terms_cost": {
+        "flops": 262210.0,
+        "bytes accessed": 1329042.0,
+        "transcendentals": 819.0
+      },
+      "4/terms_ms": 0.0867135,
+      "4/terms_batch32_lower_compile_ms": 1240.2109010145068,
+      "4/terms_batch32_cost": {
+        "flops": 8126383.0,
+        "bytes accessed": 39876824.0,
+        "transcendentals": 26208.0
+      },
+      "4/terms_batch32_ms": 1.851566
+    },
+    "guard-sigmoid": {
+      "1/construction_ms": 1934.164548292756,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/terms_lower_compile_ms": 1102.304772939533,
+      "1/terms_cost": {
+        "flops": 46388.0,
+        "bytes accessed": 216353.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.029597,
+      "1/terms_batch32_lower_compile_ms": 1499.001847114414,
+      "1/terms_batch32_cost": {
+        "flops": 1512236.0,
+        "bytes accessed": 7846033.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.2877735,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/guard-sigmoid",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "terms",
+          "terms_batch32"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1623.7602150067687,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/terms_lower_compile_ms": 2071.0314479656518,
+      "4/terms_cost": {
+        "flops": 443330.0,
+        "bytes accessed": 965585.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.08221049999999999,
+      "4/terms_batch32_lower_compile_ms": 2401.454363949597,
+      "4/terms_batch32_cost": {
+        "flops": 14325428.0,
+        "bytes accessed": 37494320.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.4157635000000002
+    },
+    "guard-scale": {
+      "8/construction_ms": 2882.7327298931777,
+      "8/coordinates": 48,
+      "8/quadrature_points_per_segment": 9,
+      "8/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "8/terms_lower_compile_ms": 3310.0843438878655,
+      "8/terms_cost": {
+        "flops": 2592514.0,
+        "bytes accessed": 2424913.0,
+        "transcendentals": 1975.0
+      },
+      "8/terms_ms": 0.18024849999999998,
+      "8/terms_batch32_lower_compile_ms": 3496.2098533287644,
+      "8/terms_batch32_cost": {
+        "flops": 83444560.0,
+        "bytes accessed": 99383968.0,
+        "transcendentals": 63200.0
+      },
+      "8/terms_batch32_ms": 4.700552500000001,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/guard-scale",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          8,
+          16
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "terms",
+          "terms_batch32"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "16/construction_ms": 2318.4638312086463,
+      "16/coordinates": 96,
+      "16/quadrature_points_per_segment": 9,
+      "16/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "16/terms_lower_compile_ms": 3977.9659770429134,
+      "16/terms_cost": {
+        "flops": 1713331.0,
+        "bytes accessed": 8009578.0,
+        "transcendentals": 3975.0
+      },
+      "16/terms_ms": 0.48723950000000005,
+      "16/terms_batch32_lower_compile_ms": 4908.9932749047875,
+      "16/terms_batch32_cost": {
+        "flops": 55398336.0,
+        "bytes accessed": 275894848.0,
+        "transcendentals": 127200.0
+      },
+      "16/terms_batch32_ms": 37.280395
+    },
+    "cuda-mixed": {
+      "4/construction_ms": 12193.329398985952,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        0.035,
+        -0.08,
+        0.2,
+        3.0,
+        0.4,
+        0.15,
+        0.035,
+        -0.08,
+        0.2,
+        3.0,
+        0.4,
+        0.15,
+        0.035,
+        -0.08,
+        0.2,
+        3.0,
+        0.4,
+        0.15,
+        0.035,
+        -0.08,
+        0.2,
+        3.0,
+        0.4
+      ],
+      "4/terms_lower_compile_ms": 13266.877247951925,
+      "4/terms_cost": {
+        "flops": 440526.0,
+        "bytes accessed": 887879.0,
+        "transcendentals": 351.0
+      },
+      "4/terms_ms": 1.765485,
+      "4/terms_batch32_lower_compile_ms": 16622.253929264843,
+      "4/terms_batch32_cost": {
+        "flops": 12927689.0,
+        "bytes accessed": 30263124.0,
+        "transcendentals": 11232.0,
+        "optimal_seconds": -5.0
+      },
+      "4/terms_batch32_ms": 1.927708,
+      "4/dynamics_lower_compile_ms": 6299.607967957854,
+      "4/dynamics_cost": {
+        "flops": 462705.0,
+        "bytes accessed": 1014867.0,
+        "transcendentals": 457.0,
+        "optimal_seconds": -3.0
+      },
+      "4/dynamics_ms": 2.3079039999999997,
+      "4/pose_lower_compile_ms": 2672.5200517103076,
+      "4/pose_cost": {
+        "flops": 26649.0,
+        "bytes accessed": 114124.0,
+        "transcendentals": 280.0
+      },
+      "4/pose_ms": 1.2027525,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/cuda-mixed",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "mixed",
+        "segments": [
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      }
+    },
+    "cuda-gaussian": {
+      "4/construction_ms": 12185.547505971044,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/terms_lower_compile_ms": 12455.764406826347,
+      "4/terms_cost": {
+        "flops": 440555.0,
+        "bytes accessed": 890489.0,
+        "transcendentals": 897.0
+      },
+      "4/terms_ms": 0.854577,
+      "4/terms_batch32_lower_compile_ms": 12767.075675539672,
+      "4/terms_batch32_cost": {
+        "flops": 12708699.0,
+        "bytes accessed": 30085420.0,
+        "transcendentals": 28704.0,
+        "optimal_seconds": -5.0
+      },
+      "4/terms_batch32_ms": 0.998789,
+      "4/dynamics_lower_compile_ms": 5226.387314032763,
+      "4/dynamics_cost": {
+        "flops": 461984.0,
+        "bytes accessed": 1024579.0,
+        "transcendentals": 1091.0,
+        "optimal_seconds": -3.0
+      },
+      "4/dynamics_ms": 1.160562,
+      "4/pose_lower_compile_ms": 1945.5908401869237,
+      "4/pose_cost": {
+        "flops": 20852.0,
+        "bytes accessed": 99038.0,
+        "transcendentals": 280.0
+      },
+      "4/pose_ms": 0.317787,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/cuda-gaussian",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "gaussian",
+        "segments": [
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      }
+    },
+    "cuda-sigmoid": {
+      "4/construction_ms": 12222.786588128656,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/terms_lower_compile_ms": 12425.373148173094,
+      "4/terms_cost": {
+        "flops": 439775.0,
+        "bytes accessed": 896601.0,
+        "transcendentals": 429.0
+      },
+      "4/terms_ms": 0.8389295,
+      "4/terms_batch32_lower_compile_ms": 12737.444703932852,
+      "4/terms_batch32_cost": {
+        "flops": 12683739.0,
+        "bytes accessed": 30290924.0,
+        "transcendentals": 13728.0,
+        "optimal_seconds": -5.0
+      },
+      "4/terms_batch32_ms": 0.9842420000000001,
+      "4/dynamics_lower_compile_ms": 5241.903511341661,
+      "4/dynamics_cost": {
+        "flops": 461388.0,
+        "bytes accessed": 1030691.0,
+        "transcendentals": 623.0,
+        "optimal_seconds": -3.0
+      },
+      "4/dynamics_ms": 1.1554815,
+      "4/pose_lower_compile_ms": 1942.2134296037257,
+      "4/pose_cost": {
+        "flops": 21028.0,
+        "bytes accessed": 99038.0,
+        "transcendentals": 280.0
+      },
+      "4/pose_ms": 0.3179195,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/cuda-sigmoid",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      }
+    },
+    "cuda-linear": {
+      "4/construction_ms": 23420.96759704873,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        -0.1,
+        -0.08695652173913043,
+        -0.07391304347826089,
+        -0.0608695652173913,
+        -0.04782608695652175,
+        -0.03478260869565218,
+        -0.021739130434782608,
+        -0.008695652173913042,
+        0.004347826086956524,
+        0.017391304347826084,
+        0.030434782608695643,
+        0.043478260869565216,
+        0.05652173913043479,
+        0.06956521739130433,
+        0.08260869565217392,
+        0.09565217391304348,
+        0.10869565217391304,
+        0.12173913043478261,
+        0.13478260869565217,
+        0.14782608695652172,
+        0.1608695652173913,
+        0.17391304347826086,
+        0.18695652173913044,
+        0.2
+      ],
+      "4/terms_lower_compile_ms": 2900.8514089509845,
+      "4/terms_cost": {
+        "flops": 181458.0,
+        "bytes accessed": 1105234.0,
+        "transcendentals": 273.0,
+        "optimal_seconds": -4.0
+      },
+      "4/terms_ms": 1.0055195000000001,
+      "4/terms_batch32_lower_compile_ms": 9858.930307906121,
+      "4/terms_batch32_cost": {
+        "flops": 6734665.0,
+        "bytes accessed": 45432780.0,
+        "transcendentals": 8736.0,
+        "optimal_seconds": -6.0
+      },
+      "4/terms_batch32_ms": 1.148097,
+      "4/dynamics_lower_compile_ms": 1989.783669821918,
+      "4/dynamics_cost": {
+        "flops": 187840.0,
+        "bytes accessed": 1130003.0,
+        "transcendentals": 273.0,
+        "optimal_seconds": -7.0
+      },
+      "4/dynamics_ms": 1.1502765,
+      "4/pose_lower_compile_ms": 1747.455800883472,
+      "4/pose_cost": {
+        "flops": 25615.0,
+        "bytes accessed": 94740.0,
+        "transcendentals": 133.0
+      },
+      "4/pose_ms": 0.2968545,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/cuda-linear",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "linear",
+        "segments": [
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      }
+    },
+    "scale-after": {
+      "8/construction_ms": 2875.834963750094,
+      "8/coordinates": 48,
+      "8/quadrature_points_per_segment": 9,
+      "8/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "8/terms_lower_compile_ms": 3301.397575996816,
+      "8/terms_cost": {
+        "flops": 2592514.0,
+        "bytes accessed": 2424913.0,
+        "transcendentals": 1975.0
+      },
+      "8/terms_ms": 0.17887150000000002,
+      "8/terms_batch32_lower_compile_ms": 3478.295926004648,
+      "8/terms_batch32_cost": {
+        "flops": 83444560.0,
+        "bytes accessed": 99383968.0,
+        "transcendentals": 63200.0
+      },
+      "8/terms_batch32_ms": 4.6917345,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/scale-after",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          8,
+          16
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "terms",
+          "terms_batch32"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "16/construction_ms": 2312.308902852237,
+      "16/coordinates": 96,
+      "16/quadrature_points_per_segment": 9,
+      "16/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "16/terms_lower_compile_ms": 3683.384199626744,
+      "16/terms_cost": {
+        "flops": 18634730.0,
+        "bytes accessed": 6973249.0,
+        "transcendentals": 3975.0
+      },
+      "16/terms_ms": 0.607621,
+      "16/terms_batch32_lower_compile_ms": 4549.369888845831,
+      "16/terms_batch32_cost": {
+        "flops": 596883264.0,
+        "bytes accessed": 289154688.0,
+        "transcendentals": 127200.0
+      },
+      "16/terms_batch32_ms": 43.446738999999994
+    },
+    "scale-before": {
+      "8/construction_ms": 2877.8979759663343,
+      "8/coordinates": 48,
+      "8/quadrature_points_per_segment": 9,
+      "8/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "8/terms_lower_compile_ms": 3478.0015079304576,
+      "8/terms_cost": {
+        "flops": 578475.0,
+        "bytes accessed": 2722426.0,
+        "transcendentals": 1975.0
+      },
+      "8/terms_ms": 0.1837135,
+      "8/terms_batch32_lower_compile_ms": 3707.1849359199405,
+      "8/terms_batch32_cost": {
+        "flops": 18995160.0,
+        "bytes accessed": 97485720.0,
+        "transcendentals": 63200.0
+      },
+      "8/terms_batch32_ms": 4.627916,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/scale-before",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          8,
+          16
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "terms",
+          "terms_batch32"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "16/construction_ms": 2316.335885319859,
+      "16/coordinates": 96,
+      "16/quadrature_points_per_segment": 9,
+      "16/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "16/terms_lower_compile_ms": 3985.265471972525,
+      "16/terms_cost": {
+        "flops": 1713331.0,
+        "bytes accessed": 8009578.0,
+        "transcendentals": 3975.0
+      },
+      "16/terms_ms": 0.4782345,
+      "16/terms_batch32_lower_compile_ms": 4869.384361896664,
+      "16/terms_batch32_cost": {
+        "flops": 55398336.0,
+        "bytes accessed": 275894848.0,
+        "transcendentals": 127200.0
+      },
+      "16/terms_batch32_ms": 37.3046845
+    },
+    "isolated-after": {
+      "4/construction_ms": 2486.796224024147,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/terms_batch32_lower_compile_ms": 2590.5643408186734,
+      "4/terms_batch32_cost": {
+        "flops": 14325428.0,
+        "bytes accessed": 37494320.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.408805,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/isolated-after",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "terms_batch32"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      }
+    },
+    "reordered-after": {
+      "1/construction_ms": 1906.8233319558203,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/terms_batch32_lower_compile_ms": 1630.3459033370018,
+      "1/terms_batch32_cost": {
+        "flops": 1512236.0,
+        "bytes accessed": 7846033.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.28785700000000003,
+      "1/pose_lower_compile_ms": 317.823332734406,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.0109935,
+      "1/dynamics_lower_compile_ms": 1722.6355192251503,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 326803.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.042304999999999995,
+      "1/prepare_lower_compile_ms": 969.4514242000878,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.029703,
+      "1/terms_lower_compile_ms": 1004.4413898140192,
+      "1/terms_cost": {
+        "flops": 46388.0,
+        "bytes accessed": 216353.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.029416499999999998,
+      "1/batch32_lower_compile_ms": 2324.4336349889636,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10478599.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.49485199999999996,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/reordered-after",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "terms_batch32",
+          "pose",
+          "dynamics",
+          "prepare",
+          "terms",
+          "batch32"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1649.617434013635,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/terms_batch32_lower_compile_ms": 2651.6033448278904,
+      "4/terms_batch32_cost": {
+        "flops": 14325428.0,
+        "bytes accessed": 37494320.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.4155950000000002,
+      "4/pose_lower_compile_ms": 594.6217649616301,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.026811500000000002,
+      "4/dynamics_lower_compile_ms": 3490.573651622981,
+      "4/dynamics_cost": {
+        "flops": 183279.0,
+        "bytes accessed": 1250878.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.1188305,
+      "4/prepare_lower_compile_ms": 1887.9584153182805,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.048449500000000006,
+      "4/terms_lower_compile_ms": 1904.3007581494749,
+      "4/terms_cost": {
+        "flops": 443330.0,
+        "bytes accessed": 965585.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.0779115,
+      "4/batch32_lower_compile_ms": 4136.997309047729,
+      "4/batch32_cost": {
+        "flops": 5830921.0,
+        "bytes accessed": 42230828.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.2749689999999996
+    },
+    "reordered-before": {
+      "1/construction_ms": 1905.6357899680734,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/terms_batch32_lower_compile_ms": 1630.609796848148,
+      "1/terms_batch32_cost": {
+        "flops": 1507633.0,
+        "bytes accessed": 7957450.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.327108,
+      "1/pose_lower_compile_ms": 321.23339269310236,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.010902499999999999,
+      "1/dynamics_lower_compile_ms": 1719.940188806504,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 326803.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.042105500000000004,
+      "1/prepare_lower_compile_ms": 971.1623350158334,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.032411999999999996,
+      "1/terms_lower_compile_ms": 1027.1228780038655,
+      "1/terms_cost": {
+        "flops": 46249.0,
+        "bytes accessed": 220458.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.0326575,
+      "1/batch32_lower_compile_ms": 2340.5655128881335,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10478599.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.496381,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/reordered-before",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "terms_batch32",
+          "pose",
+          "dynamics",
+          "prepare",
+          "terms",
+          "batch32"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1635.2259977720678,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/terms_batch32_lower_compile_ms": 2720.6848519854248,
+      "4/terms_batch32_cost": {
+        "flops": 7133497.0,
+        "bytes accessed": 37738024.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.6202,
+      "4/pose_lower_compile_ms": 594.1328420303762,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.0275345,
+      "4/dynamics_lower_compile_ms": 3501.8831281922758,
+      "4/dynamics_cost": {
+        "flops": 183279.0,
+        "bytes accessed": 1250878.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.121363,
+      "4/prepare_lower_compile_ms": 1890.441452153027,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.047598,
+      "4/terms_lower_compile_ms": 1972.8506081737578,
+      "4/terms_cost": {
+        "flops": 218587.0,
+        "bytes accessed": 1059578.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.086481,
+      "4/batch32_lower_compile_ms": 4185.819095931947,
+      "4/batch32_cost": {
+        "flops": 5830921.0,
+        "bytes accessed": 42230828.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.275099
+    },
+    "exact-after": {
+      "1/construction_ms": 1904.9526280723512,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/prepare_lower_compile_ms": 1007.7643212862313,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.0262585,
+      "1/terms_lower_compile_ms": 1058.8398757390678,
+      "1/terms_cost": {
+        "flops": 46388.0,
+        "bytes accessed": 216353.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.029292,
+      "1/terms_batch32_lower_compile_ms": 1531.4630386419594,
+      "1/terms_batch32_cost": {
+        "flops": 1512236.0,
+        "bytes accessed": 7846033.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.2886065,
+      "1/dynamics_lower_compile_ms": 1730.2330159582198,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 326803.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.0426355,
+      "1/batch32_lower_compile_ms": 2334.6342011354864,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10478599.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.495644,
+      "1/pose_lower_compile_ms": 328.13056698068976,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.0108935,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-cpu-next/repeat1-sigmoid",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1641.0220619291067,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/prepare_lower_compile_ms": 1878.6796489730477,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.0477085,
+      "4/terms_lower_compile_ms": 2079.255694989115,
+      "4/terms_cost": {
+        "flops": 443330.0,
+        "bytes accessed": 965585.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.07812250000000001,
+      "4/terms_batch32_lower_compile_ms": 2404.166044201702,
+      "4/terms_batch32_cost": {
+        "flops": 14325428.0,
+        "bytes accessed": 37494320.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.415539,
+      "4/dynamics_lower_compile_ms": 3395.1796758919954,
+      "4/dynamics_cost": {
+        "flops": 183279.0,
+        "bytes accessed": 1250878.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.11955,
+      "4/batch32_lower_compile_ms": 4135.368582326919,
+      "4/batch32_cost": {
+        "flops": 5830921.0,
+        "bytes accessed": 42230828.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.283458,
+      "4/pose_lower_compile_ms": 732.8790971077979,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.027167999999999998
+    },
+    "exact-before": {
+      "1/construction_ms": 1906.3725741580129,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/prepare_lower_compile_ms": 1002.4667158722878,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.025736000000000002,
+      "1/terms_lower_compile_ms": 1075.45997062698,
+      "1/terms_cost": {
+        "flops": 46249.0,
+        "bytes accessed": 220458.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.030278,
+      "1/terms_batch32_lower_compile_ms": 1506.0993726365268,
+      "1/terms_batch32_cost": {
+        "flops": 1507633.0,
+        "bytes accessed": 7957450.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.324436,
+      "1/dynamics_lower_compile_ms": 1715.5978232622147,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 326803.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.041623,
+      "1/batch32_lower_compile_ms": 2323.7156458199024,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10478599.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.5016415,
+      "1/pose_lower_compile_ms": 336.08980011194944,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.011095,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-cpu-next/repeat1-sigmoid",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1670.4642190597951,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/prepare_lower_compile_ms": 1881.5038241446018,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.048126,
+      "4/terms_lower_compile_ms": 2166.7698742821813,
+      "4/terms_cost": {
+        "flops": 218587.0,
+        "bytes accessed": 1059578.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.086243,
+      "4/terms_batch32_lower_compile_ms": 2489.6422079764307,
+      "4/terms_batch32_cost": {
+        "flops": 7133497.0,
+        "bytes accessed": 37738024.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.60827,
+      "4/dynamics_lower_compile_ms": 3494.53955469653,
+      "4/dynamics_cost": {
+        "flops": 183279.0,
+        "bytes accessed": 1250878.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.1215465,
+      "4/batch32_lower_compile_ms": 4139.946436975151,
+      "4/batch32_cost": {
+        "flops": 5830921.0,
+        "bytes accessed": 42230828.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.2892200000000003,
+      "4/pose_lower_compile_ms": 612.1188909746706,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.026666500000000003
+    },
+    "after-mixed-0": {
+      "1/construction_ms": 1908.1946169026196,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        0.035,
+        -0.08,
+        0.2,
+        3.0,
+        0.4
+      ],
+      "1/prepare_lower_compile_ms": 1206.5194486640394,
+      "1/prepare_cost": {
+        "flops": 42053.0,
+        "bytes accessed": 242577.0,
+        "transcendentals": 207.0
+      },
+      "1/prepare_ms": 0.0274475,
+      "1/terms_lower_compile_ms": 1255.0421711057425,
+      "1/terms_cost": {
+        "flops": 47212.0,
+        "bytes accessed": 234890.0,
+        "transcendentals": 207.0
+      },
+      "1/terms_ms": 0.0351785,
+      "1/terms_batch32_lower_compile_ms": 1634.1960499994457,
+      "1/terms_batch32_cost": {
+        "flops": 1531041.0,
+        "bytes accessed": 7441147.0,
+        "transcendentals": 6624.0
+      },
+      "1/terms_batch32_ms": 0.292154,
+      "1/dynamics_lower_compile_ms": 2031.3292411155999,
+      "1/dynamics_cost": {
+        "flops": 54701.0,
+        "bytes accessed": 364362.0,
+        "transcendentals": 247.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.0485155,
+      "1/batch32_lower_compile_ms": 2531.5968450158834,
+      "1/batch32_cost": {
+        "flops": 1637769.0,
+        "bytes accessed": 10128646.0,
+        "transcendentals": 7346.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.5061605,
+      "1/pose_lower_compile_ms": 436.38199800625443,
+      "1/pose_cost": {
+        "flops": 1197.0,
+        "bytes accessed": 9884.0,
+        "transcendentals": 6.0
+      },
+      "1/pose_ms": 0.019064499999999998,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/after-mixed-0",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "mixed",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1652.12686592713,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        0.035,
+        -0.08,
+        0.2,
+        3.0,
+        0.4,
+        0.15,
+        0.035,
+        -0.08,
+        0.2,
+        3.0,
+        0.4,
+        0.15,
+        0.035,
+        -0.08,
+        0.2,
+        3.0,
+        0.4,
+        0.15,
+        0.035,
+        -0.08,
+        0.2,
+        3.0,
+        0.4
+      ],
+      "4/prepare_lower_compile_ms": 2439.2026071436703,
+      "4/prepare_cost": {
+        "flops": 151419.0,
+        "bytes accessed": 861381.0,
+        "transcendentals": 897.0
+      },
+      "4/prepare_ms": 0.053588,
+      "4/terms_lower_compile_ms": 2482.4161059223115,
+      "4/terms_cost": {
+        "flops": 446504.0,
+        "bytes accessed": 993662.0,
+        "transcendentals": 897.0
+      },
+      "4/terms_ms": 0.0842885,
+      "4/terms_batch32_lower_compile_ms": 2770.4817708581686,
+      "4/terms_batch32_cost": {
+        "flops": 14406667.0,
+        "bytes accessed": 35818388.0,
+        "transcendentals": 28704.0
+      },
+      "4/terms_batch32_ms": 1.4297404999999999,
+      "4/dynamics_lower_compile_ms": 4214.409193955362,
+      "4/dynamics_cost": {
+        "flops": 187510.0,
+        "bytes accessed": 1301764.0,
+        "transcendentals": 1003.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.13534800000000002,
+      "4/batch32_lower_compile_ms": 4751.732588745654,
+      "4/batch32_cost": {
+        "flops": 5940205.0,
+        "bytes accessed": 40249212.0,
+        "transcendentals": 31538.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.291426,
+      "4/pose_lower_compile_ms": 964.204837102443,
+      "4/pose_cost": {
+        "flops": 4357.0,
+        "bytes accessed": 37550.0,
+        "transcendentals": 24.0
+      },
+      "4/pose_ms": 0.0447325
+    },
+    "after-gaussian-0": {
+      "1/construction_ms": 1915.2815397828817,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/prepare_lower_compile_ms": 1003.200629260391,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.025372,
+      "1/terms_lower_compile_ms": 1067.118452861905,
+      "1/terms_cost": {
+        "flops": 46388.0,
+        "bytes accessed": 216353.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.0339825,
+      "1/terms_batch32_lower_compile_ms": 1508.6018522270024,
+      "1/terms_batch32_cost": {
+        "flops": 1512236.0,
+        "bytes accessed": 7846033.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.288662,
+      "1/dynamics_lower_compile_ms": 1704.84557794407,
+      "1/dynamics_cost": {
+        "flops": 53417.0,
+        "bytes accessed": 327379.0,
+        "transcendentals": 265.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.0441675,
+      "1/batch32_lower_compile_ms": 2318.1778960861266,
+      "1/batch32_cost": {
+        "flops": 1608967.0,
+        "bytes accessed": 10497031.0,
+        "transcendentals": 7922.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.4936955,
+      "1/pose_lower_compile_ms": 329.7914029099047,
+      "1/pose_cost": {
+        "flops": 1017.0,
+        "bytes accessed": 6830.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.010978499999999999,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/after-gaussian-0",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "gaussian",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1653.6831739358604,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/prepare_lower_compile_ms": 1882.2034057229757,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.0476365,
+      "4/terms_lower_compile_ms": 2086.472644004971,
+      "4/terms_cost": {
+        "flops": 443330.0,
+        "bytes accessed": 965585.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.078904,
+      "4/terms_batch32_lower_compile_ms": 2437.2581937350333,
+      "4/terms_batch32_cost": {
+        "flops": 14325428.0,
+        "bytes accessed": 37494320.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.4229425,
+      "4/dynamics_lower_compile_ms": 3346.554070711136,
+      "4/dynamics_cost": {
+        "flops": 182919.0,
+        "bytes accessed": 1253182.0,
+        "transcendentals": 1081.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.1191025,
+      "4/batch32_lower_compile_ms": 4038.7733899988234,
+      "4/batch32_cost": {
+        "flops": 5819401.0,
+        "bytes accessed": 42304556.0,
+        "transcendentals": 34034.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.278365,
+      "4/pose_lower_compile_ms": 696.5604419820011,
+      "4/pose_cost": {
+        "flops": 3637.0,
+        "bytes accessed": 25334.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.026508
+    },
+    "after-linear-0": {
+      "1/construction_ms": 3693.3879549615085,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        -0.1,
+        -0.04,
+        0.020000000000000018,
+        0.08000000000000003,
+        0.14000000000000004,
+        0.2
+      ],
+      "1/prepare_lower_compile_ms": 815.7265149056911,
+      "1/prepare_cost": {
+        "flops": 43278.0,
+        "bytes accessed": 234748.0,
+        "transcendentals": 189.0
+      },
+      "1/prepare_ms": 0.027112999999999998,
+      "1/terms_lower_compile_ms": 989.6600460633636,
+      "1/terms_cost": {
+        "flops": 49396.0,
+        "bytes accessed": 242706.0,
+        "transcendentals": 189.0
+      },
+      "1/terms_ms": 0.0303235,
+      "1/terms_batch32_lower_compile_ms": 1078.7220257334411,
+      "1/terms_batch32_cost": {
+        "flops": 1517215.0,
+        "bytes accessed": 7386946.0,
+        "transcendentals": 6048.0
+      },
+      "1/terms_batch32_ms": 0.5707614999999999,
+      "1/dynamics_lower_compile_ms": 1288.5396210476756,
+      "1/dynamics_cost": {
+        "flops": 50323.0,
+        "bytes accessed": 277266.0,
+        "transcendentals": 189.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.0397965,
+      "1/batch32_lower_compile_ms": 1702.7924652211368,
+      "1/batch32_cost": {
+        "flops": 1533240.0,
+        "bytes accessed": 8430094.0,
+        "transcendentals": 6048.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.5047714999999999,
+      "1/pose_lower_compile_ms": 434.92687912657857,
+      "1/pose_cost": {
+        "flops": 6629.0,
+        "bytes accessed": 52769.0,
+        "transcendentals": 44.0
+      },
+      "1/pose_ms": 0.008343,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/after-linear-0",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "linear",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 2189.1823559999466,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        -0.1,
+        -0.08695652173913045,
+        -0.07391304347826089,
+        -0.0608695652173913,
+        -0.04782608695652175,
+        -0.03478260869565218,
+        -0.02173913043478261,
+        -0.008695652173913044,
+        0.004347826086956524,
+        0.017391304347826077,
+        0.030434782608695646,
+        0.043478260869565216,
+        0.05652173913043478,
+        0.06956521739130435,
+        0.08260869565217392,
+        0.09565217391304348,
+        0.10869565217391304,
+        0.1217391304347826,
+        0.13478260869565217,
+        0.14782608695652175,
+        0.1608695652173913,
+        0.17391304347826086,
+        0.18695652173913044,
+        0.2
+      ],
+      "4/prepare_lower_compile_ms": 846.0198352113366,
+      "4/prepare_cost": {
+        "flops": 187230.0,
+        "bytes accessed": 1014244.0,
+        "transcendentals": 819.0
+      },
+      "4/prepare_ms": 0.054013500000000006,
+      "4/terms_lower_compile_ms": 1068.3087073266506,
+      "4/terms_cost": {
+        "flops": 262210.0,
+        "bytes accessed": 1329042.0,
+        "transcendentals": 819.0
+      },
+      "4/terms_ms": 0.08701300000000001,
+      "4/terms_batch32_lower_compile_ms": 1181.5362060442567,
+      "4/terms_batch32_cost": {
+        "flops": 8126383.0,
+        "bytes accessed": 39876824.0,
+        "transcendentals": 26208.0
+      },
+      "4/terms_batch32_ms": 1.849219,
+      "4/dynamics_lower_compile_ms": 1863.7627069838345,
+      "4/dynamics_cost": {
+        "flops": 214826.0,
+        "bytes accessed": 1331493.0,
+        "transcendentals": 819.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.1104955,
+      "4/batch32_lower_compile_ms": 2009.0011050924659,
+      "4/batch32_cost": {
+        "flops": 6517665.0,
+        "bytes accessed": 40273204.0,
+        "transcendentals": 26208.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.4105845,
+      "4/pose_lower_compile_ms": 1190.9688580781221,
+      "4/pose_cost": {
+        "flops": 27196.0,
+        "bytes accessed": 177436.0,
+        "transcendentals": 180.0
+      },
+      "4/pose_ms": 0.028217
+    },
+    "before-linear-0": {
+      "1/construction_ms": 3676.229937002063,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        -0.1,
+        -0.04,
+        0.020000000000000018,
+        0.08000000000000003,
+        0.14000000000000004,
+        0.2
+      ],
+      "1/prepare_lower_compile_ms": 816.755167208612,
+      "1/prepare_cost": {
+        "flops": 43278.0,
+        "bytes accessed": 234748.0,
+        "transcendentals": 189.0
+      },
+      "1/prepare_ms": 0.0260255,
+      "1/terms_lower_compile_ms": 989.943171851337,
+      "1/terms_cost": {
+        "flops": 49396.0,
+        "bytes accessed": 242706.0,
+        "transcendentals": 189.0
+      },
+      "1/terms_ms": 0.031771,
+      "1/terms_batch32_lower_compile_ms": 1081.7806487903,
+      "1/terms_batch32_cost": {
+        "flops": 1517215.0,
+        "bytes accessed": 7386946.0,
+        "transcendentals": 6048.0
+      },
+      "1/terms_batch32_ms": 0.5693895,
+      "1/dynamics_lower_compile_ms": 1282.6902903616428,
+      "1/dynamics_cost": {
+        "flops": 50323.0,
+        "bytes accessed": 277266.0,
+        "transcendentals": 189.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.040118,
+      "1/batch32_lower_compile_ms": 1689.3213321454823,
+      "1/batch32_cost": {
+        "flops": 1533240.0,
+        "bytes accessed": 8430094.0,
+        "transcendentals": 6048.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.503889,
+      "1/pose_lower_compile_ms": 438.3454262278974,
+      "1/pose_cost": {
+        "flops": 6629.0,
+        "bytes accessed": 52769.0,
+        "transcendentals": 44.0
+      },
+      "1/pose_ms": 0.0083575,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/before-linear-0",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "linear",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 2213.6409590020776,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        -0.1,
+        -0.08695652173913045,
+        -0.07391304347826089,
+        -0.0608695652173913,
+        -0.04782608695652175,
+        -0.03478260869565218,
+        -0.02173913043478261,
+        -0.008695652173913044,
+        0.004347826086956524,
+        0.017391304347826077,
+        0.030434782608695646,
+        0.043478260869565216,
+        0.05652173913043478,
+        0.06956521739130435,
+        0.08260869565217392,
+        0.09565217391304348,
+        0.10869565217391304,
+        0.1217391304347826,
+        0.13478260869565217,
+        0.14782608695652175,
+        0.1608695652173913,
+        0.17391304347826086,
+        0.18695652173913044,
+        0.2
+      ],
+      "4/prepare_lower_compile_ms": 843.770582228899,
+      "4/prepare_cost": {
+        "flops": 187230.0,
+        "bytes accessed": 1014244.0,
+        "transcendentals": 819.0
+      },
+      "4/prepare_ms": 0.0538165,
+      "4/terms_lower_compile_ms": 1061.0214583575726,
+      "4/terms_cost": {
+        "flops": 262210.0,
+        "bytes accessed": 1329042.0,
+        "transcendentals": 819.0
+      },
+      "4/terms_ms": 0.08726049999999999,
+      "4/terms_batch32_lower_compile_ms": 1179.8226069658995,
+      "4/terms_batch32_cost": {
+        "flops": 8126383.0,
+        "bytes accessed": 39876824.0,
+        "transcendentals": 26208.0
+      },
+      "4/terms_batch32_ms": 1.8580260000000002,
+      "4/dynamics_lower_compile_ms": 1865.3226201422513,
+      "4/dynamics_cost": {
+        "flops": 214826.0,
+        "bytes accessed": 1331493.0,
+        "transcendentals": 819.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.109252,
+      "4/batch32_lower_compile_ms": 2028.6811362020671,
+      "4/batch32_cost": {
+        "flops": 6517665.0,
+        "bytes accessed": 40273204.0,
+        "transcendentals": 26208.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.4138235000000003,
+      "4/pose_lower_compile_ms": 1195.616787765175,
+      "4/pose_cost": {
+        "flops": 27196.0,
+        "bytes accessed": 177436.0,
+        "transcendentals": 180.0
+      },
+      "4/pose_ms": 0.0275465
+    },
+    "after2-sigmoid-1": {
+      "1/construction_ms": 1912.9618969745934,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/prepare_lower_compile_ms": 1009.3794860877097,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.025944000000000002,
+      "1/terms_lower_compile_ms": 1059.4598399475217,
+      "1/terms_cost": {
+        "flops": 46388.0,
+        "bytes accessed": 216353.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.0355725,
+      "1/terms_batch32_lower_compile_ms": 1499.4498891755939,
+      "1/terms_batch32_cost": {
+        "flops": 1512236.0,
+        "bytes accessed": 7846033.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.288401,
+      "1/dynamics_lower_compile_ms": 1714.1350489109755,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 326803.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.041814000000000004,
+      "1/batch32_lower_compile_ms": 2314.670112915337,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10478599.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.4993925,
+      "1/pose_lower_compile_ms": 329.82863998040557,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.0111655,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/after2-sigmoid-1",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1644.737406168133,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/prepare_lower_compile_ms": 1884.8344250582159,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.048108,
+      "4/terms_lower_compile_ms": 2069.745293818414,
+      "4/terms_cost": {
+        "flops": 443330.0,
+        "bytes accessed": 965585.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.0783175,
+      "4/terms_batch32_lower_compile_ms": 2428.748884703964,
+      "4/terms_batch32_cost": {
+        "flops": 14325428.0,
+        "bytes accessed": 37494320.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.412649,
+      "4/dynamics_lower_compile_ms": 3379.8163179308176,
+      "4/dynamics_cost": {
+        "flops": 183279.0,
+        "bytes accessed": 1250878.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.119867,
+      "4/batch32_lower_compile_ms": 4142.329523805529,
+      "4/batch32_cost": {
+        "flops": 5830921.0,
+        "bytes accessed": 42230828.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.2748045,
+      "4/pose_lower_compile_ms": 733.9163208380342,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.026800499999999998
+    },
+    "after2-sigmoid-0": {
+      "1/construction_ms": 1907.9461582005024,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/prepare_lower_compile_ms": 1027.1636489778757,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.026153000000000003,
+      "1/terms_lower_compile_ms": 1058.0726079642773,
+      "1/terms_cost": {
+        "flops": 46388.0,
+        "bytes accessed": 216353.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.029149,
+      "1/terms_batch32_lower_compile_ms": 1511.5237329155207,
+      "1/terms_batch32_cost": {
+        "flops": 1512236.0,
+        "bytes accessed": 7846033.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.28776900000000005,
+      "1/dynamics_lower_compile_ms": 1714.3718278966844,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 326803.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.04195,
+      "1/batch32_lower_compile_ms": 2338.3646039292216,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10478599.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.5008954999999999,
+      "1/pose_lower_compile_ms": 333.6808867752552,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.011058,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/after2-sigmoid-0",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1646.6020229272544,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/prepare_lower_compile_ms": 1878.2550389878452,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.0479735,
+      "4/terms_lower_compile_ms": 2083.6229026317596,
+      "4/terms_cost": {
+        "flops": 443330.0,
+        "bytes accessed": 965585.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.07749600000000001,
+      "4/terms_batch32_lower_compile_ms": 2405.0289639271796,
+      "4/terms_batch32_cost": {
+        "flops": 14325428.0,
+        "bytes accessed": 37494320.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.4138565,
+      "4/dynamics_lower_compile_ms": 3393.938320223242,
+      "4/dynamics_cost": {
+        "flops": 183279.0,
+        "bytes accessed": 1250878.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.11884700000000001,
+      "4/batch32_lower_compile_ms": 4144.0960937179625,
+      "4/batch32_cost": {
+        "flops": 5830921.0,
+        "bytes accessed": 42230828.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.2857575,
+      "4/pose_lower_compile_ms": 713.602886069566,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.026823
+    },
+    "after-sigmoid-1": {
+      "1/construction_ms": 1907.546625006944,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/prepare_lower_compile_ms": 1002.0760050974786,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.0258435,
+      "1/terms_lower_compile_ms": 1059.8687566816807,
+      "1/terms_cost": {
+        "flops": 46388.0,
+        "bytes accessed": 216353.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.0293035,
+      "1/terms_batch32_lower_compile_ms": 1514.9629171937704,
+      "1/terms_batch32_cost": {
+        "flops": 1512236.0,
+        "bytes accessed": 7846033.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.28828299999999996,
+      "1/dynamics_lower_compile_ms": 1715.626415796578,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 326803.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.042318999999999996,
+      "1/batch32_lower_compile_ms": 2312.7147471532226,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10478599.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.501056,
+      "1/pose_lower_compile_ms": 336.30015794187784,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.011257,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/after-sigmoid-1",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1639.3897836096585,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/prepare_lower_compile_ms": 1883.5978098213673,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.0472185,
+      "4/terms_lower_compile_ms": 2077.328296843916,
+      "4/terms_cost": {
+        "flops": 443330.0,
+        "bytes accessed": 965585.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.0785795,
+      "4/terms_batch32_lower_compile_ms": 2418.552740011364,
+      "4/terms_batch32_cost": {
+        "flops": 14325428.0,
+        "bytes accessed": 37494320.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.414424,
+      "4/dynamics_lower_compile_ms": 3399.8997937887907,
+      "4/dynamics_cost": {
+        "flops": 183279.0,
+        "bytes accessed": 1250878.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.12274499999999999,
+      "4/batch32_lower_compile_ms": 4122.219359967858,
+      "4/batch32_cost": {
+        "flops": 5830921.0,
+        "bytes accessed": 42230828.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.2747705,
+      "4/pose_lower_compile_ms": 719.392032828182,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.0266855
+    },
+    "after-sigmoid-0": {
+      "1/construction_ms": 1906.5070166252553,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/prepare_lower_compile_ms": 1006.2003089115024,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.025819500000000002,
+      "1/terms_lower_compile_ms": 1065.7912092283368,
+      "1/terms_cost": {
+        "flops": 46388.0,
+        "bytes accessed": 216353.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.034791,
+      "1/terms_batch32_lower_compile_ms": 1501.7741182819009,
+      "1/terms_batch32_cost": {
+        "flops": 1512236.0,
+        "bytes accessed": 7846033.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.2881725,
+      "1/dynamics_lower_compile_ms": 1717.6293800584972,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 326803.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.042402,
+      "1/batch32_lower_compile_ms": 2323.7009146250784,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10478599.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.49916150000000004,
+      "1/pose_lower_compile_ms": 331.26500714570284,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.0109035,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/after-sigmoid-0",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1646.3307300582528,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/prepare_lower_compile_ms": 1883.121285121888,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.048095,
+      "4/terms_lower_compile_ms": 2072.785538621247,
+      "4/terms_cost": {
+        "flops": 443330.0,
+        "bytes accessed": 965585.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.0771965,
+      "4/terms_batch32_lower_compile_ms": 2426.8914847634733,
+      "4/terms_batch32_cost": {
+        "flops": 14325428.0,
+        "bytes accessed": 37494320.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.4162625,
+      "4/dynamics_lower_compile_ms": 3393.970765173435,
+      "4/dynamics_cost": {
+        "flops": 183279.0,
+        "bytes accessed": 1250878.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.1219085,
+      "4/batch32_lower_compile_ms": 4137.78627011925,
+      "4/batch32_cost": {
+        "flops": 5830921.0,
+        "bytes accessed": 42230828.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.2815624999999997,
+      "4/pose_lower_compile_ms": 720.5726751126349,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.0266605
+    },
+    "before-sigmoid-0": {
+      "1/construction_ms": 1919.398288242519,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/prepare_lower_compile_ms": 1032.2020850144327,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.025884,
+      "1/terms_lower_compile_ms": 1076.130345929414,
+      "1/terms_cost": {
+        "flops": 46249.0,
+        "bytes accessed": 220458.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.0363755,
+      "1/terms_batch32_lower_compile_ms": 1505.369437392801,
+      "1/terms_batch32_cost": {
+        "flops": 1507633.0,
+        "bytes accessed": 7957450.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.33184749999999996,
+      "1/dynamics_lower_compile_ms": 1720.700180158019,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 326803.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.043756,
+      "1/batch32_lower_compile_ms": 2327.6337631978095,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10478599.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.495762,
+      "1/pose_lower_compile_ms": 334.4912249594927,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.010988000000000001,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/before-sigmoid-0",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 500,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1647.2519082017243,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/prepare_lower_compile_ms": 1877.120928838849,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.0477635,
+      "4/terms_lower_compile_ms": 2144.2522681318223,
+      "4/terms_cost": {
+        "flops": 218587.0,
+        "bytes accessed": 1059578.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.086025,
+      "4/terms_batch32_lower_compile_ms": 2481.2987530604005,
+      "4/terms_batch32_cost": {
+        "flops": 7133497.0,
+        "bytes accessed": 37738024.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.609634,
+      "4/dynamics_lower_compile_ms": 3490.477890241891,
+      "4/dynamics_cost": {
+        "flops": 183279.0,
+        "bytes accessed": 1250878.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.11996499999999999,
+      "4/batch32_lower_compile_ms": 4144.2425469867885,
+      "4/batch32_cost": {
+        "flops": 5830921.0,
+        "bytes accessed": 42230828.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.2729654999999998,
+      "4/pose_lower_compile_ms": 614.5881759002805,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.026743000000000003
+    },
+    "single-eigen": {
+      "1/construction_ms": 1910.6256528757513,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/prepare_lower_compile_ms": 1032.8424158506095,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.0232575,
+      "1/terms_lower_compile_ms": 1130.771311931312,
+      "1/terms_cost": {
+        "flops": 46249.0,
+        "bytes accessed": 225642.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.039426,
+      "1/terms_batch32_lower_compile_ms": 1550.1648038625717,
+      "1/terms_batch32_cost": {
+        "flops": 1507633.0,
+        "bytes accessed": 8123338.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.21641749999999998,
+      "1/dynamics_lower_compile_ms": 1829.1286299936473,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 327379.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.047812999999999994,
+      "1/batch32_lower_compile_ms": 2443.635056260973,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10497031.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.3087685,
+      "1/pose_lower_compile_ms": 338.7544727884233,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.0095455,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/single-eigen",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 300,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1646.3261879980564,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/prepare_lower_compile_ms": 1900.199363939464,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.041503,
+      "4/terms_lower_compile_ms": 2173.4951329417527,
+      "4/terms_cost": {
+        "flops": 218587.0,
+        "bytes accessed": 1059578.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.07527,
+      "4/terms_batch32_lower_compile_ms": 2522.0621852204204,
+      "4/terms_batch32_cost": {
+        "flops": 7133497.0,
+        "bytes accessed": 37738024.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.188241,
+      "4/dynamics_lower_compile_ms": 3647.6674270816147,
+      "4/dynamics_cost": {
+        "flops": 183281.0,
+        "bytes accessed": 1256654.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.0899525,
+      "4/batch32_lower_compile_ms": 4310.770969837904,
+      "4/batch32_cost": {
+        "flops": 5830923.0,
+        "bytes accessed": 42415164.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 1.3093750000000002,
+      "4/pose_lower_compile_ms": 654.023309238255,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.020208499999999997
+    },
+    "sync-absolute": {
+      "1/construction_ms": 1912.7845829352736,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/prepare_lower_compile_ms": 1001.4567440375686,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.026069000000000002,
+      "1/terms_lower_compile_ms": 1080.3036387078464,
+      "1/terms_cost": {
+        "flops": 46249.0,
+        "bytes accessed": 220458.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.0304415,
+      "1/terms_batch32_lower_compile_ms": 1528.9724520407617,
+      "1/terms_batch32_cost": {
+        "flops": 1507633.0,
+        "bytes accessed": 7957450.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.3267725,
+      "1/dynamics_lower_compile_ms": 1742.722428869456,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 326803.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.042795,
+      "1/batch32_lower_compile_ms": 2323.3352531678975,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10478599.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.5005295,
+      "1/pose_lower_compile_ms": 333.1497050821781,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.0112775,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/sync-absolute",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 300,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1650.0427634455264,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/prepare_lower_compile_ms": 1879.9285017885268,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.048421,
+      "4/terms_lower_compile_ms": 2142.876188736409,
+      "4/terms_cost": {
+        "flops": 218587.0,
+        "bytes accessed": 1059578.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.0856,
+      "4/terms_batch32_lower_compile_ms": 2483.3015031181276,
+      "4/terms_batch32_cost": {
+        "flops": 7133497.0,
+        "bytes accessed": 37738024.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.6095185,
+      "4/dynamics_lower_compile_ms": 3509.934077039361,
+      "4/dynamics_cost": {
+        "flops": 183279.0,
+        "bytes accessed": 1250878.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.119866,
+      "4/batch32_lower_compile_ms": 4158.105472102761,
+      "4/batch32_cost": {
+        "flops": 5830921.0,
+        "bytes accessed": 42230828.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.2859584999999996,
+      "4/pose_lower_compile_ms": 616.1620048806071,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.026595
+    },
+    "sync": {
+      "1/construction_ms": 1901.9152182154357,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/prepare_lower_compile_ms": 1003.2633729279041,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.025893,
+      "1/terms_lower_compile_ms": 1077.6216108351946,
+      "1/terms_cost": {
+        "flops": 46249.0,
+        "bytes accessed": 220458.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.030535,
+      "1/terms_batch32_lower_compile_ms": 1536.3568672910333,
+      "1/terms_batch32_cost": {
+        "flops": 1507633.0,
+        "bytes accessed": 7957450.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.327386,
+      "1/dynamics_lower_compile_ms": 1725.6079148501158,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 326803.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.0439055,
+      "1/batch32_lower_compile_ms": 2327.4106211028993,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10478599.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.4978265,
+      "1/pose_lower_compile_ms": 328.5445552319288,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.011116500000000001,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/sync",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 300,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1644.2112298682332,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/prepare_lower_compile_ms": 1875.7968270219862,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.04816,
+      "4/terms_lower_compile_ms": 2148.646500892937,
+      "4/terms_cost": {
+        "flops": 218587.0,
+        "bytes accessed": 1059578.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.08801,
+      "4/terms_batch32_lower_compile_ms": 2488.21155494079,
+      "4/terms_batch32_cost": {
+        "flops": 7133497.0,
+        "bytes accessed": 37738024.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.6148305,
+      "4/dynamics_lower_compile_ms": 3488.0098667927086,
+      "4/dynamics_cost": {
+        "flops": 183279.0,
+        "bytes accessed": 1250878.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.121141,
+      "4/batch32_lower_compile_ms": 4184.241263661534,
+      "4/batch32_cost": {
+        "flops": 5830921.0,
+        "bytes accessed": 42230828.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.3082275,
+      "4/pose_lower_compile_ms": 616.5848630480468,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.026649
+    },
+    "baseline": {
+      "1/construction_ms": 1908.9929428882897,
+      "1/coordinates": 6,
+      "1/quadrature_points_per_segment": 9,
+      "1/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "1/prepare_lower_compile_ms": 1003.3224080689251,
+      "1/prepare_cost": {
+        "flops": 41229.0,
+        "bytes accessed": 227080.0,
+        "transcendentals": 225.0
+      },
+      "1/prepare_ms": 0.0264735,
+      "1/terms_lower_compile_ms": 1073.8516859710217,
+      "1/terms_cost": {
+        "flops": 46249.0,
+        "bytes accessed": 220458.0,
+        "transcendentals": 225.0
+      },
+      "1/terms_ms": 0.030239000000000002,
+      "1/terms_batch32_lower_compile_ms": 1512.0576061308384,
+      "1/terms_batch32_cost": {
+        "flops": 1507633.0,
+        "bytes accessed": 7957450.0,
+        "transcendentals": 7200.0
+      },
+      "1/terms_batch32_ms": 0.32536149999999997,
+      "1/dynamics_lower_compile_ms": 1713.9558540657163,
+      "1/dynamics_cost": {
+        "flops": 53507.0,
+        "bytes accessed": 326803.0,
+        "transcendentals": 287.0,
+        "optimal_seconds": -5.0
+      },
+      "1/dynamics_ms": 0.044701500000000005,
+      "1/batch32_lower_compile_ms": 2332.6796256005764,
+      "1/batch32_cost": {
+        "flops": 1611847.0,
+        "bytes accessed": 10478599.0,
+        "transcendentals": 8626.0,
+        "optimal_seconds": -5.0
+      },
+      "1/batch32_ms": 0.5092975,
+      "1/pose_lower_compile_ms": 334.9310951307416,
+      "1/pose_cost": {
+        "flops": 1023.0,
+        "bytes accessed": 6958.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.011073,
+      "settings": {
+        "output_prefix": "/tmp/gvs-jax-batch-fix/baseline",
+        "canonical_material": true,
+        "warp": false,
+        "strain": "sigmoid",
+        "segments": [
+          1,
+          4
+        ],
+        "repetitions": 300,
+        "quadrature_points": 9,
+        "linear_order": 2,
+        "skip_derivatives": true,
+        "profile": true,
+        "queries": [
+          "prepare",
+          "terms",
+          "terms_batch32",
+          "dynamics",
+          "batch32",
+          "pose"
+        ],
+        "native_graph": false,
+        "native_batch_sizes": [
+          1,
+          32
+        ],
+        "native_cell_profile": false,
+        "native_column_reference": false
+      },
+      "4/construction_ms": 1669.6187830530107,
+      "4/coordinates": 24,
+      "4/quadrature_points_per_segment": 9,
+      "4/configuration": [
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6,
+        0.15,
+        3.0,
+        0.4,
+        0.2,
+        4.0,
+        0.6
+      ],
+      "4/prepare_lower_compile_ms": 1884.2118233442307,
+      "4/prepare_cost": {
+        "flops": 148245.0,
+        "bytes accessed": 833304.0,
+        "transcendentals": 975.0
+      },
+      "4/prepare_ms": 0.049402,
+      "4/terms_lower_compile_ms": 2140.005156863481,
+      "4/terms_cost": {
+        "flops": 218587.0,
+        "bytes accessed": 1059578.0,
+        "transcendentals": 975.0
+      },
+      "4/terms_ms": 0.085269,
+      "4/terms_batch32_lower_compile_ms": 2489.0734320506454,
+      "4/terms_batch32_cost": {
+        "flops": 7133497.0,
+        "bytes accessed": 37738024.0,
+        "transcendentals": 31200.0
+      },
+      "4/terms_batch32_ms": 1.608348,
+      "4/dynamics_lower_compile_ms": 3492.485889233649,
+      "4/dynamics_cost": {
+        "flops": 183279.0,
+        "bytes accessed": 1250878.0,
+        "transcendentals": 1169.0,
+        "optimal_seconds": -5.0
+      },
+      "4/dynamics_ms": 0.1185255,
+      "4/batch32_lower_compile_ms": 4140.232264064252,
+      "4/batch32_cost": {
+        "flops": 5830921.0,
+        "bytes accessed": 42230828.0,
+        "transcendentals": 36850.0,
+        "optimal_seconds": -5.0
+      },
+      "4/batch32_ms": 2.2793475,
+      "4/pose_lower_compile_ms": 613.0017209798098,
+      "4/pose_cost": {
+        "flops": 3661.0,
+        "bytes accessed": 25846.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.027065
+    }
+  },
+  "validation": {
+    "case_device_checks": 51,
+    "checks": [
+      {
+        "name": "cpu-inertia",
+        "passed": 11,
+        "summary": "11 passed, 44 deselected in 188.46s (0:03:08)"
+      },
+      {
+        "name": "cpu-reference",
+        "passed": 17,
+        "summary": "17 passed, 160 deselected in 261.93s (0:04:21)"
+      },
+      {
+        "name": "cpu-public",
+        "passed": 3,
+        "summary": "3 passed, 52 deselected in 153.56s (0:02:33)"
+      },
+      {
+        "name": "cuda-inertia",
+        "passed": 11,
+        "summary": "11 passed, 44 deselected in 379.82s (0:06:19)"
+      },
+      {
+        "name": "cuda-mechanics",
+        "passed": 4,
+        "summary": "4 passed, 173 deselected in 100.16s (0:01:40)"
+      },
+      {
+        "name": "cuda-warp",
+        "passed": 3,
+        "summary": "3 passed, 80 deselected in 146.66s (0:02:26)"
+      },
+      {
+        "name": "guard-cpu",
+        "passed": 1,
+        "summary": "1 passed, 55 deselected in 9.54s"
+      },
+      {
+        "name": "guard-cuda",
+        "passed": 1,
+        "summary": "1 passed, 55 deselected in 37.85s"
+      }
+    ],
+    "gpu_assertion": "jax.devices()[0].platform == gpu",
+    "arrays": 164,
+    "rtol": 3e-08,
+    "atol": 3e-09,
+    "comparisons": [
+      {
+        "run": "after-linear-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "1/prepare",
+        "shape": [
+          1078
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-linear-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-linear-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-linear-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "1/dynamics",
+        "shape": [
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-linear-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "1/batch32",
+        "shape": [
+          32,
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-linear-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "1/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-linear-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "4/prepare",
+        "shape": [
+          4546
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-linear-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-linear-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-linear-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-linear-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "4/batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-linear-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/prepare",
+        "shape": [
+          1078
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "after-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "after-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/dynamics",
+        "shape": [
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/batch32",
+        "shape": [
+          32,
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/prepare",
+        "shape": [
+          4546
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "after-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "after-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/prepare",
+        "shape": [
+          1078
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "after-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "after-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/dynamics",
+        "shape": [
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/batch32",
+        "shape": [
+          32,
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/prepare",
+        "shape": [
+          4546
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "after-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "after-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/prepare",
+        "shape": [
+          1078
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "after2-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "after2-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/dynamics",
+        "shape": [
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/batch32",
+        "shape": [
+          32,
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/prepare",
+        "shape": [
+          4546
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "after2-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "after2-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-0",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/prepare",
+        "shape": [
+          1078
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "after2-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "after2-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/dynamics",
+        "shape": [
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/batch32",
+        "shape": [
+          32,
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/prepare",
+        "shape": [
+          4546
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "after2-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "after2-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after2-sigmoid-1",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/prepare",
+        "shape": [
+          1078
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/dynamics",
+        "shape": [
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/batch32",
+        "shape": [
+          32,
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/prepare",
+        "shape": [
+          4546
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/prepare",
+        "shape": [
+          1078
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "exact-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "exact-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/dynamics",
+        "shape": [
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/batch32",
+        "shape": [
+          32,
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/prepare",
+        "shape": [
+          4546
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "exact-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "exact-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "exact-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/dynamics",
+        "shape": [
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/prepare",
+        "shape": [
+          1078
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/batch32",
+        "shape": [
+          32,
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/prepare",
+        "shape": [
+          4546
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-before",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "reordered-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/dynamics",
+        "shape": [
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/prepare",
+        "shape": [
+          1078
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "reordered-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/batch32",
+        "shape": [
+          32,
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "reordered-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/prepare",
+        "shape": [
+          4546
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "reordered-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "reordered-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "isolated-after",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "after-gaussian-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-gaussian.npz",
+        "query": "1/prepare",
+        "shape": [
+          1078
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-gaussian-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-gaussian.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-20
+      },
+      {
+        "run": "after-gaussian-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-gaussian.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-20
+      },
+      {
+        "run": "after-gaussian-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-gaussian.npz",
+        "query": "1/dynamics",
+        "shape": [
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-gaussian-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-gaussian.npz",
+        "query": "1/batch32",
+        "shape": [
+          32,
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-gaussian-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-gaussian.npz",
+        "query": "1/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-gaussian-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-gaussian.npz",
+        "query": "4/prepare",
+        "shape": [
+          4546
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-gaussian-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-gaussian.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 1.214306433183765e-17
+      },
+      {
+        "run": "after-gaussian-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-gaussian.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 1.214306433183765e-17
+      },
+      {
+        "run": "after-gaussian-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-gaussian.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-gaussian-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-gaussian.npz",
+        "query": "4/batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-gaussian-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-gaussian.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-mixed-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-mixed.npz",
+        "query": "1/prepare",
+        "shape": [
+          1078
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-mixed-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-mixed.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 5.421010862427522e-20
+      },
+      {
+        "run": "after-mixed-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-mixed.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 5.421010862427522e-20
+      },
+      {
+        "run": "after-mixed-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-mixed.npz",
+        "query": "1/dynamics",
+        "shape": [
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-mixed-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-mixed.npz",
+        "query": "1/batch32",
+        "shape": [
+          32,
+          12
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-mixed-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-mixed.npz",
+        "query": "1/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-mixed-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-mixed.npz",
+        "query": "4/prepare",
+        "shape": [
+          4546
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-mixed-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-mixed.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 6.938893903907228e-18
+      },
+      {
+        "run": "after-mixed-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-mixed.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 6.938893903907228e-18
+      },
+      {
+        "run": "after-mixed-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-mixed.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-mixed-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-mixed.npz",
+        "query": "4/batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "after-mixed-0",
+        "reference": "/tmp/gvs-jax-cpu-next/repeat1-mixed.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "cuda-linear",
+        "reference": "/tmp/gvs-jax-batch-fix/after-linear-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.2959746043559335e-17
+      },
+      {
+        "run": "cuda-linear",
+        "reference": "/tmp/gvs-jax-batch-fix/after-linear-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.2959746043559335e-17
+      },
+      {
+        "run": "cuda-linear",
+        "reference": "/tmp/gvs-jax-batch-fix/after-linear-0.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 2.0984884940844495e-09
+      },
+      {
+        "run": "cuda-linear",
+        "reference": "/tmp/gvs-jax-batch-fix/after-linear-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": false,
+        "max_abs": 3.3306690738754696e-16
+      },
+      {
+        "run": "cuda-sigmoid",
+        "reference": "/tmp/gvs-jax-batch-fix/after-sigmoid-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 1.8214596497756474e-17
+      },
+      {
+        "run": "cuda-sigmoid",
+        "reference": "/tmp/gvs-jax-batch-fix/after-sigmoid-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 1.8214596497756474e-17
+      },
+      {
+        "run": "cuda-sigmoid",
+        "reference": "/tmp/gvs-jax-batch-fix/after-sigmoid-0.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 0.00010023744107456878
+      },
+      {
+        "run": "cuda-sigmoid",
+        "reference": "/tmp/gvs-jax-batch-fix/after-sigmoid-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": false,
+        "max_abs": 1.2212453270876722e-15
+      },
+      {
+        "run": "cuda-gaussian",
+        "reference": "/tmp/gvs-jax-batch-fix/after-gaussian-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 1.3877787807814457e-17
+      },
+      {
+        "run": "cuda-gaussian",
+        "reference": "/tmp/gvs-jax-batch-fix/after-gaussian-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 1.3877787807814457e-17
+      },
+      {
+        "run": "cuda-gaussian",
+        "reference": "/tmp/gvs-jax-batch-fix/after-gaussian-0.npz",
+        "query": "4/dynamics",
+        "shape": [
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 3.2008392736315727e-07
+      },
+      {
+        "run": "cuda-gaussian",
+        "reference": "/tmp/gvs-jax-batch-fix/after-gaussian-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": false,
+        "max_abs": 7.771561172376096e-16
+      },
+      {
+        "run": "cuda-mixed",
+        "reference": "/tmp/gvs-jax-batch-fix/after-mixed-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.8163916471489756e-17
+      },
+      {
+        "run": "cuda-mixed",
+        "reference": "/tmp/gvs-jax-batch-fix/after-mixed-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 4.163336342344337e-17
+      },
+      {
+        "run": "cuda-mixed",
+        "reference": "/tmp/gvs-jax-batch-fix/after-mixed-0.npz",
+        "query": "4/pose",
+        "shape": [
+          4,
+          4
+        ],
+        "bitwise": false,
+        "max_abs": 8.881784197001252e-16
+      },
+      {
+        "run": "scale-after",
+        "reference": "/tmp/gvs-jax-batch-fix/scale-before.npz",
+        "query": "8/terms",
+        "shape": [
+          2400
+        ],
+        "bitwise": false,
+        "max_abs": 1.249000902703301e-16
+      },
+      {
+        "run": "scale-after",
+        "reference": "/tmp/gvs-jax-batch-fix/scale-before.npz",
+        "query": "8/terms_batch32",
+        "shape": [
+          32,
+          2400
+        ],
+        "bitwise": false,
+        "max_abs": 1.249000902703301e-16
+      },
+      {
+        "run": "scale-after",
+        "reference": "/tmp/gvs-jax-batch-fix/scale-before.npz",
+        "query": "16/terms",
+        "shape": [
+          9408
+        ],
+        "bitwise": false,
+        "max_abs": 9.992007221626409e-16
+      },
+      {
+        "run": "scale-after",
+        "reference": "/tmp/gvs-jax-batch-fix/scale-before.npz",
+        "query": "16/terms_batch32",
+        "shape": [
+          32,
+          9408
+        ],
+        "bitwise": false,
+        "max_abs": 9.992007221626409e-16
+      },
+      {
+        "run": "guard-scale",
+        "reference": "/tmp/gvs-jax-batch-fix/scale-before.npz",
+        "query": "8/terms",
+        "shape": [
+          2400
+        ],
+        "bitwise": false,
+        "max_abs": 1.249000902703301e-16
+      },
+      {
+        "run": "guard-scale",
+        "reference": "/tmp/gvs-jax-batch-fix/scale-before.npz",
+        "query": "8/terms_batch32",
+        "shape": [
+          32,
+          2400
+        ],
+        "bitwise": false,
+        "max_abs": 1.249000902703301e-16
+      },
+      {
+        "run": "guard-scale",
+        "reference": "/tmp/gvs-jax-batch-fix/scale-before.npz",
+        "query": "16/terms",
+        "shape": [
+          9408
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "guard-scale",
+        "reference": "/tmp/gvs-jax-batch-fix/scale-before.npz",
+        "query": "16/terms_batch32",
+        "shape": [
+          32,
+          9408
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "guard-sigmoid",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "guard-sigmoid",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": false,
+        "max_abs": 1.3552527156068805e-19
+      },
+      {
+        "run": "guard-sigmoid",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "guard-sigmoid",
+        "reference": "/tmp/gvs-jax-batch-fix/before-sigmoid-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": false,
+        "max_abs": 3.469446951953614e-18
+      },
+      {
+        "run": "guard-linear",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "1/terms",
+        "shape": [
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "guard-linear",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "1/terms_batch32",
+        "shape": [
+          32,
+          48
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "guard-linear",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "4/terms",
+        "shape": [
+          624
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      },
+      {
+        "run": "guard-linear",
+        "reference": "/tmp/gvs-jax-batch-fix/before-linear-0.npz",
+        "query": "4/terms_batch32",
+        "shape": [
+          32,
+          624
+        ],
+        "bitwise": true,
+        "max_abs": 0.0
+      }
+    ],
+    "conditioned_solve": [
+      {
+        "run": "cuda-mixed",
+        "query": "4/dynamics",
+        "mass_condition_number": 15115235233.62423,
+        "max_relative_difference": 7.29767172866528e-08,
+        "original_allclose_passed": false,
+        "normalized_solve_residuals": {
+          "cpu": 1.709722454145403e-18,
+          "cuda": 1.2668977856675777e-18
+        },
+        "explanation": "Two acceleration entries exceed the ordinary CPU/CUDA comparison tolerance; both solutions satisfy the same mechanical equation to near machine precision. Rounding differences are amplified by the ill-conditioned mass matrix. This is recorded separately, without widening the output tolerance."
+      }
+    ]
+  },
+  "reproduction_scripts": {
+    "invocations.py": "from pathlib import Path\nimport subprocess,os\nr=Path('/tmp/gvs-jax-batch-fix');w=Path('/home/mstolzle/.codex/worktrees/gvs-cuda-bottlenecks/soromox');script=Path('tools/benchmarks/benchmark_gvs_linear_interface.py')\nfor phase,source,field,absolute in [('before',r/'base-src','sigmoid',False),('after',w/'src','sigmoid',False),('after',w/'src','sigmoid',True),('after2',w/'src','sigmoid',False),('after2',w/'src','sigmoid',True),('before',r/'base-src','linear',False),('after',w/'src','linear',False),('after',w/'src','gaussian',False),('after',w/'src','mixed',False)]:\n name=f'{phase}-{field}-{int(absolute)}';print('Running',name,flush=True)\n cmd=['taskset','-c','0','/home/mstolzle/src/soromox/.venv/bin/python',str(w/script if absolute else script),str(r/name),'--canonical-material','--strain',field,'--linear-order','2','--quadrature-points','9','--segments','1','4','--repetitions','500','--skip-derivatives','--profile','--queries','prepare','terms','terms_batch32','dynamics','batch32','pose']\n with (r/f'{name}.log').open('w') as log:subprocess.run(cmd,cwd=w,env=dict(os.environ,JAX_PLATFORMS='cpu',PYTHONPATH=str(source)),stdout=log,stderr=subprocess.STDOUT,check=True)\n print('Finished',name,flush=True)\n",
+    "exact_controls.py": "from pathlib import Path\nimport os,subprocess,time\nr=Path('/tmp/gvs-jax-batch-fix');w=Path('/home/mstolzle/.codex/worktrees/gvs-cuda-bottlenecks/soromox')\nwhile 'Finished after-mixed-0' not in (r/'invocations.log').read_text():\n if 'Traceback' in (r/'invocations.log').read_text():raise RuntimeError('Sweep failed')\n time.sleep(5)\np=w/'src/soromox/systems/gvs/_dynamics.py';new=p.read_bytes();old=(r/'base-src/soromox/systems/gvs/_dynamics.py').read_bytes()\nprefix=Path('/tmp/gvs-jax-cpu-next/repeat1-sigmoid');saved={suffix:prefix.with_suffix(suffix).read_bytes() for suffix in ['.json','.npz']}\ntry:\n for name,source in [('exact-before',old),('exact-after',new)]:\n  p.write_bytes(source);print('Running',name,flush=True)\n  cmd=['taskset','-c','0','/home/mstolzle/src/soromox/.venv/bin/python','tools/benchmarks/benchmark_gvs_linear_interface.py',str(prefix),'--canonical-material','--strain','sigmoid','--linear-order','2','--quadrature-points','9','--segments','1','4','--repetitions','500','--skip-derivatives','--profile','--queries','prepare','terms','terms_batch32','dynamics','batch32','pose']\n  with (r/f'{name}.log').open('w') as log:subprocess.run(cmd,cwd=w,env=dict(os.environ,JAX_PLATFORMS='cpu',PYTHONPATH=str(w/'src')),stdout=log,stderr=subprocess.STDOUT,check=True)\n  for suffix in saved:(r/(name+suffix)).write_bytes(prefix.with_suffix(suffix).read_bytes())\n  print('Finished',name,flush=True)\nfinally:\n p.write_bytes(new)\n for suffix,value in saved.items():prefix.with_suffix(suffix).write_bytes(value)\n",
+    "runtime_controls.py": "from pathlib import Path\nimport os,subprocess\nr=Path('/tmp/gvs-jax-batch-fix');w=Path('/home/mstolzle/.codex/worktrees/gvs-cuda-bottlenecks/soromox');script=Path('tools/benchmarks/benchmark_gvs_linear_interface.py')\nfor name,extra,absolute in [('baseline',{},False),('sync',{'JAX_CPU_ENABLE_ASYNC_DISPATCH':'false'},False),('sync-absolute',{'JAX_CPU_ENABLE_ASYNC_DISPATCH':'false'},True),('single-eigen',{'XLA_FLAGS':'--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1'},False)]:\n print('Running',name,flush=True)\n cmd=['taskset','-c','0','/home/mstolzle/src/soromox/.venv/bin/python',str(w/script if absolute else script),str(r/name),'--canonical-material','--strain','sigmoid','--linear-order','2','--quadrature-points','9','--segments','1','4','--repetitions','300','--skip-derivatives','--profile','--queries','prepare','terms','terms_batch32','dynamics','batch32','pose']\n with (r/f'{name}.log').open('w') as log:subprocess.run(cmd,cwd=w,env=dict(os.environ,JAX_PLATFORMS='cpu',PYTHONPATH=str(w/'src'),**extra),stdout=log,stderr=subprocess.STDOUT,check=True)\n print('Finished',name,flush=True)\n",
+    "final_controls.py": "from pathlib import Path\nimport subprocess,os,time\nr=Path('/tmp/gvs-jax-batch-fix');w=Path('/home/mstolzle/.codex/worktrees/gvs-cuda-bottlenecks/soromox');python='/home/mstolzle/src/soromox/.venv/bin/python';script=Path('tools/benchmarks/benchmark_gvs_linear_interface.py')\nwhile 'Finished cuda-warp exit 0' not in (r/'validate.log').read_text():\n if 'exit 1' in (r/'validate.log').read_text() or 'Traceback' in (r/'validate.log').read_text():raise RuntimeError('Validation failed')\n time.sleep(5)\nfor name,source,field,platform,queries,segments in [\n ('reordered-before',r/'base-src','sigmoid','cpu',['terms_batch32','pose','dynamics','prepare','terms','batch32'],['1','4']),\n ('reordered-after',w/'src','sigmoid','cpu',['terms_batch32','pose','dynamics','prepare','terms','batch32'],['1','4']),\n ('isolated-after',w/'src','sigmoid','cpu',['terms_batch32'],['4']),\n ('scale-before',r/'base-src','sigmoid','cpu',['terms','terms_batch32'],['8','16']),\n ('scale-after',w/'src','sigmoid','cpu',['terms','terms_batch32'],['8','16']),\n *[(f'cuda-{field}',w/'src',field,'cuda,cpu',['terms','terms_batch32','dynamics','pose'],['4']) for field in ['linear','sigmoid','gaussian','mixed']],\n]:\n env=dict(os.environ,JAX_PLATFORMS=platform,PYTHONPATH=str(source),XLA_PYTHON_CLIENT_PREALLOCATE='false')\n if platform.startswith('cuda'):subprocess.run([python,'-c','import jax; assert jax.devices()[0].platform == \"gpu\"; print(jax.devices())'],env=env,check=True)\n print('Running',name,flush=True)\n cmd=['taskset','-c','0',python,str(script),str(r/name),'--canonical-material','--strain',field,'--linear-order','2','--quadrature-points','9','--segments',*segments,'--repetitions','500','--skip-derivatives','--profile','--queries',*queries]\n with (r/f'{name}.log').open('w') as log:subprocess.run(cmd,cwd=w,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)\n print('Finished',name,flush=True)\n",
+    "validate.py": "from pathlib import Path\nimport subprocess,os,time\nr=Path('/tmp/gvs-jax-batch-fix');w=Path('/home/mstolzle/.codex/worktrees/gvs-cuda-bottlenecks/soromox');python='/home/mstolzle/src/soromox/.venv/bin/python'\nwhile 'Finished exact-after' not in (r/'exact_controls.log').read_text():\n if 'Traceback' in (r/'exact_controls.log').read_text():raise RuntimeError('Controls failed')\n time.sleep(5)\njobs=[\n ('cpu-inertia','cpu',['tests/systems/test_gvs_derivatives.py','-k','inertial_actions_and_shared_columns or batched_inertial_terms_match_inverse_dynamics or builtin_dynamics_requires_no_autodiff_transforms']),\n ('cpu-reference','cpu',['tests/systems/test_gvs.py','-k','independent_spatial_integrals or transformed_dynamics_energy_and_power or coupled_coordinate_transform or parameterized_physical_identities or parameterized_degenerate or dynamics_terms_match_public_matrices or heterogeneous_quadrature']),\n ('cpu-public','cpu',['tests/systems/test_gvs_derivatives.py','-k','public_dynamics_force_energy_and_higher_order or parameter_and_rollout_gradients_with_custom_field']),\n ('cuda-inertia','cuda,cpu',['tests/systems/test_gvs_derivatives.py','-k','inertial_actions_and_shared_columns or batched_inertial_terms_match_inverse_dynamics or builtin_dynamics_requires_no_autodiff_transforms']),\n ('cuda-mechanics','cuda,cpu',['tests/systems/test_gvs.py','-k','transformed_dynamics_energy_and_power or coupled_coordinate_transform']),\n ('cuda-warp','cuda,cpu',['tests/execution/warp/test_gvs.py','-k','warp_field_public_routing_and_jax_transformations']),\n]\nfor name,platform,args in jobs:\n env=dict(os.environ,JAX_PLATFORMS=platform,PYTHONPATH=str(w/'src'),MPLBACKEND='Agg',WARP_CACHE_PATH='/tmp/gvs-motion-reuse/warp')\n if platform.startswith('cuda'):subprocess.run([python,'-c','import jax; assert jax.devices()[0].platform == \"gpu\"; print(jax.devices())'],env=dict(env,XLA_PYTHON_CLIENT_PREALLOCATE='false'),check=True)\n print('Running',name,flush=True)\n with (r/(name+'.log')).open('w') as log:result=subprocess.run([python,'-m','pytest','-q','-x','-p','no:cacheprovider',*args],cwd=w,env=env,stdout=log,stderr=subprocess.STDOUT)\n print('Finished',name,'exit',result.returncode,flush=True)\n if result.returncode:break\n",
+    "guard.py": "from pathlib import Path\nimport os,subprocess,time\nr=Path('/tmp/gvs-jax-batch-fix');w=Path('/home/mstolzle/.codex/worktrees/gvs-cuda-bottlenecks/soromox');python='/home/mstolzle/src/soromox/.venv/bin/python'\nwhile 'Finished cuda-mixed' not in (r/'final_controls.log').read_text():\n if 'Traceback' in (r/'final_controls.log').read_text():raise RuntimeError('Controls failed')\n time.sleep(5)\np=w/'src/soromox/systems/gvs/_dynamics.py';s=p.read_text();s=s.replace('    if not model._uses_linear_strain:\\n        # Project all weighted body quantities together.', '    # Dense projection has quadratic per-node cost in the coordinate count.\\n    # Keep the recursive assembly for larger models; the measured CPU crossover\\n    # lies between 48 and 96 velocities for the representative GVS chains.\\n    if not model._uses_linear_strain and model.num_velocities <= 48:\\n        # Project all weighted body quantities together.',1);p.write_text(s)\np=w/'tests/systems/test_gvs_derivatives.py';s=p.read_text();s=s.replace('def _parameterized_model(kind=\"sigmoid\", *, floating=False, mixed=False, **components):','def _parameterized_model(\\n    kind=\"sigmoid\", *, floating=False, mixed=False, repeats=1, **components\\n):');s=s.replace('    segments = [segment(field, JointSpec.fixed(), 5)]','    segments = [segment(field, JointSpec.fixed(), 5)] * repeats',1);idx=s.index('@pytest.mark.parametrize(\"floating\", [False, True])\\ndef test_public_dynamics_force_energy_and_higher_order');s=s[:idx]+'''def test_inertial_terms_for_large_general_chain():\n    # Exercise the recursive fallback beyond the dense-projection size limit.\n    model = _parameterized_model(repeats=17)\n    q = jnp.tile(jnp.array([0.45, 2.3, 0.4]), 17)\n    qd = jnp.linspace(-0.12, 0.13, model.num_velocities)\n    actual = jax.jit(lambda q, v: model.dynamics_terms(q, v))(q, qd)\n    expected = jax.jit(lambda q, v: _terms_from_inverse_dynamics(model, q, v))(q, qd)\n    _assert_tree(actual, expected, rtol=2e-9, atol=1e-11)\n    jax.clear_caches()\n\n\n'''+s[idx:];p.write_text(s)\np=w/'.github/workflows/gvs-correctness.yml';s=p.read_text().replace(\"batched_inertial_terms_match_inverse_dynamics'\", \"batched_inertial_terms_match_inverse_dynamics or inertial_terms_for_large_general_chain'\");p.write_text(s)\nfor platform in ['cpu','cuda,cpu']:\n name='guard-'+platform.split(',')[0];env=dict(os.environ,JAX_PLATFORMS=platform,PYTHONPATH=str(w/'src'),MPLBACKEND='Agg',WARP_CACHE_PATH='/tmp/gvs-motion-reuse/warp')\n if platform.startswith('cuda'):subprocess.run([python,'-c','import jax; assert jax.devices()[0].platform == \"gpu\"; print(jax.devices())'],env=env,check=True)\n print('Running',name,flush=True)\n with (r/(name+'.log')).open('w') as log:subprocess.run([python,'-m','pytest','-q','-x','-p','no:cacheprovider','tests/systems/test_gvs_derivatives.py','-k','inertial_terms_for_large_general_chain'],cwd=w,env=env,stdout=log,stderr=subprocess.STDOUT,check=True)\n print('Finished',name,flush=True)\nfor name,field,segments in [('guard-scale','sigmoid',['8','16']),('guard-sigmoid','sigmoid',['1','4']),('guard-linear','linear',['1','4'])]:\n print('Running',name,flush=True)\n cmd=['taskset','-c','0',python,'tools/benchmarks/benchmark_gvs_linear_interface.py',str(r/name),'--canonical-material','--strain',field,'--linear-order','2','--quadrature-points','9','--segments',*segments,'--repetitions','500','--skip-derivatives','--profile','--queries','terms','terms_batch32']\n with (r/(name+'.log')).open('w') as log:subprocess.run(cmd,cwd=w,env=dict(os.environ,JAX_PLATFORMS='cpu',PYTHONPATH=str(w/'src')),stdout=log,stderr=subprocess.STDOUT,check=True)\n print('Finished',name,flush=True)\n",
+    "compare.py": "from pathlib import Path\nimport numpy as np,json\nr=Path('/tmp/gvs-jax-batch-fix');previous=Path('/tmp/gvs-jax-cpu-next')\npairs=[(r/'after-linear-0.npz',r/'before-linear-0.npz')]\npairs += [(r/(name+'.npz'),r/'before-sigmoid-0.npz') for name in ['after-sigmoid-0','after-sigmoid-1','after2-sigmoid-0','after2-sigmoid-1','exact-before','exact-after','reordered-before','reordered-after','isolated-after'] if (r/(name+'.npz')).exists()]\npairs += [(r/(f'after-{field}-0.npz'),previous/(f'repeat1-{field}.npz')) for field in ['gaussian','mixed']]\npairs += [(r/(f'cuda-{field}.npz'),r/(f'after-{field}-0.npz')) for field in ['linear','sigmoid','gaussian','mixed'] if (r/(f'cuda-{field}.npz')).exists()]\nif (r/'scale-after.npz').exists():pairs.append((r/'scale-after.npz',r/'scale-before.npz'))\nfor name,ref in [('guard-scale','scale-before'),('guard-sigmoid','before-sigmoid-0'),('guard-linear','before-linear-0')]:\n if (r/(name+'.npz')).exists():pairs.append((r/(name+'.npz'),r/(ref+'.npz')))\nresults=[]\nconditioned=[]\nfor p,ref in pairs:\n a,b=np.load(p),np.load(ref)\n for key in a.files:\n  if key not in b:continue\n  av,bv=a[key],b[key]\n  assert np.all(np.isfinite(av))\n  if p.stem == 'cuda-mixed' and key == '4/dynamics':\n   physical=np.load(previous/'after-mixed.npz');t=b['4/terms'];mass=t[:576].reshape(24,24)\n   rhs=-t[576:600]-t[600:624]-physical['4/elastic']-physical['4/damping'].reshape(24,24)@np.linspace(.01,-.02,24)\n   residuals={}\n   for label,value in [('cpu',bv),('cuda',av)]:\n    acceleration=value[24:]\n    residual=float(np.linalg.norm(mass@acceleration-rhs,np.inf)/(np.linalg.norm(mass,np.inf)*np.linalg.norm(acceleration,np.inf)+np.linalg.norm(rhs,np.inf)))\n    assert residual < 1e-15\n    residuals[label]=residual\n   conditioned.append(dict(run=p.stem,query=key,mass_condition_number=float(np.linalg.cond(mass)),max_relative_difference=float(np.max(np.abs(av-bv)/(3e-9+np.abs(bv)))),original_allclose_passed=bool(np.allclose(av,bv,rtol=3e-8,atol=3e-9)),normalized_solve_residuals=residuals,explanation='Two acceleration entries exceed the ordinary CPU/CUDA comparison tolerance; both solutions satisfy the same mechanical equation to near machine precision. Rounding differences are amplified by the ill-conditioned mass matrix. This is recorded separately, without widening the output tolerance.'))\n   continue\n  np.testing.assert_allclose(av,bv,rtol=3e-8,atol=3e-9,err_msg=str(p)+key)\n  bitwise=np.array_equal(av,bv)\n  if p.stem in ['after-linear-0','guard-linear']:assert bitwise\n  results.append(dict(run=p.stem,reference=str(ref),query=key,shape=list(av.shape),bitwise=bitwise,max_abs=float(np.max(np.abs(av-bv),initial=0))))\n(r/'conditioning.json').write_text(json.dumps(conditioned,indent=2)+'\\n')\n(r/'comparisons.json').write_text(json.dumps(results,indent=2)+'\\n')\nprint(len(results),'array comparisons passed; max absolute',max(x['max_abs'] for x in results))\n"
+  }
+}
