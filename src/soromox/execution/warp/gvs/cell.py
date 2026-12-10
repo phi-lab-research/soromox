@@ -9,7 +9,12 @@ into the generated CUDA source.
 
 from __future__ import annotations
 import warp as wp
-from .strain_parameterization import GVSStrainData, strain_sample, strain_column
+from .strain_parameterization import (
+    GVSStrainData,
+    StrainSample,
+    strain_sample,
+    strain_column,
+)
 from soromox.execution.warp.common.se3 import (
     Vec6d,
     _ad_action,
@@ -570,8 +575,8 @@ class GVSCellTermsData:
 
 
 @wp.func
-def parameterized_cell_column(data: GVSCellTermsData, item: int, column: int):
-    """Write one cell column using dense strain Jacobians and contracted curvature."""
+def _prepare_parameterized_cell(data: GVSCellTermsData, item: int):
+    """Sample strain motion and prepare the shared SE(3) cell operators."""
     cells = data.reference_z1.shape[0] // data.segment_lengths.shape[0]
     local_item = item % data.reference_z1.shape[0]
     segment = local_item // cells
@@ -593,6 +598,24 @@ def parameterized_cell_column(data: GVSCellTermsData, item: int, column: int):
     state = cell_kinematics_from_samples(
         first[0], first[1], second[0], second[1], length, width, 0
     )
+    return segment, coordinate, length, z1, z2, first, second, state
+
+
+@wp.func
+def _write_parameterized_cell_column(
+    data: GVSCellTermsData,
+    item: int,
+    column: int,
+    segment: int,
+    coordinate: int,
+    length: wp.float64,
+    z1: wp.float64,
+    z2: wp.float64,
+    first: StrainSample,
+    second: StrainSample,
+    state: CellKinematics,
+):
+    """Project one column using already prepared samples and cell operators."""
     if column < 6:
         adjoint_array = data.adjoint
         for row in range(6):
@@ -632,6 +655,17 @@ def parameterized_cell_column(data: GVSCellTermsData, item: int, column: int):
             data.link_velocity[item * 6 + row, 0] = link[row]
             data.step_velocity[item * 6 + row, 0] = step[row]
             data.tangent_velocity_dot[item * 6 + row, 0] = derivative[row]
+
+
+@wp.func
+def parameterized_cell_column(data: GVSCellTermsData, item: int, column: int):
+    """Column-parallel cell evaluation for CUDA and recorded differentiation."""
+    segment, coordinate, length, z1, z2, first, second, state = (
+        _prepare_parameterized_cell(data, item)
+    )
+    _write_parameterized_cell_column(
+        data, item, column, segment, coordinate, length, z1, z2, first, second, state
+    )
 
 
 # Compile the affine kernels independently: compiling them alongside the general
@@ -943,6 +977,28 @@ def homogeneous_parameterized_cell_terms_kernel(data: GVSCellTermsData):
     parameterized_cell_column(data, item, column)
 
 
+@wp.kernel(enable_backward=False)
+def serial_parameterized_cell_terms_kernel(data: GVSCellTermsData):
+    item = wp.tid()
+    segment, coordinate, length, z1, z2, first, second, state = (
+        _prepare_parameterized_cell(data, item)
+    )
+    for column in range(wp.max(6, data.q_link.shape[1])):
+        _write_parameterized_cell_column(
+            data,
+            item,
+            column,
+            segment,
+            coordinate,
+            length,
+            z1,
+            z2,
+            first,
+            second,
+            state,
+        )
+
+
 def launch_parameterized_cell_terms(
     q_link: wp.array2d[wp.float64],
     qd_link: wp.array2d[wp.float64],
@@ -980,9 +1036,12 @@ def launch_parameterized_cell_terms(
         step_velocity,
         tangent_velocity_dot,
     )
+    cells = q_link.shape[0] * starts.shape[1]
     wp.launch(
-        homogeneous_parameterized_cell_terms_kernel,
-        dim=(q_link.shape[0] * starts.shape[1], max(6, q_link.shape[1])),
+        serial_parameterized_cell_terms_kernel
+        if q_link.device.is_cpu
+        else homogeneous_parameterized_cell_terms_kernel,
+        dim=cells if q_link.device.is_cpu else (cells, max(6, q_link.shape[1])),
         inputs=[data],
         device=q_link.device,
     )

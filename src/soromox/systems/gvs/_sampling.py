@@ -10,7 +10,11 @@ from jax import Array
 from soromox.autodiff import custom_jvp_enabled
 
 from .strain_parameterization import FixedBasisStrainParameterization
-from .strain_parameterization._derivatives import increment_jvp, increment_motion_jvp
+from .strain_parameterization._derivatives import (
+    increment_jvp,
+    increment_kinematics,
+    increment_motion_jvp,
+)
 
 
 class StrainLinearization(NamedTuple):
@@ -22,6 +26,20 @@ class StrainMotion(NamedTuple):
     strain: Array
     jacobian: Array
     jacobian_rate: Array
+
+
+class StrainKinematics(NamedTuple):
+    strain: Array
+    jacobian: Array
+    velocity: Array
+    acceleration_bias: Array
+
+
+def strain_kinematics(field, reference, s, q_link, qd_link, *, angular_scale=1.0):
+    """Physical strain motion with the second derivative already contracted."""
+    values = increment_kinematics(field, s, q_link, qd_link)
+    value, gradient, velocity, bias = (v.at[:3].multiply(angular_scale) for v in values)
+    return StrainKinematics(reference + value, gradient, velocity, bias)
 
 
 @eqx.filter_custom_jvp
@@ -138,19 +156,10 @@ def linearize_strain(
     )
     if type(parameterization) is FixedBasisStrainParameterization:
         jacobian = parameterization.basis(s_normalized)
-    elif custom_jvp_enabled():
-        values, _ = increment_motion_jvp(
-            parameterization,
-            s_normalized,
-            q,
-            jnp.zeros_like(q),
-            jnp.zeros_like(s_normalized),
-            jnp.zeros_like(q),
-            jnp.zeros_like(q),
-        )
-        jacobian = values[1]
     else:
-        jacobian = jax.jacfwd(parameterization.increment, argnums=1)(s_normalized, q)
+        jacobian = increment_kinematics(
+            parameterization, s_normalized, q, jnp.zeros_like(q)
+        )[1]
     return StrainLinearization(strain, jacobian.at[:3].multiply(angular_scale))
 
 

@@ -3,7 +3,7 @@
 from typing import NamedTuple
 
 import jax.numpy as jnp
-from jax import Array
+from jax import Array, vmap
 
 from soromox.utils.lie_algebra import se3
 
@@ -50,6 +50,25 @@ def magnus_motion(physical_cell_length, sample_1, sample_2, qd_link):
         - se3.small_adjoint(y) @ gd1
     )
     return MagnusMotion(twist, jacobian, jacobian @ qd_link, jacobian_rate @ qd_link)
+
+
+def magnus_kinematics(physical_cell_length, sample_1, sample_2):
+    """Local dynamics operators without constructing a Jacobian-rate matrix."""
+    h = physical_cell_length
+    x, g1, xv, xa = sample_1
+    y, g2, yv, ya = sample_2
+    action = se3.small_adjoint_action
+    coefficient = jnp.sqrt(3.0) * h**2 / 12
+    # Apply the sparse Lie bracket directly to each column, avoiding dense
+    # 6-by-6 adjoint matrices and their matrix products at every sample.
+    columns = vmap(action, in_axes=(None, 1), out_axes=1)
+    twist = h / 2 * (x + y) + coefficient * action(x, y)
+    jacobian = h / 2 * (g1 + g2) + coefficient * (columns(x, g2) - columns(y, g1))
+    velocity = h / 2 * (xv + yv) + coefficient * (action(xv, y) + action(x, yv))
+    bias = h / 2 * (xa + ya) + coefficient * (
+        action(xa, y) + 2 * action(xv, yv) + action(x, ya)
+    )
+    return MagnusMotion(twist, jacobian, velocity, bias)
 
 
 def magnus_operators_jvp(h, sample_1, sample_2, direction_1, direction_2, qd, dqd):

@@ -3106,6 +3106,13 @@ def test_sum_and_magnus_motion_include_nonlinear_acceleration():
     expected = jax.jvp(lambda q: jax.jvp(twist, (q,), (qd,))[1], (q,), (qd,))[1]
     assert_allclose(motion.acceleration_bias, expected, atol=1e-14)
     assert float(jnp.linalg.norm(expected)) > 1e-5
+    contracted = _magnus.magnus_kinematics(
+        0.07,
+        _sampling.strain_kinematics(field, reference, 0.2, q, qd),
+        _sampling.strain_kinematics(field, reference, 0.4, q, qd),
+    )
+    for actual, expected in zip(contracted, motion, strict=True):
+        assert_allclose(actual, expected, atol=1e-14)
 
 
 def _pose_velocity(g, dg):

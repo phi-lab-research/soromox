@@ -25,7 +25,7 @@ from soromox.systems.gvs.primitives import Joint
 from soromox.systems.gvs.strain_parameterization._layout import coordinate_order
 from soromox.utils.lie_algebra import se3
 
-from . import _kinematics, _magnus
+from . import _kinematics, _magnus, _sampling
 
 if TYPE_CHECKING:
     from soromox.systems.gvs.core import GVS
@@ -631,10 +631,7 @@ def _prepare_general(model, q, qd):
         base_g = se3.adjoint_inverse(model.g0) @ model.g
         base_pose = model.g0
 
-    def motion(fn, local_q, local_qd):
-        (omega, gradient), (omega_rate, gradient_rate) = jax.jvp(
-            fn, (local_q,), (local_qd,)
-        )
+    def motion(omega, gradient, omega_rate, omega_bias, local_qd):
         g, tangent, tangent_rate = (
             se3._exp_with_left_jacobian_and_directional_derivative(
                 omega, omega_rate, model.global_eps, model.tangent_eps
@@ -644,9 +641,7 @@ def _prepare_general(model, q, qd):
         subspace = inverse @ (tangent @ gradient)
         # Differentiating the inverse adjoint contributes -ad(v) @ v = 0.
         # Only contracted local derivatives are needed for acceleration bias.
-        bias = inverse @ (
-            tangent_rate @ omega_rate + tangent @ (gradient_rate @ local_qd)
-        )
+        bias = inverse @ (tangent_rate @ omega_rate + tangent @ omega_bias)
         return g, inverse, subspace, subspace @ local_qd, bias
 
     terms = []
@@ -658,11 +653,10 @@ def _prepare_general(model, q, qd):
             basis = model.B_joint[i, :, :nj]
             reference = model.xi_ref_joint[i]
             term = motion(
-                lambda coordinates, basis=basis, reference=reference: (
-                    basis @ coordinates + reference,
-                    basis,
-                ),
-                q_joint,
+                basis @ q_joint + reference,
+                basis,
+                basis @ internal_qd[offset : offset + nj],
+                jnp.zeros(6, dtype=q.dtype),
                 internal_qd[offset : offset + nj],
             )
             terms.append(
@@ -691,18 +685,29 @@ def _prepare_general(model, q, qd):
         def cell_terms(
             start, width, i=i, q_link=q_link, qd_link=qd_link, inverse=inverse, nl=nl
         ):
-            def cell(coordinates):
-                a = _kinematics.sample(
-                    model, i, start + model.Z1 * width, coordinates, linearize=True
-                )
-                b = _kinematics.sample(
-                    model, i, start + model.Z2 * width, coordinates, linearize=True
-                )
-                return _magnus.magnus_linearization(
-                    model.segment_lengths[i] * width, a, b
+            segment = model.params.segments[i]
+            scale = (
+                1 / segment.link.length
+                if model.scale_rotational_basis_by_length
+                else 1.0
+            )
+
+            def sample(point):
+                return _sampling.strain_kinematics(
+                    segment.strain_parameterization,
+                    segment.link.reference_strain,
+                    point,
+                    q_link,
+                    qd_link,
+                    angular_scale=scale,
                 )
 
-            g, x, subspace, velocity, bias = motion(cell, q_link, qd_link)
+            operators = _magnus.magnus_kinematics(
+                model.segment_lengths[i] * width,
+                sample(start + model.Z1 * width),
+                sample(start + model.Z2 * width),
+            )
+            g, x, subspace, velocity, bias = motion(*operators, qd_link)
             subspace = jnp.pad(subspace[:, inverse], ((0, 0), (0, model.max_dof - nl)))
             return g, x, subspace, velocity, bias
 

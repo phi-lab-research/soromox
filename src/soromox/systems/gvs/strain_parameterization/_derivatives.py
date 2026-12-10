@@ -16,6 +16,73 @@ from .nonlinear import (
 )
 
 
+def increment_kinematics(field, s, q, qd):
+    """Increment, coordinate Jacobian, velocity and contracted acceleration bias.
+
+    Built-in fields use explicit expressions; no Jacobian-rate matrix or Hessian
+    is constructed. Custom fields retain the local AD fallback. All expressions
+    remain differentiable with respect to coordinates and field parameters.
+    """
+    if type(field) is FixedBasisStrainParameterization:
+        basis = field.basis(s)
+        return basis @ q, basis, basis @ qd, jnp.zeros(6, dtype=q.dtype)
+    if type(field) is SumStrainParameterization:
+        parts, offset = [], 0
+        for child in field.parameterizations:
+            end = offset + child.num_coordinates
+            parts.append(increment_kinematics(child, s, q[offset:end], qd[offset:end]))
+            offset = end
+        return (
+            sum(p[0] for p in parts),
+            jnp.concatenate([p[1] for p in parts], axis=1),
+            sum(p[2] for p in parts),
+            sum(p[3] for p in parts),
+        )
+    if type(field) not in (
+        SigmoidStrainParameterization,
+        GaussianPulseStrainParameterization,
+    ):
+        gradient = jax.jacfwd(field.increment, argnums=1)
+        g, gd = jax.jvp(lambda c: gradient(s, c), (q,), (qd,))
+        return field.increment(s, q), g, g @ qd, gd @ qd
+
+    a, b, c = field._coordinates(q)
+    av, bv, cv = field._coordinates(qd)
+    distance = s - c
+    z = b * distance
+    zv = bv * distance - b * cv
+    za = -2 * bv * cv
+    f, f1, f2, _ = _shape_profile(field, z)
+    gradient = jnp.stack((f, a * f1 * distance, -a * f1 * b), axis=-1)
+    rows = jnp.asarray([COMPONENTS.index(c) for c in field.components], dtype=jnp.int32)
+    columns = jnp.arange(q.size).reshape(-1, 3)
+    jacobian = (
+        jnp.zeros((6, q.size), dtype=q.dtype)
+        .at[rows[:, None], columns]
+        .set(gradient, unique_indices=True)
+    )
+    return (
+        field._assemble(a * f),
+        jacobian,
+        field._assemble(av * f + a * f1 * zv),
+        field._assemble(2 * av * f1 * zv + a * (f2 * zv**2 + f1 * za)),
+    )
+
+
+def _shape_profile(field, z):
+    """Scalar profile and its first three derivatives for the built-in shapes."""
+    if type(field) is SigmoidStrainParameterization:
+        f = jax.nn.sigmoid(-z)
+        return (
+            f,
+            -f * (1 - f),
+            f * (1 - f) * (1 - 2 * f),
+            -f * (1 - f) * (1 - 6 * f + 6 * f**2),
+        )
+    f = jnp.exp(-(z**2))
+    return f, -2 * z * f, (4 * z**2 - 2) * f, (12 * z - 8 * z**3) * f
+
+
 def increment_jvp(field, s, q, ds, dq, dfield=None):
     """Value-only action; avoids preparing a strain Jacobian or motion result."""
     if type(field) is FixedBasisStrainParameterization:
@@ -128,16 +195,7 @@ def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
     dzg = jnp.stack((zero, ds - dc, -db), axis=-1)
     zgv = jnp.stack((zero, -cv, -bv), axis=-1)
     dzgv = jnp.stack((zero, -dcv, -dbv), axis=-1)
-    if type(field) is SigmoidStrainParameterization:
-        f = jax.nn.sigmoid(-z)
-        f1 = -f * (1 - f)
-        f2 = f * (1 - f) * (1 - 2 * f)
-        f3 = -f * (1 - f) * (1 - 6 * f + 6 * f**2)
-    else:
-        f = jnp.exp(-(z**2))
-        f1 = -2 * z * f
-        f2 = (4 * z**2 - 2) * f
-        f3 = (12 * z - 8 * z**3) * f
+    f, f1, f2, f3 = _shape_profile(field, z)
     e = jnp.array([1.0, 0.0, 0.0], dtype=q.dtype)
 
     def col(x):

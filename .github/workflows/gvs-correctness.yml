@@ -47,6 +47,10 @@ jobs:
         run: |
           python -m pytest tests/systems/test_gvs.py -q \
             -k 'independent_spatial_integrals or independent_ode_reference'
+      - name: Analytical strain motion in ordinary dynamics
+        run: |
+          python -m pytest tests/systems/test_gvs.py tests/systems/test_gvs_derivatives.py -q \
+            -k 'sum_and_magnus_motion_include_nonlinear_acceleration or local_motion_actions or builtin_dynamics_requires_no_autodiff_transforms'
       - name: Cached tip values and derivatives
         run: |
           python -m pytest tests/systems/test_gvs.py -q \
@@ -119,4 +123,6 @@ jobs:
         run: |
           python -c 'import jax; assert jax.devices()[0].platform == "gpu"'
           python -m pytest tests/systems/test_gvs.py -q \
-            -k 'mixed_chain_jacobians_rates_and_batches or fixed_basis_pose_queries or fixed_basis_tip or boundaries_scaling or lower_precision_coordinates'
+            -k 'mixed_chain_jacobians_rates_and_batches or fixed_basis_pose_queries or fixed_basis_tip or boundaries_scaling or lower_precision_coordinates or sum_and_magnus_motion_include_nonlinear_acceleration'
+          python -m pytest tests/systems/test_gvs_derivatives.py -q \
+            -k 'local_motion_actions or builtin_dynamics_requires_no_autodiff_transforms'

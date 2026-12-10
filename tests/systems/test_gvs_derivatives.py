@@ -592,6 +592,32 @@ def test_local_motion_actions(kind, s):
         if kind == "custom"
         else jax.tree.map(lambda _: None, field)
     )
+
+    # Ordinary dynamics contracts strain curvature before assembling the cell.
+    # Differentiate the public increment independently, including numeric custom
+    # parameters, moving abscissa, reference strain and angular scaling.
+    def contracted_reference(p, r, x, c, v, scale):
+        def strain(c):
+            return r + p.increment(x, c).at[:3].multiply(scale)
+
+        gradient, rate = jax.jvp(jax.jacfwd(strain), (c,), (v,))
+        return _sampling.StrainKinematics(strain(c), gradient, gradient @ v, rate @ v)
+
+    primals = (field, reference, s, q, qd, jnp.array(1.3))
+    tangents = (dp, dr, jnp.array(0.17), dq, dqd, jnp.array(-0.21))
+    contracted = eqx.filter_jvp(
+        lambda p, r, x, c, v, scale: _sampling.strain_kinematics(
+            p, r, x, c, v, angular_scale=scale
+        ),
+        primals,
+        tangents,
+    )
+    _assert_tree(
+        contracted,
+        eqx.filter_jvp(contracted_reference, primals, tangents),
+        rtol=1e-10,
+        atol=1e-11,
+    )
     expected = eqx.filter_jvp(
         evaluate,
         (field, reference, s, q, qd, jnp.array(1.3)),
@@ -704,6 +730,27 @@ def _parameterized_inputs(model, kind="sigmoid"):
     )
     v = jnp.linspace(-0.12, 0.13, model.num_velocities)
     return q, v, jnp.linspace(0.11, -0.07, q.size), v[::-1] * 0.3
+
+
+@pytest.mark.parametrize("kind", ["sigmoid", "gaussian", "sum"])
+def test_builtin_dynamics_requires_no_autodiff_transforms(kind, monkeypatch):
+    """Normal dynamics uses explicit local derivatives, even without opt-in rules."""
+    model = _parameterized_model(kind, mixed=True)
+    q, qd, _, _ = _parameterized_inputs(model, kind)
+    state = model.pack_state(q, qd)
+    expected = model.forward_dynamics(0.0, state)
+    jax.clear_caches()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Ordinary built-in dynamics requested an AD transform")
+
+    with monkeypatch.context() as context:
+        for name in ("jvp", "vjp", "jacfwd", "jacrev", "grad", "hessian"):
+            context.setattr(jax, name, forbidden)
+        with custom_jvp_mode(False):
+            actual = jax.jit(lambda y: model.forward_dynamics(0.0, y))(state)
+    assert_allclose(actual, expected, rtol=1e-9, atol=1e-9)
+    jax.clear_caches()
 
 
 @pytest.mark.parametrize(

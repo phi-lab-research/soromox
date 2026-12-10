@@ -164,8 +164,14 @@ retain cached sparse basis evaluation. JAX supports custom
 adapter. Configuration-dependent straight-span relative kinematics currently
 requires JAX.
 
-JAX transformations use ordinary AD by default. Enable the existing analytical
-rules with `custom_jvp_mode(True)` before tracing. Native Warp directional
+Ordinary dynamics evaluates built-in strain Jacobians, velocities, and acceleration
+biases with explicit formulas, including composed fields. It contracts strain
+curvature with `qd_link` directly, without constructing a Hessian or a
+Jacobian-rate matrix. This does not require enabling analytical gradient rules.
+Custom JAX fields retain a local AD fallback for these quantities.
+
+JAX transformations of dynamics outputs use ordinary AD by default. Enable the
+existing analytical rules with `custom_jvp_mode(True)` before tracing. Native Warp directional
 kinematics and `wp.Tape` recordings are separate APIs; JAX transformations of
 Warp-backed models use the analytical/JAX reference boundary. See
 [Differentiation](differentiation.md) and the
