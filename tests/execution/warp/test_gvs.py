@@ -825,6 +825,11 @@ def test_cooperative_cell_preparation_replays_current_state(
     width = operands.max_dof + 5
     coordinates = np.asarray(field.coordinates[:1]).copy()
     coordinates[coordinates >= 0] += 5
+    # An inactive descriptor must overwrite every cached derivative with zero.
+    coordinates = np.pad(coordinates, ((0, 0), (0, 1), (0, 0)), constant_values=-1)
+    kinds = np.pad(np.asarray(field.kinds[:1]), ((0, 0), (0, 1)))
+    basis = np.pad(np.asarray(field.basis[:1]), ((0, 0), (0, 1), (0, 0)))
+    weights = np.pad(np.asarray(field.weights[:1]), ((0, 0), (0, 1), (0, 0)))
     rng = np.random.default_rng(421)
     q = rng.uniform(-0.3, 0.4, size=(batch_size, width))
     qd = rng.uniform(-0.2, 0.2, size=q.shape)
@@ -838,10 +843,10 @@ def test_cooperative_cell_preparation_replays_current_state(
 
     data = GVSCellTermsData()
     data.q_link, data.qd_link = array(q), array(qd)
-    data.strain.kinds = array(field.kinds[:1], wp.int32)
+    data.strain.kinds = array(kinds, wp.int32)
     data.strain.coordinates = array(coordinates, wp.int32)
-    data.strain.basis = array(field.basis[:1], wp.int32)
-    data.strain.weights = array(field.weights[:1])
+    data.strain.basis = array(basis, wp.int32)
+    data.strain.weights = array(weights)
     data.strain.starts = array(field.starts[:1])
     data.strain.angular_scaling = int(field.angular_scaling)
     data.reference_z1 = array(operands.link_reference_z1[0].reshape(-1, 6))
@@ -859,20 +864,23 @@ def test_cooperative_cell_preparation_replays_current_state(
         setattr(data, name, array(np.full(shape, np.nan)))
 
     projection_cache = wp.empty(cells, dtype=CellProjection, device="cuda:0")
+    derivative_cache = wp.empty(
+        (cells, data.strain.kinds.shape[1], 6), dtype=wp.float64, device="cuda:0"
+    )
 
     def launch():
         if schedule == "cached":
             wp.launch(
                 prepare_parameterized_cells_kernel,
                 dim=cells,
-                inputs=[data, projection_cache],
+                inputs=[data, projection_cache, derivative_cache],
                 block_dim=32,
                 device="cuda:0",
             )
             wp.launch(
                 project_parameterized_cell_columns_kernel,
                 dim=(cells, max(6, width)),
-                inputs=[data, projection_cache],
+                inputs=[data, projection_cache, derivative_cache],
                 block_dim=32,
                 device="cuda:0",
             )
@@ -888,14 +896,30 @@ def test_cooperative_cell_preparation_replays_current_state(
     launch()
     with wp.ScopedCapture(device="cuda:0") as capture:
         launch()
-    for scale, velocity_scale in ((1.0, 1.0), (0.8, -0.4), (1.1, 0.0)):
+    for replay, (scale, velocity_scale) in enumerate(
+        ((1.0, 1.0), (0.8, -0.4), (1.1, 0.0))
+    ):
         data.q_link.assign(scale * q)
         data.qd_link.assign(velocity_scale * qd)
-        data.strain.weights.assign(scale * np.asarray(field.weights[:1]))
+        current_weights = scale * weights
+        current_coordinates = coordinates.copy()
+        if replay == 1:
+            # Dense spatial weights and aliased coordinates must accumulate all
+            # matching partial derivatives, including within a single term.
+            current_weights += rng.uniform(-0.1, 0.1, size=weights.shape)
+            term = np.flatnonzero(kinds[0] > 1)[0]
+            current_coordinates[0, term, 1] = current_coordinates[0, term, 0]
+        data.strain.weights.assign(current_weights)
+        data.strain.coordinates.assign(current_coordinates)
+        derivative_cache.assign(np.full(derivative_cache.shape, np.nan))
         for name, shape in shapes.items():
             getattr(data, name).assign(np.full(shape, np.nan))
         wp.capture_launch(capture.graph)
         actual = {name: getattr(data, name).numpy().copy() for name in shapes}
+        if schedule == "cached":
+            cached_derivatives = derivative_cache.numpy()
+            assert np.isfinite(cached_derivatives).all()
+            assert_allclose(cached_derivatives[:, -1], 0.0, atol=0.0)
         # The recorded path's independent scheduling still prepares every column.
         wp.launch(
             homogeneous_parameterized_cell_terms_kernel,

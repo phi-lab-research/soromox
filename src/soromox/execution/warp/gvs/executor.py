@@ -89,11 +89,15 @@ def _cell_terms(
                 operands.link_reference_z2.reshape(-1, 6),
                 operands.segment_lengths,
                 operands.cell_widths.reshape(-1),
-                output_dims={**output_dims, "projection_cache": (cache_cells,)},
+                output_dims={
+                    **output_dims,
+                    "projection_cache": (cache_cells,),
+                    "derivative_cache": (cache_cells, field.kinds.shape[1], 6),
+                },
             )[:5]
 
         # CPU keeps a zero-sized workspace. CUDA owns the scratch buffer across
-        # both launches; the host dispatcher chooses the schedule from shapes.
+        # both launches; each call rebuilds its state and strain derivatives.
         outputs = lax.platform_dependent(
             cpu=lambda: evaluate(0),
             default=lambda: evaluate(batch_size * num_segments * num_cells),

@@ -14,6 +14,8 @@ from .strain_parameterization import (
     StrainSample,
     strain_sample,
     strain_column,
+    strain_sample_with_derivatives,
+    strain_columns_from_derivatives,
 )
 from soromox.execution.warp.common.se3 import (
     Vec6d,
@@ -575,8 +577,8 @@ class GVSCellTermsData:
 
 
 @wp.func
-def _prepare_parameterized_cell(data: GVSCellTermsData, item: int):
-    """Sample strain motion and prepare the shared SE(3) cell operators."""
+def _parameterized_cell_geometry(data: GVSCellTermsData, item: int):
+    """Resolve one cell and its two normalized Magnus sampling coordinates."""
     cells = data.reference_z1.shape[0] // data.segment_lengths.shape[0]
     local_item = item % data.reference_z1.shape[0]
     segment = local_item // cells
@@ -586,19 +588,60 @@ def _prepare_parameterized_cell(data: GVSCellTermsData, item: int):
     start = data.strain.starts[segment, local_item % cells]
     z1 = start + (wp.float64(0.5) - wp.sqrt(wp.float64(3.0)) / wp.float64(6.0)) * width
     z2 = start + (wp.float64(0.5) + wp.sqrt(wp.float64(3.0)) / wp.float64(6.0)) * width
-    first = strain_sample(
-        data.strain, segment, z1, data.q_link, data.qd_link, coordinate, length
-    )
-    second = strain_sample(
-        data.strain, segment, z2, data.q_link, data.qd_link, coordinate, length
-    )
+    return local_item, segment, coordinate, length, width, z1, z2
+
+
+@wp.func
+def _complete_parameterized_cell(
+    data: GVSCellTermsData,
+    local_item: int,
+    first: StrainSample,
+    second: StrainSample,
+    length: wp.float64,
+    width: wp.float64,
+):
+    """Add reference strain and construct the common SE(3) cell operators."""
     for row in range(6):
         first[0, row] += data.reference_z1[local_item, row]
         second[0, row] += data.reference_z2[local_item, row]
     state = cell_kinematics_from_samples(
         first[0], first[1], second[0], second[1], length, width, 0
     )
+    return first, second, state
+
+
+@wp.func
+def _prepare_parameterized_cell(data: GVSCellTermsData, item: int):
+    """Sample strain motion and prepare the shared SE(3) cell operators."""
+    local_item, segment, coordinate, length, width, z1, z2 = (
+        _parameterized_cell_geometry(data, item)
+    )
+    first = strain_sample(
+        data.strain, segment, z1, data.q_link, data.qd_link, coordinate, length
+    )
+    second = strain_sample(
+        data.strain, segment, z2, data.q_link, data.qd_link, coordinate, length
+    )
+    first, second, state = _complete_parameterized_cell(
+        data, local_item, first, second, length, width
+    )
     return segment, coordinate, length, z1, z2, first, second, state
+
+
+@wp.func
+def _project_parameterized_cell_tangent(
+    g1: Vec6d,
+    g2: Vec6d,
+    xi1: Vec6d,
+    xi2: Vec6d,
+    magnus: Vec6d,
+    alpha: wp.float64,
+    commutator: wp.float64,
+    coefficients: wp.vec4d,
+) -> Vec6d:
+    """Apply the common Magnus and exponential tangent to two strain columns."""
+    basis = alpha * (g1 + g2) + commutator * (_ad_action(xi1, g2) - _ad_action(xi2, g1))
+    return _left_action(magnus, basis, coefficients)
 
 
 @wp.func
@@ -624,8 +667,9 @@ def _parameterized_cell_tangent(
     g2 = strain_column(
         data.strain, segment, z2, data.q_link, coordinate, column, length
     )
-    basis = alpha * (g1 + g2) + commutator * (_ad_action(xi1, g2) - _ad_action(xi2, g1))
-    return _left_action(magnus, basis, coefficients)
+    return _project_parameterized_cell_tangent(
+        g1, g2, xi1, xi2, magnus, alpha, commutator, coefficients
+    )
 
 
 @wp.func
@@ -1114,12 +1158,41 @@ CellProjection = wp.types.matrix(shape=(7, 6), dtype=wp.float64)
 
 @wp.kernel(enable_backward=False, module="unique")
 def prepare_parameterized_cells_kernel(
-    data: GVSCellTermsData, projection_cache: wp.array[CellProjection]
+    data: GVSCellTermsData,
+    projection_cache: wp.array[CellProjection],
+    derivative_cache: wp.array3d[wp.float64],
 ):
     """Prepare each cell with one thread and retain only column-projection data."""
     item = wp.tid()
-    segment, coordinate, length, z1, z2, first, second, state = (
-        _prepare_parameterized_cell(data, item)
+    local_item, segment, coordinate, length, width, z1, z2 = (
+        _parameterized_cell_geometry(data, item)
+    )
+    first = strain_sample_with_derivatives(
+        data.strain,
+        segment,
+        z1,
+        data.q_link,
+        data.qd_link,
+        coordinate,
+        length,
+        derivative_cache,
+        item,
+        0,
+    )
+    second = strain_sample_with_derivatives(
+        data.strain,
+        segment,
+        z2,
+        data.q_link,
+        data.qd_link,
+        coordinate,
+        length,
+        derivative_cache,
+        item,
+        1,
+    )
+    first, second, state = _complete_parameterized_cell(
+        data, local_item, first, second, length, width
     )
     _write_parameterized_cell_motion(data, item, first, second, state)
     projection = CellProjection()
@@ -1142,7 +1215,9 @@ def prepare_parameterized_cells_kernel(
 
 @wp.kernel(enable_backward=False, module="unique")
 def project_parameterized_cell_columns_kernel(
-    data: GVSCellTermsData, projection_cache: wp.array[CellProjection]
+    data: GVSCellTermsData,
+    projection_cache: wp.array[CellProjection],
+    derivative_cache: wp.array3d[wp.float64],
 ):
     """Project independent columns without reserving preparation registers."""
     item, column = wp.tid()
@@ -1162,15 +1237,12 @@ def project_parameterized_cell_columns_kernel(
     if column < data.q_link.shape[1]:
         cells = data.strain.starts.shape[1]
         segment = (item // cells) % data.segment_lengths.shape[0]
-        coordinate = item // cells
-        tangent = _parameterized_cell_tangent(
-            data,
-            segment,
-            coordinate,
-            column,
-            cell[6, 3],
-            cell[6, 4],
-            cell[6, 5],
+        g1, g2 = strain_columns_from_derivatives(
+            data.strain, segment, column, cell[6, 3], derivative_cache, item
+        )
+        tangent = _project_parameterized_cell_tangent(
+            g1,
+            g2,
             cell[0],
             cell[1],
             magnus,
@@ -1201,14 +1273,16 @@ def launch_parameterized_cell_terms(
     step_velocity: wp.array2d[wp.float64],
     tangent_velocity_dot: wp.array2d[wp.float64],
     projection_cache: wp.array[CellProjection] = None,
+    derivative_cache: wp.array3d[wp.float64] = None,
 ):
     """Evaluate cells using caller-owned outputs and an optional projection cache.
 
-    A cache with one ``CellProjection`` record per cell enables separate CUDA
-    preparation/projection launches at 16 or more cells per multiprocessor.
-    Smaller workloads use the shared-memory kernel; CPU uses the serial kernel.
-    Cache storage must remain valid through both launches and graph replay. The
-    JAX caller supplies it as an FFI output and discards it after projection.
+    A cache with one ``CellProjection`` record per cell and a derivative cache
+    of shape ``(cells, terms, 6)`` enable separate CUDA preparation/projection
+    launches. The latter stores three scalar coordinate derivatives per term
+    at each Magnus node. Calls without both caches use shared block memory;
+    CPU uses the serial kernel. Storage must remain valid through both launches
+    and graph replay. JAX owns both buffers as temporary FFI outputs.
     Dispatch reads array shapes and device properties, not configuration values.
     """
     data = GVSCellTermsData()
@@ -1239,21 +1313,24 @@ def launch_parameterized_cell_terms(
     elif (
         projection_cache is not None
         and projection_cache.shape[0] >= cells
-        and cells >= 16 * q_link.device.sm_count
+        and derivative_cache is not None
+        and derivative_cache.shape[0] >= cells
+        and derivative_cache.shape[1] == kinds.shape[1]
+        and derivative_cache.shape[2] == 6
     ):
-        # Amortize the second launch across enough cells per multiprocessor.
+        # Reuse term gradients from preparation across all projection columns.
         # Each stage can use all its lanes and has a smaller register footprint.
         wp.launch(
             prepare_parameterized_cells_kernel,
             dim=cells,
-            inputs=[data, projection_cache],
+            inputs=[data, projection_cache, derivative_cache],
             block_dim=32,
             device=q_link.device,
         )
         wp.launch(
             project_parameterized_cell_columns_kernel,
             dim=(cells, max(6, q_link.shape[1])),
-            inputs=[data, projection_cache],
+            inputs=[data, projection_cache, derivative_cache],
             block_dim=32,
             device=q_link.device,
         )
@@ -1268,5 +1345,5 @@ def launch_parameterized_cell_terms(
 
 
 parameterized_cell_terms = wp.jax_callable(
-    launch_parameterized_cell_terms, num_outputs=6
+    launch_parameterized_cell_terms, num_outputs=7
 )

@@ -157,6 +157,16 @@ def native_graph_times(
                     dtype=CellProjection,
                     device=device,
                 )
+            if "derivative_cache" in inspect.signature(cell_launch).parameters:
+                arrays["derivative_cache"] = wp.empty(
+                    (
+                        batch_size * operands.num_segments * operands.num_cells,
+                        field.kinds.shape[1],
+                        6,
+                    ),
+                    dtype=wp.float64,
+                    device=device,
+                )
         cell_args = {
             name: arrays[name] for name in inspect.signature(cell_launch).parameters
         }

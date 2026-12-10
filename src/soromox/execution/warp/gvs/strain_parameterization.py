@@ -139,6 +139,61 @@ def profile(kind: int, z: wp.float64):
 
 
 @wp.func
+def _strain_term_motion(
+    data: GVSStrainData,
+    segment: int,
+    term: int,
+    kind: int,
+    s: wp.float64,
+    q: wp.array2d[wp.float64],
+    qd: wp.array2d[wp.float64],
+    item: int,
+):
+    """Evaluate one scalar term's motion and coordinate gradient analytically."""
+    gradient = wp.vec3d()
+    ia = data.coordinates[segment, term, 0]
+    a, av = (
+        strain_coordinate(data, q, segment, item, ia),
+        strain_coordinate(data, qd, segment, item, ia),
+    )
+    value, rate, bias = wp.float64(0.0), wp.float64(0.0), wp.float64(0.0)
+    if kind == 1:
+        basis = _basis_slot_value(
+            data.basis[segment, term, 0],
+            s,
+            data.basis[segment, term, 1],
+            data.basis[segment, term, 2],
+        )
+        value, rate = a * basis, av * basis
+        gradient = wp.vec3d(basis, wp.float64(0.0), wp.float64(0.0))
+    else:
+        ib, ic = (
+            data.coordinates[segment, term, 1],
+            data.coordinates[segment, term, 2],
+        )
+        b, c = (
+            strain_coordinate(data, q, segment, item, ib),
+            strain_coordinate(data, q, segment, item, ic),
+        )
+        bv, cv = (
+            strain_coordinate(data, qd, segment, item, ib),
+            strain_coordinate(data, qd, segment, item, ic),
+        )
+        distance = s - c
+        z, zd, zdd = (
+            b * distance,
+            bv * distance - b * cv,
+            -wp.float64(2.0) * bv * cv,
+        )
+        f, first, second = profile(kind, z)
+        gradient = wp.vec3d(f, a * first * distance, -a * first * b)
+        value = a * f
+        rate = av * f + a * first * zd
+        bias = wp.float64(2.0) * av * first * zd + a * (second * zd * zd + first * zdd)
+    return wp.vec3d(value, rate, bias), gradient
+
+
+@wp.func
 def strain_sample(
     data: GVSStrainData,
     segment: int,
@@ -152,53 +207,91 @@ def strain_sample(
     for term in range(data.kinds.shape[1]):
         kind = data.kinds[segment, term]
         if kind != 0:
-            ia = data.coordinates[segment, term, 0]
-            a, av = (
-                strain_coordinate(data, q, segment, item, ia),
-                strain_coordinate(data, qd, segment, item, ia),
+            motion, gradient = _strain_term_motion(
+                data, segment, term, kind, s, q, qd, item
             )
-            value, rate, bias = wp.float64(0.0), wp.float64(0.0), wp.float64(0.0)
-            if kind == 1:
-                basis = _basis_slot_value(
-                    data.basis[segment, term, 0],
-                    s,
-                    data.basis[segment, term, 1],
-                    data.basis[segment, term, 2],
-                )
-                value, rate = a * basis, av * basis
-            else:
-                ib, ic = (
-                    data.coordinates[segment, term, 1],
-                    data.coordinates[segment, term, 2],
-                )
-                b, c = (
-                    strain_coordinate(data, q, segment, item, ib),
-                    strain_coordinate(data, q, segment, item, ic),
-                )
-                bv, cv = (
-                    strain_coordinate(data, qd, segment, item, ib),
-                    strain_coordinate(data, qd, segment, item, ic),
-                )
-                distance = s - c
-                z, zd, zdd = (
-                    b * distance,
-                    bv * distance - b * cv,
-                    -wp.float64(2.0) * bv * cv,
-                )
-                f, first, second = profile(kind, z)
-                value = a * f
-                rate = av * f + a * first * zd
-                bias = wp.float64(2.0) * av * first * zd + a * (
-                    second * zd * zd + first * zdd
-                )
             for row in range(6):
                 weight = data.weights[segment, term, row]
                 if row < 3 and data.angular_scaling != 0:
                     weight = weight / length
-                result[0, row] += weight * value
-                result[1, row] += weight * rate
-                result[2, row] += weight * bias
+                result[0, row] += weight * motion[0]
+                result[1, row] += weight * motion[1]
+                result[2, row] += weight * motion[2]
     return result
+
+
+@wp.func
+def strain_sample_with_derivatives(
+    data: GVSStrainData,
+    segment: int,
+    s: wp.float64,
+    q: wp.array2d[wp.float64],
+    qd: wp.array2d[wp.float64],
+    item: int,
+    length: wp.float64,
+    derivative_cache: wp.array3d[wp.float64],
+    cell: int,
+    node: int,
+) -> StrainSample:
+    """Sample motion and retain three derivatives per term at each Magnus node."""
+    result = StrainSample()
+    for term in range(data.kinds.shape[1]):
+        kind = data.kinds[segment, term]
+        gradient = wp.vec3d()
+        if kind != 0:
+            motion, gradient = _strain_term_motion(
+                data, segment, term, kind, s, q, qd, item
+            )
+            for row in range(6):
+                weight = data.weights[segment, term, row]
+                if row < 3 and data.angular_scaling != 0:
+                    weight = weight / length
+                result[0, row] += weight * motion[0]
+                result[1, row] += weight * motion[1]
+                result[2, row] += weight * motion[2]
+        for coordinate in range(3):
+            derivative_cache[cell, term, 3 * node + coordinate] = gradient[coordinate]
+    return result
+
+
+@wp.func
+def strain_columns_from_derivatives(
+    data: GVSStrainData,
+    segment: int,
+    column: int,
+    length: wp.float64,
+    cache: wp.array3d[wp.float64],
+    cell: int,
+):
+    """Reconstruct both nodal Jacobian columns from current cached term gradients."""
+    first, second = Vec6d(), Vec6d()
+    for term in range(data.kinds.shape[1]):
+        kind = data.kinds[segment, term]
+        ia, ib, ic = (
+            data.coordinates[segment, term, 0],
+            data.coordinates[segment, term, 1],
+            data.coordinates[segment, term, 2],
+        )
+        relevant = column == ia or (kind != 1 and (column == ib or column == ic))
+        if kind != 0 and relevant:
+            g1, g2 = wp.float64(0.0), wp.float64(0.0)
+            if column == ia:
+                g1 += cache[cell, term, 0]
+                g2 += cache[cell, term, 3]
+            if kind != 1:
+                if column == ib:
+                    g1 += cache[cell, term, 1]
+                    g2 += cache[cell, term, 4]
+                if column == ic:
+                    g1 += cache[cell, term, 2]
+                    g2 += cache[cell, term, 5]
+            for row in range(6):
+                weight = data.weights[segment, term, row]
+                if row < 3 and data.angular_scaling != 0:
+                    weight = weight / length
+                first[row] += weight * g1
+                second[row] += weight * g2
+    return first, second
 
 
 @wp.func
