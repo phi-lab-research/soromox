@@ -1669,6 +1669,12 @@ class GVS(SoftRobot):
                 lambda xx: B_IMQ(xx, operand[1], operand[2], self.max_dof)
             )(operand[0]),
         ]
+        if isinstance(i_segment, int):
+            basis = self.structure.segments[i_segment].basis
+            if basis is not None:
+                # Static segment traversal needs only this family's program.
+                # Avoid tracing every other family for each partial-cell query.
+                return B_branches[Basis.BASISTYPE_MAP[basis.type]]((X, Bdof, Bodr))
         return lax.switch(
             basistype_idx, B_branches, (X, Bdof, Bodr)
         )  # (len(X), 6, max_dof)
@@ -2674,18 +2680,15 @@ class GVS(SoftRobot):
 
             q_i = q_gathered[i_segment, 1]
 
-            # advance on complete cells if i < seg_idx
-            def full_cell(carry: Array, j: Array) -> tuple[Array, None]:
-                """Integrate one full cell `j` of the link using Magnus.
+            def cell_step(j: Array) -> Array:
+                """Compute the relative transform of one complete Magnus cell.
 
                 Args:
-                    carry: Previous transform, shape (4, 4).
                     j (Array): Cell index.
 
                 Returns:
-                    Tuple[Array, None]: Next transform (4, 4) and dummy output.
+                    Array: Relative transform, shape (4, 4).
                 """
-                g_prev = carry
 
                 H = Xs_i[j + 1] - Xs_i[j]
                 B_Z1_j = B_Z1_i[j]
@@ -2702,9 +2705,12 @@ class GVS(SoftRobot):
                 Magnus_j = (H / 2) * length_i * (xi_Z1_j + xi_Z2_j) + (
                     jnp.sqrt(3) * (length_i**2) * H**2 / 12
                 ) * (ad_xi_Z1_j @ xi_Z2_j)
-                g_step = se3.exp(Magnus_j, self.global_eps)
+                return se3.exp(Magnus_j, self.global_eps)
 
-                return g_prev @ g_step, None
+            # Cell exponentials are independent; only pose composition is serial.
+            # Batch the expensive work before entering the small matrix-product scan.
+            cell_indices = jnp.arange(self.max_num_integration_points - 1)
+            cell_steps = vmap(cell_step)(cell_indices)
 
             # if segment before s: make entire link and return
             def do_full_link() -> Array:
@@ -2714,7 +2720,7 @@ class GVS(SoftRobot):
                     g_tip_link (Array): Tip transform after this link, shape (4, 4).
                 """
                 g_tip_link, _ = lax.scan(
-                    full_cell, g_j, jnp.arange(self.max_num_integration_points - 1)
+                    lambda g, step: (g @ step, None), g_j, cell_steps
                 )
                 return g_tip_link
 
@@ -2737,24 +2743,25 @@ class GVS(SoftRobot):
                 Hp = jnp.clip(x - Xs_i[j], 0.0, H)
 
                 # compose complete cells up to j-1 without dynamic-length arange
-                def full_cell_masked(carry: Array, idx: Array) -> tuple[Array, None]:
+                def full_cell_masked(carry: Array, inputs) -> tuple[Array, None]:
                     """Advance a cell only if `idx < j`, keep state otherwise.
 
                     Args:
                         carry (Array): Current transform, shape (4, 4).
-                        idx (Array): Cell index being processed.
+                        inputs: Cell index and relative transform.
 
                     Returns:
                         Tuple[Array, None]: Next transform (or unchanged), and dummy output.
                     """
                     g_prev = carry
-                    g_next, _ = full_cell(g_prev, idx)
+                    idx, step = inputs
+                    g_next = g_prev @ step
                     return lax.select(idx < j, g_next, g_prev), None
 
                 g_in, _ = lax.scan(
                     full_cell_masked,
                     g_j,
-                    jnp.arange(self.max_num_integration_points - 1),
+                    (cell_indices, cell_steps),
                 )
 
                 # enter the (partial) cell j
@@ -2792,23 +2799,16 @@ class GVS(SoftRobot):
 
         g0 = self.g0
 
-        # we scan *at least* up to segment seg_idx; for subsequent segments, we don't change a thing
-        def step(carry: Array, i: Array) -> tuple[Array, None]:
-            """Scan over segments; freeze state after the target segment.
-
-            Args:
-                carry (Array): Current transform, shape (4, 4).
-                i (Array): Segment index.
-
-            Returns:
-                Tuple[Array, None]: Next transform and dummy output.
-            """
-            g_curr = carry
-            g_next, _ = body_segment_i(g_curr, i)
-            return jnp.where(i <= segment_idx, g_next, g_curr), None
-
-        g_s, _ = lax.scan(step, g0, jnp.arange(self.num_segments))
-
+        # Keep segment indices static so cached bases and inactive joint columns
+        # can be folded by XLA, as in the segment-local parameterization path.
+        g_s = g0
+        for i in range(self.num_segments):
+            g_s = lax.cond(
+                i <= segment_idx,
+                lambda g, i=i: body_segment_i(g, i)[0],
+                lambda g: g,
+                g_s,
+            )
         return g_s
 
     def _forward_kinematics_arc_length_jvp(

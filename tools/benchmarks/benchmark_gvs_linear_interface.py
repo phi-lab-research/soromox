@@ -18,6 +18,8 @@ Use ``--quadrature-points`` for the per-segment quadrature count and
 Order 2 gives six coordinates per segment for all four field layouts.
 Select the device with JAX_PLATFORMS=cpu or JAX_PLATFORMS=cuda. Use
 ``--skip-derivatives`` for a forward-only sweep.
+Add ``--profile`` for local motion preparation, elastic force, damping, dynamics
+terms, and the general pose traversal (including with the same fixed-basis model).
 """
 
 import argparse
@@ -195,6 +197,9 @@ parser.add_argument("--repetitions", type=int, default=500)
 parser.add_argument("--quadrature-points", type=int, default=5)
 parser.add_argument("--linear-order", type=int, default=1)
 parser.add_argument("--skip-derivatives", action="store_true")
+parser.add_argument(
+    "--profile", action="store_true", help="Include JAX component timings"
+)
 parser.add_argument("--queries", nargs="+", help="Measure only these named queries")
 parser.add_argument(
     "--native-graph",
@@ -298,6 +303,56 @@ for count in args.segments:
         "public_dynamics": (fd, y),
         "batch32": (jax.jit(jax.vmap(fd)), jnp.broadcast_to(y, (32, y.size))),
     }
+    if args.profile:
+        from soromox.systems.gvs import _dynamics, _kinematics
+
+        def flatten(value):
+            return jnp.concatenate([x.reshape(-1) for x in jax.tree.leaves(value)])
+
+        queries.update(
+            prepare=(
+                jax.jit(
+                    lambda y, m=model: flatten(
+                        _dynamics._prepare(
+                            m, y[: m.num_coordinates], y[m.num_coordinates :]
+                        )
+                    )
+                ),
+                y,
+            ),
+            general_pose=(
+                jax.jit(lambda q, m=model: _kinematics.pose(m, q, m.length)),
+                q,
+            ),
+            elastic=(jax.jit(lambda q, m=model: m.elastic_force(q)), q),
+            damping=(jax.jit(lambda q, m=model: m.damping_matrix(q)), q),
+            terms=(
+                jax.jit(
+                    lambda y, m=model: flatten(
+                        m.dynamics_terms(
+                            y[: m.num_coordinates],
+                            y[m.num_coordinates :],
+                            backend="jax",
+                        )
+                    )
+                ),
+                y,
+            ),
+            terms_batch32=(
+                jax.jit(
+                    jax.vmap(
+                        lambda y, m=model: flatten(
+                            m.dynamics_terms(
+                                y[: m.num_coordinates],
+                                y[m.num_coordinates :],
+                                backend="jax",
+                            )
+                        )
+                    )
+                ),
+                jnp.broadcast_to(y, (32, y.size)),
+            ),
+        )
     if args.warp:
         from soromox.execution.warp.gvs.executor import execute_dynamics_terms
         from soromox.execution.warp.gvs.kinematics_executor import execute_kinematics
@@ -388,7 +443,12 @@ for count in args.segments:
         queries = {name: queries[name] for name in args.queries}
     for name, (fn, arg) in queries.items():
         if hasattr(fn, "lower"):
-            results[f"{count}/{name}_cost"] = fn.lower(arg).compile().cost_analysis()
+            start = time.perf_counter()
+            compiled = fn.lower(arg).compile()
+            results[f"{count}/{name}_lower_compile_ms"] = 1e3 * (
+                time.perf_counter() - start
+            )
+            results[f"{count}/{name}_cost"] = compiled.cost_analysis()
         for _ in range(5):
             result = fn(arg).block_until_ready()
         timings = []

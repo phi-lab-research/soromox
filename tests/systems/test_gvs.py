@@ -3382,6 +3382,52 @@ def test_existing_linear_path_does_not_enter_general_traversal(monkeypatch):
     model.forward_dynamics(0.0, model.pack_state(q, q)).block_until_ready()
 
 
+@pytest.mark.parametrize("floating", [False, True])
+def test_fixed_basis_pose_queries_match_general_integration(floating):
+    """Cached pose traversal agrees at partial cells and heterogeneous boundaries."""
+    model = _field_robot(
+        _field_segment(
+            FixedBasisStrainParameterization(
+                family="legendre", components=("sigma_x", "kappa_z"), order=(0, 2)
+            ),
+            points=5,
+            joint=JointSpec.revolute(axis="y"),
+        ),
+        _field_segment(
+            FixedBasisStrainParameterization(components=("kappa_y",), order=1),
+            length=0.2,
+            points=6,
+        ),
+        floating_base=floating,
+        scale_rotational_basis_by_length=True,
+    )
+    q = jnp.linspace(-0.04, 0.07, model.num_internal_dofs)
+    if floating:
+        q = jnp.concatenate((jnp.array([0.1, -0.05, 0.02, 0.99, 0.03, -0.02, 0.01]), q))
+    points = jnp.array([0.0, 0.13, 0.3, 0.37, 0.5])
+    direction = jnp.linspace(-0.02, 0.03, q.size)
+
+    def evaluate(pose):
+        return jax.jit(
+            jax.vmap(
+                lambda s: jax.jvp(
+                    pose,
+                    (q, s),
+                    (
+                        direction,
+                        jnp.where((s == 0) | (s == 0.3) | (s == 0.5), 0.0, 1.0),
+                    ),
+                )
+            )
+        )(points)
+
+    actual = evaluate(lambda q, s: model.forward_kinematics(q, s))
+    expected = evaluate(lambda q, s: _kinematics.pose(model, q, s))
+    for a, b in zip(actual, expected, strict=True):
+        assert_allclose(a, b, atol=2e-11, rtol=2e-9)
+    jax.clear_caches()
+
+
 def test_lower_precision_coordinates_promote_with_model_arrays():
     model = _field_robot(
         _field_segment(SigmoidStrainParameterization(components=("kappa_y",)))
@@ -3428,6 +3474,22 @@ def test_general_traversal_matches_linear_kernels(scaled):
     )
     q = jnp.array([0.03, 0.2, -0.1, 0.05])
     qd = jnp.array([-0.02, 0.04, 0.03, 0.01])
+    # The batched general motion preparation must agree with the independent
+    # cached fixed-basis kernels, including inverse adjoints and acceleration bias.
+    from soromox.systems.gvs import _dynamics
+
+    expected = _dynamics._prepare(linear, q, qd)
+    actual = _dynamics._prepare(general, q, qd)
+    # Each execution path uses its own coordinate column order; compare the
+    # resulting public dynamics terms below rather than local padded columns.
+    for a, b in zip(
+        actual[0][:1] + actual[0][2:4], expected[0][:1] + expected[0][2:4], strict=True
+    ):
+        assert_allclose(a, b, atol=2e-11, rtol=2e-9)
+    for a, b in zip(
+        general.dynamics_terms(q, qd), linear.dynamics_terms(q, qd), strict=True
+    ):
+        assert_allclose(a, b, atol=2e-11, rtol=2e-9)
     for method, args in (
         ("forward_kinematics", (q, 0.19)),
         ("jacobian_inertialframe", (q, 0.19)),

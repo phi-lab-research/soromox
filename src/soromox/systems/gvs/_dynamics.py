@@ -632,15 +632,22 @@ def _prepare_general(model, q, qd):
         base_pose = model.g0
 
     def motion(fn, local_q, local_qd):
-        def operators(coordinates):
-            omega, gradient = fn(coordinates)
-            g = se3.exp(omega, model.global_eps)
-            x = se3.adjoint_inverse(g)
-            subspace = x @ se3.left_jacobian(omega, eps=model.tangent_eps) @ gradient
-            return g, x, subspace
-
-        (g, x, subspace), (_, _, rate) = jax.jvp(operators, (local_q,), (local_qd,))
-        return g, x, subspace, subspace @ local_qd, rate @ local_qd
+        (omega, gradient), (omega_rate, gradient_rate) = jax.jvp(
+            fn, (local_q,), (local_qd,)
+        )
+        g, tangent, tangent_rate = (
+            se3._exp_with_left_jacobian_and_directional_derivative(
+                omega, omega_rate, model.global_eps, model.tangent_eps
+            )
+        )
+        inverse = se3.adjoint_inverse(g)
+        subspace = inverse @ (tangent @ gradient)
+        # Differentiating the inverse adjoint contributes -ad(v) @ v = 0.
+        # Only contracted local derivatives are needed for acceleration bias.
+        bias = inverse @ (
+            tangent_rate @ omega_rate + tangent @ (gradient_rate @ local_qd)
+        )
+        return g, inverse, subspace, subspace @ local_qd, bias
 
     terms = []
     for i, (q_joint, q_link, offset) in enumerate(
@@ -659,10 +666,13 @@ def _prepare_general(model, q, qd):
                 internal_qd[offset : offset + nj],
             )
             terms.append(
-                (
-                    *term[:2],
-                    jnp.pad(term[2], ((0, 0), (0, model.max_dof - nj))),
-                    *term[3:],
+                jax.tree.map(
+                    lambda value: value[None],
+                    (
+                        *term[:2],
+                        jnp.pad(term[2], ((0, 0), (0, model.max_dof - nj))),
+                        *term[3:],
+                    ),
                 )
             )
         qd_link = internal_qd[offset + nj : offset + nj + nl]
@@ -677,11 +687,11 @@ def _prepare_general(model, q, qd):
                 dtype=jnp.int32,
             )
         )
-        for k in range(count):
-            start = model.integration_points[i, k]
-            width = model.integration_points[i, k + 1] - start
 
-            def cell(coordinates, i=i, start=start, width=width):
+        def cell_terms(
+            start, width, i=i, q_link=q_link, qd_link=qd_link, inverse=inverse, nl=nl
+        ):
+            def cell(coordinates):
                 a = _kinematics.sample(
                     model, i, start + model.Z1 * width, coordinates, linearize=True
                 )
@@ -694,9 +704,12 @@ def _prepare_general(model, q, qd):
 
             g, x, subspace, velocity, bias = motion(cell, q_link, qd_link)
             subspace = jnp.pad(subspace[:, inverse], ((0, 0), (0, model.max_dof - nl)))
-            terms.append((g, x, subspace, velocity, bias))
+            return g, x, subspace, velocity, bias
+
+        points = model.integration_points[i, : count + 1]
+        terms.append(jax.vmap(cell_terms)(points[:-1], jnp.diff(points)))
     poses, inverse_adjoints, subspaces, velocities, biases = jax.tree.map(
-        lambda *xs: jnp.stack(xs), *terms
+        lambda *xs: jnp.concatenate(xs), *terms
     )
     *_, indices, inertias = _node_layout(model, q.dtype)
     return (
