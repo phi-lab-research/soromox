@@ -4,6 +4,18 @@ Configuration-dependent strain parameterizations use the shared GVS system,
 derivative, and native Warp tests. This report records the additional validation
 for PR #280. It complements the [performance report](gvs-strain-benchmarks.md).
 
+## Prepared material quadrature
+
+Reusing normalized material quadrature passed **20 selected checks: 10 CPU and
+10 CUDA**. Existing shared tests cover sectional material matrices, length and
+material updates, coordinate transforms, floating/full inertia, energy/power,
+public higher derivatives, and ordinary dynamics without AD transforms. The last
+guard also rejects runtime quadrature regeneration after model construction.
+All 32 paired GPU benchmark outputs pass `rtol=3e-8, atol=3e-9`; 30 are bitwise
+identical. No tolerance was changed. Exact selections, profiles, repeated timing
+controls, and source hashes are in the
+[raw artifact](benchmarks/gvs-jax-material-quadrature.json).
+
 ## Warp CPU derivative reuse
 
 The CPU cache and shared CUDA preparation passed **59 selected checks: 35 CPU

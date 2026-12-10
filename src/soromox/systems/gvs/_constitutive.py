@@ -151,9 +151,11 @@ def _material_response_jax(model, q, *, kind, qd=None):
             else:
                 energy = energy + 0.5 * q_link @ link.stiffness @ q_link
             continue
-        points, weights, _ = gauss_quadrature(
-            model.structure.segments[i].num_gauss_points
-        )
+        # The normalized rule is prepared with the model; only physical length
+        # and material operators change during evaluation. Slice away padding.
+        count = model.structure.segments[i].num_gauss_points + 2
+        points = model.integration_points[i, :count]
+        weights = model.integration_weights[i, :count]
         weights = link.length * weights
         elastic, viscous = sectional_operators(
             link, model.structure.segments[i].link, points
@@ -226,9 +228,11 @@ def force_jacobians(model, q, qd, *, damping_only=False):
             )
             v_blocks.append(link.damping)
             continue
-        points, weights, _ = gauss_quadrature(
-            model.structure.segments[i].num_gauss_points
-        )
+        # The normalized rule is prepared with the model; only physical length
+        # and material operators change during evaluation. Slice away padding.
+        count = model.structure.segments[i].num_gauss_points + 2
+        points = model.integration_points[i, :count]
+        weights = model.integration_weights[i, :count]
         elastic, viscous = sectional_operators(
             link, model.structure.segments[i].link, points
         )

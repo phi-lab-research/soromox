@@ -736,7 +736,7 @@ def _parameterized_inputs(model, kind="sigmoid"):
 
 @pytest.mark.parametrize("kind", ["sigmoid", "gaussian", "sum"])
 def test_builtin_dynamics_requires_no_autodiff_transforms(kind, monkeypatch):
-    """Normal dynamics uses explicit local derivatives, even without opt-in rules."""
+    """Normal dynamics uses analytical motion and prepared material quadrature."""
     model = _parameterized_model(kind, mixed=True)
     q, qd, _, _ = _parameterized_inputs(model, kind)
     state = model.pack_state(q, qd)
@@ -752,7 +752,13 @@ def test_builtin_dynamics_requires_no_autodiff_transforms(kind, monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("Ordinary built-in dynamics requested an AD transform")
 
+    from soromox.systems.gvs import _constitutive
+
+    def quadrature_forbidden(*args, **kwargs):
+        raise AssertionError("Ordinary dynamics regenerated prepared quadrature")
+
     with monkeypatch.context() as context:
+        context.setattr(_constitutive, "gauss_quadrature", quadrature_forbidden)
         for name in ("jvp", "vjp", "jacfwd", "jacrev", "grad", "hessian"):
             context.setattr(jax, name, forbidden)
         with custom_jvp_mode(False):

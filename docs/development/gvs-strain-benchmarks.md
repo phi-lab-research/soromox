@@ -33,6 +33,46 @@ preliminary GPU latency runs. The benchmark script is
   comparison below additionally measures nine points. These are small representative layouts;
   the measurements do not establish a bound for all model sizes or quadrature choices.
 
+## JAX material quadrature reuse (2026-12-10)
+
+The remaining single-state GPU forward-dynamics gap included regeneration of
+Gauss–Legendre nodes and weights during material integration. Nsight isolated
+14 device-to-host condition reads and 14 stream synchronizations per sigmoid
+query in that Newton iteration, including in passive-force-only evaluation.
+The fixed-basis material path uses prepared operators and avoids this loop.
+
+Material values and analytical material tangents now reuse the model's normalized
+quadrature arrays, sliced to each segment's integration count. Physical lengths,
+material operators, strain values and derivatives are still evaluated from current
+parameters. This also avoids the loop for energy and damping queries. Fixed-basis
+ordinary mechanics retains its cached path. No runtime autodiff is introduced.
+
+Four segments, nine Gauss points and six coordinates per segment; milliseconds
+for complete compiled forward-dynamics queries, 500 warmed repetitions:
+
+| Field | One state before → after | Batch 32 before → after |
+| --- | ---: | ---: |
+| linear | 0.33679 → 0.37703 | 0.74845 → 0.74889 |
+| sigmoid | 0.74815 → 0.56814 | 0.75781 → 0.70075 |
+| gaussian | 0.75677 → 0.58079 | 0.72356 → 0.69925 |
+| mixed | 0.79426 → 0.62976 | 0.88003 → 0.70003 |
+
+The final Nsight capture has no device-to-host condition reads or stream
+synchronizations for quadrature. Four-segment single-state repeats are
+0.56814–0.57386 ms (sigmoid), 0.57362–0.58079 ms (Gaussian), and
+0.62806–0.62976 ms (mixed). The fixed-basis control spans 0.37703–0.41529 ms;
+its implementation is unchanged. These measurements reduce the matched
+configuration-dependent ratio to 1.51–1.67×, with visible invocation variation.
+CPU single-state controls measure 0.11071 → 0.10899 ms for fixed Legendre and
+0.11750 → 0.11713 ms for sigmoid. The unchanged fixed-basis CPU batch control
+varied from 3.41401 to 2.44843 ms; this is not attributed to the patch.
+
+[Raw profiles, repeat timings, output checks, and test selections](benchmarks/gvs-jax-material-quadrature.json)
+record the baseline and current source. The existing shared material/coordinate
+and higher-derivative tests check CPU/CUDA mechanics, full sectional operators,
+length/material updates, floating bases, and energy/power. The ordinary-dynamics
+guard now also forbids quadrature regeneration while tracing forward dynamics.
+
 ## Warp CPU derivative reuse (2026-12-10)
 
 CPU profiling isolates the excess configuration-dependent cost in cell preparation.
