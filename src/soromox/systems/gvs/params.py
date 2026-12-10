@@ -24,7 +24,7 @@ from soromox.systems.components import (
     spatial_inertia,
 )
 from soromox.systems.gvs.strain_parameterization import (
-    LinearStrain,
+    FixedBasisStrainParameterization,
     StrainParameterization,
 )
 from soromox.systems.gvs.strain_parameterization._layout import (
@@ -402,7 +402,10 @@ class GVSParams(BaseSoftRobotParams):
 
         for segment, layout in zip(self.segments, structure.segments, strict=True):
             field = segment.strain_parameterization
-            if type(field) is not LinearStrain and segment.link.material is None:
+            if (
+                type(field) is not FixedBasisStrainParameterization
+                and segment.link.material is None
+            ):
                 raise ValueError(
                     "General strain mechanics requires link.material; use CoordinateImpedance for generalized matrices."
                 )
@@ -414,7 +417,7 @@ class GVSParams(BaseSoftRobotParams):
                     "Changing the strain parameterization layout requires reconstruction."
                 )
             if layout.basis is not None and (
-                type(field) is not LinearStrain
+                type(field) is not FixedBasisStrainParameterization
                 or (field.family, field.strain_selector, field.basis_order)
                 != (
                     layout.basis.type,

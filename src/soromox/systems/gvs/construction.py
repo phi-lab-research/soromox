@@ -26,9 +26,9 @@ from soromox.systems.gvs.strain_parameterization._layout import (
     coordinate_order,
     parameterization_layout,
 )
-from soromox.systems.gvs.strain_parameterization.linear import (
+from soromox.systems.gvs.strain_parameterization.fixed_basis import (
     _BASIS_FUNCTIONS,
-    LinearStrain,
+    FixedBasisStrainParameterization,
 )
 from soromox.systems.gvs.structures import (
     GVSJointStructure,
@@ -147,7 +147,7 @@ def project_sectional_matrices(
     params.validate_for_update_against_structure(structure)
     if any(segment.basis is None for segment in structure.segments):
         raise NotImplementedError(
-            "Fixed material projections require LinearStrain; use elastic_force_derivative_q(q)."
+            "Fixed material projections require FixedBasisStrainParameterization; use elastic_force_derivative_q(q)."
         )
     matrices = []
     max_dof = params.link.stiffness.shape[-1]
@@ -202,7 +202,7 @@ def material_operators_from_params(
     """
     if any(segment.basis is None for segment in structure.segments):
         raise NotImplementedError(
-            "Fixed material projections require LinearStrain; use elastic_force_derivative_q(q)."
+            "Fixed material projections require FixedBasisStrainParameterization; use elastic_force_derivative_q(q)."
         )
     return _prepare_material_operators(params, structure, poisson_ratios=poisson_ratios)
 
@@ -376,7 +376,8 @@ def params_and_structure_from_segments(
                     strain_selector=segment.strain_parameterization.strain_selector,
                     basis_order=segment.strain_parameterization.basis_order,
                 )
-                if type(segment.strain_parameterization) is LinearStrain
+                if type(segment.strain_parameterization)
+                is FixedBasisStrainParameterization
                 else None
             ),
             num_link_coordinates=segment.strain_parameterization.num_coordinates,
@@ -537,7 +538,8 @@ def params_and_structure_from_segments(
         material = source.link.material
         if (
             material is None
-            and type(source.strain_parameterization) is not LinearStrain
+            and type(source.strain_parameterization)
+            is not FixedBasisStrainParameterization
         ):
             if source.link.stiffness is not None or source.link.damping is not None:
                 raise ValueError(

@@ -3,12 +3,12 @@
 import jax
 from jax import Array
 
-from .linear import LinearStrain
+from .fixed_basis import FixedBasisStrainParameterization
 
 
 def coordinate_order(parameterization):
     """Execution columns in public order; general fields already use public order."""
-    if type(parameterization) is LinearStrain:
+    if type(parameterization) is FixedBasisStrainParameterization:
         return parameterization.column_order
     return tuple(range(parameterization.num_coordinates))
 

@@ -112,7 +112,10 @@ per segment, geometry, physical material, precision, and batch size**. Layouts a
 1/4 segments and 5/9 Gauss points per segment (6/24 total coordinates). The fixed
 basis uses Legendre order 2 for both bending components. The mixed field combines
 order-2 Legendre `kappa_y` with sigmoid `kappa_z`; each contributes three coordinates.
-All fields use the canonical physical-material interface.
+All fields use the canonical physical-material interface. The recorded source
+revision precedes the public-name cleanup to `FixedBasisStrainParameterization`,
+`SigmoidStrainParameterization`, `GaussianPulseStrainParameterization`, and
+`SumStrainParameterization`; that cleanup changes names/imports only.
 
 Runs were sequential, pinned to host core 0, on the hardware/software above, with
 500 warmed measurements. Tables give **milliseconds**, with the runtime ratio to

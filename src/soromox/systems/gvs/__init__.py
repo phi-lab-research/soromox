@@ -7,11 +7,11 @@ from soromox.systems.gvs.params import (
     HelicoidalHelixParams,
 )
 from soromox.systems.gvs.strain_parameterization import (
-    GaussianPulseStrain,
-    LinearStrain,
-    SigmoidStrain,
+    FixedBasisStrainParameterization,
+    GaussianPulseStrainParameterization,
+    SigmoidStrainParameterization,
     StrainParameterization,
-    SumStrain,
+    SumStrainParameterization,
 )
 from soromox.systems.gvs.structures import (
     GVSJointStructure,
@@ -26,10 +26,10 @@ from .helicoidal import Helicoidal
 from .specs import GVSSegment, StrainBasisSpec
 
 __all__ = [
-    "SigmoidStrain",
-    "GaussianPulseStrain",
-    "SumStrain",
-    "LinearStrain",
+    "SigmoidStrainParameterization",
+    "GaussianPulseStrainParameterization",
+    "SumStrainParameterization",
+    "FixedBasisStrainParameterization",
     "StrainParameterization",
     "GVSJointParams",
     "GVSLinkParams",

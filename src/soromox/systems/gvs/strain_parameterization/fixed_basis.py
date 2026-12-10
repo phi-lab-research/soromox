@@ -21,8 +21,11 @@ _BASIS_FUNCTIONS = {
 }
 
 
-class LinearStrain(StrainParameterization):
-    """A fixed spatial basis, linear in the generalized coordinates.
+class FixedBasisStrainParameterization(StrainParameterization):
+    """A spatial basis independent of configuration, with coordinates as weights.
+
+    The basis varies with the normalized backbone coordinate. Its family may
+    contain higher-order polynomials; the increment is ``B(s_normalized) @ q``.
 
     ``order`` is a nonnegative integer or one integer per selected component.
     Components retain the supplied order. Each component contributes

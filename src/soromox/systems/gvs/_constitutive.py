@@ -11,7 +11,7 @@ from soromox.systems.components.materials import (
 from soromox.utils.integration import gauss_quadrature
 
 from . import _kinematics, _sampling
-from .strain_parameterization import LinearStrain
+from .strain_parameterization import FixedBasisStrainParameterization
 
 
 def sectional_operators(link, layout, points):
@@ -47,7 +47,7 @@ def sectional_operators(link, layout, points):
 def projected_matrices(segment, layout, scale_angular):
     """Prepare constant matrices only where the field is structurally linear."""
     field = segment.strain_parameterization
-    if type(field) is not LinearStrain:
+    if type(field) is not FixedBasisStrainParameterization:
         zero = jnp.zeros(
             (field.num_coordinates, field.num_coordinates),
             dtype=segment.link.length.dtype,
@@ -113,7 +113,10 @@ def _material_response_jax(model, q, *, kind):
             energy = energy + 0.5 * q_joint @ segment.joint.stiffness @ q_joint
         link = segment.link
         if link.material is None:
-            if type(segment.strain_parameterization) is not LinearStrain:
+            if (
+                type(segment.strain_parameterization)
+                is not FixedBasisStrainParameterization
+            ):
                 raise ValueError(
                     "General strain mechanics requires link.material; use coordinate-space passive elements for generalized matrices."
                 )

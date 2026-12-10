@@ -95,6 +95,14 @@ selection, and the documentation build also passed. The workflow configuration
 was checked locally; hosted CI and the optional registered GPU runner are
 separate from these local results.
 
+After the public parameterization names were clarified, an additional focused
+run passed 44 system/interface/derivative cases and 26 native CPU/CUDA cases.
+All public exports and the updated migration examples were checked. The 21
+changed Python files have identical normalized syntax trees after reversing the
+class-name/import-path changes; no numerical algorithms changed. The matched
+benchmark sweep was completed before that naming cleanup, with its original
+source revision and runner hash retained in the raw results.
+
 ## Reproduction and automation
 
 Use the project test environment with FP64 enabled. For host CUDA execution,

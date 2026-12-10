@@ -14,9 +14,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
-- Configuration-dependent GVS strain parameterizations (`SigmoidStrain`,
-  `GaussianPulseStrain`, and `SumStrain`) with JAX mechanics and analytical
-  derivatives, native Warp sampling and directional products, and native
+- Configuration-dependent GVS strain parameterizations (`SigmoidStrainParameterization`,
+  `GaussianPulseStrainParameterization`, and `SumStrainParameterization`) with
+  JAX mechanics and analytical derivatives, native Warp sampling and directional products, and native
   recorded differentiation. Physical sectional materials and
   `CoordinateImpedance` support material and coordinate-space forces.
 
@@ -39,8 +39,8 @@ Describe the delta from the last release, not intermediate development changes.
 - GVS parameters are now grouped under `params.segments[i]`, with unpadded
   `joint`, `link`, and `strain_parameterization` parameters. Update PyTree paths,
   direct `GVSParams` construction, and serialized parameter/optimizer states.
-  `GVSSegment` is keyword-only and prefers `strain_parameterization=LinearStrain(...)`;
-  the legacy `basis=StrainBasisSpec(...)` adapter remains available. New linear
+  `GVSSegment` is keyword-only and prefers `strain_parameterization=FixedBasisStrainParameterization(...)`;
+  the legacy `basis=StrainBasisSpec(...)` adapter remains available. Fixed-basis
   fields preserve supplied component order. General fields require explicit
   physical materials and do not expose a constant basis or constant projected
   stiffness. See the [GVS migration guide](../user-guide/gvs-strain-parameterizations.md)

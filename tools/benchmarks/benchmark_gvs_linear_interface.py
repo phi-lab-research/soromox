@@ -232,20 +232,22 @@ strain_options = {
 }
 if args.strain != "linear":
     from soromox.systems import (
-        GaussianPulseStrain,
-        LinearStrain,
-        SigmoidStrain,
-        SumStrain,
+        FixedBasisStrainParameterization,
+        GaussianPulseStrainParameterization,
+        SigmoidStrainParameterization,
+        SumStrainParameterization,
     )
 
     parameterization = {
-        "sigmoid": SigmoidStrain(components=("kappa_y", "kappa_z")),
-        "gaussian": GaussianPulseStrain(components=("kappa_y", "kappa_z")),
-        "mixed": SumStrain(
-            LinearStrain(
+        "sigmoid": SigmoidStrainParameterization(components=("kappa_y", "kappa_z")),
+        "gaussian": GaussianPulseStrainParameterization(
+            components=("kappa_y", "kappa_z")
+        ),
+        "mixed": SumStrainParameterization(
+            FixedBasisStrainParameterization(
                 family="legendre", components=("kappa_y",), order=args.linear_order
             ),
-            SigmoidStrain(components=("kappa_z",)),
+            SigmoidStrainParameterization(components=("kappa_z",)),
         ),
     }[args.strain]
     strain_options = {"strain_parameterization": parameterization}

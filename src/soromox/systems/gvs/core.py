@@ -94,7 +94,7 @@ from soromox.systems.gvs.strain_bases import (
     dB_LegendrePolynomial,
     dB_Monomial,
 )
-from soromox.systems.gvs.strain_parameterization import LinearStrain
+from soromox.systems.gvs.strain_parameterization import FixedBasisStrainParameterization
 from soromox.systems.gvs.strain_parameterization._layout import (
     coordinate_order,
     parameterization_layout,
@@ -926,7 +926,7 @@ class GVS(SoftRobot):
     def _uses_linear_strain(self) -> bool:
         """Static execution choice; linear models retain their existing kernels."""
         return all(
-            type(segment.strain_parameterization) is LinearStrain
+            type(segment.strain_parameterization) is FixedBasisStrainParameterization
             for segment in self.params.segments
         )
 
@@ -1520,7 +1520,7 @@ class GVS(SoftRobot):
         """
         if not self._uses_linear_strain:
             raise NotImplementedError(
-                "Fixed material projections require LinearStrain; use elastic_force_derivative_q(q)."
+                "Fixed material projections require FixedBasisStrainParameterization; use elastic_force_derivative_q(q)."
             )
         material = material.broadcast(self.num_segments)
         shear_modulus = material._resolved_shear_modulus()

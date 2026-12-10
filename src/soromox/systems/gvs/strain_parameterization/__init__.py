@@ -1,14 +1,17 @@
 """Public strain parameterizations, independent of execution backend."""
 
-from .composition import SumStrain
+from .composition import SumStrainParameterization
 from .core import StrainParameterization
-from .linear import LinearStrain
-from .nonlinear import GaussianPulseStrain, SigmoidStrain
+from .fixed_basis import FixedBasisStrainParameterization
+from .nonlinear import (
+    GaussianPulseStrainParameterization,
+    SigmoidStrainParameterization,
+)
 
 __all__ = [
-    "SigmoidStrain",
-    "GaussianPulseStrain",
-    "SumStrain",
+    "SigmoidStrainParameterization",
+    "GaussianPulseStrainParameterization",
+    "SumStrainParameterization",
     "StrainParameterization",
-    "LinearStrain",
+    "FixedBasisStrainParameterization",
 ]

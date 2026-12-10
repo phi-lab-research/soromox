@@ -6,7 +6,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from .core import StrainParameterization
-from .linear import COMPONENTS
+from .fixed_basis import COMPONENTS
 
 
 class _ComponentStrain(StrainParameterization):
@@ -39,7 +39,7 @@ class _ComponentStrain(StrainParameterization):
         )
 
 
-class SigmoidStrain(_ComponentStrain):
+class SigmoidStrainParameterization(_ComponentStrain):
     """``amplitude * sigmoid(-slope * (s_normalized - center))`` per component.
 
     Coordinates are (amplitude, slope, center), in supplied component order.
@@ -64,7 +64,7 @@ class SigmoidStrain(_ComponentStrain):
         )
 
 
-class GaussianPulseStrain(_ComponentStrain):
+class GaussianPulseStrainParameterization(_ComponentStrain):
     """``amplitude * exp(-width**2 * (s_normalized - center)**2)``.
 
     Coordinates are (amplitude, width, center) per component. Width is an

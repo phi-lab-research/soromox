@@ -9,7 +9,7 @@ from jax import Array
 
 from soromox.autodiff import custom_jvp_enabled
 
-from .strain_parameterization import LinearStrain
+from .strain_parameterization import FixedBasisStrainParameterization
 from .strain_parameterization._derivatives import increment_jvp, increment_motion_jvp
 
 
@@ -102,7 +102,7 @@ def linearize_strain(
     strain = evaluate_strain(
         parameterization, reference, s_normalized, q, angular_scale=angular_scale
     )
-    if type(parameterization) is LinearStrain:
+    if type(parameterization) is FixedBasisStrainParameterization:
         jacobian = parameterization.basis(s_normalized)
     elif custom_jvp_enabled():
         values, _ = increment_motion_jvp(
@@ -124,7 +124,10 @@ def evaluate_strain_motion(
     parameterization, reference, s_normalized, q_link, qd_link, *, angular_scale=1.0
 ):
     """Include DG(q_link)[qd_link], holding reference abscissa and length fixed."""
-    if type(parameterization) is not LinearStrain and custom_jvp_enabled():
+    if (
+        type(parameterization) is not FixedBasisStrainParameterization
+        and custom_jvp_enabled()
+    ):
         return strain_motion_jvp(
             parameterization,
             reference,
@@ -141,7 +144,7 @@ def evaluate_strain_motion(
     value, jacobian = linearize_strain(
         parameterization, reference, s_normalized, q_link, angular_scale=angular_scale
     )
-    if type(parameterization) is LinearStrain:
+    if type(parameterization) is FixedBasisStrainParameterization:
         rate = jnp.zeros_like(jacobian)
     else:
         rate = jax.jvp(

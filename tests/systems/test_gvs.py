@@ -28,20 +28,20 @@ from soromox.systems import (
     GVS,
     PCS,
     CrossSectionGeometry,
-    GaussianPulseStrain,
+    FixedBasisStrainParameterization,
+    GaussianPulseStrainParameterization,
     GVSSegment,
     IsotropicMaterial,
     IsotropicMaterialParams,
     JointSpec,
     LinearProfile,
-    LinearStrain,
     LinkSpec,
     PCSStructure,
     SectionalLinearMaterial,
-    SigmoidStrain,
+    SigmoidStrainParameterization,
     StrainBasisSpec,
     StrainParameterization,
-    SumStrain,
+    SumStrainParameterization,
 )
 from soromox.systems.components.inertia import spatial_inertia
 from soromox.systems.gvs import _kinematics, _magnus, _sampling
@@ -3026,7 +3026,9 @@ def _field_robot(*segments, **kwargs):
     )
 
 
-@pytest.mark.parametrize("kind", [SigmoidStrain, GaussianPulseStrain])
+@pytest.mark.parametrize(
+    "kind", [SigmoidStrainParameterization, GaussianPulseStrainParameterization]
+)
 def test_fields_against_closed_form_derivatives(kind):
     field = kind(components=("sigma_z", "kappa_y"))
     q = jnp.array([0.3, 4.0, 0.4, -0.2, 3.0, 0.6])
@@ -3037,7 +3039,7 @@ def test_fields_against_closed_form_derivatives(kind):
     for index, row in enumerate((5, 1)):
         amplitude, shape, center = onp.asarray(q[3 * index : 3 * index + 3])
         delta = x - center
-        if kind is SigmoidStrain:
+        if kind is SigmoidStrainParameterization:
             value = 1 / (1 + onp.exp(shape * delta))
             derivatives = [
                 value,
@@ -3071,10 +3073,10 @@ def test_fields_against_closed_form_derivatives(kind):
 
 
 def test_sum_and_magnus_motion_include_nonlinear_acceleration():
-    field = SumStrain(
-        LinearStrain(components=("kappa_z",), order=0),
-        SigmoidStrain(components=("kappa_y",)),
-        GaussianPulseStrain(components=("kappa_z",)),
+    field = SumStrainParameterization(
+        FixedBasisStrainParameterization(components=("kappa_z",), order=0),
+        SigmoidStrainParameterization(components=("kappa_y",)),
+        GaussianPulseStrainParameterization(components=("kappa_z",)),
     )
     q = jnp.array([0.2, 0.3, 4.0, 0.4, -0.2, 3.0, 0.6])
     qd = jnp.linspace(-0.1, 0.2, q.size)
@@ -3117,13 +3119,15 @@ def _pose_velocity(g, dg):
 def test_mixed_chain_jacobians_rates_and_batches(floating):
     model = _field_robot(
         _field_segment(
-            LinearStrain(components=("sigma_x", "kappa_z"), order=0),
+            FixedBasisStrainParameterization(
+                components=("sigma_x", "kappa_z"), order=0
+            ),
             joint=JointSpec.revolute(axis="y"),
         ),
         _field_segment(
-            SumStrain(
-                SigmoidStrain(components=("kappa_y",)),
-                GaussianPulseStrain(components=("kappa_z",)),
+            SumStrainParameterization(
+                SigmoidStrainParameterization(components=("kappa_y",)),
+                GaussianPulseStrainParameterization(components=("kappa_z",)),
             ),
             length=0.2,
             points=6,
@@ -3200,9 +3204,9 @@ def test_mixed_chain_jacobians_rates_and_batches(floating):
 
 def test_independent_ode_reference_and_quadrature_convergence():
     q = jnp.array([1.3, 8.0, 0.4, -0.8, 5.0, 0.65])
-    field = SumStrain(
-        SigmoidStrain(components=("kappa_y",)),
-        GaussianPulseStrain(components=("kappa_z",)),
+    field = SumStrainParameterization(
+        SigmoidStrainParameterization(components=("kappa_y",)),
+        GaussianPulseStrainParameterization(components=("kappa_z",)),
     )
     length = 0.4
 
@@ -3318,9 +3322,9 @@ def test_custom_numeric_parameters_and_length_update_are_differentiable():
 
 def test_boundaries_scaling_and_unimplemented_operations():
     model = _field_robot(
-        _field_segment(SigmoidStrain(components=("kappa_y",))),
+        _field_segment(SigmoidStrainParameterization(components=("kappa_y",))),
         _field_segment(
-            GaussianPulseStrain(components=("sigma_x",)),
+            GaussianPulseStrainParameterization(components=("sigma_x",)),
             joint=JointSpec.revolute(axis="z"),
         ),
         scale_rotational_basis_by_length=True,
@@ -3352,7 +3356,7 @@ def test_boundaries_scaling_and_unimplemented_operations():
     )
     with pytest.raises(NotImplementedError, match="elastic_force_derivative_q"):
         model.stiffness_matrix()
-    with pytest.raises(NotImplementedError, match="LinearStrain"):
+    with pytest.raises(NotImplementedError, match="FixedBasisStrainParameterization"):
         material_operators_from_params(model.params, model.structure)
     GVS(model.params, model.structure, backend="warp")
     for operands in (GVSOperands, GVSKinematicsOperands):
@@ -3363,7 +3367,9 @@ def test_boundaries_scaling_and_unimplemented_operations():
 
 def test_existing_linear_path_does_not_enter_general_traversal(monkeypatch):
     model = _field_robot(
-        _field_segment(LinearStrain(components=("kappa_y", "kappa_z"), order=1))
+        _field_segment(
+            FixedBasisStrainParameterization(components=("kappa_y", "kappa_z"), order=1)
+        )
     )
 
     def forbidden(*args, **kwargs):
@@ -3377,7 +3383,9 @@ def test_existing_linear_path_does_not_enter_general_traversal(monkeypatch):
 
 
 def test_lower_precision_coordinates_promote_with_model_arrays():
-    model = _field_robot(_field_segment(SigmoidStrain(components=("kappa_y",))))
+    model = _field_robot(
+        _field_segment(SigmoidStrainParameterization(components=("kappa_y",)))
+    )
     q = jnp.array([0.3, 4.0, 0.4], dtype=jnp.float32)
     pose, jacobian = model.forward_kinematics_and_jacobian_inertialframe(q, 0.19)
     expected = model.forward_kinematics_and_jacobian_inertialframe(
@@ -3394,7 +3402,7 @@ def test_lower_precision_coordinates_promote_with_model_arrays():
 class _GeneralLinearStrain(StrainParameterization):
     """Force the general traversal for comparison with cached linear kernels."""
 
-    linear: LinearStrain
+    linear: FixedBasisStrainParameterization
 
     @property
     def num_coordinates(self):
@@ -3410,7 +3418,9 @@ class _GeneralLinearStrain(StrainParameterization):
 
 @pytest.mark.parametrize("scaled", [False, True])
 def test_general_traversal_matches_linear_kernels(scaled):
-    field = LinearStrain(components=("sigma_x", "kappa_z", "kappa_y"), order=(0, 1, 0))
+    field = FixedBasisStrainParameterization(
+        components=("sigma_x", "kappa_z", "kappa_y"), order=(0, 1, 0)
+    )
     kwargs = {"scale_rotational_basis_by_length": scaled}
     linear = _field_robot(_field_segment(field, points=5), **kwargs)
     general = _field_robot(
@@ -3447,7 +3457,7 @@ def test_general_traversal_matches_linear_kernels(scaled):
 
 
 class _ReparameterizedLinear(StrainParameterization):
-    linear: LinearStrain
+    linear: FixedBasisStrainParameterization
     alpha: jax.Array
 
     @property
@@ -3472,7 +3482,9 @@ def _mechanics_model(
     actuators=(),
     passive_elements=(),
 ):
-    linear = LinearStrain(components=("sigma_x", "kappa_z", "kappa_y"), order=0)
+    linear = FixedBasisStrainParameterization(
+        components=("sigma_x", "kappa_z", "kappa_y"), order=0
+    )
     field = _ReparameterizedLinear(linear, jnp.array(0.4)) if nonlinear else linear
     if material is None:
         material = IsotropicMaterial(
@@ -3755,12 +3767,17 @@ def test_canonical_linear_material_refresh_and_state_parameter_gradients():
 
 @pytest.mark.parametrize("kind", ["sigmoid", "gaussian"])
 def test_nonlinear_shapes_and_mixed_chain_quadrature(kind):
-    from soromox.systems import GaussianPulseStrain, SigmoidStrain
+    from soromox.systems import (
+        GaussianPulseStrainParameterization,
+        SigmoidStrainParameterization,
+    )
     from soromox.utils.lie_algebra import se3
 
-    field = (SigmoidStrain if kind == "sigmoid" else GaussianPulseStrain)(
-        components=("kappa_y",)
-    )
+    field = (
+        SigmoidStrainParameterization
+        if kind == "sigmoid"
+        else GaussianPulseStrainParameterization
+    )(components=("kappa_y",))
 
     def link(length):
         return LinkSpec.circular(
@@ -3778,7 +3795,9 @@ def test_nonlinear_shapes_and_mixed_chain_quadrature(kind):
             GVSSegment(
                 joint=JointSpec.fixed(),
                 link=link(0.2),
-                strain_parameterization=LinearStrain(components=("sigma_x", "kappa_z")),
+                strain_parameterization=FixedBasisStrainParameterization(
+                    components=("sigma_x", "kappa_z")
+                ),
                 num_gauss_points=5,
             ),
             GVSSegment(
@@ -3976,12 +3995,14 @@ def _reference_bending_field(kind, x, q):
 
 def _reference_bending_model(kind, points=12, *, gravity=True, damping=0.03):
     fields = {
-        "linear": LinearStrain(family="monomial", components=("kappa_y",), order=1),
-        "sigmoid": SigmoidStrain(components=("kappa_y",)),
-        "gaussian": GaussianPulseStrain(components=("kappa_y",)),
-        "sum": SumStrain(
-            LinearStrain(components=("kappa_y",)),
-            GaussianPulseStrain(components=("kappa_y",)),
+        "linear": FixedBasisStrainParameterization(
+            family="monomial", components=("kappa_y",), order=1
+        ),
+        "sigmoid": SigmoidStrainParameterization(components=("kappa_y",)),
+        "gaussian": GaussianPulseStrainParameterization(components=("kappa_y",)),
+        "sum": SumStrainParameterization(
+            FixedBasisStrainParameterization(components=("kappa_y",)),
+            GaussianPulseStrainParameterization(components=("kappa_y",)),
         ),
     }
     return GVS.from_segments(
@@ -4233,9 +4254,13 @@ def test_parameterized_degenerate_coordinates_and_localized_shapes(kind):
             errors.append(onp.linalg.norm(actual - reference[-2]))
         assert errors[1] < errors[0] / 4
         assert errors[1] < 1e-5
-    field_type = SigmoidStrain if kind == "sigmoid" else GaussianPulseStrain
+    field_type = (
+        SigmoidStrainParameterization
+        if kind == "sigmoid"
+        else GaussianPulseStrainParameterization
+    )
     child = field_type(components=("kappa_y",))
-    overlapping = _field_robot(_field_segment(SumStrain(child, child)))
+    overlapping = _field_robot(_field_segment(SumStrainParameterization(child, child)))
     repeated = jnp.tile(jnp.array([0.8, 5.0, 0.4]), 2)
     mass = onp.asarray(overlapping.inertia_matrix(repeated))
     assert onp.linalg.matrix_rank(mass, tol=1e-12) == 3
@@ -4251,7 +4276,7 @@ def test_parameterized_degenerate_coordinates_and_localized_shapes(kind):
 
 
 class _CoupledCoordinateStrain(StrainParameterization):
-    linear: LinearStrain
+    linear: FixedBasisStrainParameterization
     axis: jax.Array
 
     @property
@@ -4270,7 +4295,9 @@ class _CoupledCoordinateStrain(StrainParameterization):
 
 def test_coupled_coordinate_transform_in_a_moving_joint_chain():
     """Off-diagonal chart derivatives and acceleration bias compose across links."""
-    linear = LinearStrain(components=("sigma_x", "kappa_y", "kappa_z"))
+    linear = FixedBasisStrainParameterization(
+        components=("sigma_x", "kappa_y", "kappa_z")
+    )
     axis = jnp.array([0.3, 0.7, -0.4])
     field = _CoupledCoordinateStrain(linear, axis)
 

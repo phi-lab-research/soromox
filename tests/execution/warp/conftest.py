@@ -13,9 +13,9 @@ from soromox.execution import ExecutionBackend
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
-    LinearStrain,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
@@ -99,7 +99,7 @@ def make_gvs_model() -> ModelFactory:
                 GVSSegment(
                     joint=segment.joint,
                     link=segment.link,
-                    strain_parameterization=LinearStrain(
+                    strain_parameterization=FixedBasisStrainParameterization(
                         family=segment.strain_parameterization.family,
                         components=segment.strain_parameterization.components[::-1],
                         order=segment.strain_parameterization.order[::-1],
@@ -110,19 +110,21 @@ def make_gvs_model() -> ModelFactory:
             )
         if strain != "linear":
             from soromox.systems import (
-                GaussianPulseStrain,
+                GaussianPulseStrainParameterization,
                 IsotropicMaterial,
-                SigmoidStrain,
-                SumStrain,
+                SigmoidStrainParameterization,
+                SumStrainParameterization,
             )
 
             fields = {
-                "sigmoid": SigmoidStrain(components=("kappa_z",)),
-                "gaussian": GaussianPulseStrain(components=("kappa_y",)),
-                "mixed": SumStrain(
-                    LinearStrain(components=("sigma_x",)),
-                    SigmoidStrain(components=("kappa_z",)),
-                    GaussianPulseStrain(components=("kappa_z",)),
+                "sigmoid": SigmoidStrainParameterization(components=("kappa_z",)),
+                "gaussian": GaussianPulseStrainParameterization(
+                    components=("kappa_y",)
+                ),
+                "mixed": SumStrainParameterization(
+                    FixedBasisStrainParameterization(components=("sigma_x",)),
+                    SigmoidStrainParameterization(components=("kappa_z",)),
+                    GaussianPulseStrainParameterization(components=("kappa_z",)),
                 ),
             }
             model_segments = tuple(

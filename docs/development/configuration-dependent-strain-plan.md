@@ -143,7 +143,7 @@ segment = GVSSegment(
             material_damping_coefficient=1e4,
         ),
     ),
-    strain_parameterization=SigmoidStrain(
+    strain_parameterization=SigmoidStrainParameterization(
         components=("kappa_y", "kappa_z"),
     ),
     num_gauss_points=15,
@@ -186,25 +186,25 @@ optimized implementations described below.
 
 | Class | Coordinate interpretation |
 | --- | --- |
-| `LinearStrain` | Coefficients of an existing spatial basis family |
-| `SigmoidStrain` | Amplitude, slope, and center for each selected component |
-| `GaussianPulseStrain` | Amplitude, width parameter, and center for each selected component |
-| `SumStrain` | Concatenated coordinate blocks of its constituent parameterizations |
+| `FixedBasisStrainParameterization` | Coefficients of an existing spatial basis family |
+| `SigmoidStrainParameterization` | Amplitude, slope, and center for each selected component |
+| `GaussianPulseStrainParameterization` | Amplitude, width parameter, and center for each selected component |
+| `SumStrainParameterization` | Concatenated coordinate blocks of its constituent parameterizations |
 
 ```python
-linear = LinearStrain(
+linear = FixedBasisStrainParameterization(
     family="legendre",
     components=("kappa_y", "kappa_z"),
     order=2,
 )
 
-combined = SumStrain(
-    LinearStrain(family="legendre", components=("kappa_y",), order=1),
-    SigmoidStrain(components=("kappa_y",)),
+combined = SumStrainParameterization(
+    FixedBasisStrainParameterization(family="legendre", components=("kappa_y",), order=1),
+    SigmoidStrainParameterization(components=("kappa_y",)),
 )
 ```
 
-`SumStrain` adds increments, concatenates coordinate blocks and Jacobian columns,
+`SumStrainParameterization` adds increments, concatenates coordinate blocks and Jacobian columns,
 and adds the link reference strain only at the sampling boundary. Independent
 blocks can still describe redundant deformations, so composition does not
 guarantee full coordinate rank.
@@ -230,7 +230,7 @@ Use a single declared coordinate order throughout the library:
 4. Sigmoid coordinates are `(amplitude, slope, center)` per component; Gaussian
    coordinates are `(amplitude, width, center)` per component.
 5. Linear coordinates follow component order and then the family's documented
-   basis-slot order. `SumStrain` follows constituent order.
+   basis-slot order. `SumStrainParameterization` follows constituent order.
 
 For example, the two-component sigmoid reports
 `kappa_y.amplitude`, `kappa_y.slope`, `kappa_y.center`,
@@ -553,9 +553,9 @@ systems/gvs/
     strain_parameterization/
         __init__.py            # Public parameterization classes
         core.py                # StrainParameterization contract
-        linear.py              # Adapter for existing basis families
-        nonlinear.py           # SigmoidStrain and GaussianPulseStrain
-        composition.py         # SumStrain
+        fixed_basis.py         # Adapter for existing basis families
+        nonlinear.py           # SigmoidStrainParameterization and GaussianPulseStrainParameterization
+        composition.py         # SumStrainParameterization
         _derivatives.py        # Local analytical actions and AD fallbacks
 
 execution/warp/gvs/
@@ -591,9 +591,9 @@ and #274 rather than preserving obsolete intermediate implementations.
 
 ### Stage A implementation boundary
 
-The first implementation introduces `StrainParameterization`, `LinearStrain`,
+The first implementation introduces `StrainParameterization`, `FixedBasisStrainParameterization`,
 `GVSSegment(strain_parameterization=...)`, and segment-grouped `GVSParams`.
-`LinearStrain` supports all six existing families. `order` accepts a scalar or
+`FixedBasisStrainParameterization` supports all six existing families. `order` accepts a scalar or
 one order per selected component, and preserves the supplied component order.
 Its increment is expressed in physical strain units. The existing optional
 `scale_rotational_basis_by_length` remains a model-level coordinate convention:
@@ -622,7 +622,7 @@ after editing the canonical parameter tree.
 A complete Stage A construction example:
 
 ```python
-from soromox.systems import GVS, GVSSegment, JointSpec, LinearStrain, LinkSpec
+from soromox.systems import GVS, GVSSegment, JointSpec, FixedBasisStrainParameterization, LinkSpec
 
 robot = GVS.from_segments([
     GVSSegment(
@@ -632,7 +632,7 @@ robot = GVS.from_segments([
             reference_strain=[0, 0, 0, 1, 0, 0],
             young_modulus=2e3, shear_modulus=1e3,
         ),
-        strain_parameterization=LinearStrain(
+        strain_parameterization=FixedBasisStrainParameterization(
             family="legendre", components=("kappa_y", "kappa_z"), order=1,
         ),
         num_gauss_points=5,
@@ -641,7 +641,7 @@ robot = GVS.from_segments([
 ```
 
 For incremental migration, `basis=StrainBasisSpec(...)` still lowers to
-`LinearStrain`, and `params.link`/`params.joint` provide computed batched views in
+`FixedBasisStrainParameterization`, and `params.link`/`params.joint` provide computed batched views in
 canonical component order. They support legacy bulk `.replace(...)` updates.
 They are not leaves for `eqx.tree_at`; use the grouped paths for differentiation.
 New code should use the grouped API. `GVSSegment` construction is keyword-only.
@@ -714,7 +714,7 @@ applies to repeated state evaluation.
 
 ### Stage B implementation boundary
 
-Stage B adds `SigmoidStrain`, `GaussianPulseStrain`, and `SumStrain`, plus
+Stage B adds `SigmoidStrainParameterization`, `GaussianPulseStrainParameterization`, and `SumStrainParameterization`, plus
 custom `StrainParameterization` implementations, to JAX sampling and kinematics.
 A robot may mix parameterizations, coordinate counts, and quadrature rules.
 Each field receives only its active local coordinates in the declared order.
@@ -724,11 +724,11 @@ array leaves remain in `params.segments[i].strain_parameterization`.
 Changing a field type, static option, coordinate layout, or array shape requires
 reconstruction.
 
-`SigmoidStrain` uses `(amplitude, slope, center)` per selected component and
-`GaussianPulseStrain` uses `(amplitude, width, center)`. Their formulas are
+`SigmoidStrainParameterization` uses `(amplitude, slope, center)` per selected component and
+`GaussianPulseStrainParameterization` uses `(amplitude, width, center)`. Their formulas are
 `a * sigmoid(-b * (s_normalized - c))` and
 `a * exp(-(b * (s_normalized - c))**2)`, respectively. Gaussian width is an
-inverse normalized length scale. `SumStrain` concatenates child coordinates and
+inverse normalized length scale. `SumStrainParameterization` concatenates child coordinates and
 adds increments; the model adds reference strain once. Zero amplitude or zero
 slope/width can make shape coordinates unidentifiable. No regularization or
 implicit coordinate transformation is applied.
@@ -737,7 +737,7 @@ implicit coordinate transformation is applied.
 import jax.numpy as jnp
 from soromox.systems import (
     GVS, GVSSegment, JointSpec, LinkSpec,
-    SigmoidStrain, GaussianPulseStrain, SumStrain,
+    SigmoidStrainParameterization, GaussianPulseStrainParameterization, SumStrainParameterization,
 )
 
 robot = GVS.from_segments([
@@ -748,9 +748,9 @@ robot = GVS.from_segments([
             reference_strain=[0, 0, 0, 1, 0, 0],
             young_modulus=2e3, shear_modulus=1e3,
         ),
-        strain_parameterization=SumStrain(
-            SigmoidStrain(components=("kappa_y",)),
-            GaussianPulseStrain(components=("kappa_z",)),
+        strain_parameterization=SumStrainParameterization(
+            SigmoidStrainParameterization(components=("kappa_y",)),
+            GaussianPulseStrainParameterization(components=("kappa_z",)),
         ),
         num_gauss_points=10,
     ),
@@ -786,7 +786,7 @@ Implementation responsibilities:
   Partial cells resample the field at their own two Magnus abscissae. Static
   scan bounds permit reverse-mode differentiation at arbitrary abscissae.
 - `core.py` selects the general traversal using static field types. Models made
-  entirely of exact `LinearStrain` instances retain their existing cached basis
+  entirely of exact `FixedBasisStrainParameterization` instances retain their existing cached basis
   arrays and kernels. No general sampling, Hessian computation, or per-state
   field packing is added to that path.
 
@@ -877,7 +877,7 @@ Construction uses `LinkSpec.material`:
 ```python
 import jax.numpy as jnp
 from soromox.systems import (
-    GVS, GVSSegment, JointSpec, LinkSpec, IsotropicMaterial, SigmoidStrain,
+    GVS, GVSSegment, JointSpec, LinkSpec, IsotropicMaterial, SigmoidStrainParameterization,
 )
 
 robot = GVS.from_segments([
@@ -891,7 +891,7 @@ robot = GVS.from_segments([
                 material_damping_coefficient=100.0,
             ),
         ),
-        strain_parameterization=SigmoidStrain(components=("kappa_y",)),
+        strain_parameterization=SigmoidStrainParameterization(components=("kappa_y",)),
         num_gauss_points=10,
     ),
 ], backend="jax")
@@ -1016,7 +1016,7 @@ with custom_jvp_mode(True):
 
 Local rules reside in `strain_parameterization/_derivatives.py`, outside the
 user classes. Sigmoid and Gaussian profiles have explicit derivatives through
-the order required by a changing strain-Jacobian rate. `SumStrain` composes
+the order required by a changing strain-Jacobian rate. `SumStrainParameterization` composes
 independent coordinate blocks. Linear fields retain their cached basis path.
 The local action handles coordinate, rate, reference-strain, normalized-abscissa,
 and angular-scale directions. Custom fields use local JAX differentiation and
@@ -1108,7 +1108,7 @@ Reproduce the comparison with `benchmark_gvs_linear_interface.py` and separate
 ### Migration requirements
 
 - Convert `basis=StrainBasisSpec(...)` to
-  `strain_parameterization=LinearStrain(...)`.
+  `strain_parameterization=FixedBasisStrainParameterization(...)`.
 - Migrate canonical parameter access to `params.segments[i]` and generate
   backend arrays through shared preparation.
 - Replace `strain_and_basis` consumers with strain/Jacobian sampling.
@@ -1126,8 +1126,8 @@ Reproduce the comparison with `benchmark_gvs_linear_interface.py` and separate
 
 ### Stage E implementation boundary
 
-Native Warp supports `LinearStrain`, `SigmoidStrain`, `GaussianPulseStrain`, and
-recursive `SumStrain`. `GVSStrainOperands` lowers these definitions once into
+Native Warp supports `FixedBasisStrainParameterization`, `SigmoidStrainParameterization`, `GaussianPulseStrainParameterization`, and
+recursive `SumStrainParameterization`. `GVSStrainOperands` lowers these definitions once into
 term kinds, local coordinate indices, basis metadata, and dense six-component
 weights. Kernels evaluate the increment, true coordinate Jacobian, rate, and
 contracted second derivative. This representation permits a coordinate to

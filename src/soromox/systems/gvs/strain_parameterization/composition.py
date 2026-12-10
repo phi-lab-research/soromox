@@ -6,7 +6,7 @@ from jax import Array
 from .core import StrainParameterization
 
 
-class SumStrain(StrainParameterization):
+class SumStrainParameterization(StrainParameterization):
     """Sum constituent increments; the sampling boundary adds reference strain once.
 
     Coordinates concatenate in constituent order. Components may overlap;
@@ -19,7 +19,9 @@ class SumStrain(StrainParameterization):
         if not parameterizations or any(
             not isinstance(p, StrainParameterization) for p in parameterizations
         ):
-            raise ValueError("SumStrain requires one or more strain parameterizations.")
+            raise ValueError(
+                "SumStrainParameterization requires one or more strain parameterizations."
+            )
         self.parameterizations = tuple(parameterizations)
 
     @property

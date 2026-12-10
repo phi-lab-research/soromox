@@ -51,7 +51,7 @@ class RelativeKinematicsOperands(eqx.Module):
         """
         if not getattr(robot, "_uses_linear_strain", True):
             raise NotImplementedError(
-                "Native Warp relative kinematics requires LinearStrain. "
+                "Native Warp relative kinematics requires FixedBasisStrainParameterization. "
                 "Use backend='jax' for configuration-dependent strain."
             )
         if hasattr(robot, "B_Z1"):

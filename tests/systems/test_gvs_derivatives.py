@@ -11,19 +11,19 @@ from soromox.actuation import ThreadlikeActuator, ThreadlikeImpedance, Threadlik
 from soromox.systems import (
     GVS,
     PCS,
-    GaussianPulseStrain,
+    FixedBasisStrainParameterization,
+    GaussianPulseStrainParameterization,
     GVSSegment,
     IsotropicMaterial,
     JointSpec,
     LinearProfile,
-    LinearStrain,
     LinkSpec,
     PCSStructure,
-    SigmoidStrain,
+    SigmoidStrainParameterization,
     SoftRobot,
     StrainBasisSpec,
     StrainParameterization,
-    SumStrain,
+    SumStrainParameterization,
     _dynamics,
     _inertia_derivatives,
 )
@@ -567,12 +567,12 @@ class _CustomStrain(StrainParameterization):
 @pytest.mark.parametrize("s", [0.0, 0.43, 1.0])
 def test_local_motion_actions(kind, s):
     fields = {
-        "sigmoid": SigmoidStrain(components=("sigma_x", "kappa_z")),
-        "gaussian": GaussianPulseStrain(components=("kappa_y",)),
-        "sum": SumStrain(
-            LinearStrain(components=("sigma_x",), order=1),
-            SigmoidStrain(components=("kappa_y",)),
-            GaussianPulseStrain(components=("kappa_y",)),
+        "sigmoid": SigmoidStrainParameterization(components=("sigma_x", "kappa_z")),
+        "gaussian": GaussianPulseStrainParameterization(components=("kappa_y",)),
+        "sum": SumStrainParameterization(
+            FixedBasisStrainParameterization(components=("sigma_x",), order=1),
+            SigmoidStrainParameterization(components=("kappa_y",)),
+            GaussianPulseStrainParameterization(components=("kappa_y",)),
         ),
         "custom": _CustomStrain(jnp.array(0.7)),
     }
@@ -643,12 +643,12 @@ def test_local_motion_actions(kind, s):
 def _parameterized_model(kind="sigmoid", *, floating=False, mixed=False, **components):
     """Exercise the normal GVS interface with amplitude and shape coordinates."""
     field = {
-        "sigmoid": SigmoidStrain(components=("kappa_z",)),
-        "gaussian": GaussianPulseStrain(components=("kappa_z",)),
+        "sigmoid": SigmoidStrainParameterization(components=("kappa_z",)),
+        "gaussian": GaussianPulseStrainParameterization(components=("kappa_z",)),
         "custom": _CustomStrain(jnp.array(0.7)),
-        "sum": SumStrain(
-            LinearStrain(components=("sigma_x",)),
-            GaussianPulseStrain(components=("kappa_z",)),
+        "sum": SumStrainParameterization(
+            FixedBasisStrainParameterization(components=("sigma_x",)),
+            GaussianPulseStrainParameterization(components=("kappa_z",)),
         ),
     }[kind]
 
@@ -674,7 +674,7 @@ def _parameterized_model(kind="sigmoid", *, floating=False, mixed=False, **compo
     if mixed:
         segments.append(
             segment(
-                LinearStrain(components=("sigma_x", "kappa_y")),
+                FixedBasisStrainParameterization(components=("sigma_x", "kappa_y")),
                 JointSpec.revolute(axis="z"),
                 6,
             )

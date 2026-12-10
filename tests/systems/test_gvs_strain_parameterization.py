@@ -11,9 +11,9 @@ from soromox import custom_jvp_mode
 from soromox.execution.warp.gvs.operands import GVSOperands
 from soromox.systems import (
     GVS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
-    LinearStrain,
     LinkSpec,
     StrainBasisSpec,
     StrainParameterization,
@@ -28,7 +28,9 @@ def _segment(
     components = (
         ("sigma_x", "kappa_y") if reversed_components else ("kappa_y", "sigma_x")
     )
-    field = LinearStrain(family=family, components=components, order=(1, 1))
+    field = FixedBasisStrainParameterization(
+        family=family, components=components, order=(1, 1)
+    )
     matrix = np.diag(np.arange(1, field.num_coordinates + 1, dtype=float))
     # Give both models the same physical constitutive law.
     permutation = np.asarray(field.column_order)
@@ -61,7 +63,9 @@ def _segment(
 
 
 def test_linear_value_and_coordinate_metadata():
-    field = LinearStrain(components=("sigma_x", "kappa_y"), order=(0, 2))
+    field = FixedBasisStrainParameterization(
+        components=("sigma_x", "kappa_y"), order=(0, 2)
+    )
     assert field.num_coordinates == 4
     assert field.coordinate_names == (
         "sigma_x[0]",
@@ -100,7 +104,7 @@ def test_linear_value_and_coordinate_metadata():
 )
 def test_invalid_parameterization_is_rejected(kwargs):
     with pytest.raises((TypeError, ValueError)):
-        LinearStrain(**kwargs)
+        FixedBasisStrainParameterization(**kwargs)
 
 
 @pytest.mark.parametrize(
@@ -220,8 +224,10 @@ def test_parameterization_layout_changes_require_reconstruction():
     model = GVS.from_segments([_segment()], backend="jax")
     segment = model.params.segments[0]
     for field in (
-        LinearStrain(components=("sigma_x", "kappa_y"), order=1),
-        LinearStrain(family="monomial", components=("kappa_y", "sigma_x"), order=1),
+        FixedBasisStrainParameterization(components=("sigma_x", "kappa_y"), order=1),
+        FixedBasisStrainParameterization(
+            family="monomial", components=("kappa_y", "sigma_x"), order=1
+        ),
     ):
         params = model.params.replace(
             segments=(segment.replace(strain_parameterization=field),)

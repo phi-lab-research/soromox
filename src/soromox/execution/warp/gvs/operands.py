@@ -13,17 +13,21 @@ from jax import Array
 def supports_strain_parameterization(field) -> bool:
     """Whether a public field has a native device representation."""
     from soromox.systems.gvs.strain_parameterization import (
-        GaussianPulseStrain,
-        LinearStrain,
-        SigmoidStrain,
-        SumStrain,
+        FixedBasisStrainParameterization,
+        GaussianPulseStrainParameterization,
+        SigmoidStrainParameterization,
+        SumStrainParameterization,
     )
 
-    if type(field) is SumStrain:
+    if type(field) is SumStrainParameterization:
         return all(
             supports_strain_parameterization(child) for child in field.parameterizations
         )
-    return type(field) in (LinearStrain, SigmoidStrain, GaussianPulseStrain)
+    return type(field) in (
+        FixedBasisStrainParameterization,
+        SigmoidStrainParameterization,
+        GaussianPulseStrainParameterization,
+    )
 
 
 class GVSStrainOperands(eqx.Module):
@@ -44,23 +48,27 @@ class GVSStrainOperands(eqx.Module):
     @classmethod
     def from_model(cls, model):
         from soromox.systems.gvs.strain_parameterization import (
-            GaussianPulseStrain,
-            LinearStrain,
-            SigmoidStrain,
-            SumStrain,
+            FixedBasisStrainParameterization,
+            GaussianPulseStrainParameterization,
+            SigmoidStrainParameterization,
+            SumStrainParameterization,
         )
-        from soromox.systems.gvs.strain_parameterization.linear import COMPONENTS
+        from soromox.systems.gvs.strain_parameterization.fixed_basis import COMPONENTS
 
         families = ("monomial", "legendre", "chebyshev", "fourier", "gaussian", "imq")
 
         def lower(field, offset=0):
             terms = []
-            if type(field) is SumStrain:
+            if type(field) is SumStrainParameterization:
                 for child in field.parameterizations:
                     terms.extend(lower(child, offset))
                     offset += child.num_coordinates
                 return terms
-            if type(field) not in (LinearStrain, SigmoidStrain, GaussianPulseStrain):
+            if type(field) not in (
+                FixedBasisStrainParameterization,
+                SigmoidStrainParameterization,
+                GaussianPulseStrainParameterization,
+            ):
                 raise NotImplementedError(
                     f"Native Warp has no strain adapter for {type(field).__name__}."
                 )
@@ -68,7 +76,7 @@ class GVSStrainOperands(eqx.Module):
                 weight = jnp.eye(6, dtype=model.segment_lengths.dtype)[
                     COMPONENTS.index(component)
                 ]
-                if type(field) is LinearStrain:
+                if type(field) is FixedBasisStrainParameterization:
                     for slot in range(field.widths[i]):
                         terms.append(
                             (
@@ -82,7 +90,7 @@ class GVSStrainOperands(eqx.Module):
                 else:
                     terms.append(
                         (
-                            2 if type(field) is SigmoidStrain else 3,
+                            2 if type(field) is SigmoidStrainParameterization else 3,
                             (offset, offset + 1, offset + 2),
                             (0, 0, 0),
                             weight,
@@ -95,7 +103,7 @@ class GVSStrainOperands(eqx.Module):
         for segment in model.params.segments:
             field = segment.strain_parameterization
             terms = lower(field)
-            if type(field) is LinearStrain:
+            if type(field) is FixedBasisStrainParameterization:
                 terms = [
                     (kind, (field.column_order[coords[0]], 0, 0), basis, weights)
                     for kind, coords, basis, weights in terms

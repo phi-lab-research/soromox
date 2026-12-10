@@ -19,9 +19,9 @@ GVS systems generalize PCS by allowing arbitrary strain basis functions instead 
 | `GVSSegment` | Complete declaration of one GVS segment |
 | `LinkSpec` | Link geometry, material properties, and length |
 | `JointSpec` | Preceding joint type and optional joint parameters |
-| `LinearStrain` | Fixed basis family, ordered components, and orders |
-| `SigmoidStrain`, `GaussianPulseStrain` | Strain shape controlled by configuration coordinates |
-| `SumStrain` | Add fields and concatenate their coordinates |
+| `FixedBasisStrainParameterization` | Fixed basis family, ordered components, and orders |
+| `SigmoidStrainParameterization`, `GaussianPulseStrainParameterization` | Strain shape controlled by configuration coordinates |
+| `SumStrainParameterization` | Add fields and concatenate their coordinates |
 | `StrainBasisSpec` | Legacy fixed-basis construction adapter |
 
 ## Basis Functions

@@ -9,10 +9,10 @@ from jax import Array
 
 from soromox.systems.components import JointSpec, LinkSpec
 from soromox.systems.gvs.strain_parameterization import (
-    LinearStrain,
+    FixedBasisStrainParameterization,
     StrainParameterization,
 )
-from soromox.systems.gvs.strain_parameterization.linear import COMPONENTS
+from soromox.systems.gvs.strain_parameterization.fixed_basis import COMPONENTS
 
 __all__ = ["GVSSegment", "StrainBasisSpec"]
 
@@ -129,7 +129,7 @@ class GVSSegment:
                 raise ValueError(
                     "Legacy basis requires a six-component binary mask and orders."
                 )
-            strain_parameterization = LinearStrain(
+            strain_parameterization = FixedBasisStrainParameterization(
                 family=basis.type,
                 components=tuple(
                     c for c, active in zip(COMPONENTS, mask, strict=True) if active
@@ -149,8 +149,8 @@ class GVSSegment:
     def basis(self) -> StrainBasisSpec:
         """Legacy execution description, derived from the parameterization."""
         field = self.strain_parameterization
-        if type(field) is not LinearStrain:
+        if type(field) is not FixedBasisStrainParameterization:
             raise NotImplementedError(
-                "A fixed basis description is available only for LinearStrain."
+                "A fixed basis description is available only for FixedBasisStrainParameterization."
             )
         return StrainBasisSpec(field.family, field.strain_selector, field.basis_order)

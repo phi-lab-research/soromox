@@ -28,7 +28,7 @@ from soromox.systems import (
     JointSpec,
     LinearProfile,
     LinkSpec,
-    LinearStrain,
+    FixedBasisStrainParameterization,
 )
 
 segment = GVSSegment(
@@ -47,7 +47,7 @@ segment = GVSSegment(
         stiffness=jnp.array([[0.3]]),
         damping=jnp.array([[0.02]]),
     ),
-    strain_parameterization=LinearStrain(
+    strain_parameterization=FixedBasisStrainParameterization(
         family="legendre",
         components=("kappa_y", "sigma_x"),
         order=1,
@@ -73,8 +73,8 @@ constructing a robot, use `GVS.params_from_segments(...)`.
 
 - `LinkSpec`: shared construction input for link geometry, reference strain, material properties or explicit generalized matrices, and length.
 - `JointSpec`: shared construction input for joint type, kinematic choices, stiffness, and damping. Matrices belong to `params.segments[i].joint`.
-- `LinearStrain`: fixed basis family, ordered components, and orders.
-- `SigmoidStrain`, `GaussianPulseStrain`, and `SumStrain`: configuration-dependent fields and composition.
+- `FixedBasisStrainParameterization`: fixed basis family, ordered components, and orders.
+- `SigmoidStrainParameterization`, `GaussianPulseStrainParameterization`, and `SumStrainParameterization`: configuration-dependent fields and composition.
 - `StrainBasisSpec`: compatibility adapter for existing linear models.
 - `GVSSegment`: combines one link, one preceding joint, one strain parameterization, and `num_gauss_points`; arguments are keyword-only.
 
@@ -84,7 +84,7 @@ Basis names are lower-case strings: `monomial`, `legendre`, `chebyshev`, `fourie
 
 Joint names are lower-case strings: `fixed`, `revolute`, `prismatic`, `helical`, `cylindrical`, `planar`, `spherical`, and `free`.
 
-`LinearStrain.components` takes ordered names; the legacy basis adapter also accepts a six-entry mask: `kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, and `sigma_z`.
+`FixedBasisStrainParameterization.components` takes ordered names; the legacy basis adapter also accepts a six-entry mask: `kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, and `sigma_z`.
 
 ## Runtime Arrays
 

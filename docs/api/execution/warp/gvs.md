@@ -37,7 +37,7 @@ use the old allocation.
 ## Configuration-dependent strain
 
 Use the usual `GVSSegment(strain_parameterization=...)` interface with
-`SigmoidStrain`, `GaussianPulseStrain`, or `SumStrain`, and select `backend="warp"`.
+`SigmoidStrainParameterization`, `GaussianPulseStrainParameterization`, or `SumStrainParameterization`, and select `backend="warp"`.
 Native sampling covers fixed/floating dynamics, arbitrary-abscissa poses and
 Jacobians, and built-in fixed-routing threadlike actuation. An entirely linear
 model retains its cached sparse basis kernels and existing actuation performance

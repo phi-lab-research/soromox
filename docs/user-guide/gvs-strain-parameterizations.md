@@ -1,11 +1,16 @@
 # GVS strain parameterizations and migration
 
 GVS now describes each link with a strain increment function and groups its
-parameters by segment. `LinearStrain` preserves the existing fixed-basis model.
-`SigmoidStrain`, `GaussianPulseStrain`, and `SumStrain` allow the strain shape to
-depend on configuration. This change breaks direct `GVSParams` construction,
+parameters by segment. `FixedBasisStrainParameterization` preserves the existing
+fixed-basis model. `SigmoidStrainParameterization`,
+`GaussianPulseStrainParameterization`, and `SumStrainParameterization` allow the
+strain shape to depend on configuration. This change breaks direct `GVSParams` construction,
 parameter-tree paths, positional segment construction, and code that assumes
 every segment has a fixed basis.
+
+`FixedBasisStrainParameterization` evaluates `B(s_normalized) @ q_link`.
+The basis functions are independent of configuration and can have arbitrary
+spatial dependence, including higher-order Legendre polynomials.
 
 ## Constructing segments
 
@@ -25,7 +30,13 @@ segment = GVSSegment(
 The preferred interface names the executable parameterization explicitly:
 
 ```python
-from soromox.systems import GVS, GVSSegment, JointSpec, LinearStrain, LinkSpec
+from soromox.systems import (
+    GVS,
+    FixedBasisStrainParameterization,
+    GVSSegment,
+    JointSpec,
+    LinkSpec,
+)
 
 segment = GVSSegment(
     joint=JointSpec(type="fixed"),
@@ -34,7 +45,7 @@ segment = GVSSegment(
         reference_strain=[0, 0, 0, 1, 0, 0],
         young_modulus=2000.0, shear_modulus=1000.0,
     ),
-    strain_parameterization=LinearStrain(
+    strain_parameterization=FixedBasisStrainParameterization(
         family="legendre", components=("kappa_y", "kappa_z"), order=1,
     ),
     num_gauss_points=5,
@@ -43,18 +54,19 @@ robot = GVS.from_segments([segment], backend="jax")
 ```
 
 `GVSSegment` arguments are now keyword-only. `basis=StrainBasisSpec(...)` remains
-an adapter for existing linear models; provide exactly one of `basis` and
-`strain_parameterization`. Legacy material keywords also remain valid for linear
+an adapter for existing fixed-basis models; provide exactly one of `basis` and
+`strain_parameterization`. Legacy material keywords also remain valid for fixed-basis
 models, so changing the basis spelling alone need not change material ownership.
 
-`LinearStrain.components` preserves the supplied component order. To reuse an old
-state vector, list the active components in the old canonical order:
+`FixedBasisStrainParameterization.components` preserves the supplied component
+order. To reuse an old state vector, list the active components in the old canonical order:
 `kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, `sigma_z`. Its `order` is
 either a scalar or one entry per selected component; the old six-component order
 vector must be filtered to the selected components. For Fourier fields, order
 `n` still contributes `2*n + 1` coordinates per component.
-`LinearStrain(family="gaussian", ...)` retains fixed centers and widths;
-`GaussianPulseStrain` instead makes the width and center configuration coordinates.
+`FixedBasisStrainParameterization(family="gaussian", ...)` retains fixed centers and widths;
+`GaussianPulseStrainParameterization` instead makes the width and center
+configuration coordinates.
 
 ## Updating and differentiating parameters
 
@@ -104,7 +116,7 @@ Use a canonical material for configuration-dependent mechanics:
 
 ```python
 import jax.numpy as jnp
-from soromox.systems import IsotropicMaterial, SigmoidStrain
+from soromox.systems import IsotropicMaterial, SigmoidStrainParameterization
 
 segment = GVSSegment(
     joint=JointSpec(type="fixed"),
@@ -116,7 +128,7 @@ segment = GVSSegment(
             material_damping_coefficient=0.01,
         ),
     ),
-    strain_parameterization=SigmoidStrain(components=("kappa_z",)),
+    strain_parameterization=SigmoidStrainParameterization(components=("kappa_z",)),
     num_gauss_points=7,
 )
 robot = GVS.from_segments([segment], backend="jax")
@@ -134,8 +146,8 @@ attach `CoordinateImpedance` through `passive_elements=`; keep the physical link
 material explicit.
 
 Sigmoid coordinates are `(amplitude, slope, center)` per component; Gaussian
-coordinates are `(amplitude, width, center)`. `SumStrain(a, b)` concatenates the
-children's coordinates and adds their increments. Inspect `coordinate_names` on
+coordinates are `(amplitude, width, center)`. `SumStrainParameterization(a, b)`
+concatenates the children's coordinates and adds their increments. Inspect `coordinate_names` on
 the parameterization. Zero amplitudes or shape scales can make these coordinates
 rank deficient; narrower features require adequate quadrature.
 

@@ -8,17 +8,20 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
-from .composition import SumStrain
-from .linear import COMPONENTS, LinearStrain
-from .nonlinear import GaussianPulseStrain, SigmoidStrain
+from .composition import SumStrainParameterization
+from .fixed_basis import COMPONENTS, FixedBasisStrainParameterization
+from .nonlinear import (
+    GaussianPulseStrainParameterization,
+    SigmoidStrainParameterization,
+)
 
 
 def increment_jvp(field, s, q, ds, dq, dfield=None):
     """Value-only action; avoids preparing a strain Jacobian or motion result."""
-    if type(field) is LinearStrain:
+    if type(field) is FixedBasisStrainParameterization:
         basis, direction = jax.jvp(field.basis, (s,), (ds,))
         return basis @ q, direction @ q + basis @ dq
-    if type(field) is SumStrain:
+    if type(field) is SumStrainParameterization:
         value, direction = jnp.zeros(6, dtype=q.dtype), jnp.zeros(6, dtype=q.dtype)
         offset = 0
         for i, child in enumerate(field.parameterizations):
@@ -34,12 +37,15 @@ def increment_jvp(field, s, q, ds, dq, dfield=None):
             value, direction = value + v, direction + d
             offset = end
         return value, direction
-    if type(field) in (SigmoidStrain, GaussianPulseStrain):
+    if type(field) in (
+        SigmoidStrainParameterization,
+        GaussianPulseStrainParameterization,
+    ):
         a, b, c = field._coordinates(q)
         da, db, dc = field._coordinates(dq)
         z = b * (s - c)
         dz = db * (s - c) + b * (ds - dc)
-        if type(field) is SigmoidStrain:
+        if type(field) is SigmoidStrainParameterization:
             value = jax.nn.sigmoid(-z)
             derivative = -value * (1 - value)
         else:
@@ -63,11 +69,11 @@ def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
     direction. Built-in fields have static metadata only. Custom fields use AD
     locally, including their numeric parameter leaves.
     """
-    if type(field) is LinearStrain:
+    if type(field) is FixedBasisStrainParameterization:
         basis, dbasis = jax.jvp(field.basis, (s,), (ds,))
         zero = jnp.zeros_like(basis)
         return (basis @ q, basis, zero), (dbasis @ q + basis @ dq, dbasis, zero)
-    if type(field) is SumStrain:
+    if type(field) is SumStrainParameterization:
         values, directions = [], []
         offset = 0
         for i, child in enumerate(field.parameterizations):
@@ -94,7 +100,10 @@ def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
             )
 
         return combine(values), combine(directions)
-    if type(field) not in (SigmoidStrain, GaussianPulseStrain):
+    if type(field) not in (
+        SigmoidStrainParameterization,
+        GaussianPulseStrainParameterization,
+    ):
         if dfield is None:
             dfield = jax.tree.map(lambda _: None, field)
 
@@ -119,7 +128,7 @@ def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
     dzg = jnp.stack((zero, ds - dc, -db), axis=-1)
     zgv = jnp.stack((zero, -cv, -bv), axis=-1)
     dzgv = jnp.stack((zero, -dcv, -dbv), axis=-1)
-    if type(field) is SigmoidStrain:
+    if type(field) is SigmoidStrainParameterization:
         f = jax.nn.sigmoid(-z)
         f1 = -f * (1 - f)
         f2 = f * (1 - f) * (1 - 2 * f)
