@@ -147,6 +147,16 @@ def native_graph_times(
 
             cell_launch = launch_parameterized_cell_terms
             arrays["angular_scaling"] = int(field.angular_scaling)
+            # The native launcher accepts a caller-owned projection workspace.
+            # Older checkouts use the shared kernel without this argument.
+            if "projection_cache" in inspect.signature(cell_launch).parameters:
+                from soromox.execution.warp.gvs.cell import CellProjection
+
+                arrays["projection_cache"] = wp.empty(
+                    batch_size * operands.num_segments * operands.num_cells,
+                    dtype=CellProjection,
+                    device=device,
+                )
         cell_args = {
             name: arrays[name] for name in inspect.signature(cell_launch).parameters
         }

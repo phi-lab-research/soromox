@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import jax.numpy as jnp
-from jax import Array
+from jax import Array, lax
 
 from soromox.execution.warp.common.joint_terms import _evaluate_joint_terms
 from soromox.execution.warp.gvs.cell import (
@@ -74,20 +74,29 @@ def _cell_terms(
     ).cell_outputs()
     field = operands.strain_parameterization
     if field is not None:
-        outputs = parameterized_cell_terms(
-            q_link.reshape(batch_size * num_segments, max_dof),
-            qd_link.reshape(batch_size * num_segments, max_dof),
-            field.kinds,
-            field.coordinates,
-            field.basis,
-            field.weights,
-            field.starts,
-            int(field.angular_scaling),
-            operands.link_reference_z1.reshape(-1, 6),
-            operands.link_reference_z2.reshape(-1, 6),
-            operands.segment_lengths,
-            operands.cell_widths.reshape(-1),
-            output_dims=output_dims,
+
+        def evaluate(cache_cells):
+            return parameterized_cell_terms(
+                q_link.reshape(batch_size * num_segments, max_dof),
+                qd_link.reshape(batch_size * num_segments, max_dof),
+                field.kinds,
+                field.coordinates,
+                field.basis,
+                field.weights,
+                field.starts,
+                int(field.angular_scaling),
+                operands.link_reference_z1.reshape(-1, 6),
+                operands.link_reference_z2.reshape(-1, 6),
+                operands.segment_lengths,
+                operands.cell_widths.reshape(-1),
+                output_dims={**output_dims, "projection_cache": (cache_cells,)},
+            )[:5]
+
+        # CPU keeps a zero-sized workspace. CUDA owns the scratch buffer across
+        # both launches; the host dispatcher chooses the schedule from shapes.
+        outputs = lax.platform_dependent(
+            cpu=lambda: evaluate(0),
+            default=lambda: evaluate(batch_size * num_segments * num_cells),
         )
     else:
         outputs = scalable_cell_terms(

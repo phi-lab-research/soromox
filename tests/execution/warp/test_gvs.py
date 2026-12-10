@@ -676,14 +676,23 @@ def test_warp_field_public_routing_and_jax_transformations(make_gvs_model, strai
     reference = make_gvs_model("jax", strain=strain)
     q = jnp.linspace(-0.12, 0.31, model.num_coordinates)
     v = jnp.linspace(0.08, -0.06, model.num_velocities)
-    q_batch = jnp.stack((q, 0.8 * q, 1.1 * q))
-    v_batch = jnp.stack((v, -0.4 * v, jnp.zeros_like(v)))
-    for a, e in zip(
-        model.dynamics_terms(q_batch, v_batch),
-        reference.dynamics_terms(q_batch, v_batch),
-        strict=True,
-    ):
-        assert_allclose(a, e, rtol=3e-8, atol=3e-9)
+    configurations = jnp.stack((q, 0.8 * q, 1.1 * q))
+    velocities = jnp.stack((v, -0.4 * v, jnp.zeros_like(v)))
+    for batch_size in (3, 512):
+        repeats = (batch_size + 2) // 3
+        q_batch = jnp.tile(configurations, (repeats, 1))[:batch_size]
+        v_batch = jnp.tile(velocities, (repeats, 1))[:batch_size]
+        # Retaining both evaluations catches scratch/output aliasing across calls.
+        first = model.dynamics_terms(q_batch, v_batch)
+        second = model.dynamics_terms(0.9 * q_batch, -0.7 * v_batch)
+        for actual, configuration, velocity in (
+            (first, q_batch, v_batch),
+            (second, 0.9 * q_batch, -0.7 * v_batch),
+        ):
+            for a, e in zip(
+                actual, reference.dynamics_terms(configuration, velocity), strict=True
+            ):
+                assert_allclose(a, e, rtol=3e-8, atol=3e-9)
     samples = jnp.array([0.0, 0.041, 0.12, 0.17, 0.21])
     actual = model.forward_kinematics_and_jacobian_inertialframe_abscissa_batched(
         q, samples
@@ -787,9 +796,10 @@ def test_dense_native_strain_columns_match_pose_differences(make_gvs_model):
 
 
 @pytest.mark.parametrize("strain", ["sigmoid", "gaussian", "mixed"])
-@pytest.mark.parametrize("batch_size", [1, 3, 17])
+@pytest.mark.parametrize("batch_size", [1, 3, 17, 128])
+@pytest.mark.parametrize("schedule", ["shared", "cached"])
 def test_cooperative_cell_preparation_replays_current_state(
-    make_gvs_model, strain, batch_size
+    make_gvs_model, strain, batch_size, schedule
 ):
     """Share prepared cells across columns, including padding and partial blocks."""
     wp = pytest.importorskip("warp")
@@ -798,9 +808,12 @@ def test_cooperative_cell_preparation_replays_current_state(
     import numpy as np
 
     from soromox.execution.warp.gvs.cell import (
+        CellProjection,
         GVSCellTermsData,
         cooperative_parameterized_cell_terms_kernel,
         homogeneous_parameterized_cell_terms_kernel,
+        prepare_parameterized_cells_kernel,
+        project_parameterized_cell_columns_kernel,
     )
 
     operands = GVSOperands.from_model(
@@ -817,7 +830,8 @@ def test_cooperative_cell_preparation_replays_current_state(
     qd = rng.uniform(-0.2, 0.2, size=q.shape)
     rows = batch_size * operands.num_cells * 6
     cells = rows // 6
-    assert cells % 4 != 0
+    if batch_size != 128:
+        assert cells % 4 != 0
 
     def array(value, dtype=wp.float64):
         return wp.array(np.asarray(value), dtype=dtype, device="cuda:0")
@@ -844,7 +858,25 @@ def test_cooperative_cell_preparation_replays_current_state(
     for name, shape in shapes.items():
         setattr(data, name, array(np.full(shape, np.nan)))
 
+    projection_cache = wp.empty(cells, dtype=CellProjection, device="cuda:0")
+
     def launch():
+        if schedule == "cached":
+            wp.launch(
+                prepare_parameterized_cells_kernel,
+                dim=cells,
+                inputs=[data, projection_cache],
+                block_dim=32,
+                device="cuda:0",
+            )
+            wp.launch(
+                project_parameterized_cell_columns_kernel,
+                dim=(cells, max(6, width)),
+                inputs=[data, projection_cache],
+                block_dim=32,
+                device="cuda:0",
+            )
+            return
         wp.launch_tiled(
             cooperative_parameterized_cell_terms_kernel,
             dim=((cells + 3) // 4,),

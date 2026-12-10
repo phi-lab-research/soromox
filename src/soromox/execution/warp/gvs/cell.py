@@ -602,6 +602,54 @@ def _prepare_parameterized_cell(data: GVSCellTermsData, item: int):
 
 
 @wp.func
+def _parameterized_cell_tangent(
+    data: GVSCellTermsData,
+    segment: int,
+    coordinate: int,
+    column: int,
+    length: wp.float64,
+    z1: wp.float64,
+    z2: wp.float64,
+    xi1: Vec6d,
+    xi2: Vec6d,
+    magnus: Vec6d,
+    alpha: wp.float64,
+    commutator: wp.float64,
+    coefficients: wp.vec4d,
+) -> Vec6d:
+    """Project one strain Jacobian column through the prepared Magnus step."""
+    g1 = strain_column(
+        data.strain, segment, z1, data.q_link, coordinate, column, length
+    )
+    g2 = strain_column(
+        data.strain, segment, z2, data.q_link, coordinate, column, length
+    )
+    basis = alpha * (g1 + g2) + commutator * (_ad_action(xi1, g2) - _ad_action(xi2, g1))
+    return _left_action(magnus, basis, coefficients)
+
+
+@wp.func
+def _write_parameterized_cell_motion(
+    data: GVSCellTermsData,
+    item: int,
+    first: StrainSample,
+    second: StrainSample,
+    state: CellKinematics,
+):
+    """Write cell velocity and acceleration bias once per cell."""
+    bias = state[_ALPHA, 0] * (first[2] + second[2]) + state[_COMMUTATOR, 0] * (
+        _ad_action(first[2], second[0])
+        + wp.float64(2.0) * _ad_action(first[1], second[1])
+        + _ad_action(first[0], second[2])
+    )
+    link, step, derivative = cell_velocity_from_bias(state, bias)
+    for row in range(6):
+        data.link_velocity[item * 6 + row, 0] = link[row]
+        data.step_velocity[item * 6 + row, 0] = step[row]
+        data.tangent_velocity_dot[item * 6 + row, 0] = derivative[row]
+
+
+@wp.func
 def _write_parameterized_cell_column(
     data: GVSCellTermsData,
     item: int,
@@ -623,18 +671,19 @@ def _write_parameterized_cell_column(
                 state, row, column
             )
     if column < data.q_link.shape[1]:
-        g1 = strain_column(
-            data.strain, segment, z1, data.q_link, coordinate, column, length
-        )
-        g2 = strain_column(
-            data.strain, segment, z2, data.q_link, coordinate, column, length
-        )
-        basis = state[_ALPHA, 0] * (g1 + g2) + state[_COMMUTATOR, 0] * (
-            _ad_action(first[0], g2) - _ad_action(second[0], g1)
-        )
-        tangent = _left_action(
+        tangent = _parameterized_cell_tangent(
+            data,
+            segment,
+            coordinate,
+            column,
+            length,
+            z1,
+            z2,
+            first[0],
+            second[0],
             state[_MAGNUS],
-            basis,
+            state[_ALPHA, 0],
+            state[_COMMUTATOR, 0],
             wp.vec4d(
                 state[_LEFT_COEFFICIENTS, 0],
                 state[_LEFT_COEFFICIENTS, 1],
@@ -645,16 +694,7 @@ def _write_parameterized_cell_column(
         for row in range(6):
             data.tangent_local[item * 6 + row, column] = tangent[row]
     if column == 0:
-        bias = state[_ALPHA, 0] * (first[2] + second[2]) + state[_COMMUTATOR, 0] * (
-            _ad_action(first[2], second[0])
-            + wp.float64(2.0) * _ad_action(first[1], second[1])
-            + _ad_action(first[0], second[2])
-        )
-        link, step, derivative = cell_velocity_from_bias(state, bias)
-        for row in range(6):
-            data.link_velocity[item * 6 + row, 0] = link[row]
-            data.step_velocity[item * 6 + row, 0] = step[row]
-            data.tangent_velocity_dot[item * 6 + row, 0] = derivative[row]
+        _write_parameterized_cell_motion(data, item, first, second, state)
 
 
 @wp.func
@@ -1066,6 +1106,82 @@ def cooperative_parameterized_cell_terms_kernel(data: GVSCellTermsData):
             )
 
 
+# Compact projection state: xi1, xi2, Magnus twist, left coefficients,
+# exponential coefficients, translation, and scalar cell geometry. Numeric storage
+# lets JAX own the temporary buffer for the entire FFI call and CUDA graph replay.
+CellProjection = wp.types.matrix(shape=(7, 6), dtype=wp.float64)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def prepare_parameterized_cells_kernel(
+    data: GVSCellTermsData, projection_cache: wp.array[CellProjection]
+):
+    """Prepare each cell with one thread and retain only column-projection data."""
+    item = wp.tid()
+    segment, coordinate, length, z1, z2, first, second, state = (
+        _prepare_parameterized_cell(data, item)
+    )
+    _write_parameterized_cell_motion(data, item, first, second, state)
+    projection = CellProjection()
+    projection[0] = first[0]
+    projection[1] = second[0]
+    projection[2] = state[_MAGNUS]
+    projection[3] = state[_LEFT_COEFFICIENTS]
+    projection[4] = state[_EXP_COEFFICIENTS]
+    projection[5] = state[_TRANSLATION]
+    projection[6] = Vec6d(
+        state[_ALPHA, 0],
+        state[_COMMUTATOR, 0],
+        state[_ANGLE_SQ, 0],
+        length,
+        z1,
+        z2,
+    )
+    projection_cache[item] = projection
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def project_parameterized_cell_columns_kernel(
+    data: GVSCellTermsData, projection_cache: wp.array[CellProjection]
+):
+    """Project independent columns without reserving preparation registers."""
+    item, column = wp.tid()
+    cell = projection_cache[item]
+    magnus = cell[2]
+    if column < 6:
+        adjoint_array = data.adjoint
+        for row in range(6):
+            adjoint_array[item * 6 + row, column] = _adjoint_inverse_entry(
+                wp.vec3d(magnus[0], magnus[1], magnus[2]),
+                wp.vec3d(cell[5, 0], cell[5, 1], cell[5, 2]),
+                cell[6, 2],
+                wp.vec3d(cell[4, 0], cell[4, 1], cell[4, 2]),
+                row,
+                column,
+            )
+    if column < data.q_link.shape[1]:
+        cells = data.strain.starts.shape[1]
+        segment = (item // cells) % data.segment_lengths.shape[0]
+        coordinate = item // cells
+        tangent = _parameterized_cell_tangent(
+            data,
+            segment,
+            coordinate,
+            column,
+            cell[6, 3],
+            cell[6, 4],
+            cell[6, 5],
+            cell[0],
+            cell[1],
+            magnus,
+            cell[6, 0],
+            cell[6, 1],
+            wp.vec4d(cell[3, 0], cell[3, 1], cell[3, 2], cell[3, 3]),
+        )
+        for row in range(6):
+            data.tangent_local[item * 6 + row, column] = tangent[row]
+
+
 def launch_parameterized_cell_terms(
     q_link: wp.array2d[wp.float64],
     qd_link: wp.array2d[wp.float64],
@@ -1084,8 +1200,17 @@ def launch_parameterized_cell_terms(
     link_velocity: wp.array2d[wp.float64],
     step_velocity: wp.array2d[wp.float64],
     tangent_velocity_dot: wp.array2d[wp.float64],
+    projection_cache: wp.array[CellProjection] = None,
 ):
-    """Bind shared field descriptors and caller-owned outputs; no state host reads."""
+    """Evaluate cells using caller-owned outputs and an optional projection cache.
+
+    A cache with one ``CellProjection`` record per cell enables separate CUDA
+    preparation/projection launches at 16 or more cells per multiprocessor.
+    Smaller workloads use the shared-memory kernel; CPU uses the serial kernel.
+    Cache storage must remain valid through both launches and graph replay. The
+    JAX caller supplies it as an FFI output and discards it after projection.
+    Dispatch reads array shapes and device properties, not configuration values.
+    """
     data = GVSCellTermsData()
     data.q_link, data.qd_link = q_link, qd_link
     data.strain.kinds, data.strain.coordinates, data.strain.basis = (
@@ -1111,6 +1236,27 @@ def launch_parameterized_cell_terms(
             inputs=[data],
             device=q_link.device,
         )
+    elif (
+        projection_cache is not None
+        and projection_cache.shape[0] >= cells
+        and cells >= 16 * q_link.device.sm_count
+    ):
+        # Amortize the second launch across enough cells per multiprocessor.
+        # Each stage can use all its lanes and has a smaller register footprint.
+        wp.launch(
+            prepare_parameterized_cells_kernel,
+            dim=cells,
+            inputs=[data, projection_cache],
+            block_dim=32,
+            device=q_link.device,
+        )
+        wp.launch(
+            project_parameterized_cell_columns_kernel,
+            dim=(cells, max(6, q_link.shape[1])),
+            inputs=[data, projection_cache],
+            block_dim=32,
+            device=q_link.device,
+        )
     else:
         wp.launch_tiled(
             cooperative_parameterized_cell_terms_kernel,
@@ -1122,5 +1268,5 @@ def launch_parameterized_cell_terms(
 
 
 parameterized_cell_terms = wp.jax_callable(
-    launch_parameterized_cell_terms, num_outputs=5
+    launch_parameterized_cell_terms, num_outputs=6
 )
