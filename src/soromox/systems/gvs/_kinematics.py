@@ -35,8 +35,24 @@ def _fixed_basis_link_pose_value(
     )
 
 
-@eqx.filter_custom_jvp
 def fixed_basis_link_pose(
+    model, segment_index, q_link, g_joint, s, s_local, cell_steps
+):
+    """Select the measured fast path without adding a runtime dispatch cost."""
+    # The extra tip branch slows some multi-segment CPU executables. Keep their
+    # existing path; single-segment CPU and accelerator queries benefit from
+    # composing complete cached cells. Both paths use the same discretization.
+    if model.num_segments > 1 and jax.default_backend() == "cpu":
+        return _fixed_basis_partial_link_pose(
+            model, segment_index, q_link, g_joint, s, s_local, cell_steps
+        )
+    return _cached_fixed_basis_link_pose(
+        model, segment_index, q_link, g_joint, s, s_local, cell_steps
+    )
+
+
+@eqx.filter_custom_jvp
+def _cached_fixed_basis_link_pose(
     model, segment_index, q_link, g_joint, s, s_local, cell_steps
 ):
     """Compose cached complete cells at a tip, retaining moving-endpoint derivatives."""
@@ -45,7 +61,7 @@ def fixed_basis_link_pose(
     )
 
 
-@fixed_basis_link_pose.def_jvp
+@_cached_fixed_basis_link_pose.def_jvp
 def _fixed_basis_link_pose_jvp(primals, tangents):
     # Even a configuration-only direction must retain its dependence on the
     # moving endpoint, so subsequent mixed abscissa derivatives remain correct.
