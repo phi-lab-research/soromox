@@ -31,7 +31,7 @@ Describe the delta from the last release, not intermediate development changes.
 ## [0.7.0] - 2026-12-10
 
 This release adds analytical PCS and GVS dynamics derivatives, selectable
-inertia solvers, and faster recursive dynamics and model construction. It
+inertia solvers, and faster recursive GVS dynamics and GVS model construction. It
 improves numerical accuracy for long chains and floating bases. Autodiff is now
 the default; migration notes are listed below. See the
 [full changes since v0.6.0](https://github.com/phi-lab-research/soromox/compare/v0.6.0...v0.7.0).
@@ -69,19 +69,12 @@ the default; migration notes are listed below. See the
 
 ### Performance
 
-- GVS spatial elimination improves long-chain CPU dynamics and derivatives.
-  Against `4a758c2b`, a 32-segment fixed-base model with all six strains active
-  runs forward dynamics 1.85× faster and ordinary-AD rollout gradients 5.61×
-  faster (Intel Core Ultra 9 285K, one core, JAX 0.11.0, FP64, warmed calls;
-  gradients through eight Euler steps). Smaller cases can be slower. See
-  [PR #276](https://github.com/phi-lab-research/soromox/pull/276) for accuracy
-  checks, workload details, and timing limitations.
+- GVS spatial elimination speeds up long-chain CPU dynamics and derivatives.
+  Smaller cases can be slower; see
+  [PR #276](https://github.com/phi-lab-research/soromox/pull/276).
 - Compact PCS motion preparation reduces repeated SE(3) calculations in forward
-  dynamics and derivatives. Against `fa31f0b`, the 32-segment fixed-base CPU
-  reverse Jacobian falls from 972.0 to 303.5 ms and compiler-estimated temporary
-  storage from 1.16 to 0.33 GB (Intel Core Ultra 9 285K, JAX 0.11.0, FP64,
-  ordinary AD, all six strains active, five Gauss points, warmed calls).
-  Some derivative queries are slower; see
+  dynamics and derivatives, improving runtime and reducing temporary storage.
+  Some derivative queries remain slower; see
   [PR #279](https://github.com/phi-lab-research/soromox/pull/279).
 - Eager validation of links, materials, pneumatic chambers, helicoidal
   backbones, tendon routing, friction and poses uses host array checks to avoid
@@ -99,13 +92,10 @@ the default; migration notes are listed below. See the
   stacks padded segment arrays, and caches quaternion pose conversion
   ([PR #268](https://github.com/phi-lab-research/soromox/pull/268)).
 - Faster recursive GVS dynamics in JAX and Warp, including native packed batches
-  with heterogeneous sizes and mixed fixed/floating roots. Against `d82e0814`,
-  benchmarks measured 1.40–2.82× faster JAX CPU forward dynamics (54–576 DOFs,
-  one Intel Core Ultra 9 285K core) and 1.64–1.98× faster Warp forward dynamics
-  for the 198-DOF floating-base/full-inertia case on an RTX 5090 (batches 1–1024).
-  Small GPU systems can remain slower. See [PR #263](https://github.com/phi-lab-research/soromox/pull/263)
-  for timings and memory costs, and [PR #265](https://github.com/phi-lab-research/soromox/pull/265)
-  for packed Newton-Cosserat simulation results.
+  with heterogeneous sizes and mixed fixed/floating roots. Small GPU systems
+  can remain slower. See
+  [PR #263](https://github.com/phi-lab-research/soromox/pull/263) and
+  [PR #265](https://github.com/phi-lab-research/soromox/pull/265).
 - PCS and GVS dynamics derivatives reuse inertia factors. Shared spatial
   recurrences compute inertia-term values and their directions together, and
   inverse-dynamics products without assembling a mass matrix. Local motion
@@ -149,8 +139,8 @@ the default; migration notes are listed below. See the
 
 ### Documentation
 
-- CPU benchmark tables report simulation throughput on one Intel Core Ultra
-  9 285K performance core and SoRoMoX–SoRoSim tip-position agreement. See
+- CPU benchmark tables report simulation throughput and SoRoMoX–SoRoSim
+  tip-position agreement. See
   [Paper & Results](../research.md#sequential-cpu-rollouts).
 
 - Added a differentiation guide with workload recommendations, analytical
