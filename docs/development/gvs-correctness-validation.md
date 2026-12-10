@@ -4,6 +4,47 @@ Configuration-dependent strain parameterizations use the shared GVS system,
 derivative, and native Warp tests. This report records the additional validation
 for PR #280. It complements the [performance report](gvs-strain-benchmarks.md).
 
+## Analytical strain motion and shared cell preparation
+
+The implementation at `521b9499` passed **76 distinct local case/device selections**
+(50 CPU and 26 CUDA). Repeated checks during implementation are not counted twice.
+
+| Coverage | CPU | CUDA |
+| --- | ---: | ---: |
+| Local strain/Magnus values and derivative actions | 13 | 13 |
+| Ordinary built-in dynamics without AD transforms | 3 | 3 |
+| Inertial directions and analytical JVP/VJP comparisons | 5 | 0 |
+| Higher-order dynamics and energy derivatives | 2 | 0 |
+| Custom-field parameter and rollout gradients | 1 | 0 |
+| Routed actuation and passive-force Hessians | 2 | 0 |
+| Independent integrals, physical identities, mixed/fixed comparisons, degenerate shapes | 14 | 0 |
+| Native dynamics and recorded gradients | 10 | 10 |
+
+The existing local-motion test now independently differentiates the public strain
+increment to check the contracted analytical sampler. Directions include the
+configuration, velocity, abscissa, reference strain, angular scale, and numeric
+custom-field parameters. The shared Magnus test compares contracted acceleration
+against second directional derivatives of the strain-only twist formula.
+
+The ordinary-dynamics guard replaces JAX's `jvp`, `vjp`, `jacfwd`, `jacrev`, `grad`,
+and `hessian` entry points with failures before tracing forward dynamics. Sigmoid,
+Gaussian, and composed fields must still run, including a moving joint and a
+fixed-basis segment. This check runs with analytical output-gradient rules disabled:
+explicit built-in strain derivatives are part of ordinary dynamics. Custom fields
+retain their local AD fallback.
+
+The final sparse Magnus formulas were rechecked against the independent continuum
+integrals, moving/floating inertial derivatives, and higher-order derivatives. The
+shared Warp tests compare ordinary cell execution with recorded execution, two
+retained evaluations, random cotangents, JAX gradients, and finite differences on
+both CPU and CUDA. CPU reuses prepared cell data across columns; CUDA and recorded
+execution retain column parallelism through the same projection helper.
+
+The existing GVS correctness workflow now selects the local-motion, Magnus, and
+no-AD-transform guards on CPU and in its opt-in CUDA job. The 16-case selection and
+workflow YAML were checked locally. These results do not claim a fresh run of the
+entire repository suite or a completed hosted GPU workflow.
+
 ## Independent references
 
 `tests/systems/test_gvs.py` now includes a NumPy/SciPy reference for a circular

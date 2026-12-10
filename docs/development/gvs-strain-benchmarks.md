@@ -1,6 +1,7 @@
 # GVS strain parameterization benchmarks
 
-Measured on 2026-12-09 for the configuration-dependent strain interface PR. The
+Initial measurements were taken on 2026-12-09; the current analytical-motion sweep
+is recorded below for 2026-12-10. The
 baseline is `origin/main` at `d87f35feb43e60f24649bb41cbfb15fc7678ff86`.
 The [raw results](benchmarks/gvs-strain-parameterizations.json) include every query,
 compiler cost summaries (FLOPs, transcendental operations, and bytes accessed),
@@ -31,6 +32,132 @@ preliminary GPU latency runs. The benchmark script is
   five quadrature points per segment in the original measurements. The matched
   comparison below additionally measures nine points. These are small representative layouts;
   the measurements do not establish a bound for all model sizes or quadrature choices.
+
+## Analytical strain motion and shared cell preparation (2026-12-10)
+
+Source: `521b9499`. [Raw measurements and numerical comparisons](benchmarks/gvs-analytical-motion.json)
+record the baseline source, optimized source fingerprints, inputs, environment,
+compiler estimates, and supplemental CUDA controls. All current tables below were
+measured from the retained implementation. This sweep uses **nine Gauss points per
+segment**; older five-point measurements remain archived in subsequent sections.
+
+Configuration-dependent built-in dynamics uses explicit strain Jacobians, velocities,
+and contracted acceleration biases. General cell preparation does not invoke AD
+transforms to obtain these quantities or assemble a Jacobian-rate matrix. Magnus brackets act directly on
+vectors and Jacobian columns, avoiding dense 6-by-6 adjoint products. Custom fields
+retain the local AD fallback. The fixed-basis preparation function is unchanged.
+Warp shares preparation and column-projection helpers: CPU prepares each cell once;
+CUDA and recorded differentiation retain column parallelism. Serializing columns
+on CUDA was slower and is not used in the retained implementation.
+
+For four segments, the fresh CPU comparison is below (milliseconds, baseline →
+retained implementation). These comparisons document this optimization; the PR
+body presents only the current matched-layout tables and the PR-base comparison.
+
+| Parameterization | JAX forward dynamics | JAX inertial terms, batch 32 | Warp CPU inertial terms, batch 32 |
+| --- | ---: | ---: | ---: |
+| Sigmoid | 0.20432 → 0.16514 (-19.2%) | 2.98947 → 1.96446 (-34.3%) | 4.14146 → 3.34128 (-19.3%) |
+| Gaussian | 0.20964 → 0.16591 (-20.9%) | 3.00906 → 1.95531 (-35.0%) | 4.01502 → 3.25017 (-19.0%) |
+| Mixed | 0.22362 → 0.18319 (-18.1%) | 2.92922 → 1.97425 (-32.6%) | 4.19742 → 3.33954 (-20.4%) |
+
+For the four-segment sigmoid case, preparation decreased from 0.10268 to 0.06932 ms.
+Compiler-estimated preparation FLOPs decreased from 302,012 to 186,432, and estimated
+bytes accessed from 1,607,064 to 1,079,848. These are compiler estimates, not hardware
+counters. Fixed-basis CPU controls changed by −1.1% to +1.9%; native CUDA cell/chain
+controls stayed within 0.3%. Fixed CPU saved outputs are bitwise identical; the
+largest fixed CUDA output difference was 2.84e-14.
+
+The complete sweep passed 88 saved-output comparisons with `rtol=3e-8`, `atol=3e-9`.
+Forward-dynamics solves can amplify roundoff in these shape coordinates; no
+bitwise equivalence is claimed for configuration-dependent acceleration outputs.
+The [correctness report](gvs-correctness-validation.md#analytical-strain-motion-and-shared-cell-preparation)
+records 76 shared CPU/CUDA case/device checks, including independent references,
+physical identities, output gradients, and recorded native differentiation.
+
+### Current comparisons at matching dimensions
+
+Every row has identical segment and quadrature counts, six coordinates per segment,
+geometry, physical material, precision, and batch size. Fixed Legendre uses order 2
+in both bending components; sigmoid/Gaussian use three coordinates per component;
+mixed combines order-2 Legendre `kappa_y` and sigmoid `kappa_z`. States differ between
+parameterizations: these compare equal computational dimensions, not equal strain
+or approximation accuracy. Times are milliseconds for the entire query/batch;
+parentheses give the ratio to fixed Legendre (larger means slower).
+
+Inertial terms return mass, velocity bias, and gravity. Forward dynamics also includes
+material forces and the solve. Both tip-pose paths are value-only queries with the
+tip abscissa closed over; neither requests strain derivatives. Native CUDA graph
+times exclude gathering, JAX dispatch/transfers, material projection, and the solve.
+JAX CUDA times include launch/synchronization overhead. Compare fields within each
+table; native graph timings are not an end-to-end backend speedup comparison.
+
+### JAX CPU forward dynamics, one state
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.04026 | 0.04573 (1.14×) | 0.04669 (1.16×) | 0.05369 (1.33×) |
+| 4 | 9 | 0.11211 | 0.16514 (1.47×) | 0.16591 (1.48×) | 0.18319 (1.63×) |
+
+### JAX CPU inertial terms, batch 32
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.57303 | 0.38140 (0.67×) | 0.38199 (0.67×) | 0.62079 (1.08×) |
+| 4 | 9 | 1.87382 | 1.96446 (1.05×) | 1.95531 (1.04×) | 1.97425 (1.05×) |
+
+### JAX CPU tip pose, one state
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.00832 | 0.01122 (1.35×) | 0.01108 (1.33×) | 0.01588 (1.91×) |
+| 4 | 9 | 0.02796 | 0.02658 (0.95×) | 0.02624 (0.94×) | 0.04530 (1.62×) |
+
+### Warp CPU inertial terms, batch 32
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.48591 | 0.76630 (1.58×) | 0.75099 (1.55×) | 0.76321 (1.57×) |
+| 4 | 9 | 2.24668 | 3.34128 (1.49×) | 3.25017 (1.45×) | 3.33954 (1.49×) |
+
+### Native Warp CUDA cell/chain, batch 32
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.11336 | 0.18044 (1.59×) | 0.16145 (1.42×) | 0.19148 (1.69×) |
+| 4 | 9 | 0.29581 | 0.36125 (1.22×) | 0.34202 (1.16×) | 0.37192 (1.26×) |
+
+### JAX CUDA, four segments and nine Gauss points
+
+| Operation | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| --- | ---: | ---: | ---: | ---: |
+| Inertial terms, one state | 1.01259 | 1.25062 (1.24×) | 1.28430 (1.27×) | 2.14919 (2.12×) |
+| Inertial terms, batch 32 | 1.14654 | 1.28160 (1.12×) | 1.30722 (1.14×) | 2.34214 (2.04×) |
+| Forward dynamics, one state | 1.14918 | 1.66099 (1.45×) | 1.65881 (1.44×) | 2.79783 (2.43×) |
+| Tip pose, one state | 0.42117 | 0.43458 (1.03×) | 0.32510 (0.77×) | 1.17809 (2.80×) |
+
+Synchronized JAX CUDA latencies vary across fresh processes even when the fixed
+code and compiler operation counts are unchanged. The single-segment fixed inertial
+query measured 0.33458 ms in the baseline sweep and 0.42745 ms in the final sweep.
+Two additional pairs with identical single-query commands measured baseline
+0.34453/0.33535 ms and optimized 0.41291/0.33385 ms. The apparent increase did not
+reproduce consistently. All raw runs are retained; small JAX CUDA timing changes
+should not be interpreted as isolated arithmetic speedups/regressions. The native
+CUDA graph measurements are stable and configuration-dependent graph times remain
+within 0.4% of their baseline values.
+
+Reproduce a current CPU row with:
+
+```bash
+JAX_PLATFORMS=cpu WARP_CACHE_PATH=/tmp/soromox-warp-bench taskset -c 0 \
+  python tools/benchmarks/benchmark_gvs_linear_interface.py /tmp/gvs-current-sigmoid \
+  --canonical-material --warp --profile --strain sigmoid --linear-order 2 \
+  --quadrature-points 9 --segments 1 4 --repetitions 500 --skip-derivatives \
+  --queries pose prepare dynamics jax_terms jax_terms_batch32 warp_terms warp_batch32
+```
+
+For CUDA use `JAX_PLATFORMS=cuda`, select `pose prepare dynamics jax_terms
+jax_terms_batch32`, and add `--native-graph`. Repeat with `linear`, `gaussian`, and
+`mixed`. To reproduce the baseline, use `PYTHONPATH` pointing at its `src` directory.
 
 ## Runtime-abscissa CPU follow-up
 
