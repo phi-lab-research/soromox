@@ -332,6 +332,16 @@ for count in args.segments:
                 jax.jit(lambda qs, m=model: m.forward_kinematics(qs[:-1], qs[-1])),
                 jnp.concatenate((q, jnp.atleast_1d(0.73 * model.length))),
             ),
+            pose_dynamic_s_batch32=(
+                jax.jit(
+                    lambda qs, m=model: m.forward_kinematics_abscissa_batched(
+                        qs[:-32], qs[-32:]
+                    )
+                ),
+                jnp.concatenate(
+                    (q, jnp.linspace(0.03 * model.length, model.length, 32))
+                ),
+            ),
             pose_dynamic_s_q_jvp=(
                 jax.jit(
                     lambda qs, m=model: jax.jvp(

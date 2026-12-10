@@ -49,8 +49,9 @@ def fixed_basis_link_pose(
 def _fixed_basis_link_pose_jvp(primals, tangents):
     # Even a configuration-only direction must retain its dependence on the
     # moving endpoint, so subsequent mixed abscissa derivatives remain correct.
-    _, direction = eqx.filter_jvp(_fixed_basis_partial_link_pose, primals, tangents)
-    return fixed_basis_link_pose(*primals), direction
+    # Reuse the reference primal too: computing a second, cached primal would
+    # duplicate work when a preceding link's value feeds the next link's JVP.
+    return eqx.filter_jvp(_fixed_basis_partial_link_pose, primals, tangents)
 
 
 def _fixed_basis_partial_link_pose(
