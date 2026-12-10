@@ -4,6 +4,31 @@ Configuration-dependent strain parameterizations use the shared GVS system,
 derivative, and native Warp tests. This report records the additional validation
 for PR #280. It complements the [performance report](gvs-strain-benchmarks.md).
 
+## CUDA preparation schedules
+
+The shared-memory and cached two-launch schedules passed **49 selected checks**
+(11 CPU, 38 CUDA), plus **24 repeated CUDA checks on Warp 1.16.0**. All tests remain
+in `tests/execution/warp/test_gvs.py`. The Warp 1.16 repeat covers direct CUDA
+kernels; the public JAX FFI integration was checked with Warp 1.17.
+
+- Both schedules run the same field, padding, graph-replay, and zero-velocity cases
+  for batches of 1/3/17/128. Cached projection includes active columns beyond lane
+  seven and partially filled blocks. All five cell outputs match the per-column
+  reference at `rtol=3e-11, atol=3e-12`.
+- Public CUDA mechanics is compared with JAX for batches of 3 and 512 states for
+  sigmoid, Gaussian, and mixed fields. Two evaluations remain live while their
+  results are checked, exercising workspace lifetime and output ownership.
+- The existing analytical JAX derivative-routing checks and native CPU/CUDA
+  recorded state-gradient checks pass with the shared projection formula,
+  including moving/floating bases, full inertia, random cotangents, and finite
+  differences. Recorded physical-parameter gradients also pass on CPU and CUDA
+  for heterogeneous fields with shared numeric leaves.
+
+The benchmark sweep checks every measured model/batch against JAX. Fresh baseline
+replays use exactly the same native inputs and compare all five cell outputs and
+all three mechanical terms. The existing GPU workflow selects both schedules via
+the expanded shared test parameterization.
+
 ## Shared CUDA preparation validation
 
 The CUDA preparation change at `f81d820e` passed **32 selected case/device checks**: 10 CPU

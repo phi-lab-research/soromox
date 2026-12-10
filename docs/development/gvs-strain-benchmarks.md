@@ -33,7 +33,135 @@ preliminary GPU latency runs. The benchmark script is
   comparison below additionally measures nine points. These are small representative layouts;
   the measurements do not establish a bound for all model sizes or quadrature choices.
 
-## Shared CUDA cell preparation (2026-12-10)
+## CUDA preparation at larger batches (2026-12-10)
+
+The 128-state slowdown came from the fused preparation/projection schedule.
+Its register allocation covers both stages for every thread, while preparation
+runs on only four of each block's 32 lanes. At four segments and nine Gauss points,
+increasing the batch from 32 to 128 increases the cell count from 1,280 to 5,120;
+the previous cell time rose from about 0.056 to 0.108 ms. The unchanged chain work
+also limits the improvement visible in a full cell/chain measurement.
+
+Controlled variants separate the effects. Compacting the shared state reduced
+local-memory use from 480 to 64 bytes per thread but barely changed the large-batch
+time. Register caps increased spilling and were slower. Four column lanes per
+cell improved throughput at larger sizes but penalized small queries. Separate
+preparation and projection kernels with 32-thread blocks gave the best measured
+large-batch result. Nsight Compute hardware counters were unavailable
+(`ERR_NVGPUCTRPERM`), so these conclusions use CUDA-event timings, compiled resource
+reports, and controlled variants; achieved occupancy was not measured.
+
+The retained implementation uses the shared-memory kernel for small CUDA workloads.
+With a caller-owned cache and at least **16 cells per device multiprocessor**, it
+prepares each cell once, writes its velocity and bias, and then projects all columns
+in a second launch. The two kernels use 192 and 148 registers per thread,
+respectively. The preparation and tangent formulas remain shared with CPU and
+recorded execution; the fixed-basis kernels and their launch path are unchanged.
+
+The temporary record contains only the strain values, Magnus twist, projection
+coefficients, translation, and cell geometry: 42 doubles, or **336 bytes per cell**.
+JAX owns this buffer as an FFI output and discards it after projection. GPU calls
+reserve it even when the dispatcher chooses the small-workload kernel; CPU calls
+use a zero-sized buffer, and fixed-basis models do not request it. At 5,120 cells
+the buffer occupies 1.64 MiB. Native callers can provide the same buffer explicitly.
+Every evaluation and graph replay rebuilds its contents from the current inputs.
+
+[Raw measurements, controls, and exploratory variants](benchmarks/gvs-cuda-large-batch.json)
+record the source fingerprints, environment, input states, resource reports, and
+numerical checks. The dispatch threshold was selected from a sweep around the
+crossover and uses total cells and device size, not a hard-coded state batch size.
+All timings below exclude JAX dispatch, state gathering, material forces, and the
+acceleration solve; they are native cell/chain times, not complete forward dynamics.
+
+### Paired CUDA controls
+
+The frozen baseline is `39d1bfb1`; current code is `f18b299f`. Both revisions
+replay identical inputs for four segments, nine Gauss points, and six coordinates
+per segment. Times are milliseconds for the entire batch.
+
+| Field | Batch | Cell before → current | Cell/chain before → current | Runtime reduction |
+| --- | ---: | ---: | ---: | ---: |
+| Sigmoid | 128 | 0.10801 → 0.06894 | 0.40932 → 0.37058 | 9.5% |
+| Sigmoid | 256 | 0.21143 → 0.09925 | 0.52313 → 0.41023 | 21.6% |
+| Gaussian | 128 | 0.08870 → 0.05696 | 0.39130 → 0.35853 | 8.4% |
+| Gaussian | 256 | 0.17565 → 0.08000 | 0.48735 → 0.39098 | 19.8% |
+| Mixed | 128 | 0.11983 → 0.07825 | 0.42242 → 0.38018 | 10.0% |
+| Mixed | 256 | 0.23595 → 0.11163 | 0.54764 → 0.42248 | 22.9% |
+
+Fixed-basis native controls change by -0.07% to +0.36%; saved mechanical
+outputs are bitwise identical. Configuration-dependent one-state and 32-state
+controls retain their earlier schedule and change by less than 0.3%. All five
+cell outputs agree with the frozen baseline within `rtol=3e-8, atol=3e-9`;
+saved mechanical outputs also agree for every paired replay.
+
+Source: `f18b299f`. All rows below use six coordinates per segment, matching
+geometry and physical material. Times are milliseconds for the entire batch.
+Parentheses give the runtime divided by fixed Legendre. Matching dimensions
+does not imply equal strain or approximation error.
+
+### Current matched native CUDA comparison, batch 32
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5 | 0.08497 | 0.09766 (1.15×) | 0.08896 (1.05×) | 0.10740 (1.26×) |
+| 4 | 5 | 0.19233 | 0.20503 (1.07×) | 0.19653 (1.02×) | 0.21440 (1.11×) |
+| 1 | 9 | 0.11374 | 0.12644 (1.11×) | 0.11815 (1.04×) | 0.13499 (1.19×) |
+| 4 | 9 | 0.29653 | 0.30800 (1.04×) | 0.29930 (1.01×) | 0.31685 (1.07×) |
+
+### Current matched native CUDA comparison, batch 128
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5 | 0.09095 | 0.10356 (1.14×) | 0.09505 (1.05×) | 0.11296 (1.24×) |
+| 4 | 5 | 0.22240 | 0.23898 (1.07×) | 0.22925 (1.03×) | 0.24875 (1.12×) |
+| 1 | 9 | 0.12516 | 0.13744 (1.10×) | 0.12899 (1.03×) | 0.14625 (1.17×) |
+| 4 | 9 | 0.34456 | 0.37058 (1.08×) | 0.35853 (1.04×) | 0.38018 (1.10×) |
+
+### Current matched native CUDA comparison, batch 256
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5 | 0.09142 | 0.10401 (1.14×) | 0.09536 (1.04×) | 0.11333 (1.24×) |
+| 4 | 5 | 0.22677 | 0.25771 (1.14×) | 0.24449 (1.08×) | 0.26702 (1.18×) |
+| 1 | 9 | 0.12521 | 0.14224 (1.14×) | 0.13202 (1.05×) | 0.15096 (1.21×) |
+| 4 | 9 | 0.35564 | 0.41023 (1.15×) | 0.39098 (1.10×) | 0.42248 (1.19×) |
+
+### Current Warp CPU control
+
+The fresh CPU sweep uses nine Gauss points and six coordinates per segment.
+Batch-32 inertial-term times (milliseconds) are:
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.48014 | 0.74658 (1.55×) | 0.73317 (1.53×) | 0.74353 (1.55×) |
+| 4 | 9 | 2.21993 | 3.25429 (1.47×) | 3.19133 (1.44×) | 3.25378 (1.47×) |
+
+Against the frozen baseline, fixed-basis CPU query medians change by −2.0%
+to −0.2%. Configuration-dependent batch-32 medians also improve slightly.
+Single-state query variation is small; the raw artifact records every timing
+and saved-output comparison. Pure JAX functions are unchanged by this CUDA work.
+
+Reproduce each current native sweep with:
+
+```bash
+JAX_PLATFORMS=cuda WARP_CACHE_PATH=/tmp/soromox-warp-bench taskset -c 0 \
+  python tools/benchmarks/benchmark_gvs_linear_interface.py /tmp/gvs-cuda-sigmoid \
+  --canonical-material --warp --strain sigmoid --linear-order 2 \
+  --quadrature-points 9 --segments 1 4 --repetitions 500 --skip-derivatives \
+  --queries warp_terms --native-graph --native-cell-profile \
+  --native-batch-sizes 1 32 128 256
+```
+
+Repeat for `linear`, `gaussian`, and `mixed`, and with five Gauss points.
+The raw artifact embeds the input-dump and baseline-replay scripts used for
+paired controls; the baseline source is `39d1bfb1`. The dispatch crossover was
+measured on this GPU; other architectures and much wider coordinate layouts
+may have different crossover points.
+
+## Earlier shared CUDA cell preparation (2026-12-10)
+
+This section records the earlier shared-memory implementation; the current
+large-batch schedule and measurements are above.
 
 Source: `f81d820e`. [Raw measurements and controls](benchmarks/gvs-cuda-cell-reuse.json).
 
@@ -85,7 +213,7 @@ less than 0.1% across both segment counts and all three batch sizes. Its saved
 outputs are bitwise identical. The fixed kernels also retain their original
 compiled module identities.
 
-### Current matched native CUDA comparison, batch 32
+### Matched native CUDA comparison at `f81d820e`, batch 32
 
 All rows use six coordinates per segment and the same geometry, physical material,
 precision, segment count, and quadrature count. Parentheses are ratios to fixed
@@ -203,7 +331,7 @@ table; native graph timings are not an end-to-end backend speedup comparison.
 ### Native Warp CUDA cell/chain
 
 The current matched CUDA measurements are in the
-[shared preparation section above](#shared-cuda-cell-preparation-2026-12-10).
+[shared preparation section above](#earlier-shared-cuda-cell-preparation-2026-12-10).
 
 ### JAX CUDA, four segments and nine Gauss points
 
