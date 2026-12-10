@@ -20,6 +20,9 @@ Select the device with JAX_PLATFORMS=cpu or JAX_PLATFORMS=cuda. Use
 ``--skip-derivatives`` for a forward-only sweep.
 Add ``--profile`` for local motion preparation, elastic force, damping, dynamics
 terms, and the general pose traversal (including with the same fixed-basis model).
+With ``--native-graph``, add ``--native-cell-profile --native-column-reference``
+to compare shared preparation with the column-parallel reference using interleaved
+CUDA-event timings. ``--native-batch-sizes`` selects these graph batch sizes.
 """
 
 import argparse
@@ -38,7 +41,16 @@ from soromox.systems import GVS, GVSSegment, JointSpec, LinkSpec, StrainBasisSpe
 jax.config.update("jax_enable_x64", True)
 
 
-def native_graph_times(model, q, qd, repetitions):
+def native_graph_times(
+    model,
+    q,
+    qd,
+    repetitions,
+    *,
+    batch_sizes=(1, 32),
+    profile_cells=False,
+    column_reference=False,
+):
     """Time shared native cell/chain kernels with fixed joints and gathered states.
 
     Capture 20 evaluations per graph to amortize host launch overhead. Joint
@@ -57,7 +69,7 @@ def native_graph_times(model, q, qd, repetitions):
     operands = GVSOperands.from_model(model, block_dim=128)
     field = getattr(operands, "strain_parameterization", None)
     timings, outputs = {}, {}
-    for batch_size in (1, 32):
+    for batch_size in batch_sizes:
         q_batch = jnp.broadcast_to(q, (batch_size, q.size))
         qd_batch = jnp.broadcast_to(qd, (batch_size, qd.size))
         local = _local_dynamics_terms(operands, q_batch, qd_batch)
@@ -151,27 +163,111 @@ def native_graph_times(model, q, qd, repetitions):
             cell_launch(**cell_args)
             launch_homogeneous_persistent_chain(**chain_args)
 
+        operations = [(f"warp_graph_batch{batch_size}", evaluate)]
+        if profile_cells:
+            operations.append(
+                (
+                    f"warp_cell_graph_batch{batch_size}",
+                    lambda cell_launch=cell_launch, cell_args=cell_args: cell_launch(
+                        **cell_args
+                    ),
+                )
+            )
+        if column_reference:
+            reference_cell = operations[-1][1] if profile_cells else None
+            if not profile_cells:
+                raise ValueError("column_reference requires profile_cells")
+            if field is not None:
+                from soromox.execution.warp.gvs.cell import (
+                    GVSCellTermsData,
+                    homogeneous_parameterized_cell_terms_kernel,
+                )
+
+                data = GVSCellTermsData()
+                for name in (
+                    "q_link",
+                    "qd_link",
+                    "reference_z1",
+                    "reference_z2",
+                    "segment_lengths",
+                    "cell_widths",
+                    "adjoint",
+                    "tangent_local",
+                    "link_velocity",
+                    "step_velocity",
+                    "tangent_velocity_dot",
+                ):
+                    setattr(data, name, arrays[name])
+                for name in (
+                    "kinds",
+                    "coordinates",
+                    "basis",
+                    "weights",
+                    "starts",
+                    "angular_scaling",
+                ):
+                    setattr(data.strain, name, arrays[name])
+
+                def reference_cell(data=data, device=device):
+                    wp.launch(
+                        homogeneous_parameterized_cell_terms_kernel,
+                        dim=(
+                            data.q_link.shape[0] * data.strain.starts.shape[1],
+                            max(6, data.q_link.shape[1]),
+                        ),
+                        inputs=[data],
+                        device=device,
+                    )
+
+            def reference_chain(reference_cell=reference_cell, chain_args=chain_args):
+                reference_cell()
+                launch_homogeneous_persistent_chain(**chain_args)
+
+            operations.extend(
+                [
+                    (f"warp_column_graph_batch{batch_size}", reference_chain),
+                    (f"warp_column_cell_graph_batch{batch_size}", reference_cell),
+                ]
+            )
+        captures = {}
         with wp.ScopedDevice(device):
-            evaluate()
-            wp.synchronize_device(device)
-            with wp.ScopedCapture(device=device) as capture:
-                for _ in range(20):
-                    evaluate()
-            for _ in range(5):
-                wp.capture_launch(capture.graph)
+            for key, operation in operations:
+                operation()
+                wp.synchronize_device(device)
+                for name in names[5:]:
+                    np.testing.assert_allclose(
+                        arrays[name].numpy(),
+                        values[name],
+                        rtol=3e-8,
+                        atol=3e-9,
+                        equal_nan=False,
+                    )
+                with wp.ScopedCapture(device=device) as capture:
+                    for _ in range(20):
+                        operation()
+                captures[key] = capture.graph
+                for _ in range(5):
+                    wp.capture_launch(capture.graph)
             wp.synchronize_device(device)
             start, end = (
                 wp.Event(device, enable_timing=True),
                 wp.Event(device, enable_timing=True),
             )
-            samples = []
-            for _ in range(repetitions):
-                wp.record_event(start)
-                wp.capture_launch(capture.graph)
-                wp.record_event(end)
-                samples.append(wp.get_event_elapsed_time(start, end) / 20)
+            samples = {key: [] for key in captures}
+            # Interleave strategies to limit clock/temperature drift in comparisons.
+            for repeat in range(repetitions):
+                keys = list(captures)
+                if repeat % 2:
+                    keys.reverse()
+                for key in keys:
+                    wp.record_event(start)
+                    wp.capture_launch(captures[key])
+                    wp.record_event(end)
+                    samples[key].append(wp.get_event_elapsed_time(start, end) / 20)
+        for key, sample in samples.items():
+            timings[key + "_ms"] = float(np.median(sample))
+            print(operands.num_segments, key, timings[key + "_ms"], flush=True)
         key = f"warp_graph_batch{batch_size}"
-        timings[key + "_ms"] = float(np.median(samples))
         actual = [
             arrays[name].numpy() for name in ("inertia", "coriolis_qd", "gravity_force")
         ]
@@ -181,7 +277,6 @@ def native_graph_times(model, q, qd, repetitions):
                 a, np.asarray(e), rtol=3e-8, atol=3e-9, equal_nan=False
             )
         outputs[key] = np.concatenate([a.reshape(-1) for a in actual])
-        print(operands.num_segments, key, timings[key + "_ms"], flush=True)
     return timings, outputs
 
 
@@ -206,7 +301,28 @@ parser.add_argument(
     action="store_true",
     help="Also time native CUDA cell/chain graphs with device events",
 )
+parser.add_argument(
+    "--native-batch-sizes",
+    type=int,
+    nargs="+",
+    default=[1, 32],
+    help="State batch sizes for native CUDA graph measurements",
+)
+parser.add_argument(
+    "--native-cell-profile",
+    action="store_true",
+    help="Also time cell kernels separately in native CUDA graphs",
+)
+parser.add_argument(
+    "--native-column-reference",
+    action="store_true",
+    help="Compare shared CUDA preparation with the per-column reference kernel",
+)
 args = parser.parse_args()
+if args.native_column_reference and not args.native_cell_profile:
+    parser.error("--native-column-reference requires --native-cell-profile")
+if any(size < 1 for size in args.native_batch_sizes):
+    parser.error("native batch sizes must be positive")
 if args.repetitions < 1 or any(count < 1 for count in args.segments):
     parser.error("segment counts and repetitions must be positive")
 if args.quadrature_points < 1 or args.linear_order < 0:
@@ -552,7 +668,15 @@ for count in args.segments:
             atol=3e-7,
         )
     if args.native_graph:
-        graph_timings, graph_outputs = native_graph_times(model, q, v, args.repetitions)
+        graph_timings, graph_outputs = native_graph_times(
+            model,
+            q,
+            v,
+            args.repetitions,
+            batch_sizes=args.native_batch_sizes,
+            profile_cells=args.native_cell_profile,
+            column_reference=args.native_column_reference,
+        )
         results.update(
             {f"{count}/{key}": value for key, value in graph_timings.items()}
         )

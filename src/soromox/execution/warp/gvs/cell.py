@@ -999,6 +999,73 @@ def serial_parameterized_cell_terms_kernel(data: GVSCellTermsData):
         )
 
 
+@wp.struct
+class _PreparedParameterizedCell:
+    """Per-cell values shared by the CUDA column lanes within one launch."""
+
+    segment: int
+    coordinate: int
+    length: wp.float64
+    z1: wp.float64
+    z2: wp.float64
+    first: StrainSample
+    second: StrainSample
+    state: CellKinematics
+
+
+@wp.func
+def _prepare_parameterized_cell_tile(index: int, data: GVSCellTermsData, offset: int):
+    item = offset + index
+    prepared = _PreparedParameterizedCell()
+    if item < data.q_link.shape[0] * data.strain.starts.shape[1]:
+        segment, coordinate, length, z1, z2, first, second, state = (
+            _prepare_parameterized_cell(data, item)
+        )
+        prepared.segment = segment
+        prepared.coordinate = coordinate
+        prepared.length = length
+        prepared.z1 = z1
+        prepared.z2 = z2
+        prepared.first = first
+        prepared.second = second
+        prepared.state = state
+    return prepared
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def cooperative_parameterized_cell_terms_kernel(data: GVSCellTermsData):
+    """Prepare four cells once, then project each cell with eight CUDA lanes.
+
+    The register tile evaluates preparation on four lanes. Its collective copy to
+    shared memory synchronizes all 32 lanes before column projection. Invalid
+    cells in the final block still participate in that copy, but never read or
+    write global arrays. Shared values live only for this launch; changing states
+    or replaying a graph always recomputes them.
+    """
+    block, lane = wp.tid()
+    indices = wp.tile_arange(4, dtype=int)
+    prepared = wp.tile_map(_prepare_parameterized_cell_tile, indices, data, block * 4)
+    shared = wp.tile_zeros(4, dtype=_PreparedParameterizedCell, storage="shared")
+    wp.tile_assign(shared, prepared)
+    cell = wp.tile_extract(shared, lane // 8)
+    item = block * 4 + lane // 8
+    if item < data.q_link.shape[0] * data.strain.starts.shape[1]:
+        for column in range(lane % 8, wp.max(6, data.q_link.shape[1]), 8):
+            _write_parameterized_cell_column(
+                data,
+                item,
+                column,
+                cell.segment,
+                cell.coordinate,
+                cell.length,
+                cell.z1,
+                cell.z2,
+                cell.first,
+                cell.second,
+                cell.state,
+            )
+
+
 def launch_parameterized_cell_terms(
     q_link: wp.array2d[wp.float64],
     qd_link: wp.array2d[wp.float64],
@@ -1037,14 +1104,21 @@ def launch_parameterized_cell_terms(
         tangent_velocity_dot,
     )
     cells = q_link.shape[0] * starts.shape[1]
-    wp.launch(
-        serial_parameterized_cell_terms_kernel
-        if q_link.device.is_cpu
-        else homogeneous_parameterized_cell_terms_kernel,
-        dim=cells if q_link.device.is_cpu else (cells, max(6, q_link.shape[1])),
-        inputs=[data],
-        device=q_link.device,
-    )
+    if q_link.device.is_cpu:
+        wp.launch(
+            serial_parameterized_cell_terms_kernel,
+            dim=cells,
+            inputs=[data],
+            device=q_link.device,
+        )
+    else:
+        wp.launch_tiled(
+            cooperative_parameterized_cell_terms_kernel,
+            dim=((cells + 3) // 4,),
+            inputs=[data],
+            block_dim=32,
+            device=q_link.device,
+        )
 
 
 parameterized_cell_terms = wp.jax_callable(

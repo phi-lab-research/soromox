@@ -666,15 +666,24 @@ def test_recorded_gvs_physical_parameters_and_heterogeneous_fields(
                 )
 
 
-def test_warp_field_public_routing_and_jax_transformations(make_gvs_model):
+@pytest.mark.parametrize("strain", ["sigmoid", "gaussian", "mixed"])
+def test_warp_field_public_routing_and_jax_transformations(make_gvs_model, strain):
     """The public backend uses native primals and retains JAX derivative routing."""
     pytest.importorskip("warp")
     from soromox import custom_jvp_mode
 
-    model = make_gvs_model("warp", strain="sigmoid")
-    reference = make_gvs_model("jax", strain="sigmoid")
+    model = make_gvs_model("warp", strain=strain)
+    reference = make_gvs_model("jax", strain=strain)
     q = jnp.linspace(-0.12, 0.31, model.num_coordinates)
     v = jnp.linspace(0.08, -0.06, model.num_velocities)
+    q_batch = jnp.stack((q, 0.8 * q, 1.1 * q))
+    v_batch = jnp.stack((v, -0.4 * v, jnp.zeros_like(v)))
+    for a, e in zip(
+        model.dynamics_terms(q_batch, v_batch),
+        reference.dynamics_terms(q_batch, v_batch),
+        strict=True,
+    ):
+        assert_allclose(a, e, rtol=3e-8, atol=3e-9)
     samples = jnp.array([0.0, 0.041, 0.12, 0.17, 0.21])
     actual = model.forward_kinematics_and_jacobian_inertialframe_abscissa_batched(
         q, samples
@@ -775,3 +784,98 @@ def test_dense_native_strain_columns_match_pose_differences(make_gvs_model):
     )
     finite = jnp.concatenate((angular, rate[..., :3, 3]), axis=-1)
     assert_allclose(jacobian[0], jnp.moveaxis(finite, 0, -1), rtol=2e-6, atol=2e-8)
+
+
+@pytest.mark.parametrize("strain", ["sigmoid", "gaussian", "mixed"])
+@pytest.mark.parametrize("batch_size", [1, 3, 17])
+def test_cooperative_cell_preparation_replays_current_state(
+    make_gvs_model, strain, batch_size
+):
+    """Share prepared cells across columns, including padding and partial blocks."""
+    wp = pytest.importorskip("warp")
+    if not wp.is_cuda_available():
+        pytest.skip("Cooperative cell preparation requires CUDA.")
+    import numpy as np
+
+    from soromox.execution.warp.gvs.cell import (
+        GVSCellTermsData,
+        cooperative_parameterized_cell_terms_kernel,
+        homogeneous_parameterized_cell_terms_kernel,
+    )
+
+    operands = GVSOperands.from_model(
+        make_gvs_model("jax", strain=strain), block_dim=32
+    )
+    field = operands.strain_parameterization
+    # Keep one segment so the final four-cell block is only partly occupied.
+    # Move active coordinates past padding to exercise columns beyond lane seven.
+    width = operands.max_dof + 5
+    coordinates = np.asarray(field.coordinates[:1]).copy()
+    coordinates[coordinates >= 0] += 5
+    rng = np.random.default_rng(421)
+    q = rng.uniform(-0.3, 0.4, size=(batch_size, width))
+    qd = rng.uniform(-0.2, 0.2, size=q.shape)
+    rows = batch_size * operands.num_cells * 6
+    cells = rows // 6
+    assert cells % 4 != 0
+
+    def array(value, dtype=wp.float64):
+        return wp.array(np.asarray(value), dtype=dtype, device="cuda:0")
+
+    data = GVSCellTermsData()
+    data.q_link, data.qd_link = array(q), array(qd)
+    data.strain.kinds = array(field.kinds[:1], wp.int32)
+    data.strain.coordinates = array(coordinates, wp.int32)
+    data.strain.basis = array(field.basis[:1], wp.int32)
+    data.strain.weights = array(field.weights[:1])
+    data.strain.starts = array(field.starts[:1])
+    data.strain.angular_scaling = int(field.angular_scaling)
+    data.reference_z1 = array(operands.link_reference_z1[0].reshape(-1, 6))
+    data.reference_z2 = array(operands.link_reference_z2[0].reshape(-1, 6))
+    data.segment_lengths = array(operands.segment_lengths[:1])
+    data.cell_widths = array(operands.cell_widths[0])
+    shapes = {
+        "adjoint": (rows, 6),
+        "tangent_local": (rows, width),
+        "link_velocity": (rows, 1),
+        "step_velocity": (rows, 1),
+        "tangent_velocity_dot": (rows, 1),
+    }
+    for name, shape in shapes.items():
+        setattr(data, name, array(np.full(shape, np.nan)))
+
+    def launch():
+        wp.launch_tiled(
+            cooperative_parameterized_cell_terms_kernel,
+            dim=((cells + 3) // 4,),
+            inputs=[data],
+            block_dim=32,
+            device="cuda:0",
+        )
+
+    launch()
+    with wp.ScopedCapture(device="cuda:0") as capture:
+        launch()
+    for scale, velocity_scale in ((1.0, 1.0), (0.8, -0.4), (1.1, 0.0)):
+        data.q_link.assign(scale * q)
+        data.qd_link.assign(velocity_scale * qd)
+        data.strain.weights.assign(scale * np.asarray(field.weights[:1]))
+        for name, shape in shapes.items():
+            getattr(data, name).assign(np.full(shape, np.nan))
+        wp.capture_launch(capture.graph)
+        actual = {name: getattr(data, name).numpy().copy() for name in shapes}
+        # The recorded path's independent scheduling still prepares every column.
+        wp.launch(
+            homogeneous_parameterized_cell_terms_kernel,
+            dim=(cells, max(6, width)),
+            inputs=[data],
+            device="cuda:0",
+        )
+        for name in shapes:
+            assert np.isfinite(actual[name]).all()
+            assert_allclose(
+                actual[name], getattr(data, name).numpy(), rtol=3e-11, atol=3e-12
+            )
+        if velocity_scale == 0.0:
+            for name in ("link_velocity", "step_velocity", "tangent_velocity_dot"):
+                assert_allclose(actual[name], 0.0, atol=0.0)

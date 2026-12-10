@@ -110,7 +110,7 @@ jobs:
           python -m pytest --collect-only -q tests/execution/warp/test_gvs.py \
             tests/execution/warp/test_gvs_directional.py \
             tests/execution/warp/actuation/test_threadlike.py \
-            -k 'native_strain_dynamics_and_recorded_gradients or native_sectional_material or recorded_gvs_physical_parameters_and_heterogeneous_fields or gvs_field_actuation or directional_gvs_products or spatial_floating_directional or recorded_gvs_cuda_graph' > /tmp/gvs-cases.txt
+            -k 'native_strain_dynamics_and_recorded_gradients or native_sectional_material or recorded_gvs_physical_parameters_and_heterogeneous_fields or gvs_field_actuation or directional_gvs_products or spatial_floating_directional or recorded_gvs_cuda_graph or cooperative_cell_preparation' > /tmp/gvs-cases.txt
           mapfile -t cases < <(sed -n '/^tests\//p' /tmp/gvs-cases.txt)
           test "${#cases[@]}" -gt 0
           for case in "${cases[@]}"; do
@@ -126,3 +126,5 @@ jobs:
             -k 'mixed_chain_jacobians_rates_and_batches or fixed_basis_pose_queries or fixed_basis_tip or boundaries_scaling or lower_precision_coordinates or sum_and_magnus_motion_include_nonlinear_acceleration'
           python -m pytest tests/systems/test_gvs_derivatives.py -q \
             -k 'local_motion_actions or builtin_dynamics_requires_no_autodiff_transforms'
+          python -m pytest tests/execution/warp/test_gvs.py -q \
+            -k 'warp_field_public_routing_and_jax_transformations'
