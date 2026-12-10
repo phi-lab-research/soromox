@@ -4,6 +4,35 @@ Configuration-dependent strain parameterizations use the shared GVS system,
 derivative, and native Warp tests. This report records the additional validation
 for PR #280. It complements the [performance report](gvs-strain-benchmarks.md).
 
+## CUDA strain derivative reuse
+
+The latest change passed **58 selected checks (15 CPU, 43 CUDA)** in the existing
+`tests/execution/warp/test_gvs.py`, plus **24 repeated direct CUDA checks with
+Warp 1.16.0**. Public JAX FFI integration was checked with Warp 1.17.0.
+
+- Shared-memory and cached schedules cover batches 1/3/17/128, wide and padded
+  columns, inactive terms, dense spatial weights, and coordinate aliases within
+  a term. All matching partial derivatives must accumulate.
+- Cached execution poisons the derivative buffer before every replay, then changes
+  configuration, velocity,
+  weights, or coordinate incidence. All cache entries must become finite, inactive
+  terms must become exactly zero, and all five cell outputs must agree with the
+  per-column reference at `rtol=3e-11, atol=3e-12`. Zero velocity gives exactly
+  zero motion and acceleration-bias outputs.
+- Native CPU/CUDA state gradients, physical-parameter gradients, material energies
+  and forces, full inertia, floating bases, and retained evaluations are checked
+  against JAX and finite differences. Recorded graph replay also checks updated
+  states and field weights.
+- Public CUDA mechanics at batches 3 and 512 and analytical derivative routing
+  agree with JAX. Dense native strain columns also agree with pose differences.
+- Every native timing case compares all five cell outputs and all mechanical
+  terms against saved validated reference outputs. Paired public CPU/CUDA queries
+  compare finite saved outputs between revisions.
+
+These are selected local checks, not a fresh run of the entire repository suite.
+The raw benchmark artifact records source hashes, timing scripts, numerical
+comparisons, and the exact test summaries.
+
 ## CUDA preparation schedules
 
 The shared-memory and cached two-launch schedules passed **49 selected checks**

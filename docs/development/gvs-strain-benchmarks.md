@@ -1,7 +1,7 @@
 # GVS strain parameterization benchmarks
 
 Initial measurements were taken on 2026-12-09; the current analytical-motion
-and shared CUDA sweeps are recorded below for 2026-12-10. The
+and CUDA sweeps are recorded below for 2026-12-10. The
 baseline is `origin/main` at `d87f35feb43e60f24649bb41cbfb15fc7678ff86`.
 The [raw results](benchmarks/gvs-strain-parameterizations.json) include every query,
 compiler cost summaries (FLOPs, transcendental operations, and bytes accessed),
@@ -33,7 +33,136 @@ preliminary GPU latency runs. The benchmark script is
   comparison below additionally measures nine points. These are small representative layouts;
   the measurements do not establish a bound for all model sizes or quadrature choices.
 
+## CUDA strain derivative reuse (2026-12-10)
+
+Cell-column projection still reevaluated strain profiles independently for each
+coordinate and each Magnus node. At four segments, nine Gauss points, six
+coordinates per segment, and batch 256, the sigmoid stage measurements were
+0.04084 ms for preparation, 0.05858 ms for projection, and 0.31011 ms for the
+common chain calculation. The latter is shared with fixed-basis execution;
+repeated profile work contributes to the remaining parameterization gap.
+
+Preparation now retains the three analytical scalar coordinate derivatives of
+each term at both Magnus nodes. Projection reconstructs both strain-Jacobian
+columns together, loads spatial weights once, and skips terms whose coordinate
+indices do not match the column. Matching indices accumulate independently, so
+aliased coordinates remain supported. These are current-state derivatives,
+rebuilt on every evaluation and graph replay. Ordinary dynamics uses explicit
+formulas; it introduces no runtime automatic differentiation.
+
+The scalar motion formulas, cell geometry, reference-strain handling, and tangent
+projection are shared with the existing CPU and recorded paths. CUDA uses the
+two preparation/projection kernels whenever the caller supplies both workspaces.
+Calls without the caches retain the shared-memory fallback. Fixed-basis kernels,
+launch selection, and their precomputed sparse basis arrays are unchanged.
+
+The existing projection cache uses 336 bytes per cell. The new derivative cache
+adds 48 bytes per term per cell: total 432 bytes for the two-term sigmoid/Gaussian
+benchmarks and 528 bytes for the four-term mixed benchmark. At 5,120 cells those
+amount to 2.11 and 2.58 MiB. JAX owns both buffers as temporary FFI outputs; CPU
+uses zero-sized buffers, and fixed-basis models request neither buffer.
+
+Changing the common chain block size did not help: 32/64/128 threads took
+0.31127/0.31015/0.31004 ms in the 256-state sigmoid case; 256 threads increased
+that to 0.58130 ms. The chain implementation and its default block size are
+therefore retained. Hardware counters were unavailable in this environment;
+these findings use CUDA-event timings and controlled code variants, not a
+measurement of achieved occupancy.
+
+[Raw timings, numerical checks, and reproduction scripts](benchmarks/gvs-cuda-strain-derivative-reuse.json)
+record the paired controls against `b9e28ca7`. Native timings below cover the
+entire batch and exclude state gathering, fixed-joint preparation, JAX dispatch,
+transfers, material forces, and the acceleration solve. They are not complete
+forward-dynamics timings. All comparisons use matching geometry, material,
+precision, segment count, quadrature count, and coordinate count; different
+parameterizations use different coordinate values and need not represent the
+same strain field or approximation error.
+
+Source: `a34728e8`. Measurements use medians of 500 warmed evaluations.
+
+### Paired native CUDA controls
+
+Four segments, nine Gauss points, and six coordinates per segment:
+
+| Field | Batch | Cell before → current (ms) | Cell/chain before → current (ms) | Cell/chain reduction |
+| --- | ---: | ---: | ---: | ---: |
+| Sigmoid | 32 | 0.05609 → 0.04959 | 0.30799 → 0.30155 | 2.1% |
+| Sigmoid | 128 | 0.06899 → 0.05563 | 0.37021 → 0.35672 | 3.6% |
+| Sigmoid | 256 | 0.09956 → 0.07232 | 0.40963 → 0.38239 | 6.7% |
+| Gaussian | 32 | 0.04744 → 0.04478 | 0.29938 → 0.29674 | 0.9% |
+| Gaussian | 128 | 0.05696 → 0.05077 | 0.35812 → 0.35191 | 1.7% |
+| Gaussian | 256 | 0.08072 → 0.06775 | 0.39231 → 0.37936 | 3.3% |
+| Mixed | 32 | 0.06494 → 0.05808 | 0.31681 → 0.31005 | 2.1% |
+| Mixed | 128 | 0.07867 → 0.06490 | 0.38141 → 0.36610 | 4.0% |
+| Mixed | 256 | 0.11242 → 0.08614 | 0.42411 → 0.39780 | 6.2% |
+
+Fixed-basis controls change by -0.02% to +0.02%; their
+saved mechanical outputs agree exactly. Across the configuration-dependent
+sweep, runtime changes range from -8.12% to -0.88%.
+
+### Current matched native CUDA comparison, batch 32
+
+Times are milliseconds for the whole batch; ratios are relative to fixed Legendre.
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.11370 | 0.11992 (1.05×) | 0.11508 (1.01×) | 0.12824 (1.13×) |
+| 4 | 9 | 0.29540 | 0.30155 (1.02×) | 0.29674 (1.00×) | 0.31005 (1.05×) |
+
+### Current matched native CUDA comparison, batch 128
+
+Times are milliseconds for the whole batch; ratios are relative to fixed Legendre.
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.12526 | 0.13121 (1.05×) | 0.12639 (1.01×) | 0.13960 (1.11×) |
+| 4 | 9 | 0.34457 | 0.35672 (1.04×) | 0.35191 (1.02×) | 0.36610 (1.06×) |
+
+### Current matched native CUDA comparison, batch 256
+
+Times are milliseconds for the whole batch; ratios are relative to fixed Legendre.
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.12511 | 0.13131 (1.05×) | 0.12648 (1.01×) | 0.13970 (1.12×) |
+| 4 | 9 | 0.35488 | 0.38239 (1.08×) | 0.37936 (1.07×) | 0.39780 (1.12×) |
+
+### Current public Warp controls
+
+CPU inertial terms, batch 32 (milliseconds):
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.47908 | 0.74218 (1.55×) | 0.72867 (1.52×) | 0.73491 (1.53×) |
+| 4 | 9 | 2.22461 | 3.24573 (1.46×) | 3.16395 (1.42×) | 3.23562 (1.45×) |
+
+Against the frozen baseline, fixed-basis CPU medians change by −1.18% to +0.02%.
+Configuration-dependent single-state queries increase by 0.43–2.26%; their batch-32
+queries change by −0.91% to +0.08%. The raw artifact preserves these small CPU
+changes alongside the GPU measurements.
+
+CUDA inertial terms, batch 32, including synchronized JAX dispatch (milliseconds):
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.17069 | 0.17512 (1.03×) | 0.17055 (1.00×) | 0.18599 (1.09×) |
+| 4 | 9 | 0.49825 | 0.49831 (1.00×) | 0.48507 (0.97×) | 0.50987 (1.02×) |
+
+These public CUDA measurements include allocation, dispatch, and synchronization.
+The raw artifact retains paired one-state and batch-32 controls and two repeat
+sweeps with reversed revision order. Repeated fixed-basis and sigmoid measurements
+overlap between revisions; these host-visible latencies vary more across processes than native
+CUDA-event measurements, so no end-to-end CUDA latency gain is claimed.
+
+Reproduce the native current measurements with the benchmark command below,
+using nine quadrature points and batches 1/32/128/256. The raw artifact embeds
+`replay.py` and the orchestration script for paired baseline controls using the
+inputs recorded by `gvs-cuda-large-batch.json`.
+
 ## CUDA preparation at larger batches (2026-12-10)
+
+This section records the implementation at `f18b299f`; the current derivative-reuse
+implementation and measurements are above.
 
 The 128-state slowdown came from the fused preparation/projection schedule.
 Its register allocation covers both stages for every thread, while preparation
@@ -99,7 +228,7 @@ geometry and physical material. Times are milliseconds for the entire batch.
 Parentheses give the runtime divided by fixed Legendre. Matching dimensions
 does not imply equal strain or approximation error.
 
-### Current matched native CUDA comparison, batch 32
+### Matched native CUDA comparison at `f18b299f`, batch 32
 
 | Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -108,7 +237,7 @@ does not imply equal strain or approximation error.
 | 1 | 9 | 0.11374 | 0.12644 (1.11×) | 0.11815 (1.04×) | 0.13499 (1.19×) |
 | 4 | 9 | 0.29653 | 0.30800 (1.04×) | 0.29930 (1.01×) | 0.31685 (1.07×) |
 
-### Current matched native CUDA comparison, batch 128
+### Matched native CUDA comparison at `f18b299f`, batch 128
 
 | Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -117,7 +246,7 @@ does not imply equal strain or approximation error.
 | 1 | 9 | 0.12516 | 0.13744 (1.10×) | 0.12899 (1.03×) | 0.14625 (1.17×) |
 | 4 | 9 | 0.34456 | 0.37058 (1.08×) | 0.35853 (1.04×) | 0.38018 (1.10×) |
 
-### Current matched native CUDA comparison, batch 256
+### Matched native CUDA comparison at `f18b299f`, batch 256
 
 | Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -126,7 +255,7 @@ does not imply equal strain or approximation error.
 | 1 | 9 | 0.12521 | 0.14224 (1.14×) | 0.13202 (1.05×) | 0.15096 (1.21×) |
 | 4 | 9 | 0.35564 | 0.41023 (1.15×) | 0.39098 (1.10×) | 0.42248 (1.19×) |
 
-### Current Warp CPU control
+### Warp CPU control at `f18b299f`
 
 The fresh CPU sweep uses nine Gauss points and six coordinates per segment.
 Batch-32 inertial-term times (milliseconds) are:
