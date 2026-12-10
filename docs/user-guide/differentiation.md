@@ -52,7 +52,6 @@ A geometric-Jacobian derivative differentiates the matrix `J(q, s)` itself.
 ### Dynamics
 
 Enable custom mode to request supported analytical dynamics derivatives.
-GVS uses the same spatial inertia solver for both differentiation modes on CPU.
 Full matrices and directional products have separate implementations;
 use `forward_dynamics_jacobians` when an application consumes complete matrices.
 Use JAX transformations for JVPs, VJPs and scalar-loss gradients. Benchmark the

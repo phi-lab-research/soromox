@@ -20,6 +20,11 @@ from soromox.actuation.core import (
     PassiveElement,
 )
 from soromox.autodiff import custom_jvp_enabled
+from soromox.execution.inertia_solvers import (
+    dispatch_inertia_solver,
+    select_inertia_solver,
+    validate_inertia_solver,
+)
 from soromox.execution.transforms import (
     evaluate_actuation_force,
     evaluate_configuration_rate,
@@ -31,6 +36,7 @@ from soromox.execution.transforms import (
     evaluate_passive_force,
     evaluate_pose,
 )
+from soromox.execution.types import InertiaSolver
 from soromox.systems import _configuration, _dynamics, _energy, _kinematics
 from soromox.systems.dynamical_system import DynamicalSystem
 from soromox.systems.params import (
@@ -72,6 +78,8 @@ class SoftRobot(DynamicalSystem):
         global_eps (float): Global epsilon for numerical computations.
         floating_base: Whether configuration and velocity contain runtime base
             state.
+        inertia_solver: Static choice for the inertia equation within forward
+            dynamics: auto, dense, or spatial. See ``with_inertia_solver``.
         fixed_base_pose: Fixed mounting pose, or ``None`` for floating models.
         num_gauss_points (int | Array | None): Requested nonzero
             Gauss-Legendre quadrature point count. May be scalar for systems
@@ -85,6 +93,8 @@ class SoftRobot(DynamicalSystem):
             to `integration_points`.
     """
 
+    inertia_solver: InertiaSolver = eqx.field(static=True, default="auto", kw_only=True)
+
     # global epsilon for numerical computations
     global_eps: float  # Global epsilon for numerical computations
     floating_base: bool = eqx.field(static=True)
@@ -96,6 +106,69 @@ class SoftRobot(DynamicalSystem):
     integration_weights: Array | None
     actuators: tuple[Actuator, ...]
     passive_elements: tuple[PassiveElement, ...]
+
+    def __check_init__(self):
+        """Reject unsupported explicit solver settings after model construction."""
+        select_inertia_solver(self)
+
+    def with_inertia_solver(self, inertia_solver: InertiaSolver) -> Self:
+        """Select how forward dynamics solves the inertia equation ``M(q) a = rhs``.
+
+        The selection applies to forward evaluation, ordinary AD, custom derivative
+        rules, and explicit dynamics Jacobian APIs. Differentiation mode is set
+        separately by ``custom_jvp_enabled``; model-parameter directions retain AD
+        through the selected implementation.
+
+        Args:
+            inertia_solver: Static implementation choice:
+
+                - ``"auto"`` uses spatial block elimination for supported PCS/GVS
+                  models on CPU with JAX/auto and dense factorization on
+                  accelerators. Unsupported layouts and explicit Warp execution
+                  use the dense path. There is no segment-count threshold.
+                - ``"dense"`` assembles and factorizes the generalized inertia
+                  matrix on either device, using the configured execution backend
+                  for supported term assembly.
+                - ``"spatial"`` uses JAX spatial block elimination on CPU or GPU
+                  for the concrete PCS and GVS classes. Other model families,
+                  subclasses, and explicit Warp execution are unsupported.
+
+        JAX array placement and runtime configuration select the device. The model's
+        ``backend`` selects JAX/auto/Warp execution; derivative transformations use
+        JAX. This option controls the inertia equation within forward dynamics,
+        independently of the time integrator, inverse dynamics, and standalone
+        dynamics-term evaluation. Changing the static choice creates a separate
+        compilation. Physical-parameter updates preserve it.
+
+        Returns:
+            A shallow model copy sharing unchanged physical parameter arrays.
+
+        Raises:
+            ValueError: The solver name or explicit model/backend combination
+                is unsupported.
+        """
+        model = copy.copy(self)
+        object.__setattr__(
+            model, "inertia_solver", validate_inertia_solver(inertia_solver)
+        )
+        select_inertia_solver(model)
+        return model
+
+    def _supports_spatial_inertia_solver(self) -> bool:
+        """Return whether the model has a supported spatial inertia layout."""
+        return False
+
+    def _forward_dynamics_with_spatial_inertia_solver(self, t, y, actuation_args=None):
+        """Evaluate forward dynamics using a spatial inertia solver."""
+        raise ValueError(
+            f"Spatial inertia solver is unsupported for {type(self).__name__}."
+        )
+
+    def _prepare_spatial_inertia_solver(self, q):
+        """Prepare spatial factors in supporting model families."""
+        raise ValueError(
+            f"Spatial inertia solver is unsupported for {type(self).__name__}."
+        )
 
     def strain_and_basis(
         self, configuration: Array, segment_indices: Array, points: Array
@@ -189,6 +262,7 @@ class SoftRobot(DynamicalSystem):
         eps: float | None = None,
         base_pose: Array | None = None,
         floating_base: bool = False,
+        inertia_solver: InertiaSolver = "auto",
         **kwargs: Any,
     ):
         """Initialize the SoftRobot.
@@ -206,12 +280,17 @@ class SoftRobot(DynamicalSystem):
             floating_base: Whether the base pose and velocity are runtime state.
                 Floating robots reject ``base_pose`` because their initial pose
                 must be supplied to :meth:`pack_configuration`.
+            inertia_solver: Static implementation of the inertia equation within
+                forward dynamics: ``"auto"``, ``"dense"``, or ``"spatial"``.
+                See ``with_inertia_solver`` for device/backend routing and
+                derivative behavior.
             **kwargs: Additional keyword arguments (unused, kept for API compatibility).
         """
         # Note: We don't call super().__init__() here because Equinox modules
         # work like dataclasses - fields are set directly rather than through
         # parent __init__ calls. Child classes must set the dimensions and
         # number of actuators before installing actuator models.
+        self.inertia_solver = validate_inertia_solver(inertia_solver)
         if not isinstance(floating_base, bool):
             raise TypeError("floating_base must be a bool.")
         if floating_base and base_pose is not None:
@@ -3208,8 +3287,21 @@ class SoftRobot(DynamicalSystem):
             Callable mapping force vectors or columns to accelerations using shared
             factors.
         """
+        choice = select_inertia_solver(self, backend="jax")
+        if choice == "spatial":
+            return self._prepare_spatial_inertia_solver(q)
         factors = _dynamics.factor_inertia(inertia)
-        return lambda rhs: _dynamics.solve_factored(factors, rhs)
+
+        def dense(rhs):
+            """Apply the shared dense factorization to force vectors or columns."""
+            return _dynamics.solve_factored(factors, rhs)
+
+        if choice == "dense":
+            return dense
+        spatial = self._prepare_spatial_inertia_solver(q)
+        return lambda rhs: dispatch_inertia_solver(
+            self, dense, spatial, rhs, backend="jax"
+        )
 
     def _solve_inertia(self, inertia: Array, rhs: Array) -> Array:
         """
@@ -3676,10 +3768,31 @@ class SoftRobot(DynamicalSystem):
         """
         return self._actuation_force(q, u, qd) + external - self.passive_force(q, qd)
 
-    def _forward_dynamics(
+    def _forward_dynamics(self, t: Array, y: Array, actuation_args=None) -> Array:
+        """Evaluate the selected JAX solver for derivatives and internal calls.
+
+        Args:
+            t: Integration time.
+            y: Packed state.
+            actuation_args: Optional control and external-effort tuple.
+
+        Returns:
+            Packed state derivative from the configured solver.
+        """
+        return dispatch_inertia_solver(
+            self,
+            lambda state: self._dense_forward_dynamics(t, state, actuation_args),
+            lambda state: self._forward_dynamics_with_spatial_inertia_solver(
+                t, state, actuation_args
+            ),
+            y,
+            backend="jax",
+        )
+
+    def _dense_forward_dynamics(
         self, t: Array, y: Array, actuation_args: tuple | None = None
     ) -> Array:
-        """Assemble the differentiable forward-dynamics equations.
+        """Assemble the differentiable dense forward-dynamics equations.
 
         Args:
             t: Current time, accepted for integration compatibility.

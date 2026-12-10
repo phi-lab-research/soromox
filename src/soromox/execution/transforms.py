@@ -11,6 +11,10 @@ import jax.numpy as jnp
 from jax import Array
 
 from soromox.autodiff import custom_jvp_enabled
+from soromox.execution.inertia_solvers import (
+    dispatch_inertia_solver,
+    select_inertia_solver,
+)
 from soromox.execution.types import (
     AbscissaBatchedKinematicsEvaluator,
     ActuationForceEvaluator,
@@ -1108,6 +1112,7 @@ def _evaluate_forward_dynamics_jvp(
             _backend_tangent,
             capabilities_tangent,
         ) = tangents
+    select_inertia_solver(model, backend=_backend)
     analytical_jvp = getattr(model, "_analytical_forward_dynamics_jvp", None)
     if custom_jvp_enabled() and analytical_jvp is not None:
         result = analytical_jvp(
@@ -1140,7 +1145,7 @@ def _evaluate_forward_dynamics_jvp(
 
 @eqx.filter_jit
 def _assemble_forward_dynamics(model, t, y, actuation_args, *, backend, capabilities):
-    """Select the optional CPU spatial solve or shared dense execution path.
+    """Select the configured spatial solve or shared dense execution path.
 
     Args:
         model: System implementing the forward-dynamics execution contract.
@@ -1153,38 +1158,17 @@ def _assemble_forward_dynamics(model, t, y, actuation_args, *, backend, capabili
     Returns:
         Packed state derivative with the same shape as y.
     """
-    hook = getattr(model, "_cpu_forward_dynamics", None)
-    requested = model.backend if backend is None else backend
-
-    def dense(state):
-        """Evaluate forward dynamics through the shared dense backend path.
-
-        Args:
-            state: Packed state for the captured model and actuation inputs.
-
-        Returns:
-            Packed state derivative with the same shape as state.
-        """
-        return _assemble_dense_forward_dynamics(
+    return dispatch_inertia_solver(
+        model,
+        lambda state: _assemble_dense_forward_dynamics(
             model, t, state, actuation_args, backend=backend, capabilities=capabilities
-        )
-
-    if hook is None or requested not in ("jax", "auto"):
-        return dense(y)
-
-    def cpu(state):
-        """Use the model CPU hook when supported, otherwise shared dense execution.
-
-        Args:
-            state: Packed state for the captured model and actuation inputs.
-
-        Returns:
-            Packed state derivative with the same shape as state.
-        """
-        result = hook(t, state, actuation_args)
-        return dense(state) if result is None else result
-
-    return jax.lax.platform_dependent(y, cpu=cpu, default=dense)
+        ),
+        lambda state: model._forward_dynamics_with_spatial_inertia_solver(
+            t, state, actuation_args
+        ),
+        y,
+        backend=backend,
+    )
 
 
 @eqx.filter_jit

@@ -306,8 +306,9 @@ heuristics:
 
 - `PlanarPCS`: `PCSBackendParams(warp_block_dim=128)`;
 - `PCS`: `PCSBackendParams(warp_block_dim=192)`;
-- `GVS`: `GVSBackendParams(warp_block_dim=128)` for at most 64 active
-  coordinates and `warp_block_dim=192` for larger models.
+- `GVS`: the coordinate count plus two force columns, rounded up to a
+  multiple of 64 threads and capped at 320. For example, 62 coordinates use
+  64 threads, 63 coordinates use 128, and 255 coordinates use 320.
 
 Advanced users can provide a multiple of 32 from 32 through 1024 when the model
 is constructed:

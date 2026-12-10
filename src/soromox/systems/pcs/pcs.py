@@ -25,6 +25,7 @@ from soromox.execution import (
     PCS_DYNAMICS,
     PCS_KINEMATICS,
     ExecutionBackend,
+    InertiaSolver,
     PCSBackendParams,
     dispatch_actuation_force,
     dispatch_actuation_matrix,
@@ -49,7 +50,7 @@ from soromox.systems.components.inertia import (
     spatial_mass_action,
     weighted_inertias,
 )
-from soromox.systems.pcs import _derivatives
+from soromox.systems.pcs import _derivatives, _spatial
 from soromox.systems.pcs.kinematics import constant_strain_segment_kinematics
 from soromox.systems.pcs.params import PCSParams
 from soromox.systems.pcs.structures import PCSStructure
@@ -313,7 +314,9 @@ class PCS(SoftRobot):
             base_pose: Optional base translation and unit quaternion with shape
                 ``(7,)``.
             **kwargs: Additional keyword arguments forwarded to the PCS
-                constructor, such as actuators or passive elements.
+                constructor, including ``inertia_solver``, ``backend``, actuators,
+                or passive elements. See ``with_inertia_solver``
+                for solver choices and device routing.
 
         Returns:
             A fully initialized spatial PCS model.
@@ -341,6 +344,7 @@ class PCS(SoftRobot):
         backend_params: PCSBackendParams | None = None,
         base_pose: Array | None = None,
         floating_base: bool = False,
+        inertia_solver: InertiaSolver = "auto",
         **kwargs: Any,
     ):
         """Initialize a spatial PCS model from typed parameters.
@@ -353,7 +357,18 @@ class PCS(SoftRobot):
                 model.
             passive_elements: Optional passive element or tuple of passive
                 elements. Pass ``None`` or an empty tuple to disable them.
+            inertia_solver: Static implementation of the inertia equation within
+                forward dynamics. ``"auto"`` uses spatial block elimination on
+                CPU with JAX/auto and dense factorization on accelerators or with
+                explicit Warp. ``"dense"`` forces the dense inertia solve;
+                ``"spatial"`` forces JAX spatial elimination on CPU or GPU.
+                Applies to forward evaluation and its derivatives. See
+                ``with_inertia_solver`` for supported combinations.
             backend: Preferred execution backend for accelerated methods.
+                ``"auto"`` uses Warp for supported GPU operations and JAX
+                otherwise; ``"jax"`` selects JAX; ``"warp"`` requires supported
+                Warp execution. JAX array placement selects the device, and
+                derivative transformations use JAX.
             backend_params: Optional tuning parameters for accelerated PCS
                 execution. Defaults to a 192-thread persistent Warp block.
             **kwargs: Additional keyword arguments forwarded to
@@ -374,7 +389,10 @@ class PCS(SoftRobot):
             )
         resolved_base_pose = None if floating_base else base_pose
         super().__init__(
-            base_pose=resolved_base_pose, floating_base=floating_base, **kwargs
+            base_pose=resolved_base_pose,
+            floating_base=floating_base,
+            inertia_solver=inertia_solver,
+            **kwargs,
         )
         if structure is None:
             structure = PCSStructure()
@@ -4795,6 +4813,10 @@ class PCS(SoftRobot):
             self, t, y, actuation_args, backend, PCS_DYNAMICS
         )
 
+    def _supports_spatial_inertia_solver(self) -> bool:
+        """Report spatial inertia solver support, independently of AD mode."""
+        return type(self) is PCS
+
     def _supports_analytical_inertia(self) -> bool:
         """Check whether the spatial recurrence covers this model.
 
@@ -4811,6 +4833,30 @@ class PCS(SoftRobot):
             Each physical term selects its own derivative implementation.
         """
         return type(self) is PCS and self.num_auxiliary_states == 0
+
+    def _prepare_spatial_inertia_solver(self, q):
+        """Prepare the model-specific spatial factors for explicit Jacobians.
+
+        Args:
+            q: Configuration vector.
+
+        Returns:
+            A callable solving force vectors or columns.
+        """
+        return _spatial.prepare_inertia_solver(self, q)
+
+    def _forward_dynamics_with_spatial_inertia_solver(self, t, y, actuation_args=None):
+        """Evaluate forward dynamics using a spatial inertia solver.
+
+        Args:
+            t: Integration time.
+            y: Packed state.
+            actuation_args: Optional control and external-force tuple.
+
+        Returns:
+            Packed state derivative with zero auxiliary rates.
+        """
+        return _spatial.forward(self, t, y, actuation_args)
 
     def _analytical_forward_dynamics_jvp(
         self, primals: tuple[Any, ...], tangents: tuple[Any, ...]

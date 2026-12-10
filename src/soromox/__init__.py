@@ -6,6 +6,7 @@ from .systems import *  # noqa: F403
 from .simulation import *  # noqa: F403
 from .execution import (
     ExecutionBackend as ExecutionBackend,
+    InertiaSolver as InertiaSolver,
     GVSBackendParams as GVSBackendParams,
     PCSBackendParams as PCSBackendParams,
 )
