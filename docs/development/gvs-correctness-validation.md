@@ -1,0 +1,132 @@
+# GVS correctness validation
+
+Configuration-dependent strain parameterizations use the shared GVS system,
+derivative, and native Warp tests. This report records the additional validation
+for PR #280. It complements the [performance report](gvs-strain-benchmarks.md).
+
+## Independent references
+
+`tests/systems/test_gvs.py` now includes a NumPy/SciPy reference for a circular
+rod bending in a plane. It independently evaluates linear, sigmoid, Gaussian,
+and composed curvature formulas and their coordinate derivatives. An adaptive
+DOP853 solve integrates the angle, position, and their sensitivities. Separate
+80-point Gauss quadrature integrates physical kinetic, gravitational, elastic,
+and viscous terms. This reference does not call production strain, Magnus,
+SE(3), material, or dynamics helpers.
+
+The test compares pose, geometric Jacobian, mass matrix, gravity, elastic effort,
+damping, energies, and inverse dynamics. Velocity bias follows from finite
+differences of the reference mass matrix and the Euler–Lagrange equations. Two
+finite-difference steps must agree. Production quadrature is refined from 6 to
+18 points; discrepancies above the reference error floor must decrease, and the
+fine result must meet explicit absolute/relative tolerances. The material
+reference uses the package's scalar Kelvin–Voigt convention: bending viscosity
+is `3 * eta * I`, independently of Young's modulus.
+
+The existing spatial SE(3) ODE reference covers noncommuting bending axes. A new
+two-segment reference uses an invertible, coupled coordinate transformation of a
+linear model, with revolute and prismatic joints. It checks off-diagonal strain
+coordinate derivatives and the extra acceleration term in transformed dynamics,
+as well as material force, energy, pose, and Jacobian consistency.
+
+## Physical identities, derivatives, and difficult coordinates
+
+For each built-in field and a linear/Gaussian sum, reproducible perturbed states
+check mass symmetry and positive definiteness, kinetic-energy Hessians, the
+Coriolis power identity, potential-energy gradients, viscous dissipation, and
+forward/inverse dynamics consistency. Random directions and cotangents compare
+analytical inverse-dynamics JVPs with ordinary AD, VJP duality, and two central
+finite-difference step sizes.
+
+Zero amplitude, zero shape scale, and duplicate composed modes must produce
+finite values with the expected rank deficiency. These tests deliberately do
+not require a dynamics solve in singular coordinates. Narrow features near both
+ends of the backbone must converge under spatial refinement. Signed extreme
+shape scales must retain finite strain values and first derivatives.
+
+An independently written explicit midpoint integrator tests free and damped
+trajectories for all four field layouts. Energy plus integrated viscous loss
+must converge under time-step refinement. A floating model with a custom
+configuration-dependent field checks instantaneous world angular/linear momentum
+and energy balance, then conservation under time-step refinement. These checks
+exercise the quaternion configuration-rate mapping as well as mechanics.
+
+## Explicit native device checks
+
+The shared Warp fixture selects `cpu` and `cuda:0` explicitly and restores the
+previous device. CUDA cases skip only when CUDA is unavailable. Dynamics and
+material recordings, heterogeneous physical parameter preparation, and tendon
+actuation are evaluated on the selected device; outputs are compared with JAX.
+Dynamics gradients use random output cotangents and finite-difference directions.
+Physical gradients cover length, density, section coefficients, Young's modulus,
+shear modulus, and viscosity for heterogeneous linear/sigmoid/Gaussian/mixed
+models, with two finite-difference steps. Tendon force projection is also checked
+against the path-length derivative (virtual work).
+
+The existing shared directional and graph replay cases cover CPU/CUDA JVP/VJP
+products, fixed/floating kinematics, component ordering, and replay after state
+and field updates. In these native tests JAX references run on CPU; Warp arrays
+and native recordings use the explicitly requested device.
+
+## Results (2026-12-09)
+
+All **78 distinct selected cases passed** on an Intel Core Ultra 9 285K and an
+NVIDIA GeForce RTX 5090, using Python 3.12.13, JAX/JAXlib 0.11.0, Equinox 0.13.7,
+Warp 1.17.0, and FP64. JAX references ran on CPU; native CUDA checks used host
+device access.
+
+| Validation group | Result |
+| --- | --- |
+| Independent dynamics, physical identities/derivatives, singular/localized shapes | 10 passed |
+| Coupled moving-joint transformation and free/damped trajectory convergence | 9 passed |
+| Floating momentum and energy conservation | 1 passed |
+| Native dynamics, materials, heterogeneous physical gradients, and actuation | 38 passed (19 CPU, 19 CUDA) |
+| Directional kinematics and recorded graph replay | 20 passed (9 CPU, 11 CUDA) |
+
+After adding the full six-leaf physical gradient checks and tendon virtual-work
+assertions, all 12 affected native cases were rerun and passed. The two
+singular/localized-shape cases were also rerun after adding duplicate composed
+modes. These repeats are included in the 78 distinct cases, not counted again.
+There were no skips in the selected runs. Other test groups were deselected;
+this is targeted correctness validation rather than a claim that the entire
+repository suite was rerun. No production numerical changes were required.
+Ruff checks/formatting, diff whitespace checks, workflow YAML parsing/test
+selection, and the documentation build also passed. The workflow configuration
+was checked locally; hosted CI and the optional registered GPU runner are
+separate from these local results.
+
+## Reproduction and automation
+
+Use the project test environment with FP64 enabled. For host CUDA execution,
+ensure Warp can see the device even if JAX uses CPU:
+
+```bash
+export JAX_PLATFORMS=cpu
+export WARP_CACHE_PATH=/tmp/soromox-warp-validation
+python -m pytest tests/systems/test_gvs.py -q \
+  -k 'independent_spatial_integrals or parameterized_physical_identities or parameterized_degenerate or coupled_coordinate_transform or parameterized_trajectory_energy or floating_parameterized_momentum'
+python -m pytest tests/execution/warp/test_gvs.py \
+  tests/execution/warp/test_gvs_directional.py \
+  tests/execution/warp/actuation/test_threadlike.py -q \
+  -k 'native_strain_dynamics_and_recorded_gradients or native_sectional_material or recorded_gvs_physical_parameters_and_heterogeneous_fields or gvs_field_actuation or directional_gvs_products or spatial_floating_directional or recorded_gvs_cuda_graph'
+```
+
+The `GVS correctness` workflow runs independent references, physical checks, and
+native CPU cases on relevant PRs, including drafts. Weekly/manual runs include
+trajectory checks. Native cases run in separate processes to bound compiler
+memory. The manual `run_cuda` option requires a registered runner with
+`self-hosted`, `linux`, `x64`, and `gpu` labels and fails if CUDA is unavailable;
+this change does not provision that runner. The GPU job is not automatically
+run on pull-request code.
+
+## Scope
+
+These tests provide complementary evidence: continuum references, exact coordinate
+transformations, physical identities, derivative comparisons, and backend parity.
+They do not prove correctness for arbitrary user-defined fields or all spatial
+resolutions. The independent dynamics reference is planar; spatial chains,
+floating bases, and full inertia are additionally exercised through transformed
+models and the shared JAX/native suites. Rank-deficient coordinates remain a
+modeling limitation. Native configuration-dependent straight-span routing remains
+unsupported. Performance measurements are unchanged because this validation
+extension changes tests, CI, and documentation only.

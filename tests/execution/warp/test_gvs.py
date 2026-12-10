@@ -432,7 +432,7 @@ def test_recursive_columns_stride_and_symmetric_projection(
 )
 @pytest.mark.parametrize("floating", [False, True])
 def test_native_strain_dynamics_and_recorded_gradients(
-    make_gvs_model, strain, floating, full
+    make_gvs_model, strain, floating, full, native_gvs_device
 ):
     """Shared native dynamics cover fields, floating bases and retained evaluations."""
     wp = pytest.importorskip("warp")
@@ -462,7 +462,9 @@ def test_native_strain_dynamics_and_recorded_gradients(
     actual = execute_dynamics_terms(operands, q[None], qd[None])
     for a, e in zip(actual, expected, strict=True):
         assert_allclose(a[0], e, rtol=3e-8, atol=3e-9)
-    runner = DifferentiableGVSDynamics(operands, floating=floating)
+    runner = DifferentiableGVSDynamics(
+        operands, floating=floating, device=native_gvs_device
+    )
     qw = wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True)
     vw = wp.array(np.asarray(qd)[None], dtype=wp.float64, requires_grad=True)
     with wp.Tape() as tape:
@@ -472,17 +474,40 @@ def test_native_strain_dynamics_and_recorded_gradients(
         )  # A second evaluation must not overwrite retained state.
     for a, e in zip(result, expected, strict=True):
         assert_allclose(a.numpy()[0], e, rtol=3e-8, atol=3e-9)
-    tape.backward(grads={a: wp.ones_like(a) for a in result})
-    dq, dv = jax.grad(
-        lambda x, v: sum(jnp.sum(a) for a in model.dynamics_terms(x, v, backend="jax")),
-        argnums=(0, 1),
-    )(q, qd)
+    rng = np.random.default_rng(917)
+    seeds = [rng.normal(size=a.shape) for a in result]
+    assert all(a.device == native_gvs_device for a in result)
+    tape.backward(
+        grads={
+            a: wp.array(seed, dtype=wp.float64, device=native_gvs_device)
+            for a, seed in zip(result, seeds, strict=True)
+        }
+    )
+
+    def objective(x, v):
+        return sum(
+            jnp.vdot(a, seed[0])
+            for a, seed in zip(
+                model.dynamics_terms(x, v, backend="jax"), seeds, strict=True
+            )
+        )
+
+    dq, dv = jax.grad(objective, argnums=(0, 1))(q, qd)
     assert_allclose(qw.grad.numpy()[0], dq, rtol=3e-7, atol=3e-8)
     assert_allclose(vw.grad.numpy()[0], dv, rtol=3e-7, atol=3e-8)
+    direction_q = rng.normal(size=q.shape)
+    direction_v = rng.normal(size=qd.shape)
+    derivative = dq @ direction_q + dv @ direction_v
+    for h in (2e-5, 1e-5):
+        finite = (
+            objective(q + h * direction_q, qd + h * direction_v)
+            - objective(q - h * direction_q, qd - h * direction_v)
+        ) / (2 * h)
+        assert_allclose(derivative, finite, rtol=2e-5, atol=2e-7)
 
 
 @pytest.mark.parametrize("strain", ["sigmoid", "gaussian", "mixed"])
-def test_native_sectional_material(make_gvs_model, strain):
+def test_native_sectional_material(make_gvs_model, strain, native_gvs_device):
     """Energy, elastic force, damping and their adjoints use the same sampler."""
     wp = pytest.importorskip("warp")
     import numpy as np
@@ -503,7 +528,7 @@ def test_native_sectional_material(make_gvs_model, strain):
     ]
     for a, e in zip(actual, expected, strict=True):
         assert_allclose(a[0], e, rtol=2e-10, atol=1e-10)
-    runner = DifferentiableGVSMaterial(operands)
+    runner = DifferentiableGVSMaterial(operands, device=native_gvs_device)
     qw = wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True)
     with wp.Tape() as tape:
         result = runner.evaluate(qw)
@@ -517,7 +542,9 @@ def test_native_sectional_material(make_gvs_model, strain):
     assert_allclose(qw.grad.numpy()[0], expected_grad, rtol=2e-9, atol=1e-9)
 
 
-def test_recorded_gvs_physical_parameters_and_heterogeneous_fields(make_gvs_model):
+def test_recorded_gvs_physical_parameters_and_heterogeneous_fields(
+    make_gvs_model, native_gvs_device
+):
     """Packed fields share physical leaves and retain native parameter adjoints."""
     wp = pytest.importorskip("warp")
     import numpy as np
@@ -532,22 +559,32 @@ def test_recorded_gvs_physical_parameters_and_heterogeneous_fields(make_gvs_mode
     )
 
     models = [
-        make_gvs_model("jax", strain=kind) for kind in ("linear", "sigmoid", "mixed")
+        make_gvs_model("jax", strain=kind)
+        for kind in ("linear", "sigmoid", "gaussian", "mixed")
     ]
     designs = [
         GVSDesignParameters(
-            m, young_modulus=2.5e5, shear_modulus=9.0e4, material_damping=0.02
+            m,
+            young_modulus=2.5e5,
+            shear_modulus=9.0e4,
+            material_damping=0.02,
+            device=native_gvs_device,
         )
         for m in models
     ]
     prepare = GVSDesignParametersBatch(designs)
     runners = [
-        DifferentiableGVSDynamics(GVSOperands.from_model(m, block_dim=1))
+        DifferentiableGVSDynamics(
+            GVSOperands.from_model(m, block_dim=1), device=native_gvs_device
+        )
         for m in models
     ]
     batch = DifferentiableGVSDynamicsBatch(runners)
     materials = [
-        DifferentiableGVSMaterial(GVSMaterialOperands.from_model(m)) for m in models
+        DifferentiableGVSMaterial(
+            GVSMaterialOperands.from_model(m), device=native_gvs_device
+        )
+        for m in models
     ]
     qs = [jnp.linspace(-0.12, 0.31, m.num_coordinates) for m in models]
     vs = [jnp.linspace(0.08, -0.06, m.num_velocities) for m in models]
@@ -578,29 +615,55 @@ def test_recorded_gvs_physical_parameters_and_heterogeneous_fields(make_gvs_mode
                 atol=3e-9,
             )
     all_outputs = [a for row in (*results, *responses) for a in row]
-    tape.backward(grads={a: wp.ones_like(a) for a in all_outputs})
+    rng = np.random.default_rng(291)
+    seeds = [rng.normal(size=a.shape) for a in all_outputs]
+    assert all(a.device == native_gvs_device for a in all_outputs)
+    tape.backward(
+        grads={
+            a: wp.array(seed, dtype=wp.float64, device=native_gvs_device)
+            for a, seed in zip(all_outputs, seeds, strict=True)
+        }
+    )
     for design in designs:
-        initial = design.length.numpy().copy()
-        derivative = design.length.grad.numpy().copy()
-        direction = np.array([0.3, -0.2])
-
-        def objective(delta, design=design, initial=initial, direction=direction):
-            design.length.assign(initial + delta * direction)
-            p = prepare.prepare()
-            dynamics = batch.evaluate(qw, vw, parameters=p)
-            material = [
-                m.evaluate(q, parameters=pi)
-                for m, q, pi in zip(materials, qw, p, strict=True)
-            ]
-            return sum(
-                float(a.numpy().sum()) for row in (*dynamics, *material) for a in row
+        for name in (
+            "length",
+            "density",
+            "cross_section_coefficients",
+            "young_modulus",
+            "shear_modulus",
+            "material_damping",
+        ):
+            leaf = getattr(design, name)
+            initial = leaf.numpy().copy()
+            derivative = leaf.grad.numpy().copy()
+            direction = rng.normal(size=initial.shape) * np.maximum(
+                np.abs(initial), 0.01
             )
 
-        h = 1.0e-6
-        finite = (objective(h) - objective(-h)) / (2 * h)
-        design.length.assign(initial)
-        assert_allclose(derivative @ direction, finite, rtol=2e-6, atol=2e-6)
-        assert np.isfinite(design.young_modulus.grad.numpy()).all()
+            def objective(delta, leaf=leaf, initial=initial, direction=direction):
+                leaf.assign(initial + delta * direction)
+                p = prepare.prepare()
+                dynamics = batch.evaluate(qw, vw, parameters=p)
+                material = [
+                    m.evaluate(q, parameters=pi)
+                    for m, q, pi in zip(materials, qw, p, strict=True)
+                ]
+                outputs = [a for row in (*dynamics, *material) for a in row]
+                return sum(
+                    float(np.vdot(a.numpy(), seed))
+                    for a, seed in zip(outputs, seeds, strict=True)
+                )
+
+            for h in (2e-4, 1e-4):
+                finite = (objective(h) - objective(-h)) / (2 * h)
+                leaf.assign(initial)
+                assert_allclose(
+                    np.vdot(derivative, direction),
+                    finite,
+                    rtol=3e-6,
+                    atol=2e-6,
+                    err_msg=name,
+                )
 
 
 def test_warp_field_public_routing_and_jax_transformations(make_gvs_model):

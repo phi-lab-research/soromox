@@ -854,7 +854,9 @@ def test_actuation_batch_validation_rejects_empty_and_non_fp64() -> None:
 
 
 @pytest.mark.parametrize("strain", ["linear", "sigmoid", "gaussian", "mixed"])
-def test_gvs_field_actuation_and_native_gradients(make_gvs_model, strain):
+def test_gvs_field_actuation_and_native_gradients(
+    make_gvs_model, strain, native_gvs_device
+):
     """Routed force projection uses true strain Jacobians for every GVS field."""
     wp = pytest.importorskip("warp")
     from soromox.execution.warp.gvs import DifferentiableGVSThreadlike
@@ -863,15 +865,22 @@ def test_gvs_field_actuation_and_native_gradients(make_gvs_model, strain):
         execute_actuation_matrix,
     )
 
+    routing = _routing(2, 2, planar=False)
     model = make_gvs_model(
         "jax",
         strain=strain,
-        actuators=ThreadlikeActuator.tendons(_routing(2, 2, planar=False)),
+        actuators=ThreadlikeActuator.tendons(routing),
     )
     operands = GVSThreadlikeOperands.from_model(model)
     q = jnp.linspace(-0.12, 0.31, model.num_coordinates)
     u = jnp.array([0.7, 1.2])
     expected = model.actuation_matrix(q, backend="jax")
+    assert_allclose(
+        expected,
+        -jax.jacfwd(lambda x: routing.path_lengths(model, x))(q).T,
+        rtol=3e-8,
+        atol=2e-10,
+    )
     matrix = execute_actuation_matrix(operands, q[None])[0]
     force = execute_actuation_force(operands, q[None], u[None])[0]
     assert_allclose(matrix, expected, rtol=3e-9, atol=2e-10)
@@ -880,7 +889,7 @@ def test_gvs_field_actuation_and_native_gradients(make_gvs_model, strain):
         assert_allclose(
             model.actuation_force(q, u, backend="warp"), force, rtol=3e-9, atol=2e-10
         )
-    runner = DifferentiableGVSThreadlike(operands)
+    runner = DifferentiableGVSThreadlike(operands, device=native_gvs_device)
     qw, uw = [
         wp.array(np.asarray(x)[None], dtype=wp.float64, requires_grad=True)
         for x in (q, u)
@@ -888,15 +897,20 @@ def test_gvs_field_actuation_and_native_gradients(make_gvs_model, strain):
     with wp.Tape() as tape:
         result = runner.evaluate(qw, uw)
     assert_allclose(result.numpy()[0], force, rtol=3e-9, atol=2e-10)
-    tape.backward(grads={result: wp.ones_like(result)})
+    seed = np.random.default_rng(813).normal(size=result.shape)
+    assert result.device == native_gvs_device
+    tape.backward(
+        grads={result: wp.array(seed, dtype=wp.float64, device=native_gvs_device)}
+    )
     dq, du = jax.grad(
-        lambda x, v: jnp.sum(model.actuation_force(x, v, backend="jax")), argnums=(0, 1)
+        lambda x, v: jnp.vdot(seed[0], model.actuation_force(x, v, backend="jax")),
+        argnums=(0, 1),
     )(q, u)
     assert_allclose(qw.grad.numpy()[0], dq, rtol=3e-8, atol=2e-9)
     assert_allclose(uw.grad.numpy()[0], du, rtol=3e-8, atol=2e-9)
 
 
-def test_gvs_field_actuation_physical_gradient(make_gvs_model):
+def test_gvs_field_actuation_physical_gradient(make_gvs_model, native_gvs_device):
     """Native routing differentiates length scaling and moving quadrature points."""
     wp = pytest.importorskip("warp")
     from soromox.execution.warp.gvs import (
@@ -909,8 +923,12 @@ def test_gvs_field_actuation_physical_gradient(make_gvs_model):
         strain="mixed",
         actuators=ThreadlikeActuator.tendons(_routing(2, 2, planar=False)),
     )
-    runner = DifferentiableGVSThreadlike(GVSThreadlikeOperands.from_model(model))
-    design = GVSDesignParameters(model, young_modulus=2.5e5, shear_modulus=9.0e4)
+    runner = DifferentiableGVSThreadlike(
+        GVSThreadlikeOperands.from_model(model), device=native_gvs_device
+    )
+    design = GVSDesignParameters(
+        model, young_modulus=2.5e5, shear_modulus=9.0e4, device=native_gvs_device
+    )
     q = wp.array(
         np.linspace(-0.12, 0.31, model.num_coordinates)[None], dtype=wp.float64
     )

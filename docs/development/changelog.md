@@ -50,6 +50,10 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Documentation
 
+- Documented independent GVS correctness references, physical and trajectory
+  checks, and explicit native CPU/CUDA gradient validation in the shared tests.
+  See [GVS correctness validation](gvs-correctness-validation.md).
+
 ### Contributors
 
 ## [0.7.0] - 2026-12-10

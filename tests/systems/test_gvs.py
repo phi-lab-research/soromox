@@ -3941,3 +3941,466 @@ def test_material_bulk_updates_preserve_ownership():
         model.update_link_params(stiffness=jnp.ones((1, 3, 3)))
     material = SectionalLinearMaterial(elastic=jnp.eye(6))
     assert_allclose(material.viscous, jnp.zeros((6, 6)))
+
+
+def _reference_bending_field(kind, x, q):
+    """NumPy formulas independent of the production field and derivative code."""
+    if kind == "linear":
+        return q[0] + q[1] * x, onp.array([1.0, x])
+    if kind == "sum":
+        value, derivative = _reference_bending_field("gaussian", x, q[1:])
+        return q[0] + value, onp.concatenate(([1.0], derivative))
+    amplitude, shape, center = q
+    delta = x - center
+    if kind == "sigmoid":
+        value = 1 / (1 + onp.exp(shape * delta))
+        derivative = onp.array(
+            [
+                value,
+                -amplitude * delta * value * (1 - value),
+                amplitude * shape * value * (1 - value),
+            ]
+        )
+    else:
+        assert kind == "gaussian"
+        value = onp.exp(-((shape * delta) ** 2))
+        derivative = onp.array(
+            [
+                value,
+                -2 * amplitude * shape * delta**2 * value,
+                2 * amplitude * shape**2 * delta * value,
+            ]
+        )
+    return amplitude * value, derivative
+
+
+def _reference_bending_model(kind, points=12, *, gravity=True, damping=0.03):
+    fields = {
+        "linear": LinearStrain(family="monomial", components=("kappa_y",), order=1),
+        "sigmoid": SigmoidStrain(components=("kappa_y",)),
+        "gaussian": GaussianPulseStrain(components=("kappa_y",)),
+        "sum": SumStrain(
+            LinearStrain(components=("kappa_y",)),
+            GaussianPulseStrain(components=("kappa_y",)),
+        ),
+    }
+    return GVS.from_segments(
+        [
+            GVSSegment(
+                joint=JointSpec.fixed(),
+                link=LinkSpec.circular(
+                    length=0.4,
+                    radius=0.02,
+                    density=1000.0,
+                    reference_strain=[0, 0, 0, 1, 0, 0],
+                    material=IsotropicMaterial(
+                        young_modulus=2000.0,
+                        shear_modulus=1000.0,
+                        material_damping_coefficient=damping,
+                    ),
+                ),
+                strain_parameterization=fields[kind],
+                num_gauss_points=points,
+            )
+        ],
+        backend="jax",
+        base_pose=spatial_base_pose(),
+        gravity=jnp.array([0.0, 0.0, -9.81 if gravity else 0.0]),
+        scale_rotational_basis_by_length=False,
+    )
+
+
+def _reference_bending_state(kind):
+    return onp.array(
+        {
+            "linear": [0.8, -0.3],
+            "sigmoid": [1.1, 5.0, 0.4],
+            "gaussian": [1.1, 5.0, 0.4],
+            "sum": [0.2, 1.1, 5.0, 0.4],
+        }[kind]
+    )
+
+
+def _independent_bending_integrals(kind, q):
+    """Integrate planar rod geometry/sensitivities and physical energies in SciPy.
+
+    No production strain, SE(3), quadrature, inertia or material helpers are used.
+    Independent 80-point Gauss quadrature integrates the adaptive ODE solution.
+    """
+    length, radius, density, young = 0.4, 0.02, 1000.0, 2000.0
+    area, second = onp.pi * radius**2, onp.pi * radius**4 / 4
+    n = len(q)
+
+    def rhs(s, state):
+        theta = state[0]
+        theta_q = state[3 : 3 + n]
+        curvature, column = _reference_bending_field(kind, s / length, q)
+        return onp.concatenate(
+            (
+                [curvature, onp.cos(theta), -onp.sin(theta)],
+                column,
+                -onp.sin(theta) * theta_q,
+                -onp.cos(theta) * theta_q,
+            )
+        )
+
+    points, weights = onp.polynomial.legendre.leggauss(80)
+    points, weights = length * (points + 1) / 2, length * weights / 2
+    solution = solve_ivp(
+        rhs,
+        (0, length),
+        onp.zeros(3 + 3 * n),
+        method="DOP853",
+        rtol=2e-12,
+        atol=2e-14,
+        dense_output=True,
+    )
+    assert solution.success
+    values = solution.sol(points).T
+    angular = values[:, 3 : 3 + n]
+    jx, jz = values[:, 3 + n : 3 + 2 * n], values[:, 3 + 2 * n :]
+    mass = density * (
+        area * (jx.T @ (weights[:, None] * jx) + jz.T @ (weights[:, None] * jz))
+        + second * angular.T @ (weights[:, None] * angular)
+    )
+    curvature, columns = zip(
+        *(_reference_bending_field(kind, s / length, q) for s in points), strict=True
+    )
+    curvature, columns = onp.asarray(curvature), onp.asarray(columns)
+    elastic = young * second * columns.T @ (weights * curvature)
+    # Scalar Kelvin–Voigt viscosity gives bending viscosity 3 * eta * I.
+    damping = 3 * 0.03 * second * columns.T @ (weights[:, None] * columns)
+    gravity = density * area * 9.81 * (weights @ jz)
+    energies = onp.array(
+        [
+            density * area * 9.81 * (weights @ values[:, 2]),
+            0.5 * young * second * (weights @ curvature**2),
+        ]
+    )
+    tip = solution.sol(length)
+    pose = onp.eye(4)
+    c, s = onp.cos(tip[0]), onp.sin(tip[0])
+    pose[:3, :3] = [[c, 0, s], [0, 1, 0], [-s, 0, c]]
+    pose[:3, 3] = [tip[1], 0, tip[2]]
+    jacobian = onp.zeros((6, n))
+    jacobian[1] = tip[3 : 3 + n]
+    jacobian[3] = tip[3 + n : 3 + 2 * n]
+    jacobian[5] = tip[3 + 2 * n :]
+    return mass, gravity, elastic, damping, energies, pose, jacobian
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("kind", ["linear", "sigmoid", "gaussian", "sum"])
+def test_dynamics_against_independent_spatial_integrals(kind):
+    """Check continuum dynamics, not only agreement between discrete backends."""
+    rng = onp.random.default_rng(722)
+    q = _reference_bending_state(kind)
+    q += rng.uniform(-0.03, 0.03, q.size)
+    qd = rng.uniform(-0.2, 0.2, q.size)
+    acceleration = rng.uniform(-0.1, 0.1, q.size)
+    mass, gravity, elastic, damping, energies, pose, jacobian = (
+        _independent_bending_integrals(kind, q)
+    )
+    # Euler-Lagrange velocity bias from independent mass derivatives. Two step
+    # sizes bound finite-difference error separately from spatial discretization.
+    biases = []
+    for h in (2e-4, 1e-4):
+        dm = onp.stack(
+            [
+                (
+                    _independent_bending_integrals(kind, q + h * d)[0]
+                    - _independent_bending_integrals(kind, q - h * d)[0]
+                )
+                / (2 * h)
+                for d in onp.eye(q.size)
+            ],
+            axis=-1,
+        )
+        biases.append(
+            onp.einsum("ijk,j,k->i", dm, qd, qd)
+            - 0.5 * onp.einsum("jki,j,k->i", dm, qd, qd)
+        )
+    assert_allclose(biases[0], biases[1], rtol=2e-6, atol=2e-11)
+    bias = biases[-1]
+    errors = []
+    for points in (6, 18):
+        model = _reference_bending_model(kind, points)
+        m, c, g = model.dynamics_terms(jnp.asarray(q), jnp.asarray(qd))
+        actual = (
+            m,
+            c,
+            g,
+            model.elastic_force(q),
+            model.damping_matrix(q),
+            jnp.array([model.gravitational_energy(q), model.elastic_energy(q)]),
+            model.forward_kinematics(q, model.length),
+            model.jacobian(q, model.length),
+        )
+        expected = (mass, bias, gravity, elastic, damping, energies, pose, jacobian)
+        errors.append(
+            onp.array(
+                [
+                    onp.linalg.norm(a - b) / max(onp.linalg.norm(b), 1e-9)
+                    for a, b in zip(actual, expected, strict=True)
+                ]
+            )
+        )
+        if points == 18:
+            for a, b in zip(actual, expected, strict=True):
+                assert_allclose(a, b, rtol=3e-4, atol=2e-8)
+            effort = mass @ acceleration + bias + gravity + elastic + damping @ qd
+            assert_allclose(
+                model.inverse_dynamics(q, qd, acceleration),
+                effort,
+                rtol=3e-4,
+                atol=2e-8,
+            )
+        jax.clear_caches()
+    # Linear curvature is already accurately resolved by the coarse grid;
+    # require refinement only for components above the reference error floor.
+    unresolved = errors[0] > 2e-7
+    assert onp.all(errors[1][unresolved] < 0.3 * errors[0][unresolved])
+
+
+@pytest.mark.parametrize("kind", ["linear", "sigmoid", "gaussian", "sum"])
+def test_parameterized_physical_identities_and_directional_differences(kind):
+    model = _reference_bending_model(kind)
+    q = jnp.asarray(_reference_bending_state(kind))
+    rng = onp.random.default_rng(837)
+    for _ in range(2):
+        q = q + jnp.asarray(rng.uniform(-0.02, 0.02, q.size))
+        qd = jnp.asarray(rng.uniform(-0.1, 0.1, q.size))
+        m, c, g = model.dynamics_terms(q, qd)
+        assert_allclose(m, m.T, atol=1e-13)
+        assert onp.linalg.eigvalsh(m).min() > 0
+        assert_allclose(
+            jax.hessian(lambda v, q=q: model.kinetic_energy(q, v))(qd), m, atol=1e-12
+        )
+        md = jax.jvp(model.inertia_matrix, (q,), (qd,))[1]
+        assert_allclose(qd @ c, 0.5 * qd @ md @ qd, rtol=2e-8, atol=1e-12)
+        assert_allclose(
+            jax.grad(model.gravitational_energy)(q), g, rtol=2e-9, atol=1e-12
+        )
+        assert_allclose(
+            jax.grad(model.elastic_energy)(q), model.elastic_force(q), atol=1e-12
+        )
+        d = model.damping_matrix(q)
+        assert_allclose(d, d.T, atol=1e-13)
+        assert float(qd @ d @ qd) >= 0
+        acceleration = 0.2 * qd
+        effort = model.inverse_dynamics(q, qd, acceleration)
+        result = model.forward_dynamics(0.0, model.pack_state(q, qd), (None, effort))
+        assert_allclose(result[q.size :], acceleration, rtol=2e-5, atol=2e-7)
+        # Random directions and cotangents avoid cancellation in all-ones seeds.
+        direction = jnp.asarray(rng.normal(size=q.size))
+        cotangent = jnp.asarray(rng.normal(size=q.size))
+
+        def function(x, qd=qd, acceleration=acceleration):
+            return model.inverse_dynamics(x, qd, acceleration)
+
+        with custom_jvp_mode(False):
+            ad = jax.jvp(function, (q,), (direction,))[1]
+        with custom_jvp_mode(True):
+            analytical = jax.jvp(function, (q,), (direction,))[1]
+            reverse = jax.vjp(function, q)[1](cotangent)[0]
+        assert_allclose(analytical, ad, rtol=2e-8, atol=1e-11)
+        assert_allclose(cotangent @ analytical, reverse @ direction, atol=1e-11)
+        for h in (2e-4, 1e-4):
+            finite = (function(q + h * direction) - function(q - h * direction)) / (
+                2 * h
+            )
+            assert_allclose(analytical, finite, rtol=3e-5, atol=3e-9)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("kind", ["sigmoid", "gaussian"])
+def test_parameterized_degenerate_coordinates_and_localized_shapes(kind):
+    model = _reference_bending_model(kind)
+    # Vanishing amplitude or shape makes some coordinates unobservable; a
+    # finite strain/pose must not be mistaken for an invertible mass matrix.
+    for q in (jnp.array([0.0, 5.0, 0.4]), jnp.array([0.8, 0.0, 0.4])):
+        assert onp.isfinite(model.forward_kinematics(q, model.length)).all()
+        mass = onp.asarray(model.inertia_matrix(q))
+        assert onp.isfinite(mass).all()
+        assert onp.linalg.matrix_rank(mass, tol=1e-12) < q.size
+    for center in (0.04, 0.96):
+        q = onp.array([1.0, 35.0, center])
+        reference = _independent_bending_integrals(kind, q)
+        errors = []
+        for points in (8, 32):
+            fine = _reference_bending_model(kind, points)
+            actual = fine.forward_kinematics(q, fine.length)
+            errors.append(onp.linalg.norm(actual - reference[-2]))
+        assert errors[1] < errors[0] / 4
+        assert errors[1] < 1e-5
+    field_type = SigmoidStrain if kind == "sigmoid" else GaussianPulseStrain
+    child = field_type(components=("kappa_y",))
+    overlapping = _field_robot(_field_segment(SumStrain(child, child)))
+    repeated = jnp.tile(jnp.array([0.8, 5.0, 0.4]), 2)
+    mass = onp.asarray(overlapping.inertia_matrix(repeated))
+    assert onp.linalg.matrix_rank(mass, tol=1e-12) == 3
+    assert_allclose(mass[:, :3], mass[:, 3:], atol=1e-13)
+    # Extreme scales should remain finite even far outside the feature.
+    field = model.params.segments[0].strain_parameterization
+    for shape in (-1000.0, 1000.0):
+        q = jnp.array([0.8, shape, 0.4])
+        for s in (0.0, 0.4, 1.0):
+            assert onp.isfinite(field.increment(s, q)).all()
+            assert onp.isfinite(jax.jacfwd(field.increment, argnums=1)(s, q)).all()
+    jax.clear_caches()
+
+
+class _CoupledCoordinateStrain(StrainParameterization):
+    linear: LinearStrain
+    axis: jax.Array
+
+    @property
+    def num_coordinates(self):
+        return self.linear.num_coordinates
+
+    @property
+    def coordinate_names(self):
+        return self.linear.coordinate_names
+
+    def increment(self, s_normalized, q):
+        return self.linear.increment(
+            s_normalized, q + 0.2 * (self.axis @ q) ** 3 * self.axis
+        )
+
+
+def test_coupled_coordinate_transform_in_a_moving_joint_chain():
+    """Off-diagonal chart derivatives and acceleration bias compose across links."""
+    linear = LinearStrain(components=("sigma_x", "kappa_y", "kappa_z"))
+    axis = jnp.array([0.3, 0.7, -0.4])
+    field = _CoupledCoordinateStrain(linear, axis)
+
+    def build(parameterization):
+        return _field_robot(
+            _field_segment(parameterization, joint=JointSpec.revolute(axis="z")),
+            _field_segment(
+                parameterization,
+                length=0.2,
+                points=6,
+                joint=JointSpec.prismatic(axis="y"),
+            ),
+        )
+
+    model, reference = build(field), build(linear)
+    q = jnp.array([0.1, 0.02, 0.2, -0.15, 0.03, 0.01, -0.1, 0.2])
+    qd = jnp.linspace(-0.1, 0.12, q.size)
+    r, transform, bias = q, jnp.eye(q.size), jnp.zeros_like(q)
+    for start in (1, 5):
+        selection = slice(start, start + 3)
+        projection = axis @ q[selection]
+        r = r.at[selection].add(0.2 * projection**3 * axis)
+        transform = transform.at[selection, selection].add(
+            0.6 * projection**2 * jnp.outer(axis, axis)
+        )
+        bias = bias.at[selection].set(
+            1.2 * projection * (axis @ qd[selection]) ** 2 * axis
+        )
+    mr, cr, gr = reference.dynamics_terms(r, transform @ qd)
+    m, c, g = model.dynamics_terms(q, qd)
+    assert_allclose(m, transform.T @ mr @ transform, rtol=2e-9, atol=2e-12)
+    assert_allclose(c, transform.T @ (cr + mr @ bias), rtol=2e-8, atol=2e-12)
+    assert_allclose(g, transform.T @ gr, rtol=2e-9, atol=2e-12)
+    assert_allclose(
+        model.elastic_force(q), transform.T @ reference.elastic_force(r), atol=2e-12
+    )
+    assert_allclose(model.elastic_energy(q), reference.elastic_energy(r), atol=2e-12)
+    for s in (0.0, 0.19, 0.3, 0.41, 0.5):
+        assert_allclose(
+            model.forward_kinematics(q, s),
+            reference.forward_kinematics(r, s),
+            atol=2e-12,
+        )
+        assert_allclose(
+            model.jacobian(q, s), reference.jacobian(r, s) @ transform, atol=2e-12
+        )
+    jax.clear_caches()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("kind", ["linear", "sigmoid", "gaussian", "sum"])
+@pytest.mark.parametrize("damped", [False, True])
+def test_parameterized_trajectory_energy_balance(kind, damped):
+    """Physical energy balance converges with an independently written integrator."""
+    model = _reference_bending_model(
+        kind, gravity=False, damping=5.0 if damped else 0.0
+    )
+    q = jnp.asarray(_reference_bending_state(kind))
+    qd = jnp.linspace(-0.1, 0.1, q.size)
+    initial = model.pack_state(q, qd)
+    energy = jax.jit(lambda y: model.total_energy(y[: q.size], y[q.size :]))
+    rhs = jax.jit(lambda y: model.forward_dynamics(0.0, y))
+    dissipated = jax.jit(
+        lambda y: y[q.size :] @ model.damping_matrix(y[: q.size]) @ y[q.size :]
+    )
+    initial_energy = float(energy(initial))
+    errors = []
+    for steps in (20, 40):
+        dt = 0.002 / steps
+        state, loss = initial, 0.0
+        for _ in range(steps):
+            midpoint = state + 0.5 * dt * rhs(state)
+            loss += dt * float(dissipated(midpoint))
+            state = state + dt * rhs(midpoint)
+        final_energy = float(energy(state))
+        assert onp.isfinite(state).all()
+        errors.append(abs(final_energy + loss - initial_energy) / initial_energy)
+        if damped:
+            assert loss > 0
+            assert final_energy < initial_energy
+    assert errors[1] < max(0.4 * errors[0], 2e-10)
+    assert errors[1] < 1e-4
+    jax.clear_caches()
+
+
+@pytest.mark.slow
+def test_floating_parameterized_momentum_and_energy_convergence():
+    """Internal deformation conserves world momentum without external loads."""
+    model = _mechanics_model(
+        floating=True,
+        material=SectionalLinearMaterial(elastic=0.002 * jnp.eye(6)),
+    )
+    model = model.with_params(model.params.replace(gravity=jnp.zeros(3)))
+    q, qd = _mechanics_state(model)
+    q = model.normalize_configuration(q)
+    initial = model.pack_state(q, qd)
+    nq = model.num_coordinates
+
+    @jax.jit
+    def invariants(state):
+        q, qd = state[:nq], state[nq:]
+        poses, jacobian, _ = model.integration_kinematics(q, qd)
+        local_momentum = model.weighted_inertias * (jacobian @ qd)
+        rotation, position = poses[..., :3, :3], poses[..., :3, 3]
+        linear = (rotation @ local_momentum[..., 3:, None])[..., 0]
+        angular = (rotation @ local_momentum[..., :3, None])[..., 0] + jnp.cross(
+            position, linear
+        )
+        return jnp.concatenate(
+            (
+                jnp.sum(angular, axis=(0, 1)),
+                jnp.sum(linear, axis=(0, 1)),
+                model.total_energy(q, qd)[None],
+            )
+        )
+
+    rhs = jax.jit(lambda state: model.forward_dynamics(0.0, state))
+    expected = invariants(initial)
+    # Check the instantaneous balance before introducing time integration error.
+    rate = jax.jvp(invariants, (initial,), (rhs(initial),))[1]
+    assert_allclose(rate, 0.0, atol=2e-10)
+    errors = []
+    for steps in (10, 20):
+        dt = 0.02 / steps
+        state = initial
+        for _ in range(steps):
+            midpoint = state + dt / 2 * rhs(state)
+            state = state + dt * rhs(midpoint)
+            state = state.at[:nq].set(model.normalize_configuration(state[:nq]))
+        errors.append(onp.abs(invariants(state) - expected))
+    assert onp.all(errors[1] < onp.maximum(0.4 * errors[0], 2e-12))
+    assert_allclose(invariants(state), expected, rtol=2e-5, atol=2e-8)
+    jax.clear_caches()

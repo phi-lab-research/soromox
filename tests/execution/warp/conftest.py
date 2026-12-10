@@ -238,3 +238,17 @@ def state_batch() -> Callable[[Any], tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray
         return q, qd, jnp.concatenate((q, qd), axis=1)
 
     return make
+
+
+@pytest.fixture(params=["cpu", "cuda:0"])
+def native_gvs_device(request):
+    """Explicit native device, restored after each case to prevent order effects."""
+    wp = pytest.importorskip("warp")
+    if request.param.startswith("cuda") and not wp.is_cuda_available():
+        pytest.skip("Native GVS CUDA validation requires a CUDA device.")
+    try:
+        with wp.ScopedDevice(request.param):
+            yield wp.get_device(request.param)
+    finally:
+        # Each topology compiles a large reference; bound retained XLA memory.
+        jax.clear_caches()

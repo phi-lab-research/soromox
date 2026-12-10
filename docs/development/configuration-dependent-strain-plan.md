@@ -3,6 +3,9 @@
 Status: Stages A–E implemented on `codex/gvs-strain-parameterization-interface`.
 Stage F remains planned. Publication benchmarks against `origin/main`, including
 native CUDA measurements, are recorded in the [benchmark report](gvs-strain-benchmarks.md).
+The subsequent [correctness validation](gvs-correctness-validation.md) adds
+independent continuum dynamics references, physical and trajectory checks, and
+explicit CPU/CUDA derivative coverage in the shared tests.
 Consolidated on 2026-12-09. Breaking API changes are allowed. The design prioritizes
 clear parameter ownership, a small user interface, and shared mathematical
 contracts across JAX, Warp, and analytical differentiation.
