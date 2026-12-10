@@ -45,16 +45,24 @@ def _row_offsets(widths: Array) -> Array:
 
 
 def _monomial_slots(X: Array, max_dof: int) -> tuple[Array, Array]:
-    slots = jnp.arange(max_dof, dtype=jnp.int32)
-    slots_float = slots.astype(jnp.float64)
-    values = X**slots
-    derivative_power = jnp.maximum(slots - 1, 0)
-    derivatives = slots_float * X**derivative_power
-    derivatives = jnp.where(slots == 0, 0.0, derivatives)
-    return values, derivatives
+    # Recurrence avoids zero times a negative power in higher derivatives at X=0.
+    def step(carry, _):
+        value, derivative = carry
+        return (value * X, derivative * X + value), carry
+
+    _, pair = lax.scan(
+        step,
+        (jnp.ones_like(X), jnp.zeros_like(X, dtype=jnp.float64)),
+        None,
+        length=max_dof,
+        unroll=max_dof <= 8,
+    )
+    return pair
 
 
-def _polynomial_slots(X: Array, max_dof: int, family: str) -> tuple[Array, Array]:
+def _polynomial_slots(
+    X: Array, max_dof: int, family: str, *, unroll: bool = False
+) -> tuple[Array, Array]:
     z = 2 * X - 1
     slots = jnp.arange(max_dof, dtype=jnp.int32)
 
@@ -93,6 +101,7 @@ def _polynomial_slots(X: Array, max_dof: int, family: str) -> tuple[Array, Array
         scan_body,
         (jnp.array(1.0), z, jnp.array(0.0), jnp.array(2.0)),
         slots,
+        unroll=unroll,
     )
     return values, derivatives
 

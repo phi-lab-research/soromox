@@ -111,16 +111,8 @@ class FixedBasisStrainParameterization(StrainParameterization):
         )
 
     def basis(self, s_normalized: Array) -> Array:
-        """Return the strain Jacobian, shape ``(6, num_coordinates)``."""
-        if not self.num_coordinates:
-            return jnp.zeros((6, 0), dtype=jnp.asarray(s_normalized, dtype=float).dtype)
-        basis = _BASIS_FUNCTIONS[self.family](
-            s_normalized,
-            jnp.asarray(self.strain_selector),
-            jnp.asarray(self.basis_order),
-            self.num_coordinates,
-        )
-        return basis[:, jnp.asarray(self.column_order, dtype=jnp.int32)]
+        """Return active basis columns in public order, without dynamic row loops."""
+        return self._basis_pair(s_normalized)[0]
 
     def increment(self, s_normalized: Array, q: Array) -> Array:
         q = jnp.asarray(q)
@@ -129,12 +121,20 @@ class FixedBasisStrainParameterization(StrainParameterization):
         return self.basis(s_normalized) @ q
 
     def basis_derivative(self, s_normalized: Array) -> Array:
-        """Differentiate the basis in normalized abscissa, in public column order.
+        """Differentiate the basis with respect to normalized backbone abscissa."""
+        return self._basis_pair(s_normalized)[1]
 
-        Assemble only active components using their static widths. This avoids
-        scanning a padded six-row basis for each differentiated point query.
+    def _basis_pair(self, s_normalized: Array) -> tuple[Array, Array]:
+        """Evaluate active values and derivatives using static component widths.
+
+        Small polynomial recurrences are unrolled to avoid GPU loop launches.
+        Higher orders retain a bounded scan to control compilation size. JIT
+        removes derivative work from callers requesting values only.
         """
-        blocks = []
+        # Match the floating dtype used by the legacy basis matrices, including
+        # when the caller supplies an integer or lower-precision abscissa.
+        s_normalized = jnp.asarray(s_normalized, dtype=float)
+        blocks, derivative_blocks = [], []
         for component, order, width in zip(
             self.components, self.order, self.widths, strict=True
         ):
@@ -142,19 +142,26 @@ class FixedBasisStrainParameterization(StrainParameterization):
                 pair = strain_bases._monomial_slots(s_normalized, width)
             elif self.family in ("legendre", "chebyshev"):
                 family = "chebychev" if self.family == "chebyshev" else self.family
-                pair = strain_bases._polynomial_slots(s_normalized, width, family)
+                pair = strain_bases._polynomial_slots(
+                    s_normalized, width, family, unroll=width <= 8
+                )
             elif self.family == "fourier":
                 pair = strain_bases._fourier_slots(s_normalized, width)
             elif self.family == "gaussian":
                 pair = strain_bases._gaussian_slots(s_normalized, order, width)
             else:
                 pair = strain_bases._imq_slots(s_normalized, order, width)
-            derivatives = pair[1]
-            blocks.append(
-                jnp.zeros((6, width), dtype=derivatives.dtype)
-                .at[COMPONENTS.index(component)]
-                .set(derivatives)
+            values, derivatives = pair
+            row = COMPONENTS.index(component)
+            blocks.append(jnp.zeros((6, width), dtype=values.dtype).at[row].set(values))
+            derivative_blocks.append(
+                jnp.zeros((6, width), dtype=derivatives.dtype).at[row].set(derivatives)
             )
         if not blocks:
-            return jnp.zeros((6, 0), dtype=jnp.asarray(s_normalized, dtype=float).dtype)
-        return jnp.concatenate(blocks, axis=1)
+            empty = jnp.zeros(
+                (6, 0), dtype=jnp.asarray(s_normalized, dtype=float).dtype
+            )
+            return empty, empty
+        return jnp.concatenate(blocks, axis=1), jnp.concatenate(
+            derivative_blocks, axis=1
+        )

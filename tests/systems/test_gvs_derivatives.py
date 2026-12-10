@@ -781,6 +781,17 @@ def test_inertial_actions_and_shared_columns(kind, floating, mixed):
             sectional_inertia=sectional[None], tip_inertia=0.01 * jnp.eye(6)[None]
         )
     q, v, dq, dv = _parameterized_inputs(model, kind)
+
+    def histories(q, v, parallel):
+        nodes, initial, _ = gvs_dynamics._prepare(model, q, v)
+        return (gvs_dynamics._parallel_motion if parallel else gvs_dynamics._motion)(
+            nodes, initial
+        )
+
+    _assert_tree(
+        jax.jit(lambda q, v: histories(q, v, True))(q, v),
+        jax.jit(lambda q, v: histories(q, v, False))(q, v),
+    )
     a = v * 0.2
 
     def effort(q, v, a):

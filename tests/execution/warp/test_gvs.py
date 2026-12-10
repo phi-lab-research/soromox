@@ -797,23 +797,33 @@ def test_dense_native_strain_columns_match_pose_differences(make_gvs_model):
 
 @pytest.mark.parametrize("strain", ["sigmoid", "gaussian", "mixed"])
 @pytest.mark.parametrize("batch_size", [1, 3, 17, 128])
-@pytest.mark.parametrize("schedule", ["shared", "cached"])
-def test_cooperative_cell_preparation_replays_current_state(
-    make_gvs_model, strain, batch_size, schedule
+@pytest.mark.parametrize(
+    "device_alias,schedule",
+    [
+        ("cpu", "cached"),
+        ("cpu", "uncached"),
+        ("cuda:0", "shared"),
+        ("cuda:0", "cached"),
+    ],
+)
+def test_cell_preparation_replays_current_state(
+    make_gvs_model, strain, batch_size, device_alias, schedule
 ):
     """Share prepared cells across columns, including padding and partial blocks."""
     wp = pytest.importorskip("warp")
-    if not wp.is_cuda_available():
+    if device_alias.startswith("cuda") and not wp.is_cuda_available():
         pytest.skip("Cooperative cell preparation requires CUDA.")
     import numpy as np
 
     from soromox.execution.warp.gvs.cell import (
         CellProjection,
         GVSCellTermsData,
+        cached_serial_parameterized_cell_terms_kernel,
         cooperative_parameterized_cell_terms_kernel,
         homogeneous_parameterized_cell_terms_kernel,
         prepare_parameterized_cells_kernel,
         project_parameterized_cell_columns_kernel,
+        serial_parameterized_cell_terms_kernel,
     )
 
     operands = GVSOperands.from_model(
@@ -839,7 +849,7 @@ def test_cooperative_cell_preparation_replays_current_state(
         assert cells % 4 != 0
 
     def array(value, dtype=wp.float64):
-        return wp.array(np.asarray(value), dtype=dtype, device="cuda:0")
+        return wp.array(np.asarray(value), dtype=dtype, device=device_alias)
 
     data = GVSCellTermsData()
     data.q_link, data.qd_link = array(q), array(qd)
@@ -863,26 +873,42 @@ def test_cooperative_cell_preparation_replays_current_state(
     for name, shape in shapes.items():
         setattr(data, name, array(np.full(shape, np.nan)))
 
-    projection_cache = wp.empty(cells, dtype=CellProjection, device="cuda:0")
+    projection_cache = wp.empty(cells, dtype=CellProjection, device=device_alias)
     derivative_cache = wp.empty(
-        (cells, data.strain.kinds.shape[1], 6), dtype=wp.float64, device="cuda:0"
+        (cells, data.strain.kinds.shape[1], 6), dtype=wp.float64, device=device_alias
     )
 
     def launch():
+        if device_alias == "cpu":
+            if schedule == "cached":
+                wp.launch(
+                    cached_serial_parameterized_cell_terms_kernel,
+                    dim=cells,
+                    inputs=[data, derivative_cache],
+                    device=device_alias,
+                )
+            else:
+                wp.launch(
+                    serial_parameterized_cell_terms_kernel,
+                    dim=cells,
+                    inputs=[data],
+                    device=device_alias,
+                )
+            return
         if schedule == "cached":
             wp.launch(
                 prepare_parameterized_cells_kernel,
                 dim=cells,
                 inputs=[data, projection_cache, derivative_cache],
                 block_dim=32,
-                device="cuda:0",
+                device=device_alias,
             )
             wp.launch(
                 project_parameterized_cell_columns_kernel,
                 dim=(cells, max(6, width)),
                 inputs=[data, projection_cache, derivative_cache],
                 block_dim=32,
-                device="cuda:0",
+                device=device_alias,
             )
             return
         wp.launch_tiled(
@@ -890,12 +916,13 @@ def test_cooperative_cell_preparation_replays_current_state(
             dim=((cells + 3) // 4,),
             inputs=[data],
             block_dim=32,
-            device="cuda:0",
+            device=device_alias,
         )
 
     launch()
-    with wp.ScopedCapture(device="cuda:0") as capture:
-        launch()
+    if device_alias.startswith("cuda"):
+        with wp.ScopedCapture(device=device_alias) as capture:
+            launch()
     for replay, (scale, velocity_scale) in enumerate(
         ((1.0, 1.0), (0.8, -0.4), (1.1, 0.0))
     ):
@@ -914,7 +941,10 @@ def test_cooperative_cell_preparation_replays_current_state(
         derivative_cache.assign(np.full(derivative_cache.shape, np.nan))
         for name, shape in shapes.items():
             getattr(data, name).assign(np.full(shape, np.nan))
-        wp.capture_launch(capture.graph)
+        if device_alias == "cpu":
+            launch()
+        else:
+            wp.capture_launch(capture.graph)
         actual = {name: getattr(data, name).numpy().copy() for name in shapes}
         if schedule == "cached":
             cached_derivatives = derivative_cache.numpy()
@@ -925,7 +955,7 @@ def test_cooperative_cell_preparation_replays_current_state(
             homogeneous_parameterized_cell_terms_kernel,
             dim=(cells, max(6, width)),
             inputs=[data],
-            device="cuda:0",
+            device=device_alias,
         )
         for name in shapes:
             assert np.isfinite(actual[name]).all()

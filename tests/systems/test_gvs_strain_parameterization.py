@@ -90,6 +90,118 @@ def test_linear_value_and_coordinate_metadata():
     )
 
 
+def _basis_reference(field, s, derivative):
+    """Independent NumPy functions in the public component and slot order."""
+    rows = ("kappa_x", "kappa_y", "kappa_z", "sigma_x", "sigma_y", "sigma_z")
+    result = np.zeros((6, field.num_coordinates))
+    offset = 0
+    for component, order, width in zip(
+        field.components, field.order, field.widths, strict=True
+    ):
+        for n in range(width):
+            if field.family in ("legendre", "chebyshev"):
+                polynomial = (
+                    np.polynomial.legendre.Legendre
+                    if field.family == "legendre"
+                    else np.polynomial.chebyshev.Chebyshev
+                ).basis(n)
+                value = 2**derivative * polynomial.deriv(derivative)(2 * s - 1)
+            elif field.family == "monomial":
+                value = np.polynomial.Polynomial.basis(n).deriv(derivative)(s)
+            elif field.family == "fourier":
+                if n == 0:
+                    value = float(derivative == 0)
+                else:
+                    frequency = 2 * np.pi * ((n + 1) // 2)
+                    phase = frequency * s + derivative * np.pi / 2
+                    value = frequency**derivative * (
+                        np.cos(phase) if n % 2 else np.sin(phase)
+                    )
+            elif order == 0:
+                value = float(derivative == 0)
+            else:
+                distance = s - n / order
+                coefficient = (
+                    2 * np.sqrt(np.log(2))
+                    if field.family == "gaussian"
+                    else 2 * np.sqrt(3)
+                ) * order
+                square = coefficient**2
+                if field.family == "gaussian":
+                    profile = np.exp(-square * distance**2)
+                    value = (
+                        profile,
+                        -2 * square * distance * profile,
+                        (4 * square**2 * distance**2 - 2 * square) * profile,
+                    )[derivative]
+                else:
+                    scaled = 1 + square * distance**2
+                    value = (
+                        scaled**-0.5,
+                        -square * distance * scaled**-1.5,
+                        -square * scaled**-1.5
+                        + 3 * square**2 * distance**2 * scaled**-2.5,
+                    )[derivative]
+            result[rows.index(component), offset + n] = value
+        offset += width
+    return result
+
+
+@pytest.mark.parametrize(
+    "family", ["monomial", "legendre", "chebyshev", "fourier", "gaussian", "imq"]
+)
+def test_fixed_basis_values_and_abscissa_derivatives(family):
+    for order in (0, 2, 9):
+        field = FixedBasisStrainParameterization(
+            family=family,
+            components=("sigma_y", "kappa_z"),
+            order=(order, max(order - 1, 0)),
+        )
+        points = jnp.array([0.0, 0.19, 0.5, 1.0])
+        weights = (
+            jnp.arange(6 * field.num_coordinates, dtype=float).reshape(6, -1) / 100
+        )
+
+        def evaluate(s, field=field, weights=weights):
+            value, first = jax.jvp(field.basis, (s,), (jnp.ones_like(s),))
+            second = jax.jacfwd(jax.jacfwd(field.basis))(s)
+            reverse = jax.grad(lambda point: jnp.sum(field.basis(point) * weights))(s)
+            explicit_second = jax.jacfwd(field.basis_derivative)(s)
+            return (
+                value,
+                first,
+                second,
+                field.basis_derivative(s),
+                reverse,
+                explicit_second,
+            )
+
+        value, first, second, explicit, reverse, explicit_second = jax.jit(
+            jax.vmap(evaluate)
+        )(points)
+        references = [
+            np.stack([_basis_reference(field, float(s), d) for s in points])
+            for d in range(3)
+        ]
+        for actual, expected in zip((value, first, second), references, strict=True):
+            assert_allclose(actual, expected, rtol=3e-11, atol=1e-9)
+        assert_allclose(explicit, references[1], rtol=3e-11, atol=1e-9)
+        assert_allclose(explicit_second, references[2], rtol=3e-11, atol=1e-9)
+        assert_allclose(
+            reverse, np.sum(references[1] * weights, axis=(1, 2)), rtol=3e-11, atol=1e-9
+        )
+    for point in (jnp.array(0), jnp.array(0.19, dtype=jnp.float32)):
+        value = jax.jit(field.basis)(point)
+        assert value.dtype == jnp.dtype(float)
+        assert_allclose(
+            value, _basis_reference(field, float(point), 0), rtol=3e-11, atol=1e-9
+        )
+    empty = FixedBasisStrainParameterization(family=family, components=())
+    assert empty.basis(jnp.array(0.3)).shape == (6, 0)
+    assert empty.basis_derivative(jnp.array(0.3)).shape == (6, 0)
+    jax.clear_caches()
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [

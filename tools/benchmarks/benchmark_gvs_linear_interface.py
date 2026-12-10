@@ -22,7 +22,9 @@ Add ``--profile`` for local motion preparation, elastic force, damping, dynamics
 terms, and the general pose traversal (including with the same fixed-basis model).
 With ``--native-graph``, add ``--native-cell-profile --native-column-reference``
 to compare shared preparation with the column-parallel reference using interleaved
-CUDA-event timings. ``--native-batch-sizes`` selects these graph batch sizes.
+CUDA-event timings. Use ``--native-cpu --native-cell-profile`` to time resident
+CPU cell/chain launches and each stage separately. ``--native-batch-sizes`` selects
+batch sizes for either native measurement.
 """
 
 import argparse
@@ -41,7 +43,7 @@ from soromox.systems import GVS, GVSSegment, JointSpec, LinkSpec, StrainBasisSpe
 jax.config.update("jax_enable_x64", True)
 
 
-def native_graph_times(
+def native_execution_times(
     model,
     q,
     qd,
@@ -50,13 +52,15 @@ def native_graph_times(
     batch_sizes=(1, 32),
     profile_cells=False,
     column_reference=False,
+    device_alias="cuda:0",
 ):
     """Time shared native cell/chain kernels with fixed joints and gathered states.
 
     Capture 20 evaluations per graph to amortize host launch overhead. Joint
     operators and local coordinate gathers are prepared once for these fixed-joint
     models. CUDA events measure device execution; JAX dispatch, material forces,
-    and the acceleration solve are excluded.
+    and the acceleration solve are excluded. CPU measurements time synchronous
+    native launches, including Python argument packing, with resident arrays.
     """
     import warp as wp
 
@@ -65,8 +69,10 @@ def native_graph_times(
     from soromox.execution.warp.gvs.executor import _gather_local, _local_dynamics_terms
     from soromox.execution.warp.gvs.operands import GVSOperands, GVSPipelineShapes
 
-    device = wp.get_device("cuda:0")
-    operands = GVSOperands.from_model(model, block_dim=128)
+    device = wp.get_device(device_alias)
+    block_dim = 1 if device.is_cpu else 128
+    label = "native_cpu" if device.is_cpu else "graph"
+    operands = GVSOperands.from_model(model, block_dim=block_dim)
     field = getattr(operands, "strain_parameterization", None)
     timings, outputs = {}, {}
     for batch_size in batch_sizes:
@@ -114,7 +120,7 @@ def native_graph_times(
                 -1, operands.weighted_inertias.shape[-1]
             ),
             gravity_base=operands.gravity_base,
-            lanes_per_block=np.array([128], dtype=np.int32),
+            lanes_per_block=np.array([block_dim], dtype=np.int32),
         )
         shapes = GVSPipelineShapes.from_operands(operands, batch_size=batch_size)
         values.update(
@@ -134,7 +140,7 @@ def native_graph_times(
             for name, value in values.items()
         }
         arrays.update(
-            block_dim=128,
+            block_dim=block_dim,
             adjoint=arrays["cell_adjoint"],
             tangent_local=arrays["cell_tangent_local"],
             link_velocity=arrays["cell_link_velocity"],
@@ -183,11 +189,11 @@ def native_graph_times(
             cell_launch(**cell_args)
             launch_homogeneous_persistent_chain(**chain_args)
 
-        operations = [(f"warp_graph_batch{batch_size}", evaluate)]
+        operations = [(f"warp_{label}_batch{batch_size}", evaluate)]
         if profile_cells:
             operations.append(
                 (
-                    f"warp_cell_graph_batch{batch_size}",
+                    f"warp_cell_{label}_batch{batch_size}",
                     lambda cell_launch=cell_launch, cell_args=cell_args: cell_launch(
                         **cell_args
                     ),
@@ -249,45 +255,78 @@ def native_graph_times(
                     (f"warp_column_cell_graph_batch{batch_size}", reference_cell),
                 ]
             )
-        captures = {}
-        with wp.ScopedDevice(device):
-            for key, operation in operations:
-                operation()
-                wp.synchronize_device(device)
-                for name in names[5:]:
-                    np.testing.assert_allclose(
-                        arrays[name].numpy(),
-                        values[name],
-                        rtol=3e-8,
-                        atol=3e-9,
-                        equal_nan=False,
+        if device.is_cpu:
+            with wp.ScopedDevice(device):
+                if profile_cells:
+                    operations.append(
+                        (
+                            f"warp_chain_{label}_batch{batch_size}",
+                            lambda chain_args=chain_args: (
+                                launch_homogeneous_persistent_chain(**chain_args)
+                            ),
+                        )
                     )
-                with wp.ScopedCapture(device=device) as capture:
-                    for _ in range(20):
+                samples = {key: [] for key, _ in operations}
+                for _, operation in operations:
+                    operation()
+                    for name in names[5:]:
+                        np.testing.assert_allclose(
+                            arrays[name].numpy(),
+                            values[name],
+                            rtol=3e-8,
+                            atol=3e-9,
+                            equal_nan=False,
+                        )
+                for _, operation in operations:
+                    for _ in range(4):
                         operation()
-                captures[key] = capture.graph
-                for _ in range(5):
-                    wp.capture_launch(capture.graph)
-            wp.synchronize_device(device)
-            start, end = (
-                wp.Event(device, enable_timing=True),
-                wp.Event(device, enable_timing=True),
-            )
-            samples = {key: [] for key in captures}
-            # Interleave strategies to limit clock/temperature drift in comparisons.
-            for repeat in range(repetitions):
-                keys = list(captures)
-                if repeat % 2:
-                    keys.reverse()
-                for key in keys:
-                    wp.record_event(start)
-                    wp.capture_launch(captures[key])
-                    wp.record_event(end)
-                    samples[key].append(wp.get_event_elapsed_time(start, end) / 20)
+                for repeat in range(repetitions):
+                    ordered = operations if repeat % 2 == 0 else operations[::-1]
+                    for key, operation in ordered:
+                        start = time.perf_counter_ns()
+                        for _ in range(10):
+                            operation()
+                        samples[key].append((time.perf_counter_ns() - start) / 1e6 / 10)
+        else:
+            captures = {}
+            with wp.ScopedDevice(device):
+                for key, operation in operations:
+                    operation()
+                    wp.synchronize_device(device)
+                    for name in names[5:]:
+                        np.testing.assert_allclose(
+                            arrays[name].numpy(),
+                            values[name],
+                            rtol=3e-8,
+                            atol=3e-9,
+                            equal_nan=False,
+                        )
+                    with wp.ScopedCapture(device=device) as capture:
+                        for _ in range(20):
+                            operation()
+                    captures[key] = capture.graph
+                    for _ in range(5):
+                        wp.capture_launch(capture.graph)
+                wp.synchronize_device(device)
+                start, end = (
+                    wp.Event(device, enable_timing=True),
+                    wp.Event(device, enable_timing=True),
+                )
+                samples = {key: [] for key in captures}
+                # Interleave strategies to limit clock/temperature drift in comparisons.
+                for repeat in range(repetitions):
+                    keys = list(captures)
+                    if repeat % 2:
+                        keys.reverse()
+                    for key in keys:
+                        wp.record_event(start)
+                        wp.capture_launch(captures[key])
+                        wp.record_event(end)
+                        samples[key].append(wp.get_event_elapsed_time(start, end) / 20)
         for key, sample in samples.items():
             timings[key + "_ms"] = float(np.median(sample))
             print(operands.num_segments, key, timings[key + "_ms"], flush=True)
-        key = f"warp_graph_batch{batch_size}"
+        key = f"warp_{label}_batch{batch_size}"
         actual = [
             arrays[name].numpy() for name in ("inertia", "coriolis_qd", "gravity_force")
         ]
@@ -304,6 +343,11 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("output_prefix")
 parser.add_argument("--canonical-material", action="store_true")
 parser.add_argument("--warp", action="store_true")
+parser.add_argument(
+    "--native-cpu",
+    action="store_true",
+    help="Time resident native CPU cell/chain launches separately from JAX dispatch",
+)
 parser.add_argument(
     "--strain", choices=("linear", "sigmoid", "gaussian", "mixed"), default="linear"
 )
@@ -326,12 +370,12 @@ parser.add_argument(
     type=int,
     nargs="+",
     default=[1, 32],
-    help="State batch sizes for native CUDA graph measurements",
+    help="State batch sizes for native measurements",
 )
 parser.add_argument(
     "--native-cell-profile",
     action="store_true",
-    help="Also time cell kernels separately in native CUDA graphs",
+    help="Also time cell kernels separately in native CUDA graphs or CPU launches",
 )
 parser.add_argument(
     "--native-column-reference",
@@ -339,6 +383,8 @@ parser.add_argument(
     help="Compare shared CUDA preparation with the per-column reference kernel",
 )
 args = parser.parse_args()
+if args.native_cpu and (args.native_graph or args.native_column_reference):
+    parser.error("--native-cpu cannot be combined with CUDA graph/reference timing")
 if args.native_column_reference and not args.native_cell_profile:
     parser.error("--native-column-reference requires --native-cell-profile")
 if any(size < 1 for size in args.native_batch_sizes):
@@ -687,8 +733,8 @@ for count in args.segments:
             rtol=3e-6,
             atol=3e-7,
         )
-    if args.native_graph:
-        graph_timings, graph_outputs = native_graph_times(
+    if args.native_graph or args.native_cpu:
+        graph_timings, graph_outputs = native_execution_times(
             model,
             q,
             v,
@@ -696,6 +742,7 @@ for count in args.segments:
             batch_sizes=args.native_batch_sizes,
             profile_cells=args.native_cell_profile,
             column_reference=args.native_column_reference,
+            device_alias="cpu" if args.native_cpu else "cuda:0",
         )
         results.update(
             {f"{count}/{key}": value for key, value in graph_timings.items()}

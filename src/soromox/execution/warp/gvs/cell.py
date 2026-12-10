@@ -1067,20 +1067,37 @@ def serial_parameterized_cell_terms_kernel(data: GVSCellTermsData):
     segment, coordinate, length, z1, z2, first, second, state = (
         _prepare_parameterized_cell(data, item)
     )
-    for column in range(wp.max(6, data.q_link.shape[1])):
-        _write_parameterized_cell_column(
+    _write_parameterized_cell_motion(data, item, first, second, state)
+    adjoint_array = data.adjoint
+    tangent_array = data.tangent_local
+    for column in range(6):
+        for row in range(6):
+            adjoint_array[item * 6 + row, column] = cell_adjoint_entry(
+                state, row, column
+            )
+    for column in range(data.q_link.shape[1]):
+        tangent = _parameterized_cell_tangent(
             data,
-            item,
-            column,
             segment,
             coordinate,
+            column,
             length,
             z1,
             z2,
-            first,
-            second,
-            state,
+            first[0],
+            second[0],
+            state[_MAGNUS],
+            state[_ALPHA, 0],
+            state[_COMMUTATOR, 0],
+            wp.vec4d(
+                state[_LEFT_COEFFICIENTS, 0],
+                state[_LEFT_COEFFICIENTS, 1],
+                state[_LEFT_COEFFICIENTS, 2],
+                state[_LEFT_COEFFICIENTS, 3],
+            ),
         )
+        for row in range(6):
+            tangent_array[item * 6 + row, column] = tangent[row]
 
 
 @wp.struct
@@ -1156,14 +1173,13 @@ def cooperative_parameterized_cell_terms_kernel(data: GVSCellTermsData):
 CellProjection = wp.types.matrix(shape=(7, 6), dtype=wp.float64)
 
 
-@wp.kernel(enable_backward=False, module="unique")
-def prepare_parameterized_cells_kernel(
+@wp.func
+def _prepare_parameterized_cell_with_derivatives(
     data: GVSCellTermsData,
-    projection_cache: wp.array[CellProjection],
     derivative_cache: wp.array3d[wp.float64],
+    item: int,
 ):
-    """Prepare each cell with one thread and retain only column-projection data."""
-    item = wp.tid()
+    """Evaluate current strain motion and retain its analytical term derivatives."""
     local_item, segment, coordinate, length, width, z1, z2 = (
         _parameterized_cell_geometry(data, item)
     )
@@ -1193,6 +1209,60 @@ def prepare_parameterized_cells_kernel(
     )
     first, second, state = _complete_parameterized_cell(
         data, local_item, first, second, length, width
+    )
+    return segment, length, z1, z2, first, second, state
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def cached_serial_parameterized_cell_terms_kernel(
+    data: GVSCellTermsData, derivative_cache: wp.array3d[wp.float64]
+):
+    """Reuse strain term derivatives across all columns in one CPU cell launch."""
+    item = wp.tid()
+    segment, length, _, _, first, second, state = (
+        _prepare_parameterized_cell_with_derivatives(data, derivative_cache, item)
+    )
+    _write_parameterized_cell_motion(data, item, first, second, state)
+    adjoint_array = data.adjoint
+    tangent_array = data.tangent_local
+    for column in range(6):
+        for row in range(6):
+            adjoint_array[item * 6 + row, column] = cell_adjoint_entry(
+                state, row, column
+            )
+    for column in range(data.q_link.shape[1]):
+        g1, g2 = strain_columns_from_derivatives(
+            data.strain, segment, column, length, derivative_cache, item
+        )
+        tangent = _project_parameterized_cell_tangent(
+            g1,
+            g2,
+            first[0],
+            second[0],
+            state[_MAGNUS],
+            state[_ALPHA, 0],
+            state[_COMMUTATOR, 0],
+            wp.vec4d(
+                state[_LEFT_COEFFICIENTS, 0],
+                state[_LEFT_COEFFICIENTS, 1],
+                state[_LEFT_COEFFICIENTS, 2],
+                state[_LEFT_COEFFICIENTS, 3],
+            ),
+        )
+        for row in range(6):
+            tangent_array[item * 6 + row, column] = tangent[row]
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def prepare_parameterized_cells_kernel(
+    data: GVSCellTermsData,
+    projection_cache: wp.array[CellProjection],
+    derivative_cache: wp.array3d[wp.float64],
+):
+    """Prepare each cell with one thread and retain only column-projection data."""
+    item = wp.tid()
+    _, length, z1, z2, first, second, state = (
+        _prepare_parameterized_cell_with_derivatives(data, derivative_cache, item)
     )
     _write_parameterized_cell_motion(data, item, first, second, state)
     projection = CellProjection()
@@ -1280,9 +1350,11 @@ def launch_parameterized_cell_terms(
     A cache with one ``CellProjection`` record per cell and a derivative cache
     of shape ``(cells, terms, 6)`` enable separate CUDA preparation/projection
     launches. The latter stores three scalar coordinate derivatives per term
-    at each Magnus node. Calls without both caches use shared block memory;
-    CPU uses the serial kernel. Storage must remain valid through both launches
-    and graph replay. JAX owns both buffers as temporary FFI outputs.
+    at each Magnus node. CPU reuses the derivative cache within one serial cell
+    launch and does not need a projection cache. CPU calls without derivatives
+    resample columns; CUDA calls without both caches use shared block memory.
+    Storage must remain valid through evaluation and graph replay. JAX owns the
+    buffers as temporary FFI outputs.
     Dispatch reads array shapes and device properties, not configuration values.
     """
     data = GVSCellTermsData()
@@ -1303,20 +1375,31 @@ def launch_parameterized_cell_terms(
         tangent_velocity_dot,
     )
     cells = q_link.shape[0] * starts.shape[1]
-    if q_link.device.is_cpu:
-        wp.launch(
-            serial_parameterized_cell_terms_kernel,
-            dim=cells,
-            inputs=[data],
-            device=q_link.device,
-        )
-    elif (
-        projection_cache is not None
-        and projection_cache.shape[0] >= cells
-        and derivative_cache is not None
+    has_derivatives = (
+        derivative_cache is not None
         and derivative_cache.shape[0] >= cells
         and derivative_cache.shape[1] == kinds.shape[1]
         and derivative_cache.shape[2] == 6
+    )
+    if q_link.device.is_cpu:
+        if has_derivatives:
+            wp.launch(
+                cached_serial_parameterized_cell_terms_kernel,
+                dim=cells,
+                inputs=[data, derivative_cache],
+                device=q_link.device,
+            )
+        else:
+            wp.launch(
+                serial_parameterized_cell_terms_kernel,
+                dim=cells,
+                inputs=[data],
+                device=q_link.device,
+            )
+    elif (
+        projection_cache is not None
+        and projection_cache.shape[0] >= cells
+        and has_derivatives
     ):
         # Reuse term gradients from preparation across all projection columns.
         # Each stage can use all its lanes and has a smaller register footprint.

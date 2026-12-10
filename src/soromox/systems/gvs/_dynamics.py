@@ -1,10 +1,9 @@
 """JAX dynamics assembly for serial GVS models.
 
 Each Magnus cell is a virtual joint sharing its link's strain coordinates.
-Motion propagates forward; quadrature wrenches and their acceleration
-Jacobians propagate backward. The mass matrix is d(ID)/d(acceleration),
-assembled analytically, without differentiating an inverse-dynamics call or
-forming J.T @ inertia @ J at every quadrature point.
+Motion propagates forward. Small models on CUDA and small general models on CPU
+project body inertia actions through their Jacobians. Other layouts propagate composite wrenches
+backward. Both assemblies use explicit mechanics without AD transforms.
 
 These internal helpers assemble inertial and gravitational terms. The public
 GVS methods add passive and applied forces.
@@ -211,6 +210,57 @@ def _body_inertia_actions(inertia, jacobian, velocity, bias, gravity):
     )
 
 
+def _parallel_motion(nodes: _Nodes, initial):
+    """Compute body histories with associative composition for CUDA assembly.
+
+    A local operator maps parent motion to ``J' = X J + S``, ``v' = X v + u``
+    and ``b' = X b + c + ad(X v) u``. Adjoint transforms preserve the Lie bracket,
+    so composition is associative and admits a parallel prefix. This avoids a
+    host-controlled GPU loop without changing the Magnus discretization.
+
+    Args:
+        nodes: Local body operators with global velocity indices.
+        initial: Root body Jacobian, velocity, acceleration bias, and gravity.
+
+    Returns:
+        Body Jacobians, velocities, acceleration biases, and gravity at every node,
+        with the same shapes and ordering as ``_motion(nodes, initial)``.
+    """
+    base_j, base_v, base_bias, base_g = initial
+
+    def scatter(s, ids):
+        return jnp.zeros_like(base_j).at[:, ids].add(s, mode="drop")
+
+    local_j = jax.vmap(scatter)(nodes.subspaces, nodes.indices)
+
+    def compose(parent, child):
+        px, pj, pv, pb = parent
+        cx, cj, cv, cb = child
+        velocity = cx @ pv
+        return (
+            cx @ px,
+            cx @ pj + cj,
+            velocity + cv,
+            cx @ pb + cb + se3.small_adjoint_action(velocity, cv),
+        )
+
+    xs, js, vs, bs = lax.associative_scan(
+        jax.vmap(compose),
+        (nodes.inverse_adjoints, local_j, nodes.velocities, nodes.biases),
+    )
+
+    def apply(x, j, v, b):
+        pv = x @ base_v
+        return (
+            x @ base_j + j,
+            pv + v,
+            x @ base_bias + b + se3.small_adjoint_action(pv, v),
+            x @ base_g,
+        )
+
+    return jax.vmap(apply)(xs, js, vs, bs)
+
+
 def _motion(
     nodes: _Nodes,
     initial,
@@ -411,14 +461,22 @@ def _assemble_prepared(model: GVS, nodes: _Nodes, initial):
     Returns:
         Mass matrix (nv, nv), convective force (nv,), and gravity force (nv,).
     """
-    # Dense projection has quadratic per-node cost in the coordinate count.
-    # Keep the recursive assembly for larger models; the measured CPU crossover
-    # lies between 48 and 96 velocities for the representative GVS chains.
-    if not model._uses_linear_strain and model.num_velocities <= 48:
-        # Project all weighted body quantities together. This avoids a backward
-        # scan of small matrix products for general strain fields. The forward
-        # sweep already provides the body Jacobians needed for this contraction.
-        jacobians, velocities, biases, gravity = _motion(nodes, initial)
+
+    def recursive(nodes, initial):
+        # Intermediate motion histories stay local to the forward sweep.
+        own = _motion(nodes, initial, inertia_actions=True)
+        result = _backward(model, nodes, own, initial[0])
+        return result[:, :-2], result[:, -2], result[:, -1]
+
+    # Dense projection has quadratic per-node cost. Keep recursive assembly
+    # above the measured small-model range, including on accelerators.
+    if model.num_velocities > 48:
+        return recursive(nodes, initial)
+
+    def project(nodes, initial, *, parallel=False):
+        jacobians, velocities, biases, gravity = (
+            _parallel_motion if parallel else _motion
+        )(nodes, initial)
         own = jax.vmap(_body_inertia_actions)(
             nodes.inertias, jacobians, velocities, biases, gravity
         )
@@ -427,11 +485,14 @@ def _assemble_prepared(model: GVS, nodes: _Nodes, initial):
         result = jacobians.reshape(rows, dofs).T @ own.reshape(rows, dofs + 2)
         return result[:, :-2], result[:, -2], result[:, -1]
 
-    # Form each node's inertia actions in the forward sweep; only these are
-    # needed by the reverse pass, so intermediate motion histories stay local.
-    own = _motion(nodes, initial, inertia_actions=True)
-    result = _backward(model, nodes, own, initial[0])
-    return result[:, :-2], result[:, -2], result[:, -1]
+    # Both field types share the CUDA schedule. CPU fixed-basis models retain
+    # their efficient cached preparation and recursive assembly.
+    return lax.platform_dependent(
+        nodes,
+        initial,
+        cuda=lambda nodes, initial: project(nodes, initial, parallel=True),
+        default=recursive if model._uses_linear_strain else project,
+    )
 
 
 @eqx.filter_jit

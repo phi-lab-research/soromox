@@ -5350,9 +5350,9 @@ class GVS(SoftRobot):
     ) -> tuple[Array, Array, Array]:
         """Assemble inertial, convective and gravitational terms using JAX.
 
-        Local joint and Magnus-cell motion propagates forward, and composite
-        wrenches propagate backward onto the shared generalized coordinates.
-        The same assembly supports fixed and floating bases and full inertias.
+        Local joint and Magnus-cell motion propagates forward. Body Jacobian
+        projection or a composite-wrench sweep assembles generalized terms,
+        supporting fixed and floating bases and full inertias.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.

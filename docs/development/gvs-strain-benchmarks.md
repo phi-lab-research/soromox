@@ -33,6 +33,173 @@ preliminary GPU latency runs. The benchmark script is
   comparison below additionally measures nine points. These are small representative layouts;
   the measurements do not establish a bound for all model sizes or quadrature choices.
 
+## Warp CPU derivative reuse (2026-12-10)
+
+CPU profiling isolates the excess configuration-dependent cost in cell preparation.
+At four segments and batch 32, reusable native commands spend 1.57 ms in sigmoid
+cells versus 0.59 ms in fixed Legendre cells, while both chain stages cost about
+1.36 ms. Skipping unrelated terms saves only about 1–2%; separating motion,
+adjoint, and tangent loops saves about 11% of sigmoid cell time. Retaining the
+analytical term gradients during sampling reduces that cell stage to 0.50 ms.
+
+CPU now reuses the same three coordinate derivatives per term at each Magnus
+node as CUDA. It prepares and projects each cell in one launch, with a caller-owned
+workspace of 48 bytes per term per cell. No projection workspace is needed on CPU.
+Native calls without derivative storage retain a serial fallback with separate
+write loops. Fixed bases use their existing cached path and allocate neither
+workspace. Normal mechanics uses analytical expressions throughout.
+
+### Paired complete Warp CPU inertial queries
+
+Four segments, nine Gauss points and six coordinates per segment; milliseconds.
+
+| Field | One state before → after | Batch 32 before → after |
+| --- | ---: | ---: |
+| Fixed Legendre | 0.25148 → 0.24906 | 2.22083 → 2.22221 |
+| Sigmoid | 0.29398 → 0.26177 | 3.24427 → 2.16751 |
+| Gaussian | 0.28909 → 0.26152 | 3.15905 → 2.15236 |
+| Mixed | 0.28931 → 0.25528 | 3.23602 → 2.17074 |
+
+Configuration-dependent batch queries improve by 31.9–33.2%, and now cost
+0.97–0.98× fixed Legendre in these matched layouts. Fixed-basis batch latency
+changes by +0.06%. The sigmoid CUDA preservation control changes by −0.04%
+at batch 32 and +0.24% at batch 128. Native graph timings exclude state gathering,
+JAX dispatch, material integration, and solving for acceleration.
+
+The remaining native CPU cost is primarily the shared chain sweep. Single-state
+complete queries also include substantial dispatch cost. These measurements do
+not establish a performance bound for other coordinate counts or geometries.
+
+Validation passes 59 selected checks (35 CPU, 24 CUDA), covering replay/cache
+refresh, independent JAX dynamics, floating/full-inertia recorded gradients,
+finite differences, analytical directional products, and public batches through 512.
+The [raw artifact](benchmarks/gvs-warp-cpu-derivative-reuse.json) records paired
+output checks, exact commands, candidate controls, and final matched GPU results.
+Use the shared benchmark's `--native-cpu --native-cell-profile` options to reproduce
+resident CPU stage measurements; `--native-graph` selects CUDA events instead.
+
+### Current matched Warp CPU and GPU queries
+
+One or four segments, nine Gauss points and six coordinates per segment.
+Milliseconds for the whole query; ratios relative to fixed Legendre.
+
+#### CPU inertial terms, batch 32
+
+| Segments | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.48651 | 0.46664 (0.96×) | 0.46286 (0.95×) | 0.47370 (0.97×) |
+| 4 | 2.22221 | 2.16751 (0.98×) | 2.15236 (0.97×) | 2.17074 (0.98×) |
+
+#### GPU inertial terms, batch 32
+
+| Segments | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.16686 | 0.18158 (1.09×) | 0.17087 (1.02×) | 0.18462 (1.11×) |
+| 4 | 0.35783 | 0.39412 (1.10×) | 0.49973 (1.40×) | 0.48410 (1.35×) |
+
+#### Native GPU cell/chain, batch 32
+
+| Segments | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.11354 | 0.11978 (1.06×) | 0.11497 (1.01×) | 0.12818 (1.13×) |
+| 4 | 0.29426 | 0.30169 (1.03×) | 0.29688 (1.01×) | 0.30959 (1.05×) |
+
+#### Native GPU cell/chain, batch 128
+
+| Segments | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.12484 | 0.13116 (1.05×) | 0.12637 (1.01×) | 0.13949 (1.12×) |
+| 4 | 0.34435 | 0.35802 (1.04×) | 0.35329 (1.03×) | 0.36621 (1.06×) |
+
+## JAX CUDA motion composition and basis evaluation (2026-12-10)
+
+The current implementation addresses two measured launch bottlenecks:
+
+- A 39-node motion sweep launched 40 CUDA graphs per four-segment inertial query.
+  Associative composition of the shared body operators reduces this to one graph
+  launch. The composition includes Jacobians, velocities, acceleration bias, and
+  gravity; it uses analytical Lie-bracket expressions. Both fixed and general
+  fields use this CUDA schedule for at most 48 velocity coordinates. CPU fixed
+  bases retain cached preparation and recursive assembly; CPU general models
+  retain their prior projection. Larger models retain recursive assembly.
+- Dynamic row/slot loops in the fixed Legendre child of a mixed field caused
+  64 device-to-host condition reads and 64 stream synchronizations per preparation
+  or tip query. Static component widths and short polynomial recurrences remove
+  those reads and synchronizations. Higher-order recurrences remain bounded to
+  control compilation size. Basis values and abscissa derivatives share the same
+  implementation, with unused derivative work eliminated by JIT.
+
+Nsight Systems captured 20 warmed evaluations per operation. Mixed preparation
+now launches one graph instead of seven. Mixed tip traversal still launches 51
+instead of 56 graphs per query; removing its condition reads accounts for most
+of its improvement. These API counts do not count every kernel inside graphs.
+Simply unrolling the motion scan was rejected: sigmoid inertial queries became
+3.13 ms with an unroll factor of eight and 62.95 ms with full unrolling.
+
+[Raw measurements, profiles, source digests, and validation](benchmarks/gvs-jax-cuda-prefix.json)
+compare the frozen parent `4bc55f128cbf415dae2142dfefb74e1c749799ed` with this implementation.
+All tables below use six coordinates and nine Gauss points per segment, FP64,
+500 synchronized warmed repetitions, and host core 0. Times are milliseconds
+for the whole query. Native Warp kernels are outside this JAX comparison.
+
+### Current matched JAX CPU queries, four segments
+
+| Operation | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| --- | ---: | ---: | ---: | ---: |
+| Inertial terms, one state | 0.08663 | 0.07767 (0.90×) | 0.07762 (0.90×) | 0.07708 (0.89×) |
+| Inertial terms, batch 32 | 1.85065 | 1.41430 (0.76×) | 1.42099 (0.77×) | 1.42215 (0.77×) |
+| Forward dynamics, one state | 0.11155 | 0.12077 (1.08×) | 0.11864 (1.06×) | 0.12049 (1.08×) |
+| Forward dynamics, batch 32 | 2.42558 | 2.27109 (0.94×) | 2.27191 (0.94×) | 2.27758 (0.94×) |
+| Tip pose, one state | 0.02717 | 0.02659 (0.98×) | 0.02646 (0.97×) | 0.02884 (1.06×) |
+
+### Current matched JAX CUDA queries, four segments
+
+| Operation | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| --- | ---: | ---: | ---: | ---: |
+| Inertial terms, one state | 0.35696 | 0.33408 (0.94×) | 0.46613 (1.31×) | 0.39492 (1.11×) |
+| Inertial terms, batch 32 | 0.65109 | 0.57005 (0.88×) | 0.58719 (0.90×) | 0.57453 (0.88×) |
+| Forward dynamics, one state | 0.33441 | 0.74966 (2.24×) | 0.76026 (2.27×) | 0.80402 (2.40×) |
+| Forward dynamics, batch 32 | 0.74620 | 0.71502 (0.96×) | 0.71808 (0.96×) | 0.88722 (1.19×) |
+| Tip pose, one state | 0.29833 | 0.30962 (1.04×) | 0.31618 (1.06×) | 0.33994 (1.14×) |
+
+### Current matched JAX CUDA queries, batch 128
+
+| Operation | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| --- | ---: | ---: | ---: | ---: |
+| Inertial terms | 1.26227 | 1.11390 (0.88×) | — | 1.12805 (0.89×) |
+| Forward dynamics | 1.36710 | 1.44442 (1.06×) | — | 1.45200 (1.06×) |
+
+Gaussian batch 128 was not measured in this sweep. At this batch size, sigmoid
+forward dynamics improves only 1.2%, while its inertial query improves 17.5%.
+The motion optimization therefore does not explain or eliminate all large-batch
+forward-dynamics cost; material work and the solve remain outside its scope.
+
+### Paired optimization measurements, four segments
+
+| Field | Inertial terms before → after | Forward dynamics before → after | Tip pose before → after |
+| --- | ---: | ---: | ---: |
+| Fixed Legendre | 1.01341 → 0.35696 | 1.15651 → 0.33441 | 0.29731 → 0.29833 |
+| Sigmoid | 0.92457 → 0.33408 | 1.24397 → 0.74966 | 0.31872 → 0.30962 |
+| Gaussian | 0.85040 → 0.46613 | 1.15928 → 0.76026 | 0.31900 → 0.31618 |
+| Mixed | 1.81720 → 0.39492 | 2.29981 → 0.80402 | 1.17929 → 0.33994 |
+
+Fresh-process four-segment controls reproduce the gains but show single-state
+latency variation. The two sigmoid inertial medians span 0.33408–0.44365 ms;
+Gaussian spans 0.36884–0.46613 ms. Batch-32 medians are steadier. Tables use the
+complete matched sweep rather than selecting each field's fastest invocation.
+
+CPU fixed-basis batch-32 inertial latency is 1.85333 → 1.85065 ms, with all 14
+saved fixed-basis CPU arrays bitwise identical. Mixed CPU tip latency improves
+0.04481 → 0.02884 ms, and single-state forward dynamics improves
+0.13343 → 0.12049 ms. The previous CPU inertial behavior is preserved.
+
+Validation passed 80 selected CPU/CUDA case checks and 95 of 96 saved-array
+comparisons at `rtol=3e-8, atol=3e-9`. One mixed CUDA single-state acceleration
+entry exceeds that output tolerance. Its mass condition number is `1.51e10`;
+normalized equation residuals before/after are `1.39e-18` and `1.07e-18`.
+It is recorded separately, without widening the ordinary output tolerance.
+See the [correctness report](gvs-correctness-validation.md#jax-cuda-composition-and-static-basis-evaluation).
+
 ## JAX inertial projection (2026-12-10)
 
 General JAX inertial queries form the mass, velocity-bias, and gravity columns by
@@ -40,8 +207,8 @@ projecting weighted body quantities with their body Jacobians in one contraction
 The forward sweep already calculates these Jacobians. This removes a backward
 scan of small matrix products from the general assembly. Projection is limited
 to at most 48 velocity coordinates to avoid its quadratic
-per-node arithmetic cost on larger chains. Larger general models and fixed-basis
-models retain their existing recursive assembly; both paths share the same
+per-node arithmetic cost on larger chains. In that earlier measurement, larger general models and fixed-basis
+models retained their existing recursive assembly; both paths share the same
 body-wrench formulas.
 Inverse dynamics and analytical directional rules retain the backward recurrence,
 providing a separate reference for the changed assembly. Ordinary CPU forward

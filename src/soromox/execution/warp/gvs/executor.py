@@ -92,12 +92,16 @@ def _cell_terms(
                 output_dims={
                     **output_dims,
                     "projection_cache": (cache_cells,),
-                    "derivative_cache": (cache_cells, field.kinds.shape[1], 6),
+                    "derivative_cache": (
+                        batch_size * num_segments * num_cells,
+                        field.kinds.shape[1],
+                        6,
+                    ),
                 },
             )[:5]
 
-        # CPU keeps a zero-sized workspace. CUDA owns the scratch buffer across
-        # both launches; each call rebuilds its state and strain derivatives.
+        # Both devices rebuild term derivatives on every call. CPU needs only
+        # that workspace; CUDA also shares projection data across two launches.
         outputs = lax.platform_dependent(
             cpu=lambda: evaluate(0),
             default=lambda: evaluate(batch_size * num_segments * num_cells),

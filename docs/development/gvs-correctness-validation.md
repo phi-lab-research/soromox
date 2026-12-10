@@ -4,6 +4,50 @@ Configuration-dependent strain parameterizations use the shared GVS system,
 derivative, and native Warp tests. This report records the additional validation
 for PR #280. It complements the [performance report](gvs-strain-benchmarks.md).
 
+## Warp CPU derivative reuse
+
+The CPU cache and shared CUDA preparation passed **59 selected checks: 35 CPU
+and 24 CUDA**. The existing cell replay test now includes cached and uncached CPU
+execution along with both CUDA schedules, at batches 1/3/17/128. It poisons storage,
+changes states/weights/coordinate incidence, and checks dense weights, aliases,
+padding, inactive terms, and zero velocity against per-column evaluation.
+Public CPU routing checks distinct batches through 512 against JAX. Recorded
+floating/full-inertia gradients and finite differences pass, as do directional
+products for fixed, sigmoid, Gaussian, and mixed fields. The shared correctness
+workflow selects the CPU replay cases and retains CUDA coverage.
+
+[Raw validation and timings](benchmarks/gvs-warp-cpu-derivative-reuse.json) include
+all selected summaries and paired finite-output comparisons. These are local
+selected checks, not a full suite or hosted workflow run.
+
+## JAX CUDA composition and static basis evaluation
+
+The shared CUDA motion composition and static basis evaluation passed **80 selected
+case/device checks (35 CPU, 45 CUDA)** in the existing GVS tests. CUDA jobs assert
+that JAX is using a GPU. Six basis cases were repeated on each device after adding
+integer and float32 abscissas; these repeats are not counted twice.
+
+- Independent NumPy polynomial and closed-form references cover all six basis
+  families, unequal orders, noncanonical component order, empty components,
+  endpoints, and orders above the unrolling limit. Values, explicit abscissa
+  derivatives, JVP, VJP, and second derivatives agree. The monomial recurrence
+  avoids undefined intermediate negative powers in second derivatives at zero.
+- Legacy cached fixed-basis operands remain bitwise equal to their references.
+  Fixed-basis mass/inverse-dynamics checks, independent spatial integration,
+  JVP/VJP, batches, and parameter updates pass on CPU and CUDA.
+- Complete parallel motion histories agree with the serial recurrence for five
+  model layouts, including floating bases, full/tip inertias, custom fields, and
+  mixed chains. Inertial efforts and derivative products agree with separate
+  inverse dynamics; distinct-state batches also check the projected assembly.
+- Independent continuum integrals, coordinate-transform references, energy/power
+  identities, public higher derivatives, configuration/abscissa derivatives, and
+  no-AD guards cover the shared mechanics. Public Warp routing remains checked
+  for sigmoid, Gaussian pulse, and mixed fields.
+
+Exact selections and summaries are recorded in
+[the CUDA composition artifact](benchmarks/gvs-jax-cuda-prefix.json).
+These are selected local checks, not a full-repository run or a hosted GPU result.
+
 ## JAX inertial projection
 
 Direct projection passed **51 selected case/device checks (32 CPU, 19 CUDA)**
