@@ -127,3 +127,34 @@ class FixedBasisStrainParameterization(StrainParameterization):
         if q.shape != (self.num_coordinates,):
             raise ValueError(f"q must have shape ({self.num_coordinates},).")
         return self.basis(s_normalized) @ q
+
+    def basis_derivative(self, s_normalized: Array) -> Array:
+        """Differentiate the basis in normalized abscissa, in public column order.
+
+        Assemble only active components using their static widths. This avoids
+        scanning a padded six-row basis for each differentiated point query.
+        """
+        blocks = []
+        for component, order, width in zip(
+            self.components, self.order, self.widths, strict=True
+        ):
+            if self.family == "monomial":
+                pair = strain_bases._monomial_slots(s_normalized, width)
+            elif self.family in ("legendre", "chebyshev"):
+                family = "chebychev" if self.family == "chebyshev" else self.family
+                pair = strain_bases._polynomial_slots(s_normalized, width, family)
+            elif self.family == "fourier":
+                pair = strain_bases._fourier_slots(s_normalized, width)
+            elif self.family == "gaussian":
+                pair = strain_bases._gaussian_slots(s_normalized, order, width)
+            else:
+                pair = strain_bases._imq_slots(s_normalized, order, width)
+            derivatives = pair[1]
+            blocks.append(
+                jnp.zeros((6, width), dtype=derivatives.dtype)
+                .at[COMPONENTS.index(component)]
+                .set(derivatives)
+            )
+        if not blocks:
+            return jnp.zeros((6, 0), dtype=jnp.asarray(s_normalized, dtype=float).dtype)
+        return jnp.concatenate(blocks, axis=1)

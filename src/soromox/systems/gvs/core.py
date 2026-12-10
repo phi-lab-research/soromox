@@ -1718,9 +1718,15 @@ class GVS(SoftRobot):
             )(operand[0]),
         ]
         if isinstance(i_segment, int):
-            basis = self.structure.segments[i_segment].basis
-            if basis is not None:
-                return dB_branches[Basis.BASISTYPE_MAP[basis.type]]((X, Bdof, Bodr))
+            field = self.params.segments[i_segment].strain_parameterization
+            if type(field) is FixedBasisStrainParameterization:
+                derivatives = vmap(field.basis_derivative)(X)
+                canonical_order = jnp.argsort(jnp.asarray(field.column_order))
+                derivatives = derivatives[:, :, canonical_order]
+                return jnp.pad(
+                    derivatives,
+                    ((0, 0), (0, 0), (0, self.max_dof - field.num_coordinates)),
+                )
         return lax.switch(basistype_idx, dB_branches, (X, Bdof, Bodr))
 
     def _scaled_link_basis_pair(
