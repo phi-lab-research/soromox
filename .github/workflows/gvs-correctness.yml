@@ -47,6 +47,10 @@ jobs:
         run: |
           python -m pytest tests/systems/test_gvs.py -q \
             -k 'independent_spatial_integrals or independent_ode_reference'
+      - name: Cached tip values and derivatives
+        run: |
+          python -m pytest tests/systems/test_gvs.py -q \
+            -k 'fixed_basis_tip or fixed_basis_pose_queries or scaled_compact_basis_tracks_dynamic_segment_length_updates'
       - name: Trajectory convergence
         if: github.event_name != 'pull_request'
         run: |

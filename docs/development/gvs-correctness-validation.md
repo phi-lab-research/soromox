@@ -171,3 +171,45 @@ regression results,
 not a new claim that every repository test was run. The
 [benchmark report](gvs-strain-benchmarks.md#jax-motion-preparation-and-tip-pose-optimization)
 records the separate synchronized timing and numeric-output comparisons.
+
+## Cached fixed-basis tip queries
+
+The follow-up in `f9d59e09` and `128c95c2` adds coverage to the existing
+`tests/systems/test_gvs.py`. The final implementation passes **33 selected
+case/device checks**, without skips:
+
+| Selection | CPU | CUDA |
+| --- | ---: | ---: |
+| Cached tips, general-integration parity, and length-dependent basis updates | 11 | 11 |
+| Existing abscissa derivatives, tip/batched queries, and fixed-path isolation | 9 | — |
+| Forward/reverse derivatives at zero configuration | 2 | — |
+
+All six fixed-basis families are checked in both derivative modes. The reference
+uses the general resampled integration and forward AD; the optimized query is
+checked with joint configuration/abscissa JVPs, reverse gradients, mixed
+configuration/abscissa derivatives, and second abscissa derivatives. Two
+backward finite-difference step sizes independently check the endpoint slope.
+The endpoint convention is the one-sided derivative approached from inside the
+backbone. This corrects the half/zero slope that clipping could previously
+produce; the old endpoint derivative is therefore not an equality reference.
+
+The shared heterogeneous fixed/floating model checks now include nonzero
+abscissa directions at the root, a segment boundary, and the tip. A separate
+moving-tip check differentiates segment lengths through `with_params`, including
+rotational basis scaling, and compares against full cached-cell integration.
+A runtime callback verifies that exact scalar tip queries skip basis resampling,
+while a nearby interior query still resamples. It covers heterogeneous quadrature
+and both the summed-length and cumulative-endpoint tip representations.
+
+Reproduce the targeted selection with:
+
+```bash
+JAX_PLATFORMS=cpu WARP_CACHE_PATH=/tmp/soromox-warp-validation \
+  python -m pytest tests/systems/test_gvs.py \
+  -k 'fixed_basis_tip or fixed_basis_pose_queries or scaled_compact_basis_tracks_dynamic_segment_length_updates'
+```
+
+Use `JAX_PLATFORMS=cuda,cpu` for the same CUDA selection. CUDA is the default
+compute device; the runtime callback requires an available CPU device. The
+opt-in GPU workflow runs this selection and asserts that the default device is
+GPU. These local results do not imply that hosted GPU CI has run.

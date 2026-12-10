@@ -21,11 +21,110 @@ preliminary GPU latency runs. The benchmark script is
   projection, and the acceleration solve. They are not end-to-end forward-dynamics times.
 - Ordinary JAX/Warp dynamics-term queries return the mass matrix, velocity bias,
   and gravity effort. Forward dynamics includes material forces and the solve.
+- Every tip-pose comparison is value-only for both fixed and configuration-dependent
+  parameterizations: the same public operation and output, with no requested
+  Jacobian or derivative product. This compares the cost users encounter at
+  matching model dimensions, including each implementation's optimizations;
+  it does not isolate the cost of the strain formulas themselves.
 - All models have fixed roots/joints, 0.2 m circular links, 0.02 m radii, density
   1000 kg/m³, Young's/shear moduli 2000/1000 Pa, damping coefficient 0.01, and
   five quadrature points per segment in the original measurements. The matched
   comparison below additionally measures nine points. These are small representative layouts;
   the measurements do not establish a bound for all model sizes or quadrature choices.
+
+## Cached fixed-basis tip queries
+
+The follow-up in `f9d59e09` and `128c95c2` reuses the final real cell's cached `B_Z1` and `B_Z2`
+values for an exact segment or whole-robot tip. Interior queries continue to
+resample. The width and Magnus formula remain differentiable in the query
+abscissa. A sampling JVP supplies `dB/ds_normalized` from the existing basis
+kernels, including movement of both Magnus sampling points. Consequently, the
+cache does not make the abscissa derivative zero, and mixed/higher derivatives
+follow the same discretized pose as a resampled query.
+
+Endpoint widths use endpoint-relative arithmetic and strict clipping. At an
+endpoint, the chosen abscissa derivative is the limit from inside the backbone;
+ordinary `clip` could previously halve it or lose it through rounding. Both the
+sum-of-lengths and cumulative-endpoint representations of the robot tip are
+recognized, without treating nearby interior points as tips. Moving-length
+queries and rotational scaling remain differentiable.
+
+The fixed-basis families and orders are static. Derivative assembly uses only the
+active components and their known widths, avoiding padded row/column loops.
+Using the basis-derivative kernels
+also avoids transposing the legacy polynomial evaluators' dynamically bounded
+loops, so reverse and second abscissa derivatives work for all six families.
+This cache derivative rule applies in both public derivative modes.
+
+The benchmark below compares `39547a56` with this follow-up: FP64, Legendre order 2
+in both bending components, six coordinates per segment, 1/4 segments, 5/9 Gauss
+points, 500 warmed synchronized calls, sequentially on core 0. `pose` closes over
+the tip abscissa; `pose_dynamic_s` passes it as a runtime input. Configuration JVPs,
+abscissa JVPs, and an interior query at `0.73 * model.length` are measured too.
+The older abscissa JVP is not an equality reference at the endpoint because its
+clipping convention was incorrect; independent derivative checks validate the
+new result.
+
+| Device | Segments | Gauss points/segment | Tip pose before → after (ms) | Speedup | Runtime-abscissa tip before → after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU | 1 | 5 | 0.01873 → 0.00999 | 1.88× | 0.01440 → 0.01454 |
+| CPU | 4 | 5 | 0.02615 → 0.02102 | 1.24× | 0.03449 → 0.03518 |
+| CPU | 1 | 9 | 0.01947 → 0.01083 | 1.80× | 0.01317 → 0.01526 |
+| CPU | 4 | 9 | 0.02927 → 0.02917 | 1.00× | 0.03776 → 0.03687 |
+| CUDA | 1 | 5 | 0.39851 → 0.09117 | 4.37× | 0.40726 → 0.13692 |
+| CUDA | 4 | 5 | 0.55550 → 0.24559 | 2.26× | 0.63411 → 0.34843 |
+| CUDA | 1 | 9 | 0.41920 → 0.10944 | 3.83× | 0.43083 → 0.16250 |
+| CUDA | 4 | 9 | 0.66226 → 0.32646 | 2.03× | 0.74954 → 0.44169 |
+
+Derivative products and the interior-query control, in milliseconds:
+
+| Device | Segments | Gauss points/segment | Configuration JVP before → after | Abscissa JVP before → after | Interior pose before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU | 1 | 5 | 0.02649 → 0.02526 | 0.01920 → 0.02409 | 0.01872 → 0.01893 |
+| CPU | 4 | 5 | 0.04993 → 0.04833 | 0.03275 → 0.03375 | 0.02166 → 0.02074 |
+| CPU | 1 | 9 | 0.02901 → 0.02757 | 0.02082 → 0.02165 | 0.01948 → 0.01973 |
+| CPU | 4 | 9 | 0.06037 → 0.05926 | 0.03719 → 0.03512 | 0.02588 → 0.02547 |
+| CUDA | 1 | 5 | 0.50556 → 0.16843 | 0.42739 → 0.11885 | 0.39826 → 0.39811 |
+| CUDA | 4 | 5 | 0.89148 → 0.54295 | 0.66413 → 0.34702 | 0.50354 → 0.53219 |
+| CUDA | 1 | 9 | 0.58687 → 0.21166 | 0.52516 → 0.12629 | 0.41861 → 0.41764 |
+| CUDA | 4 | 9 | 0.99937 → 0.67243 | 0.92237 → 0.52712 | 0.59783 → 0.55928 |
+
+CUDA tip poses improve by **2.03–4.37×**; configuration JVPs by **1.49–3.00×**.
+CPU constant-tip poses range from unchanged to **1.88× faster**. Runtime-abscissa
+CPU queries show no consistent gain: the one-segment/nine-point case is 16% slower
+(2.1 µs), while the other layouts vary by about ±2%. Corrected CPU abscissa JVPs
+range from 6% faster to 25% slower (4.9 µs in the smallest case); their old
+endpoint values were incorrect. Interior-query changes range from −6.5% to +5.7%
+on CUDA and −4.2% to +1.3% on CPU. These results support a cached-tip optimization,
+not a uniform speedup for every query.
+
+All **52 saved-output comparisons passed**, with maximum absolute difference
+`3.33e-16`. These compare old/new poses and configuration JVPs, plus final CPU/CUDA
+outputs for every query, including the corrected abscissa JVP.
+
+All **33 selected case/device checks passed**: 11 targeted CPU cases, the same
+11 on CUDA, nine existing kinematics regressions, and two zero-configuration
+derivative cases. Coverage includes all six fixed-basis families, both derivative
+modes, first/reverse/mixed/second derivatives, one-sided finite differences,
+heterogeneous quadrature, fixed/floating bases, and parameter updates. A runtime
+callback check confirms exact scalar tip queries bypass resampling while nearby
+interior queries still execute it. CUDA remains the compute device; the test's
+callback is hosted on CPU.
+
+[Raw cached-tip results](benchmarks/gvs-cached-tip.json) record settings, source
+revisions, compiler cost summaries, and output comparisons. Reproduce a run with:
+
+```bash
+JAX_PLATFORMS=cpu WARP_CACHE_PATH=/tmp/soromox-warp-bench taskset -c 0 \
+  python tools/benchmarks/benchmark_gvs_linear_interface.py /tmp/gvs-tip \
+  --canonical-material --profile --segments 1 4 --linear-order 2 \
+  --quadrature-points 9 --skip-derivatives \
+  --queries pose pose_dynamic_s pose_interior pose_q_jvp pose_s_jvp
+```
+
+Use `JAX_PLATFORMS=cuda` for CUDA and `PYTHONPATH` pointing to the older checkout's
+`src` for the baseline. Earlier optimization measurements are retained below;
+the fixed-basis tip-pose columns are refreshed by this follow-up.
 
 ## JAX motion preparation and tip-pose optimization
 
@@ -63,9 +162,13 @@ operation model; they are not hardware counters.
 
 ### Why the configuration-dependent tip pose appeared faster
 
-The measured operation is `forward_kinematics(q, model.length)`, which retains
-generic partial-cell handling. A pose query only evaluates strain values; it does
-not require the strain Jacobian, its rate, material projection, or a dynamics solve. Its cost therefore need not
+At that revision, `forward_kinematics(q, model.length)` still used generic
+partial-cell handling and resampling. The cached-tip follow-up above removes
+that resampling cost. **Both compared pose paths are value-only.** They evaluate
+strain values without requesting a strain Jacobian, its rate, material projection,
+or a dynamics solve. The fixed basis matrix is used to evaluate `B(s) @ q`;
+although it also equals the strain Jacobian, that does not add a derivative
+calculation to the pose query. Pose cost therefore need not
 follow the dynamics ranking. The original fixed-basis traversal additionally used
 a dynamically indexed segment scan and computed each cell exponential inside a
 serial loop. The general traversal specialized each segment and worked with active
@@ -77,11 +180,11 @@ The fixed route now specializes segment indices and the selected basis family,
 batches cached-basis cell exponentials, and scans only their matrix products.
 It retains cached bases, column ordering, and partial-cell resampling. The initial
 four-segment/nine-point check reduced the fixed tip query to 0.02878 ms, close to
-the sigmoid query's 0.02681 ms. The fixed Legendre evaluator still assembles the
+the sigmoid query's 0.02681 ms. Before the cached-tip follow-up, the fixed Legendre evaluator assembled the
 partial-cell basis using row,
 order, and polynomial-recurrence loops; sigmoid values use direct scalar shape
-formulas. Those costs and compiler overhead can leave the sigmoid value-only
-query faster. This does not imply cheaper dynamics or equal approximation accuracy.
+formulas. Those costs and compiler overhead could leave the sigmoid value-only
+query faster in that comparison. This does not imply cheaper dynamics or equal approximation accuracy.
 
 On accelerators, general value-only poses now also batch independent cell
 exponentials before composing their transforms. CPU retains its small serial-cell
@@ -117,12 +220,14 @@ Times below are milliseconds; ratios are relative to the fixed Legendre field.
 | Inertial terms, one state | 1.02141 | 1.34529 (1.32×) | 1.34910 (1.32×) | 2.15768 (2.11×) |
 | Inertial terms, batch 32 | 1.15421 | 1.38399 (1.20×) | 1.43198 (1.24×) | 2.38425 (2.07×) |
 | Full forward dynamics, one state | 1.15256 | 1.76793 (1.53×) | 1.68889 (1.47×) | 2.80794 (2.44×) |
-| Tip pose, one state | 0.66335 | 0.31809 (0.48×) | 0.31752 (0.48×) | 1.27761 (1.93×) |
+| Tip pose, one state | 0.32646 | 0.31809 (0.97×) | 0.31752 (0.97×) | 1.27761 (3.91×) |
 
 Against a fresh CUDA run of `b15e4c3e`, sigmoid preparation fell from 3.103 to
 0.492 ms, full forward dynamics from 4.349 to 1.768 ms, batched terms from 4.522
 to 1.384 ms, and tip pose from 0.846 to 0.318 ms. Fixed-basis forward dynamics
-changed from 1.145 to 1.153 ms; its tip pose improved from 1.138 to 0.663 ms.
+changed from 1.145 to 1.153 ms; its tip pose improved from 1.138 to 0.663 ms
+in that phase and to 0.326 ms with cached tip samples. The fixed tip entry
+above is refreshed; the other entries retain the prior optimized measurements.
 
 All 99 saved-output comparisons pass. Inertial terms differ by at most
 `3.30e-17` in absolute value and poses by `1.23e-15`. The largest relative
@@ -282,14 +387,16 @@ Includes material forces and acceleration solve; identical physical-material own
 
 ### JAX CPU tip pose, one state
 
-Pose at the backbone tip.
+Value-only pose at the backbone tip for every field. The fixed column uses the
+cached-tip follow-up; the other columns retain the prior optimized measurements.
+No strain derivatives are requested by either path.
 
 | Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 5 | 0.01837 | 0.00943 (0.51×) | 0.00960 (0.52×) | 0.01525 (0.83×) |
-| 4 | 5 | 0.02617 | 0.02095 (0.80×) | 0.02188 (0.84×) | 0.03508 (1.34×) |
-| 1 | 9 | 0.01876 | 0.01102 (0.59×) | 0.01093 (0.58×) | 0.01545 (0.82×) |
-| 4 | 9 | 0.03062 | 0.02693 (0.88×) | 0.02722 (0.89×) | 0.04579 (1.50×) |
+| 1 | 5 | 0.00999 | 0.00943 (0.94×) | 0.00960 (0.96×) | 0.01525 (1.53×) |
+| 4 | 5 | 0.02102 | 0.02095 (1.00×) | 0.02188 (1.04×) | 0.03508 (1.67×) |
+| 1 | 9 | 0.01083 | 0.01102 (1.02×) | 0.01093 (1.01×) | 0.01545 (1.43×) |
+| 4 | 9 | 0.02917 | 0.02693 (0.92×) | 0.02722 (0.93×) | 0.04579 (1.57×) |
 
 ### Diagnostic JAX GPU dynamics terms, one state
 
