@@ -52,6 +52,7 @@ from soromox.systems.components.inertia import (
 from soromox.systems.gvs import (
     _constitutive,
     _derivatives,
+    _sampling,
 )
 from soromox.systems.gvs import _dynamics as _gvs_dynamics
 from soromox.systems.gvs import _kinematics as general_kinematics
@@ -1716,6 +1717,10 @@ class GVS(SoftRobot):
                 lambda xx: dB_IMQ(xx, operand[1], operand[2], self.max_dof)
             )(operand[0]),
         ]
+        if isinstance(i_segment, int):
+            basis = self.structure.segments[i_segment].basis
+            if basis is not None:
+                return dB_branches[Basis.BASISTYPE_MAP[basis.type]]((X, Bdof, Bodr))
         return lax.switch(basistype_idx, dB_branches, (X, Bdof, Bodr))
 
     def _scaled_link_basis_pair(
@@ -2734,13 +2739,25 @@ class GVS(SoftRobot):
                     g_out (Array): Tip transform at `s` within this segment, shape (4, 4).
                 """
                 x = s_local / length_i
+                endpoint = self.segment_end_positions[i_segment + 1]
+                if i_segment == self.num_segments - 1:
+                    # The reduction used by length can differ from cumsum by an
+                    # ulp. Recognize both public representations of the tip.
+                    endpoint = jnp.where(s == self.length, self.length, endpoint)
+                at_tip = s == endpoint
+                last = self.structure.segments[i_segment].num_gauss_points
                 j = jnp.clip(
                     jnp.searchsorted(Xs_i, x) - 1,
                     0,
                     self.max_num_integration_points - 2,
                 )
+                j = jnp.where(at_tip, last, j)
                 H = Xs_i[j + 1] - Xs_i[j]
-                Hp = jnp.clip(x - Xs_i[j], 0.0, H)
+                # Endpoint-relative arithmetic keeps an exact tip at width H,
+                # even when subtracting cumulative lengths would round x past 1.
+                width = jnp.where(j == last, H + (s - endpoint) / length_i, x - Xs_i[j])
+                # Retain the interior one-sided derivative at either boundary.
+                Hp = jnp.where(width < 0, 0.0, jnp.where(width > H, H, width))
 
                 # compose complete cells up to j-1 without dynamic-length arange
                 def full_cell_masked(carry: Array, inputs) -> tuple[Array, None]:
@@ -2766,7 +2783,7 @@ class GVS(SoftRobot):
 
                 # enter the (partial) cell j
                 Xp = jnp.array([Xs_i[j] + self.Z1 * Hp, Xs_i[j] + self.Z2 * Hp])
-                Bp = self._eval_B_segment(i_segment, Xp)
+                Bp = _sampling.fixed_basis_at_cell_tip(self, i_segment, Xp, at_tip)
                 Bp_Z1 = Bp[0]
                 Bp_Z2 = Bp[1]
 

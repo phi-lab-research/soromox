@@ -24,6 +24,40 @@ class StrainMotion(NamedTuple):
     jacobian_rate: Array
 
 
+@eqx.filter_custom_jvp
+def fixed_basis_at_cell_tip(model, segment_index, points, at_tip):
+    """Reuse the last real cell's samples at an exact segment tip.
+
+    The cache supplies values only. Derivatives follow the sampled basis as the
+    abscissa moves, including mixed and higher derivatives at the endpoint.
+    """
+    last = model.structure.segments[segment_index].num_gauss_points
+    return jax.lax.cond(
+        at_tip,
+        lambda: jnp.stack(
+            (model.B_Z1[segment_index, last], model.B_Z2[segment_index, last])
+        ),
+        lambda: model._eval_B_segment(segment_index, points),
+    )
+
+
+@fixed_basis_at_cell_tip.def_jvp
+def _fixed_basis_at_cell_tip_jvp(primals, tangents):
+    model, segment_index, points, _ = primals
+    _, _, dpoints, _ = tangents
+    value = fixed_basis_at_cell_tip(*primals)
+    # Fixed-basis families/orders are static. Physical parameters enter through
+    # the sampling points or the angular scaling applied by the caller. Use the
+    # basis derivative kernels so reverse mode need not transpose the legacy
+    # value evaluators' dynamically bounded polynomial loops.
+    direction = (
+        jnp.zeros_like(value)
+        if dpoints is None
+        else model._eval_dB_segment(segment_index, points) * dpoints[:, None, None]
+    )
+    return value, direction
+
+
 def strain_motion_jvp(
     parameterization,
     reference,

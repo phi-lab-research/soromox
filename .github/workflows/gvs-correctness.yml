@@ -110,8 +110,9 @@ jobs:
           done
       - name: Shared JAX CUDA kinematics and derivatives
         env:
-          JAX_PLATFORMS: cuda
+          # CUDA remains the default; CPU hosts the cache-use debug callback.
+          JAX_PLATFORMS: cuda,cpu
         run: |
           python -c 'import jax; assert jax.devices()[0].platform == "gpu"'
           python -m pytest tests/systems/test_gvs.py -q \
-            -k 'mixed_chain_jacobians_rates_and_batches or fixed_basis_pose_queries or boundaries_scaling or lower_precision_coordinates'
+            -k 'mixed_chain_jacobians_rates_and_batches or fixed_basis_pose_queries or fixed_basis_tip or boundaries_scaling or lower_precision_coordinates'

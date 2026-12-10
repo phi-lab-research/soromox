@@ -324,6 +324,34 @@ for count in args.segments:
                 jax.jit(lambda q, m=model: _kinematics.pose(m, q, m.length)),
                 q,
             ),
+            pose_dynamic_s=(
+                jax.jit(lambda qs, m=model: m.forward_kinematics(qs[:-1], qs[-1])),
+                jnp.concatenate((q, jnp.atleast_1d(model.length))),
+            ),
+            pose_interior=(
+                jax.jit(lambda q, m=model: m.forward_kinematics(q, 0.73 * m.length)),
+                q,
+            ),
+            pose_q_jvp=(
+                jax.jit(
+                    lambda q, m=model: jax.jvp(
+                        lambda q: m.forward_kinematics(q, m.length),
+                        (q,),
+                        (jnp.ones_like(q) * 0.1,),
+                    )[1]
+                ),
+                q,
+            ),
+            pose_s_jvp=(
+                jax.jit(
+                    lambda q, m=model: jax.jvp(
+                        lambda s: m.forward_kinematics(q, s),
+                        (m.length,),
+                        (jnp.ones_like(m.length),),
+                    )[1]
+                ),
+                q,
+            ),
             elastic=(jax.jit(lambda q, m=model: m.elastic_force(q)), q),
             damping=(jax.jit(lambda q, m=model: m.damping_matrix(q)), q),
             terms=(

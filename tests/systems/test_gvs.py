@@ -3415,7 +3415,7 @@ def test_fixed_basis_pose_queries_match_general_integration(floating):
                     (q, s),
                     (
                         direction,
-                        jnp.where((s == 0) | (s == 0.3) | (s == 0.5), 0.0, 1.0),
+                        jnp.ones_like(s),
                     ),
                 )
             )
@@ -3425,6 +3425,135 @@ def test_fixed_basis_pose_queries_match_general_integration(floating):
     expected = evaluate(lambda q, s: _kinematics.pose(model, q, s))
     for a, b in zip(actual, expected, strict=True):
         assert_allclose(a, b, atol=2e-11, rtol=2e-9)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize(
+    "family", ["monomial", "legendre", "chebyshev", "fourier", "gaussian", "imq"]
+)
+def test_fixed_basis_tip_pose_derivatives(family):
+    """Cached values retain first, second, and mixed endpoint derivatives."""
+    model = _field_robot(
+        _field_segment(
+            FixedBasisStrainParameterization(
+                family=family,
+                components=("kappa_z", "kappa_y"),
+                order=2 if family == "legendre" else 1,
+            )
+        ),
+        scale_rotational_basis_by_length=True,
+    )
+    q = jnp.linspace(-0.08, 0.12, model.num_coordinates)
+    dq = jnp.linspace(0.03, -0.02, q.size)
+    s = model.length
+    cotangent = jnp.arange(16, dtype=q.dtype).reshape(4, 4) / 16
+
+    def products(pose, *, reference=False):
+        # Forward AD is also available for legacy polynomial value evaluators
+        # whose dynamically bounded loops cannot be transposed in reverse mode.
+        derivative = jax.jacfwd if reference else jax.grad
+
+        def loss(q, s):
+            return jnp.sum(cotangent * pose(q, s))
+
+        def evaluate(q, s):
+            value, direction = jax.jvp(pose, (q, s), (dq, jnp.array(0.37)))
+            gradient = derivative(loss, argnums=(0, 1))(q, s)
+            mixed = jax.jvp(
+                lambda s: derivative(loss)(q, s), (s,), (jnp.ones_like(s),)
+            )[1]
+            second = derivative(derivative(loss, argnums=1), argnums=1)(q, s)
+            return value, direction, gradient, mixed, second
+
+        return jax.jit(evaluate)(q, s)
+
+    for analytical in (False, True):
+        with custom_jvp_mode(analytical):
+            actual = products(lambda q, s: model.forward_kinematics(q, s))
+            expected = products(
+                lambda q, s: _kinematics.pose(model, q, s), reference=True
+            )
+        for a, b in zip(
+            jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+        ):
+            assert_allclose(a, b, atol=2e-10, rtol=2e-8)
+    # The endpoint derivative is the limit from inside the backbone, not zero
+    # or the half derivative produced by a symmetric clipping convention.
+    slope = jax.jit(jax.jacfwd(model.forward_kinematics, argnums=1))(q, s)
+    assert jnp.linalg.norm(slope) > 0.1
+    for h in (1e-4, 5e-5):
+        difference = (
+            3 * model.forward_kinematics(q, s)
+            - 4 * model.forward_kinematics(q, s - h)
+            + model.forward_kinematics(q, s - 2 * h)
+        ) / (2 * h)
+        assert_allclose(slope, difference, atol=3e-6, rtol=3e-5)
+    jax.clear_caches()
+
+
+def test_fixed_basis_tip_reuses_cached_samples(monkeypatch):
+    model = _field_robot(
+        *[
+            _field_segment(
+                FixedBasisStrainParameterization(components=("kappa_y",), order=2),
+                length=length,
+                points=5 + i,
+            )
+            for i, length in enumerate((0.1, 0.2, 0.3))
+        ]
+    )
+    q = jnp.linspace(-0.02, 0.04, model.num_coordinates)
+    calls = []
+    original = GVS._eval_B_segment
+
+    def sampled(self, index, points):
+        jax.debug.callback(lambda: calls.append(index), ordered=True)
+        return original(self, index, points)
+
+    monkeypatch.setattr(GVS, "_eval_B_segment", sampled)
+    query = jax.jit(lambda q, s: model.forward_kinematics(q, s))
+    for tip in (model.length, *model.segment_end_positions[1:]):
+        query(q, tip).block_until_ready()
+    jax.effects_barrier()
+    assert not calls
+    # A nearby interior query must still resample; this is an exact-tip check.
+    query(q, model.length - 1e-5).block_until_ready()
+    jax.effects_barrier()
+    assert len(calls) == 1
+    jax.clear_caches()
+
+
+def test_fixed_basis_tip_length_update_derivative():
+    model = _field_robot(
+        _field_segment(
+            FixedBasisStrainParameterization(components=("kappa_y",), order=2)
+        ),
+        _field_segment(
+            FixedBasisStrainParameterization(components=("kappa_z",), order=1),
+            length=0.2,
+            points=7,
+        ),
+        scale_rotational_basis_by_length=True,
+    )
+    q = jnp.linspace(-0.04, 0.07, model.num_coordinates)
+
+    def poses(lengths):
+        params = eqx.tree_at(
+            lambda p: tuple(seg.link.length for seg in p.segments),
+            model.params,
+            tuple(lengths),
+        )
+        current = model.with_params(params)
+        return (
+            current.forward_kinematics(q, current.length),
+            current._forward_kinematics_gauss(current._min_size_gathered(q))[-1, -1],
+        )
+
+    fn = jax.jit(lambda lengths: jax.jvp(poses, (lengths,), (jnp.array([0.2, -0.1]),)))
+    for lengths in (jnp.array([0.3, 0.2]), jnp.array([0.23, 0.37])):
+        values, directions = fn(lengths)
+        assert_allclose(values[0], values[1], atol=2e-12)
+        assert_allclose(directions[0], directions[1], atol=2e-11, rtol=2e-9)
     jax.clear_caches()
 
 
