@@ -14,6 +14,35 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
+### Changed
+
+### Performance
+
+### Deprecated
+
+### Breaking changes
+
+### Fixed
+
+### Documentation
+
+### Contributors
+
+## [0.7.0] - 2026-12-10
+
+This release adds analytical PCS and GVS dynamics derivatives, selectable
+inertia solvers, and faster recursive dynamics and model construction. It
+improves numerical accuracy for long chains and floating bases. Autodiff is now
+the default; migration notes are listed below. See the
+[full changes since v0.6.0](https://github.com/phi-lab-research/soromox/compare/v0.6.0...v0.7.0).
+
+### Added
+
+- PCS and GVS accept `inertia_solver="auto"`, `"dense"`, or `"spatial"`, and
+  `robot.with_inertia_solver(...)` creates a copy with a different selection.
+  Automatic selection uses spatial elimination for supported JAX models on CPU
+  and dense solves on accelerators; explicit spatial execution supports both
+  CPU and GPU. See [PR #279](https://github.com/phi-lab-research/soromox/pull/279).
 - Analytical PCS and GVS dynamics derivatives for fixed and floating bases,
   shared component force derivatives for standalone queries, matrices and
   directional rules including Euclidean routing, shared configuration-rate
@@ -25,6 +54,10 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Changed
 
+- Paper experiments, datasets, checkpoints, figures, and their tests now live in
+  [soromox-paper-experiments](https://github.com/phi-lab-research/soromox-paper-experiments),
+  including the sampling-based MPC case study contributed in
+  [PR #253](https://github.com/phi-lab-research/soromox/pull/253).
 - Consolidated derivative benchmarking in `benchmark_derivatives.py`, covering
   all soft-robot model families, kinematics, dynamics, and energies, with JVPs,
   VJPs, full Jacobians, and CPU/GPU device selection.
@@ -36,6 +69,20 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
+- GVS spatial elimination improves long-chain CPU dynamics and derivatives.
+  Against `4a758c2b`, a 32-segment fixed-base model with all six strains active
+  runs forward dynamics 1.85× faster and ordinary-AD rollout gradients 5.61×
+  faster (Intel Core Ultra 9 285K, one core, JAX 0.11.0, FP64, warmed calls;
+  gradients through eight Euler steps). Smaller cases can be slower. See
+  [PR #276](https://github.com/phi-lab-research/soromox/pull/276) for accuracy
+  checks, workload details, and timing limitations.
+- Compact PCS motion preparation reduces repeated SE(3) calculations in forward
+  dynamics and derivatives. Against `fa31f0b`, the 32-segment fixed-base CPU
+  reverse Jacobian falls from 972.0 to 303.5 ms and compiler-estimated temporary
+  storage from 1.16 to 0.33 GB (Intel Core Ultra 9 285K, JAX 0.11.0, FP64,
+  ordinary AD, all six strains active, five Gauss points, warmed calls).
+  Some derivative queries are slower; see
+  [PR #279](https://github.com/phi-lab-research/soromox/pull/279).
 - Eager validation of links, materials, pneumatic chambers, helicoidal
   backbones, tendon routing, friction and poses uses host array checks to avoid
   small JAX compilations. Input dtypes follow JAX's normalization policy, and
@@ -72,10 +119,12 @@ Describe the delta from the last release, not intermediate development changes.
   Kinetic-energy values and velocity derivatives share the
   efficient `inertia_matrix` computation for PCS, PlanarPCS, and GVS.
 
-### Deprecated
-
 ### Breaking changes
 
+- Removed the `paper_results` installation extra and `paper-benchmarks`
+  dependency group. Use the environment and reproduction instructions in
+  [soromox-paper-experiments](https://github.com/phi-lab-research/soromox-paper-experiments)
+  for paper workflows; their former scripts and data paths have moved there.
 - Autodiff is now the default for ordinary JAX transformations of system methods.
   Enable optional analytical rules with `custom_jvp_mode(True)`
   or `set_custom_jvp_enabled(True)` before tracing. Existing compiled functions
@@ -83,6 +132,18 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Fixed
 
+- Spatial inertia elimination reduces amplified roundoff in long, fully active
+  PCS and GVS chains. Floating-base PCS solves use body coordinates internally
+  to correct sensitive quaternion gradients and Hessian-vector products while
+  preserving world-frame acceleration outputs. See
+  [PR #276](https://github.com/phi-lab-research/soromox/pull/276) and
+  [PR #279](https://github.com/phi-lab-research/soromox/pull/279).
+- GPU inertia solves apply scale equilibration to improve numerical stability
+  ([PR #264](https://github.com/phi-lab-research/soromox/pull/264)).
+- Cached Open3D wheels use portable CPU dispatch; Windows builds install the
+  required shader compiler and report native build failures
+  ([PR #259](https://github.com/phi-lab-research/soromox/pull/259),
+  [PR #260](https://github.com/phi-lab-research/soromox/pull/260)).
 - Disabling custom derivatives also bypasses optional analytical kinematics rules
   in shared execution adapters.
 
@@ -96,6 +157,13 @@ Describe the delta from the last release, not intermediate development changes.
   support tables, and examples covering kinematics, dynamics, and energy.
 
 ### Contributors
+
+- Thanks to [@mohammedtarnini](https://github.com/mohammedtarnini) for contributing
+  analytical dynamics derivatives in
+  [PR #273](https://github.com/phi-lab-research/soromox/pull/273).
+- Thanks to [@Johannap1](https://github.com/Johannap1) for the sampling-based MPC
+  case study in [PR #253](https://github.com/phi-lab-research/soromox/pull/253),
+  now maintained in the paper experiments repository.
 
 ## [0.6.0] - 2026-11-10
 
