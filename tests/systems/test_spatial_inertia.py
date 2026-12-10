@@ -318,3 +318,131 @@ def test_partial_sectional_overrides_preserve_geometry_density_updates(family):
         rtol=1e-10,
         atol=1e-12,
     )
+
+
+@pytest.mark.parametrize("floating", [False, True])
+@pytest.mark.parametrize("scale", [0.0, 1e-8, 0.05])
+def test_compact_pcs_motion_preparation_preserves_second_derivatives(floating, scale):
+    """Compare fused cell operators with the general motion-subspace calculation."""
+    from soromox import custom_jvp_mode
+    from soromox.systems import _inertia_derivatives
+    from soromox.systems.pcs import _spatial
+
+    model = make_model("pcs", floating)
+    q = jnp.full(model.num_internal_dofs, scale)
+    if floating:
+        # Include a non-unit stored quaternion to test normalization derivatives.
+        q = jnp.concatenate((jnp.array([0.2, -0.3, 0.1, 2.0, 0.0, 0.0, 0.0]), q))
+    velocity = jnp.linspace(-0.03, 0.04, model.num_velocities)
+    direction = (jnp.linspace(0.01, -0.02, q.size), jnp.ones_like(velocity) * 0.03)
+
+    def fused(configuration, speed):
+        nodes, initial = _spatial.prepare(model, configuration, speed)
+        return (
+            nodes.inverse_adjoints,
+            nodes.subspaces,
+            nodes.velocities,
+            nodes.biases,
+            initial,
+        )
+
+    def general(configuration, speed):
+        operators, _, _ = model._inertial_derivative_nodes(
+            configuration, speed, jnp.zeros_like(speed)
+        )
+        motion, base, _ = _inertia_derivatives.root_state(
+            model,
+            configuration,
+            speed,
+            jnp.zeros_like(speed),
+            jnp.zeros((configuration.size, 1)),
+            jnp.zeros((speed.size, 1)),
+        )
+        base_j = jnp.zeros((6, speed.size), dtype=configuration.dtype)
+        if floating:
+            base_j = base_j.at[:, :6].set(base)
+        return (
+            operators[0],
+            operators[0] @ operators[1],
+            jnp.einsum("nij,nj->ni", operators[0], operators[10]),
+            jnp.einsum("nij,nj->ni", operators[0], operators[11]),
+            (base_j, *motion[:3]),
+        )
+
+    def evaluate(fn):
+        def first(configuration, speed):
+            return jax.jvp(fn, (configuration, speed), direction)[1]
+
+        return (
+            fn(q, velocity),
+            first(q, velocity),
+            jax.jvp(first, (q, velocity), direction)[1],
+        )
+
+    with custom_jvp_mode(False):
+        actual = jax.jit(lambda: evaluate(fused))()
+        expected = jax.jit(lambda: evaluate(general))()
+    for got, want in zip(
+        jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+    ):
+        assert_allclose(got, want, rtol=1e-7, atol=2e-8)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("analytical", [False, True])
+def test_floating_pcs_squared_loss_hessian_matches_high_precision(analytical):
+    """Protect sensitive quaternion derivatives from world-frame solve cancellation.
+
+    References use 75-digit arithmetic, independent Taylor-exponential body
+    Jacobian quadrature, and a dense solve. Quaternion gradients use complex
+    steps; Hessian-vector entries use fourth-order differences of those gradients.
+    Reducing the difference step from 1e-4 to 1e-5 changes entries by under 6e-10.
+    The largest full Hessian-vector entry is about 9e13; the quaternion entries
+    below are much smaller and must satisfy the original componentwise tolerance.
+    """
+    from soromox import custom_jvp_mode
+
+    model = make_model("pcs", True).with_dynamics_solver("spatial")
+    q = model.normalize_configuration(
+        jnp.concatenate(
+            (
+                jnp.array([0.1, -0.15, 0.05, 1.0, 0.02, -0.03, 0.04]),
+                jnp.linspace(-0.12, 0.16, model.num_internal_dofs),
+            )
+        )
+    )
+    velocity = jnp.linspace(0.07, -0.11, model.num_velocities)
+    state = model.pack_state(q, velocity)
+    control = jnp.linspace(0.001, 0.002, model.num_actuators)
+    direction = jnp.sin(jnp.arange(state.size))
+    direction = direction / jnp.linalg.norm(direction)
+    gradient_reference = jnp.array(
+        [
+            -318565.12696433122,
+            283511.02278944484,
+            33383.58709685654,
+            72713.99226055878,
+        ]
+    )
+    hvp_reference = jnp.array(
+        [
+            -298674.92879674716,
+            -449393.60968239291,
+            288922.56335642975,
+            -118110.09117097552,
+        ]
+    )
+
+    def loss(value):
+        return jnp.sum(
+            model.forward_dynamics(0.0, value, (control,), backend="jax") ** 2
+        )
+
+    jax.clear_caches()
+    with custom_jvp_mode(analytical):
+        gradient, hvp = jax.jit(
+            lambda value: jax.jvp(jax.grad(loss), (value,), (direction,))
+        )(state)
+    assert_allclose(gradient[:4], gradient_reference, rtol=1e-7, atol=2e-5)
+    assert_allclose(hvp[:4], hvp_reference, rtol=1e-7, atol=2e-5)
+    jax.clear_caches()
