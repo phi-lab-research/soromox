@@ -106,7 +106,24 @@ def link_pose(model, index, q_link, x, *, linearize=False):
     initial = jnp.eye(4, dtype=q_link.dtype)
     if linearize:
         initial = initial, jnp.zeros((6, q_link.size), dtype=q_link.dtype)
-    return jax.lax.scan(advance, initial, (nodes[:-1], widths))[0]
+
+    def serial(carry):
+        return jax.lax.scan(advance, carry, (nodes[:-1], widths))[0]
+
+    if linearize:
+        return serial(initial)
+
+    def batched(carry):
+        # Each advance from the identity gives one independent relative pose.
+        # Batch the expensive exponentials; only their product is sequential.
+        steps = jax.vmap(lambda start, width: advance(carry, (start, width))[0])(
+            nodes[:-1], widths
+        )
+        return jax.lax.scan(lambda pose, step: (pose @ step, None), carry, steps)[0]
+
+    # Small serial cells are cheap on CPU. On accelerators, placing their
+    # exponentials inside the scan incurs repeated device-kernel launches.
+    return jax.lax.platform_dependent(initial, cpu=serial, default=batched)
 
 
 def pose(model, q, s, *, linearize=False):

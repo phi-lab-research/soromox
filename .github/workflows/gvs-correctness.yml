@@ -93,7 +93,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install -e '.[test]'
+      - run: python -m pip install -e '.[test,cuda13]'
       - name: Require a CUDA device (no silently skipped GPU validation)
         run: python -c 'import warp as wp; wp.init(); assert wp.is_cuda_available()'
       - name: Shared native CPU and CUDA validation
@@ -108,3 +108,10 @@ jobs:
           for case in "${cases[@]}"; do
             python -m pytest -q "$case"
           done
+      - name: Shared JAX CUDA kinematics and derivatives
+        env:
+          JAX_PLATFORMS: cuda
+        run: |
+          python -c 'import jax; assert jax.devices()[0].platform == "gpu"'
+          python -m pytest tests/systems/test_gvs.py -q \
+            -k 'mixed_chain_jacobians_rates_and_batches or fixed_basis_pose_queries or boundaries_scaling or lower_precision_coordinates'
