@@ -1,7 +1,7 @@
 # GVS strain parameterization benchmarks
 
-Initial measurements were taken on 2026-12-09; the current analytical-motion sweep
-is recorded below for 2026-12-10. The
+Initial measurements were taken on 2026-12-09; the current analytical-motion
+and shared CUDA sweeps are recorded below for 2026-12-10. The
 baseline is `origin/main` at `d87f35feb43e60f24649bb41cbfb15fc7678ff86`.
 The [raw results](benchmarks/gvs-strain-parameterizations.json) include every query,
 compiler cost summaries (FLOPs, transcendental operations, and bytes accessed),
@@ -33,12 +33,93 @@ preliminary GPU latency runs. The benchmark script is
   comparison below additionally measures nine points. These are small representative layouts;
   the measurements do not establish a bound for all model sizes or quadrature choices.
 
+## Shared CUDA cell preparation (2026-12-10)
+
+Source: `f81d820e`. [Raw measurements and controls](benchmarks/gvs-cuda-cell-reuse.json).
+
+Configuration-dependent ordinary CUDA dynamics now prepares four cells per block,
+then projects each cell's columns with eight lanes. Preparation includes strain
+samples, their first and second time derivatives, and the SE(3) cell state.
+A collective register-to-shared-memory copy makes these values available to the
+column lanes. Each lane then evaluates and projects its strain Jacobian column.
+Columns beyond eight use a strided loop. The final partial block
+participates in the collective copy without accessing invalid cells.
+
+The cache lives within one kernel launch. There are no extra kernel launches,
+heap allocations, retained state buffers, or host reads. CPU and fixed-basis
+kernels are unchanged. Recorded differentiation keeps its existing column-parallel
+execution and calls the same preparation and projection formulas.
+
+The benchmark runner can time cell kernels separately and compare the retained
+kernel against the per-column preparation reference. Each CUDA graph contains
+20 evaluations; 500 replays per strategy are interleaved, reversing strategy order
+on alternating repetitions. Final mechanical terms are checked against JAX, and
+all five cell outputs are checked across strategies. These are native cell/chain
+measurements, excluding state gathering, material forces, the acceleration solve,
+and JAX dispatch. They do not measure end-to-end forward dynamics.
+
+For four segments, nine Gauss points per segment, six coordinates per segment,
+and batch size 32, the measurements are below (milliseconds):
+
+| Parameterization | Cell kernel, repeated → shared | Cell/chain, repeated → shared |
+| --- | ---: | ---: |
+| Sigmoid | 0.11036 → 0.05629 (-49.0%) | 0.36156 → 0.30751 (-14.9%) |
+| Gaussian | 0.09132 → 0.04754 (-47.9%) | 0.34251 → 0.29866 (-12.8%) |
+| Mixed | 0.12095 → 0.06505 (-46.2%) | 0.37256 → 0.31670 (-15.0%) |
+
+Single-segment, single-state cell/chain times change by −1.4% to +0.3%. At four
+segments, nine points, and batch 128, the gain is only 0.5–0.7%; at five points
+and the same batch size it is 10.7–13.1%. The largest measured regression across
+the configuration-dependent sweep is 0.3%.
+
+The exploratory layout sweep tested 4/8/16/32 cells per block with four or eight
+column lanes. Four cells with eight lanes performed best or close to best in the
+1- and 32-state measurements. Four lanes improved the largest exploratory case
+but increased time at smaller batches; the retained implementation uses one
+layout. CUDA resource inspection reports 255 registers and 480 local-memory bytes
+per thread for the shared kernel, compared with 236 registers and 64 bytes for
+the column reference. Reducing this resource use remains an optimization target.
+
+The fresh fixed-basis control against `a0861c80` changes native cell/chain time by
+less than 0.1% across both segment counts and all three batch sizes. Its saved
+outputs are bitwise identical. The fixed kernels also retain their original
+compiled module identities.
+
+### Current matched native CUDA comparison, batch 32
+
+All rows use six coordinates per segment and the same geometry, physical material,
+precision, segment count, and quadrature count. Parentheses are ratios to fixed
+Legendre; matching dimensions does not imply equal strain or approximation error.
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 5 | 0.08466 | 0.09740 (1.15×) | 0.08897 (1.05×) | 0.10688 (1.26×) |
+| 4 | 5 | 0.19281 | 0.20539 (1.07×) | 0.19644 (1.02×) | 0.21435 (1.11×) |
+| 1 | 9 | 0.11374 | 0.12614 (1.11×) | 0.11784 (1.04×) | 0.13474 (1.18×) |
+| 4 | 9 | 0.29514 | 0.30751 (1.04×) | 0.29866 (1.01×) | 0.31670 (1.07×) |
+
+Reproduce the paired CUDA measurements with:
+
+```bash
+JAX_PLATFORMS=cuda WARP_CACHE_PATH=/tmp/soromox-warp-bench taskset -c 0 \
+  python tools/benchmarks/benchmark_gvs_linear_interface.py /tmp/gvs-cuda-sigmoid \
+  --canonical-material --warp --strain sigmoid --linear-order 2 \
+  --quadrature-points 9 --segments 1 4 --repetitions 500 --skip-derivatives \
+  --queries jax_terms --native-graph --native-cell-profile \
+  --native-column-reference --native-batch-sizes 1 32 128
+```
+
+Repeat for `linear`, `gaussian`, and `mixed`, and with five Gauss points. Fixed
+Legendre order 2 and the other fields all have six coordinates per segment.
+The fixed-basis reference control launches the same unchanged fixed kernel.
+
 ## Analytical strain motion and shared cell preparation (2026-12-10)
 
 Source: `521b9499`. [Raw measurements and numerical comparisons](benchmarks/gvs-analytical-motion.json)
 record the baseline source, optimized source fingerprints, inputs, environment,
-compiler estimates, and supplemental CUDA controls. All current tables below were
-measured from the retained implementation. This sweep uses **nine Gauss points per
+compiler estimates, and supplemental CUDA controls. The CPU and JAX tables below were
+measured from this implementation; the CUDA sharing section above records newer
+native CUDA measurements. This sweep uses **nine Gauss points per
 segment**; older five-point measurements remain archived in subsequent sections.
 
 Configuration-dependent built-in dynamics uses explicit strain Jacobians, velocities,
@@ -119,12 +200,10 @@ table; native graph timings are not an end-to-end backend speedup comparison.
 | 1 | 9 | 0.48591 | 0.76630 (1.58×) | 0.75099 (1.55×) | 0.76321 (1.57×) |
 | 4 | 9 | 2.24668 | 3.34128 (1.49×) | 3.25017 (1.45×) | 3.33954 (1.49×) |
 
-### Native Warp CUDA cell/chain, batch 32
+### Native Warp CUDA cell/chain
 
-| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 9 | 0.11336 | 0.18044 (1.59×) | 0.16145 (1.42×) | 0.19148 (1.69×) |
-| 4 | 9 | 0.29581 | 0.36125 (1.22×) | 0.34202 (1.16×) | 0.37192 (1.26×) |
+The current matched CUDA measurements are in the
+[shared preparation section above](#shared-cuda-cell-preparation-2026-12-10).
 
 ### JAX CUDA, four segments and nine Gauss points
 
@@ -142,8 +221,9 @@ Two additional pairs with identical single-query commands measured baseline
 0.34453/0.33535 ms and optimized 0.41291/0.33385 ms. The apparent increase did not
 reproduce consistently. All raw runs are retained; small JAX CUDA timing changes
 should not be interpreted as isolated arithmetic speedups/regressions. The native
-CUDA graph measurements are stable and configuration-dependent graph times remain
-within 0.4% of their baseline values.
+CUDA graph measurements are more stable. In the archived analytical-motion
+sweep, configuration-dependent graph times stayed within 0.4% of their baseline
+values; current CUDA sharing results are reported above.
 
 Reproduce a current CPU row with:
 

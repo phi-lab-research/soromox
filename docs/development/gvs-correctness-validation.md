@@ -4,6 +4,40 @@ Configuration-dependent strain parameterizations use the shared GVS system,
 derivative, and native Warp tests. This report records the additional validation
 for PR #280. It complements the [performance report](gvs-strain-benchmarks.md).
 
+## Shared CUDA preparation validation
+
+The CUDA preparation change at `f81d820e` passed **32 selected case/device checks**: 10 CPU
+and 22 CUDA. Nine CUDA edge-case checks were also repeated successfully with
+Warp 1.16.0, the declared minimum version; the main run used Warp 1.17.0.
+
+| Coverage | CPU | CUDA |
+| --- | ---: | ---: |
+| Native dynamics and recorded gradients | 10 | 10 |
+| Shared cell preparation, wide/padded columns, partial blocks, graph replay | 0 | 9 |
+| Public batched mechanics and analytical derivative routing against JAX | 0 | 3 |
+
+All checks live in `tests/execution/warp/test_gvs.py`. The cooperative-cell cases
+cover sigmoid, Gaussian, and mixed fields, batches of 1/3/17 different states,
+active columns beyond lane seven, and partially occupied final blocks. Outputs
+are initialized with NaNs before each replay. Updated configuration, velocity,
+and field weights must match the per-column reference for all five cell outputs
+at `rtol=3e-11, atol=3e-12`. Zero velocity must give exactly zero velocity and
+acceleration-bias outputs.
+
+The public CUDA cases compare batches of different states with JAX, including
+zero velocity, and retain analytical directional-derivative checks. Native
+recordings are tested with fixed/floating bases, diagonal/full sectional inertia,
+two retained evaluations, random cotangents, JAX gradients, and finite differences.
+Recorded execution retains its existing kernel; it shares the preparation and
+projection formulas with the cooperative kernel.
+
+The timing sweep additionally checks every measured model/batch against JAX and
+compares the five cell outputs between CUDA strategies. Fixed-basis kernels and
+all pre-existing cell functions have unchanged syntax trees; only the host launch
+selection changes. The cooperative kernel compiles independently, preserving the
+existing fixed-basis and CPU modules. The opt-in GPU workflow now includes the
+cooperative-cell tests and public CUDA routing cases.
+
 ## Analytical strain motion and shared cell preparation
 
 The implementation at `521b9499` passed **76 distinct local case/device selections**
