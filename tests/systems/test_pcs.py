@@ -2776,18 +2776,14 @@ def test_acceleration_only_inverse_dynamics_skips_state_actions(
     )
 
 
-def test_velocity_only_terms_skip_configuration_recurrence(
-    derivative_case, monkeypatch
-):
+def test_velocity_only_terms_use_analytical_recurrence(derivative_case, monkeypatch):
     model, inputs = derivative_case
     q, qd = jnp.split(inputs.y, 2)
 
     def forbidden(*args, **kwargs):
-        raise AssertionError("inactive configuration recurrence evaluated")
+        raise AssertionError("supported velocity direction fell back to autodiff")
 
-    monkeypatch.setattr(
-        type(model), "_dynamics_terms_with_state_pushforward", forbidden
-    )
+    monkeypatch.setattr(_derivatives._dynamics, "ad_terms_jvp", forbidden)
     actual = jax.jvp(
         lambda qd: model.dynamics_terms(q, qd), (qd,), (jnp.ones_like(qd),)
     )
@@ -2795,6 +2791,9 @@ def test_velocity_only_terms_skip_configuration_recurrence(
         lambda qd: model._assemble_dynamics_terms(q, qd), (qd,), (jnp.ones_like(qd),)
     )
     _assert_derivative_tree(actual, expected)
+    # Mass and gravity do not depend on generalized velocity.
+    assert_allclose(actual[1][0], jnp.zeros_like(actual[1][0]), atol=ATOL)
+    assert_allclose(actual[1][2], jnp.zeros_like(actual[1][2]), atol=ATOL)
 
 
 @pytest.mark.parametrize("implicit", [False, True])
@@ -2842,8 +2841,12 @@ class NonlinearEffort(EffortModel):
         return control**2 + coordinate + velocity**2
 
 
-def test_custom_effort_uses_local_fallback(derivative_case, monkeypatch):
+@pytest.mark.parametrize("inertia_solver", ["dense", "spatial"])
+def test_custom_effort_uses_local_fallback(
+    derivative_case, monkeypatch, inertia_solver
+):
     model, inputs = derivative_case
+    model = model.with_inertia_solver(inertia_solver)
     model = eqx.tree_at(
         lambda m: m.actuators[0]._effort_model, model, NonlinearEffort()
     )
@@ -2851,7 +2854,7 @@ def test_custom_effort_uses_local_fallback(derivative_case, monkeypatch):
     assert model._supports_analytical_dynamics()
     calls = []
     owner = _derivatives._inertia_derivatives
-    state_action = "inertial_state_directions"
+    state_action = "dynamics_pushforward"
     original = getattr(owner, state_action)
 
     def observed(*args, **kwargs):
