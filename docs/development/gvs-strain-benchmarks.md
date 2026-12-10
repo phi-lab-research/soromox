@@ -33,6 +33,139 @@ preliminary GPU latency runs. The benchmark script is
   comparison below additionally measures nine points. These are small representative layouts;
   the measurements do not establish a bound for all model sizes or quadrature choices.
 
+## JAX CPU cell and material projection (2026-12-10)
+
+The remaining CPU cost came from repeated segment-level execution of the same
+SE(3) cell algebra, constructing a full tangent-rate matrix to use only one
+matrix-vector product, and separately integrating elastic force and a damping
+matrix during forward dynamics. Three changes address these costs:
+
+- Segment-specific strain sampling still uses each field's analytical formulas.
+  Magnus operators are then placed in the common coordinate layout, padded, and
+  passed through one batched cell-motion calculation. Velocity columns use the
+  same permutation as the motion subspace, including fixed-basis children with
+  noncanonical public component order.
+- General cell bias evaluates `D T(omega)[omega_rate] @ omega_rate` directly with
+  sparse Lie-bracket actions. It uses the existing stable polynomial coefficients
+  and tangent threshold. The transform keeps its separate exponential threshold.
+  No runtime AD transform is needed for built-in parameterizations.
+- Ordinary general JAX dynamics integrates
+  `G.T @ (Sigma @ (strain - reference) + Upsilon @ (G @ qd_link))` in one material
+  pass. It avoids constructing a generalized material damping matrix when only
+  its action is needed. Public elastic/damping operators, attached passive
+  elements, native Warp dispatch, and subclass overrides retain their contracts.
+
+The fixed-basis cached path is unchanged. Analytical state rules retain their
+independent full-operator reference, which is checked against the new primal.
+Custom JAX fields retain their documented local differentiation fallback.
+
+For four sigmoid segments, XLA's single-state forward-dynamics estimate drops
+from 260,318 to 183,279 FLOPs (29.6%) and from 1,583,318 to 1,250,878 bytes accessed
+(21.0%). Transcendental evaluations remain 1,169. These are compiler estimates,
+not measured hardware counters. Local preparation falls from 186,432 to 148,245
+estimated FLOPs. The raw results include single-change ablations and the combined
+implementation, along with unchanged fixed-basis controls.
+
+All comparisons use nine Gauss points and six coordinates per segment. The
+current CPU tables report the median of three independent process medians,
+500 synchronized warm evaluations per process; per-process extrema are retained
+in the raw data. Batch latency covers all 32 states. The matched fields share
+geometry, material, dimensions, and requested outputs; their configurations and
+strain profiles differ.
+
+Source: `ee0e46e3bc48571e8e47d6d54bb27b7ca57d7b75`. [Raw results and reproduction metadata](benchmarks/gvs-jax-cpu-cell-material.json) include all process medians, compiler costs, configurations, source digests, output comparisons, and test selections.
+
+### Current JAX CPU forward dynamics, one state
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.04034 | 0.04242 (1.05×) | 0.04337 (1.08×) | 0.04793 (1.19×) |
+| 4 | 9 | 0.11050 | 0.11968 (1.08×) | 0.11837 (1.07×) | 0.13438 (1.22×) |
+
+### Current JAX CPU forward dynamics, batch 32
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.50602 | 0.49742 (0.98×) | 0.69150 (1.37×) | 0.50583 (1.00×) |
+| 4 | 9 | 2.41901 | 2.27959 (0.94×) | 2.27519 (0.94×) | 2.28973 (0.95×) |
+
+### Current JAX CPU inertial terms, batch 32
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.36441 | 0.32522 (0.89×) | 0.32568 (0.89×) | 0.32831 (0.90×) |
+| 4 | 9 | 1.84831 | 3.03881 (1.64×) | 1.61049 (0.87×) | 1.63240 (0.88×) |
+
+### Current JAX CPU tip pose, one state
+
+| Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 9 | 0.00850 | 0.01151 (1.35×) | 0.01101 (1.30×) | 0.01560 (1.83×) |
+| 4 | 9 | 0.02920 | 0.02659 (0.91×) | 0.02671 (0.91×) | 0.04559 (1.56×) |
+
+### Repeated-process variability
+
+The following are min–max ranges across the same three current-code processes, in milliseconds. Inertial-only batch latency is particularly variable despite identical compiler FLOP counts. These measurements do not establish a stable speedup for every inertial-only query.
+
+| Field | Segments | Forward dynamics | Inertial terms, batch 32 | Forward dynamics, batch 32 |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed Legendre | 1 | 0.03959–0.04071 | 0.35670–0.53671 | 0.50489–0.51081 |
+| Fixed Legendre | 4 | 0.10950–0.11090 | 1.84811–1.85008 | 2.41325–2.42704 |
+| Sigmoid | 1 | 0.04185–0.04331 | 0.32481–0.32571 | 0.49733–0.50102 |
+| Sigmoid | 4 | 0.11925–0.12015 | 3.02899–3.04594 | 2.27873–2.28432 |
+| Gaussian | 1 | 0.04314–0.04352 | 0.32535–0.32788 | 0.49783–0.69293 |
+| Gaussian | 4 | 0.11824–0.11872 | 1.60824–1.61768 | 2.27318–2.28092 |
+| Mixed | 1 | 0.04722–0.04836 | 0.32831–0.33011 | 0.50556–0.51040 |
+| Mixed | 4 | 0.13329–0.13489 | 1.62698–1.63306 | 2.28333–2.29043 |
+
+The four-segment sigmoid inertial-only query is a remaining limitation: the
+regular sweep measures **3.04 ms**, slower than the frozen reference's **1.91–1.92
+ms**. An unmodified absolute-path invocation measures **1.61 ms**, while the same
+script invoked relatively measures **3.05 ms**. Collecting compiler diagnostics
+also changes this latency; varying identical input allocations did not explain
+it. The precise compiler/runtime cause remains unresolved. The table retains the
+regular-sweep result instead of selecting the faster diagnostic result. The
+forward-dynamics gain remains stable in both invocation controls.
+
+The raw artifact retains these controls and their output comparisons. Individual
+fixed-basis batch and pose queries also vary between processes despite unchanged
+code. This limits conclusions from isolated microbenchmarks; it does not erase
+the measured slowdown above.
+
+### Four-segment forward-dynamics controls
+
+This development-only comparison uses the frozen pre-optimization source at `0c73b7c5` and the current three-process median. The PR description reports current fixed-versus-dependent comparisons instead.
+
+| Field | Before (ms) | Current (ms) | Change |
+| --- | ---: | ---: | ---: |
+| Fixed Legendre | 0.10951 | 0.11050 | +0.9% |
+| Sigmoid | 0.16495 | 0.11968 | -27.4% |
+| Gaussian | 0.16426 | 0.11837 | -27.9% |
+| Mixed | 0.18916 | 0.13438 | -29.0% |
+
+### Current JAX CUDA controls
+
+Four segments, nine points per segment, and six coordinates per segment; one process and 500 synchronized warm evaluations per query. GPU access is asserted explicitly. These include launch and synchronization overhead and retain the previously documented process-to-process latency variability. Native Warp kernels and their existing measurements are unchanged.
+
+| Operation | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| --- | ---: | ---: | ---: | ---: |
+| Inertial terms, one state | 1.00710 | 1.08841 (1.08×) | 1.09920 (1.09×) | 1.84370 (1.83×) |
+| Inertial terms, batch 32 | 1.14683 | 1.25284 (1.09×) | 1.14517 (1.00×) | 1.91931 (1.67×) |
+| Forward dynamics, one state | 1.15548 | 1.47115 (1.27×) | 1.56932 (1.36×) | 2.56778 (2.22×) |
+| Tip pose, one state | 0.29723 | 0.31520 (1.06×) | 0.31833 (1.07×) | 1.18733 (3.99×) |
+
+All 398 saved-array comparisons passed at `rtol=3e-8, atol=3e-9`; fixed-basis CPU arrays are bitwise identical to the frozen source. The [correctness report](gvs-correctness-validation.md#jax-cell-and-material-projection) records independent references and CPU/CUDA derivatives.
+
+
+The mixed model has a mass-matrix condition number of `1.51e10`. Its CPU/CUDA
+acceleration difference is `3.7e-8` relative and predates this optimization:
+current and frozen CUDA accelerations are bitwise identical. Both solve backward
+errors are below `6e-18`. That CUDA solve is therefore validated against the
+frozen CUDA output at the original `rtol=3e-8, atol=3e-9`, while other current CUDA
+outputs are compared against current CPU outputs at the same tolerances. CPU
+optimization and diagnostic outputs use the frozen CPU reference. No comparison
+tolerance was loosened.
+
 ## CUDA strain derivative reuse (2026-12-10)
 
 Cell-column projection still reevaluated strain profiles independently for each
@@ -412,7 +545,7 @@ The [correctness report](gvs-correctness-validation.md#analytical-strain-motion-
 records 76 shared CPU/CUDA case/device checks, including independent references,
 physical identities, output gradients, and recorded native differentiation.
 
-### Current comparisons at matching dimensions
+### Matched comparisons at `521b9499`
 
 Every row has identical segment and quadrature counts, six coordinates per segment,
 geometry, physical material, precision, and batch size. Fixed Legendre uses order 2

@@ -4,9 +4,44 @@ Configuration-dependent strain parameterizations use the shared GVS system,
 derivative, and native Warp tests. This report records the additional validation
 for PR #280. It complements the [performance report](gvs-strain-benchmarks.md).
 
+## JAX cell and material projection
+
+The JAX cell batching, contracted tangent-rate action, and combined material
+projection passed **81 selected case/device checks: 50 CPU and 31 CUDA** in the
+existing shared tests. CUDA runs assert a GPU device explicitly. An initial
+sandbox run could not access CUDA and fell back to CPU; it is excluded from
+these counts. Float32 matrix references use highest matmul precision to avoid
+TF32 rounding; this changes only reference evaluation in the test.
+
+- 15 CPU SE(3) cases and 10 CUDA cases cover float32/float64 rate actions at zero,
+  small rotations, and both sides of the float64 tangent threshold. Independent
+  exponential series check the values; full matrix actions and AD check forward
+  and reverse derivatives. The ten new CPU cases were rerun after selecting
+  reference precision.
+- 22 CPU and 7 CUDA mechanics cases include independent NumPy/SciPy continuum
+  integrals (CPU), physical identities, degenerate/localized fields, moving
+  joints, mixed field layouts, noncanonical fixed-basis component order,
+  heterogeneous quadrature, full inertia, floating bases, and material/length
+  derivatives. Combined material effort is checked against separate elastic and
+  damping operators and against a coordinate-transformed fixed-basis model.
+- 13 CPU and 11 CUDA derivative cases check ordinary built-in dynamics with AD
+  transforms forbidden, analytical JVP/VJP and column products, public force and
+  energy rules, higher derivatives, and custom-field physical-parameter/rollout
+  gradients. CPU coverage also includes routed passive-element Hessians.
+- Three CUDA cases compare public Warp execution and JAX transformations for
+  sigmoid, Gaussian, and mixed fields, including batches of 3 and 512 states and
+  retained evaluations. Native Warp dispatch keeps its existing material path.
+
+Exact commands, platforms, case counts, and durations are stored in
+[the raw validation and benchmark artifact](benchmarks/gvs-jax-cpu-cell-material.json).
+The existing correctness workflow now selects the contracted-action and material
+projection checks on CPU and on its opt-in CUDA runner. Formatting, Ruff, workflow
+YAML, whitespace, and the documentation build are checked separately. These are
+selected local checks, not a new full-repository or hosted GPU workflow run.
+
 ## CUDA strain derivative reuse
 
-The latest change passed **58 selected checks (15 CPU, 43 CUDA)** in the existing
+The CUDA derivative-cache change passed **58 selected checks (15 CPU, 43 CUDA)** in the existing
 `tests/execution/warp/test_gvs.py`, plus **24 repeated direct CUDA checks with
 Warp 1.16.0**. Public JAX FFI integration was checked with Warp 1.17.0.
 
