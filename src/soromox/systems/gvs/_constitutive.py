@@ -65,13 +65,18 @@ def projected_matrices(segment, layout, scale_angular):
     )
 
 
+def uses_warp_material(model):
+    """Whether ordinary material evaluation uses the native Warp executor."""
+    return model._supports_warp_strain and (
+        model.backend == "warp"
+        or (model.backend == "auto" and jax.default_backend() == "gpu")
+    )
+
+
 @eqx.filter_custom_jvp
 def material_response(model, q, *, kind):
     """Dispatch physical material integration; transformations use the JAX reference."""
-    requested = model.backend
-    if model._supports_warp_strain and (
-        requested == "warp" or (requested == "auto" and jax.default_backend() == "gpu")
-    ):
+    if uses_warp_material(model):
         from soromox.execution.warp.gvs.material import (
             GVSMaterialOperands,
             execute_material_response,
@@ -99,13 +104,30 @@ def _material_response_jvp(primals, tangents, *, kind):
     )
 
 
-def _material_response_jax(model, q, *, kind):
-    """Intrinsic elastic effort/energy or viscous matrix, excluding attachments."""
+def _material_response_jax(model, q, *, kind, qd=None):
+    """Intrinsic energy, force, damping matrix or combined passive effort.
+
+    ``kind="passive"`` projects elastic and viscous stress together, using
+    ``qd`` without constructing a generalized damping matrix. Attachments
+    are handled by the host model.
+    """
     blocks = []
     energy = jnp.zeros((), dtype=q.dtype)
-    for i, (q_joint, q_link, _) in enumerate(_kinematics.segment_coordinates(model, q)):
+    if kind == "passive":
+        _, internal_qd = model.split_velocity(qd)
+    for i, (q_joint, q_link, offset) in enumerate(
+        _kinematics.segment_coordinates(model, q)
+    ):
         segment = model.params.segments[i]
-        if kind == "damping":
+        if kind == "passive":
+            qd_joint = internal_qd[offset : offset + q_joint.size]
+            qd_link = internal_qd[
+                offset + q_joint.size : offset + q_joint.size + q_link.size
+            ]
+            blocks.append(
+                segment.joint.stiffness @ q_joint + segment.joint.damping @ qd_joint
+            )
+        elif kind == "damping":
             blocks.append(segment.joint.damping)
         elif kind == "force":
             blocks.append(segment.joint.stiffness @ q_joint)
@@ -120,7 +142,9 @@ def _material_response_jax(model, q, *, kind):
                 raise ValueError(
                     "General strain mechanics requires link.material; use coordinate-space passive elements for generalized matrices."
                 )
-            if kind == "damping":
+            if kind == "passive":
+                blocks.append(link.stiffness @ q_link + link.damping @ qd_link)
+            elif kind == "damping":
                 blocks.append(link.damping)
             elif kind == "force":
                 blocks.append(link.stiffness @ q_link)
@@ -148,7 +172,14 @@ def _material_response_jax(model, q, *, kind):
                     model, i, x, q_link, linearize=True
                 )
             )(points)
-            if kind == "force":
+            if kind == "passive":
+                strain_rate = jnp.einsum("pai,i->pa", gradient, qd_link)
+                stress = jnp.einsum(
+                    "pab,pb->pa", elastic, strain - link.reference_strain
+                )
+                stress = stress + jnp.einsum("pab,pb->pa", viscous, strain_rate)
+                blocks.append(jnp.einsum("p,pai,pa->i", weights, gradient, stress))
+            elif kind == "force":
                 blocks.append(
                     jnp.einsum(
                         "p,pai,pab,pb->i",
@@ -166,7 +197,7 @@ def _material_response_jax(model, q, *, kind):
                 )
     if kind == "energy":
         return energy
-    if kind == "force":
+    if kind in ("force", "passive"):
         return jnp.pad(jnp.concatenate(blocks), (model.num_base_velocities, 0))
     result = jax.scipy.linalg.block_diag(*blocks)
     return jnp.pad(

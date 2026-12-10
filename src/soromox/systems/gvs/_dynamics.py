@@ -616,7 +616,7 @@ def prepare_inertia_solver(model: GVS, q: Array):
 
 
 def _prepare_general(model, q, qd):
-    """Build active local operators, then pad only the resulting motion arrays."""
+    """Sample each segment, then evaluate common cell motion algebra in one batch."""
     q = _kinematics._promote_coordinates(model, q, qd)
     if model.floating_base:
         q = model.normalize_configuration(q)
@@ -632,16 +632,19 @@ def _prepare_general(model, q, qd):
         base_pose = model.g0
 
     def motion(omega, gradient, omega_rate, omega_bias, local_qd):
-        g, tangent, tangent_rate = (
-            se3._exp_with_left_jacobian_and_directional_derivative(
-                omega, omega_rate, model.global_eps, model.tangent_eps
-            )
+        # A zero direction lets compilation discard the full matrix derivative.
+        # The acceleration bias below needs only its action on omega_rate.
+        g, tangent, _ = se3._exp_with_left_jacobian_and_directional_derivative(
+            omega, jnp.zeros_like(omega), model.global_eps, model.tangent_eps
         )
         inverse = se3.adjoint_inverse(g)
         subspace = inverse @ (tangent @ gradient)
         # Differentiating the inverse adjoint contributes -ad(v) @ v = 0.
         # Only contracted local derivatives are needed for acceleration bias.
-        bias = inverse @ (tangent_rate @ omega_rate + tangent @ omega_bias)
+        bias = inverse @ (
+            se3._left_jacobian_rate_action(omega, omega_rate, model.tangent_eps)
+            + tangent @ omega_bias
+        )
         return g, inverse, subspace, subspace @ local_qd, bias
 
     terms = []
@@ -652,23 +655,14 @@ def _prepare_general(model, q, qd):
         if nj:
             basis = model.B_joint[i, :, :nj]
             reference = model.xi_ref_joint[i]
-            term = motion(
+            operators = (
                 basis @ q_joint + reference,
-                basis,
+                jnp.pad(basis, ((0, 0), (0, model.max_dof - nj))),
                 basis @ internal_qd[offset : offset + nj],
                 jnp.zeros(6, dtype=q.dtype),
-                internal_qd[offset : offset + nj],
+                jnp.pad(internal_qd[offset : offset + nj], (0, model.max_dof - nj)),
             )
-            terms.append(
-                jax.tree.map(
-                    lambda value: value[None],
-                    (
-                        *term[:2],
-                        jnp.pad(term[2], ((0, 0), (0, model.max_dof - nj))),
-                        *term[3:],
-                    ),
-                )
-            )
+            terms.append(jax.tree.map(lambda value: value[None], operators))
         qd_link = internal_qd[offset + nj : offset + nj + nl]
         count = model.structure.segments[i].num_gauss_points + 1
         if not model._has_custom_inertia and i == model.num_segments - 1:
@@ -707,14 +701,21 @@ def _prepare_general(model, q, qd):
                 sample(start + model.Z1 * width),
                 sample(start + model.Z2 * width),
             )
-            g, x, subspace, velocity, bias = motion(*operators, qd_link)
-            subspace = jnp.pad(subspace[:, inverse], ((0, 0), (0, model.max_dof - nl)))
-            return g, x, subspace, velocity, bias
+            omega, gradient, rate, bias = operators
+            gradient = jnp.pad(gradient[:, inverse], ((0, 0), (0, model.max_dof - nl)))
+            return (
+                omega,
+                gradient,
+                rate,
+                bias,
+                jnp.pad(qd_link[inverse], (0, model.max_dof - nl)),
+            )
 
         points = model.integration_points[i, : count + 1]
         terms.append(jax.vmap(cell_terms)(points[:-1], jnp.diff(points)))
-    poses, inverse_adjoints, subspaces, velocities, biases = jax.tree.map(
-        lambda *xs: jnp.concatenate(xs), *terms
+    operators = jax.tree.map(lambda *xs: jnp.concatenate(xs), *terms)
+    poses, inverse_adjoints, subspaces, velocities, biases = jax.vmap(motion)(
+        *operators
     )
     *_, indices, inertias = _node_layout(model, q.dtype)
     return (

@@ -739,6 +739,12 @@ def test_builtin_dynamics_requires_no_autodiff_transforms(kind, monkeypatch):
     q, qd, _, _ = _parameterized_inputs(model, kind)
     state = model.pack_state(q, qd)
     expected = model.forward_dynamics(0.0, state)
+    assert_allclose(
+        model._passive_force(q, qd),
+        model._elastic_force(q) + model.damping_matrix(q) @ qd,
+        rtol=1e-10,
+        atol=1e-11,
+    )
     jax.clear_caches()
 
     def forbidden(*args, **kwargs):

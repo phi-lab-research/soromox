@@ -3794,6 +3794,12 @@ def test_transformed_dynamics_energy_and_power(floating, full, scaled):
         rtol=1e-11,
         atol=1e-13,
     )
+    assert_allclose(
+        model._passive_force(q, qd),
+        transform.T @ reference._passive_force(r, rd),
+        rtol=1e-11,
+        atol=1e-13,
+    )
     assert_allclose(model.elastic_energy(q), reference.elastic_energy(r), rtol=1e-11)
     assert_allclose(
         model.gravitational_energy(q),
@@ -3856,6 +3862,28 @@ def test_sectional_material_and_parameter_updates():
         [(loss(x + eps * d) - loss(x - eps * d)) / (2 * eps) for d in jnp.eye(2)]
     )
     assert_allclose(gradient, fd, rtol=1e-9, atol=1e-11)
+
+    # Compare the combined stress projection with separate public operators,
+    # including derivatives of physical material and length parameters.
+    def passive(x, q, qd):
+        return updated(x)._passive_force(q, qd)
+
+    def separate(x, q, qd):
+        robot = updated(x)
+        return robot._elastic_force(q) + robot.damping_matrix(q) @ qd
+
+    for function in (passive, separate):
+        value = jax.jit(function)(x, q, qd)
+        derivatives = jax.jit(jax.jacfwd(function, argnums=(0, 1, 2)))(x, q, qd)
+        if function is passive:
+            actual = value, derivatives
+        else:
+            for a, b in zip(
+                jax.tree.leaves(actual),
+                jax.tree.leaves((value, derivatives)),
+                strict=True,
+            ):
+                assert_allclose(a, b, rtol=1e-9, atol=1e-11)
     changed = updated(x)
     fresh = GVS(
         changed.params,

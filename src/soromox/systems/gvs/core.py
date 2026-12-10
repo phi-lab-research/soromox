@@ -5914,6 +5914,20 @@ class GVS(SoftRobot):
             return jnp.pad(internal, (self.num_base_velocities, 0))
         return self.K @ q + self.passive_elastic_force(q)
 
+    def _passive_force(self, q: Array, qd: Array) -> Array:
+        """Project combined material stress directly for general JAX strain fields."""
+        if (
+            self._uses_linear_strain
+            or _constitutive.uses_warp_material(self)
+            or type(self) is not GVS
+        ):
+            return super()._passive_force(q, qd)
+        return (
+            _constitutive._material_response_jax(self, q, kind="passive", qd=qd)
+            + self.passive_elastic_force(q)
+            + self.passive_damping_matrix(q) @ qd
+        )
+
     @eqx.filter_jit
     def _damping_full_matrix(self) -> Array:
         """Assemble interleaved canonical joint/link damping blocks."""
