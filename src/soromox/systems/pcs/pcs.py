@@ -4813,8 +4813,8 @@ class PCS(SoftRobot):
             self, t, y, actuation_args, backend, PCS_DYNAMICS
         )
 
-    def _supports_spatial_solver(self) -> bool:
-        """Report support for spatial forward dynamics, independently of AD mode."""
+    def _supports_spatial_inertia_solver(self) -> bool:
+        """Report spatial inertia solver support, independently of AD mode."""
         return type(self) is PCS
 
     def _supports_analytical_inertia(self) -> bool:
@@ -4845,8 +4845,8 @@ class PCS(SoftRobot):
         """
         return _spatial.prepare_inertia_solver(self, q)
 
-    def _spatial_forward_dynamics(self, t, y, actuation_args=None):
-        """Evaluate spatial forward dynamics on the executing JAX device.
+    def _forward_dynamics_with_spatial_inertia_solver(self, t, y, actuation_args=None):
+        """Evaluate forward dynamics using a spatial inertia solver.
 
         Args:
             t: Integration time.

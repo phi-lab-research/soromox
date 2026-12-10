@@ -282,7 +282,7 @@ def test_forward_avoids_dense_mass_and_preserves_physics(monkeypatch, kind):
             assert_allclose(actual, expected, rtol=1e-7, atol=2e-5)
     monkeypatch.setattr(PCS, "_assemble_dynamics_terms", forbidden)
     assert_allclose(
-        m._spatial_forward_dynamics(0.0, y, (u, external)),
+        m._forward_dynamics_with_spatial_inertia_solver(0.0, y, (u, external)),
         expected,
         rtol=1e-7,
         atol=2e-5,

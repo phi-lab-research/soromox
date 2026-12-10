@@ -20,7 +20,7 @@ from soromox.actuation.core import (
     PassiveElement,
 )
 from soromox.autodiff import custom_jvp_enabled
-from soromox.execution.solvers import (
+from soromox.execution.inertia_solvers import (
     dispatch_inertia_solver,
     select_inertia_solver,
     validate_inertia_solver,
@@ -154,12 +154,12 @@ class SoftRobot(DynamicalSystem):
         select_inertia_solver(model)
         return model
 
-    def _supports_spatial_solver(self) -> bool:
+    def _supports_spatial_inertia_solver(self) -> bool:
         """Return whether the model has a supported spatial inertia layout."""
         return False
 
-    def _spatial_forward_dynamics(self, t, y, actuation_args=None):
-        """Implement spatial forward dynamics in supporting model families."""
+    def _forward_dynamics_with_spatial_inertia_solver(self, t, y, actuation_args=None):
+        """Evaluate forward dynamics using a spatial inertia solver."""
         raise ValueError(
             f"Spatial inertia solver is unsupported for {type(self).__name__}."
         )
@@ -3782,7 +3782,9 @@ class SoftRobot(DynamicalSystem):
         return dispatch_inertia_solver(
             self,
             lambda state: self._dense_forward_dynamics(t, state, actuation_args),
-            lambda state: self._spatial_forward_dynamics(t, state, actuation_args),
+            lambda state: self._forward_dynamics_with_spatial_inertia_solver(
+                t, state, actuation_args
+            ),
             y,
             backend="jax",
         )

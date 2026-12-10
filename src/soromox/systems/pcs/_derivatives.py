@@ -7,7 +7,7 @@ from functools import partial
 
 from jax import Array
 
-from soromox.execution.solvers import dispatch_inertia_solver
+from soromox.execution.inertia_solvers import dispatch_inertia_solver
 from soromox.systems import _dynamics, _inertia_derivatives
 from soromox.systems._dynamics import has_tangent
 from soromox.systems.pcs import _spatial

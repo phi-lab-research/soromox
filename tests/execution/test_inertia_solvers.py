@@ -7,7 +7,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 
 from soromox import InertiaSolver, custom_jvp_mode
 from soromox.execution import InertiaSolver as ExecutionInertiaSolver
-from soromox.execution.solvers import dispatch_inertia_solver
+from soromox.execution.inertia_solvers import dispatch_inertia_solver
 from soromox.execution.transforms import _assemble_dense_forward_dynamics
 from soromox.systems import (
     GVS,
@@ -84,7 +84,7 @@ def reference(m, y, u, force):
         m.inertia_solver == "auto" and jax.default_backend() == "cpu"
     )
     if spatial:
-        return m._spatial_forward_dynamics(0.0, y, (u, force))
+        return m._forward_dynamics_with_spatial_inertia_solver(0.0, y, (u, force))
     return _assemble_dense_forward_dynamics(
         m, 0.0, y, (u, force), backend="jax", capabilities=None
     )
@@ -200,7 +200,9 @@ def test_explicit_choice_does_not_trace_other_primal(monkeypatch, family, solver
         raise AssertionError("Unselected solver was traced")
 
     if solver == "dense":
-        monkeypatch.setattr(type(m), "_spatial_forward_dynamics", forbidden)
+        monkeypatch.setattr(
+            type(m), "_forward_dynamics_with_spatial_inertia_solver", forbidden
+        )
         monkeypatch.setattr(type(m), "_prepare_spatial_inertia_solver", forbidden)
     else:
         monkeypatch.setattr(type(m), "_assemble_dynamics_terms", forbidden)
@@ -233,7 +235,7 @@ def test_static_selection_errors_and_capability_independence(monkeypatch, family
     with pytest.raises(ValueError, match="backend"):
         spatial.forward_dynamics(0.0, y, (u, force), backend="warp")
     monkeypatch.setattr(type(m), "_supports_analytical_inertia", lambda self: False)
-    assert spatial._supports_spatial_solver()
+    assert spatial._supports_spatial_inertia_solver()
     with custom_jvp_mode(True):
         actual = jax.jit(
             jax.jacfwd(lambda yy: spatial.forward_dynamics(0.0, yy, (u, force)))
@@ -260,7 +262,7 @@ def test_auto_device_policy_and_unsupported_subclass(family):
         backend="jax",
         structure=m.structure if family == "gvs" else None,
     )
-    assert not subclass._supports_spatial_solver()
+    assert not subclass._supports_spatial_inertia_solver()
     with pytest.raises(ValueError, match="unsupported"):
         subclass.with_inertia_solver("spatial")
     y, u, force = inputs(subclass)

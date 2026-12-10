@@ -42,7 +42,7 @@ def select_inertia_solver(model, *, backend: ExecutionBackend | None = None):
     """
     choice = validate_inertia_solver(getattr(model, "inertia_solver", "auto"))
     requested = getattr(model, "backend", "jax") if backend is None else backend
-    capability = getattr(model, "_supports_spatial_solver", None)
+    capability = getattr(model, "_supports_spatial_inertia_solver", None)
     supported = capability is not None and capability()
     if choice == "spatial":
         if not supported:

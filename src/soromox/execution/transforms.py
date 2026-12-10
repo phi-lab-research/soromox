@@ -11,7 +11,10 @@ import jax.numpy as jnp
 from jax import Array
 
 from soromox.autodiff import custom_jvp_enabled
-from soromox.execution.solvers import dispatch_inertia_solver, select_inertia_solver
+from soromox.execution.inertia_solvers import (
+    dispatch_inertia_solver,
+    select_inertia_solver,
+)
 from soromox.execution.types import (
     AbscissaBatchedKinematicsEvaluator,
     ActuationForceEvaluator,
@@ -1160,7 +1163,9 @@ def _assemble_forward_dynamics(model, t, y, actuation_args, *, backend, capabili
         lambda state: _assemble_dense_forward_dynamics(
             model, t, state, actuation_args, backend=backend, capabilities=capabilities
         ),
-        lambda state: model._spatial_forward_dynamics(t, state, actuation_args),
+        lambda state: model._forward_dynamics_with_spatial_inertia_solver(
+            t, state, actuation_args
+        ),
         y,
         backend=backend,
     )
