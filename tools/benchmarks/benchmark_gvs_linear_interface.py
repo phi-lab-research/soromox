@@ -13,6 +13,9 @@ Set WARP_CACHE_PATH to a writable cache directory before running.
 Use ``--strain sigmoid|gaussian|mixed`` for configuration-dependent fields;
 these require the new interface and use canonical physical materials. Select
 model sizes with ``--segments 1 4`` and repetitions with ``--repetitions 500``.
+Use ``--quadrature-points`` for the per-segment quadrature count and
+``--linear-order`` for Legendre order (including the linear child of mixed fields).
+Order 2 gives six coordinates per segment for all four field layouts.
 Select the device with JAX_PLATFORMS=cpu or JAX_PLATFORMS=cuda. Use
 ``--skip-derivatives`` for a forward-only sweep.
 """
@@ -189,6 +192,8 @@ parser.add_argument(
 )
 parser.add_argument("--segments", type=int, nargs="+", default=[1, 4])
 parser.add_argument("--repetitions", type=int, default=500)
+parser.add_argument("--quadrature-points", type=int, default=5)
+parser.add_argument("--linear-order", type=int, default=1)
 parser.add_argument("--skip-derivatives", action="store_true")
 parser.add_argument("--queries", nargs="+", help="Measure only these named queries")
 parser.add_argument(
@@ -199,6 +204,8 @@ parser.add_argument(
 args = parser.parse_args()
 if args.repetitions < 1 or any(count < 1 for count in args.segments):
     parser.error("segment counts and repetitions must be positive")
+if args.quadrature_points < 1 or args.linear_order < 0:
+    parser.error("quadrature points must be positive and linear order nonnegative")
 canonical_material = args.canonical_material or args.strain != "linear"
 if canonical_material:
     from soromox.systems import IsotropicMaterial
@@ -218,7 +225,9 @@ results = {}
 values = {}
 strain_options = {
     "basis": StrainBasisSpec(
-        type="legendre", strain_selector=("kappa_y", "kappa_z"), basis_order=1
+        type="legendre",
+        strain_selector=("kappa_y", "kappa_z"),
+        basis_order=args.linear_order,
     )
 }
 if args.strain != "linear":
@@ -233,7 +242,9 @@ if args.strain != "linear":
         "sigmoid": SigmoidStrain(components=("kappa_y", "kappa_z")),
         "gaussian": GaussianPulseStrain(components=("kappa_y", "kappa_z")),
         "mixed": SumStrain(
-            LinearStrain(family="legendre", components=("kappa_y",), order=1),
+            LinearStrain(
+                family="legendre", components=("kappa_y",), order=args.linear_order
+            ),
             SigmoidStrain(components=("kappa_z",)),
         ),
     }[args.strain]
@@ -250,7 +261,7 @@ for count in args.segments:
             ),
             joint=JointSpec(type="fixed"),
             **strain_options,
-            num_gauss_points=5,
+            num_gauss_points=args.quadrature_points,
         )
         for _ in range(count)
     ]
@@ -261,12 +272,14 @@ for count in args.segments:
     if args.strain != "linear":
         # Nonzero amplitudes/slopes keep the shape coordinates observable.
         local_q = (
-            [0.15, -0.08, 0.2, 3.0, 0.4]
+            [*np.linspace(0.15, -0.08, args.linear_order + 1), 0.2, 3.0, 0.4]
             if args.strain == "mixed"
             else [0.15, 3.0, 0.4, 0.2, 4.0, 0.6]
         )
         q = jnp.tile(jnp.asarray(local_q), count)
     results[f"{count}/coordinates"] = model.num_coordinates
+    results[f"{count}/quadrature_points_per_segment"] = args.quadrature_points
+    results[f"{count}/configuration"] = np.asarray(q).tolist()
     v = jnp.linspace(0.01, -0.02, model.num_velocities)
     y = model.pack_state(q, v)
     direction = jnp.ones_like(y) * 0.1
