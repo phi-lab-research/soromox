@@ -213,3 +213,35 @@ Use `JAX_PLATFORMS=cuda,cpu` for the same CUDA selection. CUDA is the default
 compute device; the runtime callback requires an available CPU device. The
 opt-in GPU workflow runs this selection and asserts that the default device is
 GPU. These local results do not imply that hosted GPU CI has run.
+
+## Runtime-abscissa link reuse
+
+The follow-up in `472746e7` extends the same shared cases to exercise runtime
+abscissae explicitly. Each of the six fixed-basis families uses the same compiled
+query for the exact tip and two interior positions. It checks ordinary pose
+values as well as the primal returned during differentiation, joint configuration/
+abscissa JVPs, reverse gradients, mixed derivatives, and second abscissa
+derivatives in both derivative modes. The fixed/floating heterogeneous-chain
+comparison includes every interior quadrature knot and points immediately on
+either side. The general resampled traversal remains the independent execution
+reference, with the earlier one-sided finite differences checking endpoint slopes.
+
+The runtime cache guard covers one- and three-segment models on CPU and CUDA.
+Exact scalar tips skip the entire partial-link calculation for single-segment
+CPU models and all CUDA models. Multi-segment CPU models retain the preceding
+path; all models skip basis resampling at exact tips. A nearby interior query
+must resample. The guard includes heterogeneous quadrature and both public
+representations of the whole-robot tip. Moving-length and zero-state checks
+cover parameter updates, rotational scaling, and derivatives near zero rotation.
+
+All **35 final selected case/device checks passed**, without skips: 12 targeted
+CPU cases, the same 12 on CUDA, and 11 existing CPU regressions (nine kinematics
+cases and one-segment forward/reverse zero-state differentiation). An earlier
+broader run passed 37 cases, including zero-state kinematics, dynamics, and energy
+derivatives for two and three segments, before the final path selection. These
+are targeted local checks rather than a fresh run of the entire repository suite.
+
+Use the cached-tip reproduction command above for the expanded 12-case selection.
+The CPU and opt-in CUDA workflows already select these shared tests. The
+[benchmark report](gvs-strain-benchmarks.md#runtime-abscissa-cpu-follow-up) records
+before/after output comparisons for runtime poses and derivative products.

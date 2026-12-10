@@ -32,6 +32,115 @@ preliminary GPU latency runs. The benchmark script is
   comparison below additionally measures nine points. These are small representative layouts;
   the measurements do not establish a bound for all model sizes or quadrature choices.
 
+## Runtime-abscissa CPU follow-up
+
+The final implementation (`472746e7`, building on `99c87649` and `d3ab4411`)
+moves the exact-tip fast path around the entire partial-link calculation for
+single-segment CPU models and accelerator models. The preceding implementation
+reused the final cell's basis samples, but still performed cell lookup, masked
+composition, a new Magnus twist, and a repeated SE(3) exponential. The shortcut
+composes the complete-cell transforms already available at an exact tip.
+
+Multi-segment CPU models retain the preceding partial-link path with cached tip
+basis samples: the extra complete-link branch made some constant-tip executables
+slower, so the final selector avoids that tradeoff. Selection is static at trace
+time and adds no per-query dispatch cost. Both paths use the same discretization
+and exact endpoint recognition, with no tolerance band around the tip.
+
+The custom JVP differentiates the moving partial-cell calculation,
+including its quadrature-point motion, geometry, and configuration. This retains
+first, reverse, mixed, and second derivatives. Even a configuration-only first
+derivative must retain its abscissa dependence for subsequent mixed derivatives;
+differentiating just the complete-link tip branch would lose that dependence.
+Derivative evaluations reuse the reference primal they already compute, avoiding
+a second cached-value calculation in the differentiated chain. The existing
+fixed-basis traversal calls the shared `_kinematics.py` helper.
+
+Initial ablations changed the small cell lookup and specialized the basis
+fallback; neither consistently improved CPU runtime-tip latency. They were not
+retained. Reusing only the final cell exponential also left most of the lookup
+and composition overhead. The retained shortcut skips the whole partial-link
+value calculation where enabled, verified by a runtime callback in the shared tests.
+
+The final comparison uses `3d0fcea5` as its baseline, FP64, Legendre order 2 in
+both bending components, six coordinates per segment, 1/4 segments, and 5/9
+Gauss points. Each run contains 500 warmed synchronized evaluations and runs
+sequentially on host core 0. The abscissa is passed at runtime for the tip,
+interior point (`0.73 * length`), and directional products below. The 32-point
+control passes different abscissae spanning `0.03 * length` through the tip.
+The earlier closed-over-tip query is also retained in the raw artifact. CPU
+results use the final selector at `472746e7`. CUDA timings use `d3ab4411`; all
+five functions in its selected CUDA computation have identical normalized syntax
+trees after the later function/decorator rename. Final CUDA correctness tests
+run at `472746e7`. Each raw run records its source revision.
+
+| Device | Segments | Gauss points/segment | Runtime tip before → after (ms) | Change | Runtime interior before → after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU | 1 | 5 | 0.01481 → 0.01244 | -16.0% | 0.01346 → 0.01298 |
+| CPU | 4 | 5 | 0.03627 → 0.03527 | -2.8% | 0.03330 → 0.03452 |
+| CPU | 1 | 9 | 0.01564 → 0.01305 | -16.6% | 0.01618 → 0.01576 |
+| CPU | 4 | 9 | 0.03719 → 0.03653 | -1.8% | 0.03329 → 0.03504 |
+| CUDA | 1 | 5 | 0.13641 → 0.10243 | -24.9% | 0.42158 → 0.43127 |
+| CUDA | 4 | 5 | 0.34835 → 0.32432 | -6.9% | 0.61219 → 0.61808 |
+| CUDA | 1 | 9 | 0.16178 → 0.12035 | -25.6% | 0.44526 → 0.45176 |
+| CUDA | 4 | 9 | 0.44855 → 0.40521 | -9.7% | 0.67465 → 0.68429 |
+
+| Device | Segments | Gauss points/segment | Runtime configuration JVP before → after (ms) | Runtime abscissa JVP before → after (ms) | 32 runtime abscissae before → after (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU | 1 | 5 | 0.03678 → 0.02769 | 0.01958 → 0.01973 | 0.08312 → 0.08328 |
+| CPU | 4 | 5 | 0.06463 → 0.06149 | 0.04455 → 0.04568 | 0.10136 → 0.09977 |
+| CPU | 1 | 9 | 0.03018 → 0.03475 | 0.02519 → 0.02116 | 0.08536 → 0.08780 |
+| CPU | 4 | 9 | 0.07330 → 0.07437 | 0.05038 → 0.05061 | 0.11078 → 0.11062 |
+| CUDA | 1 | 5 | 0.20037 → 0.20460 | 0.16907 → 0.17333 | 1.86546 → 1.87767 |
+| CUDA | 4 | 5 | 0.58831 → 0.59036 | 0.45980 → 0.45514 | 2.51872 → 2.52463 |
+| CUDA | 1 | 9 | 0.23235 → 0.23784 | 0.19716 → 0.20056 | 1.92247 → 2.08453 |
+| CUDA | 4 | 9 | 0.69171 → 0.69006 | 0.55758 → 0.54987 | 2.80239 → 2.78774 |
+
+Single-segment CPU runtime tips are **16.0–16.6% faster** in the main sweep.
+The nine-point repeat improves from **13.87 to 10.82 µs** (22.0%). A fresh run of
+`39547a56`, before tip caching was introduced, measures **13.37 µs** for that
+query; the final main/repeat values are **13.05/10.82 µs**, recovering the earlier
+runtime-abscissa regression. Multi-segment CPU queries retain the preceding
+algorithm; their main/repeat runtime-tip changes stay within about ±3%.
+
+The final CPU compiler FLOP estimates match the baseline for all eight measured
+runtime configuration/abscissa JVP layouts. Latencies still vary between runs:
+the one-segment/nine-point configuration JVP is 30.18 → 34.75 µs in the main
+sweep, but 29.71 → 29.22 µs in the repeat. Its abscissa JVP improves from
+25.19 → 21.16 µs and 25.10 → 20.71 µs respectively. The report does not claim
+a uniform derivative speedup. CPU interior controls vary from −3.5% to +5.3%;
+the 32-abscissa controls vary from −1.6% to +2.9%.
+
+CUDA runtime tips improve by **6.9–25.6%**. The controls expose the tradeoffs:
+the one-segment/nine-point CUDA 32-abscissa query is 8.4% slower, while the other
+CUDA batch controls stay within 1%. Under `vmap`, a conditional can evaluate
+both branches, so a scalar exact-tip shortcut does not guarantee a batch speedup.
+
+All **120 saved-output comparisons passed**, with maximum absolute difference
+`4.44e-16`. These cover before/after values and directional products, final CPU
+versus CUDA outputs, repeat runs, and the pre-cache pose baseline. The final
+selection passed **35 shared case/device checks** without skips: 12 targeted
+cases on CPU, the same 12 on CUDA, and 11 existing CPU regressions. Both ordinary
+pose values and values returned during differentiation are compared against the
+general resampled reference, including first/reverse/mixed/second derivatives.
+
+The [raw artifact](benchmarks/gvs-runtime-abscissa.json) records revisions,
+settings, timings, compiler estimates, output summaries, and comparisons.
+Reproduce a run with:
+
+```bash
+JAX_PLATFORMS=cpu WARP_CACHE_PATH=/tmp/soromox-warp-bench taskset -c 0 \
+  python tools/benchmarks/benchmark_gvs_linear_interface.py /tmp/gvs-runtime \
+  --canonical-material --profile --segments 1 4 --linear-order 2 \
+  --quadrature-points 9 --skip-derivatives \
+  --queries pose pose_dynamic_s pose_dynamic_s_interior pose_dynamic_s_batch32 \
+  pose_dynamic_s_q_jvp pose_dynamic_s_s_jvp pose_s_jvp
+```
+
+Use `JAX_PLATFORMS=cuda` for CUDA and `PYTHONPATH` pointing to the baseline's
+`src` directory for before/after comparisons. The historical tables below retain
+their original revisions; the matched fixed-basis pose columns retain the preceding cached-sample phase.
+
 ## Cached fixed-basis tip queries
 
 The follow-up in `f9d59e09` and `128c95c2` reuses the final real cell's cached `B_Z1` and `B_Z2`

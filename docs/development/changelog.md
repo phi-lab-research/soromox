@@ -24,9 +24,11 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
-- Exact GVS fixed-basis tip queries reuse cached Magnus sampling values, including
-  configuration derivatives. Abscissa derivatives retain the sampling-point motion;
-  see the [tip benchmark](gvs-strain-benchmarks.md#cached-fixed-basis-tip-queries).
+- Exact GVS fixed-basis tip queries reuse cached Magnus sampling values.
+  Single-segment CPU and accelerator queries additionally reuse complete-cell
+  transforms, including when the abscissa is a runtime input.
+  Configuration and abscissa derivatives retain the sampling-point motion;
+  see the [tip benchmark](gvs-strain-benchmarks.md#runtime-abscissa-cpu-follow-up).
 - GVS JAX pose queries batch independent cell exponentials. Configuration-dependent
   dynamics use batched cell motion and the optimized SE(3) motion kernel. See the
   [benchmark report](gvs-strain-benchmarks.md#jax-motion-preparation-and-tip-pose-optimization)
