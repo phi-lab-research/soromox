@@ -1,0 +1,162 @@
+"""Local strain actions, with explicit built-in rules and custom-field AD fallbacks.
+
+Only coordinate Jacobians and contracted derivatives are formed. In particular,
+the third derivative needed by a Jacobian-rate direction is never stored.
+"""
+
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+
+from .composition import SumStrain
+from .linear import COMPONENTS, LinearStrain
+from .nonlinear import GaussianPulseStrain, SigmoidStrain
+
+
+def increment_jvp(field, s, q, ds, dq, dfield=None):
+    """Value-only action; avoids preparing a strain Jacobian or motion result."""
+    if type(field) is LinearStrain:
+        basis, direction = jax.jvp(field.basis, (s,), (ds,))
+        return basis @ q, direction @ q + basis @ dq
+    if type(field) is SumStrain:
+        value, direction = jnp.zeros(6, dtype=q.dtype), jnp.zeros(6, dtype=q.dtype)
+        offset = 0
+        for i, child in enumerate(field.parameterizations):
+            end = offset + child.num_coordinates
+            v, d = increment_jvp(
+                child,
+                s,
+                q[offset:end],
+                ds,
+                dq[offset:end],
+                None if dfield is None else dfield.parameterizations[i],
+            )
+            value, direction = value + v, direction + d
+            offset = end
+        return value, direction
+    if type(field) in (SigmoidStrain, GaussianPulseStrain):
+        a, b, c = field._coordinates(q)
+        da, db, dc = field._coordinates(dq)
+        z = b * (s - c)
+        dz = db * (s - c) + b * (ds - dc)
+        if type(field) is SigmoidStrain:
+            value = jax.nn.sigmoid(-z)
+            derivative = -value * (1 - value)
+        else:
+            value = jnp.exp(-(z**2))
+            derivative = -2 * z * value
+        return field._assemble(a * value), field._assemble(
+            da * value + a * derivative * dz
+        )
+    if dfield is None:
+        dfield = jax.tree.map(lambda _: None, field)
+    return eqx.filter_jvp(
+        lambda p, x, c: p.increment(x, c), (field, s, q), (dfield, ds, dq)
+    )
+
+
+def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
+    """Return ``(increment, G, DG[qd])`` and their joint directional action.
+
+    Coordinates and rates are active, unpadded local arrays. ``ds`` is a
+    normalized abscissa direction; ``dfield`` is an optional numeric PyTree
+    direction. Built-in fields have static metadata only. Custom fields use AD
+    locally, including their numeric parameter leaves.
+    """
+    if type(field) is LinearStrain:
+        basis, dbasis = jax.jvp(field.basis, (s,), (ds,))
+        zero = jnp.zeros_like(basis)
+        return (basis @ q, basis, zero), (dbasis @ q + basis @ dq, dbasis, zero)
+    if type(field) is SumStrain:
+        values, directions = [], []
+        offset = 0
+        for i, child in enumerate(field.parameterizations):
+            end = offset + child.num_coordinates
+            value, direction = increment_motion_jvp(
+                child,
+                s,
+                q[offset:end],
+                qd[offset:end],
+                ds,
+                dq[offset:end],
+                dqd[offset:end],
+                None if dfield is None else dfield.parameterizations[i],
+            )
+            values.append(value)
+            directions.append(direction)
+            offset = end
+
+        def combine(parts):
+            return (
+                sum(p[0] for p in parts),
+                jnp.concatenate([p[1] for p in parts], axis=1),
+                jnp.concatenate([p[2] for p in parts], axis=1),
+            )
+
+        return combine(values), combine(directions)
+    if type(field) not in (SigmoidStrain, GaussianPulseStrain):
+        if dfield is None:
+            dfield = jax.tree.map(lambda _: None, field)
+
+        def motion(p, x, coordinates, rates):
+            gradient = jax.jacfwd(p.increment, argnums=1)
+            g, gd = jax.jvp(lambda c: gradient(x, c), (coordinates,), (rates,))
+            return p.increment(x, coordinates), g, gd
+
+        return eqx.filter_jvp(motion, (field, s, q, qd), (dfield, ds, dq, dqd))
+
+    a, b, c = field._coordinates(q)
+    av, bv, cv = field._coordinates(qd)
+    da, db, dc = field._coordinates(dq)
+    dav, dbv, dcv = field._coordinates(dqd)
+    distance = s - c
+    z = b * distance
+    dz = db * distance + b * (ds - dc)
+    zv = bv * distance - b * cv
+    dzv = dbv * distance + bv * (ds - dc) - db * cv - b * dcv
+    zero = jnp.zeros_like(a)
+    zg = jnp.stack((zero, distance, -b), axis=-1)
+    dzg = jnp.stack((zero, ds - dc, -db), axis=-1)
+    zgv = jnp.stack((zero, -cv, -bv), axis=-1)
+    dzgv = jnp.stack((zero, -dcv, -dbv), axis=-1)
+    if type(field) is SigmoidStrain:
+        f = jax.nn.sigmoid(-z)
+        f1 = -f * (1 - f)
+        f2 = f * (1 - f) * (1 - 2 * f)
+        f3 = -f * (1 - f) * (1 - 6 * f + 6 * f**2)
+    else:
+        f = jnp.exp(-(z**2))
+        f1 = -2 * z * f
+        f2 = (4 * z**2 - 2) * f
+        f3 = (12 * z - 8 * z**3) * f
+    e = jnp.array([1.0, 0.0, 0.0], dtype=q.dtype)
+
+    def col(x):
+        return x[..., None]
+
+    g = col(f) * e + col(a * f1) * zg
+    dg = col(f1 * dz) * e + col(da * f1 + a * f2 * dz) * zg + col(a * f1) * dzg
+    gv = col(f1 * zv) * e + col(av * f1 + a * f2 * zv) * zg + col(a * f1) * zgv
+    dgv = (
+        col(f2 * dz * zv + f1 * dzv) * e
+        + col(dav * f1 + av * f2 * dz + da * f2 * zv + a * f3 * dz * zv + a * f2 * dzv)
+        * zg
+        + col(av * f1 + a * f2 * zv) * dzg
+        + col(da * f1 + a * f2 * dz) * zgv
+        + col(a * f1) * dzgv
+    )
+    rows = jnp.asarray([COMPONENTS.index(c) for c in field.components], dtype=jnp.int32)
+    columns = jnp.arange(q.size).reshape(-1, 3)
+
+    def assemble(matrix):
+        return (
+            jnp.zeros((6, q.size), dtype=matrix.dtype)
+            .at[rows[:, None], columns]
+            .set(matrix, unique_indices=True)
+        )
+
+    return (field._assemble(a * f), assemble(g), assemble(gv)), (
+        field._assemble(da * f + a * f1 * dz),
+        assemble(dg),
+        assemble(dgv),
+    )

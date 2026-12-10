@@ -12,13 +12,24 @@ from jax import Array, ensure_compile_time_eval
 
 from soromox.systems.components import (
     ContinuumLinkParams,
+    CrossSectionParams,
+    IsotropicMaterial,
     JointParams,
     RodConstitutiveLaw,
     RodCrossSectionProperties,
+    SectionalLinearMaterial,
     StrandCrossSection,
     TorsionRodModel,
     TransverseShearRodModel,
     spatial_inertia,
+)
+from soromox.systems.gvs.strain_parameterization import (
+    LinearStrain,
+    StrainParameterization,
+)
+from soromox.systems.gvs.strain_parameterization._layout import (
+    coordinate_order,
+    parameterization_layout,
 )
 from soromox.systems.params import (
     BaseSoftRobotParams,
@@ -32,13 +43,16 @@ if TYPE_CHECKING:
 
 __all__ = [
     "GVSParams",
+    "GVSSegmentParams",
+    "GVSLinkParams",
+    "GVSJointParams",
     "HelicoidalBackboneParams",
     "HelicoidalHelixParams",
 ]
 
 
-class GVSParams(BaseSoftRobotParams):
-    """Canonical dynamic parameters for a GVS model.
+class _PackedGVSParams(BaseSoftRobotParams):
+    """Derived batched parameters for the existing linear execution layout.
 
     Attributes:
         link: Batched continuum-link parameters. Link stiffness and damping use
@@ -130,21 +144,9 @@ class GVSParams(BaseSoftRobotParams):
             Joint.DICT_JOINT_TYPE_DOF[segment.joint.type]
             for segment in structure.segments
         ]
-        link_dofs = []
+        link_dofs = [segment.link_dof for segment in structure.segments]
         for segment in structure.segments:
             segment.link.__check_init__()
-            multiplier = 2 if segment.basis.type == "fourier" else 1
-            offset = 1
-            link_dofs.append(
-                sum(
-                    int(active) * (multiplier * int(order) + offset)
-                    for active, order in zip(
-                        segment.basis.strain_selector,
-                        segment.basis.basis_order,
-                        strict=True,
-                    )
-                )
-            )
         required_max_dof = max(joint_dofs + link_dofs)
         max_dof = (
             int(self.link.stiffness.shape[-1])
@@ -215,6 +217,427 @@ class GVSParams(BaseSoftRobotParams):
                     raise ValueError(
                         f"wall_thickness must leave a positive cavity at both ends of GVS segment {index}."
                     )
+
+
+class GVSJointParams(BaseSystemParams):
+    """Unpadded matrices for one joint, shape ``(joint_dof, joint_dof)``."""
+
+    stiffness: Array
+    damping: Array
+
+    def __check_init__(self) -> None:
+        for name in ("stiffness", "damping"):
+            object.__setattr__(self, name, jnp.asarray(getattr(self, name)))
+        self.validate_for_update()
+
+    def _normalize_replacement(self, name: str, value: object) -> object:
+        return jnp.asarray(value)
+
+    def _as_batch(self) -> JointParams:
+        return JointParams(self.stiffness[None], self.damping[None])
+
+    def validate_structure(self) -> None:
+        self._as_batch().validate_structure()
+
+    def validate_values(self) -> None:
+        self._as_batch().validate_values()
+
+
+class GVSLinkParams(BaseSystemParams):
+    """Physical parameters for one link, without execution padding.
+
+    Length and density are scalars; reference strain has shape ``(6,)`` and
+    cross-section coefficients have shape ``(coefficient_count,)``. ``material``
+    stores physical elastic and viscous properties. Material-backed links leave
+    ``stiffness`` and ``damping`` unset; constant matrices for linear fields are
+    derived during preparation. Legacy linear links may instead retain explicit
+    generalized matrices of shape ``(link_dof, link_dof)`` in public order.
+
+    Optional sectional inertia has shape ``(6, 6)`` or ``(quadrature_nodes, 6,
+    6)``; tip inertia has shape ``(6, 6)``. The optional sectional inertia mask
+    is a scalar boolean and supports fixed-layout numeric updates.
+    """
+
+    length: Array
+    density: Array
+    reference_strain: Array
+    cross_section_coefficients: Array
+    stiffness: Array | None = None
+    damping: Array | None = None
+    material: IsotropicMaterial | SectionalLinearMaterial | None = None
+    sectional_inertia: Array | None = None
+    sectional_inertia_mask: Array | None = None
+    tip_inertia: Array | None = None
+
+    def __check_init__(self) -> None:
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if value is not None and item.name != "material":
+                object.__setattr__(self, item.name, jnp.asarray(value))
+        self.validate_for_update()
+
+    def _normalize_replacement(self, name: str, value: object) -> object:
+        return value if name == "material" or value is None else jnp.asarray(value)
+
+    def _as_batch(self) -> ContinuumLinkParams:
+        values = {
+            item.name: None
+            if getattr(self, item.name) is None
+            else getattr(self, item.name)[None]
+            for item in fields(self)
+            if item.name
+            not in ("cross_section_coefficients", "material", "stiffness", "damping")
+        }
+        return ContinuumLinkParams(
+            **values,
+            stiffness=jnp.zeros((1, 0, 0))
+            if self.stiffness is None
+            else self.stiffness[None],
+            damping=jnp.zeros((1, 0, 0))
+            if self.damping is None
+            else self.damping[None],
+            cross_section=CrossSectionParams(self.cross_section_coefficients[None]),
+        )
+
+    def validate_structure(self) -> None:
+        if self.material is not None:
+            if not isinstance(
+                self.material, (IsotropicMaterial, SectionalLinearMaterial)
+            ):
+                raise TypeError("Unknown link material.")
+            if self.stiffness is not None or self.damping is not None:
+                raise ValueError(
+                    "Material-backed links do not store generalized matrices."
+                )
+            self.material.validate_structure()
+        elif self.stiffness is None or self.damping is None:
+            raise ValueError("Provide a material or both legacy generalized matrices.")
+        self._as_batch().validate_structure()
+        if self.reference_strain.shape != (6,):
+            raise ValueError("reference_strain must have shape (6,).")
+
+    def validate_values(self) -> None:
+        self._as_batch().validate_values()
+        if self.material is not None:
+            self.material.validate_values()
+
+
+class GVSSegmentParams(BaseSystemParams):
+    """One segment's canonical parameters in physical chain order."""
+
+    joint: GVSJointParams
+    link: GVSLinkParams
+    strain_parameterization: StrainParameterization
+
+    def __check_init__(self) -> None:
+        self.validate_for_update()
+
+    def validate_structure(self) -> None:
+        if not isinstance(self.joint, GVSJointParams) or not isinstance(
+            self.link, GVSLinkParams
+        ):
+            raise TypeError(
+                "segment joint and link must be GVSJointParams and GVSLinkParams."
+            )
+        if not isinstance(self.strain_parameterization, StrainParameterization):
+            raise TypeError("strain_parameterization must be a StrainParameterization.")
+        self.joint.validate_structure()
+        self.link.validate_structure()
+        n = self.strain_parameterization.num_coordinates
+        names = self.strain_parameterization.coordinate_names
+        if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+            raise ValueError("num_coordinates must be a nonnegative static integer.")
+        if (
+            len(names) != n
+            or len(set(names)) != n
+            or any(not isinstance(name, str) for name in names)
+        ):
+            raise ValueError(
+                "coordinate_names must contain one unique name per coordinate."
+            )
+        parameterization_layout(self.strain_parameterization)
+        if self.link.stiffness is not None and self.link.stiffness.shape != (n, n):
+            raise ValueError(f"link matrices must have shape ({n}, {n}).")
+
+    def validate_values(self) -> None:
+        self.joint.validate_values()
+        self.link.validate_values()
+
+
+class GVSParams(BaseSoftRobotParams):
+    """Canonical GVS parameters grouped by segment.
+
+    Use ``segments[i].link`` and ``segments[i].strain_parameterization`` for
+    updates and differentiation. ``link`` and ``joint`` are computed, batched
+    compatibility views in canonical strain-component order. They are not
+    PyTree leaves. Execution packing occurs at construction/update boundaries.
+    """
+
+    is_planar: ClassVar[bool] = False
+    segments: tuple[GVSSegmentParams, ...]
+    _max_dof: int | None = eqx.field(static=True, default=None, kw_only=True)
+
+    def __check_init__(self) -> None:
+        object.__setattr__(self, "segments", tuple(self.segments))
+        self.validate_for_update()
+
+    def validate_structure(self) -> None:
+        if not self.segments:
+            raise ValueError("GVS requires at least one segment.")
+        for segment in self.segments:
+            if not isinstance(segment, GVSSegmentParams):
+                raise TypeError("segments must contain GVSSegmentParams.")
+            segment.validate_structure()
+        if jnp.asarray(self.gravity).shape != (3,):
+            raise ValueError("gravity must have shape (3,).")
+
+    def validate_values(self) -> None:
+        for segment in self.segments:
+            segment.validate_values()
+
+    def validate_structure_compatibility(self, structure: GVSStructure) -> None:
+        if len(self.segments) != len(structure.segments):
+            raise ValueError("params must contain one entry per segment.")
+        from soromox.systems.gvs.primitives import Joint
+
+        for segment, layout in zip(self.segments, structure.segments, strict=True):
+            field = segment.strain_parameterization
+            if type(field) is not LinearStrain and segment.link.material is None:
+                raise ValueError(
+                    "General strain mechanics requires link.material; use CoordinateImpedance for generalized matrices."
+                )
+            if (
+                layout.parameterization_layout is not None
+                and parameterization_layout(field) != layout.parameterization_layout
+            ):
+                raise ValueError(
+                    "Changing the strain parameterization layout requires reconstruction."
+                )
+            if layout.basis is not None and (
+                type(field) is not LinearStrain
+                or (field.family, field.strain_selector, field.basis_order)
+                != (
+                    layout.basis.type,
+                    layout.basis.strain_selector,
+                    layout.basis.basis_order,
+                )
+            ):
+                raise ValueError(
+                    "Changing the strain parameterization requires reconstruction."
+                )
+            if field.num_coordinates != layout.link_dof:
+                raise ValueError(
+                    "Changing the coordinate count requires reconstruction."
+                )
+            n = Joint.DICT_JOINT_TYPE_DOF[layout.joint.type]
+            if segment.joint.stiffness.shape != (n, n):
+                raise ValueError(f"joint matrices must have shape ({n}, {n}).")
+            count = sum(layout.link.cross_section_profile_parameter_counts)
+            if segment.link.cross_section_coefficients.shape != (count,):
+                raise ValueError(
+                    f"cross_section_coefficients must have shape ({count},)."
+                )
+        self._pack(structure).validate_structure_compatibility(structure)
+
+    def validate_value_compatibility(self, structure: GVSStructure) -> None:
+        self._pack(structure).validate_value_compatibility(structure)
+        for segment, layout in zip(self.segments, structure.segments, strict=True):
+            material = segment.link.material
+            law = layout.link.constitutive_law
+            geometry = layout.link.cross_section_geometry
+            if isinstance(material, IsotropicMaterial) and law.requires_poisson_ratio(
+                geometry
+            ):
+                law.validate_poisson_ratio(
+                    geometry,
+                    material.young_modulus / (2 * material._resolved_shear_modulus())
+                    - 1,
+                )
+
+    def _pack(self, structure: GVSStructure | None = None) -> _PackedGVSParams:
+        """Build the derived batched layout using differentiable array operations."""
+        required = max(
+            max(s.joint.stiffness.shape[0], s.strain_parameterization.num_coordinates)
+            for s in self.segments
+        )
+        width = self._max_dof if self._max_dof is not None else required
+        if structure is not None and structure.max_dof is not None:
+            width = structure.max_dof
+        if width < required:
+            raise ValueError("max_dof is smaller than the required coordinate count.")
+
+        material_matrices = {}
+        for index, segment in enumerate(self.segments):
+            if segment.link.material is not None:
+                if structure is None:
+                    raise ValueError(
+                        "Material-backed parameters require structure; use params.segments[i].link."
+                    )
+                from ._constitutive import projected_matrices
+
+                material_matrices[index] = projected_matrices(
+                    segment,
+                    structure.segments[index],
+                    structure.scale_rotational_basis_by_length,
+                )
+
+        def matrices(owner: str, name: str) -> Array:
+            result = []
+            for index, segment in enumerate(self.segments):
+                matrix = (
+                    material_matrices[index][0 if name == "stiffness" else 1]
+                    if owner == "link" and index in material_matrices
+                    else getattr(getattr(segment, owner), name)
+                )
+                if owner == "link":
+                    field = segment.strain_parameterization
+                    order = coordinate_order(field)
+                    if order != tuple(range(field.num_coordinates)):
+                        inverse = jnp.asarray(np.argsort(order), dtype=jnp.int32)
+                        matrix = matrix[inverse[:, None], inverse[None, :]]
+                padding = width - matrix.shape[0]
+                result.append(jnp.pad(matrix, ((0, padding), (0, padding))))
+            return jnp.stack(result)
+
+        links = tuple(s.link for s in self.segments)
+        coefficient_count = max(link.cross_section_coefficients.size for link in links)
+
+        def optional_inertias(name: str) -> Array | None:
+            values = [getattr(link, name) for link in links]
+            present = [value for value in values if value is not None]
+            if not present:
+                return None
+            # Constant inertias may broadcast to an existing quadrature layout.
+            shape = max((value.shape for value in present), key=len)
+            return jnp.stack(
+                [
+                    jnp.zeros(shape, dtype=present[0].dtype)
+                    if value is None
+                    else jnp.broadcast_to(value, shape)
+                    for value in values
+                ]
+            )
+
+        sectional = optional_inertias("sectional_inertia")
+        mask = (
+            None
+            if sectional is None
+            else jnp.asarray(
+                [
+                    False
+                    if link.sectional_inertia is None
+                    else True
+                    if link.sectional_inertia_mask is None
+                    else link.sectional_inertia_mask
+                    for link in links
+                ],
+                dtype=bool,
+            )
+        )
+        return _PackedGVSParams(
+            gravity=self.gravity,
+            joint=JointParams(
+                matrices("joint", "stiffness"), matrices("joint", "damping")
+            ),
+            link=ContinuumLinkParams(
+                length=jnp.stack([link.length for link in links]),
+                density=jnp.stack([link.density for link in links]),
+                reference_strain=jnp.stack([link.reference_strain for link in links]),
+                cross_section=CrossSectionParams(
+                    jnp.stack(
+                        [
+                            jnp.pad(
+                                link.cross_section_coefficients,
+                                (
+                                    0,
+                                    coefficient_count
+                                    - link.cross_section_coefficients.size,
+                                ),
+                            )
+                            for link in links
+                        ]
+                    )
+                ),
+                stiffness=matrices("link", "stiffness"),
+                damping=matrices("link", "damping"),
+                sectional_inertia=sectional,
+                sectional_inertia_mask=mask,
+                tip_inertia=optional_inertias("tip_inertia"),
+            ),
+        )
+
+    @classmethod
+    def _from_packed(
+        cls,
+        packed: _PackedGVSParams,
+        parameterizations: tuple[StrainParameterization, ...],
+        joint_dofs: tuple[int, ...],
+        coefficient_counts: tuple[int, ...],
+    ) -> GVSParams:
+        segments = []
+        for i, (field, joint_dof, count) in enumerate(
+            zip(parameterizations, joint_dofs, coefficient_counts, strict=True)
+        ):
+            columns = jnp.asarray(coordinate_order(field), dtype=jnp.int32)
+            link = packed.link
+            segments.append(
+                GVSSegmentParams(
+                    joint=GVSJointParams(
+                        packed.joint.stiffness[i, :joint_dof, :joint_dof],
+                        packed.joint.damping[i, :joint_dof, :joint_dof],
+                    ),
+                    link=GVSLinkParams(
+                        length=link.length[i],
+                        density=link.density[i],
+                        reference_strain=link.reference_strain[i],
+                        cross_section_coefficients=link.cross_section.coefficients[
+                            i, :count
+                        ],
+                        stiffness=link.stiffness[i][columns[:, None], columns[None, :]],
+                        damping=link.damping[i][columns[:, None], columns[None, :]],
+                        **{
+                            name: None
+                            if getattr(link, name) is None
+                            else getattr(link, name)[i]
+                            for name in (
+                                "sectional_inertia",
+                                "sectional_inertia_mask",
+                                "tip_inertia",
+                            )
+                        },
+                    ),
+                    strain_parameterization=field,
+                )
+            )
+        return cls(
+            segments=tuple(segments),
+            gravity=packed.gravity,
+            _max_dof=packed.link.stiffness.shape[-1],
+        )
+
+    @property
+    def link(self) -> ContinuumLinkParams:
+        """Computed compatibility view; prefer ``segments[i].link``."""
+        return self._pack().link
+
+    @property
+    def joint(self) -> JointParams:
+        """Computed compatibility view; prefer ``segments[i].joint``."""
+        return self._pack().joint
+
+    def replace(self, **updates: object) -> GVSParams:
+        """Replace grouped parameters, or adapt legacy batched link/joint updates."""
+        if not ({"link", "joint"} & updates.keys()):
+            return super().replace(**updates)
+        if "segments" in updates:
+            raise ValueError("Replace segments or batched link/joint views, not both.")
+        packed = self._pack().replace(**updates)
+        return self._from_packed(
+            packed,
+            tuple(s.strain_parameterization for s in self.segments),
+            tuple(s.joint.stiffness.shape[0] for s in self.segments),
+            tuple(s.link.cross_section_coefficients.size for s in self.segments),
+        )
 
 
 def _as_strong_array(value: object) -> Array:

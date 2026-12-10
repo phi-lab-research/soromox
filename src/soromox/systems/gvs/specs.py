@@ -8,6 +8,11 @@ from typing import Literal
 from jax import Array
 
 from soromox.systems.components import JointSpec, LinkSpec
+from soromox.systems.gvs.strain_parameterization import (
+    LinearStrain,
+    StrainParameterization,
+)
+from soromox.systems.gvs.strain_parameterization.linear import COMPONENTS
 
 __all__ = ["GVSSegment", "StrainBasisSpec"]
 
@@ -87,26 +92,65 @@ class StrainBasisSpec:
         self.basis_order = _orders_vector(self.basis_order)
 
 
-@dataclass
+@dataclass(init=False)
 class GVSSegment:
-    """Bundle all construction specifications for one GVS segment.
+    """Construction inputs, ordered joint, link, parameterization, quadrature.
 
-    A segment consists of a discrete joint followed by a variable-strain
-    continuum link. The object is a construction specification only; calling
-    :meth:`GVS.from_segments <soromox.systems.gvs.GVS.from_segments>` converts
-    its values to canonical runtime parameters and static GVS structure.
-
-    Attributes:
-        link: Continuum-link geometry, reference strain, and either isotropic
-            material properties or explicit generalized link matrices.
-        joint: Joint type, kinematics, and generalized joint stiffness and
-            damping in active joint coordinates.
-        basis: Variable-strain basis used to parameterize the link strain.
-        num_gauss_points: Number of Gauss points used for link quadrature. GVS
-            requires at least five points per segment.
+    ``strain_parameterization`` is an executable strain increment function.
+    The legacy ``basis`` keyword remains a construction adapter; new code should
+    use ``strain_parameterization``. General fields currently support JAX
+    sampling, kinematics, and mechanics.
     """
 
-    link: LinkSpec
     joint: JointSpec
-    basis: StrainBasisSpec
+    link: LinkSpec
+    strain_parameterization: StrainParameterization
     num_gauss_points: int
+
+    def __init__(
+        self,
+        *,
+        joint: JointSpec,
+        link: LinkSpec,
+        strain_parameterization: StrainParameterization | None = None,
+        num_gauss_points: int = 5,
+        basis: StrainBasisSpec | None = None,
+    ) -> None:
+        if (strain_parameterization is None) == (basis is None):
+            raise ValueError("Provide exactly one of strain_parameterization or basis.")
+        if basis is not None:
+            mask = tuple(basis.strain_selector)
+            orders = tuple(basis.basis_order)
+            if (
+                len(mask) != 6
+                or len(orders) != 6
+                or any(int(v) not in (0, 1) or v != int(v) for v in mask)
+            ):
+                raise ValueError(
+                    "Legacy basis requires a six-component binary mask and orders."
+                )
+            strain_parameterization = LinearStrain(
+                family=basis.type,
+                components=tuple(
+                    c for c, active in zip(COMPONENTS, mask, strict=True) if active
+                ),
+                order=tuple(
+                    int(o) for o, active in zip(orders, mask, strict=True) if active
+                ),
+            )
+        if not isinstance(strain_parameterization, StrainParameterization):
+            raise TypeError("strain_parameterization must be a StrainParameterization.")
+        self.joint = joint
+        self.link = link
+        self.strain_parameterization = strain_parameterization
+        self.num_gauss_points = num_gauss_points
+
+    @property
+    def basis(self) -> StrainBasisSpec:
+        """Legacy execution description, derived from the parameterization."""
+        field = self.strain_parameterization
+        if type(field) is not LinearStrain:
+            raise NotImplementedError(
+                "A fixed basis description is available only for LinearStrain."
+            )
+        return StrainBasisSpec(field.family, field.strain_selector, field.basis_order)

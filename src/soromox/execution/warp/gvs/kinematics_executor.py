@@ -20,6 +20,7 @@ from soromox.execution.warp.gvs.kinematics import (
     gvs_forward_kinematics,
     gvs_inertial_jacobians,
     gvs_kinematics,
+    parameterized_gvs_kinematics,
 )
 from soromox.execution.warp.gvs.operands import (
     GVSFloatingKinematicsOperands,
@@ -153,6 +154,35 @@ def execute_kinematics(
         jnp.asarray([operands.global_eps, operands.tangent_eps], dtype=jnp.float64),
         jnp.asarray([operands.num_cells], dtype=jnp.int32),
     )
+    field = operands.strain_parameterization
+    if field is not None:
+        joint_adjoint, joint_tangent, cell_adjoint, cell_tangent = (
+            _full_local_kinematics(operands, q, q_link)
+        )
+        outputs = parameterized_gvs_kinematics(
+            q,
+            s,
+            joint_adjoint.reshape(joint_rows, SPATIAL_DIM),
+            joint_tangent.reshape(joint_rows, operands.num_dofs),
+            cell_adjoint.reshape(cell_rows, SPATIAL_DIM),
+            cell_tangent.reshape(cell_rows, operands.max_dof),
+            operands.base_transform,
+            operands.link_local_to_global,
+            operands.link_global_to_local,
+            *sample_operands,
+            operands.block_dim,
+            int(field.angular_scaling),
+            field.kinds,
+            field.coordinates,
+            field.basis,
+            field.weights,
+            output_dims=output_dims,
+        )
+        if operation == "pose":
+            return outputs[-2]
+        if operation == "jacobian":
+            return outputs[-1]
+        return outputs[-2], outputs[-1]
     if operation == "pose":
         joint_adjoint, _, cell_adjoint, _ = _full_local_kinematics(operands, q, q_link)
         joint_adjoint = joint_adjoint.reshape(joint_rows, SPATIAL_DIM)

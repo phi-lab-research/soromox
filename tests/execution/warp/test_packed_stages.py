@@ -277,7 +277,16 @@ def _compare(
             packed.GVSMixedChainData,
         ):
             inputs["qd"] = world["velocity"]
-        fields = {name: wp.clone(inputs[name]) for name in data_type.vars}
+        if "strain" in data_type.vars and "strain" not in inputs:
+            from soromox.execution.warp.gvs.strain_parameterization import GVSStrainData
+
+            inputs["strain"] = GVSStrainData()
+        fields = {
+            name: wp.clone(inputs[name])
+            if isinstance(inputs[name], wp.array)
+            else inputs[name]
+            for name in data_type.vars
+        }
         owners.append(fields)
         for name, value in fields.items():
             setattr(descriptor, name, value)

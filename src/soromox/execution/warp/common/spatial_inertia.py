@@ -2,6 +2,7 @@
 
 import warp as wp
 
+from soromox.execution.warp.common.se3 import Vec6d
 from soromox.execution.warp.common.storage import _matrix_value, _vector_value
 
 wp.set_module_options({"enable_backward": False})
@@ -145,3 +146,47 @@ def _diagonal_mass_jacobian_action(
     return masses[item, row] * _matrix_value(
         first, second, use_first, base_row, row, column
     )
+
+
+def make_mass_action(diagonal: bool = False):
+    """Specialize a spatial-inertia action for its packed storage layout.
+
+    Args:
+        diagonal: If True, specialize for six diagonal entries. Otherwise accept six
+            diagonal or 36 row-major entries at runtime.
+
+    Returns:
+        result (wp.Function): Warp function mass_action(masses, item, value) returning a
+            momentum/wrench six-vector. Its docstring defines the array and vector
+            arguments.
+    """
+
+    @wp.func
+    def mass_action(masses: wp.array2d[wp.float64], item: int, value: Vec6d) -> Vec6d:
+        """Apply a weighted spatial inertia to a motion vector.
+
+        Args:
+            masses: Packed inertias with 6 diagonal or 36 row-major entries per row.
+            item: Index of the inertia to apply.
+            value: Six-component motion vector in angular-then-linear order.
+
+        Returns:
+            Six-component momentum or wrench produced by the inertia action.
+        """
+        result = Vec6d()
+        for row in range(6):
+            if wp.static(diagonal):
+                result[row] = masses[item, row] * value[row]
+            else:
+                # Packed/native generic entry points also accept diagonal storage.
+                if masses.shape[1] == 6:
+                    result[row] = masses[item, row] * value[row]
+                else:
+                    for k in range(6):
+                        result[row] += masses[item, row * 6 + k] * value[k]
+        return result
+
+    return mass_action
+
+
+spatial_mass_action = make_mass_action()

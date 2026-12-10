@@ -19,14 +19,15 @@ def motion_subspace_with_derivatives(
     *,
     basis_dot: Array | None = None,
     basis_acceleration: Array | None = None,
+    basis_curvature: Array | None = None,
     q_directions: Array | None = None,
     eps: float | Array,
     tangent_eps: float | Array | None = None,
 ) -> tuple[Array, Array, Array, Array, Array]:
     """Evaluate an SE(3) motion subspace and its configuration derivatives.
 
-    The integrated twist ``omega(q)`` may be affine or quadratic in configuration.
-    Its Hessian must be constant. All spatial vectors use the proximal frame
+    General integrated twists supply the contracted third derivative through
+    ``basis_curvature``. All spatial vectors use the proximal frame
     and angular-first ordering. With ``T = J_l(omega)``, the local velocity is
     ``eta = S @ qd`` and acceleration is ``etad = S @ qdd + Sd @ qd``.
     Configuration derivatives hold ``qd`` and ``qdd`` fixed.
@@ -41,8 +42,10 @@ def motion_subspace_with_derivatives(
             Omit for a constant basis; otherwise supply this contraction.
         basis_acceleration: Contraction ``D(basis)[qdd]``, shape ``(6, n)``.
             Omit for a constant basis; otherwise supply this contraction.
-            This equals the second time derivative of the basis only because
-            ``omega`` is at most quadratic in configuration.
+        basis_curvature: Contraction ``D²(basis)[qd, qd]``, shape ``(6, n)``.
+            Required for general twists; zero for affine or quadratic twists.
+            Together with ``basis_acceleration`` this is the second time
+            derivative of the basis. No dense third derivative is needed.
         q_directions: Optional configuration directions, shape ``(n, k)``.
             Contracts the last two outputs; for a constant basis this happens
             inside the derivative kernel without forming full Jacobians.
@@ -59,7 +62,7 @@ def motion_subspace_with_derivatives(
         or their products with ``q_directions``, each with shape ``(6, k)``.
     """
     tangent_eps = eps if tangent_eps is None else tangent_eps
-    if basis_dot is None and basis_acceleration is None:
+    if basis_dot is None and basis_acceleration is None and basis_curvature is None:
         g, S, Sd, deta_dq, dS_qdd_dq, dSd_qd_dq = _integrated_twist_derivative_blocks(
             omega,
             basis,
@@ -96,6 +99,8 @@ def motion_subspace_with_derivatives(
         + (Td + deta_domega) @ basis_dot
         + T @ basis_acceleration
     )
+    if basis_curvature is not None:
+        detad_dq = detad_dq + T @ basis_curvature
     if q_directions is not None:
         deta_dq = deta_dq @ q_directions
         detad_dq = detad_dq @ q_directions
@@ -109,6 +114,8 @@ def motion_subspace_wrench_jacobian(
     *,
     hessian_factors: tuple[float | Array, Array, Array] | None = None,
     q_directions: Array | None = None,
+    twist_directions: Array | None = None,
+    basis_wrench_directions: Array | None = None,
     eps: float | Array,
 ) -> Array:
     """Differentiate the generalized effort ``S(q).T @ wrench``.
@@ -129,6 +136,12 @@ def motion_subspace_wrench_jacobian(
             These factors supply the changing-basis contribution without forming
             a rank-three Hessian. Omit when ``basis`` is constant.
         q_directions: Optional configuration directions, shape ``(n, k)``.
+        twist_directions: Optional precontracted ``basis @ q_directions``,
+            shape ``(6, k)``. Mutually exclusive with ``q_directions``.
+        basis_wrench_directions: General changing-basis contribution
+            ``D(basis)[direction].T @ J_l(omega).T @ wrench``, shape ``(n, k)``.
+            Supply this instead of quadratic ``hessian_factors`` for general
+            twists. It can be contracted without constructing a Hessian.
         eps: Minimum small-angle threshold for dtype-aware SE(3) coefficients.
 
     Returns:
@@ -136,9 +149,17 @@ def motion_subspace_wrench_jacobian(
         product with ``q_directions``, shape ``(n, k)``. Rows index generalized
         effort; columns index configuration coordinates or directions.
     """
+    if twist_directions is not None and q_directions is not None:
+        raise ValueError("Supply coordinate directions or twist directions, not both.")
+    if twist_directions is not None and hessian_factors is not None:
+        raise ValueError("Quadratic factors require coordinate directions.")
+    if basis_wrench_directions is not None and hessian_factors is not None:
+        raise ValueError("Supply general basis actions or quadratic factors, not both.")
     wrench_jacobian = _integrated_wrench_projection_jacobian(
-        omega, basis, wrench, eps, q_directions
+        omega, basis, wrench, eps, q_directions, twist_directions=twist_directions
     )
+    if basis_wrench_directions is not None:
+        return wrench_jacobian + basis_wrench_directions
     if hessian_factors is None:
         return wrench_jacobian
     comm_coeff, B_Z1, B_Z2 = hessian_factors
@@ -173,7 +194,7 @@ def _integrated_twist_derivative_blocks(
         ``T @ omega_ddot``, and ``Td @ omega_dot`` through ``omega`` while
         holding the twist rates fixed. Their shapes are ``(6, n)`` or
         ``(6, k)`` when contracted with ``q_directions``. The caller adds
-        changing-basis contributions for quadratic integrated twists.
+        changing-basis contributions for the integrated twist.
     """
 
     # Coefficient derivatives are with respect to x = ||omega[:3]||**2.
@@ -262,7 +283,7 @@ def _integrated_twist_derivative_blocks(
 
 
 def _integrated_wrench_projection_jacobian(
-    omega, basis, wrench, eps, q_directions=None
+    omega, basis, wrench, eps, q_directions=None, *, twist_directions=None
 ) -> Array:
     """Contract the tangent-map derivative with a fixed basis and wrench.
 
@@ -277,7 +298,11 @@ def _integrated_wrench_projection_jacobian(
         Derivative of ``(J_l(omega) @ basis).T @ wrench`` through ``omega``,
         shape ``(n, n)`` or ``(n, k)`` when directions are supplied.
     """
-    direction_twists = basis if q_directions is None else basis @ q_directions
+    direction_twists = (
+        (basis if q_directions is None else basis @ q_directions)
+        if twist_directions is None
+        else twist_directions
+    )
     angle_sq = jnp.dot(omega[:3], omega[:3])
     coefficients, coefficient_x_derivatives = (
         se3._left_jacobian_coefficients_and_x_derivatives(angle_sq, eps)

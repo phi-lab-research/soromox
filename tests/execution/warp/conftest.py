@@ -15,6 +15,7 @@ from soromox.systems import (
     PCS,
     GVSSegment,
     JointSpec,
+    LinearStrain,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
@@ -82,11 +83,72 @@ def make_gvs_model() -> ModelFactory:
         ),
     )
 
-    def make(backend: ExecutionBackend, *, floating_base: bool = False) -> GVS:
+    def make(
+        backend: ExecutionBackend,
+        *,
+        floating_base: bool = False,
+        reverse_components: bool = False,
+        strain: str = "linear",
+        actuators=None,
+    ) -> GVS:
         """Build a GVS model with identical parameters for one backend."""
 
+        model_segments = segments
+        if reverse_components:
+            model_segments = tuple(
+                GVSSegment(
+                    joint=segment.joint,
+                    link=segment.link,
+                    strain_parameterization=LinearStrain(
+                        family=segment.strain_parameterization.family,
+                        components=segment.strain_parameterization.components[::-1],
+                        order=segment.strain_parameterization.order[::-1],
+                    ),
+                    num_gauss_points=segment.num_gauss_points,
+                )
+                for segment in segments
+            )
+        if strain != "linear":
+            from soromox.systems import (
+                GaussianPulseStrain,
+                IsotropicMaterial,
+                SigmoidStrain,
+                SumStrain,
+            )
+
+            fields = {
+                "sigmoid": SigmoidStrain(components=("kappa_z",)),
+                "gaussian": GaussianPulseStrain(components=("kappa_y",)),
+                "mixed": SumStrain(
+                    LinearStrain(components=("sigma_x",)),
+                    SigmoidStrain(components=("kappa_z",)),
+                    GaussianPulseStrain(components=("kappa_z",)),
+                ),
+            }
+            model_segments = tuple(
+                GVSSegment(
+                    joint=segment.joint,
+                    link=LinkSpec.circular(
+                        length=0.12 if i == 0 else 0.09,
+                        radius=0.018,
+                        density=1040.0,
+                        reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                        material=IsotropicMaterial(
+                            young_modulus=2.5e5,
+                            shear_modulus=9.0e4,
+                            material_damping_coefficient=0.02,
+                        ),
+                    ),
+                    strain_parameterization=fields[strain]
+                    if i == 0
+                    else segment.strain_parameterization,
+                    num_gauss_points=segment.num_gauss_points,
+                )
+                for i, segment in enumerate(model_segments)
+            )
         return GVS.from_segments(
-            segments,
+            model_segments,
+            **({"actuators": actuators} if actuators is not None else {}),
             floating_base=floating_base,
             base_pose=jnp.asarray(
                 [0.0, 2**-0.5, 0.0, 2**-0.5, 0.03, -0.02, 0.01],

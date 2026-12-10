@@ -18,9 +18,76 @@ import warp as wp
 
 from soromox.execution.warp.common.se3 import Vec6d
 
+from ..strain_parameterization import GVSStrainData, strain_value, strain_column
+
 wp.set_module_options({"enable_backward": False})
 
 GVS_THREADLIKE_FORCE_BLOCK_DIM = 128
+
+
+@wp.func
+def threadlike_strain_component(
+    q: wp.array2d[wp.float64],
+    mapping: wp.array2d[wp.int32],
+    basis: wp.array4d[wp.float64],
+    reference: wp.array3d[wp.float64],
+    environment: int,
+    segment: int,
+    point: int,
+    row: int,
+    offset: int,
+) -> wp.float64:
+    """Evaluate a spatial strain component for either execution schedule.
+
+    Args:
+        q: Configuration array (environments, coordinates), optionally including
+            base coordinates.
+        mapping: Segment-local to internal-coordinate map; negative entries are
+            padding.
+        basis: Length-scaled basis (segments, points, 6, local columns).
+        reference: Reference strain (segments, points, 6).
+        environment: Configuration row to read.
+        segment: Segment containing the quadrature point.
+        point: Interior quadrature point index.
+        row: Spatial strain component in [0, 6).
+        offset: Leading base-coordinate count: seven for a floating base, otherwise
+            zero.
+
+    Returns:
+        result (wp.float64): Reference-plus-deformation strain component at the selected
+            point.
+    """
+    value = reference[segment, point, row]
+    for local in range(mapping.shape[1]):
+        coordinate = mapping[segment, local]
+        if coordinate >= 0:
+            value += (
+                basis[segment, point, row, local] * q[environment, offset + coordinate]
+            )
+    return value
+
+
+@wp.func
+def project_threadlike_moment(
+    basis: wp.array4d[wp.float64], segment: int, point: int, local: int, moment: Vec6d
+) -> wp.float64:
+    """Project a routed wrench onto one strain-basis column.
+
+    Args:
+        basis: Length-scaled basis (segments, points, 6, local columns).
+        segment: Segment index.
+        point: Interior quadrature point index.
+        local: Padded segment-local coordinate index.
+        moment: Routed spatial wrench in angular-linear order.
+
+    Returns:
+        result (wp.float64): Scalar generalized contribution before quadrature weighting and
+            actuator scaling.
+    """
+    value = wp.float64(0.0)
+    for row in range(6):
+        value += basis[segment, point, row, local] * moment[row]
+    return value
 
 
 @wp.func
@@ -54,19 +121,20 @@ def prepare_gvs_threadlike_strain_at(
     item = item // num_points
     segment = item % num_segments
     environment = item // num_segments
-    row = int(0)
-    while row < 6:
-        value = reference_strain[segment, point, row]
-        local = int(0)
-        while local < link_local_to_global.shape[1]:
-            global_dof = link_local_to_global[segment, local]
-            if global_dof >= 0:
-                value += (
-                    link_basis[segment, point, row, local] * q[environment, global_dof]
-                )
-            local += 1
-        strain_workspace[environment, segment, point, row] = value
-        row += 1
+    for row in range(6):
+        strain_workspace[environment, segment, point, row] = (
+            threadlike_strain_component(
+                q,
+                link_local_to_global,
+                link_basis,
+                reference_strain,
+                environment,
+                segment,
+                point,
+                row,
+                0,
+            )
+        )
 
 
 @wp.struct
@@ -320,11 +388,9 @@ def gvs_threadlike_matrix_at(
                 routing_slopes,
                 epsilons,
             )
-            projected = wp.float64(0.0)
-            row = int(0)
-            while row < 6:
-                projected += link_basis[segment, point, row, local] * local_moment[row]
-                row += 1
+            projected = project_threadlike_moment(
+                link_basis, segment, point, local, local_moment
+            )
             value += integration_weights[segment, point] * projected
             point += 1
         value *= coordinate_scales[path]
@@ -525,13 +591,9 @@ def gvs_threadlike_force_at(
                         routing_slopes,
                         epsilons,
                     )
-                    projected = wp.float64(0.0)
-                    row = int(0)
-                    while row < 6:
-                        projected += (
-                            link_basis[segment, point, row, local] * local_moment[row]
-                        )
-                        row += 1
+                    projected = project_threadlike_moment(
+                        link_basis, segment, point, local, local_moment
+                    )
                     value += integration_weights[segment, point] * projected * effort
                     point += 1
             path += 1
@@ -757,13 +819,9 @@ def gvs_threadlike_force_block_at(
             while local < link_local_to_global.shape[1]:
                 global_dof = link_local_to_global[segment, local]
                 if global_dof >= 0:
-                    projected = wp.float64(0.0)
-                    row = int(0)
-                    while row < 6:
-                        projected += (
-                            link_basis[segment, point, row, local] * local_moment[row]
-                        )
-                        row += 1
+                    projected = project_threadlike_moment(
+                        link_basis, segment, point, local, local_moment
+                    )
                     wp.atomic_add(
                         output, environment, global_dof, effort_weight * projected
                     )
@@ -1175,3 +1233,228 @@ __all__ += [
     "GVSThreadlikeForceBlockData",
     "packed_gvs_threadlike_force_block_kernel",
 ]
+
+
+@wp.struct
+class GVSParameterizedThreadlikeData:
+    field: GVSStrainData
+    q: wp.array2d[wp.float64]
+    points: wp.array2d[wp.float64]
+    lengths: wp.array[wp.float64]
+    reference: wp.array3d[wp.float64]
+    strain: wp.array4d[wp.float64]
+    matrix: GVSThreadlikeMatrixData
+
+
+@wp.func
+def parameterized_threadlike_entry(
+    data: GVSParameterizedThreadlikeData, environment: int, coordinate: int, path: int
+) -> wp.float64:
+    frame = data.matrix
+    location = _find_link_coordinate(coordinate, frame.link_global_to_local)
+    segment, local = location[0], location[1]
+    result = wp.float64(0.0)
+    if (
+        local >= 0
+        and segment >= frame.path_start_segments[path]
+        and segment <= frame.path_end_segments[path]
+    ):
+        for point in range(data.points.shape[1]):
+            moment = _gvs_local_moment(
+                data.strain,
+                environment,
+                segment,
+                point,
+                path,
+                frame.physical_points,
+                frame.routing_intercepts,
+                frame.routing_slopes,
+                frame.epsilons,
+            )
+            gradient = strain_column(
+                data.field,
+                segment,
+                data.points[segment, point],
+                data.q,
+                environment,
+                local,
+                data.lengths[segment],
+            )
+            result += frame.integration_weights[segment, point] * wp.dot(
+                gradient, moment
+            )
+        result *= frame.coordinate_scales[path]
+    return result
+
+
+@wp.kernel(enable_backward=False)
+def parameterized_threadlike_strain(data: GVSParameterizedThreadlikeData):
+    environment, segment, point = wp.tid()
+    value = strain_value(
+        data.field,
+        segment,
+        data.points[segment, point],
+        data.q,
+        environment,
+        data.lengths[segment],
+    )
+    for row in range(6):
+        data.strain[environment, segment, point, row] = (
+            value[row] + data.reference[segment, point, row]
+        )
+
+
+@wp.kernel(enable_backward=False)
+def parameterized_threadlike_matrix_kernel(data: GVSParameterizedThreadlikeData):
+    environment, coordinate, path = wp.tid()
+    data.matrix.output[environment, coordinate, path] = parameterized_threadlike_entry(
+        data, environment, coordinate, path
+    )
+
+
+@wp.kernel(enable_backward=False)
+def parameterized_threadlike_force_kernel(
+    data: GVSParameterizedThreadlikeData,
+    controls: wp.array2d[wp.float64],
+    output: wp.array2d[wp.float64],
+):
+    environment, coordinate = wp.tid()
+    value = wp.float64(0.0)
+    for path in range(controls.shape[1]):
+        value += (
+            parameterized_threadlike_entry(data, environment, coordinate, path)
+            * controls[environment, path]
+        )
+    output[environment, coordinate] = value
+
+
+def launch_parameterized_threadlike_matrix(
+    q: wp.array2d[wp.float64],
+    link_local_to_global: wp.array2d[wp.int32],
+    link_global_to_local: wp.array2d[wp.int32],
+    link_basis: wp.array4d[wp.float64],
+    reference_strain: wp.array3d[wp.float64],
+    physical_points: wp.array2d[wp.float64],
+    integration_weights: wp.array2d[wp.float64],
+    routing_intercepts: wp.array2d[wp.float64],
+    routing_slopes: wp.array2d[wp.float64],
+    path_start_segments: wp.array[wp.int32],
+    path_end_segments: wp.array[wp.int32],
+    coordinate_scales: wp.array[wp.float64],
+    epsilons: wp.array[wp.float64],
+    kinds: wp.array2d[wp.int32],
+    coordinates: wp.array3d[wp.int32],
+    term_basis: wp.array3d[wp.int32],
+    term_weights: wp.array3d[wp.float64],
+    points: wp.array2d[wp.float64],
+    lengths: wp.array[wp.float64],
+    angular_scaling: int,
+    strain_workspace: wp.array4d[wp.float64],
+    output: wp.array3d[wp.float64],
+):
+    """Bind dense strain sampling to the shared threadlike virtual-work projection."""
+    data = GVSParameterizedThreadlikeData()
+    data.field.kinds, data.field.coordinates = kinds, coordinates
+    data.field.basis, data.field.weights = term_basis, term_weights
+    data.field.mapping, data.field.global_coordinates = link_local_to_global, 1
+    data.field.angular_scaling = angular_scaling
+    data.q, data.points, data.lengths = q, points, lengths
+    data.reference, data.strain = reference_strain, strain_workspace
+    data.matrix.link_global_to_local = link_global_to_local
+    data.matrix.physical_points, data.matrix.integration_weights = (
+        physical_points,
+        integration_weights,
+    )
+    data.matrix.routing_intercepts, data.matrix.routing_slopes = (
+        routing_intercepts,
+        routing_slopes,
+    )
+    data.matrix.path_start_segments, data.matrix.path_end_segments = (
+        path_start_segments,
+        path_end_segments,
+    )
+    data.matrix.coordinate_scales, data.matrix.epsilons = coordinate_scales, epsilons
+    wp.launch(
+        parameterized_threadlike_strain,
+        dim=strain_workspace.shape[:3],
+        inputs=[data],
+        device=q.device,
+    )
+    data.matrix.output = output
+    wp.launch(
+        parameterized_threadlike_matrix_kernel,
+        dim=output.shape,
+        inputs=[data],
+        device=q.device,
+    )
+
+
+parameterized_threadlike_matrix = wp.jax_callable(
+    launch_parameterized_threadlike_matrix, num_outputs=2
+)
+
+
+def launch_parameterized_threadlike_force(
+    q: wp.array2d[wp.float64],
+    controls: wp.array2d[wp.float64],
+    link_local_to_global: wp.array2d[wp.int32],
+    link_global_to_local: wp.array2d[wp.int32],
+    link_basis: wp.array4d[wp.float64],
+    reference_strain: wp.array3d[wp.float64],
+    physical_points: wp.array2d[wp.float64],
+    integration_weights: wp.array2d[wp.float64],
+    routing_intercepts: wp.array2d[wp.float64],
+    routing_slopes: wp.array2d[wp.float64],
+    path_start_segments: wp.array[wp.int32],
+    path_end_segments: wp.array[wp.int32],
+    coordinate_scales: wp.array[wp.float64],
+    epsilons: wp.array[wp.float64],
+    kinds: wp.array2d[wp.int32],
+    coordinates: wp.array3d[wp.int32],
+    term_basis: wp.array3d[wp.int32],
+    term_weights: wp.array3d[wp.float64],
+    points: wp.array2d[wp.float64],
+    lengths: wp.array[wp.float64],
+    angular_scaling: int,
+    strain_workspace: wp.array4d[wp.float64],
+    output: wp.array2d[wp.float64],
+):
+    """Bind dense strain sampling to the shared threadlike virtual-work projection."""
+    data = GVSParameterizedThreadlikeData()
+    data.field.kinds, data.field.coordinates = kinds, coordinates
+    data.field.basis, data.field.weights = term_basis, term_weights
+    data.field.mapping, data.field.global_coordinates = link_local_to_global, 1
+    data.field.angular_scaling = angular_scaling
+    data.q, data.points, data.lengths = q, points, lengths
+    data.reference, data.strain = reference_strain, strain_workspace
+    data.matrix.link_global_to_local = link_global_to_local
+    data.matrix.physical_points, data.matrix.integration_weights = (
+        physical_points,
+        integration_weights,
+    )
+    data.matrix.routing_intercepts, data.matrix.routing_slopes = (
+        routing_intercepts,
+        routing_slopes,
+    )
+    data.matrix.path_start_segments, data.matrix.path_end_segments = (
+        path_start_segments,
+        path_end_segments,
+    )
+    data.matrix.coordinate_scales, data.matrix.epsilons = coordinate_scales, epsilons
+    wp.launch(
+        parameterized_threadlike_strain,
+        dim=strain_workspace.shape[:3],
+        inputs=[data],
+        device=q.device,
+    )
+    wp.launch(
+        parameterized_threadlike_force_kernel,
+        dim=output.shape,
+        inputs=[data, controls, output],
+        device=q.device,
+    )
+
+
+parameterized_threadlike_force = wp.jax_callable(
+    launch_parameterized_threadlike_force, num_outputs=2
+)

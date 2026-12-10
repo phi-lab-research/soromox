@@ -51,6 +51,15 @@ def execute_dynamics_and_threadlike_actuation_force(
     floating = isinstance(dynamics, GVSFloatingOperands)
     q_internal = q[:, 7:] if floating else q
     qd_internal = qd[:, 6:] if floating else qd
+    if dynamics.strain_parameterization is not None:
+        from .actuation.executor import execute_actuation_force
+        from .executor import execute_dynamics_terms
+
+        inertia, coriolis, gravity = execute_dynamics_terms(dynamics, q, qd)
+        force = execute_actuation_force(actuation, q_internal, controls)
+        if floating:
+            force = jnp.pad(force, ((0, 0), (6, 0)))
+        return inertia, coriolis, gravity, force
     joint = _evaluate_joint_terms(
         q_internal,
         qd_internal,

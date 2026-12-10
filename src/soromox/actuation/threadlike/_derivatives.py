@@ -9,12 +9,13 @@ from .straight_span import StraightSpanRouting
 def path_length_derivatives(robot, q, routing):
     """Evaluate path lengths, gradients, and Hessians for supported routing.
 
-    Material-frame routing integrates the host's affine strain basis.
+    Material-frame routing integrates the host's strain derivatives, including
+    the changing strain Jacobian for configuration-dependent parameterizations.
     Euclidean routing differentiates relative guide positions, including joint
     connections, using the host's analytical motion increments.
 
     Args:
-        robot: Host implementing affine-strain quadrature or routing motion increments.
+        robot: Host implementing strain derivative actions or routing motion increments.
         q: Configuration, shape ``(n,)``.
         routing: Fixed material-frame or straight-span routing with ``p`` paths.
 

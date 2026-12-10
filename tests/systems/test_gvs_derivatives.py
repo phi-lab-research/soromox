@@ -11,16 +11,25 @@ from soromox.actuation import ThreadlikeActuator, ThreadlikeImpedance, Threadlik
 from soromox.systems import (
     GVS,
     PCS,
+    GaussianPulseStrain,
     GVSSegment,
+    IsotropicMaterial,
     JointSpec,
     LinearProfile,
+    LinearStrain,
     LinkSpec,
     PCSStructure,
+    SigmoidStrain,
     SoftRobot,
     StrainBasisSpec,
+    StrainParameterization,
+    SumStrain,
     _dynamics,
+    _inertia_derivatives,
 )
 from soromox.systems.components.inertia import spatial_inertia
+from soromox.systems.gvs import _dynamics as gvs_dynamics
+from soromox.systems.gvs import _sampling
 
 jax.config.update("jax_enable_x64", True)
 
@@ -228,9 +237,16 @@ def test_forward_dynamics_jacobians_include_inputs_and_passive_forces(kind):
 
 @pytest.mark.usefixtures("analytical_derivatives")
 @pytest.mark.parametrize("operation", ["terms", "forward", "inverse"])
-def test_custom_state_jvp_and_vjp_use_the_recurrence(operation, monkeypatch):
-    model = _model()
-    q, qd, dq, dqd = _inputs(model)
+@pytest.mark.parametrize("field_kind", ["linear", "sigmoid"])
+def test_custom_state_jvp_and_vjp_use_the_recurrence(
+    operation, field_kind, monkeypatch
+):
+    model = _model() if field_kind == "linear" else _parameterized_model(field_kind)
+    q, qd, dq, dqd = (
+        _inputs(model)
+        if field_kind == "linear"
+        else _parameterized_inputs(model, field_kind)
+    )
     y, dy = model.pack_state(q, qd), jnp.concatenate((dq, dqd))
     u = jnp.full((model.num_actuators,), 0.02)
     force = jnp.full_like(qd, 0.01)
@@ -520,4 +536,357 @@ def test_long_gvs_jacobians_against_extended_precision_reference():
                 jacobians.append(jacobian)
     for jacobian in jacobians[1:]:
         assert_allclose(jacobian, jacobians[0], rtol=1e-7, atol=2e-5)
+    jax.clear_caches()
+
+
+class _CustomStrain(StrainParameterization):
+    coefficient: jax.Array
+
+    @property
+    def num_coordinates(self):
+        return 2
+
+    @property
+    def coordinate_names(self):
+        return ("bend", "stretch")
+
+    def increment(self, s_normalized, q):
+        return jnp.array(
+            [
+                0.0,
+                self.coefficient * jnp.sin(q[0]) * s_normalized,
+                0.0,
+                q[1] + 0.1 * q[1] ** 3,
+                0.0,
+                0.0,
+            ]
+        )
+
+
+@pytest.mark.parametrize("kind", ["sigmoid", "gaussian", "sum", "custom"])
+@pytest.mark.parametrize("s", [0.0, 0.43, 1.0])
+def test_local_motion_actions(kind, s):
+    fields = {
+        "sigmoid": SigmoidStrain(components=("sigma_x", "kappa_z")),
+        "gaussian": GaussianPulseStrain(components=("kappa_y",)),
+        "sum": SumStrain(
+            LinearStrain(components=("sigma_x",), order=1),
+            SigmoidStrain(components=("kappa_y",)),
+            GaussianPulseStrain(components=("kappa_y",)),
+        ),
+        "custom": _CustomStrain(jnp.array(0.7)),
+    }
+    field = fields[kind]
+    q = jnp.linspace(0.3, 1.7, field.num_coordinates)
+    qd = jnp.linspace(-0.2, 0.3, q.size)
+    dq, dqd = qd * 0.7, qd[::-1]
+    reference = jnp.array([0.0, 0.1, 0.0, 1.0, 0.0, 0.0])
+    dr = reference * 0.13
+    s = jnp.array(s)
+
+    def evaluate(p, r, s, q, v, scale):
+        return _sampling.evaluate_strain_motion(p, r, s, q, v, angular_scale=scale)
+
+    dp = (
+        _CustomStrain(jnp.array(0.2))
+        if kind == "custom"
+        else jax.tree.map(lambda _: None, field)
+    )
+    expected = eqx.filter_jvp(
+        evaluate,
+        (field, reference, s, q, qd, jnp.array(1.3)),
+        (dp, dr, jnp.array(0.17), dq, dqd, jnp.array(-0.21)),
+    )
+    actual = _sampling.strain_motion_jvp(
+        field,
+        reference,
+        s,
+        q,
+        qd,
+        dp,
+        dr,
+        jnp.array(0.17),
+        dq,
+        dqd,
+        angular_scale=1.3,
+        angular_scale_direction=-0.21,
+    )
+    _assert_tree(actual, expected, rtol=1e-10, atol=1e-11)
+    with custom_jvp_mode(True):
+        value_action = eqx.filter_jvp(
+            lambda p, r, x, c, scale: _sampling.evaluate_strain(
+                p, r, x, c, angular_scale=scale
+            ),
+            (field, reference, s, q, jnp.array(1.3)),
+            (dp, dr, jnp.array(0.17), dq, jnp.array(-0.21)),
+        )
+    _assert_tree(
+        value_action, (expected[0].strain, expected[1].strain), rtol=1e-10, atol=1e-11
+    )
+
+    # Differentiate the analytical action again: no stopped primals or tangents.
+    def analytical(q):
+        return _sampling.strain_motion_jvp(
+            field, reference, s, q, qd, None, jnp.zeros(6), jnp.array(0.0), dq, dqd
+        )[1]
+
+    def ordinary(q):
+        return jax.jvp(
+            lambda q, v: evaluate(field, reference, s, q, v, 1.0), (q, qd), (dq, dqd)
+        )[1]
+
+    _assert_tree(
+        jax.jvp(analytical, (q,), (dq,)), jax.jvp(ordinary, (q,), (dq,)), rtol=1e-9
+    )
+
+
+def _parameterized_model(kind="sigmoid", *, floating=False, mixed=False, **components):
+    """Exercise the normal GVS interface with amplitude and shape coordinates."""
+    field = {
+        "sigmoid": SigmoidStrain(components=("kappa_z",)),
+        "gaussian": GaussianPulseStrain(components=("kappa_z",)),
+        "custom": _CustomStrain(jnp.array(0.7)),
+        "sum": SumStrain(
+            LinearStrain(components=("sigma_x",)),
+            GaussianPulseStrain(components=("kappa_z",)),
+        ),
+    }[kind]
+
+    def segment(field, joint, count):
+        return GVSSegment(
+            joint=joint,
+            link=LinkSpec.circular(
+                length=0.3,
+                radius=0.02,
+                density=1000.0,
+                reference_strain=[0.02, 0.03, -0.01, 1.0, 0.0, 0.0],
+                material=IsotropicMaterial(
+                    young_modulus=2000.0,
+                    poisson_ratio=0.3,
+                    material_damping_coefficient=0.02,
+                ),
+            ),
+            strain_parameterization=field,
+            num_gauss_points=count,
+        )
+
+    segments = [segment(field, JointSpec.fixed(), 5)]
+    if mixed:
+        segments.append(
+            segment(
+                LinearStrain(components=("sigma_x", "kappa_y")),
+                JointSpec.revolute(axis="z"),
+                6,
+            )
+        )
+    return GVS.from_segments(
+        segments,
+        backend="jax",
+        floating_base=floating,
+        scale_rotational_basis_by_length=True,
+        **components,
+    )
+
+
+def _parameterized_inputs(model, kind="sigmoid"):
+    """Keep amplitude and shape nonzero so the inertia remains identifiable."""
+    internal = (
+        jnp.array([0.45, 2.3, 0.4]) if kind != "custom" else jnp.array([0.3, 0.1])
+    )
+    if kind == "sum":
+        internal = jnp.array([0.02, 0.45, 2.3, 0.4])
+    if model.num_internal_dofs > internal.size:
+        internal = jnp.concatenate((internal, jnp.array([0.05, 0.02, -0.1])))
+    q = (
+        jnp.concatenate((jnp.array([0.1, -0.2, 0.05, 0.97, 0.1, 0.2, 0.3]), internal))
+        if model.floating_base
+        else internal
+    )
+    v = jnp.linspace(-0.12, 0.13, model.num_velocities)
+    return q, v, jnp.linspace(0.11, -0.07, q.size), v[::-1] * 0.3
+
+
+@pytest.mark.parametrize(
+    "kind,floating,mixed",
+    [
+        ("sigmoid", False, False),
+        ("gaussian", False, True),
+        ("sigmoid", True, False),
+        ("custom", False, False),
+        ("sum", False, False),
+    ],
+)
+def test_inertial_actions_and_shared_columns(kind, floating, mixed):
+    model = _parameterized_model(kind, floating=floating, mixed=mixed)
+    if kind == "custom":
+        sectional = spatial_inertia(
+            jnp.array(1.1), jnp.array([0.0, 0.003, -0.002]), 0.002 * jnp.eye(3)
+        )
+        model = model.update_link_params(
+            sectional_inertia=sectional[None], tip_inertia=0.01 * jnp.eye(6)[None]
+        )
+    q, v, dq, dv = _parameterized_inputs(model, kind)
+    a = v * 0.2
+
+    def effort(q, v, a):
+        return gvs_dynamics.inverse_dynamics(model, q, v, a)
+
+    expected = jax.jvp(effort, (q, v, a), (dq, dv, dv * 0.4))
+    value, direction = _inertia_derivatives.dynamics_pushforward(
+        model, q, v, dq, dv, a, dv * 0.4
+    )
+    _assert_tree((value[:, 0], direction[:, 0]), expected)
+    actual_columns = _inertia_derivatives.inertial_force_with_directions(
+        model, q, v, a, dq[:, None], dv[:, None], (dv * 0.4)[:, None]
+    )
+    _assert_tree((actual_columns[0], actual_columns[1][:, 0]), expected)
+    expected_pullback = jax.vjp(effort, q, v, a)[1](v)
+    _assert_tree(
+        _inertia_derivatives.inertial_force_pullback(model, q, v, a, v),
+        expected_pullback,
+    )
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("floating", [False, True])
+def test_public_dynamics_force_energy_and_higher_order(floating):
+    model = _parameterized_model(floating=floating)
+    q, v, dq, dv = _parameterized_inputs(model)
+    y, dy = model.pack_state(q, v), model.pack_state(dq, dv)
+
+    def ordinary(state):
+        return model._forward_dynamics(0.0, state)
+
+    with custom_jvp_mode(False):
+        expected = jax.jit(
+            lambda state, direction: jax.jvp(ordinary, (state,), (direction,))
+        )(y, dy)
+        expected_reverse = jax.jit(
+            jax.grad(lambda state: jnp.vdot(ordinary(state), dy))
+        )(y)
+        expected_passive = jax.jit(jax.jacfwd(model._passive_force, argnums=(0, 1)))(
+            q, v
+        )
+        expected_energy = jax.jvp(model.total_energy, (q, v), (dq, dv))
+    jax.clear_caches()
+    with custom_jvp_mode(True):
+
+        def public(state):
+            return model.forward_dynamics(0.0, state)
+
+        actual = jax.jit(
+            lambda state, direction: jax.jvp(public, (state,), (direction,))
+        )(y, dy)
+        reverse = jax.jit(jax.grad(lambda state: jnp.vdot(public(state), dy)))(y)
+        _assert_tree(actual, expected, rtol=3e-6, atol=2e-7)
+        _assert_tree(reverse, expected_reverse, rtol=3e-6, atol=2e-7)
+        _assert_tree(model.passive_force_jacobians(q, v), expected_passive)
+        _assert_tree(jax.jvp(model.total_energy, (q, v), (dq, dv)), expected_energy)
+        explicit = model.forward_dynamics_state_jacobian(0.0, y)
+        assert_allclose(explicit @ dy, expected[1], rtol=3e-6, atol=2e-7)
+        assert_allclose(explicit.T @ dy, expected_reverse, rtol=3e-6, atol=2e-7)
+
+        # Higher-order inverse dynamics avoids amplifying numerical differences
+        # through a poorly conditioned sigmoid inertia solve.
+        def first(position):
+            return jax.jvp(
+                lambda x: model.inverse_dynamics(x, v, v * 0.2), (position,), (dq,)
+            )[1]
+
+        actual_second = jax.jit(lambda x: jax.jvp(first, (x,), (dq,))[1])(q)
+    jax.clear_caches()
+    with custom_jvp_mode(False):
+
+        def first(position):
+            return jax.jvp(
+                lambda x: model._inverse_dynamics(x, v, v * 0.2), (position,), (dq,)
+            )[1]
+
+        expected_second = jax.jit(lambda x: jax.jvp(first, (x,), (dq,))[1])(q)
+    _assert_tree(actual_second, expected_second, rtol=2e-6, atol=2e-8)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("floating", [False, True])
+def test_routed_actuation_and_passive_hessians(floating):
+    routing = ThreadlikeRouting.linear(
+        intercept=jnp.array([[0.0, 0.01, 0.0]]),
+        slope=jnp.array([[0.0, 0.002, 0.001]]),
+        start_segment_index=(0,),
+        end_segment_index=(0,),
+    )
+    model = _parameterized_model(
+        "gaussian",
+        floating=floating,
+        actuators=ThreadlikeActuator.tendons(routing),
+        passive_elements=(
+            ThreadlikeImpedance(
+                routing=routing,
+                stiffness=jnp.array([2.0]),
+                damping=jnp.array([0.1]),
+                rest_length=jnp.array([0.28]),
+            ),
+        ),
+    )
+    q, v, dq, dv = _parameterized_inputs(model, "gaussian")
+    u = jnp.array([0.3])
+
+    def lengths(x):
+        return routing.path_lengths(model, x)
+
+    expected = (lengths(q), jax.jacfwd(lengths)(q), jax.jacfwd(jax.jacfwd(lengths))(q))
+    if not floating:
+        _assert_tree(routing.path_length_derivatives(model, q), expected)
+    with custom_jvp_mode(False):
+        force = jax.jacfwd(
+            lambda q, v, u: model._actuation_force(q, u, v), argnums=(0, 1, 2)
+        )(q, v, u)
+        passive = jax.jacfwd(model._passive_force, argnums=(0, 1))(q, v)
+    jax.clear_caches()
+
+    with custom_jvp_mode(True):
+        _assert_tree(model.actuation_force_jacobians(q, v, u), force)
+        _assert_tree(model.passive_force_jacobians(q, v), passive)
+    jax.clear_caches()
+
+
+def test_parameter_and_rollout_gradients_with_custom_field():
+    model = _parameterized_model("custom")
+    q, v, _, _ = _parameterized_inputs(model, "custom")
+    y = model.pack_state(q, v)
+
+    def objective(parameters):
+        segment = model.params.segments[0]
+        link = segment.link.replace(
+            length=parameters[0],
+            material=segment.link.material.replace(young_modulus=parameters[1]),
+        )
+        robot = model.with_params(
+            model.params.replace(
+                segments=(
+                    segment.replace(
+                        link=link, strain_parameterization=_CustomStrain(parameters[2])
+                    ),
+                )
+            )
+        )
+        state = y
+        for _ in range(2):
+            state = state + 1e-4 * robot.forward_dynamics(0.0, state)
+        return jnp.sum(state**2)
+
+    parameters = jnp.array([0.3, 2000.0, 0.7])
+    with custom_jvp_mode(False):
+        expected = jax.jit(jax.value_and_grad(objective))(parameters)
+    jax.clear_caches()
+    with custom_jvp_mode(True):
+        actual = jax.jit(jax.value_and_grad(objective))(parameters)
+    _assert_tree(actual, expected, rtol=2e-7, atol=1e-10)
+    direction = jnp.array([0.02, 10.0, 0.03])
+    eps = 1e-4
+    finite = (
+        objective(parameters + eps * direction)
+        - objective(parameters - eps * direction)
+    ) / (2 * eps)
+    assert_allclose(actual[1] @ direction, finite, rtol=2e-5, atol=1e-8)
     jax.clear_caches()

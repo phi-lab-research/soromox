@@ -1,0 +1,496 @@
+"""Physical GVS leaves, validation and prepared operand ownership."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, fields
+
+import numpy as np
+import warp as wp
+
+from soromox.execution.warp.common.recorded import (
+    RecordedLayout,
+    RecordedSchedule,
+    recorded_placeholder,
+)
+
+from ._parameter_kernels import _KERNELS, _DesignData
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedGVSParameters:
+    """Read-only references to one recording's derived FP64 operands.
+
+    The arrays remain mutable Warp storage; retain them and their input leaves
+    unchanged until backward completes. S is the segment count, Q the quadrature
+    count, and N the number of internal coordinates.
+
+    Attributes:
+        segment_lengths: Physical lengths (S,) [m]; aliases the input leaf.
+        link_basis_z1_values: Length-scaled sparse basis samples at first cell nodes.
+        link_basis_z2_values: Length-scaled sparse basis samples at second cell nodes.
+        weighted_masses: Integrated sectional inertia, (mass points, 6 or 36).
+        stiffness: Projected elastic operator (N, N).
+        damping: Projected viscous operator (N, N).
+        link_basis: Dense quadrature strain bases in the model's canonical layout.
+        physical_points: Arc-length positions (S, Q) [m].
+        integration_weights: Physical quadrature weights (S, Q) [m].
+    """
+
+    segment_lengths: wp.array
+    link_basis_z1_values: wp.array
+    link_basis_z2_values: wp.array
+    weighted_masses: wp.array
+    stiffness: wp.array
+    damping: wp.array
+    link_basis: wp.array
+    physical_points: wp.array
+    integration_weights: wp.array
+    elastic_diag: wp.array
+    viscous_diag: wp.array
+    joint_stiffness: wp.array
+    joint_damping: wp.array
+
+    def as_operands(self) -> dict[str, wp.array]:
+        """Expose arrays by canonical operand names for persistent executors.
+
+        Returns:
+            result (dict[str, wp.array]): A new dictionary referencing this bundle's
+                arrays. No device allocation or numerical work is performed.
+        """
+        return {field.name: getattr(self, field.name) for field in fields(self)}
+
+
+class GVSDesignParameters:
+    """Physical GVS parameters with native Warp gradients and reusable topology.
+
+    Supports constant/linear profiles for solid circles, rectangles and ellipses,
+    and hollow circles/rectangles with the model's supported shear/torsion law.
+    Profile dimensions are radius, rectangle height/width, or ellipse semi-axes,
+    followed by wall thickness for cavities. Material constants must be supplied
+    because canonical projected matrices do not retain the original moduli. These
+    constants replace the link constitutive response; authored joint matrices stay
+    fixed. S is the segment count and Q the padded interior quadrature count.
+
+    Attributes:
+        model: Canonical GVS model supplying fixed topology, basis, quadrature and
+            profile layouts.
+        device: Warp device owning all parameter arrays and derived operands.
+        length: FP64 segment lengths (S,) [m].
+        density: FP64 material densities (S,) [kg/m^3].
+        cross_section_coefficients: FP64 profile coefficients (S, coefficients) [m].
+            Each populated dimension has one constant value or two linear-profile
+            endpoints; unused slots are zero padding.
+        young_modulus: FP64 Young's moduli (S,) [Pa].
+        shear_modulus: FP64 shear moduli (S,) [Pa].
+        material_damping: FP64 Kelvin–Voigt viscosities (S,) [Pa s].
+        sectional_inertia: FP64 explicit sectional spatial inertias (S, Q, 6, 6),
+            differentiable in full layouts where the authored mask selects them.
+        tip_inertia: FP64 attached tip spatial inertias (S, 6, 6), differentiable in
+            full layouts.
+    """
+
+    def __init__(
+        self, model, *, young_modulus, shear_modulus, material_damping=0.0, device="cpu"
+    ):
+        """Create differentiable physical leaves and fixed preparation metadata.
+
+        Supplied material constants replace the authored link constitutive response.
+        Joint matrices stay fixed. Construct outside a Tape because model conversion
+        and validation use host values.
+
+        Args:
+            model (GVS): Canonical GVS model defining topology, profile layout, basis and
+                quadrature.
+            young_modulus (float | array_like): Young's modulus [Pa], positive scalar or one value per
+                segment.
+            shear_modulus (float | array_like): Shear modulus [Pa], positive scalar or one value per segment.
+            material_damping (float | array_like): Kelvin–Voigt viscosity [Pa s], nonnegative scalar or one
+                value per segment.
+            device (str | wp.Device): Warp device or device alias for leaves and prepared operands.
+
+        Returns:
+            result (None): Copies physical leaves into gradient-enabled FP64 arrays and validates
+                them.
+
+        Raises:
+            ValueError: If profiles, material values or physical geometry violate the
+                preparation contract.
+        """
+        self.model = model
+        packed = model.params._pack(model.structure)
+        self.device = wp.get_device(device)
+        self.segments = int(model.num_segments)
+        self.points = int(model.max_num_integration_points) - 2
+        self.cells = self.points + 1
+        self.internal = int(model.num_internal_dofs)
+        self.scale_rotations = bool(model.scale_rotational_basis_by_length)
+        self.full = model.weighted_inertias.shape[-1] == 36
+
+        def array(value, *, grad=False, integer=False):
+            """Copy one model value to a typed Warp array.
+
+            Args:
+                value (array_like): Host-convertible model values.
+                grad (bool): Whether to allocate an adjoint buffer for a differentiable physical
+                    leaf.
+                integer (bool): Whether to use INT32 metadata instead of FP64 values.
+
+            Returns:
+                result (wp.array): Warp array on this parameter object's device.
+            """
+            return wp.array(
+                np.asarray(value),
+                dtype=wp.int32 if integer else wp.float64,
+                device=self.device,
+                requires_grad=grad,
+            )
+
+        self.length = array(packed.link.length, grad=True)
+        self.density = array(packed.link.density, grad=True)
+        self.cross_section_coefficients = array(
+            packed.link.cross_section.coefficients, grad=True
+        )
+        for name, value in (
+            ("young_modulus", young_modulus),
+            ("shear_modulus", shear_modulus),
+            ("material_damping", material_damping),
+        ):
+            setattr(
+                self,
+                name,
+                array(np.broadcast_to(np.asarray(value), (self.segments,)), grad=True),
+            )
+        self.normalized_points = array(model.integration_points[:, 1:-1])
+        self.normalized_weights = array(model.integration_weights[:, 1:-1])
+        self.raw_basis = array(model.B_Xs[:, 1:-1])
+        self.rows = array(model.link_basis_rows, integer=True)
+        self.mapping = array(model.link_global_to_local, integer=True)
+        raw = []
+        for values in (model.scaled_B_Z1_values, model.scaled_B_Z2_values):
+            values = np.asarray(values).copy()
+            if self.scale_rotations:
+                for s in range(self.segments):
+                    for j, row in enumerate(np.asarray(model.link_basis_rows)[s]):
+                        if 0 <= row < 3:
+                            values[s, :, j] *= np.asarray(model.segment_lengths)[s]
+            raw.append(array(values.reshape(self.segments * self.cells, -1)))
+        self.raw_z1, self.raw_z2 = raw
+        starts = np.full((self.segments, 3), -1, dtype=np.int32)
+        counts = np.zeros_like(starts)
+        geometries, hollows, shears, torsions = [], [], [], []
+        for s, segment in enumerate(model.structure.segments):
+            link = segment.link
+            geometry = int(link.cross_section_geometry)
+            geometries.append(geometry)
+            hollows.append(int(link.hollow))
+            shears.append(
+                int(link.constitutive_law.transverse_shear.value == "effective_area")
+            )
+            torsions.append(int(link.constitutive_law.torsion.value == "saint_venant"))
+            offset = 0
+            for dim, (kind, count) in enumerate(
+                zip(
+                    link.cross_section_profile_types,
+                    link.cross_section_profile_parameter_counts,
+                    strict=True,
+                )
+            ):
+                if kind not in ("constant", "linear") or count != (
+                    1 if kind == "constant" else 2
+                ):
+                    raise NotImplementedError(
+                        "Design gradients require constant or linear section profiles"
+                    )
+                target = (
+                    2 if link.hollow and dim == (1 if geometry == 0 else 2) else dim
+                )
+                starts[s, target], counts[s, target] = offset, count
+                offset += count
+        self.profile_starts, self.profile_counts = (
+            array(starts, integer=True),
+            array(counts, integer=True),
+        )
+        self.geometry, self.hollow, self.shear_law, self.torsion_law = [
+            array(x, integer=True) for x in (geometries, hollows, shears, torsions)
+        ]
+        self._profile_layout = starts, counts, geometries, hollows
+        # Joint contributions are independent of link geometry and material.
+        jm = np.asarray(model.joint_local_to_global)
+        jk, jd = (
+            np.zeros((self.internal, self.internal)),
+            np.zeros((self.internal, self.internal)),
+        )
+        for s in range(self.segments):
+            for a, i in enumerate(jm[s]):
+                for b, j in enumerate(jm[s]):
+                    if i >= 0 and j >= 0:
+                        jk[i, j] += np.asarray(packed.joint.stiffness)[s, a, b]
+                        jd[i, j] += np.asarray(packed.joint.damping)[s, a, b]
+        self.joint_stiffness, self.joint_damping = array(jk), array(jd)
+        custom = packed.link.sectional_inertia
+        shape = (self.segments, self.points, 6, 6)
+        mask = np.zeros(self.segments, dtype=np.int32)
+        if custom is not None:
+            custom = np.asarray(custom)
+            if custom.ndim == 3:
+                custom = custom[:, None]
+            custom = np.broadcast_to(custom, shape).copy()
+            mask[:] = (
+                1
+                if packed.link.sectional_inertia_mask is None
+                else np.asarray(packed.link.sectional_inertia_mask)
+            )
+        else:
+            custom = np.zeros(shape)
+        tip = packed.link.tip_inertia
+        self.sectional_inertia = array(custom, grad=self.full)
+        self.inertia_mask = array(mask, integer=True)
+        self.tip_inertia = array(
+            np.zeros((self.segments, 6, 6)) if tip is None else tip, grad=self.full
+        )
+        self._shapes = {
+            name: getattr(self, name).shape for name in self.parameter_names
+        }
+        self.validate()
+        self.workspace_shapes = {
+            "mass_diag": (self.segments, self.points, 6),
+            "elastic_diag": (self.segments, self.points, 6),
+            "damping_diag": (self.segments, self.points, 6),
+            "z1": self.raw_z1.shape,
+            "z2": self.raw_z2.shape,
+            "basis": self.raw_basis.shape,
+            "physical": self.normalized_points.shape,
+            "integration_weights": self.normalized_points.shape,
+            "masses": (
+                self.segments * (self.points + int(self.full)),
+                36 if self.full else 6,
+            ),
+            "stiffness": (self.internal, self.internal),
+            "damping_matrix": (self.internal, self.internal),
+        }
+        self._batch = GVSDesignParametersBatch([self])
+
+    @property
+    def parameter_names(self):
+        """List the supported differentiable physical array attributes.
+
+        Returns:
+            result (tuple[str, ...]): Tuple of names: length, density,
+                cross_section_coefficients, young_modulus, shear_modulus,
+                material_damping, sectional_inertia and tip_inertia. Explicit inertia
+                gradients apply to full storage layouts.
+        """
+        return (
+            "length",
+            "density",
+            "cross_section_coefficients",
+            "young_modulus",
+            "shear_modulus",
+            "material_damping",
+            "sectional_inertia",
+            "tip_inertia",
+        )
+
+    def validate(self):
+        """Validate leaf array contracts and physical domains on the host.
+
+        Call outside a Tape after editing values. Reading device arrays synchronizes
+        the device and transfers their contents to the host.
+
+        Returns:
+            result (None): Leaves all parameter arrays unchanged.
+
+        Raises:
+            ValueError: If a leaf changes shape, precision or device, contains nonfinite
+                values, or violates positive material/dimension and cavity constraints.
+        """
+        for name in self.parameter_names:
+            value = getattr(self, name)
+            if (
+                value.shape != self._shapes[name]
+                or value.dtype != wp.float64
+                or value.device != self.device
+            ):
+                raise ValueError(f"{name} must preserve its FP64 shape and device")
+            host = value.numpy()
+            if not np.isfinite(host).all():
+                raise ValueError(f"{name} must be finite")
+            if name in (
+                "length",
+                "density",
+                "young_modulus",
+                "shear_modulus",
+            ) and np.any(host <= 0):
+                raise ValueError(f"{name} must be positive")
+            if name == "material_damping" and np.any(host < 0):
+                raise ValueError("material_damping must be nonnegative")
+        coeff = self.cross_section_coefficients.numpy()
+        starts, counts, geometries, hollows = self._profile_layout
+        for s in range(self.segments):
+            dims = []
+            for dim in range(3):
+                start, count = starts[s, dim], counts[s, dim]
+                if start >= 0:
+                    values = coeff[s, start : start + count]
+                    if np.any(values <= 0):
+                        raise ValueError(
+                            "Section dimensions and wall thickness must be positive"
+                        )
+                    dims.append(np.repeat(values, 2) if count == 1 else values)
+            if hollows[s]:
+                factor = 1 if geometries[s] == 0 else 2
+                if any(np.any(d <= factor * dims[-1]) for d in dims[:-1]):
+                    raise ValueError("Wall thickness must leave a positive cavity")
+            if self.shear_law.numpy()[s] and geometries[s] == 0:
+                nu = (
+                    self.young_modulus.numpy()[s] / (2 * self.shear_modulus.numpy()[s])
+                    - 1
+                )
+                if not -1 < nu < 0.5:
+                    raise ValueError("Cowper shear requires -1 < Poisson ratio < 0.5")
+
+    def prepare(self):
+        """Prepare fresh physical operands with native Warp differentiation.
+
+        Record this call inside the Tape when physical gradients are required.
+        Derived arrays are fresh for each call; segment_lengths references the
+        length leaf. No host validation is performed here. Preserve inputs until
+        backward completes.
+
+        Returns:
+            result (PreparedGVSParameters): Bundle of FP64 Warp arrays: segment_lengths;
+                link_basis_z1_values and link_basis_z2_values; weighted_masses;
+                stiffness and damping; link_basis; physical_points; and
+                integration_weights. Shapes follow the model's canonical operand
+                layouts.
+        """
+        return self._batch.prepare()[0]
+
+    def _frame(self, arena, leaves):
+        """Build prototype physical bindings and derived workspace views.
+
+        Args:
+            arena (RecordedArena): Prototype allocation with capacity for workspace_shapes.
+            leaves (dict[str, wp.array]): Distinct placeholders for replaceable physical leaves.
+
+        Returns:
+            result (_DesignData): _DesignData descriptor referencing physical leaves, fixed
+                metadata and fresh arena views. Numerical preparation has not yet run.
+
+        Raises:
+            ValueError: If the arena lacks sufficient capacity.
+        """
+        data = _DesignData()
+        for name in data._cls.vars:
+            if name in self.workspace_shapes:
+                value = arena.empty(self.workspace_shapes[name])
+            elif name in leaves:
+                value = leaves[name]
+            else:
+                value = getattr(self, name)
+            setattr(data, name, value)
+        return data
+
+
+class GVSDesignParametersBatch:
+    """Prepare shared and independent physical parameters in heterogeneous launches.
+
+    Repeated parameter objects are prepared once and their gradients accumulate;
+    distinct objects retain independent arrays even when their models match.
+    Entries may be None to preserve a rod's original authored operands.
+    """
+
+    def __init__(self, parameters):
+        """Cache a packed preparation schedule with shared-object deduplication.
+
+        Args:
+            parameters (Sequence[GVSDesignParameters | None]): Ordered sequence of GVSDesignParameters or None entries. Non-
+                None objects must share a device; their topology and values may differ.
+
+        Returns:
+            result (None): Stores unique parameter objects and immutable per-stage work maps.
+
+        Raises:
+            ValueError: If non-None parameter objects use different devices.
+        """
+        self.parameters = tuple(parameters)
+        self.unique = tuple(
+            {id(p): p for p in self.parameters if p is not None}.values()
+        )
+        if not self.unique:
+            return
+        self.device = self.unique[0].device
+        if any(p.device != self.device for p in self.unique):
+            raise ValueError("All design parameters must use the same device")
+        counts = [
+            (
+                p.segments * p.points,
+                2 * p.raw_z1.size,
+                p.raw_basis.size,
+                p.normalized_points.size,
+                math.prod(p.workspace_shapes["masses"]),
+                p.internal**2,
+            )
+            for p in self.unique
+        ]
+        self.schedule = RecordedSchedule(
+            _DesignData,
+            _KERNELS,
+            counts,
+            [p.workspace_shapes.values() for p in self.unique],
+            device=self.device,
+        )
+
+        arena = self.schedule.arena()
+        frames, inputs = [], []
+        for p in self.unique:
+            leaves = {
+                name: recorded_placeholder(getattr(p, name))
+                for name in p.parameter_names
+            }
+            inputs.extend(leaves.values())
+            frames.append(p._frame(arena, leaves))
+        self.layout = RecordedLayout(
+            frames,
+            inputs,
+            arena,
+            (
+                "length",
+                "z1",
+                "z2",
+                "masses",
+                "stiffness",
+                "damping_matrix",
+                "basis",
+                "physical",
+                "integration_weights",
+                "elastic_diag",
+                "damping_diag",
+            ),
+        )
+
+    def prepare(self):
+        """Prepare heterogeneous physical operands in shared launches.
+
+        Derived buffers are fresh on each call. Record inside the Tape for physical
+        gradients and validate edits separately outside it. Empty or all-None inputs
+        require no launches.
+
+        Returns:
+            result (list[PreparedGVSParameters | None]): List of prepared bundles in input
+                order, with None entries preserved. Repeated parameter objects return
+                the same bundle, so their gradients accumulate into shared leaves.
+        """
+        if not self.unique:
+            return [None] * len(self.parameters)
+        inputs = [getattr(p, name) for p in self.unique for name in p.parameter_names]
+        descriptors, outputs = self.layout.bind(inputs)
+        self.schedule.launch_descriptors(descriptors)
+        shared = {
+            id(p): PreparedGVSParameters(
+                *row, joint_stiffness=p.joint_stiffness, joint_damping=p.joint_damping
+            )
+            for p, row in zip(self.unique, outputs, strict=True)
+        }
+        return [None if p is None else shared[id(p)] for p in self.parameters]

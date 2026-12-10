@@ -23,7 +23,13 @@ def _warp_array(wp: Any, value: Any, *, device: Any) -> Any:
     return wp.array(array, dtype=dtype, device=device)
 
 
+@pytest.mark.parametrize("strain", ["linear", "sigmoid", "gaussian", "mixed"])
+@pytest.mark.parametrize("reverse_components", [False, True])
+@pytest.mark.parametrize("device_alias", ["cpu", "cuda:0"])
 def test_directional_gvs_products_match_dense_jacobians(
+    reverse_components: bool,
+    strain: str,
+    device_alias: str,
     make_gvs_model: Any,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
@@ -31,6 +37,8 @@ def test_directional_gvs_products_match_dense_jacobians(
     """Match batched JVP/VJP products and their virtual-work duality."""
 
     wp = pytest.importorskip("warp")
+    if device_alias.startswith("cuda") and not wp.is_cuda_available():
+        pytest.skip("CUDA directional kinematics requires a CUDA device.")
     monkeypatch.setenv("WARP_CACHE_PATH", str(tmp_path / "gvs-directional-cache"))
     from soromox.execution.warp.gvs import (
         launch_homogeneous_gvs_forward_kinematics_and_jvp,
@@ -38,8 +46,8 @@ def test_directional_gvs_products_match_dense_jacobians(
         launch_homogeneous_gvs_kinematics,
     )
 
-    model = make_gvs_model("jax")
-    device = wp.get_device("cpu")
+    model = make_gvs_model("jax", reverse_components=reverse_components, strain=strain)
+    device = wp.get_device(device_alias)
     wp.set_device(device)
     batch_size = 2
     q = jnp.stack(
@@ -188,14 +196,41 @@ def test_directional_gvs_products_match_dense_jacobians(
         epsilons,
         cell_count,
     )
-    launch_homogeneous_gvs_kinematics(
-        *common,
-        1,
-        dense_node_pose,
-        node_jacobian,
-        dense_poses,
-        jacobians,
+    from soromox.execution.warp.gvs.strain_parameterization import native_strain_data
+
+    field = native_strain_data(
+        kinematics_operands.strain_parameterization, device=device
     )
+    field.mapping, field.global_coordinates = link_local_to_global, 1
+    if strain == "linear":
+        launch_homogeneous_gvs_kinematics(
+            *common, 1, dense_node_pose, node_jacobian, dense_poses, jacobians
+        )
+    else:
+        from soromox.execution.warp.gvs.kinematics import (
+            launch_parameterized_gvs_kinematics,
+        )
+
+        launch_parameterized_gvs_kinematics(
+            *common,
+            1,
+            field.angular_scaling,
+            field.kinds,
+            field.coordinates,
+            field.basis,
+            field.weights,
+            dense_node_pose,
+            node_jacobian,
+            dense_poses,
+            jacobians,
+        )
+    reference = np.asarray(
+        [
+            model.jacobian_inertialframe_abscissa_batched(qi, si, backend="jax")
+            for qi, si in zip(q, s, strict=True)
+        ]
+    )
+    assert_allclose(jacobians.numpy(), reference, rtol=2e-8, atol=3e-10)
 
     jvp_workspace = shapes.jvp_workspace()
     jvp_node_pose = wp.empty(
@@ -231,6 +266,7 @@ def test_directional_gvs_products_match_dense_jacobians(
         node_twist,
         directional_poses,
         twists,
+        strain_parameterization=field,
     )
     jacobian_host = jacobians.numpy()
     expected_twists = np.einsum("bsij,bj->bsi", jacobian_host, np.asarray(qd))
@@ -264,6 +300,7 @@ def test_directional_gvs_products_match_dense_jacobians(
         node_wrench,
         edge_wrench,
         generalized_force,
+        strain_parameterization=field,
     )
     expected_force = np.einsum("bsij,bsi->bj", jacobian_host, wrench_host)
     assert_allclose(generalized_force.numpy(), expected_force, rtol=3e-11, atol=3e-12)
@@ -284,6 +321,7 @@ def test_directional_gvs_products_match_dense_jacobians(
         node_wrench,
         edge_wrench,
         generalized_force,
+        strain_parameterization=field,
     )
     assert_allclose(generalized_force.numpy(), 0.0, rtol=0.0, atol=0.0)
 

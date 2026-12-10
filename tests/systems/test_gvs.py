@@ -5,25 +5,50 @@ import numpy as onp
 import pytest
 from jax import Array, jacfwd, jacrev, jvp
 from numpy.testing import assert_allclose
+from scipy.integrate import solve_ivp
 from system_param_builders import (
     gvs_params_from_segments,
     spatial_base_pose,
 )
 
+from soromox import custom_jvp_mode
+from soromox.actuation import (
+    CoordinateImpedance,
+    ThreadlikeActuator,
+    ThreadlikeFriction,
+    ThreadlikeImpedance,
+    ThreadlikeRouting,
+)
 from soromox.execution import GVSBackendParams
+from soromox.execution.warp.gvs.operands import (
+    GVSKinematicsOperands,
+    GVSOperands,
+)
 from soromox.systems import (
     GVS,
     PCS,
     CrossSectionGeometry,
+    GaussianPulseStrain,
     GVSSegment,
+    IsotropicMaterial,
     IsotropicMaterialParams,
     JointSpec,
     LinearProfile,
+    LinearStrain,
     LinkSpec,
     PCSStructure,
+    SectionalLinearMaterial,
+    SigmoidStrain,
     StrainBasisSpec,
+    StrainParameterization,
+    SumStrain,
 )
-from soromox.systems.gvs.construction import _strain_basis_at_points
+from soromox.systems.components.inertia import spatial_inertia
+from soromox.systems.gvs import _kinematics, _magnus, _sampling
+from soromox.systems.gvs.construction import (
+    _strain_basis_at_points,
+    material_operators_from_params,
+)
 from soromox.utils.lie_algebra import se3
 from soromox.utils.tolerance import Tolerance
 
@@ -300,7 +325,7 @@ def test_gvs_parameter_gradient_passes_through_compiled_update():
 def test_gvs_parameter_structure_changes_require_reconstruction():
     robot, _ = build_matched_gvs_pcs()
     wrong_shape = eqx.tree_at(
-        lambda params: params.link.length,
+        lambda params: params.segments[0].link.length,
         robot.params,
         jnp.ones((2,), dtype=jnp.float64),
     )
@@ -2974,3 +2999,945 @@ def test_gvs_autodiff_checks(num_segments: int) -> None:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-s"])
+
+
+def _field_segment(field, *, length=0.3, points=5, joint=None):
+    return GVSSegment(
+        joint=JointSpec(type="fixed") if joint is None else joint,
+        link=LinkSpec.circular(
+            length=length,
+            radius=0.02,
+            density=1000.0,
+            reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            young_modulus=2000.0,
+            shear_modulus=1000.0,
+        ),
+        strain_parameterization=field,
+        num_gauss_points=points,
+    )
+
+
+def _field_robot(*segments, **kwargs):
+    return GVS.from_segments(
+        segments,
+        backend="jax",
+        base_pose=jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("kind", [SigmoidStrain, GaussianPulseStrain])
+def test_fields_against_closed_form_derivatives(kind):
+    field = kind(components=("sigma_z", "kappa_y"))
+    q = jnp.array([0.3, 4.0, 0.4, -0.2, 3.0, 0.6])
+    x = 0.25
+    values, gradient = _sampling.linearize_strain(field, jnp.zeros(6), x, q)
+    expected = onp.zeros(6)
+    jacobian = onp.zeros((6, 6))
+    for index, row in enumerate((5, 1)):
+        amplitude, shape, center = onp.asarray(q[3 * index : 3 * index + 3])
+        delta = x - center
+        if kind is SigmoidStrain:
+            value = 1 / (1 + onp.exp(shape * delta))
+            derivatives = [
+                value,
+                -amplitude * delta * value * (1 - value),
+                amplitude * shape * value * (1 - value),
+            ]
+        else:
+            value = onp.exp(-(shape**2) * delta**2)
+            derivatives = [
+                value,
+                -2 * amplitude * shape * delta**2 * value,
+                2 * amplitude * shape**2 * delta * value,
+            ]
+        expected[row] = amplitude * value
+        jacobian[row, 3 * index : 3 * index + 3] = derivatives
+    assert_allclose(values, expected, atol=1e-14)
+    assert_allclose(gradient, jacobian, atol=1e-14)
+    qd = jnp.linspace(0.02, -0.03, q.size)
+    motion = _sampling.evaluate_strain_motion(field, jnp.zeros(6), x, q, qd)
+    eps = 1e-5
+    difference = (
+        _sampling.linearize_strain(field, jnp.zeros(6), x, q + eps * qd).jacobian
+        - _sampling.linearize_strain(field, jnp.zeros(6), x, q - eps * qd).jacobian
+    ) / (2 * eps)
+    assert_allclose(motion.jacobian_rate, difference, atol=1e-10)
+    assert field.coordinate_names[0] == "sigma_z.amplitude"
+    assert field.num_coordinates == 6
+    assert jnp.all(
+        jnp.isfinite(jax.jacfwd(field.increment, argnums=1)(x, jnp.zeros_like(q)))
+    )
+
+
+def test_sum_and_magnus_motion_include_nonlinear_acceleration():
+    field = SumStrain(
+        LinearStrain(components=("kappa_z",), order=0),
+        SigmoidStrain(components=("kappa_y",)),
+        GaussianPulseStrain(components=("kappa_z",)),
+    )
+    q = jnp.array([0.2, 0.3, 4.0, 0.4, -0.2, 3.0, 0.6])
+    qd = jnp.linspace(-0.1, 0.2, q.size)
+    reference = jnp.array([0.1, 0.0, 0.0, 1.0, 0.0, 0.0])
+    assert field.coordinate_names[1] == "1.kappa_y.amplitude"
+    assert_allclose(
+        _sampling.evaluate_strain(field, reference, 0.3, q),
+        reference + field.increment(0.3, q),
+    )
+
+    def twist(q):
+        return _magnus.magnus_value(
+            0.07,
+            _sampling.evaluate_strain(field, reference, 0.2, q),
+            _sampling.evaluate_strain(field, reference, 0.4, q),
+        )
+
+    motion = _magnus.magnus_motion(
+        0.07,
+        _sampling.evaluate_strain_motion(field, reference, 0.2, q, qd),
+        _sampling.evaluate_strain_motion(field, reference, 0.4, q, qd),
+        qd,
+    )
+    assert_allclose(motion.twist, twist(q), atol=1e-14)
+    assert_allclose(motion.jacobian, jax.jacfwd(twist)(q), atol=1e-14)
+    assert_allclose(motion.twist_rate, jax.jvp(twist, (q,), (qd,))[1], atol=1e-14)
+    expected = jax.jvp(lambda q: jax.jvp(twist, (q,), (qd,))[1], (q,), (qd,))[1]
+    assert_allclose(motion.acceleration_bias, expected, atol=1e-14)
+    assert float(jnp.linalg.norm(expected)) > 1e-5
+
+
+def _pose_velocity(g, dg):
+    omega = dg[:3, :3] @ g[:3, :3].T
+    return jnp.concatenate(
+        (jnp.array([omega[2, 1], omega[0, 2], omega[1, 0]]), dg[:3, 3])
+    )
+
+
+@pytest.mark.parametrize("floating", [False, True])
+def test_mixed_chain_jacobians_rates_and_batches(floating):
+    model = _field_robot(
+        _field_segment(
+            LinearStrain(components=("sigma_x", "kappa_z"), order=0),
+            joint=JointSpec.revolute(axis="y"),
+        ),
+        _field_segment(
+            SumStrain(
+                SigmoidStrain(components=("kappa_y",)),
+                GaussianPulseStrain(components=("kappa_z",)),
+            ),
+            length=0.2,
+            points=6,
+        ),
+        floating_base=floating,
+    )
+    q = jnp.array([0.05, 0.01, 0.2, 0.3, 4.0, 0.4, -0.2, 3.0, 0.6])
+    if floating:
+        q = jnp.concatenate((jnp.array([0.1, -0.05, 0.02, 0.99, 0.03, -0.02, 0.01]), q))
+    qd = jnp.linspace(-0.04, 0.05, model.num_velocities)
+    s = jnp.array(0.43)
+    qdot = model.configuration_derivative(q, qd)
+    g, jacobian = model.forward_kinematics_and_jacobian_inertialframe(q, s)
+    primal, dg = jax.jvp(lambda q: model.forward_kinematics(q, s), (q,), (qdot,))
+    assert_allclose(primal, g, atol=1e-13)
+    assert_allclose(jacobian @ qd, _pose_velocity(g, dg), rtol=2e-10, atol=2e-12)
+    # Check every velocity column independently through the value-only traversal.
+    directions = jax.jacfwd(lambda v: model.configuration_derivative(q, v))(
+        jnp.zeros_like(qd)
+    )
+    dg_columns = jax.jacfwd(lambda q: model.forward_kinematics(q, s))(q) @ directions
+    expected = jax.vmap(lambda dg: _pose_velocity(g, dg), in_axes=2, out_axes=1)(
+        dg_columns
+    )
+    assert_allclose(jacobian, expected, atol=3e-12)
+    j, rate = model.jacobian_and_time_derivative_inertialframe(q, qd, s)
+    eps = 1e-5
+    difference = (
+        model.jacobian_inertialframe(q + eps * qdot, s)
+        - model.jacobian_inertialframe(q - eps * qdot, s)
+    ) / (2 * eps)
+    assert_allclose(j, jacobian, atol=1e-13)
+    assert_allclose(rate, difference, rtol=2e-7, atol=3e-10)
+    assert_allclose(model.jacobian(q, s), jacobian, atol=1e-13)
+    shared_j, shared_rate = model.jacobian_and_time_derivative(q, qd, s)
+    assert_allclose(shared_j, jacobian, atol=1e-13)
+    assert_allclose(shared_rate, rate, atol=1e-12)
+    body, body_s = model.jacobian_and_arc_length_derivative_bodyframe(q, s)
+    body_s_fd = (
+        model.jacobian_bodyframe(q, s + eps) - model.jacobian_bodyframe(q, s - eps)
+    ) / (2 * eps)
+    assert body_s.shape == body.shape
+    assert_allclose(body_s, body_s_fd, rtol=2e-6, atol=3e-9)
+    points = jnp.array([0.43, 0.1, 0.3, 0.43, 0.5, 0.0])
+    poses, jacobians = (
+        model.forward_kinematics_and_jacobian_inertialframe_abscissa_batched(q, points)
+    )
+    assert_allclose(
+        poses,
+        jax.vmap(model.forward_kinematics, in_axes=(None, 0))(q, points),
+        atol=1e-13,
+    )
+    assert_allclose(
+        jacobians,
+        jax.vmap(model.jacobian_inertialframe, in_axes=(None, 0))(q, points),
+        atol=1e-13,
+    )
+    assert_allclose(
+        model.strain_jacobian(q, s), jax.jacfwd(model.strain)(q, s), atol=1e-13
+    )
+    assert model.strain_jacobian(q, s).shape == (6, model.num_coordinates)
+    # Reverse-mode is supported at arbitrary abscissae, without dynamic loops.
+    for analytical in (False, True):
+        with custom_jvp_mode(analytical):
+            gradient = jax.jit(
+                jax.grad(lambda q: jnp.sum(model.forward_kinematics(q, s)))
+            )(q)
+        expected_gradient = jnp.sum(
+            jax.jacfwd(lambda q: model.forward_kinematics(q, s))(q), axis=(0, 1)
+        )
+        assert_allclose(gradient, expected_gradient, atol=1e-12)
+    jax.clear_caches()
+
+
+def test_independent_ode_reference_and_quadrature_convergence():
+    q = jnp.array([1.3, 8.0, 0.4, -0.8, 5.0, 0.65])
+    field = SumStrain(
+        SigmoidStrain(components=("kappa_y",)),
+        GaussianPulseStrain(components=("kappa_z",)),
+    )
+    length = 0.4
+
+    def rhs(s, flat):
+        x = s / length
+        ky = float(q[0]) / (1 + onp.exp(float(q[1]) * (x - float(q[2]))))
+        kz = float(q[3]) * onp.exp(-((float(q[4]) * (x - float(q[5]))) ** 2))
+        hat = onp.array(
+            [
+                [0.0, -kz, ky, 1.0],
+                [kz, 0.0, 0.0, 0.0],
+                [-ky, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+            ]
+        )
+        return (flat.reshape(4, 4) @ hat).ravel()
+
+    points = onp.array([0.13, 0.31, 0.4])
+    reference = solve_ivp(
+        rhs, (0.0, length), onp.eye(4).ravel(), t_eval=points, rtol=2e-12, atol=2e-14
+    ).y.T.reshape(-1, 4, 4)
+    errors = []
+    for n in (5, 10, 20):
+        model = _field_robot(_field_segment(field, length=length, points=n))
+        actual = model.forward_kinematics_abscissa_batched(q, jnp.asarray(points))
+        errors.append(float(jnp.max(jnp.abs(actual - reference))))
+    assert errors[1] < errors[0] / 4
+    assert errors[2] < errors[1] / 4
+    assert errors[2] < 2e-6
+
+
+class _CoupledStrain(StrainParameterization):
+    gain: jax.Array
+
+    @property
+    def num_coordinates(self):
+        return 2
+
+    @property
+    def coordinate_names(self):
+        return ("bend", "coupling")
+
+    def increment(self, s_normalized, q):
+        # One coordinate affects multiple strain components; padding must never
+        # enter this function, including in a heterogeneous robot.
+        assert q.shape == (2,)
+        return jnp.array(
+            [
+                0.0,
+                self.gain * q[0] ** 2,
+                q[0] * q[1] * s_normalized,
+                0.02 * q[1] ** 2,
+                0.0,
+                0.0,
+            ]
+        )
+
+
+def test_custom_numeric_parameters_and_length_update_are_differentiable():
+    model = _field_robot(_field_segment(_CoupledStrain(jnp.array(1.3))), max_dof=5)
+    q = jnp.array([0.3, 0.2])
+
+    def updated(values):
+        params = eqx.tree_at(
+            lambda p: (
+                p.segments[0].strain_parameterization.gain,
+                p.segments[0].link.length,
+            ),
+            model.params,
+            (values[0], values[1]),
+        )
+        return model.with_params(params)
+
+    def objective(values):
+        return jnp.sum(updated(values).forward_kinematics(q, 0.23))
+
+    values = jnp.array([1.3, 0.3])
+    gradient = jax.jit(jax.grad(objective))(values)
+    eps = 1e-5
+    finite = jnp.array(
+        [
+            (objective(values + eps * d) - objective(values - eps * d)) / (2 * eps)
+            for d in jnp.eye(2)
+        ]
+    )
+    assert_allclose(gradient, finite, rtol=2e-6, atol=2e-10)
+    changed = updated(jnp.array([1.5, 0.35]))
+    fresh = GVS(
+        changed.params,
+        changed.structure,
+        backend="jax",
+        base_pose=model.fixed_base_pose,
+    )
+    assert_allclose(
+        changed.forward_kinematics(q, 0.23),
+        fresh.forward_kinematics(q, 0.23),
+        atol=1e-13,
+    )
+    assert_allclose(
+        model.strain_jacobian(q, 0.1), jax.jacfwd(model.strain)(q, 0.1), atol=1e-13
+    )
+    points = jnp.array([0.07, 0.21])
+    padded_q_link = model._min_size_gathered(q)[0, 1]
+    values, derivatives = model._threadlike_strain_and_derivative(
+        padded_q_link, jnp.array(0), points
+    )
+    expected = jax.vmap(
+        lambda s: jax.jvp(lambda x: model.strain(q, x), (s,), (jnp.ones_like(s),))
+    )(points)
+    assert_allclose(values, expected[0], atol=1e-13)
+    assert_allclose(derivatives, expected[1], atol=1e-13)
+
+
+def test_boundaries_scaling_and_unimplemented_operations():
+    model = _field_robot(
+        _field_segment(SigmoidStrain(components=("kappa_y",))),
+        _field_segment(
+            GaussianPulseStrain(components=("sigma_x",)),
+            joint=JointSpec.revolute(axis="z"),
+        ),
+        scale_rotational_basis_by_length=True,
+    )
+    q = jnp.array([0.2, 4.0, 0.4, 0.1, 0.1, 3.0, 0.5])
+    left = model.strain(q, 0.3)
+    right = model.strain(q, 0.3, segment_index=1)
+    assert left[1] != 0 and left[3] == 1.0
+    assert right[1] == 0 and right[3] > 1.0
+    field = model.params.segments[0].strain_parameterization
+    assert_allclose(model.strain(q, 0.12)[1], field.increment(0.4, q[:3])[1] / 0.3)
+    assert_allclose(
+        model.strain_jacobian(q, 0.12), jax.jacfwd(model.strain)(q, 0.12), atol=1e-13
+    )
+    value, derivative = jax.jvp(
+        lambda s: model.forward_kinematics(q, s), (jnp.array(0.12),), (jnp.array(1.0),)
+    )
+    h = 1e-6
+    assert_allclose(
+        derivative,
+        (model.forward_kinematics(q, 0.12 + h) - model.forward_kinematics(q, 0.12 - h))
+        / (2 * h),
+        atol=1e-9,
+    )
+    assert_allclose(
+        model.forward_kinematics_tips(q)[0],
+        model.forward_kinematics(q, 0.3),
+        atol=1e-13,
+    )
+    with pytest.raises(NotImplementedError, match="elastic_force_derivative_q"):
+        model.stiffness_matrix()
+    with pytest.raises(NotImplementedError, match="LinearStrain"):
+        material_operators_from_params(model.params, model.structure)
+    GVS(model.params, model.structure, backend="warp")
+    for operands in (GVSOperands, GVSKinematicsOperands):
+        assert (
+            operands.from_model(model, block_dim=1).strain_parameterization is not None
+        )
+
+
+def test_existing_linear_path_does_not_enter_general_traversal(monkeypatch):
+    model = _field_robot(
+        _field_segment(LinearStrain(components=("kappa_y", "kappa_z"), order=1))
+    )
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Linear evaluation entered the general traversal")
+
+    monkeypatch.setattr(_kinematics, "pose", forbidden)
+    monkeypatch.setattr(_kinematics, "sample", forbidden)
+    q = jnp.linspace(-0.03, 0.02, model.num_coordinates)
+    model.forward_kinematics(q, 0.23).block_until_ready()
+    model.forward_dynamics(0.0, model.pack_state(q, q)).block_until_ready()
+
+
+def test_lower_precision_coordinates_promote_with_model_arrays():
+    model = _field_robot(_field_segment(SigmoidStrain(components=("kappa_y",))))
+    q = jnp.array([0.3, 4.0, 0.4], dtype=jnp.float32)
+    pose, jacobian = model.forward_kinematics_and_jacobian_inertialframe(q, 0.19)
+    expected = model.forward_kinematics_and_jacobian_inertialframe(
+        q.astype(jnp.float64), 0.19
+    )
+    assert_allclose(pose, expected[0], atol=1e-13)
+    assert_allclose(jacobian, expected[1], atol=1e-13)
+    relative = model.relative_segment_kinematics(q)
+    assert_allclose(
+        relative[0][0], model.forward_kinematics(q, model.length), atol=1e-13
+    )
+
+
+class _GeneralLinearStrain(StrainParameterization):
+    """Force the general traversal for comparison with cached linear kernels."""
+
+    linear: LinearStrain
+
+    @property
+    def num_coordinates(self):
+        return self.linear.num_coordinates
+
+    @property
+    def coordinate_names(self):
+        return self.linear.coordinate_names
+
+    def increment(self, s_normalized, q):
+        return self.linear.increment(s_normalized, q)
+
+
+@pytest.mark.parametrize("scaled", [False, True])
+def test_general_traversal_matches_linear_kernels(scaled):
+    field = LinearStrain(components=("sigma_x", "kappa_z", "kappa_y"), order=(0, 1, 0))
+    kwargs = {"scale_rotational_basis_by_length": scaled}
+    linear = _field_robot(_field_segment(field, points=5), **kwargs)
+    general = _field_robot(
+        _field_segment(_GeneralLinearStrain(field), points=5), **kwargs
+    )
+    q = jnp.array([0.03, 0.2, -0.1, 0.05])
+    qd = jnp.array([-0.02, 0.04, 0.03, 0.01])
+    for method, args in (
+        ("forward_kinematics", (q, 0.19)),
+        ("jacobian_inertialframe", (q, 0.19)),
+        ("jacobian_and_arc_length_derivative_bodyframe", (q, jnp.array(0.19))),
+        ("jacobian_and_time_derivative_inertialframe", (q, qd, 0.19)),
+        ("relative_segment_kinematics", (q,)),
+        ("integration_kinematics", (q, qd)),
+    ):
+        expected = getattr(linear, method)(*args)
+        actual = getattr(general, method)(*args)
+        for a, b in zip(
+            jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+        ):
+            assert_allclose(a, b, atol=2e-11, rtol=2e-9, err_msg=method)
+    # Both quadrature helper contracts must preserve endpoint weights and the
+    # optional contraction of the Jacobian rate.
+    for include_tip in (False, True):
+        expected = linear._integration_kinematics(
+            q, qd, convective_only_jd=True, include_tip=include_tip
+        )
+        actual = general._integration_kinematics(
+            q, qd, convective_only_jd=True, include_tip=include_tip
+        )
+        for a, b in zip(actual, expected, strict=True):
+            assert_allclose(a, b, atol=2e-11, rtol=2e-9)
+    jax.clear_caches()
+
+
+class _ReparameterizedLinear(StrainParameterization):
+    linear: LinearStrain
+    alpha: jax.Array
+
+    @property
+    def num_coordinates(self):
+        return self.linear.num_coordinates
+
+    @property
+    def coordinate_names(self):
+        return self.linear.coordinate_names
+
+    def increment(self, s_normalized, q):
+        return self.linear.increment(s_normalized, q + self.alpha * q**3)
+
+
+def _mechanics_model(
+    *,
+    nonlinear=True,
+    floating=False,
+    full=False,
+    scaled=False,
+    material=None,
+    actuators=(),
+    passive_elements=(),
+):
+    linear = LinearStrain(components=("sigma_x", "kappa_z", "kappa_y"), order=0)
+    field = _ReparameterizedLinear(linear, jnp.array(0.4)) if nonlinear else linear
+    if material is None:
+        material = IsotropicMaterial(
+            young_modulus=2000.0, poisson_ratio=0.3, material_damping_coefficient=0.02
+        )
+    model = GVS.from_segments(
+        [
+            GVSSegment(
+                joint=JointSpec.fixed(),
+                link=LinkSpec.circular(
+                    length=0.3,
+                    radius=LinearProfile(0.02, 0.017),
+                    density=1000.0,
+                    reference_strain=[0.03, -0.02, 0.04, 1.0, 0.01, 0.0],
+                    material=material,
+                ),
+                strain_parameterization=field,
+                num_gauss_points=5,
+            )
+        ],
+        backend="jax",
+        floating_base=floating,
+        base_pose=None if floating else jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
+        scale_rotational_basis_by_length=scaled,
+        actuators=actuators,
+        passive_elements=passive_elements,
+    )
+    if full:
+        inertia = spatial_inertia(
+            0.04,
+            jnp.array([0.01, -0.015, 0.02]),
+            jnp.diag(jnp.array([0.001, 0.002, 0.003])),
+        )
+        link = model.params.segments[0].link.replace(tip_inertia=inertia)
+        params = model.params.replace(
+            segments=(model.params.segments[0].replace(link=link),)
+        )
+        model = GVS(
+            params,
+            model.structure,
+            backend="jax",
+            floating_base=floating,
+            base_pose=None if floating else model.fixed_base_pose,
+        )
+    return model
+
+
+def _mechanics_state(model):
+    q = jnp.array([0.04, 0.25, -0.18])
+    if model.floating_base:
+        q = jnp.concatenate((jnp.array([0.1, -0.03, 0.04, 0.99, 0.02, -0.03, 0.01]), q))
+    return q, jnp.linspace(-0.04, 0.05, model.num_velocities)
+
+
+@pytest.mark.parametrize(
+    "floating,full,scaled",
+    [(False, False, False), (False, True, True), (True, True, False)],
+)
+def test_transformed_dynamics_energy_and_power(floating, full, scaled):
+    model = _mechanics_model(floating=floating, full=full, scaled=scaled)
+    reference = _mechanics_model(
+        nonlinear=False, floating=floating, full=full, scaled=scaled
+    )
+    q, qd = _mechanics_state(model)
+    nbq, nbv = model.num_base_coordinates, model.num_base_velocities
+    internal = q[nbq:]
+    r = q.at[nbq:].set(internal + 0.4 * internal**3)
+    diagonal = jnp.concatenate((jnp.ones(nbv), 1 + 1.2 * internal**2))
+    transform = jnp.diag(diagonal)
+    rd = transform @ qd
+    bias = jnp.concatenate((jnp.zeros(nbv), 2.4 * internal * qd[nbv:] ** 2))
+    mr, cr, gr = reference.dynamics_terms(r, rd)
+    m, c, g = model.dynamics_terms(q, qd)
+    assert_allclose(m, transform.T @ mr @ transform, rtol=2e-10, atol=1e-12)
+    assert_allclose(c, transform.T @ (cr + mr @ bias), rtol=3e-9, atol=1e-12)
+    assert_allclose(g, transform.T @ gr, rtol=2e-10, atol=1e-12)
+    assert_allclose(
+        model.elastic_force(q),
+        transform.T @ reference.elastic_force(r),
+        rtol=1e-11,
+        atol=1e-13,
+    )
+    assert_allclose(
+        model.damping_matrix(q),
+        transform.T @ reference.damping_matrix(r) @ transform,
+        rtol=1e-11,
+        atol=1e-13,
+    )
+    assert_allclose(model.elastic_energy(q), reference.elastic_energy(r), rtol=1e-11)
+    assert_allclose(
+        model.gravitational_energy(q),
+        reference.gravitational_energy(r),
+        rtol=1e-10,
+        atol=1e-12,
+    )
+    qdot = model.configuration_derivative(q, qd)
+    assert_allclose(
+        jax.jvp(model.gravitational_energy, (q,), (qdot,))[1], g @ qd, atol=2e-10
+    )
+    assert_allclose(
+        jax.jvp(model.elastic_energy, (q,), (qdot,))[1],
+        model.elastic_force(q) @ qd,
+        atol=1e-12,
+    )
+    md = jax.jvp(model.inertia_matrix, (q,), (qdot,))[1]
+    assert_allclose(qd @ md @ qd / 2, qd @ c, atol=2e-11)
+    qdd = jnp.linspace(-0.1, 0.1, model.num_velocities)
+    required = model.inverse_dynamics(q, qd, qdd)
+    assert_allclose(required, m @ qdd + c + g + model.passive_force(q, qd), atol=1e-11)
+    result = model.forward_dynamics(0.0, model.pack_state(q, qd), (None, required))
+    assert_allclose(result[: model.num_coordinates], qdot, atol=1e-12)
+    assert_allclose(result[model.num_coordinates :], qdd, rtol=1e-6, atol=2e-7)
+    assert_allclose(model.coriolis_matrix(q, qd) @ qd, c, atol=1e-11)
+    assert onp.min(onp.linalg.eigvalsh(onp.asarray(m))) > 0
+    jax.clear_caches()
+
+
+def test_sectional_material_and_parameter_updates():
+    a = jnp.eye(6).at[1, 3].set(0.2)
+    material = SectionalLinearMaterial(elastic=a.T @ a, viscous=0.02 * jnp.eye(6))
+    model = _mechanics_model(material=material)
+    q, qd = _mechanics_state(model)
+    assert_allclose(
+        model.elastic_force(q), jax.grad(model.elastic_energy)(q), atol=1e-12
+    )
+    assert_allclose(
+        model.elastic_force_derivative_q(q),
+        jax.hessian(model.elastic_energy)(q),
+        atol=1e-11,
+    )
+    assert qd @ model.damping_matrix(q) @ qd >= 0
+
+    def updated(x):
+        params = eqx.tree_at(
+            lambda p: (p.segments[0].link.material.elastic, p.segments[0].link.length),
+            model.params,
+            (x[0] * material.elastic, x[1]),
+        )
+        return model.with_params(params)
+
+    def loss(x):
+        return updated(x).elastic_energy(q)
+
+    x = jnp.array([1.2, 0.32])
+    eps = 1e-5
+    gradient = jax.jit(jax.grad(loss))(x)
+    fd = jnp.array(
+        [(loss(x + eps * d) - loss(x - eps * d)) / (2 * eps) for d in jnp.eye(2)]
+    )
+    assert_allclose(gradient, fd, rtol=1e-9, atol=1e-11)
+    changed = updated(x)
+    fresh = GVS(
+        changed.params,
+        changed.structure,
+        backend="jax",
+        base_pose=model.fixed_base_pose,
+    )
+    assert_allclose(changed.elastic_force(q), fresh.elastic_force(q), atol=1e-12)
+    iso = model.with_isotropic_material(
+        IsotropicMaterialParams(
+            young_modulus=3000.0, poisson_ratio=0.3, material_damping_coefficient=0.02
+        )
+    )
+    assert isinstance(iso.params.segments[0].link.material, IsotropicMaterial)
+    assert iso.params.segments[0].link.stiffness is None
+    assert_allclose(iso.elastic_force(q), jax.grad(iso.elastic_energy)(q), atol=1e-12)
+    jax.clear_caches()
+
+
+def test_tendon_projection_passive_forces_and_friction():
+    routing = ThreadlikeRouting.linear(
+        intercept=jnp.array([[0.0, 0.01, 0.0], [0.0, -0.01, 0.005]]),
+        slope=jnp.array([[0.0, 0.003, 0.0], [0.0, 0.0, 0.002]]),
+        start_segment_index=(0, 0),
+        end_segment_index=(0, 0),
+    )
+    passive = ThreadlikeImpedance(
+        routing=routing,
+        stiffness=jnp.array([10.0, 15.0]),
+        damping=jnp.array([0.2, 0.3]),
+        rest_length=jnp.array([0.29, 0.30]),
+    )
+    coordinate = CoordinateImpedance(
+        coordinate_indices=(0, 2),
+        stiffness=jnp.array([[0.4, 0.1], [0.1, 0.5]]),
+        damping=0.03 * jnp.eye(2),
+        rest_configuration=jnp.array([0.02, -0.1]),
+    )
+    model = _mechanics_model(
+        actuators=ThreadlikeActuator.tendons(routing),
+        passive_elements=(passive, coordinate),
+    )
+    q, qd = _mechanics_state(model)
+    u = jnp.array([0.2, 0.3])
+    jl = jax.jacfwd(lambda q: model._threadlike_path_lengths(q, routing))(q)
+    assert_allclose(model._threadlike_path_length_jacobian(q, routing), jl, atol=1e-12)
+    assert_allclose(model.actuation_matrix(q), -jl.T, atol=1e-12)
+    assert_allclose(model.actuation_force(q, u), -jl.T @ u, atol=1e-12)
+    assert_allclose(qd @ model.actuation_force(q, u), (-jl @ qd) @ u, atol=1e-12)
+    assert_allclose(
+        model.elastic_force(q), jax.grad(model.elastic_energy)(q), atol=1e-12
+    )
+    for analytical in (False, True):
+        with custom_jvp_mode(analytical):
+            jq, jv = model.passive_force_jacobians(q, qd)
+        expected = jax.jacfwd(
+            lambda q, v: model._elastic_force(q) + model.damping_matrix(q) @ v,
+            argnums=(0, 1),
+        )(q, qd)
+        assert_allclose(jq, expected[0], atol=1e-10)
+        assert_allclose(jv, expected[1], atol=1e-12)
+    friction = ThreadlikeFriction.capstan(coefficient=0.1)
+    lossy = model._threadlike_actuation_matrix(q, routing, friction)
+    assert jnp.all(jnp.isfinite(lossy))
+    assert (
+        float(jnp.linalg.norm(lossy - model._threadlike_actuation_matrix(q, routing)))
+        > 1e-8
+    )
+    jax.clear_caches()
+
+
+def test_canonical_linear_material_refresh_and_state_parameter_gradients():
+    model = _mechanics_model(nonlinear=False)
+    q, qd = _mechanics_state(model)
+    stiffness = model.stiffness_matrix()
+
+    link = model.params.segments[0].link
+    updated = model.with_params(
+        model.params.replace(
+            segments=(
+                model.params.segments[0].replace(
+                    link=link.replace(
+                        length=1.3 * link.length,
+                        material=link.material.replace(
+                            young_modulus=2 * link.material.young_modulus
+                        ),
+                    )
+                ),
+            )
+        )
+    )
+    assert_allclose(updated.stiffness_matrix(), 2.6 * stiffness, rtol=1e-12)
+    nonlinear = _mechanics_model()
+    y = nonlinear.pack_state(q, qd)
+    direction = jnp.linspace(-0.02, 0.03, y.size)
+
+    def flow(y):
+        return nonlinear.forward_dynamics(0.0, y)
+
+    with custom_jvp_mode(False):
+        tangent = jax.jit(lambda y: jax.jvp(flow, (y,), (direction,))[1])(y)
+        cotangent = jax.jit(lambda y: jax.vjp(flow, y)[1](direction)[0])(y)
+    assert_allclose(tangent @ direction, cotangent @ direction, rtol=2e-9, atol=1e-9)
+    eps = 1e-5
+    assert_allclose(
+        tangent,
+        (flow(y + eps * direction) - flow(y - eps * direction)) / (2 * eps),
+        rtol=3e-6,
+        atol=2e-6,
+    )
+
+    def loss(young):
+        params = eqx.tree_at(
+            lambda p: p.segments[0].link.material.young_modulus, nonlinear.params, young
+        )
+        robot = nonlinear.with_params(params)
+        # A short rollout verifies state and material differentiation together.
+        state_ = y
+        for _ in range(2):
+            state_ = state_ + 1e-5 * robot.forward_dynamics(0.0, state_)
+        return jnp.sum(state_**2)
+
+    young = nonlinear.params.segments[0].link.material.young_modulus
+    derivative = jax.jit(jax.grad(loss))(young)
+    assert_allclose(
+        derivative, (loss(young + 0.1) - loss(young - 0.1)) / 0.2, rtol=2e-5, atol=1e-12
+    )
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("kind", ["sigmoid", "gaussian"])
+def test_nonlinear_shapes_and_mixed_chain_quadrature(kind):
+    from soromox.systems import GaussianPulseStrain, SigmoidStrain
+    from soromox.utils.lie_algebra import se3
+
+    field = (SigmoidStrain if kind == "sigmoid" else GaussianPulseStrain)(
+        components=("kappa_y",)
+    )
+
+    def link(length):
+        return LinkSpec.circular(
+            length=length,
+            radius=0.02,
+            density=1000.0,
+            reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            young_modulus=2000.0,
+            shear_modulus=1000.0,
+            material_damping_coefficient=0.01,
+        )
+
+    model = GVS.from_segments(
+        [
+            GVSSegment(
+                joint=JointSpec.fixed(),
+                link=link(0.2),
+                strain_parameterization=LinearStrain(components=("sigma_x", "kappa_z")),
+                num_gauss_points=5,
+            ),
+            GVSSegment(
+                joint=JointSpec.prismatic(axis="z"),
+                link=link(0.3),
+                strain_parameterization=field,
+                num_gauss_points=6,
+            ),
+        ],
+        backend="jax",
+    )
+    q = jnp.array([0.02, 0.1, 0.01, 0.8, 3.5, 0.4])
+    qd = jnp.linspace(-0.03, 0.04, 6)
+    mass, bias, gravity = model.dynamics_terms(q, qd)
+    _, jacobian, rate = model.integration_kinematics(q, qd)
+    diagonal = model.weighted_inertias
+    expected = jnp.einsum("spai,spa,spaj->ij", jacobian, diagonal, jacobian)
+    assert_allclose(mass, expected, rtol=1e-10, atol=1e-12)
+    velocity = jacobian @ qd
+    force = diagonal * (rate @ qd) + jax.vmap(jax.vmap(se3.coadjoint_action))(
+        velocity, diagonal * velocity
+    )
+    assert_allclose(
+        bias, jnp.einsum("spai,spa->i", jacobian, force), rtol=1e-9, atol=1e-12
+    )
+    assert_allclose(
+        gravity, jax.grad(model.gravitational_energy)(q), rtol=1e-10, atol=1e-11
+    )
+    assert_allclose(
+        model.elastic_force(q),
+        jax.grad(model.elastic_energy)(q),
+        rtol=1e-10,
+        atol=1e-12,
+    )
+    assert_allclose(
+        model.elastic_force_derivative_q(q),
+        jax.hessian(model.elastic_energy)(q),
+        rtol=1e-9,
+        atol=1e-12,
+    )
+    batched = model.dynamics_terms(jnp.stack((q, q)), jnp.stack((qd, qd)))
+    assert_allclose(batched[0][0], mass, atol=1e-12)
+    jax.clear_caches()
+
+
+def test_straight_span_routing_and_static_equilibrium():
+    from scipy.optimize import root
+
+    from soromox.actuation import RoutingSpanParams, StraightSpanRouting
+
+    routing = StraightSpanRouting(
+        RoutingSpanParams(
+            jnp.array([[0.0, 0.01, 0.0]]),
+            jnp.array([[0.0, -0.01, 0.005]]),
+            (0,),
+            (0,),
+            (0,),
+        )
+    )
+    impedance = CoordinateImpedance(
+        coordinate_indices=(0, 1, 2),
+        stiffness=10 * jnp.eye(3),
+        damping=0.1 * jnp.eye(3),
+        rest_configuration=jnp.array([0.01, 0.0, 0.0]),
+    )
+    model = _mechanics_model(
+        actuators=ThreadlikeActuator.tendons(routing), passive_elements=(impedance,)
+    )
+    q, qd = _mechanics_state(model)
+
+    def lengths(q):
+        return routing.solve_routing(model, q, backend="jax").path_lengths
+
+    expected = jax.jacfwd(lengths)(q)
+    assert_allclose(model.actuation_matrix(q), -expected.T, rtol=1e-10, atol=1e-12)
+    with custom_jvp_mode(True):
+        derivatives = model.actuation_force_jacobians(q, qd, jnp.array([0.2]))
+    assert_allclose(
+        derivatives[0],
+        jax.jacfwd(lambda q: model.actuation_force(q, jnp.array([0.2])))(q),
+        rtol=1e-9,
+        atol=1e-12,
+    )
+    # An independent root solver consumes the public nonlinear static balance.
+    applied = model.potential_force(q)
+    residual = jax.jit(lambda x: model.potential_force(x) - applied)
+    tangent = jax.jit(jax.jacfwd(residual))
+    equilibrium = root(
+        lambda x: onp.asarray(residual(jnp.asarray(x))),
+        onp.asarray(q) + 0.01,
+        jac=lambda x: onp.asarray(tangent(jnp.asarray(x))),
+        tol=1e-10,
+    )
+    assert equilibrium.success
+    assert_allclose(equilibrium.x, q, rtol=1e-8, atol=1e-10)
+    jax.clear_caches()
+
+
+def test_native_warp_rejects_custom_fields_without_an_adapter():
+    model = _mechanics_model()
+    for operands in (GVSOperands, GVSKinematicsOperands):
+        with pytest.raises(NotImplementedError, match="no strain adapter"):
+            operands.from_model(model, block_dim=1)
+    with pytest.raises(NotImplementedError, match="native Warp adapter"):
+        GVS(model.params, model.structure, backend="warp")
+
+
+def test_material_validation_and_construction_inputs():
+    from dataclasses import replace
+
+    from soromox.systems import PCS
+
+    material = IsotropicMaterial(young_modulus=2000.0, poisson_ratio=0.3)
+    spec = LinkSpec.circular(
+        length=0.3,
+        radius=0.02,
+        density=1000.0,
+        reference_strain=[0, 0, 0, 1, 0, 0],
+        material=material,
+    )
+    assert replace(spec, length=0.4).material is material
+    with pytest.raises(ValueError, match="material or legacy"):
+        LinkSpec.circular(
+            length=0.3,
+            radius=0.02,
+            density=1000.0,
+            reference_strain=[0, 0, 0, 1, 0, 0],
+            material=material,
+            young_modulus=2000.0,
+        )
+    with pytest.raises(ValueError, match="requires GVS"):
+        PCS.from_links([spec])
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        SectionalLinearMaterial(elastic=-jnp.eye(6), viscous=jnp.eye(6))
+    with pytest.raises(ValueError, match="scalar"):
+        IsotropicMaterial(young_modulus=jnp.ones(2), poisson_ratio=0.3)
+    model = _mechanics_model()
+    with pytest.raises(ValueError, match="do not store"):
+        model.params.segments[0].link.replace(stiffness=jnp.eye(3), damping=jnp.eye(3))
+    with pytest.raises(ValueError, match="coordinate_indices"):
+        _mechanics_model(
+            passive_elements=(
+                CoordinateImpedance(
+                    coordinate_indices=(5,),
+                    stiffness=jnp.eye(1),
+                    damping=jnp.eye(1),
+                    rest_configuration=jnp.zeros(1),
+                ),
+            )
+        )
+
+
+def test_material_bulk_updates_preserve_ownership():
+    model = _mechanics_model(nonlinear=False)
+    bulk = model.update_link_params(length=jnp.array([0.39]))
+    assert_allclose(bulk.stiffness_matrix(), 1.3 * model.stiffness_matrix(), rtol=1e-12)
+    assert isinstance(bulk.params.segments[0].link.material, IsotropicMaterial)
+    assert bulk.params.segments[0].link.stiffness is None
+    with pytest.raises(ValueError, match="CoordinateImpedance"):
+        model.update_link_params(stiffness=jnp.ones((1, 3, 3)))
+    material = SectionalLinearMaterial(elastic=jnp.eye(6))
+    assert_allclose(material.viscous, jnp.zeros((6, 6)))

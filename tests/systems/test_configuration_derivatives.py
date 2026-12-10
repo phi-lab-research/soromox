@@ -127,9 +127,18 @@ def test_parameter_directions_and_override_fallback(family, overridden, monkeypa
         monkeypatch.setattr(type(model), "configuration_derivative", law)
 
     def fn(scale, q, qd):
-        updated = eqx.tree_at(
-            lambda m: m.params.link.density, model, scale * model.params.link.density
-        )
+        if family == "gvs":
+            updated = eqx.tree_at(
+                lambda m: tuple(s.link.density for s in m.params.segments),
+                model,
+                tuple(scale * s.link.density for s in model.params.segments),
+            )
+        else:
+            updated = eqx.tree_at(
+                lambda m: m.params.link.density,
+                model,
+                scale * model.params.link.density,
+            )
         return updated.configuration_derivative(q, qd)
 
     def evaluate(scale, q, qd):

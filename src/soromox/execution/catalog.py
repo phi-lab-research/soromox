@@ -42,6 +42,7 @@ PCS_DYNAMICS = DynamicsCapabilities(
 GVS_KINEMATICS = KinematicsCapabilities(
     family_name="GVS",
     warp_executor="gvs",
+    warp_cpu_supported=True,
 )
 PCS_KINEMATICS = KinematicsCapabilities(
     family_name="PCS",

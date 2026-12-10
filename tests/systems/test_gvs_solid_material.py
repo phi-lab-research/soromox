@@ -143,12 +143,12 @@ def test_gvs_solid_material_matrices_at_construction_and_after_updates(
         if scaled:
             basis[:, :3] /= length
         assert_allclose(
-            robot.params.link.stiffness[0],
+            robot.stiffness_matrix(),
             length * np.einsum("p,pri,pr,prj->ij", weights, basis, stiffness, basis),
             rtol=1e-12,
         )
         assert_allclose(
-            robot.params.link.damping[0],
+            robot.damping_matrix(jnp.zeros(robot.num_coordinates)),
             length
             * np.einsum("p,pri,pr,prj->ij", weights, basis, damping_diagonal, basis),
             rtol=1e-12,

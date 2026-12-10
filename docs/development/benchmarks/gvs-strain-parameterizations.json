@@ -1,0 +1,1779 @@
+{
+  "base_ref": "origin/main",
+  "base_sha": "d87f35feb43e60f24649bb41cbfb15fc7678ff86",
+  "benchmark_sha256": "6d287b53140c640a4d9d699e61cfbc1fb75993bc2a60928ffb4f2935671d8fba",
+  "compiler_cost_fields": [
+    "flops",
+    "transcendentals",
+    "bytes accessed"
+  ],
+  "environment": {
+    "cpu": "Intel Core Ultra 9 285K",
+    "cpu_affinity": [
+      0
+    ],
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "gpu_host_affinity": {
+      "base_linear_sigmoid": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "gaussian_mixed": [
+        0
+      ]
+    },
+    "native_graph_evaluations_per_replay": 20,
+    "native_graph_host_affinity": [
+      0
+    ],
+    "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.43",
+    "precision": "float64",
+    "python": "3.12.13",
+    "repetitions": 500,
+    "versions": {
+      "equinox": "0.13.7",
+      "jax": "0.11.0",
+      "jax-cuda13-plugin": "0.11.0",
+      "jaxlib": "0.11.0",
+      "warp-lang": "1.17.0"
+    }
+  },
+  "preliminary_gpu_single_core": {
+    "base-repeat": {
+      "4/construction_ms": 6640.615934040397,
+      "4/coordinates": 16,
+      "4/warp_both_batch32_cost": {
+        "bytes accessed": 321605.0,
+        "flops": 12285.0
+      },
+      "4/warp_both_batch32_ms": 0.3529115,
+      "4/warp_both_cost": {
+        "bytes accessed": 11437.0,
+        "flops": 381.0
+      },
+      "4/warp_both_ms": 0.2796175,
+      "settings": {
+        "canonical_material": false,
+        "output_prefix": "/tmp/strain-pr-gpu-base-repeat",
+        "queries": [
+          "warp_both",
+          "warp_both_batch32"
+        ],
+        "repetitions": 500,
+        "segments": [
+          4
+        ],
+        "skip_derivatives": true,
+        "strain": "linear",
+        "warp": true
+      }
+    },
+    "base-single-core": {
+      "1/batch32_cost": {
+        "bytes accessed": 4334223.0,
+        "flops": 683080.0,
+        "transcendentals": 1120.0
+      },
+      "1/batch32_ms": 0.255548,
+      "1/construction_ms": 5274.234007112682,
+      "1/coordinates": 4,
+      "1/dynamics_cost": {
+        "bytes accessed": 112795.0,
+        "flops": 22696.0,
+        "transcendentals": 35.0
+      },
+      "1/dynamics_ms": 0.2743365,
+      "1/jax_terms_batch32_cost": {
+        "bytes accessed": 4316434.0,
+        "flops": 677403.0,
+        "transcendentals": 1120.0
+      },
+      "1/jax_terms_batch32_ms": 0.233939,
+      "1/jax_terms_cost": {
+        "bytes accessed": 108470.0,
+        "flops": 21800.0,
+        "transcendentals": 35.0
+      },
+      "1/jax_terms_ms": 0.194606,
+      "1/pose_cost": {
+        "bytes accessed": 7247.0,
+        "flops": 1584.0,
+        "transcendentals": 10.0
+      },
+      "1/pose_ms": 0.327363,
+      "1/public_dynamics_ms": 0.876227,
+      "1/warp_batch32_cost": {
+        "bytes accessed": 33053.0,
+        "flops": 765.0
+      },
+      "1/warp_batch32_ms": 0.13142150000000002,
+      "1/warp_both_batch32_cost": {
+        "bytes accessed": 79957.0,
+        "flops": 765.0
+      },
+      "1/warp_both_batch32_ms": 0.152359,
+      "1/warp_both_cost": {
+        "bytes accessed": 3005.0,
+        "flops": 21.0
+      },
+      "1/warp_both_ms": 0.1458515,
+      "1/warp_pose_batch32_cost": {
+        "bytes accessed": 6229.0,
+        "flops": -3.0
+      },
+      "1/warp_pose_batch32_ms": 0.1169245,
+      "1/warp_pose_cost": {
+        "bytes accessed": 509.0,
+        "flops": -3.0
+      },
+      "1/warp_pose_ms": 0.120343,
+      "1/warp_terms_cost": {
+        "bytes accessed": 1501.0,
+        "flops": 21.0
+      },
+      "1/warp_terms_ms": 0.13538850000000002,
+      "4/batch32_cost": {
+        "bytes accessed": 23954596.0,
+        "flops": 3583232.0,
+        "transcendentals": 5152.0
+      },
+      "4/batch32_ms": 0.78286,
+      "4/construction_ms": 3656.654192134738,
+      "4/coordinates": 16,
+      "4/dynamics_cost": {
+        "bytes accessed": 557171.0,
+        "flops": 95090.0,
+        "transcendentals": 138.0
+      },
+      "4/dynamics_ms": 0.8077485,
+      "4/jax_terms_batch32_cost": {
+        "bytes accessed": 23692324.0,
+        "flops": 3498979.0,
+        "transcendentals": 5152.0
+      },
+      "4/jax_terms_batch32_ms": 0.7128635,
+      "4/jax_terms_cost": {
+        "bytes accessed": 534146.0,
+        "flops": 93163.0,
+        "transcendentals": 138.0
+      },
+      "4/jax_terms_ms": 0.683809,
+      "4/pose_cost": {
+        "bytes accessed": 17903.0,
+        "flops": 1875.0,
+        "transcendentals": 25.0
+      },
+      "4/pose_ms": 0.6652475,
+      "4/public_dynamics_ms": 1.5374305000000001,
+      "4/warp_batch32_cost": {
+        "bytes accessed": 304285.0,
+        "flops": 12285.0
+      },
+      "4/warp_batch32_ms": 0.2777185,
+      "4/warp_both_batch32_cost": {
+        "bytes accessed": 321605.0,
+        "flops": 12285.0
+      },
+      "4/warp_both_batch32_ms": 0.26000100000000004,
+      "4/warp_both_cost": {
+        "bytes accessed": 11437.0,
+        "flops": 381.0
+      },
+      "4/warp_both_ms": 0.2504375,
+      "4/warp_pose_batch32_cost": {
+        "bytes accessed": 26693.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_batch32_ms": 0.164704,
+      "4/warp_pose_cost": {
+        "bytes accessed": 2221.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_ms": 0.156132,
+      "4/warp_terms_cost": {
+        "bytes accessed": 10653.0,
+        "flops": 381.0
+      },
+      "4/warp_terms_ms": 0.27025699999999997,
+      "settings": {
+        "canonical_material": false,
+        "output_prefix": "/tmp/strain-pr-gpu-base",
+        "repetitions": 500,
+        "segments": [
+          1,
+          4
+        ],
+        "skip_derivatives": true,
+        "strain": "linear",
+        "warp": true
+      }
+    },
+    "linear-repeat": {
+      "4/batch32_cost": {
+        "bytes accessed": 23954596.0,
+        "flops": 3583232.0,
+        "transcendentals": 5152.0
+      },
+      "4/batch32_ms": 0.7981655000000001,
+      "4/construction_ms": 7314.631196204573,
+      "4/coordinates": 16,
+      "4/dynamics_cost": {
+        "bytes accessed": 557171.0,
+        "flops": 95090.0,
+        "transcendentals": 138.0
+      },
+      "4/dynamics_ms": 0.821924,
+      "4/jax_terms_batch32_cost": {
+        "bytes accessed": 23692324.0,
+        "flops": 3498979.0,
+        "transcendentals": 5152.0
+      },
+      "4/jax_terms_batch32_ms": 0.714172,
+      "4/jax_terms_cost": {
+        "bytes accessed": 534146.0,
+        "flops": 93163.0,
+        "transcendentals": 138.0
+      },
+      "4/jax_terms_ms": 0.6870755,
+      "4/pose_cost": {
+        "bytes accessed": 17695.0,
+        "flops": 1875.0,
+        "transcendentals": 25.0
+      },
+      "4/pose_ms": 0.7021145,
+      "4/public_dynamics_ms": 1.041158,
+      "4/warp_batch32_cost": {
+        "bytes accessed": 304285.0,
+        "flops": 12285.0
+      },
+      "4/warp_batch32_ms": 0.2770435,
+      "4/warp_both_batch32_cost": {
+        "bytes accessed": 321413.0,
+        "flops": 12285.0
+      },
+      "4/warp_both_batch32_ms": 0.388547,
+      "4/warp_both_cost": {
+        "bytes accessed": 11245.0,
+        "flops": 381.0
+      },
+      "4/warp_both_ms": 0.25145,
+      "4/warp_pose_batch32_cost": {
+        "bytes accessed": 26501.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_batch32_ms": 0.1685395,
+      "4/warp_pose_cost": {
+        "bytes accessed": 2029.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_ms": 0.15534799999999999,
+      "4/warp_terms_cost": {
+        "bytes accessed": 10653.0,
+        "flops": 381.0
+      },
+      "4/warp_terms_ms": 0.268167,
+      "settings": {
+        "canonical_material": false,
+        "output_prefix": "/tmp/strain-pr-gpu-linear-repeat",
+        "repetitions": 500,
+        "segments": [
+          4
+        ],
+        "skip_derivatives": true,
+        "strain": "linear",
+        "warp": true
+      }
+    },
+    "linear-single-core": {
+      "1/batch32_cost": {
+        "bytes accessed": 4334223.0,
+        "flops": 683080.0,
+        "transcendentals": 1120.0
+      },
+      "1/batch32_ms": 0.2555615,
+      "1/construction_ms": 5806.061565876007,
+      "1/coordinates": 4,
+      "1/dynamics_cost": {
+        "bytes accessed": 112795.0,
+        "flops": 22696.0,
+        "transcendentals": 35.0
+      },
+      "1/dynamics_ms": 0.2761205,
+      "1/jax_terms_batch32_cost": {
+        "bytes accessed": 4316434.0,
+        "flops": 677403.0,
+        "transcendentals": 1120.0
+      },
+      "1/jax_terms_batch32_ms": 0.2297585,
+      "1/jax_terms_cost": {
+        "bytes accessed": 108470.0,
+        "flops": 21800.0,
+        "transcendentals": 35.0
+      },
+      "1/jax_terms_ms": 0.191683,
+      "1/pose_cost": {
+        "bytes accessed": 7175.0,
+        "flops": 1584.0,
+        "transcendentals": 10.0
+      },
+      "1/pose_ms": 0.3262625,
+      "1/public_dynamics_ms": 0.4117605,
+      "1/warp_batch32_cost": {
+        "bytes accessed": 33053.0,
+        "flops": 765.0
+      },
+      "1/warp_batch32_ms": 0.13368950000000002,
+      "1/warp_both_batch32_cost": {
+        "bytes accessed": 79909.0,
+        "flops": 765.0
+      },
+      "1/warp_both_batch32_ms": 0.152278,
+      "1/warp_both_cost": {
+        "bytes accessed": 2957.0,
+        "flops": 21.0
+      },
+      "1/warp_both_ms": 0.148127,
+      "1/warp_pose_batch32_cost": {
+        "bytes accessed": 6181.0,
+        "flops": -3.0
+      },
+      "1/warp_pose_batch32_ms": 0.11957100000000001,
+      "1/warp_pose_cost": {
+        "bytes accessed": 461.0,
+        "flops": -3.0
+      },
+      "1/warp_pose_ms": 0.1214565,
+      "1/warp_terms_cost": {
+        "bytes accessed": 1501.0,
+        "flops": 21.0
+      },
+      "1/warp_terms_ms": 0.13105699999999998,
+      "4/batch32_cost": {
+        "bytes accessed": 23954596.0,
+        "flops": 3583232.0,
+        "transcendentals": 5152.0
+      },
+      "4/batch32_ms": 0.7833110000000001,
+      "4/construction_ms": 3968.8671259209514,
+      "4/coordinates": 16,
+      "4/dynamics_cost": {
+        "bytes accessed": 557171.0,
+        "flops": 95090.0,
+        "transcendentals": 138.0
+      },
+      "4/dynamics_ms": 0.814349,
+      "4/jax_terms_batch32_cost": {
+        "bytes accessed": 23692324.0,
+        "flops": 3498979.0,
+        "transcendentals": 5152.0
+      },
+      "4/jax_terms_batch32_ms": 0.7212175000000001,
+      "4/jax_terms_cost": {
+        "bytes accessed": 534146.0,
+        "flops": 93163.0,
+        "transcendentals": 138.0
+      },
+      "4/jax_terms_ms": 0.691805,
+      "4/pose_cost": {
+        "bytes accessed": 17695.0,
+        "flops": 1875.0,
+        "transcendentals": 25.0
+      },
+      "4/pose_ms": 0.704014,
+      "4/public_dynamics_ms": 1.034934,
+      "4/warp_batch32_cost": {
+        "bytes accessed": 304285.0,
+        "flops": 12285.0
+      },
+      "4/warp_batch32_ms": 0.2609975,
+      "4/warp_both_batch32_cost": {
+        "bytes accessed": 321413.0,
+        "flops": 12285.0
+      },
+      "4/warp_both_batch32_ms": 0.2738875,
+      "4/warp_both_cost": {
+        "bytes accessed": 11245.0,
+        "flops": 381.0
+      },
+      "4/warp_both_ms": 0.3739865,
+      "4/warp_pose_batch32_cost": {
+        "bytes accessed": 26501.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_batch32_ms": 0.168474,
+      "4/warp_pose_cost": {
+        "bytes accessed": 2029.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_ms": 0.155881,
+      "4/warp_terms_cost": {
+        "bytes accessed": 10653.0,
+        "flops": 381.0
+      },
+      "4/warp_terms_ms": 0.2713985,
+      "settings": {
+        "canonical_material": false,
+        "output_prefix": "/tmp/strain-pr-gpu-linear",
+        "repetitions": 500,
+        "segments": [
+          1,
+          4
+        ],
+        "skip_derivatives": true,
+        "strain": "linear",
+        "warp": true
+      }
+    }
+  },
+  "results": {
+    "cpu_base": {
+      "1/batch32_cost": {
+        "bytes accessed": 4422798.0,
+        "flops": 774144.0,
+        "transcendentals": 3360.0
+      },
+      "1/batch32_ms": 0.253545,
+      "1/construction_ms": 2029.4647351838648,
+      "1/dynamics_cost": {
+        "bytes accessed": 144218.0,
+        "flops": 25245.0,
+        "transcendentals": 105.0
+      },
+      "1/dynamics_ms": 0.032352,
+      "1/jvp_False_cost": {
+        "bytes accessed": 367684.0,
+        "flops": 67435.0,
+        "transcendentals": 250.0
+      },
+      "1/jvp_False_ms": 0.056097999999999995,
+      "1/jvp_True_cost": {
+        "bytes accessed": 296633.0,
+        "flops": 56563.0,
+        "transcendentals": 145.0
+      },
+      "1/jvp_True_ms": 0.04886,
+      "1/pose_cost": {
+        "bytes accessed": 14799.0,
+        "flops": 2075.0,
+        "transcendentals": 12.0
+      },
+      "1/pose_ms": 0.0190885,
+      "1/public_dynamics_ms": 0.6202425,
+      "1/vjp_False_cost": {
+        "bytes accessed": 468522.0,
+        "flops": 78208.0,
+        "transcendentals": 105.0
+      },
+      "1/vjp_False_ms": 0.0725545,
+      "1/vjp_True_cost": {
+        "bytes accessed": 386266.0,
+        "flops": 75549.0,
+        "transcendentals": 145.0
+      },
+      "1/vjp_True_ms": 0.057872,
+      "1/warp_batch32_cost": {
+        "bytes accessed": 33073.0,
+        "flops": 765.0
+      },
+      "1/warp_batch32_ms": 0.312156,
+      "1/warp_both_batch32_cost": {
+        "bytes accessed": 79993.0,
+        "flops": 765.0
+      },
+      "1/warp_both_batch32_ms": 0.3359255,
+      "1/warp_both_cost": {
+        "bytes accessed": 3073.0,
+        "flops": 21.0
+      },
+      "1/warp_both_ms": 0.20133,
+      "1/warp_pose_batch32_cost": {
+        "bytes accessed": 6265.0,
+        "flops": -3.0
+      },
+      "1/warp_pose_batch32_ms": 0.2857925,
+      "1/warp_pose_cost": {
+        "bytes accessed": 577.0,
+        "flops": -3.0
+      },
+      "1/warp_pose_ms": 0.18564550000000002,
+      "1/warp_terms_cost": {
+        "bytes accessed": 1649.0,
+        "flops": 21.0
+      },
+      "1/warp_terms_ms": 0.1839115,
+      "4/batch32_cost": {
+        "bytes accessed": 21797912.0,
+        "flops": 3453943.0,
+        "transcendentals": 15456.0
+      },
+      "4/batch32_ms": 1.2909115,
+      "4/construction_ms": 1543.5539847239852,
+      "4/dynamics_cost": {
+        "bytes accessed": 712349.0,
+        "flops": 112698.0,
+        "transcendentals": 483.0
+      },
+      "4/dynamics_ms": 0.07362199999999999,
+      "4/jvp_False_cost": {
+        "bytes accessed": 1730825.0,
+        "flops": 302102.0,
+        "transcendentals": 1150.0
+      },
+      "4/jvp_False_ms": 0.1686005,
+      "4/jvp_True_cost": {
+        "bytes accessed": 1401672.0,
+        "flops": 253898.0,
+        "transcendentals": 667.0
+      },
+      "4/jvp_True_ms": 0.13638250000000002,
+      "4/pose_cost": {
+        "bytes accessed": 24975.0,
+        "flops": 2395.0,
+        "transcendentals": 29.0
+      },
+      "4/pose_ms": 0.0445405,
+      "4/public_dynamics_ms": 0.6931915,
+      "4/vjp_False_cost": {
+        "bytes accessed": 2151751.0,
+        "flops": 356227.0,
+        "transcendentals": 483.0
+      },
+      "4/vjp_False_ms": 0.1907485,
+      "4/vjp_True_cost": {
+        "bytes accessed": 1802215.0,
+        "flops": 342468.0,
+        "transcendentals": 667.0
+      },
+      "4/vjp_True_ms": 0.1541905,
+      "4/warp_batch32_cost": {
+        "bytes accessed": 304313.0,
+        "flops": 12285.0
+      },
+      "4/warp_batch32_ms": 1.0963764999999999,
+      "4/warp_both_batch32_cost": {
+        "bytes accessed": 321661.0,
+        "flops": 12285.0
+      },
+      "4/warp_both_batch32_ms": 0.792659,
+      "4/warp_both_cost": {
+        "bytes accessed": 11621.0,
+        "flops": 381.0
+      },
+      "4/warp_both_ms": 0.22735650000000002,
+      "4/warp_pose_batch32_cost": {
+        "bytes accessed": 26749.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_batch32_ms": 0.5444955,
+      "4/warp_pose_cost": {
+        "bytes accessed": 2405.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_ms": 0.201045,
+      "4/warp_terms_cost": {
+        "bytes accessed": 11193.0,
+        "flops": 381.0
+      },
+      "4/warp_terms_ms": 0.21307900000000002
+    },
+    "cpu_gaussian": {
+      "1/batch32_cost": {
+        "bytes accessed": 11752927.0,
+        "flops": 2734568.0,
+        "transcendentals": 6858.0
+      },
+      "1/batch32_ms": 0.8368405,
+      "1/construction_ms": 1910.7364597730339,
+      "1/coordinates": 6,
+      "1/dynamics_cost": {
+        "bytes accessed": 360579.0,
+        "flops": 89461.0,
+        "transcendentals": 224.0
+      },
+      "1/dynamics_ms": 0.089557,
+      "1/jax_terms_batch32_cost": {
+        "bytes accessed": 9813426.0,
+        "flops": 2437239.0,
+        "transcendentals": 6400.0
+      },
+      "1/jax_terms_batch32_ms": 0.681783,
+      "1/jax_terms_cost": {
+        "bytes accessed": 347018.0,
+        "flops": 79940.0,
+        "transcendentals": 180.0
+      },
+      "1/jax_terms_ms": 0.08566850000000001,
+      "1/pose_cost": {
+        "bytes accessed": 6734.0,
+        "flops": 1001.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.009665,
+      "1/public_dynamics_ms": 0.266345,
+      "1/warp_batch32_cost": {
+        "bytes accessed": 55761.0,
+        "flops": 1149.0
+      },
+      "1/warp_batch32_ms": 0.649799,
+      "1/warp_both_batch32_cost": {
+        "bytes accessed": 107225.0,
+        "flops": 1149.0
+      },
+      "1/warp_both_batch32_ms": 0.710845,
+      "1/warp_both_cost": {
+        "bytes accessed": 4089.0,
+        "flops": 33.0
+      },
+      "1/warp_both_ms": 0.235981,
+      "1/warp_pose_batch32_cost": {
+        "bytes accessed": 27353.0,
+        "flops": 1149.0
+      },
+      "1/warp_pose_batch32_ms": 0.7067975,
+      "1/warp_pose_cost": {
+        "bytes accessed": 1593.0,
+        "flops": 33.0
+      },
+      "1/warp_pose_ms": 0.23315750000000002,
+      "1/warp_terms_cost": {
+        "bytes accessed": 2673.0,
+        "flops": 33.0
+      },
+      "1/warp_terms_ms": 0.20449,
+      "settings": {
+        "canonical_material": false,
+        "output_prefix": "/tmp/strain-pr-gaussian",
+        "repetitions": 500,
+        "segments": [
+          1
+        ],
+        "skip_derivatives": true,
+        "strain": "gaussian",
+        "warp": true
+      }
+    },
+    "cpu_linear": {
+      "1/batch32_cost": {
+        "bytes accessed": 4422798.0,
+        "flops": 774144.0,
+        "transcendentals": 3360.0
+      },
+      "1/batch32_ms": 0.25305449999999996,
+      "1/construction_ms": 2351.8371121026576,
+      "1/coordinates": 4,
+      "1/dynamics_cost": {
+        "bytes accessed": 144218.0,
+        "flops": 25245.0,
+        "transcendentals": 105.0
+      },
+      "1/dynamics_ms": 0.032838,
+      "1/jax_terms_batch32_cost": {
+        "bytes accessed": 3829290.0,
+        "flops": 715343.0,
+        "transcendentals": 3360.0
+      },
+      "1/jax_terms_batch32_ms": 0.19052049999999998,
+      "1/jax_terms_cost": {
+        "bytes accessed": 162938.0,
+        "flops": 24646.0,
+        "transcendentals": 105.0
+      },
+      "1/jax_terms_ms": 0.026465000000000002,
+      "1/jvp_False_cost": {
+        "bytes accessed": 367684.0,
+        "flops": 67435.0,
+        "transcendentals": 250.0
+      },
+      "1/jvp_False_ms": 0.0555625,
+      "1/jvp_True_cost": {
+        "bytes accessed": 296633.0,
+        "flops": 56563.0,
+        "transcendentals": 145.0
+      },
+      "1/jvp_True_ms": 0.048182,
+      "1/pose_cost": {
+        "bytes accessed": 14719.0,
+        "flops": 2075.0,
+        "transcendentals": 12.0
+      },
+      "1/pose_ms": 0.0190005,
+      "1/public_dynamics_ms": 0.14562350000000002,
+      "1/vjp_False_cost": {
+        "bytes accessed": 468522.0,
+        "flops": 78208.0,
+        "transcendentals": 105.0
+      },
+      "1/vjp_False_ms": 0.072238,
+      "1/vjp_True_cost": {
+        "bytes accessed": 386266.0,
+        "flops": 75549.0,
+        "transcendentals": 145.0
+      },
+      "1/vjp_True_ms": 0.058094,
+      "1/warp_batch32_cost": {
+        "bytes accessed": 33073.0,
+        "flops": 765.0
+      },
+      "1/warp_batch32_ms": 0.3149635,
+      "1/warp_both_batch32_cost": {
+        "bytes accessed": 79937.0,
+        "flops": 765.0
+      },
+      "1/warp_both_batch32_ms": 0.329466,
+      "1/warp_both_cost": {
+        "bytes accessed": 3017.0,
+        "flops": 21.0
+      },
+      "1/warp_both_ms": 0.2066705,
+      "1/warp_pose_batch32_cost": {
+        "bytes accessed": 6209.0,
+        "flops": -3.0
+      },
+      "1/warp_pose_batch32_ms": 0.2821535,
+      "1/warp_pose_cost": {
+        "bytes accessed": 521.0,
+        "flops": -3.0
+      },
+      "1/warp_pose_ms": 0.190071,
+      "1/warp_terms_cost": {
+        "bytes accessed": 1649.0,
+        "flops": 21.0
+      },
+      "1/warp_terms_ms": 0.186176,
+      "4/batch32_cost": {
+        "bytes accessed": 21797912.0,
+        "flops": 3453943.0,
+        "transcendentals": 15456.0
+      },
+      "4/batch32_ms": 1.2899180000000001,
+      "4/construction_ms": 1849.1286132484674,
+      "4/coordinates": 16,
+      "4/dynamics_cost": {
+        "bytes accessed": 712349.0,
+        "flops": 112698.0,
+        "transcendentals": 483.0
+      },
+      "4/dynamics_ms": 0.0723535,
+      "4/jax_terms_batch32_cost": {
+        "bytes accessed": 20202328.0,
+        "flops": 3643823.0,
+        "transcendentals": 15456.0
+      },
+      "4/jax_terms_batch32_ms": 0.918329,
+      "4/jax_terms_cost": {
+        "bytes accessed": 838538.0,
+        "flops": 123892.0,
+        "transcendentals": 483.0
+      },
+      "4/jax_terms_ms": 0.0588575,
+      "4/jvp_False_cost": {
+        "bytes accessed": 1730825.0,
+        "flops": 302102.0,
+        "transcendentals": 1150.0
+      },
+      "4/jvp_False_ms": 0.1637895,
+      "4/jvp_True_cost": {
+        "bytes accessed": 1401672.0,
+        "flops": 253898.0,
+        "transcendentals": 667.0
+      },
+      "4/jvp_True_ms": 0.134443,
+      "4/pose_cost": {
+        "bytes accessed": 24759.0,
+        "flops": 2395.0,
+        "transcendentals": 29.0
+      },
+      "4/pose_ms": 0.044732999999999995,
+      "4/public_dynamics_ms": 0.2510845,
+      "4/vjp_False_cost": {
+        "bytes accessed": 2151751.0,
+        "flops": 356227.0,
+        "transcendentals": 483.0
+      },
+      "4/vjp_False_ms": 0.190397,
+      "4/vjp_True_cost": {
+        "bytes accessed": 1802215.0,
+        "flops": 342468.0,
+        "transcendentals": 667.0
+      },
+      "4/vjp_True_ms": 0.15171649999999998,
+      "4/warp_batch32_cost": {
+        "bytes accessed": 304313.0,
+        "flops": 12285.0
+      },
+      "4/warp_batch32_ms": 1.0766075000000002,
+      "4/warp_both_batch32_cost": {
+        "bytes accessed": 321461.0,
+        "flops": 12285.0
+      },
+      "4/warp_both_batch32_ms": 0.7648975,
+      "4/warp_both_cost": {
+        "bytes accessed": 11421.0,
+        "flops": 381.0
+      },
+      "4/warp_both_ms": 0.222306,
+      "4/warp_pose_batch32_cost": {
+        "bytes accessed": 26549.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_batch32_ms": 0.5372745,
+      "4/warp_pose_cost": {
+        "bytes accessed": 2205.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_ms": 0.203316,
+      "4/warp_terms_cost": {
+        "bytes accessed": 11193.0,
+        "flops": 381.0
+      },
+      "4/warp_terms_ms": 0.211356,
+      "settings": {
+        "canonical_material": false,
+        "output_prefix": "/tmp/strain-pr-linear",
+        "repetitions": 500,
+        "segments": [
+          1,
+          4
+        ],
+        "strain": "linear",
+        "warp": true
+      }
+    },
+    "cpu_mixed": {
+      "1/batch32_cost": {
+        "bytes accessed": 10145215.0,
+        "flops": 2463173.0,
+        "transcendentals": 5674.0
+      },
+      "1/batch32_ms": 0.8269735,
+      "1/construction_ms": 1958.8403911329806,
+      "1/coordinates": 5,
+      "1/dynamics_cost": {
+        "bytes accessed": 330732.0,
+        "flops": 83263.0,
+        "transcendentals": 187.0
+      },
+      "1/dynamics_ms": 0.104631,
+      "1/jax_terms_batch32_cost": {
+        "bytes accessed": 8449633.0,
+        "flops": 2215121.0,
+        "transcendentals": 5440.0
+      },
+      "1/jax_terms_batch32_ms": 0.6831395,
+      "1/jax_terms_cost": {
+        "bytes accessed": 328105.0,
+        "flops": 74338.0,
+        "transcendentals": 170.0
+      },
+      "1/jax_terms_ms": 0.0985115,
+      "1/pose_cost": {
+        "bytes accessed": 9212.0,
+        "flops": 1157.0,
+        "transcendentals": 6.0
+      },
+      "1/pose_ms": 0.0128845,
+      "1/public_dynamics_ms": 0.29807249999999996,
+      "1/warp_batch32_cost": {
+        "bytes accessed": 43885.0,
+        "flops": 957.0
+      },
+      "1/warp_batch32_ms": 0.60676,
+      "1/warp_both_batch32_cost": {
+        "bytes accessed": 93561.0,
+        "flops": 957.0
+      },
+      "1/warp_both_batch32_ms": 0.663719,
+      "1/warp_both_cost": {
+        "bytes accessed": 3561.0,
+        "flops": 27.0
+      },
+      "1/warp_both_ms": 0.23404750000000002,
+      "1/warp_pose_batch32_cost": {
+        "bytes accessed": 22905.0,
+        "flops": 957.0
+      },
+      "1/warp_pose_batch32_ms": 0.664372,
+      "1/warp_pose_cost": {
+        "bytes accessed": 1353.0,
+        "flops": 27.0
+      },
+      "1/warp_pose_ms": 0.2344755,
+      "1/warp_terms_cost": {
+        "bytes accessed": 2125.0,
+        "flops": 27.0
+      },
+      "1/warp_terms_ms": 0.19843650000000002,
+      "settings": {
+        "canonical_material": false,
+        "output_prefix": "/tmp/strain-pr-mixed",
+        "repetitions": 500,
+        "segments": [
+          1
+        ],
+        "skip_derivatives": true,
+        "strain": "mixed",
+        "warp": true
+      }
+    },
+    "cpu_sigmoid": {
+      "1/batch32_cost": {
+        "bytes accessed": 11756511.0,
+        "flops": 2703140.0,
+        "transcendentals": 6858.0
+      },
+      "1/batch32_ms": 0.837707,
+      "1/construction_ms": 1908.1201301887631,
+      "1/coordinates": 6,
+      "1/dynamics_cost": {
+        "bytes accessed": 360691.0,
+        "flops": 88723.0,
+        "transcendentals": 224.0
+      },
+      "1/dynamics_ms": 0.1004815,
+      "1/jax_terms_batch32_cost": {
+        "bytes accessed": 9813426.0,
+        "flops": 2410599.0,
+        "transcendentals": 6400.0
+      },
+      "1/jax_terms_batch32_ms": 0.68803,
+      "1/jax_terms_cost": {
+        "bytes accessed": 347018.0,
+        "flops": 79300.0,
+        "transcendentals": 180.0
+      },
+      "1/jax_terms_ms": 0.088363,
+      "1/jvp_False_cost": {
+        "bytes accessed": 911281.0,
+        "flops": 247205.0,
+        "transcendentals": 429.0
+      },
+      "1/jvp_False_ms": 0.2659815,
+      "1/jvp_True_cost": {
+        "bytes accessed": 876156.0,
+        "flops": 216182.0,
+        "transcendentals": 203.0
+      },
+      "1/jvp_True_ms": 0.213226,
+      "1/pose_cost": {
+        "bytes accessed": 6862.0,
+        "flops": 1007.0,
+        "transcendentals": 8.0
+      },
+      "1/pose_ms": 0.0129445,
+      "1/public_dynamics_ms": 0.279278,
+      "1/vjp_False_cost": {
+        "bytes accessed": 1107713.0,
+        "flops": 268559.0,
+        "transcendentals": 194.0
+      },
+      "1/vjp_False_ms": 0.38018399999999997,
+      "1/vjp_True_cost": {
+        "bytes accessed": 1105109.0,
+        "flops": 263317.0,
+        "transcendentals": 308.0
+      },
+      "1/vjp_True_ms": 0.3584395,
+      "1/warp_batch32_cost": {
+        "bytes accessed": 55761.0,
+        "flops": 1149.0
+      },
+      "1/warp_batch32_ms": 0.680777,
+      "1/warp_both_batch32_cost": {
+        "bytes accessed": 107225.0,
+        "flops": 1149.0
+      },
+      "1/warp_both_batch32_ms": 0.741248,
+      "1/warp_both_cost": {
+        "bytes accessed": 4089.0,
+        "flops": 33.0
+      },
+      "1/warp_both_ms": 0.2388965,
+      "1/warp_pose_batch32_cost": {
+        "bytes accessed": 27353.0,
+        "flops": 1149.0
+      },
+      "1/warp_pose_batch32_ms": 0.743665,
+      "1/warp_pose_cost": {
+        "bytes accessed": 1593.0,
+        "flops": 33.0
+      },
+      "1/warp_pose_ms": 0.237432,
+      "1/warp_terms_cost": {
+        "bytes accessed": 2673.0,
+        "flops": 33.0
+      },
+      "1/warp_terms_ms": 0.2020405,
+      "4/batch32_cost": {
+        "bytes accessed": 55806152.0,
+        "flops": 12170991.0,
+        "transcendentals": 31242.0
+      },
+      "4/batch32_ms": 4.1583179999999995,
+      "4/construction_ms": 1840.262106154114,
+      "4/coordinates": 24,
+      "4/dynamics_cost": {
+        "bytes accessed": 1708566.0,
+        "flops": 397210.0,
+        "transcendentals": 986.0
+      },
+      "4/dynamics_ms": 0.5521214999999999,
+      "4/jax_terms_batch32_cost": {
+        "bytes accessed": 50909080.0,
+        "flops": 12052879.0,
+        "transcendentals": 29440.0
+      },
+      "4/jax_terms_batch32_ms": 3.5267185,
+      "4/jax_terms_cost": {
+        "bytes accessed": 1820346.0,
+        "flops": 390339.0,
+        "transcendentals": 828.0
+      },
+      "4/jax_terms_ms": 0.5057210000000001,
+      "4/jvp_False_cost": {
+        "bytes accessed": 4318376.0,
+        "flops": 1122901.0,
+        "transcendentals": 2021.0
+      },
+      "4/jvp_False_ms": 1.3078210000000001,
+      "4/jvp_True_cost": {
+        "bytes accessed": 3946485.0,
+        "flops": 916183.0,
+        "transcendentals": 881.0
+      },
+      "4/jvp_True_ms": 0.9532879999999999,
+      "4/pose_cost": {
+        "bytes accessed": 25654.0,
+        "flops": 3629.0,
+        "transcendentals": 32.0
+      },
+      "4/pose_ms": 0.0284825,
+      "4/public_dynamics_ms": 0.8111485,
+      "4/vjp_False_cost": {
+        "bytes accessed": 7436318.0,
+        "flops": 1442739.0,
+        "transcendentals": 848.0
+      },
+      "4/vjp_False_ms": 2.431629,
+      "4/vjp_True_cost": {
+        "bytes accessed": 5015648.0,
+        "flops": 1133262.0,
+        "transcendentals": 1364.0
+      },
+      "4/vjp_True_ms": 2.5372195,
+      "4/warp_batch32_cost": {
+        "bytes accessed": 554785.0,
+        "flops": 18429.0
+      },
+      "4/warp_batch32_ms": 2.5920605,
+      "4/warp_both_batch32_cost": {
+        "bytes accessed": 469501.0,
+        "flops": 18429.0
+      },
+      "4/warp_both_batch32_ms": 2.135627,
+      "4/warp_both_cost": {
+        "bytes accessed": 16541.0,
+        "flops": 573.0
+      },
+      "4/warp_both_ms": 0.2963875,
+      "4/warp_pose_batch32_cost": {
+        "bytes accessed": 223741.0,
+        "flops": 18429.0
+      },
+      "4/warp_pose_batch32_ms": 2.1386955,
+      "4/warp_pose_cost": {
+        "bytes accessed": 8861.0,
+        "flops": 573.0
+      },
+      "4/warp_pose_ms": 0.29516050000000005,
+      "4/warp_terms_cost": {
+        "bytes accessed": 19873.0,
+        "flops": 573.0
+      },
+      "4/warp_terms_ms": 0.27791699999999997,
+      "settings": {
+        "canonical_material": false,
+        "output_prefix": "/tmp/strain-pr-sigmoid",
+        "repetitions": 500,
+        "segments": [
+          1,
+          4
+        ],
+        "strain": "sigmoid",
+        "warp": true
+      }
+    },
+    "gpu_base": {
+      "1/construction_ms": 3918.887405190617,
+      "1/coordinates": 4,
+      "1/jax_terms_batch32_cost": {
+        "bytes accessed": 4316434.0,
+        "flops": 677403.0,
+        "transcendentals": 1120.0
+      },
+      "1/jax_terms_batch32_ms": 0.5326845,
+      "1/jax_terms_cost": {
+        "bytes accessed": 108470.0,
+        "flops": 21800.0,
+        "transcendentals": 35.0
+      },
+      "1/jax_terms_ms": 0.44201999999999997,
+      "1/warp_batch32_cost": {
+        "bytes accessed": 33053.0,
+        "flops": 765.0
+      },
+      "1/warp_batch32_ms": 0.134251,
+      "1/warp_both_batch32_cost": {
+        "bytes accessed": 79957.0,
+        "flops": 765.0
+      },
+      "1/warp_both_batch32_ms": 0.173354,
+      "1/warp_both_cost": {
+        "bytes accessed": 3005.0,
+        "flops": 21.0
+      },
+      "1/warp_both_ms": 0.252288,
+      "1/warp_pose_batch32_cost": {
+        "bytes accessed": 6229.0,
+        "flops": -3.0
+      },
+      "1/warp_pose_batch32_ms": 0.129753,
+      "1/warp_pose_cost": {
+        "bytes accessed": 509.0,
+        "flops": -3.0
+      },
+      "1/warp_pose_ms": 0.11222199999999999,
+      "1/warp_terms_cost": {
+        "bytes accessed": 1501.0,
+        "flops": 21.0
+      },
+      "1/warp_terms_ms": 0.2598065,
+      "4/construction_ms": 2817.651034798473,
+      "4/coordinates": 16,
+      "4/jax_terms_batch32_cost": {
+        "bytes accessed": 23692324.0,
+        "flops": 3498979.0,
+        "transcendentals": 5152.0
+      },
+      "4/jax_terms_batch32_ms": 1.1071855,
+      "4/jax_terms_cost": {
+        "bytes accessed": 534146.0,
+        "flops": 93163.0,
+        "transcendentals": 138.0
+      },
+      "4/jax_terms_ms": 1.065289,
+      "4/warp_batch32_cost": {
+        "bytes accessed": 304285.0,
+        "flops": 12285.0
+      },
+      "4/warp_batch32_ms": 0.4509245,
+      "4/warp_both_batch32_cost": {
+        "bytes accessed": 321605.0,
+        "flops": 12285.0
+      },
+      "4/warp_both_batch32_ms": 0.536268,
+      "4/warp_both_cost": {
+        "bytes accessed": 11437.0,
+        "flops": 381.0
+      },
+      "4/warp_both_ms": 0.5517605,
+      "4/warp_pose_batch32_cost": {
+        "bytes accessed": 26693.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_batch32_ms": 0.36972649999999996,
+      "4/warp_pose_cost": {
+        "bytes accessed": 2221.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_ms": 0.163439,
+      "4/warp_terms_cost": {
+        "bytes accessed": 10653.0,
+        "flops": 381.0
+      },
+      "4/warp_terms_ms": 0.523173,
+      "settings": {
+        "canonical_material": false,
+        "output_prefix": "/tmp/strain-pr-gpu-base",
+        "queries": [
+          "warp_terms",
+          "warp_batch32",
+          "jax_terms",
+          "jax_terms_batch32",
+          "warp_pose",
+          "warp_pose_batch32",
+          "warp_both",
+          "warp_both_batch32"
+        ],
+        "repetitions": 500,
+        "segments": [
+          1,
+          4
+        ],
+        "skip_derivatives": true,
+        "strain": "linear",
+        "warp": true
+      }
+    },
+    "gpu_gaussian": {
+      "1/construction_ms": 4354.854530189186,
+      "1/coordinates": 6,
+      "1/jax_terms_batch32_cost": {
+        "bytes accessed": 9009626.0,
+        "flops": 2345813.0,
+        "transcendentals": 1600.0
+      },
+      "1/jax_terms_batch32_ms": 0.688171,
+      "1/jax_terms_cost": {
+        "bytes accessed": 285802.0,
+        "flops": 75052.0,
+        "transcendentals": 110.0
+      },
+      "1/jax_terms_ms": 0.662844,
+      "1/warp_batch32_cost": {
+        "bytes accessed": 55733.0,
+        "flops": 1149.0
+      },
+      "1/warp_batch32_ms": 0.196297,
+      "1/warp_both_batch32_cost": {
+        "bytes accessed": 107189.0,
+        "flops": 1149.0
+      },
+      "1/warp_both_batch32_ms": 0.307464,
+      "1/warp_both_cost": {
+        "bytes accessed": 4013.0,
+        "flops": 33.0
+      },
+      "1/warp_both_ms": 0.2593,
+      "1/warp_graph_batch1_ms": 0.08758400082588196,
+      "1/warp_graph_batch32_ms": 0.13238400220870972,
+      "1/warp_pose_batch32_cost": {
+        "bytes accessed": 27317.0,
+        "flops": 1149.0
+      },
+      "1/warp_pose_batch32_ms": 0.276946,
+      "1/warp_pose_cost": {
+        "bytes accessed": 1517.0,
+        "flops": 33.0
+      },
+      "1/warp_pose_ms": 0.257963,
+      "1/warp_terms_cost": {
+        "bytes accessed": 2453.0,
+        "flops": 33.0
+      },
+      "1/warp_terms_ms": 0.140951,
+      "settings": {
+        "canonical_material": false,
+        "native_graph": true,
+        "output_prefix": "/tmp/strain-pr-gpu-gaussian",
+        "queries": [
+          "warp_terms",
+          "warp_batch32",
+          "jax_terms",
+          "jax_terms_batch32",
+          "warp_pose",
+          "warp_pose_batch32",
+          "warp_both",
+          "warp_both_batch32"
+        ],
+        "repetitions": 500,
+        "segments": [
+          1
+        ],
+        "skip_derivatives": true,
+        "strain": "gaussian",
+        "warp": true
+      }
+    },
+    "gpu_linear": {
+      "1/construction_ms": 4580.827430821955,
+      "1/coordinates": 4,
+      "1/jax_terms_batch32_cost": {
+        "bytes accessed": 4316434.0,
+        "flops": 677403.0,
+        "transcendentals": 1120.0
+      },
+      "1/jax_terms_batch32_ms": 0.44419149999999996,
+      "1/jax_terms_cost": {
+        "bytes accessed": 108470.0,
+        "flops": 21800.0,
+        "transcendentals": 35.0
+      },
+      "1/jax_terms_ms": 0.4294755,
+      "1/warp_batch32_cost": {
+        "bytes accessed": 33053.0,
+        "flops": 765.0
+      },
+      "1/warp_batch32_ms": 0.134231,
+      "1/warp_both_batch32_cost": {
+        "bytes accessed": 79909.0,
+        "flops": 765.0
+      },
+      "1/warp_both_batch32_ms": 0.3759325,
+      "1/warp_both_cost": {
+        "bytes accessed": 2957.0,
+        "flops": 21.0
+      },
+      "1/warp_both_ms": 0.2516065,
+      "1/warp_pose_batch32_cost": {
+        "bytes accessed": 6181.0,
+        "flops": -3.0
+      },
+      "1/warp_pose_batch32_ms": 0.119748,
+      "1/warp_pose_cost": {
+        "bytes accessed": 461.0,
+        "flops": -3.0
+      },
+      "1/warp_pose_ms": 0.13465,
+      "1/warp_terms_cost": {
+        "bytes accessed": 1501.0,
+        "flops": 21.0
+      },
+      "1/warp_terms_ms": 0.129676,
+      "4/construction_ms": 3100.245486944914,
+      "4/coordinates": 16,
+      "4/jax_terms_batch32_cost": {
+        "bytes accessed": 23692324.0,
+        "flops": 3498979.0,
+        "transcendentals": 5152.0
+      },
+      "4/jax_terms_batch32_ms": 1.048178,
+      "4/jax_terms_cost": {
+        "bytes accessed": 534146.0,
+        "flops": 93163.0,
+        "transcendentals": 138.0
+      },
+      "4/jax_terms_ms": 0.922249,
+      "4/warp_batch32_cost": {
+        "bytes accessed": 304285.0,
+        "flops": 12285.0
+      },
+      "4/warp_batch32_ms": 0.512486,
+      "4/warp_both_batch32_cost": {
+        "bytes accessed": 321413.0,
+        "flops": 12285.0
+      },
+      "4/warp_both_batch32_ms": 0.5527839999999999,
+      "4/warp_both_cost": {
+        "bytes accessed": 11245.0,
+        "flops": 381.0
+      },
+      "4/warp_both_ms": 0.368031,
+      "4/warp_pose_batch32_cost": {
+        "bytes accessed": 26501.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_batch32_ms": 0.18180600000000002,
+      "4/warp_pose_cost": {
+        "bytes accessed": 2029.0,
+        "flops": -3.0
+      },
+      "4/warp_pose_ms": 0.1615905,
+      "4/warp_terms_cost": {
+        "bytes accessed": 10653.0,
+        "flops": 381.0
+      },
+      "4/warp_terms_ms": 0.4715505,
+      "settings": {
+        "canonical_material": false,
+        "output_prefix": "/tmp/strain-pr-gpu-linear",
+        "queries": [
+          "warp_terms",
+          "warp_batch32",
+          "jax_terms",
+          "jax_terms_batch32",
+          "warp_pose",
+          "warp_pose_batch32",
+          "warp_both",
+          "warp_both_batch32"
+        ],
+        "repetitions": 500,
+        "segments": [
+          1,
+          4
+        ],
+        "skip_derivatives": true,
+        "strain": "linear",
+        "warp": true
+      }
+    },
+    "gpu_mixed": {
+      "1/construction_ms": 4512.616892810911,
+      "1/coordinates": 5,
+      "1/jax_terms_batch32_cost": {
+        "bytes accessed": 8034590.0,
+        "flops": 2155691.0,
+        "transcendentals": 1280.0
+      },
+      "1/jax_terms_batch32_ms": 2.165776,
+      "1/jax_terms_cost": {
+        "bytes accessed": 311578.0,
+        "flops": 70742.0,
+        "transcendentals": 40.0
+      },
+      "1/jax_terms_ms": 2.0945505,
+      "1/warp_batch32_cost": {
+        "bytes accessed": 43865.0,
+        "flops": 957.0
+      },
+      "1/warp_batch32_ms": 0.236192,
+      "1/warp_both_batch32_cost": {
+        "bytes accessed": 93533.0,
+        "flops": 957.0
+      },
+      "1/warp_both_batch32_ms": 0.42485399999999995,
+      "1/warp_both_cost": {
+        "bytes accessed": 3493.0,
+        "flops": 27.0
+      },
+      "1/warp_both_ms": 0.3714225,
+      "1/warp_graph_batch1_ms": 0.09597759842872619,
+      "1/warp_graph_batch32_ms": 0.14815520048141478,
+      "1/warp_pose_batch32_cost": {
+        "bytes accessed": 22877.0,
+        "flops": 957.0
+      },
+      "1/warp_pose_batch32_ms": 0.3006885,
+      "1/warp_pose_cost": {
+        "bytes accessed": 1285.0,
+        "flops": 27.0
+      },
+      "1/warp_pose_ms": 0.2482945,
+      "1/warp_terms_cost": {
+        "bytes accessed": 1945.0,
+        "flops": 27.0
+      },
+      "1/warp_terms_ms": 0.149636,
+      "settings": {
+        "canonical_material": false,
+        "native_graph": true,
+        "output_prefix": "/tmp/strain-pr-gpu-mixed",
+        "queries": [
+          "warp_terms",
+          "warp_batch32",
+          "jax_terms",
+          "jax_terms_batch32",
+          "warp_pose",
+          "warp_pose_batch32",
+          "warp_both",
+          "warp_both_batch32"
+        ],
+        "repetitions": 500,
+        "segments": [
+          1
+        ],
+        "skip_derivatives": true,
+        "strain": "mixed",
+        "warp": true
+      }
+    },
+    "gpu_sigmoid": {
+      "1/construction_ms": 3980.353942140937,
+      "1/coordinates": 6,
+      "1/jax_terms_batch32_cost": {
+        "bytes accessed": 9004506.0,
+        "flops": 2317317.0,
+        "transcendentals": 1600.0
+      },
+      "1/jax_terms_batch32_ms": 0.9197744999999999,
+      "1/jax_terms_cost": {
+        "bytes accessed": 286698.0,
+        "flops": 74274.0,
+        "transcendentals": 50.0
+      },
+      "1/jax_terms_ms": 1.0086374999999999,
+      "1/warp_batch32_cost": {
+        "bytes accessed": 55733.0,
+        "flops": 1149.0
+      },
+      "1/warp_batch32_ms": 0.4354815,
+      "1/warp_both_batch32_cost": {
+        "bytes accessed": 107189.0,
+        "flops": 1149.0
+      },
+      "1/warp_both_batch32_ms": 0.6168089999999999,
+      "1/warp_both_cost": {
+        "bytes accessed": 4013.0,
+        "flops": 33.0
+      },
+      "1/warp_both_ms": 0.581583,
+      "1/warp_pose_batch32_cost": {
+        "bytes accessed": 27317.0,
+        "flops": 1149.0
+      },
+      "1/warp_pose_batch32_ms": 0.682652,
+      "1/warp_pose_cost": {
+        "bytes accessed": 1517.0,
+        "flops": 33.0
+      },
+      "1/warp_pose_ms": 0.2805585,
+      "1/warp_terms_cost": {
+        "bytes accessed": 2453.0,
+        "flops": 33.0
+      },
+      "1/warp_terms_ms": 0.2731715,
+      "4/construction_ms": 4880.229820031673,
+      "4/coordinates": 24,
+      "4/jax_terms_batch32_cost": {
+        "bytes accessed": 46631704.0,
+        "flops": 11570873.0,
+        "transcendentals": 7360.0
+      },
+      "4/jax_terms_batch32_ms": 3.0338510000000003,
+      "4/jax_terms_cost": {
+        "bytes accessed": 1444462.0,
+        "flops": 324502.0,
+        "transcendentals": 230.0
+      },
+      "4/jax_terms_ms": 2.7531220000000003,
+      "4/warp_batch32_cost": {
+        "bytes accessed": 554749.0,
+        "flops": 18429.0
+      },
+      "4/warp_batch32_ms": 0.6013335,
+      "4/warp_both_batch32_cost": {
+        "bytes accessed": 469445.0,
+        "flops": 18429.0
+      },
+      "4/warp_both_batch32_ms": 1.1264854999999998,
+      "4/warp_both_cost": {
+        "bytes accessed": 16301.0,
+        "flops": 573.0
+      },
+      "4/warp_both_ms": 1.012454,
+      "4/warp_pose_batch32_cost": {
+        "bytes accessed": 223685.0,
+        "flops": 18429.0
+      },
+      "4/warp_pose_batch32_ms": 1.0918700000000001,
+      "4/warp_pose_cost": {
+        "bytes accessed": 8621.0,
+        "flops": 573.0
+      },
+      "4/warp_pose_ms": 0.9987905,
+      "4/warp_terms_cost": {
+        "bytes accessed": 19069.0,
+        "flops": 573.0
+      },
+      "4/warp_terms_ms": 0.39596750000000003,
+      "settings": {
+        "canonical_material": false,
+        "output_prefix": "/tmp/strain-pr-gpu-sigmoid",
+        "queries": [
+          "warp_terms",
+          "warp_batch32",
+          "jax_terms",
+          "jax_terms_batch32",
+          "warp_pose",
+          "warp_pose_batch32",
+          "warp_both",
+          "warp_both_batch32"
+        ],
+        "repetitions": 500,
+        "segments": [
+          1,
+          4
+        ],
+        "skip_derivatives": true,
+        "strain": "sigmoid",
+        "warp": true
+      }
+    },
+    "graph_base": {
+      "1/construction_ms": 5447.793115861714,
+      "1/coordinates": 4,
+      "1/warp_graph_batch1_ms": 0.07464640140533448,
+      "1/warp_graph_batch32_ms": 0.07817599773406983,
+      "1/warp_terms_cost": {
+        "bytes accessed": 1501.0,
+        "flops": 21.0
+      },
+      "1/warp_terms_ms": 0.127087,
+      "4/construction_ms": 3724.4110833853483,
+      "4/coordinates": 16,
+      "4/warp_graph_batch1_ms": 0.18316400051116943,
+      "4/warp_graph_batch32_ms": 0.18723039627075194,
+      "4/warp_terms_cost": {
+        "bytes accessed": 10653.0,
+        "flops": 381.0
+      },
+      "4/warp_terms_ms": 0.241274,
+      "settings": {
+        "canonical_material": false,
+        "native_graph": true,
+        "output_prefix": "/tmp/strain-pr-graph-base",
+        "queries": [
+          "warp_terms"
+        ],
+        "repetitions": 500,
+        "segments": [
+          1,
+          4
+        ],
+        "skip_derivatives": true,
+        "strain": "linear",
+        "warp": true
+      }
+    },
+    "graph_linear": {
+      "1/construction_ms": 5962.204297073185,
+      "1/coordinates": 4,
+      "1/warp_graph_batch1_ms": 0.07574880123138428,
+      "1/warp_graph_batch32_ms": 0.07949439883232116,
+      "1/warp_terms_cost": {
+        "bytes accessed": 1501.0,
+        "flops": 21.0
+      },
+      "1/warp_terms_ms": 0.13171650000000001,
+      "4/construction_ms": 3900.062259286642,
+      "4/coordinates": 16,
+      "4/warp_graph_batch1_ms": 0.18423280119895935,
+      "4/warp_graph_batch32_ms": 0.1884335994720459,
+      "4/warp_terms_cost": {
+        "bytes accessed": 10653.0,
+        "flops": 381.0
+      },
+      "4/warp_terms_ms": 0.272098,
+      "settings": {
+        "canonical_material": false,
+        "native_graph": true,
+        "output_prefix": "/tmp/strain-pr-graph-linear",
+        "queries": [
+          "warp_terms"
+        ],
+        "repetitions": 500,
+        "segments": [
+          1,
+          4
+        ],
+        "skip_derivatives": true,
+        "strain": "linear",
+        "warp": true
+      }
+    },
+    "graph_sigmoid": {
+      "1/construction_ms": 4323.685587849468,
+      "1/coordinates": 6,
+      "1/warp_graph_batch1_ms": 0.09522560238838196,
+      "1/warp_graph_batch32_ms": 0.1521440029144287,
+      "1/warp_terms_cost": {
+        "bytes accessed": 2453.0,
+        "flops": 33.0
+      },
+      "1/warp_terms_ms": 0.1509545,
+      "4/construction_ms": 10189.300818834454,
+      "4/coordinates": 24,
+      "4/warp_graph_batch1_ms": 0.2234560012817383,
+      "4/warp_graph_batch32_ms": 0.26026880741119385,
+      "4/warp_terms_cost": {
+        "bytes accessed": 19069.0,
+        "flops": 573.0
+      },
+      "4/warp_terms_ms": 0.315004,
+      "settings": {
+        "canonical_material": false,
+        "native_graph": true,
+        "output_prefix": "/tmp/strain-pr-graph-sigmoid",
+        "queries": [
+          "warp_terms"
+        ],
+        "repetitions": 500,
+        "segments": [
+          1,
+          4
+        ],
+        "skip_derivatives": true,
+        "strain": "sigmoid",
+        "warp": true
+      }
+    }
+  },
+  "source_sha256": "70c0fadc29744d48580190d447efe8a533e89e972099775f287d99adb30a7833",
+  "validation": {
+    "cpu_gaussian_backend_max_absolute_difference_by_query": {
+      "1/warp_batch32": 2.2436131457467118e-13,
+      "1/warp_terms": 2.2436130102214402e-13
+    },
+    "cpu_linear_max_absolute_difference_by_query": {
+      "1/batch32": 0.0,
+      "1/dynamics": 0.0,
+      "1/jvp_False": 0.0,
+      "1/jvp_True": 0.0,
+      "1/pose": 0.0,
+      "1/public_dynamics": 0.0,
+      "1/vjp_False": 0.0,
+      "1/vjp_True": 0.0,
+      "1/warp_batch32": 0.0,
+      "1/warp_both": 0.0,
+      "1/warp_both_batch32": 0.0,
+      "1/warp_pose": 0.0,
+      "1/warp_pose_batch32": 0.0,
+      "1/warp_terms": 0.0,
+      "4/batch32": 0.0,
+      "4/dynamics": 0.0,
+      "4/jvp_False": 0.0,
+      "4/jvp_True": 0.0,
+      "4/pose": 0.0,
+      "4/public_dynamics": 0.0,
+      "4/vjp_False": 0.0,
+      "4/vjp_True": 0.0,
+      "4/warp_batch32": 0.0,
+      "4/warp_both": 0.0,
+      "4/warp_both_batch32": 0.0,
+      "4/warp_pose": 0.0,
+      "4/warp_pose_batch32": 0.0,
+      "4/warp_terms": 0.0
+    },
+    "cpu_mixed_backend_max_absolute_difference_by_query": {
+      "1/warp_batch32": 4.1913526685824487e-13,
+      "1/warp_terms": 4.1913526685824487e-13
+    },
+    "cpu_sigmoid_backend_max_absolute_difference_by_query": {
+      "1/warp_batch32": 2.375539543721106e-13,
+      "1/warp_terms": 2.375539543721106e-13,
+      "4/warp_batch32": 1.380281305918274e-12,
+      "4/warp_terms": 1.380279571194798e-12
+    },
+    "gpu_gaussian_backend_max_absolute_difference_by_query": {
+      "1/warp_batch32": 2.2436131457467118e-13,
+      "1/warp_terms": 2.2436131457467118e-13
+    },
+    "gpu_linear_max_absolute_difference_by_query": {
+      "1/jax_terms": 0.0,
+      "1/jax_terms_batch32": 0.0,
+      "1/warp_batch32": 0.0,
+      "1/warp_both": 0.0,
+      "1/warp_both_batch32": 0.0,
+      "1/warp_pose": 0.0,
+      "1/warp_pose_batch32": 0.0,
+      "1/warp_terms": 0.0,
+      "4/jax_terms": 0.0,
+      "4/jax_terms_batch32": 0.0,
+      "4/warp_batch32": 0.0,
+      "4/warp_both": 0.0,
+      "4/warp_both_batch32": 0.0,
+      "4/warp_pose": 0.0,
+      "4/warp_pose_batch32": 0.0,
+      "4/warp_terms": 0.0
+    },
+    "gpu_mixed_backend_max_absolute_difference_by_query": {
+      "1/warp_batch32": 4.19135104227919e-13,
+      "1/warp_terms": 4.19135104227919e-13
+    },
+    "gpu_sigmoid_backend_max_absolute_difference_by_query": {
+      "1/warp_batch32": 2.375539814771649e-13,
+      "1/warp_terms": 2.375539814771649e-13,
+      "4/warp_batch32": 1.3802847753652259e-12,
+      "4/warp_terms": 1.3802847753652259e-12
+    },
+    "graph_linear_max_absolute_difference_by_query": {
+      "1/warp_graph_batch1": 0.0,
+      "1/warp_graph_batch32": 0.0,
+      "1/warp_terms": 0.0,
+      "4/warp_graph_batch1": 0.0,
+      "4/warp_graph_batch32": 0.0,
+      "4/warp_terms": 0.0
+    }
+  }
+}

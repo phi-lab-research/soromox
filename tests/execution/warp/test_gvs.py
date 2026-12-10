@@ -418,3 +418,297 @@ def test_recursive_columns_stride_and_symmetric_projection(
         for a, b in zip(actual, expected, strict=True):
             assert_allclose(a, b, rtol=2e-8, atol=2e-10)
         assert jnp.array_equal(actual[0], jnp.swapaxes(actual[0], -1, -2))
+
+
+@pytest.mark.parametrize(
+    "strain,full",
+    [
+        ("linear", False),
+        ("sigmoid", False),
+        ("gaussian", False),
+        ("mixed", False),
+        ("mixed", True),
+    ],
+)
+@pytest.mark.parametrize("floating", [False, True])
+def test_native_strain_dynamics_and_recorded_gradients(
+    make_gvs_model, strain, floating, full
+):
+    """Shared native dynamics cover fields, floating bases and retained evaluations."""
+    wp = pytest.importorskip("warp")
+    import numpy as np
+
+    from soromox.execution.warp.gvs import (
+        DifferentiableGVSDynamics,
+        GVSFloatingOperands,
+    )
+    from soromox.execution.warp.gvs.executor import execute_dynamics_terms
+
+    model = make_gvs_model("jax", floating_base=floating, strain=strain)
+    if full:
+        model = model.update_link_params(
+            sectional_inertia=model.inner_mass_matrices[:, 0]
+        )
+    q = jnp.linspace(-0.12, 0.31, model.num_coordinates)
+    if floating:
+        q = model.normalize_configuration(
+            q.at[:7].set(jnp.array([1.0, 0.02, -0.03, 0.04, 0.1, 0.2, 0.3]))
+        )
+    qd = jnp.linspace(0.08, -0.06, model.num_velocities)
+    operands = (GVSFloatingOperands if floating else GVSOperands).from_model(
+        model, block_dim=1
+    )
+    expected = model.dynamics_terms(q, qd, backend="jax")
+    actual = execute_dynamics_terms(operands, q[None], qd[None])
+    for a, e in zip(actual, expected, strict=True):
+        assert_allclose(a[0], e, rtol=3e-8, atol=3e-9)
+    runner = DifferentiableGVSDynamics(operands, floating=floating)
+    qw = wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True)
+    vw = wp.array(np.asarray(qd)[None], dtype=wp.float64, requires_grad=True)
+    with wp.Tape() as tape:
+        result = runner.evaluate(qw, vw)
+        runner.evaluate(
+            qw, vw
+        )  # A second evaluation must not overwrite retained state.
+    for a, e in zip(result, expected, strict=True):
+        assert_allclose(a.numpy()[0], e, rtol=3e-8, atol=3e-9)
+    tape.backward(grads={a: wp.ones_like(a) for a in result})
+    dq, dv = jax.grad(
+        lambda x, v: sum(jnp.sum(a) for a in model.dynamics_terms(x, v, backend="jax")),
+        argnums=(0, 1),
+    )(q, qd)
+    assert_allclose(qw.grad.numpy()[0], dq, rtol=3e-7, atol=3e-8)
+    assert_allclose(vw.grad.numpy()[0], dv, rtol=3e-7, atol=3e-8)
+
+
+@pytest.mark.parametrize("strain", ["sigmoid", "gaussian", "mixed"])
+def test_native_sectional_material(make_gvs_model, strain):
+    """Energy, elastic force, damping and their adjoints use the same sampler."""
+    wp = pytest.importorskip("warp")
+    import numpy as np
+
+    from soromox.execution.warp.gvs.material import (
+        DifferentiableGVSMaterial,
+        GVSMaterialOperands,
+        execute_material_response,
+    )
+    from soromox.systems.gvs._constitutive import material_response
+
+    model = make_gvs_model("jax", strain=strain)
+    q = jnp.linspace(-0.2, 0.4, model.num_coordinates)
+    operands = GVSMaterialOperands.from_model(model)
+    actual = execute_material_response(operands, q[None])
+    expected = [
+        material_response(model, q, kind=k) for k in ("energy", "force", "damping")
+    ]
+    for a, e in zip(actual, expected, strict=True):
+        assert_allclose(a[0], e, rtol=2e-10, atol=1e-10)
+    runner = DifferentiableGVSMaterial(operands)
+    qw = wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True)
+    with wp.Tape() as tape:
+        result = runner.evaluate(qw)
+    tape.backward(grads={a: wp.ones_like(a) for a in result})
+    expected_grad = jax.grad(
+        lambda x: sum(
+            jnp.sum(material_response(model, x, kind=k))
+            for k in ("energy", "force", "damping")
+        )
+    )(q)
+    assert_allclose(qw.grad.numpy()[0], expected_grad, rtol=2e-9, atol=1e-9)
+
+
+def test_recorded_gvs_physical_parameters_and_heterogeneous_fields(make_gvs_model):
+    """Packed fields share physical leaves and retain native parameter adjoints."""
+    wp = pytest.importorskip("warp")
+    import numpy as np
+
+    from soromox.execution.warp.gvs import (
+        DifferentiableGVSDynamics,
+        DifferentiableGVSDynamicsBatch,
+        DifferentiableGVSMaterial,
+        GVSDesignParameters,
+        GVSDesignParametersBatch,
+        GVSMaterialOperands,
+    )
+
+    models = [
+        make_gvs_model("jax", strain=kind) for kind in ("linear", "sigmoid", "mixed")
+    ]
+    designs = [
+        GVSDesignParameters(
+            m, young_modulus=2.5e5, shear_modulus=9.0e4, material_damping=0.02
+        )
+        for m in models
+    ]
+    prepare = GVSDesignParametersBatch(designs)
+    runners = [
+        DifferentiableGVSDynamics(GVSOperands.from_model(m, block_dim=1))
+        for m in models
+    ]
+    batch = DifferentiableGVSDynamicsBatch(runners)
+    materials = [
+        DifferentiableGVSMaterial(GVSMaterialOperands.from_model(m)) for m in models
+    ]
+    qs = [jnp.linspace(-0.12, 0.31, m.num_coordinates) for m in models]
+    vs = [jnp.linspace(0.08, -0.06, m.num_velocities) for m in models]
+    qw = [
+        wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True) for q in qs
+    ]
+    vw = [
+        wp.array(np.asarray(v)[None], dtype=wp.float64, requires_grad=True) for v in vs
+    ]
+    with wp.Tape() as tape:
+        physical = prepare.prepare()
+        results = batch.evaluate(qw, vw, parameters=physical)
+        responses = [
+            m.evaluate(q, parameters=p)
+            for m, q, p in zip(materials, qw, physical, strict=True)
+        ]
+    for model, q, v, result in zip(models, qs, vs, results, strict=True):
+        for actual, expected in zip(result, model.dynamics_terms(q, v), strict=True):
+            assert_allclose(actual.numpy()[0], expected, rtol=3e-8, atol=3e-9)
+    from soromox.systems.gvs._constitutive import material_response
+
+    for model, q, result in zip(models, qs, responses, strict=True):
+        for actual, kind in zip(result, ("energy", "force", "damping"), strict=True):
+            assert_allclose(
+                actual.numpy()[0],
+                material_response(model, q, kind=kind),
+                rtol=3e-8,
+                atol=3e-9,
+            )
+    all_outputs = [a for row in (*results, *responses) for a in row]
+    tape.backward(grads={a: wp.ones_like(a) for a in all_outputs})
+    for design in designs:
+        initial = design.length.numpy().copy()
+        derivative = design.length.grad.numpy().copy()
+        direction = np.array([0.3, -0.2])
+
+        def objective(delta, design=design, initial=initial, direction=direction):
+            design.length.assign(initial + delta * direction)
+            p = prepare.prepare()
+            dynamics = batch.evaluate(qw, vw, parameters=p)
+            material = [
+                m.evaluate(q, parameters=pi)
+                for m, q, pi in zip(materials, qw, p, strict=True)
+            ]
+            return sum(
+                float(a.numpy().sum()) for row in (*dynamics, *material) for a in row
+            )
+
+        h = 1.0e-6
+        finite = (objective(h) - objective(-h)) / (2 * h)
+        design.length.assign(initial)
+        assert_allclose(derivative @ direction, finite, rtol=2e-6, atol=2e-6)
+        assert np.isfinite(design.young_modulus.grad.numpy()).all()
+
+
+def test_warp_field_public_routing_and_jax_transformations(make_gvs_model):
+    """The public backend uses native primals and retains JAX derivative routing."""
+    pytest.importorskip("warp")
+    from soromox import custom_jvp_mode
+
+    model = make_gvs_model("warp", strain="sigmoid")
+    reference = make_gvs_model("jax", strain="sigmoid")
+    q = jnp.linspace(-0.12, 0.31, model.num_coordinates)
+    v = jnp.linspace(0.08, -0.06, model.num_velocities)
+    samples = jnp.array([0.0, 0.041, 0.12, 0.17, 0.21])
+    actual = model.forward_kinematics_and_jacobian_inertialframe_abscissa_batched(
+        q, samples
+    )
+    expected = reference.forward_kinematics_and_jacobian_inertialframe_abscissa_batched(
+        q, samples
+    )
+    for a, e in zip(actual, expected, strict=True):
+        assert_allclose(a, e, rtol=3e-8, atol=3e-9)
+    for fn in ("elastic_force", "damping_matrix", "elastic_energy"):
+        assert_allclose(
+            getattr(model, fn)(q), getattr(reference, fn)(q), rtol=3e-9, atol=3e-10
+        )
+    with custom_jvp_mode(True):
+        actual = jax.jvp(lambda q: model.dynamics_terms(q, v), (q,), (v,))
+        expected = jax.jvp(lambda q: reference.dynamics_terms(q, v), (q,), (v,))
+    for a, e in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):
+        assert_allclose(a, e, rtol=3e-8, atol=3e-9)
+    assert_allclose(
+        jax.grad(model.elastic_energy)(q),
+        reference.elastic_force(q),
+        rtol=3e-8,
+        atol=3e-9,
+    )
+
+
+@pytest.mark.parametrize("strain", ["sigmoid", "mixed"])
+def test_recorded_gvs_cuda_graph_updates_state_and_fields(make_gvs_model, strain):
+    """Replay reads updated numeric leaves at stable device addresses."""
+    wp = pytest.importorskip("warp")
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA graph replay requires a CUDA device.")
+    import numpy as np
+
+    from soromox.execution.warp.common.recorded import RecordedGraph
+    from soromox.execution.warp.gvs import DifferentiableGVSDynamics
+
+    model = make_gvs_model("jax", strain=strain)
+    runner = DifferentiableGVSDynamics(
+        GVSOperands.from_model(model, block_dim=1), device="cuda:0"
+    )
+    q = np.linspace(-0.12, 0.31, model.num_coordinates)[None]
+    v = 0.1 * q
+    qw, vw = [
+        wp.array(a, dtype=wp.float64, device="cuda:0", requires_grad=True)
+        for a in (q, v)
+    ]
+    with wp.Tape() as tape:
+        outputs = runner.evaluate(qw, vw)
+    graph = RecordedGraph(tape, grads={a: wp.ones_like(a) for a in outputs})
+    for scale in (1.0, 0.8, 1.1):
+        qw.assign(scale * q)
+        # Retain the dense mixing pattern while changing numeric field weights.
+        runner.strain.weights.assign(
+            scale * np.asarray(runner.operands.strain_parameterization.weights)
+        )
+        graph.launch()
+        actual_values = [a.numpy().copy() for a in outputs]
+        actual_gradient = qw.grad.numpy().copy()
+        tape.zero()
+        with wp.Tape() as fresh:
+            reference = runner.evaluate(qw, vw)
+        fresh.backward(grads={a: wp.ones_like(a) for a in reference})
+        for a, b in zip(actual_values, reference, strict=True):
+            assert_allclose(a, b.numpy(), rtol=3e-8, atol=3e-9)
+        assert_allclose(actual_gradient, qw.grad.numpy(), rtol=3e-7, atol=3e-8)
+
+
+def test_dense_native_strain_columns_match_pose_differences(make_gvs_model):
+    """One coordinate may change several strain components in a native adapter."""
+    pytest.importorskip("warp")
+    from soromox.execution.warp.gvs.kinematics_executor import execute_kinematics
+
+    model = make_gvs_model("jax", strain="sigmoid")
+    operands = GVSKinematicsOperands.from_model(model, block_dim=1)
+    field = operands.strain_parameterization
+    weights = field.weights.at[0, 0, 1].set(0.37).at[0, 0, 4].set(0.12)
+    operands = eqx.tree_at(
+        lambda x: x.strain_parameterization.weights, operands, weights
+    )
+    q = jnp.linspace(-0.12, 0.31, model.num_coordinates)
+    s = jnp.array([[0.04, 0.12, 0.18, 0.21]])
+    pose, jacobian = execute_kinematics(operands, q[None], s, "both")
+    h = 1.0e-6
+    directions = jnp.eye(q.size)
+    all_q = jnp.concatenate((q + h * directions, q - h * directions))
+    samples = jnp.broadcast_to(s, (all_q.shape[0], s.shape[1]))
+    perturbed = execute_kinematics(operands, all_q, samples, "pose")
+    rate = (perturbed[: q.size] - perturbed[q.size :]) / (2 * h)
+    angular_matrix = rate[..., :3, :3] @ jnp.swapaxes(pose[0, ..., :3, :3], -1, -2)
+    angular = jnp.stack(
+        (
+            angular_matrix[..., 2, 1],
+            angular_matrix[..., 0, 2],
+            angular_matrix[..., 1, 0],
+        ),
+        axis=-1,
+    )
+    finite = jnp.concatenate((angular, rate[..., :3, 3]), axis=-1)
+    assert_allclose(jacobian[0], jnp.moveaxis(finite, 0, -1), rtol=2e-6, atol=2e-8)

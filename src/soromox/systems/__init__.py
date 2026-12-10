@@ -11,11 +11,13 @@ from soromox.systems.components import (
     ContinuumLinkParams,
     CrossSectionGeometry,
     CrossSectionParams,
+    IsotropicMaterial,
     IsotropicMaterialParams,
     JointParams,
     JointSpec,
     LinearProfile,
     LinkSpec,
+    SectionalLinearMaterial,
     StrandCrossSection,
     shear_modulus_from_poisson_ratio,
 )
@@ -27,7 +29,19 @@ from soromox.systems.components.rod_constitutive_laws import (
     TransverseShearRodModel,
 )
 from soromox.systems.dynamical_system import DynamicalSystem
-from soromox.systems.gvs.params import GVSParams
+from soromox.systems.gvs.params import (
+    GVSJointParams,
+    GVSLinkParams,
+    GVSParams,
+    GVSSegmentParams,
+)
+from soromox.systems.gvs.strain_parameterization import (
+    GaussianPulseStrain,
+    LinearStrain,
+    SigmoidStrain,
+    StrainParameterization,
+    SumStrain,
+)
 from soromox.systems.gvs.structures import (
     GVSJointStructure,
     GVSLinkStructure,
@@ -76,6 +90,14 @@ from .pcs import (
 from .pendulum import Pendulum
 
 __all__ = [
+    "SigmoidStrain",
+    "GaussianPulseStrain",
+    "SumStrain",
+    "LinearStrain",
+    "StrainParameterization",
+    "GVSJointParams",
+    "GVSLinkParams",
+    "GVSSegmentParams",
     "RodConstitutiveLaw",
     "RodCrossSectionProperties",
     "TransverseShearRodModel",
@@ -92,6 +114,8 @@ __all__ = [
     "ContinuumLinkParams",
     "JointParams",
     "IsotropicMaterialParams",
+    "IsotropicMaterial",
+    "SectionalLinearMaterial",
     "LinearProfile",
     "LinkSpec",
     "JointSpec",

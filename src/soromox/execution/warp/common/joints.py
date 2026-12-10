@@ -60,16 +60,13 @@ def _joint_strain(
         reference[segment, 5],
     )
     base_row = segment * SPATIAL_DIM
-    local_column = int(0)
-    while local_column < local_to_global.shape[1]:
+    # Keep the six component updates static: dynamic indexed updates lose replay values.
+    for local_column in range(local_to_global.shape[1]):
         global_column = local_to_global[segment, local_column]
         if global_column >= 0:
             coordinate = coordinates[environment, global_column]
-            row = int(0)
-            while row < SPATIAL_DIM:
+            for row in range(SPATIAL_DIM):
                 value[row] += basis[base_row + row, local_column] * coordinate
-                row += 1
-        local_column += 1
     return value
 
 
@@ -95,16 +92,13 @@ def _joint_strain_rate(
     """
     value = Vec6d()
     base_row = segment * SPATIAL_DIM
-    local_column = int(0)
-    while local_column < local_to_global.shape[1]:
+    # Keep the six component updates static: dynamic indexed updates lose replay values.
+    for local_column in range(local_to_global.shape[1]):
         global_column = local_to_global[segment, local_column]
         if global_column >= 0:
             velocity = velocities[environment, global_column]
-            row = int(0)
-            while row < SPATIAL_DIM:
+            for row in range(SPATIAL_DIM):
                 value[row] += basis[base_row + row, local_column] * velocity
-                row += 1
-        local_column += 1
     return value
 
 
@@ -189,41 +183,27 @@ def joint_terms_at(
     derivative_velocity = _left_total_derivative_action(
         xi, xid, xid, Vec6d(), coefficients, coefficient_derivatives * angle_sq_dot
     )
-    row = int(0)
-    while row < SPATIAL_DIM:
+    for row in range(SPATIAL_DIM):
         tangent_dot_qd[output_base_row + row, 0] = derivative_velocity[row]
         joint_velocity[output_base_row + row, 0] = velocity[row]
-        column = int(0)
-        while column < SPATIAL_DIM:
+        for column in range(SPATIAL_DIM):
             adjoint_value = _adjoint_inverse_entry(
                 omega, translation, angle_sq, exponential_coefficients, row, column
             )
             adjoint[output_base_row + row, column] = adjoint_value
-            column += 1
-        row += 1
-    column = int(0)
-    while column < SPATIAL_DIM:
+    for column in range(SPATIAL_DIM):
         adjoint_column = Vec6d()
-        row = int(0)
-        while row < SPATIAL_DIM:
+        for row in range(SPATIAL_DIM):
             adjoint_column[row] = adjoint[output_base_row + row, column]
-            row += 1
         derivative_column = -_ad_action(eta, adjoint_column)
-        row = int(0)
-        while row < SPATIAL_DIM:
+        for row in range(SPATIAL_DIM):
             adjoint_dot[output_base_row + row, column] = derivative_column[row]
-            row += 1
-        column += 1
-    local_column = int(0)
-    while local_column < local_to_global.shape[1]:
+    for local_column in range(local_to_global.shape[1]):
         tangent = _left_action(
             xi, _joint_basis_column(basis, segment, local_column), coefficients
         )
-        row = int(0)
-        while row < SPATIAL_DIM:
+        for row in range(SPATIAL_DIM):
             tangent_local[output_base_row + row, local_column] = tangent[row]
-            row += 1
-        local_column += 1
 
 
 @wp.struct

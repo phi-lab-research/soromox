@@ -463,8 +463,8 @@ def test_poisson_material_gradients_and_disabled_damping_are_jittable() -> None:
 
         def objective(candidate, robot=robot):
             updated = robot.with_isotropic_material(candidate)
-            return jnp.sum(updated.params.link.stiffness) + jnp.sum(
-                updated.params.link.damping
+            return jnp.sum(updated.stiffness_matrix()) + jnp.sum(
+                updated.damping_matrix(jnp.zeros(updated.num_coordinates))
             )
 
         stiffness, damping = jax.jit(
@@ -495,8 +495,8 @@ def test_material_gradients_and_jit_for_continuum_systems() -> None:
 
         def objective(candidate, robot=robot):
             updated = robot.with_isotropic_material(candidate)
-            return jnp.sum(updated.params.link.stiffness) + jnp.sum(
-                updated.params.link.damping
+            return jnp.sum(updated.stiffness_matrix()) + jnp.sum(
+                updated.damping_matrix(jnp.zeros(updated.num_coordinates))
             )
 
         gradient = jax.jit(jax.grad(objective))(material)

@@ -19,9 +19,13 @@ import jax
 import jax.numpy as jnp
 from jax import Array, lax
 
-from soromox.systems.components.inertia import has_custom_inertia, spatial_mass_action
+from soromox.systems import _dynamics as shared_dynamics
+from soromox.systems.components.inertia import spatial_mass_action
 from soromox.systems.gvs.primitives import Joint
+from soromox.systems.gvs.strain_parameterization._layout import coordinate_order
 from soromox.utils.lie_algebra import se3
+
+from . import _kinematics, _magnus
 
 if TYPE_CHECKING:
     from soromox.systems.gvs.core import GVS
@@ -63,7 +67,7 @@ def _node_layout(model: GVS, dtype: jnp.dtype) -> tuple[Array, ...]:
     # Evaluate only real nodes. Fixed joints are identity transforms in the
     # canonical GVS representation; a final massless tip cannot affect forces.
     structure = model.structure.segments
-    full = has_custom_inertia(model.params.link)
+    full = model._has_custom_inertia
     joint_segments = [i for i, seg in enumerate(structure) if seg.joint.type != "fixed"]
     cell_segments, cell_indices, mass_indices, ordering = [], [], [], []
     for i, seg in enumerate(structure):
@@ -117,6 +121,8 @@ def _prepare(model: GVS, q: Array, qd: Array):
         bias and gravity; and a pair of local poses ``(nodes, 4, 4)`` and
         the root pose ``(4, 4)`` for kinematic validation.
     """
+    if not model._uses_linear_strain:
+        return _prepare_general(model, q, qd)
     n = model.num_velocities
     if model.floating_base:
         q = model.normalize_configuration(q)
@@ -352,14 +358,18 @@ def _project_wrenches(
         link_dofs = model.active_dof_prefixes[i] - prefix - joint_dofs
         prefix = model.active_dof_prefixes[i]
         count = segment.num_gauss_points + 1
-        if not has_custom_inertia(model.params.link) and i == model.num_segments - 1:
+        if not model._has_custom_inertia and i == model.num_segments - 1:
             count -= 1
         if link_dofs:
             link_subspaces = subspaces[node : node + count, :, :link_dofs].reshape(
                 count * 6, link_dofs
             )
             composite = totals[node : node + count].reshape(count * 6, totals.shape[-1])
-            blocks.append(link_subspaces.T @ composite)
+            force = link_subspaces.T @ composite
+            order = coordinate_order(model.params.segments[i].strain_parameterization)
+            if order != tuple(range(link_dofs)):
+                force = force[jnp.asarray(order, dtype=jnp.int32)]
+            blocks.append(force)
         node += count
     return (
         jnp.concatenate(blocks, axis=0)
@@ -603,3 +613,123 @@ def prepare_inertia_solver(model: GVS, q: Array):
         model, q, jnp.zeros(model.num_velocities, dtype=q.dtype)
     )
     return prepare_articulated_solver(model, nodes, initial)
+
+
+def _prepare_general(model, q, qd):
+    """Build active local operators, then pad only the resulting motion arrays."""
+    q = _kinematics._promote_coordinates(model, q, qd)
+    if model.floating_base:
+        q = model.normalize_configuration(q)
+        _, internal_qd = model.split_velocity(qd)
+        base_j, base_bias, base_v, base_g = model._floating_base_body_kinematics(q, qd)
+        base_j = jnp.pad(base_j, ((0, 0), (0, model.num_internal_dofs)))
+        base_pose = model.base_transform_from_configuration(q)
+    else:
+        internal_qd = qd
+        base_j = jnp.zeros((6, model.num_velocities), dtype=q.dtype)
+        base_bias = base_v = jnp.zeros(6, dtype=q.dtype)
+        base_g = se3.adjoint_inverse(model.g0) @ model.g
+        base_pose = model.g0
+
+    def motion(fn, local_q, local_qd):
+        def operators(coordinates):
+            omega, gradient = fn(coordinates)
+            g = se3.exp(omega, model.global_eps)
+            x = se3.adjoint_inverse(g)
+            subspace = x @ se3.left_jacobian(omega, eps=model.tangent_eps) @ gradient
+            return g, x, subspace
+
+        (g, x, subspace), (_, _, rate) = jax.jvp(operators, (local_q,), (local_qd,))
+        return g, x, subspace, subspace @ local_qd, rate @ local_qd
+
+    terms = []
+    for i, (q_joint, q_link, offset) in enumerate(
+        _kinematics.segment_coordinates(model, q)
+    ):
+        nj, nl = q_joint.size, q_link.size
+        if nj:
+            basis = model.B_joint[i, :, :nj]
+            reference = model.xi_ref_joint[i]
+            term = motion(
+                lambda coordinates, basis=basis, reference=reference: (
+                    basis @ coordinates + reference,
+                    basis,
+                ),
+                q_joint,
+                internal_qd[offset : offset + nj],
+            )
+            terms.append(
+                (
+                    *term[:2],
+                    jnp.pad(term[2], ((0, 0), (0, model.max_dof - nj))),
+                    *term[3:],
+                )
+            )
+        qd_link = internal_qd[offset + nj : offset + nj + nl]
+        count = model.structure.segments[i].num_gauss_points + 1
+        if not model._has_custom_inertia and i == model.num_segments - 1:
+            count -= 1
+        # The shared sweep's coordinate maps use canonical columns for linear
+        # links and public columns for general fields.
+        inverse = jnp.argsort(
+            jnp.asarray(
+                coordinate_order(model.params.segments[i].strain_parameterization),
+                dtype=jnp.int32,
+            )
+        )
+        for k in range(count):
+            start = model.integration_points[i, k]
+            width = model.integration_points[i, k + 1] - start
+
+            def cell(coordinates, i=i, start=start, width=width):
+                a = _kinematics.sample(
+                    model, i, start + model.Z1 * width, coordinates, linearize=True
+                )
+                b = _kinematics.sample(
+                    model, i, start + model.Z2 * width, coordinates, linearize=True
+                )
+                return _magnus.magnus_linearization(
+                    model.segment_lengths[i] * width, a, b
+                )
+
+            g, x, subspace, velocity, bias = motion(cell, q_link, qd_link)
+            subspace = jnp.pad(subspace[:, inverse], ((0, 0), (0, model.max_dof - nl)))
+            terms.append((g, x, subspace, velocity, bias))
+    poses, inverse_adjoints, subspaces, velocities, biases = jax.tree.map(
+        lambda *xs: jnp.stack(xs), *terms
+    )
+    *_, indices, inertias = _node_layout(model, q.dtype)
+    return (
+        _Nodes(inverse_adjoints, subspaces, velocities, biases, indices, inertias),
+        (base_j, base_v, base_bias, base_g),
+        (poses, base_pose),
+    )
+
+
+def validate_strain_backend(model, backend):
+    requested = model.backend if backend is None else backend
+    if requested == "warp":
+        raise NotImplementedError(
+            "No native Warp adapter is available for this strain parameterization."
+        )
+    if requested not in ("auto", "jax"):
+        raise ValueError("backend must be 'auto', 'jax', or 'warp'.")
+
+
+def gravitational_energy(model, q):
+    from soromox.systems.components.inertia import mass_first_moment
+
+    _, poses, _ = model._integration_pose_jacobians(
+        q, include_tip=model._has_custom_inertia
+    )
+    if model._has_custom_inertia:
+        matrices = model.weighted_inertias.reshape(
+            (*model.weighted_inertias.shape[:2], 6, 6)
+        )
+        mass, first = mass_first_moment(matrices)
+        positions = mass[..., None] * poses[..., :3, 3] + jnp.einsum(
+            "...ij,...j->...i", poses[..., :3, :3], first
+        )
+    else:
+        positions = model.weighted_inertias[..., 3, None] * poses[..., :3, 3]
+    return -jnp.sum(positions @ model.g[3:])

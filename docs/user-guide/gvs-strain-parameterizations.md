@@ -1,0 +1,160 @@
+# GVS strain parameterizations and migration
+
+GVS now describes each link with a strain increment function and groups its
+parameters by segment. `LinearStrain` preserves the existing fixed-basis model.
+`SigmoidStrain`, `GaussianPulseStrain`, and `SumStrain` allow the strain shape to
+depend on configuration. This change breaks direct `GVSParams` construction,
+parameter-tree paths, positional segment construction, and code that assumes
+every segment has a fixed basis.
+
+## Constructing segments
+
+Previously, a segment specified a basis:
+
+```python
+segment = GVSSegment(
+    joint=joint,
+    link=link,
+    basis=StrainBasisSpec(
+        type="legendre", strain_selector=("kappa_y", "kappa_z"), basis_order=1,
+    ),
+    num_gauss_points=5,
+)
+```
+
+The preferred interface names the executable parameterization explicitly:
+
+```python
+from soromox.systems import GVS, GVSSegment, JointSpec, LinearStrain, LinkSpec
+
+segment = GVSSegment(
+    joint=JointSpec(type="fixed"),
+    link=LinkSpec.circular(
+        length=0.2, radius=0.02, density=1000.0,
+        reference_strain=[0, 0, 0, 1, 0, 0],
+        young_modulus=2000.0, shear_modulus=1000.0,
+    ),
+    strain_parameterization=LinearStrain(
+        family="legendre", components=("kappa_y", "kappa_z"), order=1,
+    ),
+    num_gauss_points=5,
+)
+robot = GVS.from_segments([segment], backend="jax")
+```
+
+`GVSSegment` arguments are now keyword-only. `basis=StrainBasisSpec(...)` remains
+an adapter for existing linear models; provide exactly one of `basis` and
+`strain_parameterization`. Legacy material keywords also remain valid for linear
+models, so changing the basis spelling alone need not change material ownership.
+
+`LinearStrain.components` preserves the supplied component order. To reuse an old
+state vector, list the active components in the old canonical order:
+`kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, `sigma_z`. Its `order` is
+either a scalar or one entry per selected component; the old six-component order
+vector must be filtered to the selected components. For Fourier fields, order
+`n` still contributes `2*n + 1` coordinates per component.
+`LinearStrain(family="gaussian", ...)` retains fixed centers and widths;
+`GaussianPulseStrain` instead makes the width and center configuration coordinates.
+
+## Updating and differentiating parameters
+
+`GVSParams` now owns `segments: tuple[GVSSegmentParams, ...]`. Each segment owns
+`joint`, `link`, and `strain_parameterization`, in that order. Link length and
+density are scalars; reference strain has shape `(6,)`. Cross-section coefficients
+and any explicit coordinate matrices are unpadded.
+
+| Previous path | Canonical path |
+| --- | --- |
+| `params.link.length[i]` | `params.segments[i].link.length` |
+| `params.link.density[i]` | `params.segments[i].link.density` |
+| `params.link.reference_strain[i]` | `params.segments[i].link.reference_strain` |
+| `params.link.cross_section.coefficients[i, :n]` | `params.segments[i].link.cross_section_coefficients` |
+| `params.joint.stiffness[i, :n, :n]` | `params.segments[i].joint.stiffness` |
+| Fixed-basis metadata | `params.segments[i].strain_parameterization` |
+
+Update a canonical leaf, then call `with_params` to rebuild derived data:
+
+```python
+import equinox as eqx
+
+params = eqx.tree_at(
+    lambda p: p.segments[0].link.density,
+    robot.params,
+    1.05 * robot.params.segments[0].link.density,
+)
+robot = robot.with_params(params)
+```
+
+Use the same paths inside JAX differentiation. `params.link` and `params.joint`
+are computed compatibility views for legacy linear parameters, not PyTree leaves;
+they cannot be targets of `eqx.tree_at`. Material-backed models require the
+canonical paths. Code that directly constructs `GVSParams(link=..., joint=...)`
+must construct segment parameter objects instead, or use `GVS.from_segments` and
+update the resulting parameters. Existing serialized parameter trees and optimizer
+states need an explicit conversion to the new layout.
+
+Numeric updates preserve the field layout. Changing the field family, component
+order, coordinate count, or composition requires rebuilding the model. Low-level
+consumers should use `segment.link_dof`; `structure.segments[i].basis` is `None`
+for a general parameterization.
+
+## Configuration-dependent fields and physical materials
+
+Use a canonical material for configuration-dependent mechanics:
+
+```python
+import jax.numpy as jnp
+from soromox.systems import IsotropicMaterial, SigmoidStrain
+
+segment = GVSSegment(
+    joint=JointSpec(type="fixed"),
+    link=LinkSpec.circular(
+        length=0.2, radius=0.02, density=1000.0,
+        reference_strain=[0, 0, 0, 1, 0, 0],
+        material=IsotropicMaterial(
+            young_modulus=2000.0, shear_modulus=1000.0,
+            material_damping_coefficient=0.01,
+        ),
+    ),
+    strain_parameterization=SigmoidStrain(components=("kappa_z",)),
+    num_gauss_points=7,
+)
+robot = GVS.from_segments([segment], backend="jax")
+q = jnp.array([0.2, 3.0, 0.4])  # amplitude, slope, normalized center
+tip_pose = robot.forward_kinematics(q, robot.length)
+```
+
+The stored material law is linear in physical strain. Its projection into
+configuration coordinates varies with `q`. `SectionalLinearMaterial(elastic=...,
+viscous=...)` accepts dense physical `(6, 6)` operators. Do not supply `material`
+together with the legacy moduli or generalized matrices. Material-backed links
+store physical material leaves rather than constant generalized stiffness and
+damping. For a deliberate spring/damper in selected configuration coordinates,
+attach `CoordinateImpedance` through `passive_elements=`; keep the physical link
+material explicit.
+
+Sigmoid coordinates are `(amplitude, slope, center)` per component; Gaussian
+coordinates are `(amplitude, width, center)`. `SumStrain(a, b)` concatenates the
+children's coordinates and adds their increments. Inspect `coordinate_names` on
+the parameterization. Zero amplitudes or shape scales can make these coordinates
+rank deficient; narrower features require adequate quadrature.
+
+Public kinematics continues to use physical backbone coordinate `s`. The custom
+field contract is `increment(s_normalized, q_link) -> (6,)`, with
+`s_normalized` in `[0, 1]`; reference strain is added by GVS. The existing
+`scale_rotational_basis_by_length` convention still applies to angular increments.
+
+## Backends and derivatives
+
+Built-in fields and their sums support JAX and native Warp. Fixed-basis models
+retain cached sparse basis evaluation. JAX supports custom
+`StrainParameterization` subclasses; explicit Warp execution requires a native
+adapter. Configuration-dependent straight-span relative kinematics currently
+requires JAX.
+
+JAX transformations use ordinary AD by default. Enable the existing analytical
+rules with `custom_jvp_mode(True)` before tracing. Native Warp directional
+kinematics and `wp.Tape` recordings are separate APIs; JAX transformations of
+Warp-backed models use the analytical/JAX reference boundary. See
+[Differentiation](differentiation.md) and the
+[native Warp API](../api/execution/warp/gvs.md).

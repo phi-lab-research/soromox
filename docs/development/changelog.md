@@ -14,13 +14,37 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
+- Configuration-dependent GVS strain parameterizations (`SigmoidStrain`,
+  `GaussianPulseStrain`, and `SumStrain`) with JAX mechanics and analytical
+  derivatives, native Warp sampling and directional products, and native
+  recorded differentiation. Physical sectional materials and
+  `CoordinateImpedance` support material and coordinate-space forces.
+
 ### Changed
 
 ### Performance
 
+- The new GVS strain interface preserves linear execution performance against
+  `origin/main` at `d87f35fe`: warmed FP64 CPU queries changed by −3.5% to +2.7%,
+  and native CUDA cell/chain graph execution by +0.6% to +1.7% for the tested
+  one/four-segment models (Core Ultra 9 285K / RTX 5090, batches 1 and 32).
+  Construction was 16–20% slower in the measured calls. See the
+  [benchmark report](gvs-strain-benchmarks.md) for configuration-dependent results,
+  measurement boundaries, GPU host-latency variability, and reproduction commands.
+
 ### Deprecated
 
 ### Breaking changes
+
+- GVS parameters are now grouped under `params.segments[i]`, with unpadded
+  `joint`, `link`, and `strain_parameterization` parameters. Update PyTree paths,
+  direct `GVSParams` construction, and serialized parameter/optimizer states.
+  `GVSSegment` is keyword-only and prefers `strain_parameterization=LinearStrain(...)`;
+  the legacy `basis=StrainBasisSpec(...)` adapter remains available. New linear
+  fields preserve supplied component order. General fields require explicit
+  physical materials and do not expose a constant basis or constant projected
+  stiffness. See the [GVS migration guide](../user-guide/gvs-strain-parameterizations.md)
+  for construction, coordinate ordering, parameter updates, and backend limits.
 
 ### Fixed
 

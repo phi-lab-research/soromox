@@ -1,3 +1,4 @@
+from .coordinate_impedance import CoordinateImpedance, CoordinateImpedanceParams
 from .core import (
     Actuator,
     ActuatorKind,
@@ -66,6 +67,8 @@ from .threadlike import (
 )
 
 __all__ = [
+    "CoordinateImpedance",
+    "CoordinateImpedanceParams",
     "BaseThreadlikeRouting",
     "CircularLumenParams",
     "ConfigurationDependentThreadlikeRouting",

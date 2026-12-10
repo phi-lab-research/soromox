@@ -1,14 +1,15 @@
 # GVS (Geometric Variable Strain)
 
-3D continuum soft robots with generalized strain basis functions.
+3D continuum soft robots with fixed and configuration-dependent strain parameterizations.
 
 ## Overview
 
 `GVS` extends the PCS approach by letting each segment declare its own link,
-joint, strain basis, and quadrature resolution. For ordinary use, construct from
+joint, strain parameterization, and quadrature resolution. For ordinary use, construct from
 segment specs with `GVS.from_segments(...)`. The factory splits those specs into
 `GVSStructure`, which stores only static choices, and `GVSParams`, which stores
-all dynamic numeric arrays. The explicit `GVS(params=..., structure=...)`
+dynamic parameters under `segments[i].joint`, `segments[i].link`, and
+`segments[i].strain_parameterization`. The explicit `GVS(params=..., structure=...)`
 constructor remains available for advanced optimization and
 system-identification workflows.
 
@@ -27,7 +28,7 @@ from soromox.systems import (
     JointSpec,
     LinearProfile,
     LinkSpec,
-    StrainBasisSpec,
+    LinearStrain,
 )
 
 segment = GVSSegment(
@@ -46,10 +47,10 @@ segment = GVSSegment(
         stiffness=jnp.array([[0.3]]),
         damping=jnp.array([[0.02]]),
     ),
-    basis=StrainBasisSpec(
-        type="legendre",
-        strain_selector=("kappa_y", "sigma_x"),
-        basis_order=1,
+    strain_parameterization=LinearStrain(
+        family="legendre",
+        components=("kappa_y", "sigma_x"),
+        order=1,
     ),
     num_gauss_points=5,
 )
@@ -71,9 +72,11 @@ constructing a robot, use `GVS.params_from_segments(...)`.
 ## Segment Specs
 
 - `LinkSpec`: shared construction input for link geometry, reference strain, material properties or explicit generalized matrices, and length.
-- `JointSpec`: shared construction input for joint type, kinematic choices, stiffness, and damping. Matrices are copied into `GVSParams.joint`.
-- `StrainBasisSpec`: GVS-specific basis family, active strain components, and basis orders.
-- `GVSSegment`: combines one link, one preceding joint, one strain basis, and `num_gauss_points`.
+- `JointSpec`: shared construction input for joint type, kinematic choices, stiffness, and damping. Matrices belong to `params.segments[i].joint`.
+- `LinearStrain`: fixed basis family, ordered components, and orders.
+- `SigmoidStrain`, `GaussianPulseStrain`, and `SumStrain`: configuration-dependent fields and composition.
+- `StrainBasisSpec`: compatibility adapter for existing linear models.
+- `GVSSegment`: combines one link, one preceding joint, one strain parameterization, and `num_gauss_points`; arguments are keyword-only.
 
 ## Basis And Joint Names
 
@@ -81,43 +84,37 @@ Basis names are lower-case strings: `monomial`, `legendre`, `chebyshev`, `fourie
 
 Joint names are lower-case strings: `fixed`, `revolute`, `prismatic`, `helical`, `cylindrical`, `planar`, `spherical`, and `free`.
 
-Active strain components can be passed either as a six-entry mask or as names: `kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, and `sigma_z`.
+`LinearStrain.components` takes ordered names; the legacy basis adapter also accepts a six-entry mask: `kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, and `sigma_z`.
 
 ## Runtime Arrays
 
-After construction, GVS exposes canonical runtime arrays:
+GVS prepares runtime arrays from the canonical segment parameters:
 
 - `segment_lengths`, `segment_end_positions`
 - `num_gauss_points`, `num_integration_points`
 - `integration_points`, `integration_weights`
 - `dofs_per_segment`, `num_internal_dofs`, `num_padded_dofs`, `active_dof_map`
-- `B_joint`, `B_Xs`, `B_Z1`, `B_Z2`
+- `B_joint`; cached `B_Xs`, `B_Z1`, `B_Z2` apply to fixed-basis models
 - `xi_ref_joint`, `xi_ref_Xs`, `xi_ref_Z1`, `xi_ref_Z2`
 - per-quadrature `mass_matrices`
-- canonical `params.link.stiffness`, `params.link.damping`
-- canonical `params.joint.stiffness`, `params.joint.damping`
+- physical materials under `params.segments[i].link.material`, or legacy linear coordinate matrices under that link
+- canonical `params.segments[i].joint.stiffness` and `.damping`
 
 ## Immutable updates
 
 ```python
-robot = robot.update_link_params(
-    stiffness=1.1 * robot.params.link.stiffness,
-    damping=0.9 * robot.params.link.damping,
+segment_params = robot.params.segments[0]
+replacement = segment_params.replace(
+    link=segment_params.link.replace(density=1.05 * segment_params.link.density),
+    joint=segment_params.joint.replace(damping=1.2 * segment_params.joint.damping),
 )
-robot = robot.update_joint_params(
-    damping=1.2 * robot.params.joint.damping,
-)
-
-replacement = robot.params.replace(
-    link=robot.params.link.replace(
-        density=1.05 * robot.params.link.density,
-    ),
-    joint=robot.params.joint.replace(
-        stiffness=1.1 * robot.params.joint.stiffness,
-    ),
-)
-robot = robot.with_params(replacement)
+robot = robot.with_params(robot.params.replace(
+    segments=(replacement, *robot.params.segments[1:]),
+))
 ```
+
+For material updates, custom fields, coordinate ordering, and migration from the
+previous parameter tree, see the [GVS migration guide](../../../user-guide/gvs-strain-parameterizations.md).
 
 ## When To Use GVS vs PCS
 

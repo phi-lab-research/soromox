@@ -10,7 +10,7 @@ from jax import Array
 from soromox.execution.warp.actuation.threadlike import (
     LinearThreadlikeActuationData,
 )
-from soromox.execution.warp.gvs.operands import GVSOperandSource
+from soromox.execution.warp.gvs.operands import GVSOperandSource, GVSStrainOperands
 
 
 class GVSThreadlikeOperands(eqx.Module):
@@ -47,6 +47,8 @@ class GVSThreadlikeOperands(eqx.Module):
     segment_lengths: Array
     segment_starts: Array
     global_eps: float
+    strain_parameterization: GVSStrainOperands | None = None
+    normalized_points: Array | None = None
 
     @classmethod
     def from_model(cls, model: GVSOperandSource) -> GVSThreadlikeOperands:
@@ -91,6 +93,10 @@ class GVSThreadlikeOperands(eqx.Module):
             segment_lengths=model.segment_lengths,
             segment_starts=segment_starts,
             global_eps=model.global_eps,
+            strain_parameterization=None
+            if model._uses_linear_strain
+            else GVSStrainOperands.from_model(model),
+            normalized_points=integration_points,
         )
 
 

@@ -8,7 +8,12 @@ from jax import Array
 
 from soromox.systems.params import BaseSystemParams, _as_eager_numpy
 
-__all__ = ["IsotropicMaterialParams", "shear_modulus_from_poisson_ratio"]
+__all__ = [
+    "IsotropicMaterialParams",
+    "IsotropicMaterial",
+    "SectionalLinearMaterial",
+    "shear_modulus_from_poisson_ratio",
+]
 
 
 def shear_modulus_from_poisson_ratio(
@@ -197,3 +202,63 @@ class IsotropicMaterialParams(BaseSystemParams):
             poisson_ratio=broadcast_one("poisson_ratio"),
             material_damping_coefficient=broadcast_one("material_damping_coefficient"),
         )
+
+
+class IsotropicMaterial(IsotropicMaterialParams):
+    """Canonical isotropic material for one GVS link, with scalar numeric leaves."""
+
+    def validate_structure(self) -> None:
+        super().validate_structure()
+        for name in (
+            "young_modulus",
+            "shear_modulus",
+            "poisson_ratio",
+            "material_damping_coefficient",
+        ):
+            value = getattr(self, name)
+            if value is not None and value.ndim != 0:
+                raise ValueError(f"{name} must be scalar for a link material.")
+
+
+class SectionalLinearMaterial(BaseSystemParams):
+    """Physical elastic and viscous operators in angular-first strain coordinates.
+
+    Both operators have shape (6, 6), are symmetric positive semidefinite, and
+    act on physical strain increments/rates. They are independent of geometry;
+    use IsotropicMaterial when geometry should determine sectional stiffness.
+    """
+
+    elastic: Array
+    viscous: Array | None = None
+
+    def __check_init__(self) -> None:
+        object.__setattr__(self, "elastic", jnp.asarray(self.elastic))
+        object.__setattr__(
+            self,
+            "viscous",
+            jnp.zeros_like(self.elastic)
+            if self.viscous is None
+            else jnp.asarray(self.viscous),
+        )
+        self.validate_for_update()
+
+    def _normalize_replacement(self, name, value):
+        return jnp.asarray(value)
+
+    def validate_structure(self) -> None:
+        if self.elastic.shape != (6, 6) or self.viscous.shape != (6, 6):
+            raise ValueError("Sectional operators must have shape (6, 6).")
+
+    def validate_values(self) -> None:
+        for name in ("elastic", "viscous"):
+            value = _as_eager_numpy(getattr(self, name))
+            if not np.all(np.isfinite(value)) or not np.allclose(value, value.T):
+                raise ValueError(f"{name} must be finite and symmetric.")
+            eig = np.linalg.eigvalsh(value)
+            tolerance = (
+                60
+                * np.finfo(np.result_type(value.dtype, np.float32)).eps
+                * np.max(np.abs(eig))
+            )
+            if np.min(eig) < -tolerance:
+                raise ValueError(f"{name} must be positive semidefinite.")

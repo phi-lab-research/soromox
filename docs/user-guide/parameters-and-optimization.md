@@ -9,6 +9,12 @@ For the mechanical meaning of links, joints, cross-sections, stiffness,
 damping, and isotropic materials, see
 [Continuum Robot Components](../api/systems/continuum-components.md).
 
+GVS now groups canonical leaves under `params.segments[i]`. The fixed-basis
+examples below using batched `params.link`/`params.joint` are compatibility
+examples; those views are not PyTree leaves and do not apply to material-backed
+GVS parameters. For new GVS optimization code, use the
+[GVS strain parameterization and migration guide](gvs-strain-parameterizations.md).
+
 ## Choosing the right parameter layer
 
 | Task | Interface |

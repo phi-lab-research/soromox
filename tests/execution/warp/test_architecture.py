@@ -88,6 +88,26 @@ def test_gvs_public_names_are_discoverable_without_loading_warp() -> None:
         "homogeneous_persistent_chain_kernel",
         "homogeneous_gvs_threadlike_strain_kernel",
     }
+    expected.update(
+        {
+            "PreparedGVSParameters",
+            "GVSDesignParameters",
+            "GVSDesignParametersBatch",
+            "DifferentiableGVSDynamics",
+            "DifferentiableGVSDynamicsBatch",
+            "DifferentiableGVSThreadlike",
+            "DifferentiableGVSThreadlikeBatch",
+            "GVSMaterialOperands",
+            "DifferentiableGVSMaterial",
+            "execute_material_response",
+            "GVSStrainOperands",
+            "GVSStrainData",
+            "native_strain_data",
+            "homogeneous_parameterized_cell_terms_kernel",
+            "launch_parameterized_cell_terms",
+            "launch_parameterized_gvs_kinematics",
+        }
+    )
     assert expected == set(gvs.__all__)
     assert expected <= set(dir(gvs))
 

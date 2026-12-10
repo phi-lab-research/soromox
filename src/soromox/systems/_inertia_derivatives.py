@@ -277,7 +277,12 @@ def inertial_force_with_directions(model, q, qd, a, dq, dqd, da=None):
             eps=model.tangent_eps,
         )
 
-    projection = vmap(project_direction)(local, totals, local_dq)
+    general_projection = getattr(model, "_general_inertial_projection_directions", None)
+    projection = (
+        vmap(project_direction)(local, totals, local_dq)
+        if general_projection is None
+        else general_projection(q, qd, local, totals, dq, local_dq)
+    )
     base_j = jnp.zeros((6, qd.size), dtype=q.dtype)
     if model.floating_base:
         base_j = base_j.at[:, :6].set(base)
