@@ -136,5 +136,38 @@ resolutions. The independent dynamics reference is planar; spatial chains,
 floating bases, and full inertia are additionally exercised through transformed
 models and the shared JAX/native suites. Rank-deficient coordinates remain a
 modeling limitation. Native configuration-dependent straight-span routing remains
-unsupported. Performance measurements are unchanged because this validation
-extension changes tests, CI, and documentation only.
+unsupported. That validation-only extension changed tests, CI, and documentation;
+the subsequent performance work is recorded below.
+
+## JAX motion-preparation optimization
+
+The motion optimization in `da2ac421` and subsequent GPU pose optimization
+passed **77 distinct case/device selections**:
+
+- 41 shared GVS kinematics/dynamics/derivative cases, including zero configurations,
+  mixed and moving-joint chains, transformed dynamics, physical identities,
+  degenerate coordinates, custom fields, analytical JVP/VJP recurrence guards,
+  higher-order derivatives, and rollout gradients.
+- Seven final fixed-basis pose/parameter-update cases, five overlapping the shared
+  selection. The added pose cases compare cached and general integration for
+  heterogeneous quadrature, moving joints, fixed/floating bases, boundaries,
+  partial cells, coordinate directions, and interior abscissa directions.
+- Four independent spatial-integral reference cases: fixed, sigmoid, Gaussian,
+  and mixed fields.
+- 18 native directional cases: nine CPU and nine CUDA.
+- Four native recorded-gradient cases: fixed-root sigmoid and floating mixed/full
+  spatial inertia, each on CPU and CUDA.
+- Six shared pose cases run with JAX on CPU and on CUDA after the GPU pose change.
+  Four CPU cases overlap the earlier selections; these add two CPU and six CUDA
+  case/device selections. The checks include forward/reverse AD, analytical rules,
+  arbitrary abscissae, floating bases, and lower-precision coordinate promotion.
+
+The shared fixed-basis/general traversal comparison additionally checks prepared
+inverse adjoints, local velocities, acceleration biases, and assembled dynamics.
+The fixed-basis guard still rejects entry into general sampling/traversal.
+All selected checks passed without skips. The opt-in GPU workflow also installs
+the JAX CUDA extra and runs these shared JAX pose cases. These are targeted
+regression results,
+not a new claim that every repository test was run. The
+[benchmark report](gvs-strain-benchmarks.md#jax-motion-preparation-and-tip-pose-optimization)
+records the separate synchronized timing and numeric-output comparisons.

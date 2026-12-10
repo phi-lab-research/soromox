@@ -24,6 +24,10 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
+- GVS JAX pose queries batch independent cell exponentials. Configuration-dependent
+  dynamics use batched cell motion and the optimized SE(3) motion kernel. See the
+  [benchmark report](gvs-strain-benchmarks.md#jax-motion-preparation-and-tip-pose-optimization)
+  for matched layouts, correctness checks, and timing boundaries.
 - The new GVS strain interface preserves linear execution performance against
   `origin/main` at `d87f35fe`: warmed FP64 CPU queries changed by −3.5% to +2.7%,
   and native CUDA cell/chain graph execution by +0.6% to +1.7% for the tested

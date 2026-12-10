@@ -27,6 +27,115 @@ preliminary GPU latency runs. The benchmark script is
   comparison below additionally measures nine points. These are small representative layouts;
   the measurements do not establish a bound for all model sizes or quadrature choices.
 
+## JAX motion preparation and tip-pose optimization
+
+The initial configuration-dependent JAX implementation spent most of its dynamics
+execution time preparing local motion. A fresh four-segment, nine-point sigmoid
+profile at `b15e4c3e` measured 0.686 ms for preparation and 0.744 ms for inertial
+terms. Elastic force and damping queries took 0.010 and 0.018 ms. These are separate
+compiled queries, not additive measurements of one executable.
+
+Two implementation costs dominated:
+
+1. Python expanded every Magnus cell into a separate JAX computation. Cells are
+   independent until the spatial sweep; batching them within each segment exposes
+   that independence and reduces the compiled program's duplication.
+2. A JVP differentiated the complete SE(3) pose and body-subspace calculation to
+   obtain acceleration bias. The implementation now differentiates only the local
+   Magnus twist/Jacobian and reuses the optimized SE(3) exponential and directional
+   left-Jacobian kernel already used by fixed-basis dynamics. The inverse-adjoint
+   derivative contributes `-ad(v) @ v = 0` to the contracted bias. The changing
+   strain Jacobian and its rate remain in the calculation, including custom fields.
+
+The shared spatial sweeps, material integration, and fixed-basis dynamics kernels
+are retained. The measured progression, in milliseconds, was:
+
+| Four segments, nine Gauss points | Original | Batched cells | Batched cells + SE(3) kernel |
+| --- | ---: | ---: | ---: |
+| Motion preparation | 0.68578 | 0.18047 | 0.10243 |
+| Inertial terms | 0.74444 | 0.22537 | 0.14877 |
+| Inertial terms, batch 32 | 6.48989 | 5.29460 | 2.98627 |
+| Full forward dynamics | 0.80280 | 0.28552 | 0.20609 |
+
+Compiler-estimated preparation FLOPs dropped from 583,062 to 302,012, and estimated
+bytes accessed from 2,317,584 to 1,607,064. These estimates describe the compiler's
+operation model; they are not hardware counters.
+
+### Why the configuration-dependent tip pose appeared faster
+
+The measured operation is `forward_kinematics(q, model.length)`, which retains
+generic partial-cell handling. A pose query only evaluates strain values; it does
+not require the strain Jacobian, its rate, material projection, or a dynamics solve. Its cost therefore need not
+follow the dynamics ranking. The original fixed-basis traversal additionally used
+a dynamically indexed segment scan and computed each cell exponential inside a
+serial loop. The general traversal specialized each segment and worked with active
+local coordinates. Even the **same fixed Legendre model and state** took 0.04257 ms
+through the general traversal versus 0.05589 ms through its original fixed route.
+This isolates an implementation difference from the choice of strain function.
+
+The fixed route now specializes segment indices and the selected basis family,
+batches cached-basis cell exponentials, and scans only their matrix products.
+It retains cached bases, column ordering, and partial-cell resampling. The initial
+four-segment/nine-point check reduced the fixed tip query to 0.02878 ms, close to
+the sigmoid query's 0.02681 ms. The fixed Legendre evaluator still assembles the
+partial-cell basis using row,
+order, and polynomial-recurrence loops; sigmoid values use direct scalar shape
+formulas. Those costs and compiler overhead can leave the sigmoid value-only
+query faster. This does not imply cheaper dynamics or equal approximation accuracy.
+
+On accelerators, general value-only poses now also batch independent cell
+exponentials before composing their transforms. CPU retains its small serial-cell
+traversal. Pose-and-Jacobian integration retains its existing recurrence, providing
+an independent comparison for the optimized pose's differentiated result.
+
+The raw optimization measurements and final matched sweep are recorded in
+[the JAX optimization artifact](benchmarks/gvs-jax-optimization.json). The matched
+JAX tables below report the final sweep; the initial measurements remain in the
+older artifacts for comparison. Reproduce the component profile with:
+
+```bash
+JAX_PLATFORMS=cpu WARP_CACHE_PATH=/tmp/soromox-warp-bench taskset -c 0 \
+  python tools/benchmarks/benchmark_gvs_linear_interface.py /tmp/gvs-profile \
+  --profile --strain sigmoid --segments 4 --quadrature-points 9 --linear-order 2 \
+  --skip-derivatives --queries prepare elastic damping terms terms_batch32 dynamics pose
+```
+
+### Final CPU and CUDA checks
+
+Across the final matching CPU layouts, configuration-dependent full forward dynamics
+improved by **2.12–3.87×**, and dynamics terms for batch 32 by **1.25–2.23×**.
+Fixed-basis forward dynamics and batched terms changed by −4.53% to +3.15%.
+The fixed-basis dynamics algorithm is unchanged; the variation is small in these runs.
+
+The additional JAX CUDA sweep uses four segments, nine Gauss points, six coordinates
+per segment, FP64, and 500 synchronized calls. These are end-to-end compiled-query
+latencies, including launches and synchronization, not CUDA-event kernel-only times.
+Times below are milliseconds; ratios are relative to the fixed Legendre field.
+
+| Operation | Fixed Legendre | Sigmoid | Gaussian | Mixed |
+| --- | ---: | ---: | ---: | ---: |
+| Inertial terms, one state | 1.02141 | 1.34529 (1.32×) | 1.34910 (1.32×) | 2.15768 (2.11×) |
+| Inertial terms, batch 32 | 1.15421 | 1.38399 (1.20×) | 1.43198 (1.24×) | 2.38425 (2.07×) |
+| Full forward dynamics, one state | 1.15256 | 1.76793 (1.53×) | 1.68889 (1.47×) | 2.80794 (2.44×) |
+| Tip pose, one state | 0.66335 | 0.31809 (0.48×) | 0.31752 (0.48×) | 1.27761 (1.93×) |
+
+Against a fresh CUDA run of `b15e4c3e`, sigmoid preparation fell from 3.103 to
+0.492 ms, full forward dynamics from 4.349 to 1.768 ms, batched terms from 4.522
+to 1.384 ms, and tip pose from 0.846 to 0.318 ms. Fixed-basis forward dynamics
+changed from 1.145 to 1.153 ms; its tip pose improved from 1.138 to 0.663 ms.
+
+All 99 saved-output comparisons pass. Inertial terms differ by at most
+`3.30e-17` in absolute value and poses by `1.23e-15`. The largest relative
+infinity-norm difference in full forward dynamics is `1.41e-9`. CPU uses the
+spatial solve and CUDA the dense solve; the four-segment sigmoid/mixed benchmark
+mass matrices have condition numbers of about `1.05e10`/`1.51e10`. The relative
+mass-weighted CPU/CUDA acceleration differences stay below `2.72e-13`.
+The raw artifact records per-operation errors, tolerances, conditioning, and
+source revisions separately from the independent correctness tests.
+
+The CPU sweep was recorded at `da2ac421`; the later GPU-only general-pose change
+retains that CPU traversal. Final CUDA runs include the added batched pose path.
+
 ## Configuration-independent strain: against the PR base
 
 Legendre order 1 in `kappa_y` and `kappa_z`, with 4 coordinates per segment.
@@ -112,10 +221,11 @@ per segment, geometry, physical material, precision, and batch size**. Layouts a
 1/4 segments and 5/9 Gauss points per segment (6/24 total coordinates). The fixed
 basis uses Legendre order 2 for both bending components. The mixed field combines
 order-2 Legendre `kappa_y` with sigmoid `kappa_z`; each contributes three coordinates.
-All fields use the canonical physical-material interface. The recorded source
-revision precedes the public-name cleanup to `FixedBasisStrainParameterization`,
-`SigmoidStrainParameterization`, `GaussianPulseStrainParameterization`, and
-`SumStrainParameterization`; that cleanup changes names/imports only.
+All fields use the canonical physical-material interface. The JAX tables use the
+optimized implementation from the new JAX artifact. The Warp tables retain their
+original measurements, whose source revision precedes the public-name cleanup;
+that cleanup changed names/imports only, and the JAX optimization does not change
+native Warp kernels. Earlier JAX timings remain in the original matched artifact.
 
 Runs were sequential, pinned to host core 0, on the hardware/software above, with
 500 warmed measurements. Tables give **milliseconds**, with the runtime ratio to
@@ -132,10 +242,10 @@ Mass matrix, velocity bias, and gravity effort for the entire batch.
 
 | Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 5 | 0.20777 | 0.67776 (3.26×) | 0.70531 (3.39×) | 0.69392 (3.34×) |
-| 4 | 5 | 1.07946 | 3.60782 (3.34×) | 3.58182 (3.32×) | 3.41499 (3.16×) |
-| 1 | 9 | 0.35701 | 1.25178 (3.51×) | 1.24409 (3.48×) | 1.27766 (3.58×) |
-| 4 | 9 | 1.85284 | 6.65115 (3.59×) | 6.53810 (3.53×) | 6.38280 (3.44×) |
+| 1 | 5 | 0.20748 | 0.34253 (1.65×) | 0.34357 (1.66×) | 0.34149 (1.65×) |
+| 4 | 5 | 1.08179 | 2.84950 (2.63×) | 2.85838 (2.64×) | 1.72475 (1.59×) |
+| 1 | 9 | 0.35870 | 0.60325 (1.68×) | 0.61457 (1.71×) | 0.87025 (2.43×) |
+| 4 | 9 | 1.84397 | 2.97969 (1.62×) | 3.00352 (1.63×) | 2.98893 (1.62×) |
 
 ### Warp CPU dynamics terms, batch 32
 
@@ -165,10 +275,10 @@ Includes material forces and acceleration solve; identical physical-material own
 
 | Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 5 | 0.03442 | 0.08858 (2.57×) | 0.08931 (2.59×) | 0.10541 (3.06×) |
-| 4 | 5 | 0.07898 | 0.49008 (6.21×) | 0.48671 (6.16×) | 0.49195 (6.23×) |
-| 1 | 9 | 0.03944 | 0.17816 (4.52×) | 0.17504 (4.44×) | 0.21702 (5.50×) |
-| 4 | 9 | 0.11101 | 0.80645 (7.26×) | 0.79785 (7.19×) | 0.82400 (7.42×) |
+| 1 | 5 | 0.03286 | 0.04183 (1.27×) | 0.04132 (1.26×) | 0.04805 (1.46×) |
+| 4 | 5 | 0.07918 | 0.15633 (1.97×) | 0.15528 (1.96×) | 0.17535 (2.21×) |
+| 1 | 9 | 0.04068 | 0.05277 (1.30×) | 0.05285 (1.30×) | 0.05981 (1.47×) |
+| 4 | 9 | 0.10946 | 0.20880 (1.91×) | 0.20625 (1.88×) | 0.22689 (2.07×) |
 
 ### JAX CPU tip pose, one state
 
@@ -176,10 +286,10 @@ Pose at the backbone tip.
 
 | Segments | Gauss points/segment | Fixed Legendre | Sigmoid | Gaussian | Mixed |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 5 | 0.01842 | 0.00943 (0.51×) | 0.00990 (0.54×) | 0.01281 (0.70×) |
-| 4 | 5 | 0.04542 | 0.02103 (0.46×) | 0.02129 (0.47×) | 0.03420 (0.75×) |
-| 1 | 9 | 0.02374 | 0.01083 (0.46×) | 0.01098 (0.46×) | 0.01560 (0.66×) |
-| 4 | 9 | 0.05375 | 0.02724 (0.51×) | 0.02697 (0.50×) | 0.04620 (0.86×) |
+| 1 | 5 | 0.01837 | 0.00943 (0.51×) | 0.00960 (0.52×) | 0.01525 (0.83×) |
+| 4 | 5 | 0.02617 | 0.02095 (0.80×) | 0.02188 (0.84×) | 0.03508 (1.34×) |
+| 1 | 9 | 0.01876 | 0.01102 (0.59×) | 0.01093 (0.58×) | 0.01545 (0.82×) |
+| 4 | 9 | 0.03062 | 0.02693 (0.88×) | 0.02722 (0.89×) | 0.04579 (1.50×) |
 
 ### Diagnostic JAX GPU dynamics terms, one state
 
