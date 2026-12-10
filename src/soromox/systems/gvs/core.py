@@ -52,7 +52,6 @@ from soromox.systems.components.inertia import (
 from soromox.systems.gvs import (
     _constitutive,
     _derivatives,
-    _sampling,
 )
 from soromox.systems.gvs import _dynamics as _gvs_dynamics
 from soromox.systems.gvs import _kinematics as general_kinematics
@@ -2737,79 +2736,9 @@ class GVS(SoftRobot):
 
             # if segment is the one where s is located, we need to do a partial link
             def do_partial_link() -> Array:
-                """Integrate up to location `s` within this segment.
-
-                Consumes complete cells up to j-1, then a partial cell j.
-
-                Returns:
-                    g_out (Array): Tip transform at `s` within this segment, shape (4, 4).
-                """
-                x = s_local / length_i
-                endpoint = self.segment_end_positions[i_segment + 1]
-                if i_segment == self.num_segments - 1:
-                    # The reduction used by length can differ from cumsum by an
-                    # ulp. Recognize both public representations of the tip.
-                    endpoint = jnp.where(s == self.length, self.length, endpoint)
-                at_tip = s == endpoint
-                last = self.structure.segments[i_segment].num_gauss_points
-                j = jnp.clip(
-                    jnp.searchsorted(Xs_i, x) - 1,
-                    0,
-                    self.max_num_integration_points - 2,
+                return general_kinematics.fixed_basis_link_pose(
+                    self, i_segment, q_i, g_j, s, s_local, cell_steps
                 )
-                j = jnp.where(at_tip, last, j)
-                H = Xs_i[j + 1] - Xs_i[j]
-                # Endpoint-relative arithmetic keeps an exact tip at width H,
-                # even when subtracting cumulative lengths would round x past 1.
-                width = jnp.where(j == last, H + (s - endpoint) / length_i, x - Xs_i[j])
-                # Retain the interior one-sided derivative at either boundary.
-                Hp = jnp.where(width < 0, 0.0, jnp.where(width > H, H, width))
-
-                # compose complete cells up to j-1 without dynamic-length arange
-                def full_cell_masked(carry: Array, inputs) -> tuple[Array, None]:
-                    """Advance a cell only if `idx < j`, keep state otherwise.
-
-                    Args:
-                        carry (Array): Current transform, shape (4, 4).
-                        inputs: Cell index and relative transform.
-
-                    Returns:
-                        Tuple[Array, None]: Next transform (or unchanged), and dummy output.
-                    """
-                    g_prev = carry
-                    idx, step = inputs
-                    g_next = g_prev @ step
-                    return lax.select(idx < j, g_next, g_prev), None
-
-                g_in, _ = lax.scan(
-                    full_cell_masked,
-                    g_j,
-                    (cell_indices, cell_steps),
-                )
-
-                # enter the (partial) cell j
-                Xp = jnp.array([Xs_i[j] + self.Z1 * Hp, Xs_i[j] + self.Z2 * Hp])
-                Bp = _sampling.fixed_basis_at_cell_tip(self, i_segment, Xp, at_tip)
-                Bp_Z1 = Bp[0]
-                Bp_Z2 = Bp[1]
-
-                if self.scale_rotational_basis_by_length:
-                    Bp_Z1 = Bp_Z1.at[:3, :].divide(length_i)
-                    Bp_Z2 = Bp_Z2.at[:3, :].divide(length_i)
-
-                xi_Z1_j = (Bp_Z1 @ q_i) + self.xi_ref_Z1[i_segment][j]
-                xi_Z2_j = (Bp_Z2 @ q_i) + self.xi_ref_Z2[i_segment][j]
-
-                # Magnus expansion
-                ad_xi_Z1_j = se3.small_adjoint(xi_Z1_j)
-                Magnus_p = (Hp / 2) * length_i * (xi_Z1_j + xi_Z2_j) + (
-                    jnp.sqrt(3) * (length_i**2) * Hp**2 / 12
-                ) * (ad_xi_Z1_j @ xi_Z2_j)
-
-                g_p = se3.exp(Magnus_p, self.global_eps)
-
-                g_out = g_in @ g_p
-                return g_out
 
             g_out = lax.cond(
                 i_segment < segment_idx,

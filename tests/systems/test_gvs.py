@@ -3405,6 +3405,17 @@ def test_fixed_basis_pose_queries_match_general_integration(floating):
     if floating:
         q = jnp.concatenate((jnp.array([0.1, -0.05, 0.02, 0.99, 0.03, -0.02, 0.01]), q))
     points = jnp.array([0.0, 0.13, 0.3, 0.37, 0.5])
+    # Runtime lookup must retain its side convention at cell boundaries and
+    # agree on either side, including segments with different padding widths.
+    knots = jnp.concatenate(
+        [
+            model.segment_end_positions[i]
+            + model.segment_lengths[i]
+            * model.integration_points[i, 1 : segment.num_gauss_points + 1]
+            for i, segment in enumerate(model.structure.segments)
+        ]
+    )
+    points = jnp.concatenate((points, knots, knots - 1e-8, knots + 1e-8))
     direction = jnp.linspace(-0.02, 0.03, q.size)
 
     def evaluate(pose):
@@ -3465,18 +3476,23 @@ def test_fixed_basis_tip_pose_derivatives(family):
             second = derivative(derivative(loss, argnums=1), argnums=1)(q, s)
             return value, direction, gradient, mixed, second
 
-        return jax.jit(evaluate)(q, s)
+        return jax.jit(evaluate)
 
     for analytical in (False, True):
         with custom_jvp_mode(analytical):
-            actual = products(lambda q, s: model.forward_kinematics(q, s))
-            expected = products(
+            actual_fn = products(lambda q, s: model.forward_kinematics(q, s))
+            expected_fn = products(
                 lambda q, s: _kinematics.pose(model, q, s), reference=True
             )
-        for a, b in zip(
-            jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
-        ):
-            assert_allclose(a, b, atol=2e-10, rtol=2e-8)
+            # Both queries compile with a runtime abscissa. Exercise cached and
+            # resampled branches of that same executable, including derivatives.
+            for abscissa in (s, 0.37 * s, 0.73 * s):
+                actual = actual_fn(q, abscissa)
+                expected = expected_fn(q, abscissa)
+                for a, b in zip(
+                    jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+                ):
+                    assert_allclose(a, b, atol=2e-10, rtol=2e-8)
     # The endpoint derivative is the limit from inside the backbone, not zero
     # or the half derivative produced by a symmetric clipping convention.
     slope = jax.jit(jax.jacfwd(model.forward_kinematics, argnums=1))(q, s)
@@ -3504,22 +3520,31 @@ def test_fixed_basis_tip_reuses_cached_samples(monkeypatch):
     )
     q = jnp.linspace(-0.02, 0.04, model.num_coordinates)
     calls = []
+    partial_calls = []
     original = GVS._eval_B_segment
+    original_partial = _kinematics._fixed_basis_partial_link_pose
 
     def sampled(self, index, points):
         jax.debug.callback(lambda: calls.append(index), ordered=True)
         return original(self, index, points)
 
+    def partial(*args):
+        jax.debug.callback(lambda: partial_calls.append(True), ordered=True)
+        return original_partial(*args)
+
     monkeypatch.setattr(GVS, "_eval_B_segment", sampled)
+    monkeypatch.setattr(_kinematics, "_fixed_basis_partial_link_pose", partial)
     query = jax.jit(lambda q, s: model.forward_kinematics(q, s))
     for tip in (model.length, *model.segment_end_positions[1:]):
         query(q, tip).block_until_ready()
     jax.effects_barrier()
     assert not calls
+    assert not partial_calls
     # A nearby interior query must still resample; this is an exact-tip check.
     query(q, model.length - 1e-5).block_until_ready()
     jax.effects_barrier()
     assert len(calls) == 1
+    assert len(partial_calls) == 1
     jax.clear_caches()
 
 

@@ -1,16 +1,127 @@
-"""General JAX kinematics with active, segment-local strain coordinates.
+"""JAX GVS pose integration with shared joint, quadrature, and SE(3) conventions.
 
-The existing linear traversal remains in core.py. This traversal handles mixed
-and nonlinear parameterizations, using the same joint, quadrature, Magnus, and
-SE(3) conventions. All loops have static bounds and support reverse-mode AD.
+Fixed-basis point queries reuse cached complete cells at segment tips. General
+parameterizations use active, segment-local coordinates. All integration loops
+have static bounds and support reverse-mode AD.
 """
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 
 from soromox.utils.lie_algebra import se3
 
 from . import _magnus, _sampling
+
+
+def _fixed_basis_endpoint(model, segment_index, s):
+    endpoint = model.segment_end_positions[segment_index + 1]
+    if segment_index == model.num_segments - 1:
+        # sum and cumsum can differ by an ulp; recognize either public tip.
+        endpoint = jnp.where(s == model.length, model.length, endpoint)
+    return endpoint
+
+
+def _fixed_basis_link_pose_value(
+    model, segment_index, q_link, g_joint, s, s_local, cell_steps
+):
+    at_tip = s == _fixed_basis_endpoint(model, segment_index, s)
+    return jax.lax.cond(
+        at_tip,
+        lambda: jax.lax.scan(lambda g, step: (g @ step, None), g_joint, cell_steps)[0],
+        lambda: _fixed_basis_partial_link_pose(
+            model, segment_index, q_link, g_joint, s, s_local, cell_steps
+        ),
+    )
+
+
+@eqx.filter_custom_jvp
+def fixed_basis_link_pose(
+    model, segment_index, q_link, g_joint, s, s_local, cell_steps
+):
+    """Compose cached complete cells at a tip, retaining moving-endpoint derivatives."""
+    return _fixed_basis_link_pose_value(
+        model, segment_index, q_link, g_joint, s, s_local, cell_steps
+    )
+
+
+@fixed_basis_link_pose.def_jvp
+def _fixed_basis_link_pose_jvp(primals, tangents):
+    # Even a configuration-only direction must retain its dependence on the
+    # moving endpoint, so subsequent mixed abscissa derivatives remain correct.
+    _, direction = eqx.filter_jvp(_fixed_basis_partial_link_pose, primals, tangents)
+    return fixed_basis_link_pose(*primals), direction
+
+
+def _fixed_basis_partial_link_pose(
+    model, segment_index, q_link, g_joint, s, s_local, cell_steps
+):
+    """Integrate a moving partial cell using the same Magnus discretization."""
+    Xs_i = model.integration_points[segment_index]
+    length_i = model.segment_lengths[segment_index]
+    cell_indices = jnp.arange(model.max_num_integration_points - 1)
+    x = s_local / length_i
+    endpoint = _fixed_basis_endpoint(model, segment_index, s)
+    at_tip = s == endpoint
+    last = model.structure.segments[segment_index].num_gauss_points
+    j = jnp.clip(
+        jnp.searchsorted(Xs_i, x) - 1,
+        0,
+        model.max_num_integration_points - 2,
+    )
+    j = jnp.where(at_tip, last, j)
+    H = Xs_i[j + 1] - Xs_i[j]
+    # Endpoint-relative arithmetic keeps an exact tip at width H,
+    # even when subtracting cumulative lengths would round x past 1.
+    width = jnp.where(j == last, H + (s - endpoint) / length_i, x - Xs_i[j])
+    # Retain the interior one-sided derivative at either boundary.
+    Hp = jnp.where(width < 0, 0.0, jnp.where(width > H, H, width))
+
+    # compose complete cells up to j-1 without dynamic-length arange
+    def full_cell_masked(carry: jax.Array, inputs) -> tuple[jax.Array, None]:
+        """Advance a cell only if `idx < j`, keep state otherwise.
+
+        Args:
+            carry (jax.Array): Current transform, shape (4, 4).
+            inputs: Cell index and relative transform.
+
+        Returns:
+            Tuple[jax.Array, None]: Next transform (or unchanged), and dummy output.
+        """
+        g_prev = carry
+        idx, step = inputs
+        g_next = g_prev @ step
+        return jax.lax.select(idx < j, g_next, g_prev), None
+
+    g_in, _ = jax.lax.scan(
+        full_cell_masked,
+        g_joint,
+        (cell_indices, cell_steps),
+    )
+
+    # enter the (partial) cell j
+    Xp = jnp.array([Xs_i[j] + model.Z1 * Hp, Xs_i[j] + model.Z2 * Hp])
+    Bp = _sampling.fixed_basis_at_cell_tip(model, segment_index, Xp, at_tip)
+    Bp_Z1 = Bp[0]
+    Bp_Z2 = Bp[1]
+
+    if model.scale_rotational_basis_by_length:
+        Bp_Z1 = Bp_Z1.at[:3, :].divide(length_i)
+        Bp_Z2 = Bp_Z2.at[:3, :].divide(length_i)
+
+    xi_Z1_j = (Bp_Z1 @ q_link) + model.xi_ref_Z1[segment_index][j]
+    xi_Z2_j = (Bp_Z2 @ q_link) + model.xi_ref_Z2[segment_index][j]
+
+    # Magnus expansion
+    ad_xi_Z1_j = se3.small_adjoint(xi_Z1_j)
+    Magnus_p = (Hp / 2) * length_i * (xi_Z1_j + xi_Z2_j) + (
+        jnp.sqrt(3) * (length_i**2) * Hp**2 / 12
+    ) * (ad_xi_Z1_j @ xi_Z2_j)
+
+    g_p = se3.exp(Magnus_p, model.global_eps)
+
+    g_out = g_in @ g_p
+    return g_out
 
 
 def _promote_coordinates(model, q, *values):
