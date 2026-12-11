@@ -42,9 +42,6 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Fixed
 
-- Native Warp GVS material energy, elastic forces, and damping retain their
-  scalar values under `jax.vmap`, including nested batching. Material integrals
-  are no longer multiplied by the batch size during forward dynamics.
 - GVS fixed-basis pose derivatives at cell endpoints use the interior one-sided
   abscissa derivative. Polynomial pose queries also support reverse and higher
   abscissa derivatives through the basis-derivative kernels.
