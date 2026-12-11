@@ -10,26 +10,6 @@ import jax.numpy as jnp
 from jax import Array
 
 
-def supports_strain_parameterization(field) -> bool:
-    """Whether a public field has a native device representation."""
-    from soromox.systems.gvs.strain_parameterization import (
-        FixedBasisStrainParameterization,
-        GaussianPulseStrainParameterization,
-        SigmoidStrainParameterization,
-        SumStrainParameterization,
-    )
-
-    if type(field) is SumStrainParameterization:
-        return all(
-            supports_strain_parameterization(child) for child in field.parameterizations
-        )
-    return type(field) in (
-        FixedBasisStrainParameterization,
-        SigmoidStrainParameterization,
-        GaussianPulseStrainParameterization,
-    )
-
-
 class GVSStrainOperands(eqx.Module):
     """Device field descriptors; local coordinates use the model's execution order.
 
@@ -47,91 +27,15 @@ class GVSStrainOperands(eqx.Module):
 
     @classmethod
     def from_model(cls, model):
-        from soromox.systems.gvs.strain_parameterization import (
-            FixedBasisStrainParameterization,
-            GaussianPulseStrainParameterization,
-            SigmoidStrainParameterization,
-            SumStrainParameterization,
-        )
-        from soromox.systems.gvs.strain_parameterization.fixed_basis import COMPONENTS
+        """Obtain the model's kernel-independent strain descriptors.
 
-        families = ("monomial", "legendre", "chebyshev", "fourier", "gaussian", "imq")
+        Args:
+            model: GVS operand source implementing strain serialization.
 
-        def lower(field, offset=0):
-            terms = []
-            if type(field) is SumStrainParameterization:
-                for child in field.parameterizations:
-                    terms.extend(lower(child, offset))
-                    offset += child.num_coordinates
-                return terms
-            if type(field) not in (
-                FixedBasisStrainParameterization,
-                SigmoidStrainParameterization,
-                GaussianPulseStrainParameterization,
-            ):
-                raise NotImplementedError(
-                    f"Native Warp has no strain adapter for {type(field).__name__}."
-                )
-            for i, component in enumerate(field.components):
-                weight = jnp.eye(6, dtype=model.segment_lengths.dtype)[
-                    COMPONENTS.index(component)
-                ]
-                if type(field) is FixedBasisStrainParameterization:
-                    for slot in range(field.widths[i]):
-                        terms.append(
-                            (
-                                1,
-                                (offset, 0, 0),
-                                (families.index(field.family), field.order[i], slot),
-                                weight,
-                            )
-                        )
-                        offset += 1
-                else:
-                    terms.append(
-                        (
-                            2 if type(field) is SigmoidStrainParameterization else 3,
-                            (offset, offset + 1, offset + 2),
-                            (0, 0, 0),
-                            weight,
-                        )
-                    )
-                    offset += 3
-            return terms
-
-        segments = []
-        for segment in model.params.segments:
-            field = segment.strain_parameterization
-            terms = lower(field)
-            if type(field) is FixedBasisStrainParameterization:
-                terms = [
-                    (kind, (field.column_order[coords[0]], 0, 0), basis, weights)
-                    for kind, coords, basis, weights in terms
-                ]
-            segments.append(terms)
-        width = max(1, *(len(x) for x in segments))
-        kinds, coordinates, basis, weights = [], [], [], []
-        for terms in segments:
-            terms += [
-                (
-                    0,
-                    (0, 0, 0),
-                    (0, 0, 0),
-                    jnp.zeros(6, dtype=model.segment_lengths.dtype),
-                )
-            ] * (width - len(terms))
-            kinds.append([t[0] for t in terms])
-            coordinates.append([t[1] for t in terms])
-            basis.append([t[2] for t in terms])
-            weights.append(jnp.stack([t[3] for t in terms]))
-        return cls(
-            jnp.asarray(kinds, dtype=jnp.int32),
-            jnp.asarray(coordinates, dtype=jnp.int32),
-            jnp.asarray(basis, dtype=jnp.int32),
-            jnp.stack(weights),
-            model.integration_points[:, :-1],
-            model.scale_rotational_basis_by_length,
-        )
+        Returns:
+            Padded native strain descriptors in execution coordinate order.
+        """
+        return model._warp_strain_operands()
 
 
 class GVSOperandSource(Protocol):
@@ -142,7 +46,15 @@ class GVSOperandSource(Protocol):
     package acyclic.
     """
 
-    _uses_linear_strain: bool
+    def _warp_strain_operands(self) -> GVSStrainOperands:
+        """Serialize strain functions without importing model classes here.
+
+        Returns:
+            Native descriptors with one padded row per segment.
+        """
+        ...
+
+    _uses_fixed_strain_basis: bool
     num_segments: int
     floating_base: bool
     num_internal_dofs: int
@@ -264,7 +176,7 @@ class GVSOperands(eqx.Module):
             raise ValueError("Fixed GVS Warp operands require a fixed-base model.")
         return cls(
             strain_parameterization=None
-            if model._uses_linear_strain
+            if model._uses_fixed_strain_basis
             else GVSStrainOperands.from_model(model),
             num_segments=model.num_segments,
             num_dofs=model.num_internal_dofs,
@@ -344,7 +256,7 @@ class GVSFloatingOperands(eqx.Module):
             raise ValueError("Floating GVS Warp operands require a floating model.")
         return cls(
             strain_parameterization=None
-            if model._uses_linear_strain
+            if model._uses_fixed_strain_basis
             else GVSStrainOperands.from_model(model),
             num_segments=model.num_segments,
             num_internal_dofs=model.num_internal_dofs,
@@ -608,7 +520,7 @@ class GVSKinematicsOperands(eqx.Module):
         """
         return cls(
             strain_parameterization=None
-            if model._uses_linear_strain
+            if model._uses_fixed_strain_basis
             else GVSStrainOperands.from_model(model),
             num_segments=model.num_segments,
             num_dofs=model.num_internal_dofs,

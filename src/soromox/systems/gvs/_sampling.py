@@ -36,7 +36,21 @@ class StrainKinematics(NamedTuple):
 
 
 def strain_kinematics(field, reference, s, q_link, qd_link, *, angular_scale=1.0):
-    """Physical strain motion with the second derivative already contracted."""
+    """Physical strain motion with the second derivative already contracted.
+
+    Args:
+        field: Strain parameterization with static coordinate layout and numeric leaves.
+        reference: Physical reference strain, shape ``(6,)``, in angular-first order.
+        s: Normalized reference-link abscissa in ``[0, 1]``.
+        q_link: Active link coordinates in public parameterization order, shape
+            ``(n,)``.
+        qd_link: Link coordinate rates, shape ``(n,)``.
+        angular_scale: Scale applied to the first three strain components; usually one
+            or inverse link length.
+
+    Returns:
+        Physical strain, coordinate Jacobian, strain rate, and zero-acceleration bias.
+    """
     values = increment_kinematics(field, s, q_link, qd_link)
     value, gradient, velocity, bias = (v.at[:3].multiply(angular_scale) for v in values)
     return StrainKinematics(reference + value, gradient, velocity, bias)
@@ -48,6 +62,16 @@ def fixed_basis_at_cell_tip(model, segment_index, points, at_tip):
 
     The cache supplies values only. Derivatives follow the sampled basis as the
     abscissa moves, including mixed and higher derivatives at the endpoint.
+
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+        segment_index: Static zero-based segment index; omitted queries use the proximal
+            boundary convention.
+        points: Normalized reference-link sampling abscissae.
+        at_tip: Whether the query is exactly at the selected segment endpoint.
+
+    Returns:
+        Two nodal basis matrices, using cached values at an exact tip.
     """
     last = model.structure.segments[segment_index].num_gauss_points
     return jax.lax.cond(
@@ -61,6 +85,16 @@ def fixed_basis_at_cell_tip(model, segment_index, points, at_tip):
 
 @fixed_basis_at_cell_tip.def_jvp
 def _fixed_basis_at_cell_tip_jvp(primals, tangents):
+    """Nodal basis values and their abscissa directions, including endpoint derivatives.
+
+    Args:
+        primals: Primal arguments in the decorated function signature order.
+        tangents: Corresponding tangent arguments; ``None`` denotes an inactive input.
+
+    Returns:
+        Nodal basis values and their abscissa directions, including endpoint
+        derivatives.
+    """
     model, segment_index, points, _ = primals
     _, _, dpoints, _ = tangents
     value = fixed_basis_at_cell_tip(*primals)
@@ -91,7 +125,29 @@ def strain_motion_jvp(
     angular_scale=1.0,
     angular_scale_direction=0.0,
 ):
-    """Physical strain motion and its local action, including sampling/scale changes."""
+    """Physical strain motion and its local action, including sampling/scale changes.
+
+    Args:
+        parameterization: Executable strain-increment parameterization.
+        reference: Physical reference strain, shape ``(6,)``, in angular-first order.
+        s_normalized: Reference link abscissa divided by link length, in ``[0, 1]``.
+        q_link: Active link coordinates in public parameterization order, shape
+            ``(n,)``.
+        qd_link: Link coordinate rates, shape ``(n,)``.
+        parameterization_direction: Optional PyTree direction in the strain
+            parameterization.
+        reference_direction: Direction in the physical reference strain, shape ``(6,)``.
+        s_normalized_direction: Direction in normalized link abscissa.
+        q_link_direction: Direction in the active link coordinates, shape ``(n,)``.
+        qd_link_direction: Direction in link coordinate rates, shape ``(n,)``.
+        angular_scale: Scale applied to the first three strain components; usually one
+            or inverse link length.
+        angular_scale_direction: Direction in the angular strain scale.
+
+    Returns:
+        Physical strain/Jacobian/Jacobian-rate values and their matching directional
+        changes.
+    """
     values, directions = increment_motion_jvp(
         parameterization,
         s_normalized,
@@ -114,11 +170,37 @@ def strain_motion_jvp(
 
 
 def evaluate_strain(parameterization, reference, s_normalized, q, *, angular_scale=1.0):
-    """Physical six-vector; reference is added once after increment scaling."""
+    """Physical six-vector; reference is added once after increment scaling.
+
+    Args:
+        parameterization: Executable strain-increment parameterization.
+        reference: Physical reference strain, shape ``(6,)``, in angular-first order.
+        s_normalized: Reference link abscissa divided by link length, in ``[0, 1]``.
+        q: Configuration coordinates in the ordering expected by this operation.
+        angular_scale: Scale applied to the first three strain components; usually one
+            or inverse link length.
+
+    Returns:
+        Physical six-component strain including the reference strain and angular
+        scaling.
+    """
     return _strain_value(parameterization, reference, s_normalized, q, angular_scale)
 
 
 def _strain_primal(parameterization, reference, s_normalized, q, angular_scale):
+    """Physical six-component strain including reference strain.
+
+    Args:
+        parameterization: Executable strain-increment parameterization.
+        reference: Physical reference strain, shape ``(6,)``, in angular-first order.
+        s_normalized: Reference link abscissa divided by link length, in ``[0, 1]``.
+        q: Configuration coordinates in the ordering expected by this operation.
+        angular_scale: Scale applied to the first three strain components; usually one
+            or inverse link length.
+
+    Returns:
+        Physical six-component strain including reference strain.
+    """
     increment = parameterization.increment(s_normalized, q)
     if increment.shape != (6,):
         raise ValueError("A strain increment must have shape (6,).")
@@ -127,11 +209,34 @@ def _strain_primal(parameterization, reference, s_normalized, q, angular_scale):
 
 @eqx.filter_custom_jvp
 def _strain_value(parameterization, reference, s_normalized, q, angular_scale):
+    """Physical six-component strain with a custom directional rule.
+
+    Args:
+        parameterization: Executable strain-increment parameterization.
+        reference: Physical reference strain, shape ``(6,)``, in angular-first order.
+        s_normalized: Reference link abscissa divided by link length, in ``[0, 1]``.
+        q: Configuration coordinates in the ordering expected by this operation.
+        angular_scale: Scale applied to the first three strain components; usually one
+            or inverse link length.
+
+    Returns:
+        Physical six-component strain with a custom directional rule.
+    """
     return _strain_primal(parameterization, reference, s_normalized, q, angular_scale)
 
 
 @_strain_value.def_jvp
 def _strain_value_jvp(primals, tangents):
+    """Physical strain value and its joint parameter, coordinate, and abscissa direction.
+
+    Args:
+        primals: Primal arguments in the decorated function signature order.
+        tangents: Corresponding tangent arguments; ``None`` denotes an inactive input.
+
+    Returns:
+        Physical strain value and its joint parameter, coordinate, and abscissa
+        direction.
+    """
     if not custom_jvp_enabled():
         return eqx.filter_jvp(_strain_primal, primals, tangents)
     field, reference, s, q, scale = primals
@@ -150,7 +255,19 @@ def _strain_value_jvp(primals, tangents):
 def linearize_strain(
     parameterization, reference, s_normalized, q, *, angular_scale=1.0
 ):
-    """Value and true coordinate Jacobian, shape (6, local_coordinates)."""
+    """Value and true coordinate Jacobian, shape (6, local_coordinates).
+
+    Args:
+        parameterization: Executable strain-increment parameterization.
+        reference: Physical reference strain, shape ``(6,)``, in angular-first order.
+        s_normalized: Reference link abscissa divided by link length, in ``[0, 1]``.
+        q: Configuration coordinates in the ordering expected by this operation.
+        angular_scale: Scale applied to the first three strain components; usually one
+            or inverse link length.
+
+    Returns:
+        Physical strain and its local coordinate Jacobian.
+    """
     strain = evaluate_strain(
         parameterization, reference, s_normalized, q, angular_scale=angular_scale
     )
@@ -166,7 +283,21 @@ def linearize_strain(
 def evaluate_strain_motion(
     parameterization, reference, s_normalized, q_link, qd_link, *, angular_scale=1.0
 ):
-    """Include DG(q_link)[qd_link], holding reference abscissa and length fixed."""
+    """Include DG(q_link)[qd_link], holding reference abscissa and length fixed.
+
+    Args:
+        parameterization: Executable strain-increment parameterization.
+        reference: Physical reference strain, shape ``(6,)``, in angular-first order.
+        s_normalized: Reference link abscissa divided by link length, in ``[0, 1]``.
+        q_link: Active link coordinates in public parameterization order, shape
+            ``(n,)``.
+        qd_link: Link coordinate rates, shape ``(n,)``.
+        angular_scale: Scale applied to the first three strain components; usually one
+            or inverse link length.
+
+    Returns:
+        Physical strain, local coordinate Jacobian, and Jacobian time derivative.
+    """
     if (
         type(parameterization) is not FixedBasisStrainParameterization
         and custom_jvp_enabled()
@@ -207,7 +338,16 @@ def evaluate_strain_motion(
 
 
 def strain_spatial_derivative(parameterization, s_normalized, q):
-    """Increment derivative with respect to normalized reference abscissa."""
+    """Increment derivative with respect to normalized reference abscissa.
+
+    Args:
+        parameterization: Executable strain-increment parameterization.
+        s_normalized: Reference link abscissa divided by link length, in ``[0, 1]``.
+        q: Configuration coordinates in the ordering expected by this operation.
+
+    Returns:
+        Derivative of the strain increment with respect to normalized abscissa.
+    """
     s_normalized = jnp.asarray(s_normalized)
     if custom_jvp_enabled():
         return increment_jvp(

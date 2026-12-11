@@ -19,7 +19,8 @@ import jax.numpy as jnp
 from jax import Array, lax
 
 from soromox.systems import _dynamics as shared_dynamics
-from soromox.systems.components.inertia import spatial_mass_action
+from soromox.systems.components.inertia import mass_first_moment, spatial_mass_action
+from soromox.systems.gvs import _articulated
 from soromox.systems.gvs.primitives import Joint
 from soromox.systems.gvs.strain_parameterization._layout import coordinate_order
 from soromox.utils.lie_algebra import se3
@@ -120,7 +121,7 @@ def _prepare(model: GVS, q: Array, qd: Array):
         bias and gravity; and a pair of local poses ``(nodes, 4, 4)`` and
         the root pose ``(4, 4)`` for kinematic validation.
     """
-    if not model._uses_linear_strain:
+    if not model._uses_fixed_strain_basis:
         return _prepare_general(model, q, qd)
     n = model.num_velocities
     if model.floating_base:
@@ -194,8 +195,182 @@ def _prepare(model: GVS, q: Array, qd: Array):
     )
 
 
+def _prepare_general(model, q, qd):
+    """Sample each segment, then evaluate common cell motion algebra in one batch.
+
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+        q: Configuration coordinates in the ordering expected by this operation.
+        qd: Generalized velocities corresponding to the configuration.
+
+    Returns:
+        Prepared chain nodes, root motion state, and root homogeneous pose.
+    """
+    q = _kinematics._promote_coordinates(model, q, qd)
+    if model.floating_base:
+        q = model.normalize_configuration(q)
+        _, internal_qd = model.split_velocity(qd)
+        base_j, base_bias, base_v, base_g = model._floating_base_body_kinematics(q, qd)
+        base_j = jnp.pad(base_j, ((0, 0), (0, model.num_internal_dofs)))
+        base_pose = model.base_transform_from_configuration(q)
+    else:
+        internal_qd = qd
+        base_j = jnp.zeros((6, model.num_velocities), dtype=q.dtype)
+        base_bias = base_v = jnp.zeros(6, dtype=q.dtype)
+        base_g = se3.adjoint_inverse(model.g0) @ model.g
+        base_pose = model.g0
+
+    def motion(omega, gradient, omega_rate, omega_bias, local_qd):
+        # A zero direction lets compilation discard the full matrix derivative.
+        # The acceleration bias below needs only its action on omega_rate.
+        """Convert integrated-twist motion to local body-frame operators.
+
+        Args:
+            omega: Integrated angular-first twist, shape ``(6,)``.
+            gradient: Coordinate Jacobian of the integrated twist, shape ``(6, n)``.
+            omega_rate: Time derivative of the integrated twist, shape ``(6,)``.
+            omega_bias: Integrated-twist acceleration at zero coordinate acceleration.
+            local_qd: Local coordinate rates, including any execution padding.
+
+        Returns:
+            Pose, inverse adjoint, body motion subspace, relative velocity, and
+            acceleration bias.
+        """
+        g, tangent, _ = se3._exp_with_left_jacobian_and_directional_derivative(
+            omega, jnp.zeros_like(omega), model.global_eps, model.tangent_eps
+        )
+        # Keep local SE(3) evaluation out of its consumers' CUDA fusions.
+        # CPU retains its existing fusion choices.
+        g, tangent, gradient, omega_rate, omega_bias = lax.platform_dependent(
+            (g, tangent, gradient, omega_rate, omega_bias),
+            cuda=lax.optimization_barrier,
+            default=lambda values: values,
+        )
+        inverse = se3.adjoint_inverse(g)
+        subspace = inverse @ (tangent @ gradient)
+        # Differentiating the inverse adjoint contributes -ad(v) @ v = 0.
+        # Only contracted local derivatives are needed for acceleration bias.
+        bias = inverse @ (
+            se3._left_jacobian_rate_action(omega, omega_rate, model.tangent_eps)
+            + tangent @ omega_bias
+        )
+        return g, inverse, subspace, subspace @ local_qd, bias
+
+    terms = []
+    for i, (q_joint, q_link, offset) in enumerate(
+        _kinematics.segment_coordinates(model, q)
+    ):
+        nj, nl = q_joint.size, q_link.size
+        if nj:
+            basis = model.B_joint[i, :, :nj]
+            reference = model.xi_ref_joint[i]
+            operators = (
+                basis @ q_joint + reference,
+                jnp.pad(basis, ((0, 0), (0, model.max_dof - nj))),
+                basis @ internal_qd[offset : offset + nj],
+                jnp.zeros(6, dtype=q.dtype),
+                jnp.pad(internal_qd[offset : offset + nj], (0, model.max_dof - nj)),
+            )
+            terms.append(jax.tree.map(lambda value: value[None], operators))
+        qd_link = internal_qd[offset + nj : offset + nj + nl]
+        count = model.structure.segments[i].num_gauss_points + 1
+        if not model._has_custom_inertia and i == model.num_segments - 1:
+            count -= 1
+        # The shared sweep's coordinate maps use canonical columns for linear
+        # links and public columns for general fields.
+        inverse = jnp.argsort(
+            jnp.asarray(
+                coordinate_order(model.params.segments[i].strain_parameterization),
+                dtype=jnp.int32,
+            )
+        )
+
+        def cell_terms(
+            start, width, i=i, q_link=q_link, qd_link=qd_link, inverse=inverse, nl=nl
+        ):
+            """Prepare integrated-twist motion for one integration cell.
+
+            Args:
+                start: Normalized start abscissa of the current integration cell.
+                width: Normalized cell width along the reference link.
+                i: Row or segment index selected by the surrounding operation.
+                q_link: Active link coordinates in public parameterization order, shape
+                    ``(n,)``.
+                qd_link: Link coordinate rates, shape ``(n,)``.
+                inverse: Permutation from public link columns to execution columns.
+                nl: Number of active link coordinates.
+
+            Returns:
+                Cell integrated twist, padded Jacobian, twist rate, bias, and padded
+                coordinate rates.
+            """
+            segment = model.params.segments[i]
+            scale = (
+                1 / segment.link.length
+                if model.scale_rotational_basis_by_length
+                else 1.0
+            )
+
+            def sample(point):
+                """Sample physical strain kinematics at one Magnus point.
+
+                Args:
+                    point: Zero-based material integration-point index.
+
+                Returns:
+                    Physical strain kinematics at one normalized Magnus node.
+                """
+                return _sampling.strain_kinematics(
+                    segment.strain_parameterization,
+                    segment.link.reference_strain,
+                    point,
+                    q_link,
+                    qd_link,
+                    angular_scale=scale,
+                )
+
+            operators = _magnus.magnus_kinematics(
+                model.segment_lengths[i] * width,
+                sample(start + model.Z1 * width),
+                sample(start + model.Z2 * width),
+            )
+            omega, gradient, rate, bias = operators
+            gradient = jnp.pad(gradient[:, inverse], ((0, 0), (0, model.max_dof - nl)))
+            return (
+                omega,
+                gradient,
+                rate,
+                bias,
+                jnp.pad(qd_link[inverse], (0, model.max_dof - nl)),
+            )
+
+        points = model.integration_points[i, : count + 1]
+        terms.append(jax.vmap(cell_terms)(points[:-1], jnp.diff(points)))
+    operators = jax.tree.map(lambda *xs: jnp.concatenate(xs), *terms)
+    poses, inverse_adjoints, subspaces, velocities, biases = jax.vmap(motion)(
+        *operators
+    )
+    *_, indices, inertias = _node_layout(model, q.dtype)
+    return (
+        _Nodes(inverse_adjoints, subspaces, velocities, biases, indices, inertias),
+        (base_j, base_v, base_bias, base_g),
+        (poses, base_pose),
+    )
+
+
 def _body_inertia_actions(inertia, jacobian, velocity, bias, gravity):
-    """Return mass-Jacobian, convective, and gravity wrench columns at one node."""
+    """Return mass-Jacobian, convective, and gravity wrench columns at one node.
+
+    Args:
+        inertia: Quadrature-weighted spatial inertia in diagonal or full storage.
+        jacobian: Body-frame geometric Jacobian, shape ``(6, nv)``.
+        velocity: Local spatial or coordinate velocity used in the contraction.
+        bias: Spatial acceleration at zero generalized acceleration.
+        gravity: Gravity expressed in the same frame as the body motion.
+
+    Returns:
+        Mass-action columns followed by convective and gravity wrench columns.
+    """
     momentum = spatial_mass_action(inertia, velocity)
     force = spatial_mass_action(inertia, bias) + se3.coadjoint_action(
         velocity, momentum
@@ -229,11 +404,29 @@ def _parallel_motion(nodes: _Nodes, initial):
     base_j, base_v, base_bias, base_g = initial
 
     def scatter(s, ids):
+        """Motion-subspace matrix scattered into global velocity columns.
+
+        Args:
+            s: Local motion-subspace matrix before global column scattering.
+            ids: Global velocity indices for the local subspace columns.
+
+        Returns:
+            Motion-subspace matrix scattered into global velocity columns.
+        """
         return jnp.zeros_like(base_j).at[:, ids].add(s, mode="drop")
 
     local_j = jax.vmap(scatter)(nodes.subspaces, nodes.indices)
 
     def compose(parent, child):
+        """Combined motion prefix mapping the distal state to the proximal prefix.
+
+        Args:
+            parent: Motion-transform and derivative state of the proximal chain prefix.
+            child: Motion-transform and derivative state of the distal chain suffix.
+
+        Returns:
+            Combined motion prefix mapping the distal state to the proximal prefix.
+        """
         px, pj, pv, pb = parent
         cx, cj, cv, cb = child
         velocity = cx @ pv
@@ -250,6 +443,17 @@ def _parallel_motion(nodes: _Nodes, initial):
     )
 
     def apply(x, j, v, b):
+        """Propagated body Jacobian, velocity, acceleration bias, and gravity.
+
+        Args:
+            x: Composed motion transport and affine prefix operands.
+            j: Root geometric Jacobian.
+            v: Spatial velocity carried by the motion recurrence.
+            b: Spatial acceleration bias carried by the motion recurrence.
+
+        Returns:
+            Propagated body Jacobian, velocity, acceleration bias, and gravity.
+        """
         pv = x @ base_v
         return (
             x @ base_j + j,
@@ -464,11 +668,36 @@ def _assemble_prepared(model: GVS, nodes: _Nodes, initial):
 
     def recursive(nodes, initial):
         # Intermediate motion histories stay local to the forward sweep.
+        """Mass matrix, convective effort, and gravity effort assembled by backward wrench
+        accumulation.
+
+        Args:
+            nodes: Prepared local motion operators, global indices, and weighted
+                inertias.
+            initial: Root body Jacobian, velocity, acceleration bias, and gravity.
+
+        Returns:
+            Mass matrix, convective effort, and gravity effort assembled by backward
+            wrench accumulation.
+        """
         own = _motion(nodes, initial, inertia_actions=True)
         result = _backward(model, nodes, own, initial[0])
         return result[:, :-2], result[:, -2], result[:, -1]
 
     def project(nodes, initial, *, parallel=False):
+        """Mass matrix, convective effort, and gravity effort assembled by body-Jacobian
+        projection.
+
+        Args:
+            nodes: Prepared local motion operators, global indices, and weighted
+                inertias.
+            initial: Root body Jacobian, velocity, acceleration bias, and gravity.
+            parallel: Whether to use a parallel prefix for motion propagation.
+
+        Returns:
+            Mass matrix, convective effort, and gravity effort assembled by
+            body-Jacobian projection.
+        """
         jacobians, velocities, biases, gravity = (
             _parallel_motion if parallel else _motion
         )(nodes, initial)
@@ -486,6 +715,17 @@ def _assemble_prepared(model: GVS, nodes: _Nodes, initial):
         result = jacobians.reshape(rows, dofs).T @ own.reshape(rows, dofs + 2)
         return result[:, :-2], result[:, -2], result[:, -1]
 
+    assembly = model.backend_params.jax_inertia_assembly
+    if assembly == "recursive":
+        return recursive(nodes, initial)
+    if assembly == "projection":
+        return lax.platform_dependent(
+            nodes,
+            initial,
+            cuda=lambda nodes, initial: project(nodes, initial, parallel=True),
+            default=project,
+        )
+
     # Projection has quadratic per-node cost. CUDA benefits through the measured
     # 96-coordinate layouts; CPU general fields use it through 48 coordinates.
     # Larger models and CPU fixed-basis models retain recursive assembly.
@@ -499,7 +739,7 @@ def _assemble_prepared(model: GVS, nodes: _Nodes, initial):
         ),
         default=(
             recursive
-            if model._uses_linear_strain or model.num_velocities > 48
+            if model._uses_fixed_strain_basis or model.num_velocities > 48
             else project
         ),
     )
@@ -640,7 +880,6 @@ def prepare_articulated_solver(model, nodes, initial):
         Callable accepting force vectors or columns and returning generalized
         accelerations; AD differentiates the spatial inertia equation.
     """
-    from soromox.systems.gvs import _articulated
 
     factored = _articulated.factor(model, nodes, initial[0])
 
@@ -707,124 +946,17 @@ def prepare_inertia_solver(model: GVS, q: Array):
     return prepare_articulated_solver(model, nodes, initial)
 
 
-def _prepare_general(model, q, qd):
-    """Sample each segment, then evaluate common cell motion algebra in one batch."""
-    q = _kinematics._promote_coordinates(model, q, qd)
-    if model.floating_base:
-        q = model.normalize_configuration(q)
-        _, internal_qd = model.split_velocity(qd)
-        base_j, base_bias, base_v, base_g = model._floating_base_body_kinematics(q, qd)
-        base_j = jnp.pad(base_j, ((0, 0), (0, model.num_internal_dofs)))
-        base_pose = model.base_transform_from_configuration(q)
-    else:
-        internal_qd = qd
-        base_j = jnp.zeros((6, model.num_velocities), dtype=q.dtype)
-        base_bias = base_v = jnp.zeros(6, dtype=q.dtype)
-        base_g = se3.adjoint_inverse(model.g0) @ model.g
-        base_pose = model.g0
-
-    def motion(omega, gradient, omega_rate, omega_bias, local_qd):
-        # A zero direction lets compilation discard the full matrix derivative.
-        # The acceleration bias below needs only its action on omega_rate.
-        g, tangent, _ = se3._exp_with_left_jacobian_and_directional_derivative(
-            omega, jnp.zeros_like(omega), model.global_eps, model.tangent_eps
-        )
-        # Keep local SE(3) evaluation out of its consumers' CUDA fusions.
-        # CPU retains its existing fusion choices.
-        g, tangent, gradient, omega_rate, omega_bias = lax.platform_dependent(
-            (g, tangent, gradient, omega_rate, omega_bias),
-            cuda=lax.optimization_barrier,
-            default=lambda values: values,
-        )
-        inverse = se3.adjoint_inverse(g)
-        subspace = inverse @ (tangent @ gradient)
-        # Differentiating the inverse adjoint contributes -ad(v) @ v = 0.
-        # Only contracted local derivatives are needed for acceleration bias.
-        bias = inverse @ (
-            se3._left_jacobian_rate_action(omega, omega_rate, model.tangent_eps)
-            + tangent @ omega_bias
-        )
-        return g, inverse, subspace, subspace @ local_qd, bias
-
-    terms = []
-    for i, (q_joint, q_link, offset) in enumerate(
-        _kinematics.segment_coordinates(model, q)
-    ):
-        nj, nl = q_joint.size, q_link.size
-        if nj:
-            basis = model.B_joint[i, :, :nj]
-            reference = model.xi_ref_joint[i]
-            operators = (
-                basis @ q_joint + reference,
-                jnp.pad(basis, ((0, 0), (0, model.max_dof - nj))),
-                basis @ internal_qd[offset : offset + nj],
-                jnp.zeros(6, dtype=q.dtype),
-                jnp.pad(internal_qd[offset : offset + nj], (0, model.max_dof - nj)),
-            )
-            terms.append(jax.tree.map(lambda value: value[None], operators))
-        qd_link = internal_qd[offset + nj : offset + nj + nl]
-        count = model.structure.segments[i].num_gauss_points + 1
-        if not model._has_custom_inertia and i == model.num_segments - 1:
-            count -= 1
-        # The shared sweep's coordinate maps use canonical columns for linear
-        # links and public columns for general fields.
-        inverse = jnp.argsort(
-            jnp.asarray(
-                coordinate_order(model.params.segments[i].strain_parameterization),
-                dtype=jnp.int32,
-            )
-        )
-
-        def cell_terms(
-            start, width, i=i, q_link=q_link, qd_link=qd_link, inverse=inverse, nl=nl
-        ):
-            segment = model.params.segments[i]
-            scale = (
-                1 / segment.link.length
-                if model.scale_rotational_basis_by_length
-                else 1.0
-            )
-
-            def sample(point):
-                return _sampling.strain_kinematics(
-                    segment.strain_parameterization,
-                    segment.link.reference_strain,
-                    point,
-                    q_link,
-                    qd_link,
-                    angular_scale=scale,
-                )
-
-            operators = _magnus.magnus_kinematics(
-                model.segment_lengths[i] * width,
-                sample(start + model.Z1 * width),
-                sample(start + model.Z2 * width),
-            )
-            omega, gradient, rate, bias = operators
-            gradient = jnp.pad(gradient[:, inverse], ((0, 0), (0, model.max_dof - nl)))
-            return (
-                omega,
-                gradient,
-                rate,
-                bias,
-                jnp.pad(qd_link[inverse], (0, model.max_dof - nl)),
-            )
-
-        points = model.integration_points[i, : count + 1]
-        terms.append(jax.vmap(cell_terms)(points[:-1], jnp.diff(points)))
-    operators = jax.tree.map(lambda *xs: jnp.concatenate(xs), *terms)
-    poses, inverse_adjoints, subspaces, velocities, biases = jax.vmap(motion)(
-        *operators
-    )
-    *_, indices, inertias = _node_layout(model, q.dtype)
-    return (
-        _Nodes(inverse_adjoints, subspaces, velocities, biases, indices, inertias),
-        (base_j, base_v, base_bias, base_g),
-        (poses, base_pose),
-    )
-
-
 def validate_strain_backend(model, backend):
+    """Evaluate validate strain backend.
+
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+        backend: Execution backend selection: ``"auto"``, ``"jax"``, or ``"warp"``.
+
+    Returns:
+        None. Raises an exception when the requested backend cannot execute the strain
+        layout.
+    """
     requested = model.backend if backend is None else backend
     if requested == "warp":
         raise NotImplementedError(
@@ -835,8 +967,15 @@ def validate_strain_backend(model, backend):
 
 
 def gravitational_energy(model, q):
-    from soromox.systems.components.inertia import mass_first_moment
+    """Scalar gravitational potential energy of distributed and attached inertias.
 
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+        q: Configuration coordinates in the ordering expected by this operation.
+
+    Returns:
+        Scalar gravitational potential energy of distributed and attached inertias.
+    """
     _, poses, _ = model._integration_pose_jacobians(
         q, include_tip=model._has_custom_inertia
     )

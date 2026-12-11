@@ -76,6 +76,16 @@ def _cell_terms(
     if field is not None:
 
         def evaluate(cache_cells):
+            """Evaluate evaluate.
+
+            Args:
+                cache_cells: Whether to reuse native cell preparation across coordinate
+                    columns.
+
+            Returns:
+                Native inverse cell adjoints, local tangents, link/step velocities, and
+                acceleration biases.
+            """
             return parameterized_cell_terms(
                 q_link.reshape(batch_size * num_segments, max_dof),
                 qd_link.reshape(batch_size * num_segments, max_dof),

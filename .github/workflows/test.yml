@@ -216,7 +216,7 @@ jobs:
       - name: Run remaining system tests
         run: |
           python -m pytest tests/systems \
-            --ignore=tests/systems/test_gvs.py \
+            --ignore-glob='tests/systems/test_gvs*.py' \
             --ignore=tests/systems/test_pcs.py \
             --ignore=tests/systems/test_planar_pcs.py \
             -m "not memory_intensive"
@@ -225,9 +225,9 @@ jobs:
         run: |
           # Bound the JAX/XLA executable memory retained by each Python process.
           mapfile -t gvs_tests < <(
-            python -m pytest tests/systems/test_gvs.py \
+            python -m pytest tests/systems/test_gvs*.py \
               -m "not memory_intensive" \
-              --collect-only -q | sed -n '/^tests\/systems\/test_gvs.py::/p'
+              --collect-only -q | sed -n '/^tests\/systems\/test_gvs.*::/p'
           )
           if (( ${#gvs_tests[@]} == 0 )); then
             echo "No GVS tests were collected." >&2

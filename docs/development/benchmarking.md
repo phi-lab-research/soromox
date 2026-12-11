@@ -63,6 +63,28 @@ python tools/benchmarks/benchmark_system_methods.py \
 - `--json` / `--csv`: export raw results for regression tracking.
 - `--plot` / `--show-plot`: render Matplotlib summaries (compile vs. exec time).
 
+### Comparing GVS strain parameterizations
+
+The shared registry provides `gvs_fixed_basis`, `gvs_sigmoid`,
+`gvs_gaussian_pulse`, and `gvs_mixed`. These models use the same geometry,
+physical material, two bending components and six coordinates per segment.
+The fixed model uses Legendre order two. The mixed model combines a fixed
+Legendre component with a sigmoid component. Shape coordinates start at
+nonzero amplitudes and slopes/widths; equal dimensions do not imply equal
+strain fields or approximation accuracy.
+
+```bash
+python tools/benchmarks/benchmark_system_methods.py \
+  --systems gvs_fixed_basis gvs_sigmoid gvs_gaussian_pulse gvs_mixed \
+  --segment-counts 1 4 16 --gauss-points 9 \
+  --methods forward_dynamics --backend jax --device cpu \
+  --execution-repeats 500 --json /tmp/gvs-methods.json
+```
+
+The same names are available in the derivative and model-based-control tools.
+Use `--device gpu` and `--backend warp` where the operation supports that backend.
+Results are generated locally; no machine-specific result files are shipped.
+
 ### Interpreting the results
 
 For each system/function pair the script prints:

@@ -7,11 +7,16 @@ from jax import Array
 
 from soromox.execution.types import DynamicsActuationTerms
 from soromox.execution.warp.common.joint_terms import _evaluate_joint_terms
+from soromox.execution.warp.gvs.actuation.executor import execute_actuation_force
 from soromox.execution.warp.gvs.actuation.operands import (
     GVSThreadlikeOperands,
     GVSThreadlikeShapes,
 )
-from soromox.execution.warp.gvs.executor import _cell_terms, _gather_local
+from soromox.execution.warp.gvs.executor import (
+    _cell_terms,
+    _gather_local,
+    execute_dynamics_terms,
+)
 from soromox.execution.warp.gvs.floating_fused import (
     gvs_floating_dynamics_and_threadlike_actuation_force,
 )
@@ -52,9 +57,6 @@ def execute_dynamics_and_threadlike_actuation_force(
     q_internal = q[:, 7:] if floating else q
     qd_internal = qd[:, 6:] if floating else qd
     if dynamics.strain_parameterization is not None:
-        from .actuation.executor import execute_actuation_force
-        from .executor import execute_dynamics_terms
-
         inertia, coriolis, gravity = execute_dynamics_terms(dynamics, q, qd)
         force = execute_actuation_force(actuation, q_internal, controls)
         if floating:

@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,10 @@ from soromox.systems import (
     PCS,
     ArticulatedSoftRobot,
     ArticulatedSoftRobotParams,
+    FixedBasisStrainParameterization,
+    GaussianPulseStrainParameterization,
     GVSSegment,
+    IsotropicMaterial,
     JointSpec,
     LinkSpec,
     PCSStructure,
@@ -30,7 +34,9 @@ from soromox.systems import (
     PlanarPCS,
     PlanarPCSStructure,
     RodConstitutiveLaw,
+    SigmoidStrainParameterization,
     StrainBasisSpec,
+    SumStrainParameterization,
     TorsionRodModel,
     TransverseShearRodModel,
 )
@@ -417,10 +423,115 @@ def _gvs_context(system: GVS) -> MutableMapping[str, Array]:
     return ctx
 
 
+GVS_STRAIN_SYSTEMS = (
+    "gvs_fixed_basis",
+    "gvs_sigmoid",
+    "gvs_gaussian_pulse",
+    "gvs_mixed",
+)
+
+
+def _gvs_strain_factory(num_segments, gauss_points=9, *, backend="auto", kind):
+    """Build matched bending models with six coordinates per segment.
+
+    Args:
+        num_segments: Number of identical circular segments.
+        gauss_points: Integration points per segment.
+        backend: Public execution backend selection.
+        kind: One of the names in ``GVS_STRAIN_SYSTEMS``.
+
+    Returns:
+        GVS model with matched geometry, material and coordinate count.
+    """
+    field = {
+        "gvs_fixed_basis": FixedBasisStrainParameterization(
+            family="legendre", components=("kappa_y", "kappa_z"), order=2
+        ),
+        "gvs_sigmoid": SigmoidStrainParameterization(components=("kappa_y", "kappa_z")),
+        "gvs_gaussian_pulse": GaussianPulseStrainParameterization(
+            components=("kappa_y", "kappa_z")
+        ),
+        "gvs_mixed": SumStrainParameterization(
+            FixedBasisStrainParameterization(
+                family="legendre", components=("kappa_y",), order=2
+            ),
+            SigmoidStrainParameterization(components=("kappa_z",)),
+        ),
+    }[kind]
+    segment = GVSSegment(
+        joint=JointSpec.fixed(),
+        link=LinkSpec.circular(
+            length=0.2,
+            radius=0.02,
+            density=1000.0,
+            reference_strain=[0, 0, 0, 1, 0, 0],
+            material=IsotropicMaterial(
+                young_modulus=2000.0,
+                shear_modulus=1000.0,
+                material_damping_coefficient=0.01,
+            ),
+        ),
+        strain_parameterization=field,
+        num_gauss_points=gauss_points,
+    )
+    return GVS.from_segments([segment] * num_segments, backend=backend)
+
+
+def gvs_strain_coordinates(system):
+    """Choose nondegenerate internal coordinates for built-in strain fields.
+
+    Args:
+        system: GVS benchmark model with fixed joints and built-in fields.
+
+    Returns:
+        Internal configuration vector; shape coordinates have nonzero amplitude
+        and slope/width so that the local inertia remains identifiable.
+    """
+
+    def coordinates(field):
+        """Construct coordinates for one field or recursively composed children.
+
+        Args:
+            field: Built-in strain parameterization.
+
+        Returns:
+            Flat local configuration in the field's public coordinate order.
+        """
+        if isinstance(field, SumStrainParameterization):
+            return jnp.concatenate(
+                [coordinates(child) for child in field.parameterizations]
+            )
+        if isinstance(field, FixedBasisStrainParameterization):
+            return jnp.linspace(0.15, -0.08, field.num_coordinates)
+        return jnp.tile(jnp.array([0.15, 3.0, 0.4]), len(field.components))
+
+    if system._uses_fixed_strain_basis:
+        return jnp.linspace(-0.1, 0.2, system.num_internal_dofs)
+    return jnp.concatenate(
+        [coordinates(seg.strain_parameterization) for seg in system.params.segments]
+    )
+
+
+def _gvs_strain_context(system):
+    """Build matched state and input arrays for the strain-family sweep.
+
+    Args:
+        system: Fixed-base GVS benchmark model.
+
+    Returns:
+        Standard benchmark context with a nondegenerate strain configuration.
+    """
+    ctx = _gvs_context(system)
+    q = gvs_strain_coordinates(system)
+    qd = jnp.linspace(0.01, -0.02, system.num_velocities)
+    ctx.update(q=q, qd=qd, y=system.pack_state(q, qd))
+    return ctx
+
+
 def get_system_registry() -> Mapping[str, SystemConfig]:
     """Return the standard benchmarking systems."""
 
-    return {
+    registry = {
         "pendulum": SystemConfig(
             factory=_pendulum_factory,
             size_label="num_links",
@@ -457,6 +568,19 @@ def get_system_registry() -> Mapping[str, SystemConfig]:
             supports_backend=True,
         ),
     }
+
+    for name in GVS_STRAIN_SYSTEMS:
+        factory = partial(_gvs_strain_factory, kind=name)
+        registry[name] = SystemConfig(
+            factory=factory,
+            size_label="num_segments",
+            build_context=_gvs_strain_context,
+            gauss_factory=factory,
+            default_gauss_points=9,
+            min_gauss_points=5,
+            supports_backend=True,
+        )
+    return registry
 
 
 def add_system_selection_args(

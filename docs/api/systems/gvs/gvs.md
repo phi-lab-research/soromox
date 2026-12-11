@@ -74,9 +74,16 @@ constructing a robot, use `GVS.params_from_segments(...)`.
 - `LinkSpec`: shared construction input for link geometry, reference strain, material properties or explicit generalized matrices, and length.
 - `JointSpec`: shared construction input for joint type, kinematic choices, stiffness, and damping. Matrices belong to `params.segments[i].joint`.
 - `FixedBasisStrainParameterization`: fixed basis family, ordered components, and orders.
-- `SigmoidStrainParameterization`, `GaussianPulseStrainParameterization`, and `SumStrainParameterization`: configuration-dependent fields and composition.
-- `StrainBasisSpec`: compatibility adapter for existing linear models.
+- `SigmoidStrainParameterization`: configuration-dependent amplitude, slope, and center.
+- `GaussianPulseStrainParameterization`: configuration-dependent amplitude, width, and center.
+- `SumStrainParameterization`: composition of parameterizations; its strain Jacobian depends on configuration when any child has configuration-dependent shape coordinates.
+- `StrainBasisSpec`: compatibility adapter for existing fixed-basis models.
 - `GVSSegment`: combines one link, one preceding joint, one strain parameterization, and `num_gauss_points`; arguments are keyword-only.
+
+The sigmoid and pulse names specify their spatial shape. Their slope/width and
+center are entries of `q`, so the basis changes with configuration. In contrast,
+`FixedBasisStrainParameterization(family="gaussian")` has fixed centers and widths;
+only its expansion coefficients belong to `q`.
 
 ## Basis And Joint Names
 

@@ -12,6 +12,7 @@ from soromox.execution.warp.common.recorded import (
     recorded_placeholder,
 )
 from soromox.execution.warp.gvs.cell import GVSCellTermsData
+from soromox.execution.warp.gvs.strain_parameterization import native_strain_data
 
 from .actuation import _KERNELS as _ACTUATION_KERNELS
 from .actuation import _RecordedThreadlikeData
@@ -86,7 +87,6 @@ class DifferentiableGVSDynamics:
             dtype=wp.float64,
             device=self.device,
         )
-        from ..strain_parameterization import native_strain_data
 
         self.strain = native_strain_data(
             operands.strain_parameterization, device=self.device, requires_grad=True
@@ -410,7 +410,6 @@ class DifferentiableGVSThreadlike:
                         device=self.device,
                     ),
                 )
-        from ..strain_parameterization import native_strain_data
 
         self.field = native_strain_data(
             operands.strain_parameterization, device=self.device, requires_grad=True

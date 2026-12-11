@@ -164,7 +164,20 @@ def cell_kinematics_from_samples(
     width: wp.float64,
     order_zero: int,
 ) -> CellKinematics:
-    """Shared Magnus/exponential algebra for sampled strains and their rates."""
+    """Shared Magnus/exponential algebra for sampled strains and their rates.
+
+    Args:
+        xi1: Physical strain at the first Magnus node.
+        xid1: Strain rate at the first Magnus node.
+        xi2: Physical strain at the second Magnus node.
+        xid2: Strain rate at the second Magnus node.
+        length: Physical reference link length in metres.
+        width: Normalized cell width along the reference link.
+        order_zero: Whether constant strain permits the commutator-free cell shortcut.
+
+    Returns:
+        Prepared native cell geometry, tangent coefficients, and velocity operands.
+    """
     alpha = length * width * wp.float64(0.5)
     commutator_coefficient = (
         wp.sqrt(wp.float64(3.0)) * length * length * width * width / wp.float64(12.0)
@@ -359,7 +372,16 @@ def cell_tangent_column(
 
 @wp.func
 def cell_velocity_from_bias(state: CellKinematics, magnus_basis_dot_qd: Vec6d):
-    """Tangent velocity and bias for either fixed or configuration-dependent fields."""
+    """Tangent velocity and bias for either fixed or configuration-dependent fields.
+
+    Args:
+        state: Prepared cell Lie operators and tangent-map coefficients.
+        magnus_basis_dot_qd: Integrated-twist acceleration bias contracted with the
+            local rates.
+
+    Returns:
+        Link strain velocity, cell spatial velocity, and contracted acceleration bias.
+    """
     link = _left_action(
         state[_MAGNUS],
         state[_MAGNUS_DOT],
@@ -578,7 +600,17 @@ class GVSCellTermsData:
 
 @wp.func
 def _parameterized_cell_geometry(data: GVSCellTermsData, item: int):
-    """Resolve one cell and its two normalized Magnus sampling coordinates."""
+    """Resolve one cell and its two normalized Magnus sampling coordinates.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        item: Flattened simulation/segment/cell work-item index.
+
+    Returns:
+        Local item, segment, coordinate row, physical length, normalized width, and two
+        node abscissae.
+    """
     cells = data.reference_z1.shape[0] // data.segment_lengths.shape[0]
     local_item = item % data.reference_z1.shape[0]
     segment = local_item // cells
@@ -600,7 +632,20 @@ def _complete_parameterized_cell(
     length: wp.float64,
     width: wp.float64,
 ):
-    """Add reference strain and construct the common SE(3) cell operators."""
+    """Add reference strain and construct the common SE(3) cell operators.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        local_item: Work-item index within the current model layout.
+        first: Strain value, velocity, and acceleration-bias sample at the first node.
+        second: Strain value, velocity, and acceleration-bias sample at the second node.
+        length: Physical reference link length in metres.
+        width: Normalized cell width along the reference link.
+
+    Returns:
+        The two completed physical strain-motion samples and prepared cell state.
+    """
     for row in range(6):
         first[0, row] += data.reference_z1[local_item, row]
         second[0, row] += data.reference_z2[local_item, row]
@@ -612,7 +657,17 @@ def _complete_parameterized_cell(
 
 @wp.func
 def _prepare_parameterized_cell(data: GVSCellTermsData, item: int):
-    """Sample strain motion and prepare the shared SE(3) cell operators."""
+    """Sample strain motion and prepare the shared SE(3) cell operators.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        item: Flattened simulation/segment/cell work-item index.
+
+    Returns:
+        Segment and coordinate indices, length, node abscissae, two samples, and
+        prepared cell state.
+    """
     local_item, segment, coordinate, length, width, z1, z2 = (
         _parameterized_cell_geometry(data, item)
     )
@@ -639,7 +694,21 @@ def _project_parameterized_cell_tangent(
     commutator: wp.float64,
     coefficients: wp.vec4d,
 ) -> Vec6d:
-    """Apply the common Magnus and exponential tangent to two strain columns."""
+    """Apply the common Magnus and exponential tangent to two strain columns.
+
+    Args:
+        g1: Strain-coordinate Jacobian column at the first Magnus node.
+        g2: Strain-coordinate Jacobian column at the second Magnus node.
+        xi1: Physical strain at the first Magnus node.
+        xi2: Physical strain at the second Magnus node.
+        magnus: Integrated cell twist in angular-first order.
+        alpha: Half of the physical cell length.
+        commutator: Two-point Magnus commutator coefficient.
+        coefficients: Four coefficients of the SE(3) left tangent map.
+
+    Returns:
+        One cell motion-subspace column in the tangent-map frame.
+    """
     basis = alpha * (g1 + g2) + commutator * (_ad_action(xi1, g2) - _ad_action(xi2, g1))
     return _left_action(magnus, basis, coefficients)
 
@@ -660,7 +729,27 @@ def _parameterized_cell_tangent(
     commutator: wp.float64,
     coefficients: wp.vec4d,
 ) -> Vec6d:
-    """Project one strain Jacobian column through the prepared Magnus step."""
+    """Project one strain Jacobian column through the prepared Magnus step.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        segment: Segment index or resolved segment parameters for this operation.
+        coordinate: Row index of the local state buffer.
+        column: Local generalized-coordinate column assigned to this thread.
+        length: Physical reference link length in metres.
+        z1: First normalized Magnus-node abscissa.
+        z2: Second normalized Magnus-node abscissa.
+        xi1: Physical strain at the first Magnus node.
+        xi2: Physical strain at the second Magnus node.
+        magnus: Integrated cell twist in angular-first order.
+        alpha: Half of the physical cell length.
+        commutator: Two-point Magnus commutator coefficient.
+        coefficients: Four coefficients of the SE(3) left tangent map.
+
+    Returns:
+        One cell tangent column assembled from both strain-coordinate samples.
+    """
     g1 = strain_column(
         data.strain, segment, z1, data.q_link, coordinate, column, length
     )
@@ -680,7 +769,19 @@ def _write_parameterized_cell_motion(
     second: StrainSample,
     state: CellKinematics,
 ):
-    """Write cell velocity and acceleration bias once per cell."""
+    """Write cell velocity and acceleration bias once per cell.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        item: Flattened simulation/segment/cell work-item index.
+        first: Strain value, velocity, and acceleration-bias sample at the first node.
+        second: Strain value, velocity, and acceleration-bias sample at the second node.
+        state: Prepared cell Lie operators and tangent-map coefficients.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     bias = state[_ALPHA, 0] * (first[2] + second[2]) + state[_COMMUTATOR, 0] * (
         _ad_action(first[2], second[0])
         + wp.float64(2.0) * _ad_action(first[1], second[1])
@@ -707,7 +808,25 @@ def _write_parameterized_cell_column(
     second: StrainSample,
     state: CellKinematics,
 ):
-    """Project one column using already prepared samples and cell operators."""
+    """Project one column using already prepared samples and cell operators.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        item: Flattened simulation/segment/cell work-item index.
+        column: Local generalized-coordinate column assigned to this thread.
+        segment: Segment index or resolved segment parameters for this operation.
+        coordinate: Row index of the local state buffer.
+        length: Physical reference link length in metres.
+        z1: First normalized Magnus-node abscissa.
+        z2: Second normalized Magnus-node abscissa.
+        first: Strain value, velocity, and acceleration-bias sample at the first node.
+        second: Strain value, velocity, and acceleration-bias sample at the second node.
+        state: Prepared cell Lie operators and tangent-map coefficients.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     if column < 6:
         adjoint_array = data.adjoint
         for row in range(6):
@@ -743,7 +862,17 @@ def _write_parameterized_cell_column(
 
 @wp.func
 def parameterized_cell_column(data: GVSCellTermsData, item: int, column: int):
-    """Column-parallel cell evaluation for CUDA and recorded differentiation."""
+    """Column-parallel cell evaluation for CUDA and recorded differentiation.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        item: Flattened simulation/segment/cell work-item index.
+        column: Local generalized-coordinate column assigned to this thread.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     segment, coordinate, length, z1, z2, first, second, state = (
         _prepare_parameterized_cell(data, item)
     )
@@ -1057,12 +1186,30 @@ __all__ += [
 
 @wp.kernel(enable_backward=False)
 def homogeneous_parameterized_cell_terms_kernel(data: GVSCellTermsData):
+    """Evaluate homogeneous parameterized cell terms kernel into caller-owned buffers.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     item, column = wp.tid()
     parameterized_cell_column(data, item, column)
 
 
 @wp.kernel(enable_backward=False)
 def serial_parameterized_cell_terms_kernel(data: GVSCellTermsData):
+    """Evaluate serial parameterized cell terms kernel into caller-owned buffers.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     item = wp.tid()
     segment, coordinate, length, z1, z2, first, second, state = (
         _prepare_parameterized_cell(data, item)
@@ -1116,6 +1263,17 @@ class _PreparedParameterizedCell:
 
 @wp.func
 def _prepare_parameterized_cell_tile(index: int, data: GVSCellTermsData, offset: int):
+    """Prepared cell operands packed for cooperative tile sharing.
+
+    Args:
+        index: Flattened cell work index.
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        offset: Scalar offset within the packed cell tile.
+
+    Returns:
+        Prepared cell operands packed for cooperative tile sharing.
+    """
     item = offset + index
     prepared = _PreparedParameterizedCell()
     if item < data.q_link.shape[0] * data.strain.starts.shape[1]:
@@ -1142,6 +1300,13 @@ def cooperative_parameterized_cell_terms_kernel(data: GVSCellTermsData):
     cells in the final block still participate in that copy, but never read or
     write global arrays. Shared values live only for this launch; changing states
     or replaying a graph always recomputes them.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
     """
     block, lane = wp.tid()
     indices = wp.tile_arange(4, dtype=int)
@@ -1179,7 +1344,19 @@ def _prepare_parameterized_cell_with_derivatives(
     derivative_cache: wp.array3d[wp.float64],
     item: int,
 ):
-    """Evaluate current strain motion and retain its analytical term derivatives."""
+    """Evaluate current strain motion and retain its analytical term derivatives.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        derivative_cache: Caller-owned nodal strain-gradient cache, indexed by cell,
+            term, and derivative slot.
+        item: Flattened simulation/segment/cell work-item index.
+
+    Returns:
+        Segment, length, node abscissae, strain samples, and cell state; term
+        derivatives are also cached.
+    """
     local_item, segment, coordinate, length, width, z1, z2 = (
         _parameterized_cell_geometry(data, item)
     )
@@ -1217,7 +1394,17 @@ def _prepare_parameterized_cell_with_derivatives(
 def cached_serial_parameterized_cell_terms_kernel(
     data: GVSCellTermsData, derivative_cache: wp.array3d[wp.float64]
 ):
-    """Reuse strain term derivatives across all columns in one CPU cell launch."""
+    """Reuse strain term derivatives across all columns in one CPU cell launch.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        derivative_cache: Caller-owned nodal strain-gradient cache, indexed by cell,
+            term, and derivative slot.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     item = wp.tid()
     segment, length, _, _, first, second, state = (
         _prepare_parameterized_cell_with_derivatives(data, derivative_cache, item)
@@ -1259,7 +1446,19 @@ def prepare_parameterized_cells_kernel(
     projection_cache: wp.array[CellProjection],
     derivative_cache: wp.array3d[wp.float64],
 ):
-    """Prepare each cell with one thread and retain only column-projection data."""
+    """Prepare each cell with one thread and retain only column-projection data.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        projection_cache: Caller-owned prepared-cell cache reused across coordinate
+            columns.
+        derivative_cache: Caller-owned nodal strain-gradient cache, indexed by cell,
+            term, and derivative slot.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     item = wp.tid()
     _, length, z1, z2, first, second, state = (
         _prepare_parameterized_cell_with_derivatives(data, derivative_cache, item)
@@ -1289,7 +1488,19 @@ def project_parameterized_cell_columns_kernel(
     projection_cache: wp.array[CellProjection],
     derivative_cache: wp.array3d[wp.float64],
 ):
-    """Project independent columns without reserving preparation registers."""
+    """Project independent columns without reserving preparation registers.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        projection_cache: Caller-owned prepared-cell cache reused across coordinate
+            columns.
+        derivative_cache: Caller-owned nodal strain-gradient cache, indexed by cell,
+            term, and derivative slot.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     item, column = wp.tid()
     cell = projection_cache[item]
     magnus = cell[2]
@@ -1356,6 +1567,36 @@ def launch_parameterized_cell_terms(
     Storage must remain valid through evaluation and graph replay. JAX owns the
     buffers as temporary FFI outputs.
     Dispatch reads array shapes and device properties, not configuration values.
+
+    Args:
+        q_link: Active link coordinates in public parameterization order, shape
+            ``(n,)``.
+        qd_link: Link coordinate rates, shape ``(n,)``.
+        kinds: Native strain term tags: padding, fixed basis, sigmoid, or Gaussian
+            pulse.
+        coordinates: Native term-to-local-coordinate index table.
+        basis: Fixed-basis specification or native basis descriptors used by the
+            operation.
+        weights: Quadrature weights or strain-component weights as specified by the
+            native operand layout.
+        starts: Normalized start abscissae for integration cells.
+        angular_scaling: Whether angular strain rows use inverse-link-length scaling.
+        reference_z1: Physical reference strain samples at the first Magnus nodes.
+        reference_z2: Physical reference strain samples at the second Magnus nodes.
+        segment_lengths: Physical length of each segment, in metres.
+        cell_widths: Normalized width of every integration cell.
+        adjoint: Caller-owned inverse cell-adjoint output.
+        tangent_local: Caller-owned local body motion-subspace output.
+        link_velocity: Caller-owned physical link-strain velocity output.
+        step_velocity: Caller-owned relative cell spatial-velocity output.
+        tangent_velocity_dot: Caller-owned contracted cell acceleration-bias output.
+        projection_cache: Caller-owned prepared-cell cache reused across coordinate
+            columns.
+        derivative_cache: Caller-owned nodal strain-gradient cache, indexed by cell,
+            term, and derivative slot.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
     """
     data = GVSCellTermsData()
     data.q_link, data.qd_link = q_link, qd_link

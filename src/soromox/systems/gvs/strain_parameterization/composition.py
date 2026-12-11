@@ -16,6 +16,15 @@ class SumStrainParameterization(StrainParameterization):
     parameterizations: tuple[StrainParameterization, ...]
 
     def __init__(self, *parameterizations: StrainParameterization):
+        """Construct the component from its physical and structural inputs.
+
+        Args:
+            parameterizations: Child strain parameterizations, concatenated in the
+            supplied coordinate order.
+
+        Returns:
+            None. Initializes the instance and validates its static layout.
+        """
         if not parameterizations or any(
             not isinstance(p, StrainParameterization) for p in parameterizations
         ):
@@ -26,10 +35,20 @@ class SumStrainParameterization(StrainParameterization):
 
     @property
     def num_coordinates(self) -> int:
+        """Return the static link-coordinate count.
+
+        Returns:
+            Static number of active link configuration coordinates.
+        """
         return sum(p.num_coordinates for p in self.parameterizations)
 
     @property
     def coordinate_names(self) -> tuple[str, ...]:
+        """Return names in public coordinate order.
+
+        Returns:
+            Names in exactly the same order as the public coordinate vector.
+        """
         return tuple(
             f"{i}.{name}"
             for i, p in enumerate(self.parameterizations)
@@ -37,6 +56,15 @@ class SumStrainParameterization(StrainParameterization):
         )
 
     def increment(self, s_normalized: Array, q: Array) -> Array:
+        """Evaluate the physical strain increment at a normalized abscissa.
+
+        Args:
+            s_normalized: Reference link abscissa divided by link length, in ``[0, 1]``.
+            q: Active link coordinates, shape ``(num_coordinates,)``.
+
+        Returns:
+            Physical strain increment, shape ``(6,)``, excluding reference strain.
+        """
         q = jnp.asarray(q)
         if q.shape != (self.num_coordinates,):
             raise ValueError(f"q must have shape ({self.num_coordinates},).")

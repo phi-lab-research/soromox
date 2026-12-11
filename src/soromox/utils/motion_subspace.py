@@ -17,12 +17,12 @@ def motion_subspace_with_derivatives(
     qd: Array,
     qdd: Array,
     *,
+    eps: float | Array,
+    tangent_eps: float | Array | None = None,
     basis_dot: Array | None = None,
     basis_acceleration: Array | None = None,
     basis_curvature: Array | None = None,
     q_directions: Array | None = None,
-    eps: float | Array,
-    tangent_eps: float | Array | None = None,
 ) -> tuple[Array, Array, Array, Array, Array]:
     """Evaluate an SE(3) motion subspace and its configuration derivatives.
 
@@ -38,6 +38,10 @@ def motion_subspace_with_derivatives(
             Includes the same integration scaling as ``omega``.
         qd: Local coordinate velocities, shape ``(n,)``.
         qdd: Local coordinate accelerations, shape ``(n,)``.
+        eps: Small-angle threshold for the SE(3) exponential. Also used for
+            the dtype-aware tangent-map coefficient series unless overridden.
+        tangent_eps: Optional separate threshold for the tangent-map series.
+            Defaults to ``eps``; a dtype-aware threshold also applies.
         basis_dot: Contraction ``D(basis)[qd]``, shape ``(6, n)``.
             Omit for a constant basis; otherwise supply this contraction.
         basis_acceleration: Contraction ``D(basis)[qdd]``, shape ``(6, n)``.
@@ -49,10 +53,6 @@ def motion_subspace_with_derivatives(
         q_directions: Optional configuration directions, shape ``(n, k)``.
             Contracts the last two outputs; for a constant basis this happens
             inside the derivative kernel without forming full Jacobians.
-        eps: Small-angle threshold for the SE(3) exponential. Also used for
-            the dtype-aware tangent-map coefficient series unless overridden.
-        tangent_eps: Optional separate threshold for the tangent-map series.
-            Defaults to ``eps``; a dtype-aware threshold also applies.
 
     Returns:
         Tuple ``(g, S, Sd, deta_dq, detad_dq)``. ``g = exp(omega)`` has shape
@@ -112,11 +112,11 @@ def motion_subspace_wrench_jacobian(
     basis: Array,
     wrench: Array,
     *,
+    eps: float | Array,
     hessian_factors: tuple[float | Array, Array, Array] | None = None,
     q_directions: Array | None = None,
     twist_directions: Array | None = None,
     basis_wrench_directions: Array | None = None,
-    eps: float | Array,
 ) -> Array:
     """Differentiate the generalized effort ``S(q).T @ wrench``.
 
@@ -128,6 +128,7 @@ def motion_subspace_wrench_jacobian(
         omega: Integrated twist, shape ``(6,)``, including any interval scaling.
         basis: Coordinate Jacobian ``d(omega)/dq``, shape ``(6, n)``.
         wrench: Proximal spatial wrench ``[moment, force]``, shape ``(6,)``.
+        eps: Minimum small-angle threshold for dtype-aware SE(3) coefficients.
         hessian_factors: Optional tuple ``(c, B1, B2)`` for an increment whose
             quadratic term is ``c * [xi1(q), xi2(q)]``, where the bracket is
             the se(3) Lie bracket. The twist fields ``xi1`` and ``xi2`` are
@@ -142,7 +143,6 @@ def motion_subspace_wrench_jacobian(
             ``D(basis)[direction].T @ J_l(omega).T @ wrench``, shape ``(n, k)``.
             Supply this instead of quadratic ``hessian_factors`` for general
             twists. It can be contracted without constructing a Hessian.
-        eps: Minimum small-angle threshold for dtype-aware SE(3) coefficients.
 
     Returns:
         Configuration Jacobian of projected effort, shape ``(n, n)``, or its
@@ -288,6 +288,7 @@ def _integrated_wrench_projection_jacobian(
     """Contract the tangent-map derivative with a fixed basis and wrench.
 
     Args:
+        twist_directions: Precontracted integrated-twist directions, shape ``(6, k)``.
         omega: Integrated twist, shape ``(6,)``.
         basis: Fixed coordinate map, shape ``(6, n)``.
         wrench: Proximal spatial wrench, shape ``(6,)``.

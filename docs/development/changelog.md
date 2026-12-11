@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Write user-facing notes under the section that best describes the change. Keep
 entries concise, link to relevant pull requests or documentation when useful,
-and include benchmark baseline and measurement context for performance claims.
+and keep evaluation settings and detailed measurements in the pull request.
 Describe the delta from the last release, not intermediate development changes.
 
 ## [Unreleased]
@@ -24,22 +24,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
-- Exact GVS fixed-basis tip queries reuse cached Magnus sampling values.
-  Single-segment CPU and accelerator queries additionally reuse complete-cell
-  transforms, including when the abscissa is a runtime input.
-  Configuration and abscissa derivatives retain the sampling-point motion;
-  see the [tip benchmark](gvs-strain-benchmarks.md#runtime-abscissa-cpu-follow-up).
-- GVS JAX pose queries batch independent cell exponentials. Configuration-dependent
-  dynamics use batched cell motion and the optimized SE(3) motion kernel. See the
-  [benchmark report](gvs-strain-benchmarks.md#jax-motion-preparation-and-tip-pose-optimization)
-  for matched layouts, correctness checks, and timing boundaries.
-- The new GVS strain interface preserves linear execution performance against
-  `origin/main` at `d87f35fe`: warmed FP64 CPU queries changed by −3.5% to +2.7%,
-  and native CUDA cell/chain graph execution by +0.6% to +1.7% for the tested
-  one/four-segment models (Core Ultra 9 285K / RTX 5090, batches 1 and 32).
-  Construction was 16–20% slower in the measured calls. See the
-  [benchmark report](gvs-strain-benchmarks.md) for configuration-dependent results,
-  measurement boundaries, GPU host-latency variability, and reproduction commands.
+- Faster GVS pose and dynamics evaluation through cached fixed-basis sampling,
+  shared cell preparation, and parallel CUDA assembly. Configuration and
+  abscissa derivatives remain supported.
 
 ### Deprecated
 

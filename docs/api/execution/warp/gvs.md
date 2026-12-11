@@ -91,10 +91,6 @@ Tape on CUDA. Update array contents in place between `launch()` calls. Include
 material energy buffers in its `zero=` argument because they accumulate point
 contributions. Ordinary forward execution uses no recorded workspace. JAX
 transformations of Warp-backed models retain the analytical/JAX reference route.
-CUDA directional and graph replay checks pass on an RTX 5090. See the
-[benchmark report](../../../development/gvs-strain-benchmarks.md) for CPU and CUDA
-measurements, including the comparison against the PR base.
-
 ## Packed chain dynamics
 
 Use `launch_packed_mixed_chain` for CPU or CUDA dynamics on identical or

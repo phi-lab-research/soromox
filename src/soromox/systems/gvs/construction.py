@@ -16,9 +16,6 @@ from soromox.systems.components import (
     JointParams,
     section_properties,
 )
-from soromox.systems.components.cross_sections import (
-    evaluate_section_dimensions,
-)
 from soromox.systems.gvs.params import GVSParams, _PackedGVSParams
 from soromox.systems.gvs.primitives import Joint
 from soromox.systems.gvs.specs import GVSSegment
@@ -39,6 +36,8 @@ from soromox.systems.gvs.structures import (
 )
 from soromox.utils.integration import gauss_quadrature
 
+from ._material import section_dimensions_at_points
+
 __all__ = [
     "material_operators_from_params",
     "params_and_structure_from_segments",
@@ -47,13 +46,31 @@ __all__ = [
 
 
 def _link_dof(segment: GVSSegmentStructure) -> int:
+    """Number of active strain coordinates for this segment.
+
+    Args:
+        segment: Segment index or resolved segment parameters for this operation.
+
+    Returns:
+        Number of active strain coordinates for this segment.
+    """
     return segment.link_dof
 
 
 def _resolve_structure(
     params: GVSParams | _PackedGVSParams, structure: GVSStructure
 ) -> GVSStructure:
-    """Return a fully resolved GVS structure compatible with ``params``."""
+    """Return a fully resolved GVS structure compatible with ``params``.
+
+    Args:
+        params: Typed physical parameters with the existing coordinate and segment
+            layout.
+        structure: Static model structure against which the parameters are resolved or
+            validated.
+
+    Returns:
+        Resolved static GVS structure with explicit padding sizes.
+    """
     if isinstance(params, GVSParams):
         params.validate_for_update_against_structure(structure)
         params = params._pack(structure)
@@ -99,20 +116,6 @@ def _strain_basis_at_points(
     selector = jnp.asarray(basis.strain_selector)
     order = jnp.asarray(basis.basis_order)
     return vmap(lambda point: function(point, selector, order, max_dof))(points)
-
-
-def section_dimensions_at_points(
-    coefficients: Array, structure: GVSLinkStructure, points: Array
-) -> tuple[Array, Array | None]:
-    """Evaluate outer and optional cavity dimensions from a GVS link layout."""
-    return evaluate_section_dimensions(
-        structure.cross_section_geometry,
-        coefficients,
-        structure.cross_section_profile_types,
-        structure.cross_section_profile_parameter_counts,
-        points,
-        hollow=structure.hollow,
-    )
 
 
 def section_properties_at_points(
@@ -218,6 +221,17 @@ def _prepare_material_operators(
     General fields have no constant material projection. Their placeholder
     matrices must never be consumed by mechanics; public mechanics entry points
     reject those models until configuration-dependent projection is available.
+
+    Args:
+        params: Typed physical parameters with the existing coordinate and segment
+            layout.
+        structure: Static model structure against which the parameters are resolved or
+            validated.
+        poisson_ratios: Optional per-link Poisson ratios used by constitutive shear
+            corrections.
+
+    Returns:
+        Prepared Young, shear, and damping unit-response matrices per link.
     """
     if isinstance(params, GVSParams):
         params.validate_for_update_against_structure(structure)

@@ -31,10 +31,11 @@ import jax.numpy as jnp
 import numpy as np
 
 from soromox import custom_jvp_mode
-from soromox.systems import SoftRobot
+from soromox.systems import GVS, SoftRobot
 from tools.benchmarks._benchmark_common import (
     benchmark_environment_metadata,
     block_until_ready,
+    gvs_strain_coordinates,
     system_gauss_point_metadata,
 )
 from tools.benchmarks._derivative_systems import (
@@ -102,6 +103,8 @@ def build_query(
     if explicit and query not in EXPLICIT_QUERIES:
         raise ValueError(f"Explicit assembly is unavailable for {query}")
     q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
+    if isinstance(model, GVS) and not model._uses_fixed_strain_basis:
+        q = q.at[-model.num_internal_dofs :].set(gvs_strain_coordinates(model))
     if model.floating_base:
         q = q.at[:4].set(jnp.array([0.12, -0.2, 0.1, 1.1]))
     qd = jnp.linspace(-0.03, 0.04, model.num_velocities)

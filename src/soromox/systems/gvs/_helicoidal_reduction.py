@@ -22,10 +22,7 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu
 
-from soromox.systems.gvs.params import (
-    HelicoidalBackboneParams,
-    HelicoidalHelixParams,
-)
+from soromox.systems.gvs import params as gvs_params
 from soromox.systems.params import _contains_tracer
 from soromox.utils.lie_algebra import se3
 
@@ -46,7 +43,7 @@ class _HelicoidalReduction:
             transpose, divided by the raw compliance norm, before symmetrization.
     """
 
-    backbone: HelicoidalBackboneParams
+    backbone: gvs_params.HelicoidalBackboneParams
     tip_compliance: jax.Array
     shear_compliance_residual: float
     relative_asymmetry: float
@@ -384,7 +381,7 @@ def _fit_backbone(compliance, length, damping_time_constant):
         ]
     )
     gradient = np.array([0.0, b, b, 0.0, 0.0, 0.0])
-    law = HelicoidalBackboneParams.from_compliance(
+    law = gvs_params.HelicoidalBackboneParams.from_compliance(
         compliance=distal,
         compliance_gradient=gradient,
         length=length,
@@ -401,7 +398,7 @@ def _fit_backbone(compliance, length, damping_time_constant):
     return law, residual
 
 
-def reduce_helix(params: HelicoidalHelixParams) -> _HelicoidalReduction:
+def reduce_helix(params: gvs_params.HelicoidalHelixParams) -> _HelicoidalReduction:
     """Prepare a diagonal backbone law and diagnostics from strand parameters.
 
     This eager CPU preparation follows the reference toolkit's six-unit-load

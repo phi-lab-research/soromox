@@ -812,6 +812,7 @@ def gvs_pose_samples_at(
     full batch; packed wrappers pass one world's views and local indices.
 
     Args:
+        strain: Native strain descriptor used to evaluate configuration-dependent samples.
         environment: Batch row in the supplied arrays; use zero for a single-world view.
         sample: Sample index within the selected environment.
         q: Batched active configurations ``(E, D)``.
@@ -1115,6 +1116,8 @@ def write_gvs_sample_jacobian(
     """Write one GVS inertial Jacobian from a partial-cell state.
 
     Args:
+        strain: Native strain descriptor used to evaluate configuration-dependent samples.
+        q: Batched internal configuration coordinates in native execution order.
         environment: Environment index.
         sample: Backbone-sample index.
         segment: Segment owning the sample.
@@ -1261,6 +1264,7 @@ def gvs_jacobian_samples_at(
     full batch; packed wrappers pass one world's views and local indices.
 
     Args:
+        strain: Native strain descriptor used to evaluate configuration-dependent samples.
         environment: Batch row in the supplied arrays; use zero for a single-world view.
         sample: Sample index within the selected environment.
         q: Batched active configurations ``(E, D)``.
@@ -1597,6 +1601,7 @@ def gvs_samples_at(
     full batch; packed wrappers pass one world's views and local indices.
 
     Args:
+        strain: Native strain descriptor used to evaluate configuration-dependent samples.
         environment: Batch row in the supplied arrays; use zero for a single-world view.
         sample: Sample index within the selected environment.
         q: Batched active configurations ``(E, D)``.
@@ -2503,7 +2508,48 @@ def launch_parameterized_gvs_kinematics(
     poses: wp.array4d[wp.float64],
     jacobians: wp.array4d[wp.float64],
 ):
-    """Evaluate general fields using the shared boundary traversal and sample kernels."""
+    """Evaluate general fields using the shared boundary traversal and sample kernels.
+
+    Args:
+        q: Configuration coordinates in the ordering expected by this operation.
+        s: Backbone abscissa at which to evaluate the requested quantity.
+        joint_adjoint: Prepared inverse joint transforms in adjoint representation.
+        joint_tangent: Prepared joint body motion subspaces.
+        cell_adjoint: Prepared inverse cell transforms in adjoint representation.
+        cell_tangent_local: Prepared local cell body motion subspaces.
+        base_transform: Base homogeneous transform for each simulation instance.
+        link_local_to_global: Padded link-local to active generalized-coordinate map.
+        link_global_to_local: Active generalized-coordinate to padded link-local map.
+        link_basis_rows: Active strain row for each compact fixed-basis column.
+        link_reference_z1: Physical reference strain at first Magnus nodes.
+        link_reference_z2: Physical reference strain at second Magnus nodes.
+        segment_lengths: Physical length of each segment, in metres.
+        segment_starts: Global physical abscissa of each segment base.
+        integration_points: Normalized quadrature nodes, including padded endpoints.
+        basis_type_index: Per-segment fixed-family integer tags.
+        basis_active_params: Static active-component descriptors for fixed families.
+        basis_order_params: Static per-component orders for fixed families.
+        magnus_points: Two normalized quadrature fractions within each cell.
+        scale_rotations: Whether rotational coordinates are normalized by link length.
+        epsilons: Numerical tolerances for stable native norm and Lie-group evaluations.
+        num_cells: Padded number of cells per segment.
+        block_dim: CUDA threads per launch block.
+        angular_scaling: Whether angular strain rows use inverse-link-length scaling.
+        kinds: Native strain term tags: padding, fixed basis, sigmoid, or Gaussian
+            pulse.
+        coordinates: Native term-to-local-coordinate index table.
+        basis: Fixed-basis specification or native basis descriptors used by the
+            operation.
+        weights: Quadrature weights or strain-component weights as specified by the
+            native operand layout.
+        node_pose: Caller-owned workspace for quadrature-node poses.
+        node_jacobian: Caller-owned workspace for quadrature-node body Jacobians.
+        poses: Caller-owned sampled homogeneous-transform output.
+        jacobians: Caller-owned sampled geometric-Jacobian output.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     _launch_gvs_node_states(
         q,
         joint_adjoint,

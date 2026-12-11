@@ -116,6 +116,20 @@ class GVSSegment:
         num_gauss_points: int = 5,
         basis: StrainBasisSpec | None = None,
     ) -> None:
+        """Construct the component from its physical and structural inputs.
+
+        Args:
+            joint: Joint specification preceding the continuum link.
+            link: Physical link parameters including reference strain, section, and
+                material.
+            strain_parameterization: Executable link strain-increment specification.
+            num_gauss_points: Number of interior Gauss quadrature nodes per link.
+            basis: Fixed-basis specification or native basis descriptors used by the
+                operation.
+
+        Returns:
+            None. Initializes the instance and validates its static layout.
+        """
         if (strain_parameterization is None) == (basis is None):
             raise ValueError("Provide exactly one of strain_parameterization or basis.")
         if basis is not None:
@@ -147,7 +161,12 @@ class GVSSegment:
 
     @property
     def basis(self) -> StrainBasisSpec:
-        """Legacy execution description, derived from the parameterization."""
+        """Legacy execution description, derived from the parameterization.
+
+        Returns:
+            Legacy fixed-basis specification, or None for configuration-dependent
+            parameterizations.
+        """
         field = self.strain_parameterization
         if type(field) is not FixedBasisStrainParameterization:
             raise NotImplementedError(

@@ -222,7 +222,7 @@ def test_invalid_parameterization_is_rejected(kwargs):
 @pytest.mark.parametrize(
     "family", ["monomial", "legendre", "chebyshev", "fourier", "gaussian", "imq"]
 )
-def test_linear_adapter_reuses_existing_prepared_operands(family):
+def test_fixed_basis_adapter_reuses_existing_prepared_operands(family):
     model = GVS.from_segments([_segment(family=family)], backend="jax")
     legacy = GVS.from_segments([_segment(family=family, legacy=True)], backend="jax")
     for new, old in zip(

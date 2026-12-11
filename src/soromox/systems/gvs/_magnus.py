@@ -21,6 +21,18 @@ class MagnusMotion(NamedTuple):
 
 
 def magnus_value(physical_cell_length, strain_1, strain_2):
+    """Fourth-order two-point Magnus twist, shape ``(6,)``.
+
+    Args:
+        physical_cell_length: Physical integration interval length in metres.
+        strain_1: Physical angular-first strain at the first Magnus node, shape
+            ``(6,)``.
+        strain_2: Physical angular-first strain at the second Magnus node, shape
+            ``(6,)``.
+
+    Returns:
+        Fourth-order two-point Magnus twist, shape ``(6,)``.
+    """
     h = physical_cell_length
     return h / 2 * (strain_1 + strain_2) + jnp.sqrt(3.0) * h**2 / 12 * (
         se3.small_adjoint(strain_1) @ strain_2
@@ -28,6 +40,16 @@ def magnus_value(physical_cell_length, strain_1, strain_2):
 
 
 def magnus_linearization(physical_cell_length, sample_1, sample_2):
+    """Integrated twist and its coordinate Jacobian, shapes ``(6,)`` and ``(6, n)``.
+
+    Args:
+        physical_cell_length: Physical integration interval length in metres.
+        sample_1: Strain value and derivative operands at the first Magnus node.
+        sample_2: Strain value and derivative operands at the second Magnus node.
+
+    Returns:
+        Integrated twist and its coordinate Jacobian, shapes ``(6,)`` and ``(6, n)``.
+    """
     h = physical_cell_length
     x, y = sample_1.strain, sample_2.strain
     g1, g2 = sample_1.jacobian, sample_2.jacobian
@@ -38,7 +60,18 @@ def magnus_linearization(physical_cell_length, sample_1, sample_2):
 
 
 def magnus_motion(physical_cell_length, sample_1, sample_2, qd_link):
-    """Twist, coordinate Jacobian, rate, and bias at zero coordinate acceleration."""
+    """Twist, coordinate Jacobian, rate, and bias at zero coordinate acceleration.
+
+    Args:
+        physical_cell_length: Physical integration interval length in metres.
+        sample_1: Strain value and derivative operands at the first Magnus node.
+        sample_2: Strain value and derivative operands at the second Magnus node.
+        qd_link: Link coordinate rates, shape ``(n,)``.
+
+    Returns:
+        Integrated twist, coordinate Jacobian, twist rate, and contracted acceleration
+        bias.
+    """
     h = physical_cell_length
     twist, jacobian = magnus_linearization(h, sample_1, sample_2)
     x, g1, gd1 = sample_1
@@ -53,7 +86,17 @@ def magnus_motion(physical_cell_length, sample_1, sample_2, qd_link):
 
 
 def magnus_kinematics(physical_cell_length, sample_1, sample_2):
-    """Local dynamics operators without constructing a Jacobian-rate matrix."""
+    """Local dynamics operators without constructing a Jacobian-rate matrix.
+
+    Args:
+        physical_cell_length: Physical integration interval length in metres.
+        sample_1: Strain value and derivative operands at the first Magnus node.
+        sample_2: Strain value and derivative operands at the second Magnus node.
+
+    Returns:
+        Integrated twist, Jacobian, velocity, and acceleration bias without a dense
+        Jacobian-rate matrix.
+    """
     h = physical_cell_length
     x, g1, xv, xa = sample_1
     y, g2, yv, ya = sample_2
@@ -72,7 +115,21 @@ def magnus_kinematics(physical_cell_length, sample_1, sample_2):
 
 
 def magnus_operators_jvp(h, sample_1, sample_2, direction_1, direction_2, qd, dqd):
-    """Twist, Jacobian, Jacobian rate and directions, at fixed physical cell length."""
+    """Twist, Jacobian, Jacobian rate and directions, at fixed physical cell length.
+
+    Args:
+        h: Physical integration interval length in metres.
+        sample_1: Strain value and derivative operands at the first Magnus node.
+        sample_2: Strain value and derivative operands at the second Magnus node.
+        direction_1: Directional changes of the first nodal sample operands.
+        direction_2: Directional changes of the second nodal sample operands.
+        qd: Generalized velocities corresponding to the configuration.
+        dqd: Velocity direction with the same shape as ``qd``.
+
+    Returns:
+        Twist/Jacobian/Jacobian-rate tuple and its matching directional derivative
+        tuple.
+    """
     x, g1, gd1 = sample_1
     y, g2, gd2 = sample_2
     dx, dg1, dgd1 = direction_1

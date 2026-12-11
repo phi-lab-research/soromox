@@ -46,7 +46,27 @@ def _row_offsets(widths: Array) -> Array:
 
 def _monomial_slots(X: Array, max_dof: int) -> tuple[Array, Array]:
     # Recurrence avoids zero times a negative power in higher derivatives at X=0.
+    """Monomial values and abscissa derivatives through the padded order.
+
+    Args:
+        X: Normalized reference-link abscissa.
+        max_dof: Static padded number of basis columns.
+
+    Returns:
+        Monomial values and abscissa derivatives through the padded order.
+    """
+
     def step(carry, _):
+        """Evaluate step.
+
+        Args:
+            carry: Current scan state, including the accumulated pose or polynomial
+                values.
+            _: Unused scan input or conditional-branch operand.
+
+        Returns:
+            Updated polynomial value/derivative state and its emitted values.
+        """
         value, derivative = carry
         return (value * X, derivative * X + value), carry
 
@@ -63,6 +83,17 @@ def _monomial_slots(X: Array, max_dof: int) -> tuple[Array, Array]:
 def _polynomial_slots(
     X: Array, max_dof: int, family: str, *, unroll: bool = False
 ) -> tuple[Array, Array]:
+    """Polynomial values and abscissa derivatives for the requested family.
+
+    Args:
+        X: Normalized reference-link abscissa.
+        max_dof: Static padded number of basis columns.
+        family: Fixed basis family name.
+        unroll: Whether to unroll the polynomial recurrence at compilation.
+
+    Returns:
+        Polynomial values and abscissa derivatives for the requested family.
+    """
     z = 2 * X - 1
     slots = jnp.arange(max_dof, dtype=jnp.int32)
 

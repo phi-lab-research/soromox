@@ -864,6 +864,14 @@ def _left_jacobian_rate_action(omega: Array, rate: Array, eps: float) -> Array:
     polynomial directly on ``rate``. The first power's derivative vanishes
     because ``ad(rate) @ rate = 0``. Coefficients use the same stable series
     and threshold as the full left Jacobian, including at zero rotation.
+
+    Args:
+        omega: Integrated angular-first twist, shape ``(6,)``.
+        rate: Time derivative of the integrated twist, shape ``(6,)``.
+        eps: Small-angle threshold for stable Lie-group evaluation.
+
+    Returns:
+        Contracted tangent-map rate ``D J_l(omega)[rate] @ rate``, shape ``(6,)``.
     """
     angle_sq = jnp.dot(omega[:3], omega[:3])
     angle_sq_rate = 2 * jnp.dot(omega[:3], rate[:3])

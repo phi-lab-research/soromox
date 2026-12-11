@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import fields, replace
-from typing import TYPE_CHECKING, ClassVar, Self
+from typing import ClassVar, Self
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -23,6 +23,10 @@ from soromox.systems.components import (
     TransverseShearRodModel,
     spatial_inertia,
 )
+from soromox.systems.components.cross_sections import (
+    evaluate_section_dimensions,
+)
+from soromox.systems.gvs.primitives import Joint
 from soromox.systems.gvs.strain_parameterization import (
     FixedBasisStrainParameterization,
     StrainParameterization,
@@ -31,6 +35,7 @@ from soromox.systems.gvs.strain_parameterization._layout import (
     coordinate_order,
     parameterization_layout,
 )
+from soromox.systems.gvs.structures import GVSStructure
 from soromox.systems.params import (
     BaseSoftRobotParams,
     BaseSystemParams,
@@ -38,8 +43,8 @@ from soromox.systems.params import (
     _contains_tracer,
 )
 
-if TYPE_CHECKING:
-    from soromox.systems.gvs.structures import GVSStructure
+from . import _helicoidal_reduction
+from ._material import projected_matrices
 
 __all__ = [
     "GVSParams",
@@ -52,7 +57,7 @@ __all__ = [
 
 
 class _PackedGVSParams(BaseSoftRobotParams):
-    """Derived batched parameters for the existing linear execution layout.
+    """Derived batched parameters for the cached fixed-basis execution layout.
 
     Attributes:
         link: Batched continuum-link parameters. Link stiffness and damping use
@@ -98,7 +103,11 @@ class _PackedGVSParams(BaseSoftRobotParams):
             raise ValueError(f"gravity must have shape (3,), got {gravity.shape}.")
 
     def validate_values(self) -> None:
-        """Validate eager GVS component values."""
+        """Validate eager GVS component values.
+
+        Returns:
+            None. Raises an exception if eager physical values violate their domains.
+        """
         self.link.validate_values()
         self.joint.validate_values()
 
@@ -119,8 +128,6 @@ class _PackedGVSParams(BaseSoftRobotParams):
                 padded matrix, cross-section coefficient array, basis DOF, or
                 quadrature setting is structurally inconsistent.
         """
-        from soromox.systems.gvs.primitives import Joint
-        from soromox.systems.gvs.structures import GVSStructure
 
         if not isinstance(structure, GVSStructure):
             raise TypeError("structure must be a GVSStructure instance.")
@@ -191,9 +198,6 @@ class _PackedGVSParams(BaseSoftRobotParams):
             None. Raises ValueError for nonpositive active dimensions or
             hollow profiles without a positive cavity at either endpoint.
         """
-        from soromox.systems.components.cross_sections import (
-            evaluate_section_dimensions,
-        )
 
         coefficients = np.asarray(self.link.cross_section.coefficients)
         for index, segment in enumerate(structure.segments):
@@ -226,20 +230,51 @@ class GVSJointParams(BaseSystemParams):
     damping: Array
 
     def __check_init__(self) -> None:
+        """Normalize parameter leaves and validate the resulting component.
+
+        Returns:
+            None. Normalizes numeric leaves and validates the resulting parameters.
+        """
         for name in ("stiffness", "damping"):
             object.__setattr__(self, name, jnp.asarray(getattr(self, name)))
         self.validate_for_update()
 
     def _normalize_replacement(self, name: str, value: object) -> object:
+        """Normalize a replacement parameter leaf.
+
+        Args:
+            name: Parameter field name.
+            value: Replacement value to normalize before validation.
+
+        Returns:
+            Normalized replacement value suitable for the parameter PyTree.
+        """
         return jnp.asarray(value)
 
     def _as_batch(self) -> JointParams:
+        """Single-row batched parameter adapter for the shared validation and execution
+        layout.
+
+        Returns:
+            Single-row batched parameter adapter for the shared validation and execution
+            layout.
+        """
         return JointParams(self.stiffness[None], self.damping[None])
 
     def validate_structure(self) -> None:
+        """Validate static shapes and coordinate-layout constraints.
+
+        Returns:
+            None. Raises an exception if parameter shapes or static choices are invalid.
+        """
         self._as_batch().validate_structure()
 
     def validate_values(self) -> None:
+        """Validate physical values on eager arrays.
+
+        Returns:
+            None. Raises an exception if eager physical values violate their domains.
+        """
         self._as_batch().validate_values()
 
 
@@ -249,7 +284,7 @@ class GVSLinkParams(BaseSystemParams):
     Length and density are scalars; reference strain has shape ``(6,)`` and
     cross-section coefficients have shape ``(coefficient_count,)``. ``material``
     stores physical elastic and viscous properties. Material-backed links leave
-    ``stiffness`` and ``damping`` unset; constant matrices for linear fields are
+    ``stiffness`` and ``damping`` unset; constant matrices for fixed-basis fields are
     derived during preparation. Legacy linear links may instead retain explicit
     generalized matrices of shape ``(link_dof, link_dof)`` in public order.
 
@@ -270,6 +305,11 @@ class GVSLinkParams(BaseSystemParams):
     tip_inertia: Array | None = None
 
     def __check_init__(self) -> None:
+        """Normalize parameter leaves and validate the resulting component.
+
+        Returns:
+            None. Normalizes numeric leaves and validates the resulting parameters.
+        """
         for item in fields(self):
             value = getattr(self, item.name)
             if value is not None and item.name != "material":
@@ -277,9 +317,25 @@ class GVSLinkParams(BaseSystemParams):
         self.validate_for_update()
 
     def _normalize_replacement(self, name: str, value: object) -> object:
+        """Normalize a replacement parameter leaf.
+
+        Args:
+            name: Parameter field name.
+            value: Replacement value to normalize before validation.
+
+        Returns:
+            Normalized replacement value suitable for the parameter PyTree.
+        """
         return value if name == "material" or value is None else jnp.asarray(value)
 
     def _as_batch(self) -> ContinuumLinkParams:
+        """Single-row batched parameter adapter for the shared validation and execution
+        layout.
+
+        Returns:
+            Single-row batched parameter adapter for the shared validation and execution
+            layout.
+        """
         values = {
             item.name: None
             if getattr(self, item.name) is None
@@ -300,6 +356,11 @@ class GVSLinkParams(BaseSystemParams):
         )
 
     def validate_structure(self) -> None:
+        """Validate static shapes and coordinate-layout constraints.
+
+        Returns:
+            None. Raises an exception if parameter shapes or static choices are invalid.
+        """
         if self.material is not None:
             if not isinstance(
                 self.material, (IsotropicMaterial, SectionalLinearMaterial)
@@ -317,6 +378,11 @@ class GVSLinkParams(BaseSystemParams):
             raise ValueError("reference_strain must have shape (6,).")
 
     def validate_values(self) -> None:
+        """Validate physical values on eager arrays.
+
+        Returns:
+            None. Raises an exception if eager physical values violate their domains.
+        """
         self._as_batch().validate_values()
         if self.material is not None:
             self.material.validate_values()
@@ -330,9 +396,19 @@ class GVSSegmentParams(BaseSystemParams):
     strain_parameterization: StrainParameterization
 
     def __check_init__(self) -> None:
+        """Normalize parameter leaves and validate the resulting component.
+
+        Returns:
+            None. Normalizes numeric leaves and validates the resulting parameters.
+        """
         self.validate_for_update()
 
     def validate_structure(self) -> None:
+        """Validate static shapes and coordinate-layout constraints.
+
+        Returns:
+            None. Raises an exception if parameter shapes or static choices are invalid.
+        """
         if not isinstance(self.joint, GVSJointParams) or not isinstance(
             self.link, GVSLinkParams
         ):
@@ -360,6 +436,11 @@ class GVSSegmentParams(BaseSystemParams):
             raise ValueError(f"link matrices must have shape ({n}, {n}).")
 
     def validate_values(self) -> None:
+        """Validate physical values on eager arrays.
+
+        Returns:
+            None. Raises an exception if eager physical values violate their domains.
+        """
         self.joint.validate_values()
         self.link.validate_values()
 
@@ -378,10 +459,20 @@ class GVSParams(BaseSoftRobotParams):
     _max_dof: int | None = eqx.field(static=True, default=None, kw_only=True)
 
     def __check_init__(self) -> None:
+        """Normalize parameter leaves and validate the resulting component.
+
+        Returns:
+            None. Normalizes numeric leaves and validates the resulting parameters.
+        """
         object.__setattr__(self, "segments", tuple(self.segments))
         self.validate_for_update()
 
     def validate_structure(self) -> None:
+        """Validate static shapes and coordinate-layout constraints.
+
+        Returns:
+            None. Raises an exception if parameter shapes or static choices are invalid.
+        """
         if not self.segments:
             raise ValueError("GVS requires at least one segment.")
         for segment in self.segments:
@@ -392,13 +483,26 @@ class GVSParams(BaseSoftRobotParams):
             raise ValueError("gravity must have shape (3,).")
 
     def validate_values(self) -> None:
+        """Validate physical values on eager arrays.
+
+        Returns:
+            None. Raises an exception if eager physical values violate their domains.
+        """
         for segment in self.segments:
             segment.validate_values()
 
     def validate_structure_compatibility(self, structure: GVSStructure) -> None:
+        """Evaluate validate structure compatibility.
+
+        Args:
+            structure: Static model structure against which the parameters are resolved
+                or validated.
+
+        Returns:
+            None. Raises an exception if parameters change the static model layout.
+        """
         if len(self.segments) != len(structure.segments):
             raise ValueError("params must contain one entry per segment.")
-        from soromox.systems.gvs.primitives import Joint
 
         for segment, layout in zip(self.segments, structure.segments, strict=True):
             field = segment.strain_parameterization
@@ -443,6 +547,16 @@ class GVSParams(BaseSoftRobotParams):
         self._pack(structure).validate_structure_compatibility(structure)
 
     def validate_value_compatibility(self, structure: GVSStructure) -> None:
+        """Evaluate validate value compatibility.
+
+        Args:
+            structure: Static model structure against which the parameters are resolved
+                or validated.
+
+        Returns:
+            None. Raises an exception if physical values are incompatible with the model
+            structure.
+        """
         self._pack(structure).validate_value_compatibility(structure)
         for segment, layout in zip(self.segments, structure.segments, strict=True):
             material = segment.link.material
@@ -458,7 +572,16 @@ class GVSParams(BaseSoftRobotParams):
                 )
 
     def _pack(self, structure: GVSStructure | None = None) -> _PackedGVSParams:
-        """Build the derived batched layout using differentiable array operations."""
+        """Build the derived batched layout using differentiable array operations.
+
+        Args:
+            structure: Static model structure against which the parameters are resolved
+                or validated.
+
+        Returns:
+            Derived padded parameters in execution order; canonical segment parameters
+            remain authoritative.
+        """
         required = max(
             max(s.joint.stiffness.shape[0], s.strain_parameterization.num_coordinates)
             for s in self.segments
@@ -476,7 +599,6 @@ class GVSParams(BaseSoftRobotParams):
                     raise ValueError(
                         "Material-backed parameters require structure; use params.segments[i].link."
                     )
-                from ._constitutive import projected_matrices
 
                 material_matrices[index] = projected_matrices(
                     segment,
@@ -485,6 +607,16 @@ class GVSParams(BaseSoftRobotParams):
                 )
 
         def matrices(owner: str, name: str) -> Array:
+            """Stacked, permuted, and padded matrices for the requested component field.
+
+            Args:
+                owner: Component owner, either ``"link"`` or ``"joint"``.
+                name: Parameter field name.
+
+            Returns:
+                Stacked, permuted, and padded matrices for the requested component
+                field.
+            """
             result = []
             for index, segment in enumerate(self.segments):
                 matrix = (
@@ -506,6 +638,16 @@ class GVSParams(BaseSoftRobotParams):
         coefficient_count = max(link.cross_section_coefficients.size for link in links)
 
         def optional_inertias(name: str) -> Array | None:
+            """Stacked optional inertias with zero placeholders, or None if absent
+            everywhere.
+
+            Args:
+                name: Parameter field name.
+
+            Returns:
+                Stacked optional inertias with zero placeholders, or None if absent
+                everywhere.
+            """
             values = [getattr(link, name) for link in links]
             present = [value for value in values if value is not None]
             if not present:
@@ -577,6 +719,19 @@ class GVSParams(BaseSoftRobotParams):
         joint_dofs: tuple[int, ...],
         coefficient_counts: tuple[int, ...],
     ) -> GVSParams:
+        """Segment-grouped parameters reconstructed from the compatibility representation.
+
+        Args:
+            packed: Derived batched link and joint parameters in execution order.
+            parameterizations: Child strain parameterizations, concatenated in the
+                supplied coordinate order.
+            joint_dofs: Active joint coordinate count for each segment.
+            coefficient_counts: Number of active section-profile coefficients per link.
+
+        Returns:
+            Segment-grouped parameters reconstructed from the compatibility
+            representation.
+        """
         segments = []
         for i, (field, joint_dof, count) in enumerate(
             zip(parameterizations, joint_dofs, coefficient_counts, strict=True)
@@ -620,16 +775,32 @@ class GVSParams(BaseSoftRobotParams):
 
     @property
     def link(self) -> ContinuumLinkParams:
-        """Computed compatibility view; prefer ``segments[i].link``."""
+        """Computed compatibility view; prefer ``segments[i].link``.
+
+        Returns:
+            Derived batched link parameters; updates should target the canonical
+            segments.
+        """
         return self._pack().link
 
     @property
     def joint(self) -> JointParams:
-        """Computed compatibility view; prefer ``segments[i].joint``."""
+        """Computed compatibility view; prefer ``segments[i].joint``.
+
+        Returns:
+            Derived batched joint parameters in execution order.
+        """
         return self._pack().joint
 
     def replace(self, **updates: object) -> GVSParams:
-        """Replace grouped parameters, or adapt legacy batched link/joint updates."""
+        """Replace grouped parameters, or adapt legacy batched link/joint updates.
+
+        Args:
+            updates: Named replacements for the selected parameter component.
+
+        Returns:
+            Validated parameter copy containing the requested replacements.
+        """
         if not ({"link", "joint"} & updates.keys()):
             return super().replace(**updates)
         if "segments" in updates:
@@ -1218,10 +1389,12 @@ class HelicoidalHelixParams(BaseSystemParams):
         use it when choosing the segment's strain basis. Inadmissible residual
         shear constrains both shear strains. An inadmissible bending, torsion,
         or extension fit raises ``ValueError``.
-        """
-        from soromox.systems.gvs._helicoidal_reduction import reduce_helix
+        Returns:
+            Reduced backbone material parameters fitted to the reference helix.
 
-        return reduce_helix(self).backbone
+        """
+
+        return _helicoidal_reduction.reduce_helix(self).backbone
 
     def reduction_diagnostics(self) -> dict[str, Array | float]:
         """Run the reduction and return diagnostics for inspecting the fit.
@@ -1236,9 +1409,8 @@ class HelicoidalHelixParams(BaseSystemParams):
             shear. ``relative_asymmetry`` is the relative antisymmetric norm
             before symmetrization, measuring numerical solve accuracy.
         """
-        from soromox.systems.gvs._helicoidal_reduction import reduce_helix
 
-        result = reduce_helix(self)
+        result = _helicoidal_reduction.reduce_helix(self)
         return {
             "tip_compliance": result.tip_compliance,
             "shear_compliance_residual": result.shear_compliance_residual,

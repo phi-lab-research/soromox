@@ -50,6 +50,7 @@ from soromox.systems.components.inertia import (
     spatial_mass_action,
     weighted_inertias,
 )
+from soromox.systems.components.materials import sectional_material_operators
 from soromox.systems.pcs import _derivatives, _spatial
 from soromox.systems.pcs.kinematics import constant_strain_segment_kinematics
 from soromox.systems.pcs.params import PCSParams
@@ -180,7 +181,8 @@ class PCS(SoftRobot):
 
         Args:
             links: Non-empty sequence of constant, circular link
-                specifications. Each reference strain must have shape ``(6,)``.
+                specifications. Physical ``material`` laws are projected once into
+                constant matrices. Each reference strain must have shape ``(6,)``.
             gravity: Optional world-frame gravity vector with shape ``(3,)``.
 
         Returns:
@@ -196,13 +198,9 @@ class PCS(SoftRobot):
             raise ValueError("PCS requires at least one link.")
         specs = tuple(links)
         for index, spec in enumerate(specs):
-            if spec.material is not None:
-                raise ValueError(
-                    "LinkSpec.material currently requires GVS; use legacy moduli for PCS."
-                )
             if spec.hollow:
                 raise ValueError("Hollow LinkSpec sections require GVS.")
-            if spec.constitutive_law != RodConstitutiveLaw():
+            if spec.material is None and spec.constitutive_law != RodConstitutiveLaw():
                 raise ValueError(
                     "Non-default rod constitutive laws currently require GVS."
                 )
@@ -260,6 +258,17 @@ class PCS(SoftRobot):
         stiffness_items = []
         damping_items = []
         for index, spec in enumerate(specs):
+            if spec.material is not None:
+                elastic, viscous = sectional_material_operators(
+                    spec.material,
+                    spec.cross_section_geometry,
+                    jnp.asarray(spec.cross_section_coefficients),
+                    None,
+                    spec.constitutive_law,
+                )
+                stiffness_items.append(spec.length * elastic)
+                damping_items.append(spec.length * viscous)
+                continue
             if spec.stiffness is not None:
                 stiffness = jnp.asarray(spec.stiffness)
                 if stiffness.shape != (6, 6):
@@ -354,6 +363,8 @@ class PCS(SoftRobot):
         """Initialize a spatial PCS model from typed parameters.
 
         Args:
+            base_pose: Fixed base pose as translation and orientation; omitted for a floating base.
+            floating_base: Whether base pose and velocity are included in the runtime state.
             params: Canonical dynamic link, gravity, and base-pose parameters.
             structure: Optional static quadrature, active-strain, and
                 rotational-scaling configuration.
@@ -383,6 +394,9 @@ class PCS(SoftRobot):
                 component has an invalid type.
             ValueError: If parameter shapes or values, the structure, or an
                 attached component are invalid.
+
+        Returns:
+            None. Initializes the instance and validates its static layout.
         """
         if not isinstance(params, PCSParams):
             raise TypeError("params must be a PCSParams instance.")
@@ -3698,6 +3712,8 @@ class PCS(SoftRobot):
         quantities, such as gravity, without constructing absolute poses.
 
         Args:
+            jacobian_initial: Initial body Jacobian supplied by the proximal chain.
+            jacobian_dot_velocity_initial: Initial contracted body-Jacobian rate from the proximal chain.
             xi: Segment strains with shape ``(self.num_segments, 6)``.
             xid: Segment strain rates with shape ``(self.num_segments, 6)``.
             prepared_adjoint_powers: Prepared constant-strain operators for
@@ -3825,6 +3841,7 @@ class PCS(SoftRobot):
         Return weights, poses, active Jacobians, and derivative information.
 
         Args:
+            include_tip: Whether to retain endpoint samples for attached tip inertias.
             q: Active generalized coordinates, shape ``(self.num_internal_dofs,)``.
             qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
             convective_only_jd: If true, return ``Jd @ qd`` directly instead

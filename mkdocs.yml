@@ -62,7 +62,6 @@ nav:
   - User Guide:
     - Quick Start: user-guide/quick-start.md
     - Parameters and Optimization: user-guide/parameters-and-optimization.md
-    - GVS Strain Parameterizations: user-guide/gvs-strain-parameterizations.md
     - Floating-base Systems: user-guide/floating-base-systems.md
     - Execution Devices and Backends: user-guide/execution-devices-and-backends.md
     - Examples: user-guide/examples.md
@@ -126,7 +125,6 @@ nav:
     - Contributing: development/contributing.md
     - Extending SoRoMoX: development/extending.md
     - System Benchmarking: development/benchmarking.md
-    - GVS Correctness Validation: development/gvs-correctness-validation.md
     - Changelog: development/changelog.md
   - Authors & Maintainers: authors.md
 

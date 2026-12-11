@@ -4,69 +4,22 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
-from soromox.systems.components.materials import (
-    IsotropicMaterial,
-    SectionalLinearMaterial,
-)
-from soromox.utils.integration import gauss_quadrature
+from soromox.execution.warp.loader import load_material_evaluator
 
 from . import _kinematics, _sampling
+from ._material import sectional_operators
 from .strain_parameterization import FixedBasisStrainParameterization
 
 
-def sectional_operators(link, layout, points):
-    """Physical elastic/viscous operators at normalized reference abscissae."""
-    material = link.material
-    if isinstance(material, SectionalLinearMaterial):
-        return (
-            jnp.broadcast_to(material.elastic, (points.size, 6, 6)),
-            jnp.broadcast_to(material.viscous, (points.size, 6, 6)),
-        )
-    if not isinstance(material, IsotropicMaterial):
-        raise ValueError("General strain mechanics requires a sectional material.")
-    from .construction import section_dimensions_at_points
-
-    outer, inner = section_dimensions_at_points(
-        link.cross_section_coefficients, layout, points
-    )
-    shear = material._resolved_shear_modulus()
-    poisson = material.young_modulus / (2 * shear) - 1
-    young, shear_diagonal, damping = layout.constitutive_law.material_diagonals(
-        layout.cross_section_geometry, outer, inner, poisson_ratio=poisson
-    )
-    elastic = material.young_modulus * young + shear * shear_diagonal
-    viscous = (
-        0.0
-        if material.material_damping_coefficient is None
-        else material.material_damping_coefficient
-    ) * damping
-    return jax.vmap(jnp.diag)(elastic), jax.vmap(jnp.diag)(viscous)
-
-
-@eqx.filter_jit
-def projected_matrices(segment, layout, scale_angular):
-    """Prepare constant matrices only where the field is structurally linear."""
-    field = segment.strain_parameterization
-    if type(field) is not FixedBasisStrainParameterization:
-        zero = jnp.zeros(
-            (field.num_coordinates, field.num_coordinates),
-            dtype=segment.link.length.dtype,
-        )
-        return zero, zero
-    points, weights, _ = gauss_quadrature(layout.num_gauss_points)
-    basis = jax.vmap(field.basis)(points)
-    if scale_angular:
-        basis = basis.at[:, :3, :].divide(segment.link.length)
-    operators = sectional_operators(segment.link, layout.link, points)
-    return tuple(
-        segment.link.length
-        * jnp.einsum("p,pai,pab,pbj->ij", weights, basis, operator, basis)
-        for operator in operators
-    )
-
-
 def uses_warp_material(model):
-    """Whether ordinary material evaluation uses the native Warp executor."""
+    """Whether ordinary material evaluation uses the native Warp executor.
+
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+
+    Returns:
+        True when ordinary material values should execute through native Warp.
+    """
     return model._supports_warp_strain and (
         model.backend == "warp"
         or (model.backend == "auto" and jax.default_backend() == "gpu")
@@ -75,17 +28,21 @@ def uses_warp_material(model):
 
 @eqx.filter_custom_jvp
 def material_response(model, q, *, kind):
-    """Dispatch physical material integration; transformations use the JAX reference."""
-    if uses_warp_material(model):
-        from soromox.execution.warp.gvs.material import (
-            GVSMaterialOperands,
-            execute_material_response,
-        )
+    """Dispatch physical material integration; transformations use the JAX reference.
 
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+        q: Configuration coordinates in the ordering expected by this operation.
+        kind: Requested material response or native strain-family tag, as specified by
+            the caller.
+
+    Returns:
+        Selected intrinsic energy scalar, elastic-force vector, or generalized damping
+        matrix.
+    """
+    if uses_warp_material(model):
         _, internal = model.split_configuration(q)
-        values = execute_material_response(
-            GVSMaterialOperands.from_model(model), internal[None]
-        )
+        values = load_material_evaluator()(model, internal[None])
         if kind == "energy":
             return values[0][0]
         if kind == "force":
@@ -99,6 +56,17 @@ def material_response(model, q, *, kind):
 
 @material_response.def_jvp
 def _material_response_jvp(primals, tangents, *, kind):
+    """Material response and its directional derivative, with matching shapes.
+
+    Args:
+        primals: Primal arguments in the decorated function signature order.
+        tangents: Corresponding tangent arguments; ``None`` denotes an inactive input.
+        kind: Requested material response or native strain-family tag, as specified by
+            the caller.
+
+    Returns:
+        Material response and its directional derivative, with matching shapes.
+    """
     return eqx.filter_jvp(
         lambda model, q: _material_response_jax(model, q, kind=kind), primals, tangents
     )
@@ -110,6 +78,17 @@ def _material_response_jax(model, q, *, kind, qd=None):
     ``kind="passive"`` projects elastic and viscous stress together, using
     ``qd`` without constructing a generalized damping matrix. Attachments
     are handled by the host model.
+
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+        q: Configuration coordinates in the ordering expected by this operation.
+        kind: Requested material response or native strain-family tag, as specified by
+            the caller.
+        qd: Generalized velocities corresponding to the configuration.
+
+    Returns:
+        Selected intrinsic energy, elastic force, damping matrix, or combined passive
+        effort.
     """
     blocks = []
     energy = jnp.zeros((), dtype=q.dtype)
@@ -208,7 +187,19 @@ def _material_response_jax(model, q, *, kind, qd=None):
 
 
 def force_jacobians(model, q, qd, *, damping_only=False):
-    """Intrinsic material tangents, including changing virtual-work projection."""
+    """Intrinsic material tangents, including changing virtual-work projection.
+
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+        q: Configuration coordinates in the ordering expected by this operation.
+        qd: Generalized velocities corresponding to the configuration.
+        damping_only: Whether to omit the elastic contribution and differentiate viscous
+            effort only.
+
+    Returns:
+        Jacobians of intrinsic passive effort with respect to configuration and
+        velocity.
+    """
     q_blocks, v_blocks = [], []
     _, internal_velocity = model.split_velocity(qd)
     for i, (q_joint, q_link, offset) in enumerate(
@@ -251,7 +242,35 @@ def force_jacobians(model, q, qd, *, damping_only=False):
             velocity=velocity,
             scale=scale,
         ):
+            """Differentiate the work-conjugate effort at one material station.
+
+            Args:
+                s: Backbone abscissa at which to evaluate the requested quantity.
+                sigma: Physical sectional elastic matrix, shape ``(6, 6)``.
+                upsilon: Physical sectional viscous matrix, shape ``(6, 6)``.
+                field: Strain parameterization with static coordinate layout and numeric
+                    leaves.
+                link: Physical link parameters including reference strain, section, and
+                    material.
+                q_link: Active link coordinates in public parameterization order, shape
+                    ``(n,)``.
+                velocity: Local spatial or coordinate velocity used in the contraction.
+                scale: Angular strain scale for this link.
+
+            Returns:
+                Coordinate and velocity effort derivatives at one quadrature station.
+            """
+
             def direction(dq):
+                """Evaluate one coordinate direction of the station effort.
+
+                Args:
+                    dq: Configuration direction with the same shape as ``q``.
+
+                Returns:
+                    One coordinate-effort derivative column and the local damping
+                    matrix.
+                """
                 value, change = _sampling.strain_motion_jvp(
                     field,
                     link.reference_strain,

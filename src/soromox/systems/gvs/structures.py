@@ -112,7 +112,11 @@ class GVSSegmentStructure(eqx.Module):
 
     @property
     def link_dof(self) -> int:
-        """Active coordinate width, independent of a linear basis representation."""
+        """Active coordinate width, independent of a linear basis representation.
+
+        Returns:
+            Number of active strain coordinates for this segment.
+        """
         if self.basis is None:
             if self.num_link_coordinates is None or self.num_link_coordinates < 0:
                 raise ValueError(

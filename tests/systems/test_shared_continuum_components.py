@@ -9,11 +9,13 @@ from soromox.systems import (
     CrossSectionGeometry,
     GVSSegment,
     GVSStructure,
+    IsotropicMaterial,
     IsotropicMaterialParams,
     JointSpec,
     LinearProfile,
     LinkSpec,
     PlanarPCS,
+    SectionalLinearMaterial,
     StrainBasisSpec,
     shear_modulus_from_poisson_ratio,
 )
@@ -683,3 +685,72 @@ def test_log_material_optax_loop_reduces_loss() -> None:
         log_material = optax.apply_updates(log_material, updates)
     assert jnp.isfinite(loss(log_material))
     assert loss(log_material) < initial
+
+
+@pytest.mark.parametrize("system", [PCS, PlanarPCS])
+@pytest.mark.parametrize("sectional", [False, True])
+def test_shared_material_spec_projects_constant_strain(system, sectional):
+    """Physical laws agree with independent constant-strain projections."""
+    length, radius, young, shear, eta = 0.2, 0.012, 1e6, 3.4e5, 1e4
+    planar = system is PlanarPCS
+    indices = jnp.array([2, 3, 4]) if planar else jnp.arange(6)
+    if sectional:
+        factor = jnp.arange(36, dtype=float).reshape(6, 6) / 100 + jnp.eye(6)
+        elastic = factor @ factor.T
+        viscous = 0.02 * elastic
+        material = SectionalLinearMaterial(elastic=elastic, viscous=viscous)
+    else:
+        area, moment = jnp.pi * radius**2, jnp.pi * radius**4 / 4
+        elastic = jnp.diag(
+            jnp.array(
+                [
+                    2 * shear * moment,
+                    young * moment,
+                    young * moment,
+                    young * area,
+                    shear * area,
+                    shear * area,
+                ]
+            )
+        )
+        viscous = eta * jnp.diag(
+            jnp.array(
+                [
+                    2 * moment,
+                    3 * moment,
+                    3 * moment,
+                    3 * area,
+                    area,
+                    area,
+                ]
+            )
+        )
+        material = IsotropicMaterial(
+            young_modulus=young, shear_modulus=shear, material_damping_coefficient=eta
+        )
+    kwargs = {
+        "length": length,
+        "radius": radius,
+        "density": 1000.0,
+        "reference_strain": [0.0, 1.0, 0.0] if planar else REFERENCE,
+    }
+    params = system.params_from_links([LinkSpec.circular(**kwargs, material=material)])
+    expected_k = length * elastic[indices[:, None], indices[None, :]]
+    expected_d = length * viscous[indices[:, None], indices[None, :]]
+    assert_allclose(params.link.stiffness[0], expected_k, rtol=1e-12)
+    assert_allclose(params.link.damping[0], expected_d, rtol=1e-12)
+
+    def projected(scale):
+        changed = (
+            material.replace(elastic=scale * material.elastic)
+            if sectional
+            else material.replace(
+                young_modulus=scale * material.young_modulus,
+                shear_modulus=scale * material.shear_modulus,
+            )
+        )
+        return system.params_from_links(
+            [LinkSpec.circular(**kwargs, material=changed)]
+        ).link.stiffness[0]
+
+    assert_allclose(jax.jacfwd(projected)(jnp.array(1.0)), expected_k, rtol=1e-12)

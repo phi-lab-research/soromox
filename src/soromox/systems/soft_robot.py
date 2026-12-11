@@ -285,6 +285,9 @@ class SoftRobot(DynamicalSystem):
                 See ``with_inertia_solver`` for device/backend routing and
                 derivative behavior.
             **kwargs: Additional keyword arguments (unused, kept for API compatibility).
+
+        Returns:
+            None. Initializes the instance and validates its static layout.
         """
         # Note: We don't call super().__init__() here because Equinox modules
         # work like dataclasses - fields are set directly rather than through

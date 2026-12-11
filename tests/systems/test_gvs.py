@@ -4680,3 +4680,39 @@ def test_floating_parameterized_momentum_and_energy_convergence():
     assert onp.all(errors[1] < onp.maximum(0.4 * errors[0], 2e-12))
     assert_allclose(invariants(state), expected, rtol=2e-5, atol=2e-8)
     jax.clear_caches()
+
+
+@pytest.mark.parametrize("configuration_dependent", [False, True])
+@pytest.mark.parametrize("floating", [False, True])
+def test_explicit_inertia_assembly_matches_inverse_dynamics(
+    configuration_dependent, floating
+):
+    """Both user-selected assemblies satisfy the same independent force balance."""
+    from soromox.systems.gvs import _dynamics
+
+    model = _mechanics_model(
+        nonlinear=configuration_dependent, floating=floating, full=True
+    )
+    q, qd = _mechanics_state(model)
+    qdd = jnp.linspace(-0.02, 0.04, model.num_velocities)
+    expected = _dynamics.inverse_dynamics(model, q, qd, qdd)
+    results = []
+    for assembly in ("auto", "recursive", "projection"):
+        selected = GVS(
+            model.params,
+            model.structure,
+            backend="jax",
+            floating_base=floating,
+            base_pose=None if floating else model.fixed_base_pose,
+            backend_params=GVSBackendParams(
+                warp_block_dim=64, jax_inertia_assembly=assembly
+            ),
+        )
+        terms = _dynamics.assemble_dynamics_terms(selected, q, qd)
+        assert_allclose(
+            terms[0] @ qdd + terms[1] + terms[2], expected, rtol=2e-10, atol=2e-11
+        )
+        results.append(terms)
+    for terms in results[1:]:
+        for actual, reference in zip(terms, results[0], strict=True):
+            assert_allclose(actual, reference, rtol=2e-10, atol=2e-11)

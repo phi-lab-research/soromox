@@ -18,6 +18,7 @@ from soromox.systems import (
     SoftRobot,
 )
 from tools.benchmarks._benchmark_common import (
+    GVS_STRAIN_SYSTEMS,
     _gvs_segment,
     _pcs_factory,
     build_system_with_gauss_points,
@@ -33,6 +34,7 @@ SYSTEMS = (
     "pcs",
     "isupport",
     "gvs",
+    *GVS_STRAIN_SYSTEMS,
     "helicoidal",
 )
 FIXED_SIZE_SYSTEMS = frozenset({"mckibben_umarm", "planar_hsa"})
@@ -56,7 +58,7 @@ def build_system(
     Raises:
         ValueError: If the system name or quadrature count is unsupported.
     """
-    if floating_base and name not in ("pcs", "gvs"):
+    if floating_base and name not in ("pcs", "gvs", *GVS_STRAIN_SYSTEMS):
         raise ValueError("Floating-base benchmarks currently support PCS and GVS")
     registry = get_system_registry()
     if name in registry:

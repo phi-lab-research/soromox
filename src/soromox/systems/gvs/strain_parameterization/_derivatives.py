@@ -9,11 +9,11 @@ import jax
 import jax.numpy as jnp
 
 from .composition import SumStrainParameterization
-from .fixed_basis import COMPONENTS, FixedBasisStrainParameterization
-from .nonlinear import (
+from .configuration_dependent import (
     GaussianPulseStrainParameterization,
     SigmoidStrainParameterization,
 )
+from .fixed_basis import COMPONENTS, FixedBasisStrainParameterization
 
 
 def increment_kinematics(field, s, q, qd):
@@ -22,6 +22,16 @@ def increment_kinematics(field, s, q, qd):
     Built-in fields use explicit expressions; no Jacobian-rate matrix or Hessian
     is constructed. Custom fields retain the local AD fallback. All expressions
     remain differentiable with respect to coordinates and field parameters.
+
+    Args:
+        field: Strain parameterization with static coordinate layout and numeric leaves.
+        s: Normalized reference-link abscissa in ``[0, 1]``.
+        q: Active link coordinates, shape ``(num_coordinates,)``.
+        qd: Active link coordinate rates, shape ``(num_coordinates,)``.
+
+    Returns:
+        Increment ``(6,)``, coordinate Jacobian ``(6, n)``, velocity ``(6,)``, and
+        contracted acceleration bias ``(6,)``.
     """
     if type(field) is FixedBasisStrainParameterization:
         basis = field.basis(s)
@@ -70,7 +80,16 @@ def increment_kinematics(field, s, q, qd):
 
 
 def _shape_profile(field, z):
-    """Scalar profile and its first three derivatives for the built-in shapes."""
+    """Scalar profile and its first three derivatives for the built-in shapes.
+
+    Args:
+        field: Strain parameterization with static coordinate layout and numeric leaves.
+        z: Dimensionless argument of the scalar shape profile.
+
+    Returns:
+        Scalar profile and its first three derivatives with respect to the dimensionless
+        argument.
+    """
     if type(field) is SigmoidStrainParameterization:
         f = jax.nn.sigmoid(-z)
         return (
@@ -84,7 +103,19 @@ def _shape_profile(field, z):
 
 
 def increment_jvp(field, s, q, ds, dq, dfield=None):
-    """Value-only action; avoids preparing a strain Jacobian or motion result."""
+    """Value-only action; avoids preparing a strain Jacobian or motion result.
+
+    Args:
+        field: Strain parameterization with static coordinate layout and numeric leaves.
+        s: Normalized reference-link abscissa in ``[0, 1]``.
+        q: Active link coordinates, shape ``(num_coordinates,)``.
+        ds: Direction in normalized link abscissa.
+        dq: Configuration direction with the same shape as ``q``.
+        dfield: Optional PyTree direction in the parameterization numeric leaves.
+
+    Returns:
+        Six-component strain increment and its directional derivative.
+    """
     if type(field) is FixedBasisStrainParameterization:
         basis, direction = jax.jvp(field.basis, (s,), (ds,))
         return basis @ q, direction @ q + basis @ dq
@@ -135,6 +166,20 @@ def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
     normalized abscissa direction; ``dfield`` is an optional numeric PyTree
     direction. Built-in fields have static metadata only. Custom fields use AD
     locally, including their numeric parameter leaves.
+
+    Args:
+        field: Strain parameterization with static coordinate layout and numeric leaves.
+        s: Normalized reference-link abscissa in ``[0, 1]``.
+        q: Active link coordinates, shape ``(num_coordinates,)``.
+        qd: Active link coordinate rates, shape ``(num_coordinates,)``.
+        ds: Direction in normalized link abscissa.
+        dq: Configuration direction with the same shape as ``q``.
+        dqd: Velocity direction with the same shape as ``qd``.
+        dfield: Optional PyTree direction in the parameterization numeric leaves.
+
+    Returns:
+        Tuple ``(increment, G, DG[qd])`` and matching directional changes; matrix shapes
+        are ``(6, n)``.
     """
     if type(field) is FixedBasisStrainParameterization:
         basis, dbasis = jax.jvp(field.basis, (s,), (ds,))
@@ -160,6 +205,16 @@ def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
             offset = end
 
         def combine(parts):
+            """Summed strain increments and concatenated coordinate Jacobian/Jacobian-rate
+            blocks.
+
+            Args:
+                parts: Per-point or per-component intermediate results to combine.
+
+            Returns:
+                Summed strain increments and concatenated coordinate
+                Jacobian/Jacobian-rate blocks.
+            """
             return (
                 sum(p[0] for p in parts),
                 jnp.concatenate([p[1] for p in parts], axis=1),
@@ -175,6 +230,17 @@ def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
             dfield = jax.tree.map(lambda _: None, field)
 
         def motion(p, x, coordinates, rates):
+            """Evaluate a custom field and its first two coordinate actions.
+
+            Args:
+                p: Strain parameterization whose numeric leaves may be differentiated.
+                x: Normalized reference-link abscissa.
+                coordinates: Active local coordinate vector.
+                rates: Local coordinate rates for the custom-field fallback.
+
+            Returns:
+                Custom-field increment, coordinate Jacobian, and Jacobian rate.
+            """
             gradient = jax.jacfwd(p.increment, argnums=1)
             g, gd = jax.jvp(lambda c: gradient(x, c), (coordinates,), (rates,))
             return p.increment(x, coordinates), g, gd
@@ -199,6 +265,14 @@ def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
     e = jnp.array([1.0, 0.0, 0.0], dtype=q.dtype)
 
     def col(x):
+        """Input array with a trailing singleton dimension for column broadcasting.
+
+        Args:
+            x: Scalar-profile array to broadcast across coordinate columns.
+
+        Returns:
+            Input array with a trailing singleton dimension for column broadcasting.
+        """
         return x[..., None]
 
     g = col(f) * e + col(a * f1) * zg
@@ -216,6 +290,16 @@ def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
     columns = jnp.arange(q.size).reshape(-1, 3)
 
     def assemble(matrix):
+        """Six-row derivative matrix with active component blocks scattered into public
+        coordinate order.
+
+        Args:
+            matrix: Local derivative matrix before scattering or padding.
+
+        Returns:
+            Six-row derivative matrix with active component blocks scattered into public
+            coordinate order.
+        """
         return (
             jnp.zeros((6, q.size), dtype=matrix.dtype)
             .at[rows[:, None], columns]

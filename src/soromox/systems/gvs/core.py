@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 from typing import Any, Self
 
 import equinox as eqx
@@ -42,6 +43,7 @@ from soromox.execution.transforms import (
 from soromox.systems import _inertia_derivatives
 from soromox.systems.components import (
     ContinuumLinkParams,
+    IsotropicMaterial,
     IsotropicMaterialParams,
 )
 from soromox.systems.components.inertia import (
@@ -57,6 +59,10 @@ from soromox.systems.gvs import _dynamics as _gvs_dynamics
 from soromox.systems.gvs import _kinematics as general_kinematics
 from soromox.systems.gvs._assembly import assign_gvs_runtime_arrays
 from soromox.systems.gvs._runtime import SegmentRuntimeData
+from soromox.systems.gvs._warp_strain import (
+    strain_operands,
+    supports_strain_parameterization,
+)
 from soromox.systems.gvs.construction import (
     _prepare_material_operators,
     _resolve_structure,
@@ -334,6 +340,8 @@ class GVS(SoftRobot):
         """Initialize a GVS robot from typed parameters and static structure.
 
         Args:
+            base_pose: Fixed base pose as translation and orientation; omitted for a floating base.
+            floating_base: Whether base pose and velocity are included in the runtime state.
             params: Canonical dynamic link, joint, gravity, and base-pose
                 parameters.
             structure: Static segment, strain-basis, quadrature, and padding
@@ -372,6 +380,9 @@ class GVS(SoftRobot):
             TypeError: If ``params`` or ``structure`` has the wrong type.
             ValueError: If the parameter arrays are inconsistent with the
                 static structure or an actuator configuration is invalid.
+
+        Returns:
+            None. Initializes the instance and validates its static layout.
         """
         if not isinstance(params, GVSParams):
             raise TypeError("params must be a GVSParams instance.")
@@ -401,7 +412,6 @@ class GVS(SoftRobot):
             inertia_solver=inertia_solver,
             **kwargs,
         )
-        from soromox.execution.warp.gvs.operands import supports_strain_parameterization
 
         if backend == "warp" and any(
             not supports_strain_parameterization(segment.strain_parameterization)
@@ -624,36 +634,38 @@ class GVS(SoftRobot):
     @staticmethod
     @eqx.filter_jit
     def _build_segment_i(
-        link_structure: GVSLinkStructure,
-        joint_structure: GVSJointStructure,
-        basis_structure: GVSStrainBasisStructure | None,
-        num_gauss_points: int,
-        max_dof: int,
-        max_num_integration_points: int,
         *,
+        joint_structure: GVSJointStructure,
+        link_structure: GVSLinkStructure,
+        basis_structure: GVSStrainBasisStructure | None,
+        link_dof: int | None = None,
         length: Array,
         density: Array,
         cross_section_coefficients: Array,
         reference_strain: Array,
         joint_stiffness: Array,
+        num_gauss_points: int,
+        max_dof: int,
+        max_num_integration_points: int,
         z1: float,
         z2: float,
-        link_dof: int | None = None,
     ) -> SegmentRuntimeData:
         """Build padded segment arrays with a computation reusable across robots.
 
         Args:
-            link_structure: Static cross-section geometry and profile metadata.
             joint_structure: Static joint family, axis, and kinematic choices.
+            link_structure: Static cross-section geometry and profile metadata.
             basis_structure: Static strain basis family, selectors, and orders.
-            num_gauss_points: Number of interior Gauss-Legendre points.
-            max_dof: Padded width of the joint and link coordinate arrays.
-            max_num_integration_points: Padded node count, including endpoints.
+            link_dof: Active link-coordinate count; inferred from the basis when
+                omitted.
             length: Physical link length in metres.
             density: Material density in kilograms per cubic metre.
             cross_section_coefficients: Packed section profile coefficients.
             reference_strain: Six material-frame reference strain components.
             joint_stiffness: Joint stiffness matrix before padding.
+            num_gauss_points: Number of interior Gauss-Legendre points.
+            max_dof: Padded width of the joint and link coordinate arrays.
+            max_num_integration_points: Padded node count, including endpoints.
             z1: First normalized Magnus quadrature location within a cell.
             z2: Second normalized Magnus quadrature location within a cell.
 
@@ -913,72 +925,45 @@ class GVS(SoftRobot):
         values_Z2 = jnp.take_along_axis(B_Z2, gather_rows, axis=2).squeeze(2)
         return rows.astype(jnp.int32), values_Z1, values_Z2
 
+    def _warp_strain_operands(self):
+        """Serialize strain functions for native execution.
+
+        Returns:
+            Kernel-independent GVS strain operands.
+        """
+        return strain_operands(self)
+
     @property
     def _supports_warp_strain(self) -> bool:
-        from soromox.execution.warp.gvs.operands import supports_strain_parameterization
+        """Evaluate supports warp strain.
 
+        Returns:
+            True when all segment parameterizations have native Warp adapters.
+        """
         return all(
             supports_strain_parameterization(segment.strain_parameterization)
             for segment in self.params.segments
         )
 
     @property
-    def _uses_linear_strain(self) -> bool:
-        """Static execution choice; linear models retain their existing kernels."""
+    def _uses_fixed_strain_basis(self) -> bool:
+        """Whether every segment uses a fixed strain basis and cached operators.
+
+        Returns:
+            True when every segment uses the cached fixed-basis execution path.
+        """
         return all(
             type(segment.strain_parameterization) is FixedBasisStrainParameterization
             for segment in self.params.segments
         )
 
-    @eqx.filter_jit
-    def strain(self, q: Array, s: Array, *, segment_index: int | None = None) -> Array:
-        """Physical strain at global abscissa s; boundaries use the proximal link.
-
-        A static segment_index selects the other side of a joint explicitly.
-        Reference strain is added once. q contains full robot coordinates.
-        """
-        q, s = general_kinematics.validate_query(self, q, s, "jax")
-        if segment_index is not None and (
-            not isinstance(segment_index, int)
-            or not 0 <= segment_index < self.num_segments
-        ):
-            raise ValueError("segment_index must be a static valid segment index.")
-        return general_kinematics.strain_query(self, q, s, segment_index=segment_index)
-
-    @eqx.filter_jit
-    def strain_jacobian(
-        self, q: Array, s: Array, *, segment_index: int | None = None
-    ) -> Array:
-        """True strain coordinate Jacobian, shape (6, num_coordinates).
-
-        Joint and floating-base columns vanish; this is a coordinate derivative,
-        whereas geometric Jacobians map generalized velocities.
-        """
-        q, s = general_kinematics.validate_query(self, q, s, "jax")
-        if segment_index is not None and (
-            not isinstance(segment_index, int)
-            or not 0 <= segment_index < self.num_segments
-        ):
-            raise ValueError("segment_index must be a static valid segment index.")
-        return general_kinematics.strain_query(
-            self, q, s, segment_index=segment_index, linearize=True
-        )[1]
-
-    @eqx.filter_jit
-    def strain_abscissa_batched(self, q: Array, s: Array) -> Array:
-        """Strain samples for a one-dimensional array of global abscissae."""
-        q, s = general_kinematics.validate_query(self, q, s, "jax", batched=True)
-        return vmap(lambda position: self.strain(q, position))(s)
-
-    @eqx.filter_jit
-    def strain_jacobian_abscissa_batched(self, q: Array, s: Array) -> Array:
-        """Strain coordinate Jacobians at a batch of global abscissae."""
-        q, s = general_kinematics.validate_query(self, q, s, "jax", batched=True)
-        return vmap(lambda position: self.strain_jacobian(q, position))(s)
-
     @property
     def _has_custom_inertia(self) -> bool:
-        """Select full inertia storage from static optional-parameter presence."""
+        """Select full inertia storage from static optional-parameter presence.
+
+        Returns:
+            True when any segment supplies sectional or attached tip inertia.
+        """
         return any(has_custom_inertia(segment.link) for segment in self.params.segments)
 
     def precompute(self) -> None:
@@ -1478,7 +1463,16 @@ class GVS(SoftRobot):
         )
 
     def _update_packed_component(self, owner: str, updates: dict) -> Self:
-        """Apply a batched compatibility update while retaining physical materials."""
+        """Apply a batched compatibility update while retaining physical materials.
+
+        Args:
+            owner: Component owner, either ``"link"`` or ``"joint"``.
+            updates: Named replacements for the selected parameter component.
+
+        Returns:
+            Model copy with the selected packed compatibility updates mapped back to
+            segments.
+        """
         packed = self.params._pack(self.structure)
         packed = packed.replace(**{owner: getattr(packed, owner).replace(**updates)})
         converted = GVSParams._from_packed(
@@ -1518,7 +1512,7 @@ class GVS(SoftRobot):
             ValueError: If a material field is not scalar or does not have
                 shape ``(num_segments,)``.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             raise NotImplementedError(
                 "Fixed material projections require FixedBasisStrainParameterization; use elastic_force_derivative_q(q)."
             )
@@ -1556,20 +1550,19 @@ class GVS(SoftRobot):
         """Store a canonical isotropic material on each link and refresh caches.
 
         Subsequent grouped geometry and material updates rebuild constant
-        projections for linear fields. General fields project at the current q.
+        projections for fixed-basis fields. General fields project at the current q.
 
         Args:
             material: Scalar or per-segment isotropic material variables.
 
         Returns:
             A new GVS model with per-link material parameters and refreshed
-            prepared matrices for linear fields.
+            prepared matrices for fixed-basis fields.
 
         Raises:
             ValueError: If a material field cannot be broadcast to one value
                 per segment.
         """
-        from soromox.systems.components import IsotropicMaterial
 
         material = material.broadcast(self.num_segments)
         segments = []
@@ -2548,6 +2541,85 @@ class GVS(SoftRobot):
         return g_list
 
     @eqx.filter_jit
+    def strain(self, q: Array, s: Array, *, segment_index: int | None = None) -> Array:
+        """Physical strain at global abscissa s; boundaries use the proximal link.
+
+        A static segment_index selects the other side of a joint explicitly.
+        Reference strain is added once. q contains full robot coordinates.
+
+        Args:
+            q: Full robot configuration, shape ``(num_coordinates,)``.
+            s: Scalar global reference-backbone abscissa in metres.
+            segment_index: Static zero-based segment index; omitted queries use the
+                proximal boundary convention.
+
+        Returns:
+            Physical angular-first strain, shape ``(6,)``, including the reference
+            strain.
+        """
+        q, s = general_kinematics.validate_query(self, q, s, "jax")
+        if segment_index is not None and (
+            not isinstance(segment_index, int)
+            or not 0 <= segment_index < self.num_segments
+        ):
+            raise ValueError("segment_index must be a static valid segment index.")
+        return general_kinematics.strain_query(self, q, s, segment_index=segment_index)
+
+    @eqx.filter_jit
+    def strain_jacobian(
+        self, q: Array, s: Array, *, segment_index: int | None = None
+    ) -> Array:
+        """Evaluate strain jacobian.
+
+        Args:
+            q: Full robot configuration, shape ``(num_coordinates,)``.
+            s: Scalar global reference-backbone abscissa in metres.
+            segment_index: Static zero-based segment index; omitted queries use the
+                proximal boundary convention.
+
+        Returns:
+            Coordinate derivative of strain, shape ``(6, num_coordinates)``; base and
+            joint columns are zero.
+        """
+        q, s = general_kinematics.validate_query(self, q, s, "jax")
+        if segment_index is not None and (
+            not isinstance(segment_index, int)
+            or not 0 <= segment_index < self.num_segments
+        ):
+            raise ValueError("segment_index must be a static valid segment index.")
+        return general_kinematics.strain_query(
+            self, q, s, segment_index=segment_index, linearize=True
+        )[1]
+
+    @eqx.filter_jit
+    def strain_abscissa_batched(self, q: Array, s: Array) -> Array:
+        """Strain samples for a one-dimensional array of global abscissae.
+
+        Args:
+            q: Configuration coordinates in the ordering expected by this operation.
+            s: One-dimensional array of global backbone abscissae in metres.
+
+        Returns:
+            Physical strain samples, shape ``(points, 6)``.
+        """
+        q, s = general_kinematics.validate_query(self, q, s, "jax", batched=True)
+        return vmap(lambda position: self.strain(q, position))(s)
+
+    @eqx.filter_jit
+    def strain_jacobian_abscissa_batched(self, q: Array, s: Array) -> Array:
+        """Strain coordinate Jacobians at a batch of global abscissae.
+
+        Args:
+            q: Configuration coordinates in the ordering expected by this operation.
+            s: One-dimensional array of global backbone abscissae in metres.
+
+        Returns:
+            Strain-coordinate Jacobians, shape ``(points, 6, num_coordinates)``.
+        """
+        q, s = general_kinematics.validate_query(self, q, s, "jax", batched=True)
+        return vmap(lambda position: self.strain_jacobian(q, position))(s)
+
+    @eqx.filter_jit
     def classify_segment(self, s: Array) -> tuple[Array, Array]:
         """
         Classify the point along the robot to the corresponding segment.
@@ -2651,7 +2723,7 @@ class GVS(SoftRobot):
                 [[  R,      p],
                 [0, 0, 0,   1]] where R is the rotation matrix and p is the position vector.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return general_kinematics.pose(self, q, s)
         q_gathered = self._min_size_gathered(q)
 
@@ -2736,6 +2808,12 @@ class GVS(SoftRobot):
 
             # if segment is the one where s is located, we need to do a partial link
             def do_partial_link() -> Array:
+                """Pose after integrating the query link up to its partial-cell abscissa.
+
+                Returns:
+                    Pose after integrating the query link up to its partial-cell
+                    abscissa.
+                """
                 return general_kinematics.fixed_basis_link_pose(
                     self, i_segment, q_i, g_j, s, s_local, cell_steps
                 )
@@ -2792,10 +2870,17 @@ class GVS(SoftRobot):
     def _forward_kinematics_and_arc_length_derivative(
         self, q: Array, s: Array
     ) -> tuple[Array, Array]:
+        """Compute the SE(3) pose and its arc-length derivative at ``s``.
+
+        Args:
+            q: Configuration coordinates in the ordering expected by this operation.
+            s: Backbone abscissa at which to evaluate the requested quantity.
+
+        Returns:
+            Homogeneous pose and its physical-abscissa derivative, each shape ``(4,
+            4)``.
         """
-        Compute the SE(3) pose and its arc-length derivative at ``s``.
-        """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return jax.jvp(
                 lambda position: general_kinematics.pose(self, q, position),
                 (s,),
@@ -2929,7 +3014,7 @@ class GVS(SoftRobot):
             g_tips (Array): forward kinematics at each link tip, shape
                 (num_segments, 4, 4).
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return vmap(lambda s: general_kinematics.pose(self, q, s))(
                 self.segment_end_positions[1:]
             )
@@ -2955,7 +3040,7 @@ class GVS(SoftRobot):
         Returns:
             Array: shape (N, 4, 4) with the homogeneous transforms evaluated at each ``s``.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return vmap(lambda s: general_kinematics.pose(self, q, s))(s_ps)
         q_gathered = self._min_size_gathered(q)
         g_gauss = self._forward_kinematics_gauss(q_gathered)
@@ -3211,7 +3296,7 @@ class GVS(SoftRobot):
             g_s (Array): SE(3) pose at point s.
             J_local (Array): Body-frame Jacobian at point s.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return general_kinematics.pose(self, q, s, linearize=True)
         q_gathered = self._min_size_gathered(q)
 
@@ -3444,10 +3529,16 @@ class GVS(SoftRobot):
     def _jacobian_and_arc_length_derivative_bodyframe_terms(
         self, q: Array, s: Array
     ) -> tuple[Array, Array, Array, Array]:
+        """Compute pose, body-frame Jacobian, and arc-length terms at ``s``.
+
+        Args:
+            q: Configuration coordinates in the ordering expected by this operation.
+            s: Backbone abscissa at which to evaluate the requested quantity.
+
+        Returns:
+            Body-frame geometric Jacobian and its physical-abscissa derivative.
         """
-        Compute pose, body-frame Jacobian, and arc-length terms at ``s``.
-        """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             (g, jacobian), (gs, js) = jax.jvp(
                 lambda position: general_kinematics.pose(
                     self, q, position, linearize=True
@@ -3670,7 +3761,7 @@ class GVS(SoftRobot):
         Returns:
             Array: Jacobians with shape (N, 6, num_active_strains).
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return vmap(
                 lambda s: general_kinematics.pose(self, q, s, linearize=True)[1]
             )(s_ps)
@@ -3766,7 +3857,7 @@ class GVS(SoftRobot):
             Tuple[Array, Array]: Jacobians and derivatives with shape
             (N, 6, num_active_strains).
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return vmap(
                 lambda s: general_kinematics.jacobian_rate(self, q, qd, s, body=True)
             )(s_ps)
@@ -4041,7 +4132,7 @@ class GVS(SoftRobot):
             derivative with respect to global arc length. Both arrays have
             shape ``(6, num_dofs)``.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return jax.jvp(
                 lambda position: general_kinematics.inertial(self, q, position)[1],
                 (s,),
@@ -4096,8 +4187,16 @@ class GVS(SoftRobot):
         return self._jacobian_inertialframe(q, s)
 
     def _floating_jacobian(self, q: Array, s: Array) -> Array:
-        """Supply the shared SoftRobot interface with the full velocity Jacobian."""
-        if not self._uses_linear_strain:
+        """Supply the shared SoftRobot interface with the full velocity Jacobian.
+
+        Args:
+            q: Configuration coordinates in the ordering expected by this operation.
+            s: Backbone abscissa at which to evaluate the requested quantity.
+
+        Returns:
+            Geometric Jacobian including floating-base velocity columns.
+        """
+        if not self._uses_fixed_strain_basis:
             return general_kinematics.inertial(self, q, s)[1]
         return super()._floating_jacobian(q, s)
 
@@ -4113,7 +4212,7 @@ class GVS(SoftRobot):
             J_tips (Array): inertial-frame Jacobians at each link tip, shape
                 (num_segments, 6, num_dofs).
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return vmap(lambda s: general_kinematics.inertial(self, q, s)[1])(
                 self.segment_end_positions[1:]
             )
@@ -4149,7 +4248,7 @@ class GVS(SoftRobot):
         Returns:
             Array: Jacobians with shape (N, 6, num_active_strains).
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return vmap(lambda s: general_kinematics.inertial(self, q, s)[1])(s_ps)
         J_body = self.jacobian_bodyframe_abscissa_batched(
             q, s_ps
@@ -4358,7 +4457,7 @@ class GVS(SoftRobot):
             J_local (Array): Jacobian of the forward kinematics at point s in the body frame, shape (6, num_active_strains)
             Jd_local (Array): Jacobian time derivative of the forward kinematics at point s in the body frame, shape (6, num_active_strains)
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             jacobian, rate = general_kinematics.jacobian_rate(self, q, qd, s, body=True)
             return general_kinematics.pose(self, q, s), jacobian, rate
         q_gathered = self._min_size_gathered(q)
@@ -4684,7 +4783,7 @@ class GVS(SoftRobot):
             J_global (Array): Jacobian of the forward kinematics at point s in the inertial frame, shape (6, num_active_configurations)
             Jd_global (Array): Time-derivative of the Jacobian at point s in the inertial frame, shape (6, num_active_configurations)
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return general_kinematics.jacobian_rate(self, q, qd, s)
         g_s, J_local, Jd_local = self._jacobian_and_time_derivative_bodyframe_terms(
             q, qd, s
@@ -4709,7 +4808,7 @@ class GVS(SoftRobot):
             Tuple[Array, Array]: Jacobians and derivatives with shape
             (N, 6, num_active_strains).
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return vmap(lambda s: general_kinematics.jacobian_rate(self, q, qd, s))(
                 s_ps
             )
@@ -4826,6 +4925,7 @@ class GVS(SoftRobot):
         ``integration_kinematics``.
 
         Args:
+            include_tip: Whether to retain endpoint samples for attached tip inertias.
             q: Active generalized coordinates, shape
                 ``(self.num_internal_dofs,)``.
 
@@ -4838,7 +4938,7 @@ class GVS(SoftRobot):
             contains active-coordinate body-frame Jacobians with shape
             ``(self.num_segments, self.max_num_integration_points - 2, 6, self.num_internal_dofs)``.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return general_kinematics.quadrature(self, q, include_tip=include_tip)
         count = self.max_num_integration_points - (1 if include_tip else 2)
         q_gathered = self._min_size_gathered(q)
@@ -4964,6 +5064,7 @@ class GVS(SoftRobot):
         derivative required by public kinematic methods.
 
         Args:
+            include_tip: Whether to retain endpoint samples for attached tip inertias.
             q: Active generalized coordinates, shape
                 ``(self.num_internal_dofs,)``.
             qd: Active generalized velocities, shape
@@ -4981,7 +5082,7 @@ class GVS(SoftRobot):
             in the convective path it instead has shape
             ``(self.num_segments, self.max_num_integration_points - 2, 6)``.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             weights, g, jacobian = general_kinematics.quadrature(
                 self, q, include_tip=include_tip
             )
@@ -5417,8 +5518,18 @@ class GVS(SoftRobot):
         return type(self) is GVS
 
     def _passive_force_jacobians(self, q, qd, *, damping_only):
-        """Compose material tangents and attachment derivatives in velocity coordinates."""
-        if self._uses_linear_strain or not custom_jvp_enabled():
+        """Compose material tangents and attachment derivatives in velocity coordinates.
+
+        Args:
+            q: Configuration coordinates in the ordering expected by this operation.
+            qd: Generalized velocities corresponding to the configuration.
+            damping_only: Whether to omit the elastic contribution and differentiate
+                viscous effort only.
+
+        Returns:
+            Configuration and velocity derivatives of positive resisting passive effort.
+        """
+        if self._uses_fixed_strain_basis or not custom_jvp_enabled():
             return super()._passive_force_jacobians(q, qd, damping_only=damping_only)
         if self.floating_base:
             _, internal = self.split_configuration(q)
@@ -5581,7 +5692,7 @@ class GVS(SoftRobot):
             ``(nodes, max_dof)``, and distributed/tip spatial inertias. Nodes
             follow the joint/cell traversal used by the primal dynamics.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return _derivatives.pushforward_nodes(self, q, qd, dq, dqd)
         qb, vb, dqb, dvb = (
             self._min_size_gathered(value)
@@ -5632,8 +5743,13 @@ class GVS(SoftRobot):
 
     @property
     def _general_inertial_projection_directions(self):
-        """Optional changing-basis projection for the shared column recurrence."""
-        if self._uses_linear_strain:
+        """Optional changing-basis projection for the shared column recurrence.
+
+        Returns:
+            Callable for directional changes of local wrench projections, or None for
+            fixed bases.
+        """
+        if self._uses_fixed_strain_basis:
             return None
         return lambda q, qd, local, totals, dq, local_dq: (
             _derivatives.projection_directions(self, q, qd, totals, dq)
@@ -5652,7 +5768,7 @@ class GVS(SoftRobot):
             indices ``(nodes, max_dof)``, and weighted spatial inertias.
             Padding uses the out-of-range index ``num_velocities``.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return _derivatives.derivative_nodes(self, q, qd, qdd)
         _, internal_q = self.split_configuration(q)
         _, internal_qd = self.split_velocity(qd)
@@ -5864,7 +5980,11 @@ class GVS(SoftRobot):
 
     @eqx.filter_jit
     def _stiffness_full_matrix(self) -> Array:
-        """Assemble interleaved canonical joint/link stiffness blocks."""
+        """Assemble interleaved canonical joint/link stiffness blocks.
+
+        Returns:
+            Prepared fixed-basis generalized stiffness matrix.
+        """
         packed = self.params._pack(self.structure)
         blocks = jnp.stack(
             [packed.joint.stiffness, packed.link.stiffness],
@@ -5882,7 +6002,7 @@ class GVS(SoftRobot):
         Returns:
             K (Array): Stiffness matrix, shape (num_dofs, num_dofs)
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             raise NotImplementedError(
                 "Use elastic_force_derivative_q(q) for configuration-dependent stiffness."
             )
@@ -5904,7 +6024,7 @@ class GVS(SoftRobot):
         Returns:
             tau_el (Array): Elastic force of shape (num_dofs,).
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return _constitutive.material_response(
                 self, q, kind="force"
             ) + self.passive_elastic_force(q)
@@ -5915,9 +6035,17 @@ class GVS(SoftRobot):
         return self.K @ q + self.passive_elastic_force(q)
 
     def _passive_force(self, q: Array, qd: Array) -> Array:
-        """Project combined material stress directly for general JAX strain fields."""
+        """Project combined material stress directly for general JAX strain fields.
+
+        Args:
+            q: Configuration coordinates in the ordering expected by this operation.
+            qd: Generalized velocities corresponding to the configuration.
+
+        Returns:
+            Combined positive resisting elastic and viscous generalized effort.
+        """
         if (
-            self._uses_linear_strain
+            self._uses_fixed_strain_basis
             or _constitutive.uses_warp_material(self)
             or type(self) is not GVS
         ):
@@ -5930,7 +6058,11 @@ class GVS(SoftRobot):
 
     @eqx.filter_jit
     def _damping_full_matrix(self) -> Array:
-        """Assemble interleaved canonical joint/link damping blocks."""
+        """Assemble interleaved canonical joint/link damping blocks.
+
+        Returns:
+            Prepared fixed-basis generalized damping matrix.
+        """
         packed = self.params._pack(self.structure)
         blocks = jnp.stack(
             [packed.joint.damping, packed.link.damping],
@@ -5951,7 +6083,7 @@ class GVS(SoftRobot):
         Returns:
             D (Array): Damping matrix, shape (num_dofs, num_dofs)
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return _constitutive.material_response(
                 self, q, kind="damping"
             ) + self.passive_damping_matrix(q)
@@ -5971,15 +6103,22 @@ class GVS(SoftRobot):
             Internal-coordinate stiffness and damping, or ``None`` when the
             model uses a general constitutive law or a floating state layout.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return None
         if type(self) is not GVS or self.floating_base:
             return None
         return self.K, self.D_active
 
     def _elastic_energy(self, q: Array) -> Array:
-        """Return body strain energy plus installed passive-element energy."""
-        if not self._uses_linear_strain:
+        """Return body strain energy plus installed passive-element energy.
+
+        Args:
+            q: Configuration coordinates in the ordering expected by this operation.
+
+        Returns:
+            Scalar elastic potential energy, including passive attachments.
+        """
+        if not self._uses_fixed_strain_basis:
             model = self._fixed_base_robot_at_pose() if self.floating_base else self
             return _constitutive.material_response(
                 model, q, kind="energy"
@@ -6006,7 +6145,7 @@ class GVS(SoftRobot):
         Returns:
             U_g (Array): Gravitational potential energy as a scalar array.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return _gvs_dynamics.gravitational_energy(self, q)
         if self._has_custom_inertia:
             model = self
@@ -6034,15 +6173,20 @@ class GVS(SoftRobot):
         )
 
     def _actuation_execution_capabilities(self, backend):
-        """Keep the measured linear gates; permit explicit native field execution."""
+        """Keep the measured linear gates; permit explicit native field execution.
+
+        Args:
+            backend: Execution backend selection: ``"auto"``, ``"jax"``, or ``"warp"``.
+
+        Returns:
+            Capabilities supported by the chosen backend for this strain layout.
+        """
         requested = self.backend if backend is None else backend
         if (
-            not self._uses_linear_strain
+            not self._uses_fixed_strain_basis
             and self._supports_warp_strain
             and requested == "warp"
         ):
-            from dataclasses import replace
-
             return replace(
                 GVS_ACTUATION,
                 matrix_enabled=True,
@@ -6054,7 +6198,15 @@ class GVS(SoftRobot):
     def actuation_matrix(
         self, q: Array, *, backend: ExecutionBackend | None = None
     ) -> Array:
-        """Return the actuator matrix through the selected execution backend."""
+        """Return the actuator matrix through the selected execution backend.
+
+        Args:
+            q: Configuration coordinates in the ordering expected by this operation.
+            backend: Execution backend selection: ``"auto"``, ``"jax"``, or ``"warp"``.
+
+        Returns:
+            Generalized force-to-control matrix, shape ``(num_velocities, num_inputs)``.
+        """
         if not self._supports_warp_strain:
             _gvs_dynamics.validate_strain_backend(self, backend)
             return self._actuation_matrix(q)
@@ -6080,7 +6232,17 @@ class GVS(SoftRobot):
         *,
         backend: ExecutionBackend | None = None,
     ) -> Array:
-        """Return generalized actuator force through the selected backend."""
+        """Return generalized actuator force through the selected backend.
+
+        Args:
+            q: Configuration coordinates in the ordering expected by this operation.
+            u: Actuator control vector.
+            qd: Generalized velocities corresponding to the configuration.
+            backend: Execution backend selection: ``"auto"``, ``"jax"``, or ``"warp"``.
+
+        Returns:
+            Applied generalized force, shape ``(num_velocities,)``.
+        """
         if not self._supports_warp_strain:
             _gvs_dynamics.validate_strain_backend(self, backend)
             return self._actuation_force(q, u, qd)
@@ -6137,7 +6299,7 @@ class GVS(SoftRobot):
         )
         basis = self.B_Xs[segment_index, point_index]
         length = self.segment_lengths[segment_index]
-        if self._uses_linear_strain:
+        if self._uses_fixed_strain_basis:
             strain, _ = self._link_strain_and_basis(
                 q_link, basis, self.xi_ref_Xs[segment_index, point_index], length
             )
@@ -6179,7 +6341,7 @@ class GVS(SoftRobot):
             shape ``(s, 6, nq)``. Returns ``None`` for unsupported geometry.
             Samples cover material links and exclude joint guide contributions.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return None
         if type(self) is not GVS or self.floating_base:
             return None
@@ -6207,7 +6369,16 @@ class GVS(SoftRobot):
         )
 
     def _general_path_length_derivatives(self, q, routing):
-        """Material-frame routing Hessians for general strain parameterizations."""
+        """Material-frame routing Hessians for general strain parameterizations.
+
+        Args:
+            q: Configuration coordinates in the ordering expected by this operation.
+            routing: Threadlike paths and their active segment ranges.
+
+        Returns:
+            Path lengths, coordinate Jacobians, and Hessians for the current strain
+            layout.
+        """
         if self.floating_base:
             # Shared force blocks operate on internal coordinates. Model-level
             # force queries project their fixed-base results to (nv, nq).
@@ -6229,7 +6400,7 @@ class GVS(SoftRobot):
             with shape ``(num_points, 6, num_coordinates)``. Joint and floating
             base columns vanish because these motions preserve link strain.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return vmap(
                 lambda index, position: general_kinematics.strain_query(
                     self, configuration, position, segment_index=index, linearize=True
@@ -6286,7 +6457,7 @@ class GVS(SoftRobot):
                 ``(num_segments, 6, num_coordinates)``, and
                 ``(num_segments, 4, 4)``. Base and joint Jacobian columns are zero.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return general_kinematics.relative_segments(self, configuration)
         _, internal = self.split_configuration(configuration)
         gathered = self._min_size_gathered(internal)
@@ -6343,7 +6514,7 @@ class GVS(SoftRobot):
             ``None`` for unsupported hosts. Each increment contains the twist,
             its coordinate basis, two quadratic-term bases, and their coefficient.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return None
         if type(self) is not GVS or self.floating_base:
             return None
@@ -6431,11 +6602,23 @@ class GVS(SoftRobot):
             ``(num_points, 6, max_dof)``. No global basis or spatial derivative
             is assembled unless the caller needs it.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             branches = []
             for i, segment in enumerate(self.params.segments):
 
                 def evaluate(_, i=i, segment=segment):
+                    """Evaluate evaluate.
+
+                    Args:
+                        _: Unused scan input or conditional-branch operand.
+                        i: Row or segment index selected by the surrounding operation.
+                        segment: Segment index or resolved segment parameters for this
+                            operation.
+
+                    Returns:
+                        Sampled physical strain and its coordinate Jacobian for the
+                        selected segment.
+                    """
                     n = segment.strain_parameterization.num_coordinates
                     local = q_link[:n]
                     # Gathered linear coordinates are canonical; sampling expects public order.
@@ -6482,7 +6665,7 @@ class GVS(SoftRobot):
             dxi_ds_ps: Backbone-abscissa strain derivatives with shape
                 ``(num_points, 6)``.
         """
-        if not self._uses_linear_strain:
+        if not self._uses_fixed_strain_basis:
             return jax.jvp(
                 lambda points: self._sample_strain_and_basis(
                     q_link, segment_index, points
@@ -6659,13 +6842,29 @@ class GVS(SoftRobot):
             )(s_ps)
 
         def segment_matrix(segment_index: Array) -> Array:
-            """Integrate the effort map over one GVS body segment."""
+            """Integrate the effort map over one GVS body segment.
+
+            Args:
+                segment_index: Static zero-based segment index; omitted queries use the
+                    proximal boundary convention.
+
+            Returns:
+                Integrated actuation matrix contribution from one segment.
+            """
             length = self.segment_lengths[segment_index]
             q_link = q_gathered[segment_index, 1]
             joint = jnp.zeros((self.max_dof, count), dtype=q.dtype)
 
             def point_matrix(point_index: Array) -> Array:
-                """Return one quadrature node's weighted effort-map density."""
+                """Return one quadrature node's weighted effort-map density.
+
+                Args:
+                    point_index: Zero-based integration-point index within the segment.
+
+                Returns:
+                    Quadrature-weighted actuation matrix contribution from one sampling
+                    point.
+                """
                 s = (
                     self.segment_end_positions[segment_index]
                     + self.integration_points[segment_index, point_index] * length
@@ -6695,7 +6894,7 @@ class GVS(SoftRobot):
                             accumulated_turn[segment_index, point_index]
                         )[None, :]
                     )
-                if self._uses_linear_strain:
+                if self._uses_fixed_strain_basis:
                     basis = self.B_Xs[segment_index, point_index]
                     if self.scale_rotational_basis_by_length:
                         basis = basis.at[:3, :].divide(length)
@@ -6753,16 +6952,33 @@ class GVS(SoftRobot):
         q_gathered = self._min_size_gathered(q)
 
         def segment_lengths(segment_index: Array) -> Array:
+            """Routed path-length contributions from one segment.
+
+            Args:
+                segment_index: Static zero-based segment index; omitted queries use the
+                    proximal boundary convention.
+
+            Returns:
+                Routed path-length contributions from one segment.
+            """
             length = self.segment_lengths[segment_index]
             q_link = q_gathered[segment_index, 1]
 
             def point_density(point_index: Array) -> Array:
+                """Path-length density at the selected quadrature point.
+
+                Args:
+                    point_index: Zero-based integration-point index within the segment.
+
+                Returns:
+                    Path-length density at the selected quadrature point.
+                """
                 s = (
                     self.segment_end_positions[segment_index]
                     + self.integration_points[segment_index, point_index] * length
                 )
                 basis = self.B_Xs[segment_index, point_index]
-                if self._uses_linear_strain:
+                if self._uses_fixed_strain_basis:
                     strain, _ = self._link_strain_and_basis(
                         q_link,
                         basis,

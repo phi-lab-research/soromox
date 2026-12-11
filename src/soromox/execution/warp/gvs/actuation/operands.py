@@ -94,7 +94,7 @@ class GVSThreadlikeOperands(eqx.Module):
             segment_starts=segment_starts,
             global_eps=model.global_eps,
             strain_parameterization=None
-            if model._uses_linear_strain
+            if model._uses_fixed_strain_basis
             else GVSStrainOperands.from_model(model),
             normalized_points=integration_points,
         )

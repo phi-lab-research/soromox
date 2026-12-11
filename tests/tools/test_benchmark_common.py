@@ -4,6 +4,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 from tools.benchmarks._benchmark_common import (
+    GVS_STRAIN_SYSTEMS,
     SystemConfig,
     benchmark_environment_metadata,
     build_system_with_gauss_points,
@@ -161,3 +162,23 @@ def test_resolve_execution_backend(
     system = type("System", (), {"backend": configured})()
 
     assert resolve_execution_backend(system, platform=platform) == expected
+
+
+@pytest.mark.parametrize("segments", [1, 4, 16])
+def test_gvs_strain_variants_have_matching_physical_layouts(segments):
+    """Performance comparisons keep dimensions, quadrature, and material matched."""
+    registry = get_system_registry()
+    models = [
+        build_system_with_gauss_points(registry[name], segments, 5)
+        for name in GVS_STRAIN_SYSTEMS
+    ]
+    reference = models[0]
+    for name, model in zip(GVS_STRAIN_SYSTEMS, models, strict=True):
+        assert model.num_internal_dofs == 6 * segments
+        assert model.max_num_integration_points == reference.max_num_integration_points
+        assert_allclose(model.segment_lengths, reference.segment_lengths)
+        assert_allclose(model.integration_points, reference.integration_points)
+        assert_allclose(model.inner_mass_matrices, reference.inner_mass_matrices)
+        q = registry[name].build_context(model)["q"]
+        assert q.shape == (6 * segments,)
+        assert bool(jnp.all(jnp.isfinite(q)))

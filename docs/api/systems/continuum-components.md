@@ -89,6 +89,21 @@ tubes use Marshall within that choice.
 Switching between solid and hollow sections requires constructing a new model.
 For geometry updates, follow the [material update guidance](#isotropic-material-model).
 
+### Physical material construction across continuum models
+
+`GVS`, `PCS`, and `PlanarPCS` all accept `LinkSpec(material=...)` with
+`IsotropicMaterial` or `SectionalLinearMaterial`. This keeps material choice
+separate from geometry and strain coordinates. A sectional law always uses
+six angular-first strain components; PlanarPCS selects `(kappa_z, sigma_x,
+sigma_y)`.
+
+PCS and PlanarPCS project the physical material into constant link stiffness
+and damping matrices during construction. Their runtime parameter trees own
+those matrices. Reconstruct from the physical specification, or use
+`with_isotropic_material(...)`, when changing the material. GVS retains each
+material under `params.segments[i].link.material`, refreshes cached projections
+for fixed bases, and integrates configuration-dependent projections at runtime.
+
 ## Continuum links
 
 `ContinuumLinkParams` stores the canonical numeric values used at runtime:

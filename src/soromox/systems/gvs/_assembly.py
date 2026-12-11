@@ -132,15 +132,10 @@ def assign_gvs_runtime_arrays(
         rectangular_pairs = pairs[:2] if geometry == 1 else [zero_pair, zero_pair]
         elliptical_pairs = pairs[:2] if geometry == 2 else [zero_pair, zero_pair]
         segment_data = model._build_segment_i(
-            z1=model.Z1,
-            z2=model.Z2,
-            max_dof=max_dof,
-            max_num_integration_points=max_num_integration_points,
-            link_structure=segment.link,
             joint_structure=segment.joint,
+            link_structure=segment.link,
             basis_structure=segment.basis,
             link_dof=segment.link_dof,
-            num_gauss_points=segment.num_gauss_points,
             length=params.link.length[i_segment],
             density=params.link.density[i_segment],
             cross_section_coefficients=params.link.cross_section.coefficients[
@@ -148,6 +143,11 @@ def assign_gvs_runtime_arrays(
             ],
             reference_strain=params.link.reference_strain[i_segment],
             joint_stiffness=params.joint.stiffness[i_segment, :joint_dof, :joint_dof],
+            num_gauss_points=segment.num_gauss_points,
+            max_dof=max_dof,
+            max_num_integration_points=max_num_integration_points,
+            z1=model.Z1,
+            z2=model.Z2,
         )
 
         segment_rows.append(segment_data)

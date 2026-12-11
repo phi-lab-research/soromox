@@ -794,3 +794,25 @@ __all__ = [
     "load_kinematics_executor",
     "load_straight_span_evaluator",
 ]
+
+
+@cache
+def load_material_evaluator() -> Callable:
+    """Load the native sectional-material evaluator at the optional Warp boundary.
+
+    Returns:
+        Callable accepting a GVS model and a batch of internal configurations.
+
+    Raises:
+        ImportError: If the optional Warp dependency is unavailable.
+    """
+    try:
+        module = import_module("soromox.execution.warp.gvs.material")
+    except ModuleNotFoundError as error:
+        if error.name == "warp":
+            raise ImportError(
+                "Warp material evaluation requires 'warp-lang'; "
+                "install it with `pip install soromox[warp]`."
+            ) from error
+        raise
+    return module.evaluate

@@ -1,6 +1,7 @@
 # ruff: noqa: SIM109, UP018
 """Native strain sampling shared by GVS forward, directional and recorded execution."""
 
+import numpy as np
 import warp as wp
 
 from soromox.execution.warp.common.se3 import Vec6d
@@ -113,6 +114,19 @@ class GVSStrainData:
 def strain_coordinate(
     data: GVSStrainData, q: wp.array2d[wp.float64], segment: int, item: int, local: int
 ) -> wp.float64:
+    """One scalar coordinate selected by the native term descriptor.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        q: Configuration coordinates in the ordering expected by this operation.
+        segment: Segment index or resolved segment parameters for this operation.
+        item: Flattened simulation/segment/cell work-item index.
+        local: Coordinate slot within one native strain term.
+
+    Returns:
+        One scalar coordinate selected by the native term descriptor.
+    """
     column = local
     if data.global_coordinates != 0:
         column = data.mapping[segment, local]
@@ -124,6 +138,16 @@ StrainSample = wp.types.matrix(shape=(3, 6), dtype=wp.float64)
 
 @wp.func
 def profile(kind: int, z: wp.float64):
+    """Scalar shape value and its first two argument derivatives.
+
+    Args:
+        kind: Requested material response or native strain-family tag, as specified by
+            the caller.
+        z: Dimensionless argument of the scalar shape profile.
+
+    Returns:
+        Scalar shape value and its first two argument derivatives.
+    """
     f = wp.exp(-z * z)
     first = -wp.float64(2.0) * z * f
     second = (wp.float64(4.0) * z * z - wp.float64(2.0)) * f
@@ -149,7 +173,23 @@ def _strain_term_motion(
     qd: wp.array2d[wp.float64],
     item: int,
 ):
-    """Evaluate one scalar term's motion and coordinate gradient analytically."""
+    """Evaluate one scalar term's motion and coordinate gradient analytically.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        segment: Segment index or resolved segment parameters for this operation.
+        term: Zero-based scalar term index within a native strain descriptor.
+        kind: Requested material response or native strain-family tag, as specified by
+            the caller.
+        s: Normalized reference-link abscissa in ``[0, 1]``.
+        q: Configuration coordinates in the ordering expected by this operation.
+        qd: Generalized velocities corresponding to the configuration.
+        item: Flattened simulation/segment/cell work-item index.
+
+    Returns:
+        Scalar value/rate/bias vector and the three local coordinate derivatives.
+    """
     gradient = wp.vec3d()
     ia = data.coordinates[segment, term, 0]
     a, av = (
@@ -203,6 +243,21 @@ def strain_sample(
     item: int,
     length: wp.float64,
 ) -> StrainSample:
+    """Three six-component rows: strain increment, strain rate, and acceleration bias.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        segment: Segment index or resolved segment parameters for this operation.
+        s: Normalized reference-link abscissa in ``[0, 1]``.
+        q: Configuration coordinates in the ordering expected by this operation.
+        qd: Generalized velocities corresponding to the configuration.
+        item: Flattened simulation/segment/cell work-item index.
+        length: Physical reference link length in metres.
+
+    Returns:
+        Three six-component rows: strain increment, strain rate, and acceleration bias.
+    """
     result = StrainSample()
     for term in range(data.kinds.shape[1]):
         kind = data.kinds[segment, term]
@@ -233,7 +288,26 @@ def strain_sample_with_derivatives(
     cell: int,
     node: int,
 ) -> StrainSample:
-    """Sample motion and retain three derivatives per term at each Magnus node."""
+    """Sample motion and retain three derivatives per term at each Magnus node.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        segment: Segment index or resolved segment parameters for this operation.
+        s: Normalized reference-link abscissa in ``[0, 1]``.
+        q: Configuration coordinates in the ordering expected by this operation.
+        qd: Generalized velocities corresponding to the configuration.
+        item: Flattened simulation/segment/cell work-item index.
+        length: Physical reference link length in metres.
+        derivative_cache: Caller-owned nodal strain-gradient cache, indexed by cell,
+            term, and derivative slot.
+        cell: Flattened cell-cache row index.
+        node: Magnus node index, zero or one.
+
+    Returns:
+        Strain-motion sample; nodal term gradients are additionally written to the
+        supplied cache.
+    """
     result = StrainSample()
     for term in range(data.kinds.shape[1]):
         kind = data.kinds[segment, term]
@@ -263,7 +337,20 @@ def strain_columns_from_derivatives(
     cache: wp.array3d[wp.float64],
     cell: int,
 ):
-    """Reconstruct both nodal Jacobian columns from current cached term gradients."""
+    """Reconstruct both nodal Jacobian columns from current cached term gradients.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        segment: Segment index or resolved segment parameters for this operation.
+        column: Local generalized-coordinate column assigned to this thread.
+        length: Physical reference link length in metres.
+        cache: Prepared nodal strain gradients reused by coordinate-column projection.
+        cell: Flattened cell-cache row index.
+
+    Returns:
+        First and second nodal strain-Jacobian columns, each a six-vector.
+    """
     first, second = Vec6d(), Vec6d()
     for term in range(data.kinds.shape[1]):
         kind = data.kinds[segment, term]
@@ -304,6 +391,21 @@ def strain_column(
     column: int,
     length: wp.float64,
 ) -> Vec6d:
+    """One six-component column of the physical strain-coordinate Jacobian.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        segment: Segment index or resolved segment parameters for this operation.
+        s: Normalized reference-link abscissa in ``[0, 1]``.
+        q: Configuration coordinates in the ordering expected by this operation.
+        item: Flattened simulation/segment/cell work-item index.
+        column: Local generalized-coordinate column assigned to this thread.
+        length: Physical reference link length in metres.
+
+    Returns:
+        One six-component column of the physical strain-coordinate Jacobian.
+    """
     result = Vec6d()
     for term in range(data.kinds.shape[1]):
         kind = data.kinds[segment, term]
@@ -345,8 +447,17 @@ def strain_column(
 
 
 def native_strain_data(operands, *, device, requires_grad=False):
-    """Copy host descriptors once; evaluation subsequently uses native arrays only."""
-    import numpy as np
+    """Copy host descriptors once; evaluation subsequently uses native arrays only.
+
+    Args:
+        operands: Kernel-independent arrays and layout metadata for native execution.
+        device: Warp device on which buffers and kernels are created.
+        requires_grad: Whether native arrays participate in recorded Warp
+            differentiation.
+
+    Returns:
+        Native Warp descriptor structure backed by the supplied operand arrays.
+    """
 
     result = GVSStrainData()
     if operands is not None:
@@ -377,6 +488,20 @@ def strain_value(
     item: int,
     length: wp.float64,
 ) -> Vec6d:
+    """Physical six-component strain increment, excluding reference strain.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        segment: Segment index or resolved segment parameters for this operation.
+        s: Normalized reference-link abscissa in ``[0, 1]``.
+        q: Configuration coordinates in the ordering expected by this operation.
+        item: Flattened simulation/segment/cell work-item index.
+        length: Physical reference link length in metres.
+
+    Returns:
+        Physical six-component strain increment, excluding reference strain.
+    """
     result = Vec6d()
     for term in range(data.kinds.shape[1]):
         kind = data.kinds[segment, term]

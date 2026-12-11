@@ -332,7 +332,19 @@ def inverse_dynamics_jvp(
 
 
 def local_twists(model, q, qd, dq, dqd):
-    """Yield active local twist actions, in each node's execution coordinate order."""
+    """Yield active local twist actions, in each node's execution coordinate order.
+
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+        q: Configuration coordinates in the ordering expected by this operation.
+        qd: Generalized velocities corresponding to the configuration.
+        dq: Configuration direction with the same shape as ``q``.
+        dqd: Velocity direction with the same shape as ``qd``.
+
+    Returns:
+        Iterator of local integrated-twist values and directional derivatives in chain
+        order.
+    """
     _, velocity = model.split_velocity(qd)
     _, dvelocity = model.split_velocity(dqd)
     _, direction = model.split_configuration(dq)
@@ -376,6 +388,26 @@ def local_twists(model, q, qd, dq, dqd):
                 dqd_link=dqd_link,
                 scale=scale,
             ):
+                """Sample local strain motion and its direction at one Magnus node.
+
+                Args:
+                    z: Normalized quadrature fraction within the current integration cell.
+                    field: Strain parameterization with static coordinate layout and
+                        numeric leaves.
+                    link: Physical link parameters including reference strain, section,
+                        and material.
+                    start: Normalized start abscissa of the current integration cell.
+                    width: Normalized cell width along the reference link.
+                    q_link: Active link coordinates in public parameterization order,
+                        shape ``(n,)``.
+                    qd_link: Link coordinate rates, shape ``(n,)``.
+                    dq_link: Direction in the active link coordinates, shape ``(n,)``.
+                    dqd_link: Direction in the link coordinate rates, shape ``(n,)``.
+                    scale: Angular strain scale for this link.
+
+                Returns:
+                    Strain-motion values and directions at one Magnus node.
+                """
                 return _sampling.strain_motion_jvp(
                     field,
                     link.reference_strain,
@@ -403,6 +435,17 @@ def local_twists(model, q, qd, dq, dqd):
             )
 
             def reorder(parts, inverse=inverse):
+                """Sample values with Jacobian and Jacobian-rate columns permuted to
+                execution order.
+
+                Args:
+                    parts: Per-point or per-component intermediate results to combine.
+                    inverse: Permutation from public link columns to execution columns.
+
+                Returns:
+                    Sample values with Jacobian and Jacobian-rate columns permuted to
+                    execution order.
+                """
                 return parts[0], parts[1][:, inverse], parts[2][:, inverse]
 
             yield (
@@ -414,7 +457,19 @@ def local_twists(model, q, qd, dq, dqd):
 
 
 def pushforward_nodes(model, q, qd, dq, dqd):
-    """Prepare body motion and directions without a constant-Hessian assumption."""
+    """Prepare body motion and directions without a constant-Hessian assumption.
+
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+        q: Configuration coordinates in the ordering expected by this operation.
+        qd: Generalized velocities corresponding to the configuration.
+        dq: Configuration direction with the same shape as ``q``.
+        dqd: Velocity direction with the same shape as ``qd``.
+
+    Returns:
+        Local operator values and directions, global coordinate indices, and weighted
+        inertias.
+    """
     nodes = []
     for values, directions, velocity, dvelocity in local_twists(model, q, qd, dq, dqd):
         local = _inertia_derivatives.local_operators_pushforward(
@@ -433,7 +488,18 @@ def pushforward_nodes(model, q, qd, dq, dqd):
 
 
 def derivative_nodes(model, q, qd, qdd):
-    """Prepare shared column blocks, contracting third derivatives before assembly."""
+    """Prepare shared column blocks, contracting third derivatives before assembly.
+
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+        q: Configuration coordinates in the ordering expected by this operation.
+        qd: Generalized velocities corresponding to the configuration.
+        qdd: Generalized accelerations, held fixed when differentiating configuration.
+
+    Returns:
+        Stacked analytical node derivative operators, global indices, and weighted
+        inertias.
+    """
     zero_q, zero_v = jnp.zeros_like(q), jnp.zeros_like(qd)
     values = list(local_twists(model, q, qd, zero_q, zero_v))
     # Symmetry gives D²G[qd,qd] = D_q(DG[qd] @ qd). Only a 6-by-n
@@ -470,6 +536,15 @@ def derivative_nodes(model, q, qd, qdd):
         )
 
         def pad(matrix, n=n):
+            """Local matrix with zero columns added to the model padding width.
+
+            Args:
+                matrix: Local derivative matrix before scattering or padding.
+                n: Number of active columns before padding.
+
+            Returns:
+                Local matrix with zero columns added to the model padding width.
+            """
             return jnp.pad(matrix, ((0, 0), (0, model.max_dof - n)))
 
         # Quadratic-factor slots are unused: the model supplies general wrench
@@ -495,9 +570,29 @@ def derivative_nodes(model, q, qd, qdd):
 
 
 def projection_directions(model, q, qd, totals, dq):
-    """Differentiate local S.T @ wrench, including each changing strain Jacobian."""
+    """Differentiate local S.T @ wrench, including each changing strain Jacobian.
+
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+        q: Configuration coordinates in the ordering expected by this operation.
+        qd: Generalized velocities corresponding to the configuration.
+        totals: Accumulated spatial wrenches projected by the local motion subspaces.
+        dq: Configuration direction with the same shape as ``q``.
+
+    Returns:
+        Directional changes of projected node wrenches, with directions on the final
+        axis.
+    """
 
     def column(direction):
+        """Project one configuration direction through every node wrench.
+
+        Args:
+            direction: One configuration direction in public coordinate order.
+
+        Returns:
+            Projected-wrench changes at all nodes for one configuration direction.
+        """
         results = []
         for i, (values, directions, velocity, _) in enumerate(
             local_twists(model, q, qd, direction, jnp.zeros_like(qd))
@@ -522,7 +617,16 @@ def projection_directions(model, q, qd, totals, dq):
 
 
 def path_length_derivatives(model, q, routing):
-    """Fixed material-frame path derivatives with changing strain Jacobians."""
+    """Fixed material-frame path derivatives with changing strain Jacobians.
+
+    Args:
+        model: GVS model with resolved layout, physical parameters, and prepared arrays.
+        q: Configuration coordinates in the ordering expected by this operation.
+        routing: Threadlike paths and their active segment ranges.
+
+    Returns:
+        Path lengths, coordinate gradients, and Hessians in public coordinate order.
+    """
     lengths = jnp.zeros(routing.num_paths, dtype=q.dtype)
     gradients = jnp.zeros((routing.num_paths, q.size), dtype=q.dtype)
     hessians = jnp.zeros((routing.num_paths, q.size, q.size), dtype=q.dtype)
@@ -537,6 +641,23 @@ def path_length_derivatives(model, q, routing):
         scale = 1 / link.length if model.scale_rotational_basis_by_length else 1.0
 
         def station(s, field=field, link=link, q_link=q_link, scale=scale, i=i):
+            """Evaluate routed path densities and derivatives at one quadrature station.
+
+            Args:
+                s: Backbone abscissa at which to evaluate the requested quantity.
+                field: Strain parameterization with static coordinate layout and numeric
+                    leaves.
+                link: Physical link parameters including reference strain, section, and
+                    material.
+                q_link: Active link coordinates in public parameterization order, shape
+                    ``(n,)``.
+                scale: Angular strain scale for this link.
+                i: Row or segment index selected by the surrounding operation.
+
+            Returns:
+                Routed path-length densities, gradients, and Hessians at one quadrature
+                station.
+            """
             position = model.segment_end_positions[i] + link.length * s
             value, _ = _sampling.strain_motion_jvp(
                 field,
@@ -554,6 +675,17 @@ def path_length_derivatives(model, q, routing):
             strain, g, _ = value
 
             def path(params, first_segment, last_segment):
+                """Evaluate one active routed path and its coordinate derivatives.
+
+                Args:
+                    params: Typed physical parameters with the existing coordinate and
+                        segment layout.
+                    first_segment: First segment crossed by the routed path.
+                    last_segment: Last segment crossed by the routed path.
+
+                Returns:
+                    Active path-length density, its coordinate gradient, and Hessian.
+                """
                 offset = routing.offset(params, position)
                 mapping = jnp.concatenate(
                     (-so3.skew(offset), jnp.eye(3, dtype=q.dtype)), axis=1
@@ -572,6 +704,14 @@ def path_length_derivatives(model, q, routing):
                 )
 
                 def column(dq):
+                    """Form one curvature contribution to the path-length Hessian.
+
+                    Args:
+                        dq: Configuration direction with the same shape as ``q``.
+
+                    Returns:
+                        Strain-curvature contribution to one path-length Hessian column.
+                    """
                     _, change = _sampling.strain_motion_jvp(
                         field,
                         link.reference_strain,

@@ -38,7 +38,15 @@ def _common(operands: GVSThreadlikeOperands, q: Array) -> tuple:
 
 
 def execute_actuation_matrix(operands: GVSThreadlikeOperands, q: Array) -> Array:
-    """Return a canonical batched GVS actuation matrix with shape ``(E,D,A)``."""
+    """Return a canonical batched GVS actuation matrix with shape ``(E,D,A)``.
+
+    Args:
+        operands: Kernel-independent arrays and layout metadata for native execution.
+        q: Configuration coordinates in the ordering expected by this operation.
+
+    Returns:
+        Batched generalized force-to-control matrices.
+    """
     shapes = GVSThreadlikeShapes.from_operands(operands, batch_size=q.shape[0])
     field = operands.strain_parameterization
     if field is not None:
@@ -61,7 +69,17 @@ def execute_actuation_matrix(operands: GVSThreadlikeOperands, q: Array) -> Array
 def execute_actuation_force(
     operands: GVSThreadlikeOperands, q: Array, controls: Array
 ) -> Array:
-    """Return a canonical batched GVS fused force with shape ``(E,D)``."""
+    """Return a canonical batched GVS fused force with shape ``(E,D)``.
+
+    Args:
+        operands: Kernel-independent arrays and layout metadata for native execution.
+        q: Configuration coordinates in the ordering expected by this operation.
+        controls: Actuator input values with the same leading batch dimension as
+            configuration.
+
+    Returns:
+        Batched generalized actuator force vectors.
+    """
     shapes = GVSThreadlikeShapes.from_operands(operands, batch_size=q.shape[0])
     common = _common(operands, q)
     field = operands.strain_parameterization

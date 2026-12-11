@@ -1250,6 +1250,18 @@ class GVSParameterizedThreadlikeData:
 def parameterized_threadlike_entry(
     data: GVSParameterizedThreadlikeData, environment: int, coordinate: int, path: int
 ) -> wp.float64:
+    """One quadrature-integrated generalized force-to-path entry.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        environment: Zero-based simulation instance in the batch.
+        coordinate: Row index of the local state buffer.
+        path: Zero-based routed threadlike path index.
+
+    Returns:
+        One quadrature-integrated generalized force-to-path entry.
+    """
     frame = data.matrix
     location = _find_link_coordinate(coordinate, frame.link_global_to_local)
     segment, local = location[0], location[1]
@@ -1289,6 +1301,15 @@ def parameterized_threadlike_entry(
 
 @wp.kernel(enable_backward=False)
 def parameterized_threadlike_strain(data: GVSParameterizedThreadlikeData):
+    """Evaluate parameterized threadlike strain into caller-owned buffers.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     environment, segment, point = wp.tid()
     value = strain_value(
         data.field,
@@ -1306,6 +1327,15 @@ def parameterized_threadlike_strain(data: GVSParameterizedThreadlikeData):
 
 @wp.kernel(enable_backward=False)
 def parameterized_threadlike_matrix_kernel(data: GVSParameterizedThreadlikeData):
+    """Evaluate parameterized threadlike matrix kernel into caller-owned buffers.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     environment, coordinate, path = wp.tid()
     data.matrix.output[environment, coordinate, path] = parameterized_threadlike_entry(
         data, environment, coordinate, path
@@ -1318,6 +1348,18 @@ def parameterized_threadlike_force_kernel(
     controls: wp.array2d[wp.float64],
     output: wp.array2d[wp.float64],
 ):
+    """Evaluate parameterized threadlike force kernel into caller-owned buffers.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        controls: Actuator input values with the same leading batch dimension as
+            configuration.
+        output: Caller-owned output array, overwritten by the launched operation.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     environment, coordinate = wp.tid()
     value = wp.float64(0.0)
     for path in range(controls.shape[1]):
@@ -1352,7 +1394,39 @@ def launch_parameterized_threadlike_matrix(
     strain_workspace: wp.array4d[wp.float64],
     output: wp.array3d[wp.float64],
 ):
-    """Bind dense strain sampling to the shared threadlike virtual-work projection."""
+    """Bind dense strain sampling to the shared threadlike virtual-work projection.
+
+    Args:
+        q: Configuration coordinates in the ordering expected by this operation.
+        link_local_to_global: Padded link-local to active generalized-coordinate map.
+        link_global_to_local: Active generalized-coordinate to padded link-local map.
+        link_basis: Prepared fixed-basis samples for the shared routing contract.
+        reference_strain: Physical reference strain in the system component order.
+        physical_points: Physical backbone abscissae of material or routing quadrature
+            nodes.
+        integration_weights: Physical quadrature weights used to integrate along each
+            link.
+        routing_intercepts: Threadlike path offsets at each segment base.
+        routing_slopes: Threadlike offset derivatives along each reference link.
+        path_start_segments: First active segment index for each routed path.
+        path_end_segments: Last active segment index for each routed path.
+        coordinate_scales: Per-path force-to-control scaling factors.
+        epsilons: Numerical tolerances for stable native norm and Lie-group evaluations.
+        kinds: Native strain term tags: padding, fixed basis, sigmoid, or Gaussian
+            pulse.
+        coordinates: Native term-to-local-coordinate index table.
+        term_basis: Fixed-family/order/slot descriptors for native strain terms.
+        term_weights: Six-component strain weights for each native term.
+        points: Normalized reference-link sampling abscissae.
+        lengths: Physical length of each segment, in metres.
+        angular_scaling: Whether angular strain rows use inverse-link-length scaling.
+        strain_workspace: Caller-owned nodal strain and Jacobian workspace for routing
+            integration.
+        output: Caller-owned output array, overwritten by the launched operation.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     data = GVSParameterizedThreadlikeData()
     data.field.kinds, data.field.coordinates = kinds, coordinates
     data.field.basis, data.field.weights = term_basis, term_weights
@@ -1419,7 +1493,41 @@ def launch_parameterized_threadlike_force(
     strain_workspace: wp.array4d[wp.float64],
     output: wp.array2d[wp.float64],
 ):
-    """Bind dense strain sampling to the shared threadlike virtual-work projection."""
+    """Bind dense strain sampling to the shared threadlike virtual-work projection.
+
+    Args:
+        q: Configuration coordinates in the ordering expected by this operation.
+        controls: Actuator input values with the same leading batch dimension as
+            configuration.
+        link_local_to_global: Padded link-local to active generalized-coordinate map.
+        link_global_to_local: Active generalized-coordinate to padded link-local map.
+        link_basis: Prepared fixed-basis samples for the shared routing contract.
+        reference_strain: Physical reference strain in the system component order.
+        physical_points: Physical backbone abscissae of material or routing quadrature
+            nodes.
+        integration_weights: Physical quadrature weights used to integrate along each
+            link.
+        routing_intercepts: Threadlike path offsets at each segment base.
+        routing_slopes: Threadlike offset derivatives along each reference link.
+        path_start_segments: First active segment index for each routed path.
+        path_end_segments: Last active segment index for each routed path.
+        coordinate_scales: Per-path force-to-control scaling factors.
+        epsilons: Numerical tolerances for stable native norm and Lie-group evaluations.
+        kinds: Native strain term tags: padding, fixed basis, sigmoid, or Gaussian
+            pulse.
+        coordinates: Native term-to-local-coordinate index table.
+        term_basis: Fixed-family/order/slot descriptors for native strain terms.
+        term_weights: Six-component strain weights for each native term.
+        points: Normalized reference-link sampling abscissae.
+        lengths: Physical length of each segment, in metres.
+        angular_scaling: Whether angular strain rows use inverse-link-length scaling.
+        strain_workspace: Caller-owned nodal strain and Jacobian workspace for routing
+            integration.
+        output: Caller-owned output array, overwritten by the launched operation.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     data = GVSParameterizedThreadlikeData()
     data.field.kinds, data.field.coordinates = kinds, coordinates
     data.field.basis, data.field.weights = term_basis, term_weights

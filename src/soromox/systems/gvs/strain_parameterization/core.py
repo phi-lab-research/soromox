@@ -22,13 +22,29 @@ class StrainParameterization(eqx.Module):
     @property
     @abstractmethod
     def num_coordinates(self) -> int:
-        """Number of link coordinates, fixed for this parameterization."""
+        """Number of link coordinates, fixed for this parameterization.
+
+        Returns:
+            Static number of active link configuration coordinates.
+        """
 
     @property
     @abstractmethod
     def coordinate_names(self) -> tuple[str, ...]:
-        """Names in the same order as the entries of ``q``."""
+        """Return names in public coordinate order.
+
+        Returns:
+            Names in exactly the same order as the public coordinate vector.
+        """
 
     @abstractmethod
     def increment(self, s_normalized: Array, q: Array) -> Array:
-        """Return the physical strain increment, shape ``(6,)``."""
+        """Return the physical strain increment, shape ``(6,)``.
+
+        Args:
+            s_normalized: Reference link abscissa divided by link length, in ``[0, 1]``.
+            q: Active link coordinates, shape ``(num_coordinates,)``.
+
+        Returns:
+            Physical strain increment, shape ``(6,)``, excluding reference strain.
+        """

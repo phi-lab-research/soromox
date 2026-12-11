@@ -81,3 +81,15 @@ def test_gvs_defaults_preserve_the_bounded_shape_rule() -> None:
     assert default_gvs_block_dim(136) == 192
     assert default_gvs_block_dim(288) == 320
     assert default_gvs_block_dim(1024) == 320
+
+
+@pytest.mark.parametrize("assembly", ["auto", "recursive", "projection"])
+def test_gvs_jax_inertia_assembly_option(assembly):
+    assert (
+        GVSBackendParams(jax_inertia_assembly=assembly).jax_inertia_assembly == assembly
+    )
+
+
+def test_gvs_rejects_unknown_inertia_assembly():
+    with pytest.raises(ValueError, match="jax_inertia_assembly"):
+        GVSBackendParams(64, jax_inertia_assembly="dense")

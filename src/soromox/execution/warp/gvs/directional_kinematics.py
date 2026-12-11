@@ -280,6 +280,7 @@ def gvs_pose_twist_samples_at(
     full batch; packed wrappers pass one world's views and local indices.
 
     Args:
+        strain: Native strain descriptor used to evaluate configuration-dependent samples.
         environment: Batch row in the supplied arrays; use zero for a single-world view.
         sample: Sample index within the selected environment.
         q: Batched active configurations ``(E, D)``.
@@ -625,6 +626,7 @@ def gvs_sample_vjp_at(
     full batch; packed wrappers pass one world's views and local indices.
 
     Args:
+        strain: Native strain descriptor used to evaluate configuration-dependent samples.
         environment: Batch row in the supplied arrays; use zero for a single-world view.
         sample: Sample index within the selected environment.
         q: Batched active configurations ``(E, D)``.
@@ -1445,6 +1447,7 @@ def launch_homogeneous_gvs_forward_kinematics_and_jvp(
     homogeneous kernels on the current Warp stream.
 
     Args:
+        strain_parameterization: Optional native strain descriptors for general parameterizations.
         q: Batched active configurations ``(E, D)``.
         qd: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
@@ -1577,6 +1580,7 @@ def launch_homogeneous_gvs_inertial_jacobian_vjp(
     homogeneous kernels on the current Warp stream.
 
     Args:
+        strain_parameterization: Optional native strain descriptors for general parameterizations.
         q: Batched active configurations ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         inertial_wrenches: Inertial-frame sample cotangents ``(E, N, 6)``.

@@ -49,7 +49,7 @@ class RelativeKinematicsOperands(eqx.Module):
                 coordinate order. Constant-strain GVS uses a single exact link
                 exponential; variable strain retains the padded Magnus grid.
         """
-        if not getattr(robot, "_uses_linear_strain", True):
+        if not getattr(robot, "_uses_fixed_strain_basis", True):
             raise NotImplementedError(
                 "Native Warp relative kinematics requires FixedBasisStrainParameterization. "
                 "Use backend='jax' for configuration-dependent strain."

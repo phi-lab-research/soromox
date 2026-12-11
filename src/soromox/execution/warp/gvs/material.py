@@ -10,6 +10,7 @@ import warp as wp
 from jax import Array
 
 from soromox.execution.warp.common.se3 import Vec6d
+from soromox.systems.gvs._material import sectional_operators
 
 from .operands import GVSStrainOperands
 from .strain_parameterization import (
@@ -36,8 +37,16 @@ class GVSMaterialOperands(eqx.Module):
 
     @classmethod
     def from_model(cls, model):
-        from soromox.systems.gvs._constitutive import sectional_operators
+        """Evaluate from model.
 
+        Args:
+            model: GVS model with resolved layout, physical parameters, and prepared
+                arrays.
+
+        Returns:
+            Material operands with physical quadrature operators and constant joint/link
+            matrices.
+        """
         points = model.integration_points[:, 1:-1]
         elastic, viscous = [], []
         k = jnp.zeros((model.num_internal_dofs, model.num_internal_dofs))
@@ -107,6 +116,20 @@ class GVSMaterialData:
 def material_point(
     data: GVSMaterialData, environment: int, segment: int, point: int, i: int, j: int
 ) -> wp.vec3d:
+    """Weighted vector of damping-entry, elastic-force-entry, and energy contributions.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        environment: Zero-based simulation instance in the batch.
+        segment: Segment index or resolved segment parameters for this operation.
+        point: Zero-based material integration-point index.
+        i: Row or segment index selected by the surrounding operation.
+        j: Jacobian or column index used by the local operation.
+
+    Returns:
+        Weighted vector of damping-entry, elastic-force-entry, and energy contributions.
+    """
     local_i, local_j = (
         data.inverse_mapping[segment, i],
         data.inverse_mapping[segment, j],
@@ -149,6 +172,17 @@ def material_point(
 def constant_material_force(
     data: GVSMaterialData, environment: int, i: int
 ) -> wp.float64:
+    """Elastic effort from the prepared constant generalized stiffness.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        environment: Zero-based simulation instance in the batch.
+        i: Row or segment index selected by the surrounding operation.
+
+    Returns:
+        Elastic effort from the prepared constant generalized stiffness.
+    """
     result = wp.float64(0.0)
     for k in range(data.q.shape[1]):
         result += data.constant_elastic[i, k] * data.q[environment, k]
@@ -159,6 +193,20 @@ def constant_material_force(
 def write_material(
     data: GVSMaterialData, environment: int, i: int, j: int, result: wp.vec3d
 ):
+    """Evaluate write material into caller-owned buffers.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        environment: Zero-based simulation instance in the batch.
+        i: Row or segment index selected by the surrounding operation.
+        j: Jacobian or column index used by the local operation.
+        result: Computed damping, force, and energy contributions for the selected
+            entry.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     damping_output, force_output = data.damping, data.force
     damping_output[environment, i, j] = data.constant_viscous[i, j] + result[0]
     if j == 0:
@@ -170,6 +218,15 @@ def write_material(
 
 @wp.kernel(enable_backward=False)
 def material_kernel(data: GVSMaterialData):
+    """Evaluate material kernel into caller-owned buffers.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     environment, i, j = wp.tid()
     result = wp.vec3d()
     for segment in range(data.points.shape[0]):
@@ -180,6 +237,16 @@ def material_kernel(data: GVSMaterialData):
 
 @wp.kernel(enable_backward=True)
 def recorded_material_points(data: GVSMaterialData, parts: wp.array3d[wp.vec3d]):
+    """Evaluate recorded material points into caller-owned buffers.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        parts: Per-point or per-component intermediate results to combine.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     environment, station, entry = wp.tid()
     i, j = entry // data.q.shape[1], entry % data.q.shape[1]
     segment, point = station // data.points.shape[1], station % data.points.shape[1]
@@ -190,6 +257,16 @@ def recorded_material_points(data: GVSMaterialData, parts: wp.array3d[wp.vec3d])
 
 @wp.kernel(enable_backward=True)
 def recorded_material_sum(data: GVSMaterialData, parts: wp.array3d[wp.vec3d]):
+    """Evaluate recorded material sum into caller-owned buffers.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+        parts: Per-point or per-component intermediate results to combine.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     environment, i, j = wp.tid()
     result = wp.vec3d()
     for station in range(parts.shape[1]):
@@ -217,6 +294,37 @@ def launch_material(
     force: wp.array2d[wp.float64],
     damping: wp.array3d[wp.float64],
 ):
+    """Evaluate launch material into caller-owned buffers.
+
+    Args:
+        q: Configuration coordinates in the ordering expected by this operation.
+        mapping: Local-to-global generalized-coordinate indices.
+        inverse_mapping: Global-to-local coordinate indices, with inactive entries
+            marked by the layout.
+        kinds: Native strain term tags: padding, fixed basis, sigmoid, or Gaussian
+            pulse.
+        coordinates: Native term-to-local-coordinate index table.
+        basis: Fixed-basis specification or native basis descriptors used by the
+            operation.
+        term_weights: Six-component strain weights for each native term.
+        angular_scaling: Whether angular strain rows use inverse-link-length scaling.
+        points: Normalized reference-link sampling abscissae.
+        weights: Quadrature weights or strain-component weights as specified by the
+            native operand layout.
+        lengths: Physical length of each segment, in metres.
+        elastic: Physical sectional elastic operators at material quadrature points.
+        viscous: Physical sectional viscous operators at material quadrature points.
+        constant_elastic: Prepared constant generalized stiffness, including joint
+            contributions.
+        constant_viscous: Prepared constant generalized damping, including joint
+            contributions.
+        energy: Caller-owned per-environment elastic-energy output.
+        force: Caller-owned generalized elastic-force output.
+        damping: Symmetric positive-semidefinite coordinate damping matrix.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
     data = GVSMaterialData()
     data.field.kinds, data.field.coordinates = kinds, coordinates
     data.field.basis, data.field.weights = basis, term_weights
@@ -238,7 +346,15 @@ material_response = wp.jax_callable(launch_material, num_outputs=3)
 
 
 def execute_material_response(operands, q):
-    """Return energy, elastic force and damping for batched internal coordinates."""
+    """Return energy, elastic force and damping for batched internal coordinates.
+
+    Args:
+        operands: Kernel-independent arrays and layout metadata for native execution.
+        q: Configuration coordinates in the ordering expected by this operation.
+
+    Returns:
+        Batched intrinsic energy, elastic force, and damping matrix arrays.
+    """
     f = operands.field
     return material_response(
         q,
@@ -268,6 +384,16 @@ class DifferentiableGVSMaterial:
     """Tape-compatible material integration; each evaluation owns fresh outputs."""
 
     def __init__(self, operands, *, device="cpu"):
+        """Construct the component from its physical and structural inputs.
+
+        Args:
+            operands: Kernel-independent arrays and layout metadata for native
+                execution.
+            device: Warp device on which buffers and kernels are created.
+
+        Returns:
+            None. Initializes the instance and validates its static layout.
+        """
         self.device = wp.get_device(device)
         self.field = native_strain_data(
             operands.field, device=self.device, requires_grad=True
@@ -298,6 +424,17 @@ class DifferentiableGVSMaterial:
         }
 
     def evaluate(self, q, *, parameters=None):
+        """Evaluate evaluate.
+
+        Args:
+            q: Configuration coordinates in the ordering expected by this operation.
+            parameters: Optional prepared native parameters replacing those captured at
+                construction.
+
+        Returns:
+            Native energy, elastic-force, and damping output arrays; storage is reused
+            on later calls.
+        """
         if (
             q.dtype != wp.float64
             or q.ndim != 2
@@ -356,3 +493,16 @@ class DifferentiableGVSMaterial:
             device=self.device,
         )
         return data.energy, data.force, data.damping
+
+
+def evaluate(model, q):
+    """Evaluate sectional energy, elastic force, and damping for a batch.
+
+    Args:
+        model: GVS model supplying material and strain parameters.
+        q: Internal configurations, shape ``(batch, internal_coordinates)``.
+
+    Returns:
+        Energy, force, and damping arrays with a leading batch dimension.
+    """
+    return execute_material_response(GVSMaterialOperands.from_model(model), q)
