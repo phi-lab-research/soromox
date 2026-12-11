@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -347,12 +349,12 @@ material_response = wp.jax_callable(launch_material, num_outputs=3)
 
 
 @jax.custom_batching.custom_vmap
-def execute_material_response(operands, q):
+def execute_material_response(operands: GVSMaterialOperands, q: Array) -> list[Array]:
     """Return energy, elastic force and damping for batched internal coordinates.
 
     Args:
         operands: Kernel-independent arrays and layout metadata for native execution.
-        q: Configuration coordinates in the ordering expected by this operation.
+        q: Internal configurations, shape ``(batch, internal_coordinates)``.
 
     Returns:
         Batched intrinsic energy, elastic force, and damping matrix arrays.
@@ -383,10 +385,16 @@ def execute_material_response(operands, q):
 
 
 @execute_material_response.def_vmap
-def _material_response_vmap(
-    axis_size: int, in_batched: tuple, operands: GVSMaterialOperands, q: Array
+def _execute_material_response_vmap(
+    axis_size: int,
+    in_batched: tuple[Any, bool],
+    operands: GVSMaterialOperands,
+    q: Array,
 ) -> tuple[list[Array], list[bool]]:
-    """Batch configurations while keeping segment/material operands unbatched.
+    """Batch ``execute_material_response`` with shared material operands.
+
+    JAX supplies the axis size and batching flags first, followed by
+    ``operands, q`` in the wrapped function's argument order.
 
     Warp's default callable batching broadcasts every operand. For this kernel,
     broadcasting the segment tables repeats the material integrals. Collapse
