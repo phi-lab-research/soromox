@@ -1,4 +1,4 @@
-"""Complete nonlinear dynamics and difficult-state native regression checks."""
+"""JAX/Warp parity for configuration-dependent GVS strain parameterizations."""
 
 import jax
 import jax.numpy as jnp
@@ -51,8 +51,10 @@ def _model(field, *, backend="jax", floating=False, actuators=()):
 
 @pytest.mark.parametrize("kind", ["sigmoid", "gaussian", "sum"])
 @pytest.mark.parametrize("floating", [False, True])
-def test_nonlinear_accelerations_and_trajectories(kind, floating, native_gvs_device):
-    """Public Warp and JAX paths agree through force assembly and the solve."""
+def test_configuration_dependent_accelerations_and_trajectories_match_jax(
+    kind, floating, native_gvs_device
+):
+    """Compare public dynamics for configuration-dependent strain parameterizations."""
     platform = "gpu" if native_gvs_device.is_cuda else "cpu"
     try:
         device = jax.devices(platform)[0]
@@ -148,7 +150,7 @@ def _check_accelerations_and_trajectories(kind, floating):
             assert_allclose(evaluate(state), result, rtol=2e-8, atol=2e-9)
 
     # Identical midpoint steps expose accumulated differences in the public paths.
-    # A short interval keeps these nonlinear shape coordinates identifiable.
+    # A short interval keeps the strain coordinates identifiable.
     trajectories = []
     dt = 2e-6
     for model, evaluate in zip(models, rhs, strict=True):
@@ -168,8 +170,10 @@ def _check_accelerations_and_trajectories(kind, floating):
 
 @pytest.mark.parametrize("kind", ["sigmoid", "gaussian"])
 @pytest.mark.parametrize("overlapping", [False, True])
-def test_native_difficult_strain_states(kind, overlapping, native_gvs_device):
-    """Native values and Tape gradients remain accurate at singular coordinates."""
+def test_degenerate_and_localized_strain_states_match_jax(
+    kind, overlapping, native_gvs_device
+):
+    """Compare strain motion, kinematics, mechanics and recorded state gradients."""
     platform = "gpu" if native_gvs_device.is_cuda else "cpu"
     try:
         query_device = jax.devices(platform)[0]
@@ -178,12 +182,12 @@ def test_native_difficult_strain_states(kind, overlapping, native_gvs_device):
     # Keep the independent AD reference on CPU; native sampling, mechanics,
     # recorded gradients and kinematics run on the explicitly selected device.
     with jax.default_device(jax.devices("cpu")[0]):
-        _check_native_difficult_strain_states(
+        _check_degenerate_and_localized_strain_states(
             kind, overlapping, native_gvs_device, query_device
         )
 
 
-def _check_native_difficult_strain_states(
+def _check_degenerate_and_localized_strain_states(
     kind, overlapping, native_gvs_device, query_device
 ):
     wp = pytest.importorskip("warp")
