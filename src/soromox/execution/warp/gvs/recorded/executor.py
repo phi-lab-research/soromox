@@ -253,12 +253,13 @@ class DifferentiableGVSDynamicsBatch:
     Every call owns one packed workspace, preserving all nodes until backward.
     """
 
-    def __init__(self, evaluators):
+    def __init__(self, evaluators, *, retain_kinematics=False):
         """Cache a packed schedule for heterogeneous dynamics evaluators.
 
         Args:
             evaluators (Sequence[DifferentiableGVSDynamics]): Nonempty sequence of single-rod evaluators on one Warp device;
                 sizes and base types may differ.
+            retain_kinematics (bool): Also expose retained node Jacobians and joint/cell inverse adjoints for contact kinematics.
 
         Returns:
             result (None): Stores evaluator order, per-stage work maps and total workspace size.
@@ -321,9 +322,10 @@ class DifferentiableGVSDynamicsBatch:
                 **dict(zip(self.parameter_names, physical, strict=True)),
             }
             frames.append(e._frame(q, v, operands, arena))
-        self.layout = RecordedLayout(
-            frames, inputs, arena, ("inertia", "coriolis", "gravity_force")
-        )
+        outputs = ("inertia", "coriolis", "gravity_force")
+        if retain_kinematics:
+            outputs += ("jac", "joint.adjoint", "cell.adjoint")
+        self.layout = RecordedLayout(frames, inputs, arena, outputs)
 
     def evaluate(self, q, v, *, parameters=None):
         """Evaluate heterogeneous rods in shared recorded launches.
@@ -337,7 +339,9 @@ class DifferentiableGVSDynamicsBatch:
         Returns:
             result (list[tuple[wp.array, wp.array, wp.array]]): List of (M, C @ v, g) tuples in
                 evaluator order. Each tuple has that rod's velocity dimensions and owns
-                views into this call's retained workspace.
+                views into this call's retained workspace. With retain_kinematics,
+                each tuple additionally contains node body Jacobians, joint inverse
+                adjoints, and cell inverse adjoints.
 
         Raises:
             ValueError: If sequence lengths or any rod's input shape, precision or

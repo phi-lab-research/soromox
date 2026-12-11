@@ -41,33 +41,23 @@ def _compose_spatial_poses_at(
         None. One transform in ``poses`` is written per thread.
     """
     base_rotation = _quaternion_rotation_matrix(base_pose, environment)
-    row = int(0)
-    while row < 3:
-        column = int(0)
-        while column < 3:
+    for row in range(3):
+        for column in range(3):
             value = wp.float64(0.0)
-            inner = int(0)
-            while inner < 3:
+            for inner in range(3):
                 value += (
                     base_rotation[row, inner]
                     * relative_pose[environment, sample, inner, column]
                 )
-                inner += 1
             poses[environment, sample, row, column] = value
-            column += 1
         position = base_pose[environment, 4 + row]
-        inner = int(0)
-        while inner < 3:
+        for inner in range(3):
             position += (
                 base_rotation[row, inner] * relative_pose[environment, sample, inner, 3]
             )
-            inner += 1
         poses[environment, sample, row, 3] = position
-        row += 1
-    column = int(0)
-    while column < 3:
+    for column in range(3):
         poses[environment, sample, 3, column] = wp.float64(0.0)
-        column += 1
     poses[environment, sample, 3, 3] = wp.float64(1.0)
 
 
@@ -178,8 +168,7 @@ def _compose_spatial_jacobians_at(
     offset_x = wp.float64(0.0)
     offset_y = wp.float64(0.0)
     offset_z = wp.float64(0.0)
-    inner = int(0)
-    while inner < 3:
+    for inner in range(3):
         offset_x += (
             base_rotation[0, inner] * relative_pose[environment, sample, inner, 3]
         )
@@ -189,11 +178,8 @@ def _compose_spatial_jacobians_at(
         offset_z += (
             base_rotation[2, inner] * relative_pose[environment, sample, inner, 3]
         )
-        inner += 1
-    row = int(0)
-    while row < 6:
-        column = int(0)
-        while column < 6:
+    for row in range(6):
+        for column in range(6):
             value = wp.float64(0.0)
             if (row < 3 and column < 3 or (row >= 3 and column >= 3)) and row == column:
                 value = wp.float64(1.0)
@@ -210,12 +196,9 @@ def _compose_spatial_jacobians_at(
             elif row == 5 and column == 1:
                 value = -offset_x
             jacobians[environment, sample, row, column] = value
-            column += 1
-        internal_column = int(0)
-        while internal_column < jacobians_internal.shape[3]:
+        for internal_column in range(jacobians_internal.shape[3]):
             value = wp.float64(0.0)
-            inner = int(0)
-            while inner < 3:
+            for inner in range(3):
                 value += (
                     base_rotation[row % 3, inner]
                     * jacobians_internal[
@@ -225,10 +208,7 @@ def _compose_spatial_jacobians_at(
                         internal_column,
                     ]
                 )
-                inner += 1
             jacobians[environment, sample, row, 6 + internal_column] = value
-            internal_column += 1
-        row += 1
 
 
 @wp.struct

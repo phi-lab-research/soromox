@@ -315,10 +315,8 @@ def _exponential_transform(xi: Vec6d) -> wp.mat44d:
     exponential_coefficients = _forward_coefficients(angle_sq)
     translation = _translation(omega, linear, exponential_coefficients)
     transform = wp.mat44d()
-    row = int(0)
-    while row < 3:
-        column = int(0)
-        while column < 3:
+    for row in range(3):
+        for column in range(3):
             transform[row, column] = _rotation_entry(
                 omega,
                 angle_sq,
@@ -326,9 +324,7 @@ def _exponential_transform(xi: Vec6d) -> wp.mat44d:
                 row,
                 column,
             )
-            column += 1
         transform[row, 3] = translation[row]
-        row += 1
     transform[3, 3] = wp.float64(1.0)
     return transform
 

@@ -75,6 +75,15 @@ recordings to reuse descriptor layouts; each evaluation still owns independent
 intermediates. Call `tape.reset()` to clear gradients and replace the Tape between
 optimization iterations to release intermediate references retained by Warp 1.19.
 
+For contact kinematics, construct `DifferentiableGVSDynamicsBatch(evaluators,
+retain_kinematics=True)`. Its per-rod result adds the node Jacobians and joint/cell
+inverse adjoints after the three dynamics terms. Pass `result[3:]` to
+`DifferentiableGVSKinematics(robot, samples, evaluator).evaluate(q, history,
+parameters=prepared)` to obtain retained sample poses and inertial Jacobians.
+Samples keep their original segment identity and normalized position as design
+lengths change. This reuses dynamics histories and the ordinary sample formulas;
+regular dynamics evaluations do not retain these additional outputs.
+
 For many output arrays, reuse `RecordedSeeds(cotangents)` from
 `execution.warp.common.recorded` and call `seeds.backward(tape, outputs)`.
 Disjoint contiguous FP64 outputs use one packed seed assignment; output shapes

@@ -510,7 +510,7 @@ class RecordedLayout:
             frames (Sequence): Prototype Warp structs referencing inputs and arena views.
             inputs (Sequence[wp.array]): Distinct placeholder arrays in runtime binding order.
             arena (RecordedArena): Prototype workspace containing every retained intermediate.
-            outputs (Sequence[str]): Top-level output array fields to expose per instance;
+            outputs (Sequence[str]): Output array paths to expose per instance; dots select nested structs;
                 fields may refer to workspace or runtime input aliases.
 
         Returns:
@@ -579,7 +579,9 @@ class RecordedLayout:
         for frame in frames:
             row = []
             for name in outputs:
-                value = getattr(frame, name)
+                value = frame
+                for field in name.split("."):
+                    value = getattr(value, field)
                 if value._ref is arena.values:
                     row.append(("workspace", len(view_offsets)))
                     view_offsets.append(
