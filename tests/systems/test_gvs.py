@@ -3386,6 +3386,9 @@ def test_existing_linear_path_does_not_enter_general_traversal(monkeypatch):
     monkeypatch.setattr(_kinematics, "sample", forbidden)
     q = jnp.linspace(-0.03, 0.02, model.num_coordinates)
     model.forward_kinematics(q, 0.23).block_until_ready()
+    monkeypatch.setattr(_sampling, "strain_kinematics", forbidden)
+    monkeypatch.setattr(GVS, "_eval_B_segment", forbidden)
+    monkeypatch.setattr(GVS, "_magnus_jacobian_time_derivative_step_terms", forbidden)
     model.forward_dynamics(0.0, model.pack_state(q, q)).block_until_ready()
 
 

@@ -29,7 +29,9 @@ from soromox.systems import (
 )
 from soromox.systems.components.inertia import spatial_inertia
 from soromox.systems.gvs import _dynamics as gvs_dynamics
-from soromox.systems.gvs import _sampling
+from soromox.systems.gvs import _magnus, _sampling, construction
+from soromox.systems.gvs import core as gvs_core
+from soromox.utils.lie_algebra import se3
 
 jax.config.update("jax_enable_x64", True)
 
@@ -735,7 +737,7 @@ def _parameterized_inputs(model, kind="sigmoid"):
     return q, v, jnp.linspace(0.11, -0.07, q.size), v[::-1] * 0.3
 
 
-@pytest.mark.parametrize("kind", ["sigmoid", "gaussian", "sum"])
+@pytest.mark.parametrize("kind", ["fixed", "sigmoid", "gaussian", "sum"])
 def test_builtin_dynamics_requires_no_autodiff_transforms(kind, monkeypatch):
     """Normal dynamics uses analytical motion and prepared material quadrature."""
     model = _parameterized_model(kind, mixed=True)
@@ -753,13 +755,12 @@ def test_builtin_dynamics_requires_no_autodiff_transforms(kind, monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("Ordinary built-in dynamics requested an AD transform")
 
-    from soromox.systems.gvs import _constitutive
-
     def quadrature_forbidden(*args, **kwargs):
         raise AssertionError("Ordinary dynamics regenerated prepared quadrature")
 
     with monkeypatch.context() as context:
-        context.setattr(_constitutive, "gauss_quadrature", quadrature_forbidden)
+        context.setattr(construction, "gauss_quadrature", quadrature_forbidden)
+        context.setattr(gvs_core, "gauss_quadrature", quadrature_forbidden)
         for name in ("jvp", "vjp", "jacfwd", "jacrev", "grad", "hessian"):
             context.setattr(jax, name, forbidden)
         with custom_jvp_mode(False):
@@ -1038,4 +1039,72 @@ def test_parameter_and_rollout_gradients_with_custom_field():
         - objective(parameters - eps * direction)
     ) / (2 * eps)
     assert_allclose(actual[1] @ direction, finite, rtol=2e-5, atol=1e-8)
+    jax.clear_caches()
+
+
+@pytest.mark.parametrize("straight", [False, True])
+def test_cached_cell_motion_against_pose_derivatives(straight):
+    """Cached contractions retain state and sample derivatives, including padding."""
+    model = _model()
+    rows = jnp.array([5, 1, 2, 1, 0, 3, 4, -1])
+    q = jnp.linspace(-0.2, 0.3, rows.size)
+    qd = jnp.linspace(0.13, -0.07, rows.size)
+    first = jnp.linspace(0.4, 1.1, rows.size)
+    second = first[::-1] * 0.8
+    reference = jnp.array([0.02, -0.03, 0.04, 1.0, 0.01, -0.02])
+    if straight:
+        q = jnp.zeros_like(q)
+        reference = reference.at[:3].set(0.0)
+    h = jnp.array(0.07)
+
+    def actual(h, q, qd, first, second, reference):
+        operators = _magnus.fixed_basis_kinematics(
+            h, q, qd, rows, first, second, reference, reference * 1.03
+        )
+        return gvs_dynamics._cell_motion(model, *operators, qd)
+
+    def expected(h, q, qd, first, second, reference):
+        # Reconstruct dense samples independently, then differentiate the pose.
+        # Padding deliberately carries nonzero values and coordinates.
+        selector = jnp.eye(6)[:, jnp.maximum(rows, 0)] * (rows >= 0)[None, :]
+        b1, b2 = selector * first, selector * second
+
+        def pose(c):
+            twist = _magnus.magnus_value(
+                h, b1 @ c + reference, b2 @ c + reference * 1.03
+            )
+            # A matrix-exponential series retains third derivatives exactly
+            # at zero rotation, independent of the production angle branch.
+            matrix = se3.hat(twist)
+            result = term = jnp.eye(4, dtype=q.dtype)
+            for order in range(1, 15):
+                term = term @ matrix / order
+                result = result + term
+            return result
+
+        def body_columns(c):
+            g = pose(c)
+            derivatives = jax.jacfwd(pose)(c)
+
+            def column(dg):
+                rotation = g[:3, :3].T
+                angular = rotation @ dg[:3, :3]
+                return jnp.concatenate(
+                    (
+                        jnp.array([angular[2, 1], angular[0, 2], angular[1, 0]]),
+                        rotation @ dg[:3, 3],
+                    )
+                )
+
+            return jax.vmap(column, in_axes=2, out_axes=1)(derivatives)
+
+        g = pose(q)
+        subspace, rate = jax.jvp(body_columns, (q,), (qd,))
+        return g, se3.adjoint_inverse(g), subspace, subspace @ qd, rate @ qd
+
+    primals = (h, q, qd, first, second, reference)
+    directions = tuple(jnp.ones_like(x) * 0.017 for x in primals)
+    computed = jax.jit(lambda *xs: jax.jvp(actual, xs, directions))(*primals)
+    reference = jax.jit(lambda *xs: jax.jvp(expected, xs, directions))(*primals)
+    _assert_tree(computed, reference, rtol=2e-9, atol=2e-11)
     jax.clear_caches()

@@ -105,6 +105,52 @@ def _node_layout(model: GVS, dtype: jnp.dtype) -> tuple[Array, ...]:
     return ji, ci, ck, order, indices, masses
 
 
+def _cell_motion(
+    model: GVS,
+    omega: Array,
+    gradient: Array,
+    omega_rate: Array,
+    omega_bias: Array,
+    local_qd: Array,
+) -> tuple[Array, Array, Array, Array, Array]:
+    """Convert integrated-twist motion to local body-frame operators.
+
+    Args:
+        model: GVS model supplying the SE(3) numerical tolerances.
+        omega: Integrated angular-first twist, shape ``(6,)``.
+        gradient: Coordinate Jacobian of the integrated twist, shape ``(6, n)``.
+        omega_rate: Time derivative of the integrated twist, shape ``(6,)``.
+        omega_bias: Integrated-twist acceleration at zero coordinate acceleration,
+            shape ``(6,)``.
+        local_qd: Local coordinate rates, including execution padding, shape ``(n,)``.
+
+    Returns:
+        Pose ``(4, 4)``, inverse adjoint ``(6, 6)``, body motion subspace
+        ``(6, n)``, relative velocity ``(6,)``, and acceleration bias ``(6,)``.
+    """
+    # A zero direction lets compilation discard the full matrix derivative.
+    # Acceleration bias needs only its action on omega_rate.
+    g, tangent, _ = se3._exp_with_left_jacobian_and_directional_derivative(
+        omega, jnp.zeros_like(omega), model.global_eps, model.tangent_eps
+    )
+    # Keep local SE(3) evaluation out of its consumers' CUDA fusions.
+    # CPU retains its existing fusion choices.
+    g, tangent, gradient, omega_rate, omega_bias = lax.platform_dependent(
+        (g, tangent, gradient, omega_rate, omega_bias),
+        cuda=lax.optimization_barrier,
+        default=lambda values: values,
+    )
+    inverse = se3.adjoint_inverse(g)
+    subspace = inverse @ (tangent @ gradient)
+    # Differentiating the inverse adjoint contributes -ad(v) @ v = 0.
+    # Only contracted local derivatives are needed for acceleration bias.
+    bias = inverse @ (
+        se3._left_jacobian_rate_action(omega, omega_rate, model.tangent_eps)
+        + tangent @ omega_bias
+    )
+    return g, inverse, subspace, subspace @ local_qd, bias
+
+
 def _prepare(model: GVS, q: Array, qd: Array):
     """Evaluate independent local joint and Magnus-cell operators.
 
@@ -166,9 +212,9 @@ def _prepare(model: GVS, q: Array, qd: Array):
             Pose, inverse adjoint, body motion subspace, relative body velocity,
             and relative acceleration bias for the cell.
         """
-        g, t, td, x, z, zd = model._compact_magnus_jacobian_time_derivative_step_terms(
-            model.segment_lengths[i],
-            model.integration_points[i, k + 1] - model.integration_points[i, k],
+        operators = _magnus.fixed_basis_kinematics(
+            model.segment_lengths[i]
+            * (model.integration_points[i, k + 1] - model.integration_points[i, k]),
             qb[i, 1],
             vb[i, 1],
             model.link_basis_rows[i],
@@ -177,10 +223,7 @@ def _prepare(model: GVS, q: Array, qd: Array):
             model.xi_ref_Z1[i, k],
             model.xi_ref_Z2[i, k],
         )
-        s = x @ (t @ z)
-        velocity = s @ vb[i, 1]
-        bias = x @ (td @ (z @ vb[i, 1]) + t @ (zd @ vb[i, 1]))
-        return g, x, s, velocity, bias
+        return _cell_motion(model, *operators, vb[i, 1])
 
     ji, ci, ck, order, indices, masses = _node_layout(model, q.dtype)
     joints = jax.vmap(joint)(ji)
@@ -219,42 +262,6 @@ def _prepare_general(model, q, qd):
         base_bias = base_v = jnp.zeros(6, dtype=q.dtype)
         base_g = se3.adjoint_inverse(model.g0) @ model.g
         base_pose = model.g0
-
-    def motion(omega, gradient, omega_rate, omega_bias, local_qd):
-        # A zero direction lets compilation discard the full matrix derivative.
-        # The acceleration bias below needs only its action on omega_rate.
-        """Convert integrated-twist motion to local body-frame operators.
-
-        Args:
-            omega: Integrated angular-first twist, shape ``(6,)``.
-            gradient: Coordinate Jacobian of the integrated twist, shape ``(6, n)``.
-            omega_rate: Time derivative of the integrated twist, shape ``(6,)``.
-            omega_bias: Integrated-twist acceleration at zero coordinate acceleration.
-            local_qd: Local coordinate rates, including any execution padding.
-
-        Returns:
-            Pose, inverse adjoint, body motion subspace, relative velocity, and
-            acceleration bias.
-        """
-        g, tangent, _ = se3._exp_with_left_jacobian_and_directional_derivative(
-            omega, jnp.zeros_like(omega), model.global_eps, model.tangent_eps
-        )
-        # Keep local SE(3) evaluation out of its consumers' CUDA fusions.
-        # CPU retains its existing fusion choices.
-        g, tangent, gradient, omega_rate, omega_bias = lax.platform_dependent(
-            (g, tangent, gradient, omega_rate, omega_bias),
-            cuda=lax.optimization_barrier,
-            default=lambda values: values,
-        )
-        inverse = se3.adjoint_inverse(g)
-        subspace = inverse @ (tangent @ gradient)
-        # Differentiating the inverse adjoint contributes -ad(v) @ v = 0.
-        # Only contracted local derivatives are needed for acceleration bias.
-        bias = inverse @ (
-            se3._left_jacobian_rate_action(omega, omega_rate, model.tangent_eps)
-            + tangent @ omega_bias
-        )
-        return g, inverse, subspace, subspace @ local_qd, bias
 
     terms = []
     for i, (q_joint, q_link, offset) in enumerate(
@@ -347,9 +354,9 @@ def _prepare_general(model, q, qd):
         points = model.integration_points[i, : count + 1]
         terms.append(jax.vmap(cell_terms)(points[:-1], jnp.diff(points)))
     operators = jax.tree.map(lambda *xs: jnp.concatenate(xs), *terms)
-    poses, inverse_adjoints, subspaces, velocities, biases = jax.vmap(motion)(
-        *operators
-    )
+    poses, inverse_adjoints, subspaces, velocities, biases = jax.vmap(
+        lambda *args: _cell_motion(model, *args)
+    )(*operators)
     *_, indices, inertias = _node_layout(model, q.dtype)
     return (
         _Nodes(inverse_adjoints, subspaces, velocities, biases, indices, inertias),

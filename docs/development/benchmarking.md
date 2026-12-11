@@ -85,6 +85,19 @@ The same names are available in the derivative and model-based-control tools.
 Use `--device gpu` and `--backend warp` where the operation supports that backend.
 Results are generated locally; no machine-specific result files are shipped.
 
+When comparing inertia assembly, construct each model with
+`GVSBackendParams(jax_inertia_assembly="recursive")` or
+`GVSBackendParams(jax_inertia_assembly="projection")`, and time the same
+`dynamics_terms(q, qd)` call. Keep the strain parameterization, state, segment
+count, quadrature, and batch size fixed. Report the automatic selection
+separately: it can select different methods for fixed and configuration-dependent
+bases. CPU forward dynamics uses an articulated solve and does not exercise
+this dense inertia assembly choice.
+
+For matched parameterizations, report speedup as the fixed-basis time divided
+by the configuration-dependent time, so higher values indicate faster execution.
+Include absolute times and distinguish a single state from a whole batch.
+
 ### Interpreting the results
 
 For each system/function pair the script prints:

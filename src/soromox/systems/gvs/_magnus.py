@@ -1,9 +1,9 @@
-"""Two-point Magnus algebra for general strain samples in physical units."""
+"""Two-point Magnus algebra for cached and configuration-dependent strain samples."""
 
 from typing import NamedTuple
 
 import jax.numpy as jnp
-from jax import Array, vmap
+from jax import Array, nn, vmap
 
 from soromox.utils.lie_algebra import se3
 
@@ -112,6 +112,58 @@ def magnus_kinematics(physical_cell_length, sample_1, sample_2):
         action(xa, y) + 2 * action(xv, yv) + action(x, ya)
     )
     return MagnusMotion(twist, jacobian, velocity, bias)
+
+
+def fixed_basis_kinematics(
+    physical_cell_length,
+    q_link,
+    qd_link,
+    basis_rows,
+    values_1,
+    values_2,
+    reference_1,
+    reference_2,
+):
+    """Contract fixed-basis cell motion using cached, compact strain samples.
+
+    Each active coordinate column affects one strain component. The fixed basis
+    has zero strain acceleration at zero coordinate acceleration; the Magnus
+    commutator still contributes twice the bracket of the two strain rates.
+
+    Args:
+        physical_cell_length: Physical integration interval length in metres.
+        q_link: Padded link coordinates, shape ``(n,)``.
+        qd_link: Padded link coordinate rates, shape ``(n,)``.
+        basis_rows: Strain row per column, shape ``(n,)``; ``-1`` marks padding.
+        values_1: Cached, length-scaled basis values at the first node, shape ``(n,)``.
+        values_2: Cached, length-scaled basis values at the second node, shape ``(n,)``.
+        reference_1: Physical reference strain at the first node, shape ``(6,)``.
+        reference_2: Physical reference strain at the second node, shape ``(6,)``.
+
+    Returns:
+        Integrated twist, coordinate Jacobian, twist rate, and acceleration bias,
+        with shapes ``(6,)``, ``(6, n)``, ``(6,)``, and ``(6,)``.
+    """
+    active = basis_rows >= 0
+    rows = jnp.maximum(basis_rows, 0)
+    first = jnp.where(active, values_1, 0.0)
+    second = jnp.where(active, values_2, 0.0)
+    selectors = nn.one_hot(rows, 6, dtype=q_link.dtype).T * active[None, :]
+    x = selectors @ (first * q_link) + reference_1
+    y = selectors @ (second * q_link) + reference_2
+    xv = selectors @ (first * qd_link)
+    yv = selectors @ (second * qd_link)
+    h = physical_cell_length
+    coefficient = jnp.sqrt(3.0) * h**2 / 12
+    action = se3.small_adjoint_action
+    twist = h / 2 * (x + y) + coefficient * action(x, y)
+    jacobian = h / 2 * selectors * (first + second)[None, :] + coefficient * (
+        se3.small_adjoint(x)[:, rows] * second[None, :]
+        - se3.small_adjoint(y)[:, rows] * first[None, :]
+    )
+    rate = jacobian @ qd_link
+    bias = 2 * coefficient * action(xv, yv)
+    return MagnusMotion(twist, jacobian, rate, bias)
 
 
 def magnus_operators_jvp(h, sample_1, sample_2, direction_1, direction_2, qd, dqd):
