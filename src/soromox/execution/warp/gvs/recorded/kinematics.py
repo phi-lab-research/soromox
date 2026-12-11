@@ -1,5 +1,7 @@
 """Retained GVS contact kinematics sharing the ordinary sample formulas."""
 
+import math
+
 import numpy as np
 import warp as wp
 
@@ -7,14 +9,19 @@ from ...common.floating_kinematics import (
     _compose_spatial_jacobians_at,
     _compose_spatial_poses_at,
 )
+from ...common.recorded import (
+    RecordedArena,
+    RecordedLayout,
+    RecordedWork,
+    make_recorded_kernel,
+    recorded_placeholder,
+)
 from ..kinematics import (
     GVSSamplesData,
     _load_node_pose,
     _relative_pose_from_inverse_adjoint,
     _store_node_pose,
     gvs_samples_at,
-    material_samples_kernel,
-    segment_starts_kernel,
 )
 from ..operands import GVSFloatingKinematicsOperands, GVSKinematicsOperands
 from ..strain_parameterization import GVSStrainData
@@ -40,7 +47,7 @@ def _advance_pose(
     _store_node_pose(poses, node, previous * relative)
 
 
-@wp.kernel
+@wp.func
 def _poses(
     base: wp.array2d[wp.float64],
     joints: wp.array2d[wp.float64],
@@ -70,9 +77,12 @@ def _poses(
             _advance_pose(poses, node, cells, segment * count + local - 1)
 
 
-@wp.kernel
+@wp.func
 def _internal_jacobians(
-    source: wp.array3d[wp.float64], base: int, output: wp.array2d[wp.float64]
+    source: wp.array3d[wp.float64],
+    base: int,
+    output: wp.array2d[wp.float64],
+    index: int,
 ):
     """Copy internal columns into the ordinary sample evaluator's layout.
 
@@ -80,25 +90,26 @@ def _internal_jacobians(
         source: Retained node body Jacobians, including root, (nodes,6,Nv).
         base: Number of base velocity columns, zero or six.
         output: Internal Jacobians without root, ((nodes-1)*6,Ni).
+        index: Flattened output entry.
 
     Returns:
         None. Writes one independent output entry per thread.
     """
-    row, column = wp.tid()
+    row, column = index // output.shape[1], index % output.shape[1]
     output[row, column] = source[1 + row // 6, row % 6, base + column]
 
 
-@wp.kernel
-def _evaluate(data: GVSSamplesData):
+@wp.func
+def _evaluate(data: GVSSamplesData, sample: int):
     """Evaluate retained samples using the shared GVS pose/Jacobian formulas.
 
     Args:
         data: Sample inputs, retained node histories and fresh output arrays.
+        sample: Material sample index.
 
     Returns:
         None. Writes sampled poses and internal inertial Jacobians.
     """
-    sample = wp.tid()
     gvs_samples_at(
         data.strain,
         0,
@@ -127,13 +138,14 @@ def _evaluate(data: GVSSamplesData):
     )
 
 
-@wp.kernel
+@wp.func
 def _floating(
     q: wp.array2d[wp.float64],
     relative: wp.array4d[wp.float64],
     internal: wp.array4d[wp.float64],
     poses: wp.array4d[wp.float64],
     jacobians: wp.array4d[wp.float64],
+    sample: int,
 ):
     """Compose floating-base poses and Jacobians through shared operators.
 
@@ -143,11 +155,11 @@ def _floating(
         internal: Internal sample Jacobians (1,S,6,Ni).
         poses: Output world transforms (1,S,4,4).
         jacobians: Output augmented Jacobians (1,S,6,Nv).
+        sample: Material sample index.
 
     Returns:
         None. Writes world poses and full generalized-velocity Jacobians.
     """
-    sample = wp.tid()
     _compose_spatial_poses_at(0, sample, q, relative, poses)
     _compose_spatial_jacobians_at(0, sample, q, relative, internal, jacobians)
 
@@ -251,87 +263,268 @@ class DifferentiableGVSKinematics:
         Returns:
             Pair (poses, jacobians) shaped (1,S,4,4) and (1,S,6,Nv).
         """
-        dynamics = self.dynamics
-        nodes, joints, cells = history
-        lengths = (
-            self.constants["segment_lengths"]
-            if parameters is None
-            else parameters.segment_lengths
+        if not hasattr(self, "_batch"):
+            self._batch = DifferentiableGVSKinematicsBatch([self])
+        return self._batch.evaluate([q], [history], parameters=[parameters])[0]
+
+
+@wp.struct
+class _KinematicsData:
+    """One rod's inputs and retained buffers in a packed kinematics schedule.
+
+    Attributes:
+        sample: Shared sample evaluator operands and relative outputs.
+        q: Full generalized configuration (1,Nq).
+        nodes: Retained body Jacobians (nodes,6,Nv).
+        joints: Retained joint inverse adjoints.
+        cells: Retained cell inverse adjoints.
+        base: Fixed base transform (4,4).
+        poses: Node transforms including the root (nodes*4,4).
+        segments: Fixed segment identity for each material sample.
+        fractions: Fixed normalized material coordinates.
+        cell_count: Integration cells per segment.
+        floating: Whether the configuration includes a spatial floating base.
+        world_poses: Final sample poses (1,S,4,4).
+        world_jacobians: Final inertial Jacobians (1,S,6,Nv).
+    """
+
+    sample: GVSSamplesData
+    q: wp.array2d[wp.float64]
+    nodes: wp.array3d[wp.float64]
+    joints: wp.array2d[wp.float64]
+    cells: wp.array2d[wp.float64]
+    base: wp.array2d[wp.float64]
+    poses: wp.array2d[wp.float64]
+    segments: wp.array[wp.int32]
+    fractions: wp.array[wp.float64]
+    cell_count: int
+    floating: bool
+    world_poses: wp.array4d[wp.float64]
+    world_jacobians: wp.array4d[wp.float64]
+
+
+@wp.func
+def _prepare_kinematics(frame: _KinematicsData, index: int):
+    """Prepare each rod's retained coordinates, boundaries and node poses.
+
+    Args:
+        frame: Descriptor for one rod with fresh workspace.
+        index: Whole-rod work index, always zero.
+
+    Returns:
+        None. Writes independent geometry buffers in dependency order.
+    """
+    data = frame.sample
+    offset = 7 if frame.floating else 0
+    for i in range(data.q.shape[1]):
+        data.q[0, i] = frame.q[0, offset + i]
+    for i in range(data.segment_starts.shape[0]):
+        value = wp.float64(0.0)
+        for j in range(i):
+            value += data.segment_lengths[j]
+        data.segment_starts[i] = value
+    _poses(frame.base, frame.joints, frame.cells, frame.cell_count, frame.poses)
+
+
+@wp.func
+def _copy_kinematics_jacobian(frame: _KinematicsData, index: int):
+    """Copy one internal node-Jacobian entry from retained dynamics.
+
+    Args:
+        frame: Descriptor with source body Jacobians and internal output storage.
+        index: Flattened output entry in this rod.
+
+    Returns:
+        None. Writes one independent scalar entry.
+    """
+    _internal_jacobians(
+        frame.nodes, 6 if frame.floating else 0, frame.sample.node_jacobian, index
+    )
+
+
+@wp.func
+def _sample_kinematics(frame: _KinematicsData, index: int):
+    """Evaluate one material sample and compose its floating-base frame.
+
+    Args:
+        frame: Retained rod geometry and sample inputs/outputs.
+        index: Material sample index within this rod.
+
+    Returns:
+        None. Writes relative sample intermediates and final poses/Jacobians.
+    """
+    data = frame.sample
+    segment = frame.segments[index]
+    data.s[0, index] = (
+        data.segment_starts[segment]
+        + frame.fractions[index] * data.segment_lengths[segment]
+    )
+    _evaluate(data, index)
+    if frame.floating:
+        _floating(
+            frame.q,
+            data.poses,
+            data.jacobians,
+            frame.world_poses,
+            frame.world_jacobians,
+            index,
         )
-        starts = wp.empty(
-            len(lengths) + 1, dtype=wp.float64, device=self.device, requires_grad=True
+
+
+_PREPARE = make_recorded_kernel(_prepare_kinematics, _KinematicsData)
+_COPY_JACOBIAN = make_recorded_kernel(_copy_kinematics_jacobian, _KinematicsData)
+_SAMPLES = make_recorded_kernel(_sample_kinematics, _KinematicsData)
+
+
+class DifferentiableGVSKinematicsBatch:
+    """Retain heterogeneous sample kinematics with three shared launches.
+
+    Each evaluation owns a fresh packed workspace. Model identity, rod sizes,
+    sample counts, and physical parameter ownership may differ across instances.
+    """
+
+    def __init__(self, evaluators):
+        """Cache workspace shapes and compact per-stage work maps.
+
+        Args:
+            evaluators: Nonempty ordered DifferentiableGVSKinematics instances on one device.
+
+        Returns:
+            None. Prepares immutable shapes and defers pointer-layout compilation until use.
+
+        Raises:
+            ValueError: If the sequence is empty or devices differ.
+        """
+        self.evaluators = tuple(evaluators)
+        if not self.evaluators:
+            raise ValueError("Provide at least one kinematics evaluator")
+        self.device = self.evaluators[0].device
+        if any(e.device != self.device for e in self.evaluators):
+            raise ValueError("All evaluators must use the same device")
+        self.shapes = []
+        for e in self.evaluators:
+            d = e.dynamics
+            nodes = d.shapes["jac"][0]
+            shapes = {
+                "q": (1, d.internal),
+                "starts": (d.segments + 1,),
+                "samples": (1, e.count),
+                "poses": (nodes * 4, 4),
+                "jacobian": ((nodes - 1) * 6, d.internal),
+                "relative_poses": (1, e.count, 4, 4),
+                "relative_jacobians": (1, e.count, 6, d.internal),
+            }
+            if e.floating:
+                shapes.update(
+                    world_poses=(1, e.count, 4, 4),
+                    world_jacobians=(1, e.count, 6, d.velocities),
+                )
+            self.shapes.append(shapes)
+        self.size = sum(
+            math.prod(shape) for shapes in self.shapes for shape in shapes.values()
         )
-        samples = wp.empty(
-            (1, self.count), dtype=wp.float64, device=self.device, requires_grad=True
+        self.prepare = RecordedWork([1] * len(self.evaluators), device=self.device)
+        self.jacobian = RecordedWork(
+            [math.prod(s["jacobian"]) for s in self.shapes], device=self.device
         )
-        wp.launch(
-            segment_starts_kernel, starts.shape, [lengths, starts], device=self.device
+        self.samples = RecordedWork(
+            [e.count for e in self.evaluators], device=self.device
         )
-        wp.launch(
-            material_samples_kernel,
-            self.count,
-            [lengths, starts, self.segments, self.fractions, samples],
-            device=self.device,
+        self.layout = None
+
+    def _compile(self, inputs):
+        """Compile nested descriptor bindings once for the heterogeneous input shapes.
+
+        Args:
+            inputs: Flattened per-rod (q,nodes,joints,cells,lengths) arrays.
+
+        Returns:
+            RecordedLayout exposing final poses and inertial Jacobians per rod.
+        """
+        for i, e in enumerate(self.evaluators):
+            d = e.dynamics
+            expected = (
+                (1, d.internal + (7 if e.floating else 0)),
+                d.shapes["jac"],
+                d.shapes["ja"],
+                d.shapes["ca"],
+                (d.segments,),
+            )
+            for value, shape in zip(inputs[5 * i : 5 * i + 5], expected, strict=True):
+                if (
+                    value.shape != shape
+                    or value.dtype != wp.float64
+                    or value.device != self.device
+                ):
+                    raise ValueError(
+                        "Kinematics inputs must match each rod's FP64 shapes and device"
+                    )
+        placeholders = [recorded_placeholder(a) for a in inputs]
+        arena = RecordedArena(self.size, device=self.device)
+        frames = []
+        for i, (e, shapes) in enumerate(zip(self.evaluators, self.shapes, strict=True)):
+            frame = _KinematicsData()
+            frame.q, frame.nodes, frame.joints, frame.cells, lengths = placeholders[
+                5 * i : 5 * i + 5
+            ]
+            buffers = {name: arena.empty(shape) for name, shape in shapes.items()}
+            data = GVSSamplesData()
+            data.strain = e.sample_strain
+            for name in GVSSamplesData.vars:
+                if name in e.constants:
+                    setattr(data, name, e.constants[name])
+            data.q, data.s = buffers["q"], buffers["samples"]
+            data.segment_lengths, data.segment_starts = lengths, buffers["starts"]
+            frame.poses = buffers["poses"]
+            offset = (frame.poses.ptr - arena.values.ptr) // 8 + 16
+            data.node_pose = arena.view(offset, (shapes["poses"][0] - 4, 4))
+            data.node_jacobian = buffers["jacobian"]
+            data.num_cells_array = e.dynamics.cell_count
+            data.poses, data.jacobians = (
+                buffers["relative_poses"],
+                buffers["relative_jacobians"],
+            )
+            frame.sample = data
+            frame.base, frame.cell_count = (
+                e.constants["base_transform"],
+                e.dynamics.cells,
+            )
+            frame.segments, frame.fractions, frame.floating = (
+                e.segments,
+                e.fractions,
+                e.floating,
+            )
+            frame.world_poses = buffers["world_poses"] if e.floating else data.poses
+            frame.world_jacobians = (
+                buffers["world_jacobians"] if e.floating else data.jacobians
+            )
+            frames.append(frame)
+        return RecordedLayout(
+            frames, placeholders, arena, ("world_poses", "world_jacobians")
         )
-        poses = wp.empty(
-            (nodes.shape[0] * 4, 4),
-            dtype=wp.float64,
-            device=self.device,
-            requires_grad=True,
-        )
-        wp.launch(
-            _poses,
-            1,
-            [self.constants["base_transform"], joints, cells, dynamics.cells, poses],
-            device=self.device,
-        )
-        internal = wp.empty(
-            ((nodes.shape[0] - 1) * 6, dynamics.internal),
-            dtype=wp.float64,
-            device=self.device,
-            requires_grad=True,
-        )
-        wp.launch(
-            _internal_jacobians,
-            internal.shape,
-            [nodes, 6 if self.floating else 0, internal],
-            device=self.device,
-        )
-        data = GVSSamplesData()
-        data.strain = self.sample_strain
-        data.q = q.flatten()[-dynamics.internal :].reshape((1, dynamics.internal))
-        data.s, data.segment_lengths, data.segment_starts = samples, lengths, starts
-        data.node_pose, data.node_jacobian = poses[4:], internal
-        data.num_cells_array = dynamics.cell_count
-        for name in GVSSamplesData.vars:
-            if name in self.constants and name != "segment_lengths":
-                setattr(data, name, self.constants[name])
-        data.poses = wp.empty(
-            (1, self.count, 4, 4),
-            dtype=wp.float64,
-            device=self.device,
-            requires_grad=True,
-        )
-        data.jacobians = wp.empty(
-            (1, self.count, 6, dynamics.internal),
-            dtype=wp.float64,
-            device=self.device,
-            requires_grad=True,
-        )
-        wp.launch(_evaluate, self.count, [data], device=self.device)
-        if not self.floating:
-            return data.poses, data.jacobians
-        world = wp.empty_like(data.poses, requires_grad=True)
-        jacobians = wp.empty(
-            (1, self.count, 6, dynamics.velocities),
-            dtype=wp.float64,
-            device=self.device,
-            requires_grad=True,
-        )
-        wp.launch(
-            _floating,
-            self.count,
-            [q, data.poses, data.jacobians, world, jacobians],
-            device=self.device,
-        )
-        return world, jacobians
+
+    def evaluate(self, q, histories, *, parameters=None):
+        """Record sample values for all rods without grouping by model identity.
+
+        Args:
+            q: Per-rod generalized configuration arrays (1,Nq).
+            histories: Per-rod (node Jacobian, joint adjoints, cell adjoints) histories.
+            parameters: Prepared physical parameters per rod, or None for authored lengths.
+
+        Returns:
+            List of (poses,jacobians) arrays with each rod's sample and velocity dimensions.
+        """
+        parameters = [None] * len(self.evaluators) if parameters is None else parameters
+        inputs = []
+        for e, qi, history, p in zip(
+            self.evaluators, q, histories, parameters, strict=True
+        ):
+            lengths = e.constants["segment_lengths"] if p is None else p.segment_lengths
+            inputs.extend((qi, *history, lengths))
+        if self.layout is None:
+            self.layout = self._compile(inputs)
+        descriptors, outputs = self.layout.bind(inputs)
+        self.prepare.launch(_PREPARE, descriptors)
+        self.jacobian.launch(_COPY_JACOBIAN, descriptors)
+        self.samples.launch(_SAMPLES, descriptors)
+        return outputs
