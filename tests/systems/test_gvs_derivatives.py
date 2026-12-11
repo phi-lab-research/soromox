@@ -3,7 +3,9 @@
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
+from gvs_strain_cases import STRAIN_EDGE_CASES, strain_sample_points
 from numpy.testing import assert_allclose
 
 from soromox import custom_jvp_mode
@@ -249,22 +251,21 @@ def test_forward_dynamics_jacobians_include_inputs_and_passive_forces(kind):
         ("inverse", "auto"),
     ],
 )
-@pytest.mark.parametrize("field_kind", ["linear", "sigmoid"])
+@pytest.mark.parametrize("field_kind", ["linear", "sigmoid", "gaussian", "sum"])
 def test_custom_state_jvp_and_vjp_use_the_recurrence(
     operation, solver, field_kind, monkeypatch
 ):
     model = _model() if field_kind == "linear" else _parameterized_model(field_kind)
     model = model.with_inertia_solver(solver)
-    q, qd, dq, dqd = (
+    q, qd, _, _ = (
         _inputs(model)
         if field_kind == "linear"
         else _parameterized_inputs(model, field_kind)
     )
-    y, dy = model.pack_state(q, qd), jnp.concatenate((dq, dqd))
+    point = model.pack_state(q, qd)
     u = jnp.full((model.num_actuators,), 0.02)
     force = jnp.full_like(qd, 0.01)
     if operation == "terms":
-        point, direction = y, dy
 
         def public(state):
             return model.dynamics_terms(*jnp.split(state, 2))
@@ -272,7 +273,6 @@ def test_custom_state_jvp_and_vjp_use_the_recurrence(
         def raw(state):
             return model._assemble_dynamics_terms(*jnp.split(state, 2))
     elif operation == "forward":
-        point, direction = y, dy
 
         def public(state):
             return model.forward_dynamics(0.0, state, (u, force))
@@ -280,7 +280,6 @@ def test_custom_state_jvp_and_vjp_use_the_recurrence(
         def raw(state):
             return model._forward_dynamics(0.0, state, (u, force))
     else:
-        point, direction = y, dy
 
         def public(state):
             return model.inverse_dynamics(*jnp.split(state, 2), qd)
@@ -288,9 +287,28 @@ def test_custom_state_jvp_and_vjp_use_the_recurrence(
         def raw(state):
             return model._inverse_dynamics(*jnp.split(state, 2), qd)
 
-    expected = jax.jvp(raw, (point,), (direction,))
-    cotangent = jax.tree.map(jnp.ones_like, expected[0])
-    expected_reverse = jax.vjp(raw, point)[1](cotangent)
+    rng = np.random.default_rng(172)
+    points = [point]
+    if operation == "forward" and field_kind != "linear":
+        # Shape and amplitude remain nonzero; vary both position and velocity.
+        points += [
+            point + jnp.asarray(rng.uniform(-0.04, 0.04, point.shape)) for _ in range(2)
+        ]
+    reference_jvp = jax.jit(lambda x, d: jax.jvp(raw, (x,), (d,)))
+    reference_vjp = jax.jit(lambda x, c: jax.vjp(raw, x)[1](c))
+    cases = []
+    # Disable analytical rules in nested public force/energy calls as well.
+    with custom_jvp_mode(False):
+        for point in points:
+            direction = jnp.asarray(rng.normal(size=point.shape))
+            expected = reference_jvp(point, direction)
+            cotangent = jax.tree.map(
+                lambda leaf: jnp.asarray(rng.normal(size=leaf.shape)), expected[0]
+            )
+            expected_reverse = reference_vjp(point, cotangent)
+            for leaf in jax.tree.leaves((expected, expected_reverse)):
+                assert np.isfinite(leaf).all()
+            cases.append((point, direction, cotangent, expected, expected_reverse))
 
     def forbidden(*args, **kwargs):
         raise AssertionError("State derivatives must use the analytical recurrence")
@@ -302,10 +320,11 @@ def test_custom_state_jvp_and_vjp_use_the_recurrence(
         monkeypatch.setattr(GVS, "_dynamics_terms_with_state_pushforward", forbidden)
     if operation == "inverse":
         monkeypatch.setattr(GVS, "_assemble_dynamics_terms", forbidden)
-    _assert_tree(
-        jax.jit(lambda x, d: jax.jvp(public, (x,), (d,)))(point, direction), expected
-    )
-    _assert_tree(jax.vjp(public, point)[1](cotangent), expected_reverse)
+    analytical_jvp = jax.jit(lambda x, d: jax.jvp(public, (x,), (d,)))
+    analytical_vjp = jax.jit(lambda x, c: jax.vjp(public, x)[1](c))
+    for point, direction, cotangent, expected, expected_reverse in cases:
+        _assert_tree(analytical_jvp(point, direction), expected)
+        _assert_tree(analytical_vjp(point, cotangent), expected_reverse)
     jax.clear_caches()
 
 
@@ -697,6 +716,53 @@ def test_local_motion_actions(kind, s):
     _assert_tree(
         jax.jvp(analytical, (q,), (dq,)), jax.jvp(ordinary, (q,), (dq,)), rtol=1e-9
     )
+
+
+@pytest.mark.parametrize("kind", ["sigmoid", "gaussian"])
+@pytest.mark.parametrize(
+    "name,coordinates", STRAIN_EDGE_CASES, ids=[c[0] for c in STRAIN_EDGE_CASES]
+)
+def test_local_motion_at_degenerate_and_localized_shapes(kind, name, coordinates):
+    """Compare analytical motion, including third derivatives, with raw AD."""
+    field_type = (
+        SigmoidStrainParameterization
+        if kind == "sigmoid"
+        else GaussianPulseStrainParameterization
+    )
+    child = field_type(components=("kappa_z",))
+    rng = np.random.default_rng(391)
+    field = SumStrainParameterization(child, child) if name == "overlapping" else child
+    q = jnp.asarray(coordinates * (2 if name == "overlapping" else 1))
+    v, dq, dv = (jnp.asarray(rng.normal(size=q.size)) * 0.1 for _ in range(3))
+    # Include the feature center and its flanks, even at extreme widths.
+    points = jnp.array(strain_sample_points(coordinates))
+
+    def raw(s, q, v):
+        gradient = jax.jacfwd(field.increment, argnums=1)
+        jacobian, rate = jax.jvp(lambda q: gradient(s, q), (q,), (v,))
+        return _sampling.StrainMotion(field.increment(s, q), jacobian, rate)
+
+    def compare(s):
+        primals, tangents = (s, q, v), (jnp.array(0.13), dq, dv)
+        expected = jax.jvp(raw, primals, tangents)
+        actual = _sampling.strain_motion_jvp(
+            field, jnp.zeros(6), s, q, v, None, jnp.zeros(6), *tangents
+        )
+        motion = _sampling.strain_kinematics(field, jnp.zeros(6), s, q, v)
+        return actual, expected, motion
+
+    actual, expected, motion = jax.jit(jax.vmap(compare))(points)
+    for leaf in jax.tree.leaves((actual, expected, motion)):
+        assert np.isfinite(leaf).all(), name
+    _assert_tree(actual, expected, rtol=2e-9, atol=2e-9)
+    assert_allclose(motion.velocity, expected[0].jacobian @ v, rtol=2e-10, atol=2e-10)
+    assert_allclose(
+        motion.acceleration_bias,
+        expected[0].jacobian_rate @ v,
+        rtol=2e-9,
+        atol=2e-9,
+    )
+    jax.clear_caches()
 
 
 def _parameterized_model(

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 import warp as wp
@@ -345,6 +346,7 @@ def launch_material(
 material_response = wp.jax_callable(launch_material, num_outputs=3)
 
 
+@jax.custom_batching.custom_vmap
 def execute_material_response(operands, q):
     """Return energy, elastic force and damping for batched internal coordinates.
 
@@ -378,6 +380,43 @@ def execute_material_response(operands, q):
             "damping": (q.shape[0], q.shape[1], q.shape[1]),
         },
     )[-3:]
+
+
+@execute_material_response.def_vmap
+def _material_response_vmap(
+    axis_size: int, in_batched: tuple, operands: GVSMaterialOperands, q: Array
+) -> tuple[list[Array], list[bool]]:
+    """Batch configurations while keeping segment/material operands unbatched.
+
+    Warp's default callable batching broadcasts every operand. For this kernel,
+    broadcasting the segment tables repeats the material integrals. Collapse
+    only the configuration axes into the native environment dimension instead.
+
+    Args:
+        axis_size: Size of the mapped axis, already present in mapped inputs.
+        in_batched: Flags identifying mapped operand leaves and configurations.
+        operands: Shared material and strain data for one model.
+        q: Internal configurations, optionally carrying an additional batch axis.
+
+    Returns:
+        Energy, force, and damping arrays with their output batching flags.
+
+    Raises:
+        ValueError: If material operands themselves carry a mapped axis.
+    """
+    del axis_size
+    operands_batched, q_batched = in_batched
+    if any(jax.tree.leaves(operands_batched)):
+        raise ValueError("Batching over GVS material operands is not supported.")
+    if not q_batched:
+        return execute_material_response(operands, q), [False, False, False]
+    batch_shape = q.shape[:-1]
+    values = execute_material_response(operands, q.reshape(-1, q.shape[-1]))
+    return [value.reshape((*batch_shape, *value.shape[1:])) for value in values], [
+        True,
+        True,
+        True,
+    ]
 
 
 class DifferentiableGVSMaterial:
