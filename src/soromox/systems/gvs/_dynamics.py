@@ -701,30 +701,14 @@ def _assemble_prepared(model: GVS, nodes: _Nodes, initial):
     assembly = model.backend_params.jax_inertia_assembly
     if assembly == "recursive":
         return recursive(nodes, initial)
-    if assembly == "projection":
-        return lax.platform_dependent(
-            nodes,
-            initial,
-            cuda=lambda nodes, initial: project(nodes, initial, parallel=True),
-            default=project,
-        )
-
-    # Projection has quadratic per-node cost. CUDA benefits through the measured
-    # 96-coordinate layouts; CPU general fields use it through 48 coordinates.
-    # Larger models and CPU fixed-basis models retain recursive assembly.
+    # CUDA projection exposes parallel motion propagation and matrix contractions.
+    # Other platforms default to the recursive sweep. Explicit selection remains
+    # available without model-size or strain-family crossover rules.
     return lax.platform_dependent(
         nodes,
         initial,
-        cuda=(
-            recursive
-            if model.num_velocities > 96
-            else lambda nodes, initial: project(nodes, initial, parallel=True)
-        ),
-        default=(
-            recursive
-            if model._uses_fixed_strain_basis or model.num_velocities > 48
-            else project
-        ),
+        cuda=lambda nodes, initial: project(nodes, initial, parallel=True),
+        default=project if assembly == "projection" else recursive,
     )
 
 

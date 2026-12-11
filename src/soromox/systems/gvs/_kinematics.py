@@ -33,71 +33,14 @@ def _fixed_basis_endpoint(model, segment_index, s):
     return endpoint
 
 
-def _fixed_basis_link_pose_value(
-    model, segment_index, q_link, g_joint, s, s_local, cell_steps
-):
-    """Homogeneous query pose, reusing completed cell transforms at an exact tip.
-
-    Args:
-        model: GVS model with resolved layout, physical parameters, and prepared arrays.
-        segment_index: Static zero-based segment index; omitted queries use the proximal
-            boundary convention.
-        q_link: Active link coordinates in public parameterization order, shape
-            ``(n,)``.
-        g_joint: Homogeneous transform at the proximal end of the link.
-        s: Backbone abscissa at which to evaluate the requested quantity.
-        s_local: Physical abscissa measured from the selected link base, in metres.
-        cell_steps: Prepared full-cell transforms in backbone order.
-
-    Returns:
-        Homogeneous query pose, reusing completed cell transforms at an exact tip.
-    """
-    at_tip = s == _fixed_basis_endpoint(model, segment_index, s)
-    return jax.lax.cond(
-        at_tip,
-        lambda: jax.lax.scan(lambda g, step: (g @ step, None), g_joint, cell_steps)[0],
-        lambda: _fixed_basis_partial_link_pose(
-            model, segment_index, q_link, g_joint, s, s_local, cell_steps
-        ),
-    )
-
-
+@eqx.filter_custom_jvp
 def fixed_basis_link_pose(
     model, segment_index, q_link, g_joint, s, s_local, cell_steps
 ):
-    """Select the measured fast path without adding a runtime dispatch cost.
+    """Reuse complete cells at a tip for every device and segment count.
 
-    Args:
-        model: GVS model with resolved layout, physical parameters, and prepared arrays.
-        segment_index: Static zero-based segment index; omitted queries use the proximal
-            boundary convention.
-        q_link: Active link coordinates in public parameterization order, shape
-            ``(n,)``.
-        g_joint: Homogeneous transform at the proximal end of the link.
-        s: Backbone abscissa at which to evaluate the requested quantity.
-        s_local: Physical abscissa measured from the selected link base, in metres.
-        cell_steps: Prepared full-cell transforms in backbone order.
-
-    Returns:
-        Homogeneous query pose with configuration and abscissa derivatives preserved.
-    """
-    # The extra tip branch slows some multi-segment CPU executables. Keep their
-    # existing path; single-segment CPU and accelerator queries benefit from
-    # composing complete cached cells. Both paths use the same discretization.
-    if model.num_segments > 1 and jax.default_backend() == "cpu":
-        return _fixed_basis_partial_link_pose(
-            model, segment_index, q_link, g_joint, s, s_local, cell_steps
-        )
-    return _cached_fixed_basis_link_pose(
-        model, segment_index, q_link, g_joint, s, s_local, cell_steps
-    )
-
-
-@eqx.filter_custom_jvp
-def _cached_fixed_basis_link_pose(
-    model, segment_index, q_link, g_joint, s, s_local, cell_steps
-):
-    """Compose cached complete cells at a tip, retaining moving-endpoint derivatives.
+    Interior queries and endpoint derivatives use the same moving partial-cell
+    expression. Endpoint values compose the already prepared cell transforms.
 
     Args:
         model: GVS model with resolved layout, physical parameters, and prepared arrays.
@@ -113,12 +56,17 @@ def _cached_fixed_basis_link_pose(
     Returns:
         Homogeneous query pose using the endpoint value cache where applicable.
     """
-    return _fixed_basis_link_pose_value(
-        model, segment_index, q_link, g_joint, s, s_local, cell_steps
+    at_tip = s == _fixed_basis_endpoint(model, segment_index, s)
+    return jax.lax.cond(
+        at_tip,
+        lambda: jax.lax.scan(lambda g, step: (g @ step, None), g_joint, cell_steps)[0],
+        lambda: _fixed_basis_partial_link_pose(
+            model, segment_index, q_link, g_joint, s, s_local, cell_steps
+        ),
     )
 
 
-@_cached_fixed_basis_link_pose.def_jvp
+@fixed_basis_link_pose.def_jvp
 def _fixed_basis_link_pose_jvp(primals, tangents):
     # Even a configuration-only direction must retain its dependence on the
     # moving endpoint, so subsequent mixed abscissa derivatives remain correct.

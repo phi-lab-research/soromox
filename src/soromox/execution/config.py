@@ -80,8 +80,9 @@ class GVSBackendParams:
     Attributes:
         jax_inertia_assembly: ``"auto"``, ``"recursive"``, or ``"projection"``.
             Projection contracts body Jacobians with inertia actions; recursive
-            assembly accumulates subtree wrenches. Auto uses measured platform
-            and coordinate-count defaults. This controls JAX assembly only.
+            assembly accumulates subtree wrenches. Auto uses projection on CUDA
+            and recursive assembly elsewhere, independently of model size and
+            strain family. This controls JAX assembly only.
         warp_block_dim: CUDA threads per persistent dynamics and body-state
             recurrence block. It must be a multiple of 32 between 32 and 1024.
             This object defaults to 64. When backend parameters are omitted,

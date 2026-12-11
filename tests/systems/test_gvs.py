@@ -3443,17 +3443,32 @@ def test_fixed_basis_pose_queries_match_general_integration(floating):
 
 
 @pytest.mark.parametrize(
-    "family", ["monomial", "legendre", "chebyshev", "fourier", "gaussian", "imq"]
+    "family,num_segments",
+    [
+        (family, 1)
+        for family in (
+            "monomial",
+            "legendre",
+            "chebyshev",
+            "fourier",
+            "gaussian",
+            "imq",
+        )
+    ]
+    + [("legendre", 3)],
 )
-def test_fixed_basis_tip_pose_derivatives(family):
+def test_fixed_basis_tip_pose_derivatives(family, num_segments):
     """Cached values retain first, second, and mixed endpoint derivatives."""
     model = _field_robot(
-        _field_segment(
-            FixedBasisStrainParameterization(
-                family=family,
-                components=("kappa_z", "kappa_y"),
-                order=2 if family == "legendre" else 1,
+        *(
+            _field_segment(
+                FixedBasisStrainParameterization(
+                    family=family,
+                    components=("kappa_z", "kappa_y"),
+                    order=2 if family == "legendre" else 1,
+                )
             )
+            for _ in range(num_segments)
         ),
         scale_rotational_basis_by_length=True,
     )
@@ -3543,10 +3558,8 @@ def test_fixed_basis_tip_reuses_cached_samples(monkeypatch, num_segments):
         query(q, tip).block_until_ready()
     jax.effects_barrier()
     assert not calls
-    if num_segments == 1 or jax.default_backend() != "cpu":
-        assert not partial_calls
-    else:
-        assert len(partial_calls) == num_segments + 1
+    # All devices and segment counts reuse the prepared endpoint transforms.
+    assert not partial_calls
     partial_calls.clear()
     # A nearby interior query must still resample; this is an exact-tip check.
     query(q, model.length - 1e-5).block_until_ready()

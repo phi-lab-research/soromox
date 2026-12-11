@@ -90,9 +90,9 @@ When comparing inertia assembly, construct each model with
 `GVSBackendParams(jax_inertia_assembly="projection")`, and time the same
 `dynamics_terms(q, qd)` call. Keep the strain parameterization, state, segment
 count, quadrature, and batch size fixed. Report the automatic selection
-separately: it can select different methods for fixed and configuration-dependent
-bases. CPU forward dynamics uses an articulated solve and does not exercise
-this dense inertia assembly choice.
+separately: it selects projection on CUDA and recursive assembly elsewhere,
+independently of model size and strain family. Default CPU forward dynamics uses
+the spatial inertia solver and does not exercise this dense assembly choice.
 
 For matched parameterizations, report speedup as the fixed-basis time divided
 by the configuration-dependent time, so higher values indicate faster execution.

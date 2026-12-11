@@ -11,11 +11,13 @@ Both compute the same mass matrix and inertial forces. Projection uses more
 intermediate storage as the coordinate count grows; on CUDA it also uses a
 parallel motion prefix.
 
-`"auto"` currently selects projection on CUDA through 96 velocity coordinates,
-and on CPU for configuration-dependent models through 48 coordinates. Other
-layouts use recursive assembly. These thresholds are empirical defaults; use
-an explicit choice when profiling a particular robot and device. They do not
-change the fixed-basis sampling or material caches.
+`"auto"` selects projection on CUDA and recursive assembly on other platforms,
+independently of segment count, velocity count, or strain family. Explicit
+selection remains available for applications that benefit from the other method;
+for example, projection can accelerate small CPU inertia-term queries. This
+choice does not change fixed-basis sampling or material caches. CPU forward
+dynamics normally uses the spatial inertia solver, independently of this dense
+assembly setting.
 
 ::: soromox.execution.config
     options:
