@@ -25,8 +25,8 @@ Describe the delta from the last release, not intermediate development changes.
 ### Performance
 
 - Faster GVS pose and dynamics evaluation through cached fixed-basis sampling,
-  shared cell preparation, and parallel CUDA assembly. Configuration and
-  abscissa derivatives remain supported.
+  batched GPU strain and material evaluation, shared cell preparation, and
+  parallel CUDA assembly. Configuration and abscissa derivatives remain supported.
 
 ### Deprecated
 
@@ -52,7 +52,6 @@ Describe the delta from the last release, not intermediate development changes.
 
 - Documented independent GVS correctness references, physical and trajectory
   checks, and explicit native CPU/CUDA gradient validation in the shared tests.
-  See [GVS correctness validation](gvs-correctness-validation.md).
 
 ### Contributors
 

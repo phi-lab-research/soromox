@@ -18,7 +18,6 @@ import jax
 import jax.numpy as jnp
 from jax import Array, lax
 
-from soromox.systems import _dynamics as shared_dynamics
 from soromox.systems.components.inertia import mass_first_moment, spatial_mass_action
 from soromox.systems.gvs import _articulated
 from soromox.systems.gvs.primitives import Joint
@@ -239,7 +238,7 @@ def _prepare(model: GVS, q: Array, qd: Array):
 
 
 def _prepare_general(model, q, qd):
-    """Sample each segment, then evaluate common cell motion algebra in one batch.
+    """Batch compatible segment sampling, then evaluate shared cell motion.
 
     Args:
         model: GVS model with resolved layout, physical parameters, and prepared arrays.
@@ -263,7 +262,34 @@ def _prepare_general(model, q, qd):
         base_g = se3.adjoint_inverse(model.g0) @ model.g
         base_pose = model.g0
 
-    terms = []
+    def segment_terms(field, reference, length, q_link, qd_link, points):
+        # All cells in a layout group share the same public-to-execution map.
+        inverse = jnp.argsort(jnp.asarray(coordinate_order(field), dtype=jnp.int32))
+        padding = model.max_dof - q_link.size
+        scale = 1 / length if model.scale_rotational_basis_by_length else 1.0
+
+        def cell_terms(start, width):
+            def sample(point):
+                return _sampling.strain_kinematics(
+                    field, reference, point, q_link, qd_link, angular_scale=scale
+                )
+
+            omega, gradient, rate, bias = _magnus.magnus_kinematics(
+                length * width,
+                sample(start + model.Z1 * width),
+                sample(start + model.Z2 * width),
+            )
+            return (
+                omega,
+                jnp.pad(gradient[:, inverse], ((0, 0), (0, padding))),
+                rate,
+                bias,
+                jnp.pad(qd_link[inverse], (0, padding)),
+            )
+
+        return jax.vmap(cell_terms)(points[:-1], jnp.diff(points))
+
+    terms, arguments, positions, counts = [], [], [], []
     for i, (q_joint, q_link, offset) in enumerate(
         _kinematics.segment_coordinates(model, q)
     ):
@@ -281,78 +307,28 @@ def _prepare_general(model, q, qd):
             terms.append(jax.tree.map(lambda value: value[None], operators))
         qd_link = internal_qd[offset + nj : offset + nj + nl]
         count = model.structure.segments[i].num_gauss_points + 1
-        if not model._has_custom_inertia and i == model.num_segments - 1:
-            count -= 1
-        # The shared sweep's coordinate maps use canonical columns for linear
-        # links and public columns for general fields.
-        inverse = jnp.argsort(
-            jnp.asarray(
-                coordinate_order(model.params.segments[i].strain_parameterization),
-                dtype=jnp.int32,
+        omit_tip = not model._has_custom_inertia and i == model.num_segments - 1
+        counts.append(count - int(omit_tip))
+        # Keep matching GPU segments in one batch. Drop the final massless
+        # cell before the shared motion calculation, where most work occurs.
+        if jax.default_backend() == "cpu":
+            count -= int(omit_tip)
+        segment = model.params.segments[i]
+        arguments.append(
+            (
+                segment.strain_parameterization,
+                segment.link.reference_strain,
+                segment.link.length,
+                q_link,
+                qd_link,
+                model.integration_points[i, : count + 1],
             )
         )
-
-        def cell_terms(
-            start, width, i=i, q_link=q_link, qd_link=qd_link, inverse=inverse, nl=nl
-        ):
-            """Prepare integrated-twist motion for one integration cell.
-
-            Args:
-                start: Normalized start abscissa of the current integration cell.
-                width: Normalized cell width along the reference link.
-                i: Row or segment index selected by the surrounding operation.
-                q_link: Active link coordinates in public parameterization order, shape
-                    ``(n,)``.
-                qd_link: Link coordinate rates, shape ``(n,)``.
-                inverse: Permutation from public link columns to execution columns.
-                nl: Number of active link coordinates.
-
-            Returns:
-                Cell integrated twist, padded Jacobian, twist rate, bias, and padded
-                coordinate rates.
-            """
-            segment = model.params.segments[i]
-            scale = (
-                1 / segment.link.length
-                if model.scale_rotational_basis_by_length
-                else 1.0
-            )
-
-            def sample(point):
-                """Sample physical strain kinematics at one Magnus point.
-
-                Args:
-                    point: Zero-based material integration-point index.
-
-                Returns:
-                    Physical strain kinematics at one normalized Magnus node.
-                """
-                return _sampling.strain_kinematics(
-                    segment.strain_parameterization,
-                    segment.link.reference_strain,
-                    point,
-                    q_link,
-                    qd_link,
-                    angular_scale=scale,
-                )
-
-            operators = _magnus.magnus_kinematics(
-                model.segment_lengths[i] * width,
-                sample(start + model.Z1 * width),
-                sample(start + model.Z2 * width),
-            )
-            omega, gradient, rate, bias = operators
-            gradient = jnp.pad(gradient[:, inverse], ((0, 0), (0, model.max_dof - nl)))
-            return (
-                omega,
-                gradient,
-                rate,
-                bias,
-                jnp.pad(qd_link[inverse], (0, model.max_dof - nl)),
-            )
-
-        points = model.integration_points[i, : count + 1]
-        terms.append(jax.vmap(cell_terms)(points[:-1], jnp.diff(points)))
+        positions.append(len(terms))
+        terms.append(None)
+    sampled = _sampling.map_strain_segments(segment_terms, arguments)
+    for position, count, values in zip(positions, counts, sampled, strict=True):
+        terms[position] = jax.tree.map(lambda value, count=count: value[:count], values)
     operators = jax.tree.map(lambda *xs: jnp.concatenate(xs), *terms)
     poses, inverse_adjoints, subspaces, velocities, biases = jax.vmap(
         lambda *args: _cell_motion(model, *args)

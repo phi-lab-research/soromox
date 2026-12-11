@@ -4545,7 +4545,8 @@ class _CoupledCoordinateStrain(StrainParameterization):
         )
 
 
-def test_coupled_coordinate_transform_in_a_moving_joint_chain():
+@pytest.mark.parametrize("second_points", [5, 6])
+def test_coupled_coordinate_transform_in_a_moving_joint_chain(second_points):
     """Off-diagonal chart derivatives and acceleration bias compose across links."""
     linear = FixedBasisStrainParameterization(
         components=("sigma_x", "kappa_y", "kappa_z")
@@ -4559,7 +4560,7 @@ def test_coupled_coordinate_transform_in_a_moving_joint_chain():
             _field_segment(
                 parameterization,
                 length=0.2,
-                points=6,
+                points=second_points,
                 joint=JointSpec.prismatic(axis="y"),
             ),
         )

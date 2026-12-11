@@ -238,12 +238,22 @@ def test_forward_dynamics_jacobians_include_inputs_and_passive_forces(kind):
 
 
 @pytest.mark.usefixtures("analytical_derivatives")
-@pytest.mark.parametrize("operation", ["terms", "forward", "inverse"])
+@pytest.mark.parametrize(
+    ("operation", "solver"),
+    [
+        ("terms", "auto"),
+        ("forward", "auto"),
+        ("forward", "dense"),
+        ("forward", "spatial"),
+        ("inverse", "auto"),
+    ],
+)
 @pytest.mark.parametrize("field_kind", ["linear", "sigmoid"])
 def test_custom_state_jvp_and_vjp_use_the_recurrence(
-    operation, field_kind, monkeypatch
+    operation, solver, field_kind, monkeypatch
 ):
     model = _model() if field_kind == "linear" else _parameterized_model(field_kind)
+    model = model.with_inertia_solver(solver)
     q, qd, dq, dqd = (
         _inputs(model)
         if field_kind == "linear"
@@ -740,8 +750,10 @@ def _parameterized_inputs(model, kind="sigmoid"):
 @pytest.mark.parametrize("kind", ["fixed", "sigmoid", "gaussian", "sum"])
 def test_builtin_dynamics_requires_no_autodiff_transforms(kind, monkeypatch):
     """Normal dynamics uses analytical motion and prepared material quadrature."""
-    model = _parameterized_model(kind, mixed=True)
+    model = _parameterized_model(kind, mixed=True, repeats=2)
     q, qd, _, _ = _parameterized_inputs(model, kind)
+    width = model.params.segments[0].strain_parameterization.num_coordinates
+    q = jnp.concatenate((q[:width], q))
     state = model.pack_state(q, qd)
     expected = model.forward_dynamics(0.0, state)
     assert_allclose(
@@ -1107,4 +1119,76 @@ def test_cached_cell_motion_against_pose_derivatives(straight):
     computed = jax.jit(lambda *xs: jax.jvp(actual, xs, directions))(*primals)
     reference = jax.jit(lambda *xs: jax.jvp(expected, xs, directions))(*primals)
     _assert_tree(computed, reference, rtol=2e-9, atol=2e-11)
+    jax.clear_caches()
+
+
+def test_segment_sampling_preserves_numeric_parameters_and_directions(monkeypatch):
+    """Batched layouts retain each segment's parameters, ordering and derivatives."""
+    fields = (
+        _CustomStrain(jnp.array(0.7)),
+        SigmoidStrainParameterization(components=("kappa_z",)),
+        _CustomStrain(jnp.array(1.3)),
+        _CustomStrain(jnp.array(0.9)),
+    )
+    arguments = []
+    for i, field in enumerate(fields):
+        points = jnp.linspace(0.0, 1.0, 4 if i < 3 else 6)
+        q = jnp.linspace(0.2, 0.6, field.num_coordinates) + 0.05 * i
+        qd = jnp.linspace(-0.1, 0.2, field.num_coordinates)
+        reference = jnp.array([0.01, -0.02, 0.03, 1.0, 0.0, 0.0])
+        arguments.append((field, reference, points, q, qd, jnp.array(2.0 + i)))
+    tangents = jax.tree.map(lambda x: jnp.full_like(x, 0.03), arguments)
+
+    def sample(field, reference, points, q, qd, scale):
+        return jax.vmap(
+            lambda point: _sampling.strain_kinematics(
+                field, reference, point, q, qd, angular_scale=scale
+            )
+        )(points)
+
+    def reference(args):
+        return [sample(*entry) for entry in args]
+
+    expected = eqx.filter_jit(
+        lambda args, directions: eqx.filter_jvp(reference, (args,), (directions,))
+    )(arguments, tangents)
+    # Exercise grouping on CPU CI too; the helper's numerical operations are
+    # device-independent. CUDA runs execute the same comparison natively.
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+
+    def grouped(args):
+        return _sampling.map_strain_segments(sample, args)
+
+    actual = eqx.filter_jit(
+        lambda args, directions: eqx.filter_jvp(grouped, (args,), (directions,))
+    )(arguments, tangents)
+    _assert_tree(actual, expected, rtol=2e-12, atol=2e-12)
+    weights = jax.tree.map(jnp.ones_like, expected[0])
+    _assert_tree(
+        eqx.filter_jit(lambda args: eqx.filter_vjp(grouped, args)[1](weights))(
+            arguments
+        ),
+        eqx.filter_jit(lambda args: eqx.filter_vjp(reference, args)[1](weights))(
+            arguments
+        ),
+        rtol=2e-12,
+        atol=2e-12,
+    )
+    # A weak scalar parameter must not acquire another segment's strong dtype.
+    weak_arguments = [
+        (_CustomStrain(jnp.array(0.7)), jnp.array([0.2], dtype=jnp.float32)),
+        (
+            _CustomStrain(jnp.array(1.3, dtype=jnp.float64)),
+            jnp.array([0.3], dtype=jnp.float32),
+        ),
+    ]
+
+    def multiply(field, q):
+        return field.coefficient * q
+
+    actual = _sampling.map_strain_segments(multiply, weak_arguments)
+    for value, entry in zip(actual, weak_arguments, strict=True):
+        expected = multiply(*entry)
+        assert value.dtype == expected.dtype
+        assert_allclose(value, expected, rtol=0, atol=0)
     jax.clear_caches()

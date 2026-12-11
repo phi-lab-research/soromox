@@ -164,6 +164,14 @@ retain cached sparse basis evaluation. JAX supports custom
 adapter. Configuration-dependent straight-span relative kinematics currently
 requires JAX.
 
+The `inertia_solver` selection also applies to configuration-dependent strains.
+`"auto"` uses spatial elimination for JAX CPU forward dynamics and a dense solve
+on GPU or with explicit Warp. Use `robot.with_inertia_solver("spatial")` or
+`robot.with_inertia_solver("dense")` to select the solve explicitly; spatial
+elimination supports JAX on both CPU and GPU. This selection is independent of
+`GVSBackendParams.jax_inertia_assembly`, which controls how JAX assembles dense
+inertial terms. Both solver choices support the analytical derivative rules.
+
 Ordinary dynamics evaluates built-in strain Jacobians, velocities, and acceleration
 biases with explicit formulas, including composed fields. It contracts strain
 curvature with `qd_link` directly, without constructing a Hessian or a

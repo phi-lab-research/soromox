@@ -90,7 +90,7 @@ def _material_response_jax(model, q, *, kind, qd=None):
         Selected intrinsic energy, elastic force, damping matrix, or combined passive
         effort.
     """
-    blocks = []
+    blocks, arguments, positions = [], [], []
     energy = jnp.zeros((), dtype=q.dtype)
     if kind == "passive":
         _, internal_qd = model.split_velocity(qd)
@@ -139,43 +139,38 @@ def _material_response_jax(model, q, *, kind, qd=None):
         elastic, viscous = sectional_operators(
             link, model.structure.segments[i].link, points
         )
-        if kind == "energy":
-            strain = jax.vmap(
-                lambda x, i=i, q_link=q_link: _kinematics.sample(model, i, x, q_link)
-            )(points)
-            increment = strain - link.reference_strain
-            energy = energy + 0.5 * jnp.einsum(
-                "p,pa,pab,pb->", weights, increment, elastic, increment
+        scale = (
+            1 / link.length
+            if model.scale_rotational_basis_by_length
+            else jnp.ones_like(link.length)
+        )
+        arguments.append(
+            (
+                segment.strain_parameterization,
+                link.reference_strain,
+                scale,
+                points,
+                weights,
+                elastic,
+                viscous,
+                q_link,
+                qd_link if kind == "passive" else jnp.zeros_like(q_link),
             )
-        else:
-            strain, gradient = jax.vmap(
-                lambda x, i=i, q_link=q_link: _kinematics.sample(
-                    model, i, x, q_link, linearize=True
-                )
-            )(points)
-            if kind == "passive":
-                strain_rate = jnp.einsum("pai,i->pa", gradient, qd_link)
-                stress = jnp.einsum(
-                    "pab,pb->pa", elastic, strain - link.reference_strain
-                )
-                stress = stress + jnp.einsum("pab,pb->pa", viscous, strain_rate)
-                blocks.append(jnp.einsum("p,pai,pa->i", weights, gradient, stress))
-            elif kind == "force":
-                blocks.append(
-                    jnp.einsum(
-                        "p,pai,pab,pb->i",
-                        weights,
-                        gradient,
-                        elastic,
-                        strain - link.reference_strain,
-                    )
-                )
-            else:
-                blocks.append(
-                    jnp.einsum(
-                        "p,pai,pab,pbj->ij", weights, gradient, viscous, gradient
-                    )
-                )
+        )
+        positions.append(len(blocks))
+        if kind != "energy":
+            blocks.append(None)
+
+    def response(*args):
+        return _material_response_at_points(*args, kind=kind)
+
+    values = _sampling.map_strain_segments(response, arguments)
+    if kind == "energy":
+        for value in values:
+            energy = energy + value
+    else:
+        for position, value in zip(positions, values, strict=True):
+            blocks[position] = value
     if kind == "energy":
         return energy
     if kind in ("force", "passive"):
@@ -184,6 +179,39 @@ def _material_response_jax(model, q, *, kind, qd=None):
     return jnp.pad(
         result, ((model.num_base_velocities, 0), (model.num_base_velocities, 0))
     )
+
+
+def _material_response_at_points(
+    field, reference, scale, points, weights, elastic, viscous, q_link, qd_link, *, kind
+):
+    """Integrate one link's energy or work-conjugate material response.
+
+    All numeric inputs are explicit so matching segment layouts can share a
+    vectorized evaluation while retaining distinct material and strain values.
+    """
+    if kind == "energy":
+        strain = jax.vmap(
+            lambda s: _sampling.evaluate_strain(
+                field, reference, s, q_link, angular_scale=scale
+            )
+        )(points)
+        increment = strain - reference
+        return 0.5 * jnp.einsum("p,pa,pab,pb->", weights, increment, elastic, increment)
+    strain, gradient = jax.vmap(
+        lambda s: _sampling.linearize_strain(
+            field, reference, s, q_link, angular_scale=scale
+        )
+    )(points)
+    if kind == "passive":
+        strain_rate = jnp.einsum("pai,i->pa", gradient, qd_link)
+        stress = jnp.einsum("pab,pb->pa", elastic, strain - reference)
+        stress = stress + jnp.einsum("pab,pb->pa", viscous, strain_rate)
+        return jnp.einsum("p,pai,pa->i", weights, gradient, stress)
+    if kind == "force":
+        return jnp.einsum(
+            "p,pai,pab,pb->i", weights, gradient, elastic, strain - reference
+        )
+    return jnp.einsum("p,pai,pab,pbj->ij", weights, gradient, viscous, gradient)
 
 
 def force_jacobians(model, q, qd, *, damping_only=False):

@@ -15,6 +15,7 @@ from .strain_parameterization._derivatives import (
     increment_kinematics,
     increment_motion_jvp,
 )
+from .strain_parameterization._layout import parameterization_layout
 
 
 class StrainLinearization(NamedTuple):
@@ -362,3 +363,42 @@ def strain_spatial_derivative(parameterization, s_normalized, q):
         (s_normalized,),
         (jnp.ones_like(s_normalized),),
     )[1]
+
+
+def map_strain_segments(function, arguments):
+    """Evaluate segment-local sampling in batches of compatible layouts on GPU.
+
+    Grouping uses only static layouts and array signatures. Numeric field
+    parameters remain distinct, differentiable leaves. Results retain the input
+    segment order. CPU evaluation keeps its existing per-segment compilation.
+
+    Args:
+        function: Operation accepting a strain parameterization followed by arrays.
+        arguments: One tuple of operation arguments per segment.
+
+    Returns:
+        List of segment results in the same order as ``arguments``.
+    """
+    if jax.default_backend() == "cpu":
+        return [function(*args) for args in arguments]
+    groups = {}
+    for index, (field, *arrays) in enumerate(arguments):
+        key = (
+            parameterization_layout(field),
+            tuple((x.shape, x.dtype, x.weak_type) for x in arrays),
+            tuple(x.weak_type for x in jax.tree.leaves(field)),
+        )
+        groups.setdefault(key, []).append(index)
+    results = [None] * len(arguments)
+    for indices in groups.values():
+        if len(indices) == 1:
+            index = indices[0]
+            results[index] = function(*arguments[index])
+            continue
+        operands = jax.tree.map(
+            lambda *values: jnp.stack(values), *(arguments[index] for index in indices)
+        )
+        values = jax.vmap(function)(*operands)
+        for slot, index in enumerate(indices):
+            results[index] = jax.tree.map(lambda value, slot=slot: value[slot], values)
+    return results
