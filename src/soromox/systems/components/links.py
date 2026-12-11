@@ -376,7 +376,7 @@ class LinkSpec:
                 )
             ):
                 raise ValueError(
-                    "Provide material or legacy moduli/matrices, not both."
+                    "Provide material or direct moduli/matrices, not both."
                 )
             self.material.validate_for_update()
             return
@@ -482,7 +482,7 @@ class LinkSpec:
             length: Physical reference link length in metres.
             density: Material mass density in kilograms per cubic metre.
             reference_strain: Physical reference strain in the system component order.
-            young_modulus: Young's modulus in pascals, used by the legacy material
+            young_modulus: Young's modulus in pascals, used by the isotropic material
                 shorthand.
             shear_modulus: Optional shear modulus in pascals.
             poisson_ratio: Optional Poisson ratio supplied instead of shear modulus.
@@ -547,7 +547,7 @@ class LinkSpec:
         """Create a solid or hollow circular-link specification.
 
         Args:
-            material: Physical isotropic or sectional material; exclusive with legacy moduli and generalized matrices.
+            material: Physical isotropic or sectional material; exclusive with direct moduli and generalized matrices.
             length: Link length.
             radius: Constant radius or a base-to-tip linear radius profile.
             wall_thickness: Optional uniform wall, constant or linear along the
@@ -620,7 +620,7 @@ class LinkSpec:
         """Create a solid or hollow rectangular-link specification.
 
         Args:
-            material: Physical isotropic or sectional material; exclusive with legacy moduli and generalized matrices.
+            material: Physical isotropic or sectional material; exclusive with direct moduli and generalized matrices.
             length: Link length.
             height: Full extent along local material y, constant or linear.
             width: Full extent along local material z, constant or linear.
@@ -692,7 +692,7 @@ class LinkSpec:
         """Create a solid elliptical-link specification.
 
         Args:
-            material: Physical isotropic or sectional material; exclusive with legacy moduli and generalized matrices.
+            material: Physical isotropic or sectional material; exclusive with direct moduli and generalized matrices.
             length: Link length.
             semi_major: Constant semi-major axis or base-to-tip linear profile.
             semi_minor: Constant semi-minor axis or base-to-tip linear profile.

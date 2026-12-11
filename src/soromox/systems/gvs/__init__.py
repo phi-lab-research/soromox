@@ -23,7 +23,7 @@ from soromox.systems.gvs.structures import (
 
 from .core import GVS
 from .helicoidal import Helicoidal
-from .specs import GVSSegment, StrainBasisSpec
+from .specs import GVSSegment
 
 __all__ = [
     "SigmoidStrainParameterization",
@@ -36,7 +36,6 @@ __all__ = [
     "GVSSegmentParams",
     "GVS",
     "GVSSegment",
-    "StrainBasisSpec",
     "GVSParams",
     "GVSStructure",
     "GVSSegmentStructure",

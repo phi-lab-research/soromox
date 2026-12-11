@@ -37,12 +37,12 @@ from soromox.actuation.threadlike._solver import (
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
-    StrainBasisSpec,
 )
 from soromox.systems.pcs import PlanarPCSStructure
 
@@ -335,10 +335,10 @@ def test_gvs_routing_and_geometry_parameter_derivatives():
             reference_strain=[0, 0, 0, 1, 0, 0],
         ),
         joint=JointSpec(type="fixed"),
-        basis=StrainBasisSpec(
-            type="monomial",
-            strain_selector=[1, 1, 1, 1, 0, 0],
-            basis_order=[0, 0, 0, 0, 0, 0],
+        strain_parameterization=FixedBasisStrainParameterization(
+            family="monomial",
+            components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"),
+            order=0,
         ),
         num_gauss_points=5,
     )

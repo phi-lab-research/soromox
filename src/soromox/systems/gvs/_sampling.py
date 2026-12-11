@@ -101,7 +101,7 @@ def _fixed_basis_at_cell_tip_jvp(primals, tangents):
     value = fixed_basis_at_cell_tip(*primals)
     # Fixed-basis families/orders are static. Physical parameters enter through
     # the sampling points or the angular scaling applied by the caller. Use the
-    # basis derivative kernels so reverse mode need not transpose the legacy
+    # basis derivative kernels so reverse mode need not transpose the packed
     # value evaluators' dynamically bounded polynomial loops.
     direction = (
         jnp.zeros_like(value)

@@ -21,6 +21,7 @@ from soromox.systems import (
     GVS,
     PCS,
     ArticulatedSoftRobot,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
@@ -31,7 +32,6 @@ from soromox.systems import (
     PlanarHSAStructure,
     PlanarPCS,
     PlanarPCSStructure,
-    StrainBasisSpec,
 )
 from soromox.systems.soft_robot import SoftRobot
 from soromox.systems.system_state import SystemState
@@ -88,10 +88,17 @@ def _gvs() -> GVS:
             reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         ),
         joint=JointSpec.fixed(),
-        basis=StrainBasisSpec(
-            type="legendre",
-            strain_selector=[1, 1, 1, 1, 1, 1],
-            basis_order=[0, 0, 0, 0, 0, 0],
+        strain_parameterization=FixedBasisStrainParameterization(
+            family="legendre",
+            components=(
+                "kappa_x",
+                "kappa_y",
+                "kappa_z",
+                "sigma_x",
+                "sigma_y",
+                "sigma_z",
+            ),
+            order=0,
         ),
         num_gauss_points=5,
     )

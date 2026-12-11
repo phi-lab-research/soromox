@@ -21,13 +21,13 @@ from soromox.actuation.threadlike._geometry import guide_kinematics
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
     PlanarPCSStructure,
-    StrainBasisSpec,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -96,13 +96,16 @@ def _joint_robot(kind="revolute", floating=False, actuators=None):
         radius=0.03,
         reference_strain=[0, 0, 0, 1, 0, 0],
     )
-    basis = StrainBasisSpec(
-        type="monomial", strain_selector=[0, 0, 1, 0, 0, 0], basis_order=[0] * 6
+    basis = FixedBasisStrainParameterization(
+        family="monomial", components=("kappa_z",), order=0
     )
     return GVS.from_segments(
         [
             GVSSegment(
-                link=link, joint=JointSpec.fixed(), basis=basis, num_gauss_points=5
+                link=link,
+                joint=JointSpec.fixed(),
+                strain_parameterization=basis,
+                num_gauss_points=5,
             ),
             GVSSegment(
                 link=link,
@@ -111,7 +114,7 @@ def _joint_robot(kind="revolute", floating=False, actuators=None):
                     axis="z" if kind == "revolute" else "x",
                     pitch=0.01 if kind == "helical" else 0.0,
                 ),
-                basis=basis,
+                strain_parameterization=basis,
                 num_gauss_points=5,
             ),
         ],
@@ -412,10 +415,14 @@ def test_variable_strain_basis_matches_configuration_derivative(scaled):
             reference_strain=[0, 0, 0, 1, 0, 0],
         ),
         joint=JointSpec.revolute(axis="z"),
-        basis=StrainBasisSpec(
-            type="monomial",
-            strain_selector=[0, 1, 1, 1, 0, 0],
-            basis_order=[0, 1, 2, 1, 0, 0],
+        strain_parameterization=FixedBasisStrainParameterization(
+            family="monomial",
+            components=("kappa_y", "kappa_z", "sigma_x"),
+            order=(
+                1,
+                2,
+                1,
+            ),
         ),
         num_gauss_points=5,
     )

@@ -8,12 +8,12 @@ from numpy.testing import assert_allclose
 
 from soromox.systems import (
     GVS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     IsotropicMaterialParams,
     JointSpec,
     LinearProfile,
     LinkSpec,
-    StrainBasisSpec,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -82,10 +82,17 @@ def test_gvs_solid_material_matrices_at_construction_and_after_updates(
                     **dimensions,
                 ),
                 joint=JointSpec(type="fixed"),
-                basis=StrainBasisSpec(
-                    type="monomial",
-                    strain_selector=[1] * 6,
-                    basis_order=[order] * 6,
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="monomial",
+                    components=(
+                        "kappa_x",
+                        "kappa_y",
+                        "kappa_z",
+                        "sigma_x",
+                        "sigma_y",
+                        "sigma_z",
+                    ),
+                    order=order,
                 ),
                 num_gauss_points=5,
             )
@@ -100,18 +107,22 @@ def test_gvs_solid_material_matrices_at_construction_and_after_updates(
             start, end = 1.2 * start, 1.2 * end
             length, density = 1.3 * length, 1.1 * density
             young, shear, damping = 1.4e6, 5e5, 170.0
-            section = robot.params.link.cross_section
+            section = robot.params._pack(robot.structure).link.cross_section
             geometry_robot = robot.update_link_params(
-                cross_section=section.replace(coefficients=1.2 * section.coefficients),
+                cross_section_coefficients=(
+                    section.replace(coefficients=1.2 * section.coefficients)
+                ).coefficients,
                 length=jnp.array([length]),
                 density=jnp.array([density]),
             )
             # Geometry updates preserve canonical matrices until material is reapplied.
             assert_allclose(
-                geometry_robot.params.link.stiffness, robot.params.link.stiffness
+                geometry_robot.params._pack(geometry_robot.structure).link.stiffness,
+                robot.params._pack(robot.structure).link.stiffness,
             )
             assert_allclose(
-                geometry_robot.params.link.damping, robot.params.link.damping
+                geometry_robot.params._pack(geometry_robot.structure).link.damping,
+                robot.params._pack(robot.structure).link.damping,
             )
             robot = geometry_robot.with_isotropic_material(
                 IsotropicMaterialParams(

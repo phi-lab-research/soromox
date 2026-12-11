@@ -4,20 +4,12 @@
     Keep each system's defaults unless application-level profiling demonstrates
     that a different inertia assembly or Warp block size is beneficial on the target hardware.
 
-For GVS, `GVSBackendParams(jax_inertia_assembly="auto", warp_block_dim=64)`
-also controls JAX inertia assembly. Use `"recursive"` to accumulate subtree
-wrenches or `"projection"` to contract body Jacobians with inertia actions.
-Both compute the same mass matrix and inertial forces. Projection uses more
-intermediate storage as the coordinate count grows; on CUDA it also uses a
-parallel motion prefix.
-
-`"auto"` selects projection on CUDA and recursive assembly on other platforms,
-independently of segment count, velocity count, or strain family. Explicit
-selection remains available for applications that benefit from the other method;
-for example, projection can accelerate small CPU inertia-term queries. This
-choice does not change fixed-basis sampling or material caches. CPU forward
-dynamics normally uses the spatial inertia solver, independently of this dense
-assembly setting.
+`GVSBackendParams.jax_inertia_assembly` selects `"recursive"` or `"projection"`
+for dense JAX inertia terms. `"auto"` uses projection on CUDA and recursive
+assembly elsewhere, independently of model size or strain parameterization.
+The `inertia_solver` setting controls the forward-dynamics solve separately:
+JAX CPU uses spatial elimination by default, so it does not assemble a dense
+inertia matrix. `warp_block_dim` controls native Warp launch sizing.
 
 ::: soromox.execution.config
     options:

@@ -20,7 +20,6 @@ from soromox.systems import (
     PCSStructure,
     PlanarPCS,
     PlanarPCSStructure,
-    StrainBasisSpec,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -64,20 +63,22 @@ def make_gvs_model() -> ModelFactory:
         GVSSegment(
             link=_spatial_link(0.12),
             joint=JointSpec.revolute(axis="z", stiffness=[[0.2]], damping=[[0.01]]),
-            basis=StrainBasisSpec(
-                type="legendre",
-                strain_selector=[False, True, False, True, False, False],
-                basis_order=[0, 1, 0, 1, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="legendre", components=("kappa_y", "sigma_x"), order=1
             ),
             num_gauss_points=5,
         ),
         GVSSegment(
             link=_spatial_link(0.09),
             joint=JointSpec.prismatic(axis="x", stiffness=[[0.3]], damping=[[0.015]]),
-            basis=StrainBasisSpec(
-                type="monomial",
-                strain_selector=[True, False, False, True, False, True],
-                basis_order=[1, 0, 0, 0, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="monomial",
+                components=("kappa_x", "sigma_x", "sigma_z"),
+                order=(
+                    1,
+                    0,
+                    0,
+                ),
             ),
             num_gauss_points=5,
         ),

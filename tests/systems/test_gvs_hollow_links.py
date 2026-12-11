@@ -14,6 +14,7 @@ from soromox.rendering.cross_sections import evaluate_cross_sections
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     IsotropicMaterialParams,
     JointSpec,
@@ -21,7 +22,6 @@ from soromox.systems import (
     LinkSpec,
     PlanarPCS,
     RodConstitutiveLaw,
-    StrainBasisSpec,
     TorsionRodModel,
     TransverseShearRodModel,
 )
@@ -75,10 +75,17 @@ def model(*links):
             GVSSegment(
                 link=link,
                 joint=JointSpec(type="fixed"),
-                basis=StrainBasisSpec(
-                    type="monomial",
-                    strain_selector=[1] * 6,
-                    basis_order=[0] * 6,
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="monomial",
+                    components=(
+                        "kappa_x",
+                        "kappa_y",
+                        "kappa_z",
+                        "sigma_x",
+                        "sigma_y",
+                        "sigma_z",
+                    ),
+                    order=0,
                 ),
                 num_gauss_points=5,
             )
@@ -173,10 +180,14 @@ def test_hollow_geometry_drives_all_sectional_mechanics(kind, tapered):
     )
     damping = DAMPING * np.stack([torsion, 3 * iy, 3 * iz, 3 * area, sy, sz], axis=-1)
     assert_allclose(
-        robot.params.link.stiffness[0], np.diag(weights @ stiffness), atol=1e-12
+        robot.params._pack(robot.structure).link.stiffness[0],
+        np.diag(weights @ stiffness),
+        atol=1e-12,
     )
     assert_allclose(
-        robot.params.link.damping[0], np.diag(weights @ damping), atol=1e-12
+        robot.params._pack(robot.structure).link.damping[0],
+        np.diag(weights @ damping),
+        atol=1e-12,
     )
     assert all(s.contours(12).shape == (2, 12, 3) for s in sections)
     solid = model(link_spec(kind, wall=None, tapered=tapered))
@@ -194,11 +205,11 @@ def test_wall_updates_match_reconstruction_and_are_differentiable(kind):
     @eqx.filter_jit
     def update(wall):
         traces.append(True)
-        section = robot.params.link.cross_section
+        section = robot.params._pack(robot.structure).link.cross_section
         updated = robot.update_link_params(
-            cross_section=section.replace(
-                coefficients=section.coefficients.at[0, -1].set(wall)
-            )
+            cross_section_coefficients=(
+                section.replace(coefficients=section.coefficients.at[0, -1].set(wall))
+            ).coefficients
         ).with_isotropic_material(MATERIAL)
         return (
             updated.mass_matrices,
@@ -249,11 +260,11 @@ def test_mixed_solid_hollow_families_use_one_geometry_query():
 @pytest.mark.parametrize("kind", ["circular", "rectangular"])
 def test_axial_dynamics_use_material_area_after_wall_update(kind):
     robot = model(link_spec(kind))
-    section = robot.params.link.cross_section
+    section = robot.params._pack(robot.structure).link.cross_section
     robot = robot.update_link_params(
-        cross_section=section.replace(
-            coefficients=section.coefficients.at[0, -1].set(0.003)
-        )
+        cross_section_coefficients=(
+            section.replace(coefficients=section.coefficients.at[0, -1].set(0.003))
+        ).coefficients
     ).with_isotropic_material(MATERIAL)
     solid = model(link_spec(kind, wall=None))
     q = jnp.zeros(6)
@@ -288,12 +299,12 @@ def test_tapered_cavity_must_fit_at_tip_on_construction_and_update(kind, wall):
     with pytest.raises(ValueError, match="positive cavity"):
         link_spec(kind, wall=wall, tapered=True)
     robot = model(link_spec(kind, tapered=True))
-    section = robot.params.link.cross_section
+    section = robot.params._pack(robot.structure).link.cross_section
     with pytest.raises(ValueError, match="positive cavity"):
         robot.update_link_params(
-            cross_section=section.replace(
-                coefficients=section.coefficients.at[0, -1].set(wall)
-            )
+            cross_section_coefficients=(
+                section.replace(coefficients=section.coefficients.at[0, -1].set(wall))
+            ).coefficients
         )
 
 
@@ -307,17 +318,19 @@ def test_geometry_updates_preserve_explicit_constitutive_and_inertia_overrides()
     robot = model(link_spec("rectangular"))
     custom_inertia = jnp.eye(6)[None]
     robot = robot.update_link_params(sectional_inertia=custom_inertia)
-    section = robot.params.link.cross_section
+    section = robot.params._pack(robot.structure).link.cross_section
     updated = robot.update_link_params(
-        cross_section=section.replace(
-            coefficients=section.coefficients.at[0, -1].set(0.003)
-        )
+        cross_section_coefficients=(
+            section.replace(coefficients=section.coefficients.at[0, -1].set(0.003))
+        ).coefficients
     )
     assert_allclose(updated.K, robot.K)
     assert_allclose(updated.D_active, robot.D_active)
     assert not np.allclose(updated.mass_matrices, robot.mass_matrices)
     assert_allclose(
-        sectional_inertias(updated.params.link, updated.inner_mass_matrices),
+        sectional_inertias(
+            updated.params._pack(updated.structure).link, updated.inner_mass_matrices
+        ),
         np.broadcast_to(custom_inertia[:, None], updated.inner_mass_matrices.shape),
     )
 
@@ -358,11 +371,11 @@ def test_non_circular_torsion_is_distinct_from_polar_mass_moment(
 )
 def test_hollow_link_dynamics_match_warp_after_wall_update():
     robot = model(link_spec("rectangular"))
-    section = robot.params.link.cross_section
+    section = robot.params._pack(robot.structure).link.cross_section
     robot = robot.update_link_params(
-        cross_section=section.replace(
-            coefficients=section.coefficients.at[0, -1].set(0.003)
-        )
+        cross_section_coefficients=(
+            section.replace(coefficients=section.coefficients.at[0, -1].set(0.003))
+        ).coefficients
     ).with_isotropic_material(MATERIAL)
     q = jnp.array([0.1, -0.2, 0.3, 0.01, 0.02, -0.01])
     for actual, expected in zip(

@@ -38,12 +38,12 @@ from soromox.execution.warp.actuation.threadlike import (
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
-    StrainBasisSpec,
 )
 from soromox.systems.pcs import PlanarPCSStructure
 from soromox.utils.lie_algebra import so3
@@ -102,10 +102,13 @@ def _gvs(*, actuators=None, basis_order=0) -> GVS:
             reference_strain=[0, 0, 0, 1, 0, 0],
         ),
         joint=JointSpec(type="fixed"),
-        basis=StrainBasisSpec(
-            type="monomial",
-            strain_selector=[0, 0, 1, 1, 0, 0],
-            basis_order=[0, 0, basis_order, 0, 0, 0],
+        strain_parameterization=FixedBasisStrainParameterization(
+            family="monomial",
+            components=("kappa_z", "sigma_x"),
+            order=(
+                basis_order,
+                0,
+            ),
         ),
         num_gauss_points=7,
     )

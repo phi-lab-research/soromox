@@ -30,13 +30,13 @@ from soromox.execution.warp.actuation.threadlike.fixed_routing import (
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
     PlanarPCSStructure,
-    StrainBasisSpec,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -74,10 +74,8 @@ def _robot(kind="planar", *, actuators=(), passive_elements=(), floating=False):
                         reference_strain=[0, 0, 0, 1, 0, 0],
                     ),
                     joint=JointSpec.fixed(),
-                    basis=StrainBasisSpec(
-                        type="monomial",
-                        strain_selector=[0, 0, 1, 1, 0, 0],
-                        basis_order=[0] * 6,
+                    strain_parameterization=FixedBasisStrainParameterization(
+                        family="monomial", components=("kappa_z", "sigma_x"), order=0
                     ),
                     num_gauss_points=5,
                 )
@@ -350,10 +348,8 @@ def sampling_robot(request):
                     joint=JointSpec.revolute(axis="z")
                     if index == 1
                     else JointSpec.fixed(),
-                    basis=StrainBasisSpec(
-                        type="monomial",
-                        strain_selector=[0, 0, 1, 0, 0, 0],
-                        basis_order=[0] * 6,
+                    strain_parameterization=FixedBasisStrainParameterization(
+                        family="monomial", components=("kappa_z",), order=0
                     ),
                     num_gauss_points=5,
                 )

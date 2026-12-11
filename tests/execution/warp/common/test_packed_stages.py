@@ -26,7 +26,13 @@ from soromox.execution.warp.gvs.operands import (
     GVSOperands,
     GVSPipelineShapes,
 )
-from soromox.systems import GVS, GVSSegment, JointSpec, LinkSpec, StrainBasisSpec
+from soromox.systems import (
+    GVS,
+    FixedBasisStrainParameterization,
+    GVSSegment,
+    JointSpec,
+    LinkSpec,
+)
 from soromox.systems.components.inertia import spatial_inertia
 
 
@@ -76,10 +82,17 @@ def _stage_worlds() -> list[dict]:
                         joint=JointSpec.revolute(axis="y")
                         if i == 0
                         else JointSpec.prismatic(axis="x"),
-                        basis=StrainBasisSpec(
-                            type="legendre",
-                            strain_selector=[True] * 6,
-                            basis_order=[1 if segments == 1 else 5] * 6,
+                        strain_parameterization=FixedBasisStrainParameterization(
+                            family="legendre",
+                            components=(
+                                "kappa_x",
+                                "kappa_y",
+                                "kappa_z",
+                                "sigma_x",
+                                "sigma_y",
+                                "sigma_z",
+                            ),
+                            order=1 if segments == 1 else 5,
                         ),
                         num_gauss_points=5 + 2 * i,
                     )

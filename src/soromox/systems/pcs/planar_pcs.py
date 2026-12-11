@@ -347,8 +347,6 @@ class PlanarPCS(SoftRobot):
         """Initialize a planar PCS model from typed parameters.
 
         Args:
-            base_pose: Fixed base pose as translation and orientation; omitted for a floating base.
-            floating_base: Whether base pose and velocity are included in the runtime state.
             params: Canonical dynamic link, gravity, and base-pose parameters.
             structure: Optional static quadrature, active-strain, and
                 rotational-scaling configuration.
@@ -359,6 +357,8 @@ class PlanarPCS(SoftRobot):
             backend: Preferred execution backend for accelerated methods.
             backend_params: Optional tuning parameters for accelerated PCS
                 execution. Defaults to a 128-thread persistent Warp block.
+            base_pose: Fixed base pose as translation and orientation; omitted for a floating base.
+            floating_base: Whether base pose and velocity are included in the runtime state.
             **kwargs: Additional keyword arguments forwarded to
                 :class:`BaseContinuumSoftRobot`.
 
@@ -3539,8 +3539,6 @@ class PlanarPCS(SoftRobot):
         propagate local quantities without constructing absolute poses.
 
         Args:
-            jacobian_initial: Initial body Jacobian supplied by the proximal chain.
-            jacobian_dot_velocity_initial: Initial contracted body-Jacobian rate from the proximal chain.
             xi: Segment strains with shape ``(self.num_segments, 3)``.
             xid: Segment strain rates with shape ``(self.num_segments, 3)``.
             B_xi_segments: Active strain bases with shape
@@ -3548,6 +3546,8 @@ class PlanarPCS(SoftRobot):
             qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
             convective_only_jd: If true, propagate ``Jd @ qd`` instead of the
                 complete Jacobian time derivative.
+            jacobian_initial: Initial body Jacobian supplied by the proximal chain.
+            jacobian_dot_velocity_initial: Initial contracted body-Jacobian rate from the proximal chain.
 
         Returns:
             Tuple ``(J_tips, Jd_or_Jd_qd_tips, Ad_inv_tips)``. ``J_tips`` has
@@ -3657,11 +3657,11 @@ class PlanarPCS(SoftRobot):
         Return weights, poses, active Jacobians, and derivatives at integration points.
 
         Args:
-            include_tip: Whether to retain endpoint samples for attached tip inertias.
             q: Active generalized coordinates, shape ``(self.num_internal_dofs,)``.
             qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
             convective_only_jd: If true, return ``Jd @ qd`` directly instead
                 of materializing the complete Jacobian time derivative.
+            include_tip: Whether to retain endpoint samples for attached tip inertias.
 
         When ``convective_only_jd`` is true, the fourth returned array has
         shape ``(num_segments, num_gauss_points, 3)`` and contains the exact

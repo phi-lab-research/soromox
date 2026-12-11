@@ -9,12 +9,12 @@ from numpy.testing import assert_allclose
 from scipy.integrate import quad
 
 from soromox.systems import (
+    FixedBasisStrainParameterization,
     GVSSegment,
     Helicoidal,
     HelicoidalHelixParams,
     JointSpec,
     LinkSpec,
-    StrainBasisSpec,
 )
 from soromox.systems.components.inertia import sectional_inertias
 
@@ -53,8 +53,25 @@ def _model(helix, **kwargs):
                     damping=jnp.zeros((dofs, dofs)),
                 ),
                 joint=JointSpec(type="fixed"),
-                basis=StrainBasisSpec(
-                    type="legendre", strain_selector=active, basis_order=(0,) * 6
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="legendre",
+                    components=tuple(
+                        component
+                        for component, active in zip(
+                            (
+                                "kappa_x",
+                                "kappa_y",
+                                "kappa_z",
+                                "sigma_x",
+                                "sigma_y",
+                                "sigma_z",
+                            ),
+                            active,
+                            strict=True,
+                        )
+                        if active
+                    ),
+                    order=0,
                 ),
                 num_gauss_points=points,
             )
@@ -168,8 +185,12 @@ def test_tapered_non_circular_strands_match_point_volume_moments(helix):
 
 def test_density_updates_and_native_cylinder_dynamics(helix):
     robot = _model(helix)
-    assert_allclose(robot.params.link.sectional_inertia_mask, [False, True])
-    inertia = sectional_inertias(robot.params.link, robot.inner_mass_matrices)
+    assert_allclose(
+        robot.params._pack(robot.structure).link.sectional_inertia_mask, [False, True]
+    )
+    inertia = sectional_inertias(
+        robot.params._pack(robot.structure).link, robot.inner_mass_matrices
+    )
     radius, rho = 0.025, 800.0
     area = np.pi * radius**2
     expected = np.diag(
@@ -187,10 +208,11 @@ def test_density_updates_and_native_cylinder_dynamics(helix):
     )
     assert_allclose(inertia[0], np.broadcast_to(expected, inertia[0].shape), rtol=1e-12)
     denser_cylinder = robot.update_link_params(
-        density=robot.params.link.density.at[0].multiply(2)
+        density=robot.params._pack(robot.structure).link.density.at[0].multiply(2)
     )
     changed_sections = sectional_inertias(
-        denser_cylinder.params.link, denser_cylinder.inner_mass_matrices
+        denser_cylinder.params._pack(denser_cylinder.structure).link,
+        denser_cylinder.inner_mass_matrices,
     )
     assert_allclose(changed_sections[0], 2 * inertia[0])
     assert_allclose(changed_sections[1], inertia[1])
@@ -233,9 +255,13 @@ def test_explicit_overrides_and_validation(helix):
         mass_per_length=jnp.array([0.3, 0.4]),
         rotational_inertia_per_length=jnp.ones((2, 3)) * 0.002,
     )
-    sections = sectional_inertias(robot.params.link, robot.inner_mass_matrices)
+    sections = sectional_inertias(
+        robot.params._pack(robot.structure).link, robot.inner_mass_matrices
+    )
     assert_allclose(sections[:, :, 3, 3], np.broadcast_to([[0.3], [0.4]], (2, 12)))
-    assert_allclose(robot.params.link.sectional_inertia_mask, [True, True])
+    assert_allclose(
+        robot.params._pack(robot.structure).link.sectional_inertia_mask, [True, True]
+    )
     for mask in (jnp.ones(2), jnp.ones(3, dtype=bool)):
         with pytest.raises(ValueError, match="sectional_inertia_mask"):
             robot.update_link_params(sectional_inertia_mask=mask)

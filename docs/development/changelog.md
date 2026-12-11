@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Write user-facing notes under the section that best describes the change. Keep
 entries concise, link to relevant pull requests or documentation when useful,
-and keep evaluation settings and detailed measurements in the pull request.
+and include benchmark baseline and measurement context for performance claims.
 Describe the delta from the last release, not intermediate development changes.
 
 ## [Unreleased]
@@ -24,23 +24,21 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
-- Faster GVS pose and dynamics evaluation through cached fixed-basis sampling,
-  batched GPU strain and material evaluation, shared cell preparation, and
-  parallel CUDA assembly. Configuration and abscissa derivatives remain supported.
+- Fixed-basis JAX GPU forward dynamics is 7.1× faster than the PR base for
+  32 segments; sigmoid forward dynamics takes about 3% longer than fixed Legendre
+  at that size (FP64, 9 Gauss points, RTX 5090). See [PR #280](https://github.com/phi-lab-research/soromox/pull/280)
+  for the full CPU/GPU comparison and timing variability.
 
 ### Deprecated
 
 ### Breaking changes
 
-- GVS parameters are now grouped under `params.segments[i]`, with unpadded
-  `joint`, `link`, and `strain_parameterization` parameters. Update PyTree paths,
-  direct `GVSParams` construction, and serialized parameter/optimizer states.
-  `GVSSegment` is keyword-only and prefers `strain_parameterization=FixedBasisStrainParameterization(...)`;
-  the legacy `basis=StrainBasisSpec(...)` adapter remains available. Fixed-basis
-  fields preserve supplied component order. General fields require explicit
-  physical materials and do not expose a constant basis or constant projected
-  stiffness. See the [GVS migration guide](../user-guide/gvs-strain-parameterizations.md)
-  for construction, coordinate ordering, parameter updates, and backend limits.
+- GVS parameters are grouped under `params.segments[i]`, with unpadded
+  joint, link, and strain-parameterization leaves. Replace `StrainBasisSpec` and
+  `GVSSegment(basis=...)` with `FixedBasisStrainParameterization` and the required
+  `strain_parameterization=` keyword. Migrate parameter/optimizer trees and
+  batched `params.link`/`params.joint` accesses to segment leaves. Bulk link/joint
+  updates take active matrices per segment. See the [GVS guide](../api/systems/gvs/gvs.md).
 
 ### Fixed
 

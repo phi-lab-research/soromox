@@ -1,4 +1,4 @@
-"""Configuration-independent strain bases using the existing GVS kernels."""
+"""Configuration-independent strain bases using GVS basis kernels."""
 
 from numbers import Integral
 
@@ -30,8 +30,7 @@ class FixedBasisStrainParameterization(StrainParameterization):
     ``order`` is a nonnegative integer or one integer per selected component.
     Components retain the supplied order. Each component contributes
     ``order + 1`` coordinates (``2 * order + 1`` for Fourier, ordered constant,
-    cos(1), sin(1), ...). Gaussian and IMQ centers and widths retain the existing
-    fixed basis convention; they are not moving, configuration-dependent fields.
+    cos(1), sin(1), ...). Gaussian and IMQ centers and widths use fixed spatial centers and widths.
     """
 
     family: str = eqx.field(static=True)
@@ -199,7 +198,7 @@ class FixedBasisStrainParameterization(StrainParameterization):
             Fixed basis and normalized-abscissa derivative, each shape ``(6,
             num_coordinates)``.
         """
-        # Match the floating dtype used by the legacy basis matrices, including
+        # Use the configured floating dtype for basis matrices, including
         # when the caller supplies an integer or lower-precision abscissa.
         s_normalized = jnp.asarray(s_normalized, dtype=float)
         blocks, derivative_blocks = [], []

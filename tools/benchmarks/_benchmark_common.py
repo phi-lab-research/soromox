@@ -35,7 +35,6 @@ from soromox.systems import (
     PlanarPCSStructure,
     RodConstitutiveLaw,
     SigmoidStrainParameterization,
-    StrainBasisSpec,
     SumStrainParameterization,
     TorsionRodModel,
     TransverseShearRodModel,
@@ -349,10 +348,17 @@ def _gvs_segment(strain_basis_order: int, gauss_points: int) -> GVSSegment:
             reference_strain=[0, 0, 0, 1, 0, 0],
         ),
         joint=JointSpec(type="fixed"),
-        basis=StrainBasisSpec(
-            type="legendre",
-            strain_selector=[1, 1, 1, 1, 1, 1],
-            basis_order=int(strain_basis_order),
+        strain_parameterization=FixedBasisStrainParameterization(
+            family="legendre",
+            components=(
+                "kappa_x",
+                "kappa_y",
+                "kappa_z",
+                "sigma_x",
+                "sigma_y",
+                "sigma_z",
+            ),
+            order=int(strain_basis_order),
         ),
         num_gauss_points=gauss_points,
     )

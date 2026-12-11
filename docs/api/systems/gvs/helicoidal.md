@@ -63,7 +63,7 @@ robot = robot.with_constitutive_params({1: law, 3: law, 5: law})
 ```
 
 Values must be finite and nonnegative; zero disables damping for that strain.
-Active strains are selected in `StrainBasisSpec`. Numeric updates reuse compiled
+Active strains are selected in `FixedBasisStrainParameterization`. Numeric updates reuse compiled
 methods when array shapes and dtypes remain fixed.
 
 `HelicoidalBackboneParams.from_compliance(...)` also accepts affine compliance

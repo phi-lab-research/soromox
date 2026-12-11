@@ -1,4 +1,4 @@
-"""Public strain coordinates, grouped ownership, and the linear execution adapter."""
+"""Public strain coordinates, grouped ownership, and fixed-basis execution."""
 
 import equinox as eqx
 import jax
@@ -15,21 +15,18 @@ from soromox.systems import (
     GVSSegment,
     JointSpec,
     LinkSpec,
-    StrainBasisSpec,
     StrainParameterization,
 )
 
 jax.config.update("jax_enable_x64", True)
 
 
-def _segment(
-    *, family="legendre", reversed_components=False, legacy=False, explicit=False
-):
+def _segment(*, family="legendre", reversed_components=False, explicit=False):
     components = (
         ("sigma_x", "kappa_y") if reversed_components else ("kappa_y", "sigma_x")
     )
     field = FixedBasisStrainParameterization(
-        family=family, components=components, order=(1, 1)
+        family=family, components=components, order=1
     )
     matrix = np.diag(np.arange(1, field.num_coordinates + 1, dtype=float))
     # Give both models the same physical constitutive law.
@@ -53,11 +50,7 @@ def _segment(
             reference_strain=[0.1, 0.0, 0.0, 1.0, 0.0, 0.0],
             **material,
         ),
-        **(
-            {"basis": StrainBasisSpec(family, field.strain_selector, field.basis_order)}
-            if legacy
-            else {"strain_parameterization": field}
-        ),
+        strain_parameterization=field,
         num_gauss_points=5,
     )
 
@@ -217,26 +210,6 @@ def test_fixed_basis_values_and_abscissa_derivatives(family):
 def test_invalid_parameterization_is_rejected(kwargs):
     with pytest.raises((TypeError, ValueError)):
         FixedBasisStrainParameterization(**kwargs)
-
-
-@pytest.mark.parametrize(
-    "family", ["monomial", "legendre", "chebyshev", "fourier", "gaussian", "imq"]
-)
-def test_fixed_basis_adapter_reuses_existing_prepared_operands(family):
-    model = GVS.from_segments([_segment(family=family)], backend="jax")
-    legacy = GVS.from_segments([_segment(family=family, legacy=True)], backend="jax")
-    for new, old in zip(
-        jax.tree.leaves(GVSOperands.from_model(model, block_dim=1)),
-        jax.tree.leaves(GVSOperands.from_model(legacy, block_dim=1)),
-        strict=True,
-    ):
-        assert_allclose(new, old, atol=0, rtol=0)
-    q = jnp.linspace(-0.03, 0.04, model.num_coordinates)
-    assert_allclose(
-        model.forward_kinematics(q, 0.17),
-        legacy.forward_kinematics(q, 0.17),
-        atol=1e-12,
-    )
 
 
 @pytest.mark.parametrize("scaled", [False, True])

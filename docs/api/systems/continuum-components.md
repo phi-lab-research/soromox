@@ -16,25 +16,26 @@ PCSParams / PlanarPCSParams
     └── cross_section: CrossSectionParams
 
 GVSParams
-├── link: ContinuumLinkParams
-│   └── cross_section: CrossSectionParams
-└── joint: JointParams
+└── segments[i]: GVSSegmentParams
+    ├── joint: GVSJointParams
+    ├── link: GVSLinkParams
+    └── strain_parameterization: StrainParameterization
 ```
 
 The hierarchy expresses physical ownership rather than a different material
 model for every system. A link owns its geometry, reference strain, mass
 properties, stiffness, and damping. A GVS joint separately owns joint
-stiffness and damping. System-level parameters own the base pose and gravity.
+stiffness and damping. System parameters own gravity; the model owns a fixed base pose.
 
 ## Cross-sections
 
-`CrossSectionParams.coefficients` is a two-dimensional array with one row per
-link. The static system structure determines how each row is interpreted:
+`CrossSectionParams.coefficients` stores one row per PCS link. GVS stores the
+unpadded vector in `params.segments[i].link.cross_section_coefficients`. The
+static structure determines how each link’s coefficients are interpreted:
 
 - a scalar dimension defines a constant profile;
 - `LinearProfile(base, tip)` defines a base-to-tip linear profile;
-- rows are zero-padded when different GVS links require different numbers of
-  coefficients.
+- execution arrays are padded internally when GVS links use different profiles.
 
 The supported solid cross-sections are circular, rectangular, and elliptical.
 `CrossSectionGeometry` identifies the family, while shared geometry utilities
@@ -89,24 +90,10 @@ tubes use Marshall within that choice.
 Switching between solid and hollow sections requires constructing a new model.
 For geometry updates, follow the [material update guidance](#isotropic-material-model).
 
-### Physical material construction across continuum models
-
-`GVS`, `PCS`, and `PlanarPCS` all accept `LinkSpec(material=...)` with
-`IsotropicMaterial` or `SectionalLinearMaterial`. This keeps material choice
-separate from geometry and strain coordinates. A sectional law always uses
-six angular-first strain components; PlanarPCS selects `(kappa_z, sigma_x,
-sigma_y)`.
-
-PCS and PlanarPCS project the physical material into constant link stiffness
-and damping matrices during construction. Their runtime parameter trees own
-those matrices. Reconstruct from the physical specification, or use
-`with_isotropic_material(...)`, when changing the material. GVS retains each
-material under `params.segments[i].link.material`, refreshes cached projections
-for fixed bases, and integrates configuration-dependent projections at runtime.
-
 ## Continuum links
 
-`ContinuumLinkParams` stores the canonical numeric values used at runtime:
+`ContinuumLinkParams` stores batched PCS parameters. `GVSLinkParams` stores
+these quantities per segment, with a physical material or active generalized matrices:
 
 | Field | Shape | Meaning |
 |-------|-------|---------|
@@ -267,6 +254,20 @@ selected shear and torsion models. Cowper shear uses the elastic Poisson ratio
 for both stiffness and damping. With explicit stiffness and Cowper shear,
 supply an explicit damping matrix or leave damping disabled.
 
+### Material parameters
+
+`GVS`, `PCS`, and `PlanarPCS` all accept `LinkSpec(material=...)` with
+`IsotropicMaterial` or `SectionalLinearMaterial`. A sectional law uses
+six angular-first strain components; PlanarPCS selects `(kappa_z, sigma_x,
+sigma_y)`.
+
+PCS and PlanarPCS project the physical material into constant link stiffness
+and damping matrices during construction. Their runtime parameter trees own
+those matrices. Reconstruct from the physical specification, or use
+`with_isotropic_material(...)`, when changing the material. GVS retains each
+material under `params.segments[i].link.material`, refreshes cached projections
+for fixed bases, and integrates configuration-dependent projections at runtime.
+
 ### Applying and updating material
 
 `link_matrices_from_material(material)` returns generalized stiffness and
@@ -317,7 +318,7 @@ The three object categories have different lifetimes:
 
 | Category | Purpose | Typical examples |
 |----------|---------|------------------|
-| Specs | Convenient user input during construction | `LinkSpec`, `JointSpec`, `GVSSegment`, `StrainBasisSpec` |
+| Specs | Convenient user input during construction | `LinkSpec`, `JointSpec`, `GVSSegment`, `FixedBasisStrainParameterization` |
 | Params | Dynamic numeric JAX PyTrees | `ContinuumLinkParams`, `JointParams`, `PCSParams`, `GVSParams` |
 | Structure | Static choices affecting layout or compilation | `PCSStructure`, `GVSStructure` |
 

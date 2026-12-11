@@ -1401,7 +1401,7 @@ class GVS(SoftRobot):
 
         Args:
             **updates: Fields of :class:`GVSParams` to replace, typically
-                ``link``, ``joint``, or ``gravity``.
+                ``segments`` or ``gravity``.
 
         Returns:
             A new validated GVS model containing the replacements.
@@ -1415,92 +1415,63 @@ class GVS(SoftRobot):
         return self.with_params(self.params.replace(**updates))
 
     def update_link_params(self, **updates: Any) -> "GVS":
-        """Return a copy with selected continuum-link fields replaced.
-
-        Fixed-basis links configured with generalized matrices support direct
-        ``stiffness`` and ``damping`` updates in the padded compatibility layout.
-        For links with ``material``, update the canonical material parameters
-        through ``with_params``; their generalized matrices are derived.
-        ``CoordinateImpedance`` is only needed for an additional coordinate spring.
+        """Replace link fields for every segment in public coordinate order.
 
         Args:
-            **updates: Fields of :class:`ContinuumLinkParams` to replace, such
-                as ``length``, ``density``, ``reference_strain``,
-                ``cross_section``, ``stiffness``, or ``damping``.
+            **updates: Fields of :class:`GVSLinkParams`, each supplied as a
+                sequence with one value per segment. Uniform shapes may be
+                stacked in an array. Matrices use active, unpadded coordinates.
+                Use ``None`` to clear an optional field on every segment.
 
         Returns:
-            A new validated GVS model with refreshed geometry-dependent caches.
+            A model with updated segment parameters and refreshed caches.
 
         Raises:
-            TypeError: If an unknown link field is supplied.
-            ValueError: If the replacement is invalid or changes the padded
-                model layout.
+            ValueError: If a sequence has the wrong length, a value changes the
+                layout, or generalized matrices conflict with a physical material.
         """
-        if any(segment.link.material is not None for segment in self.params.segments):
-            if {"stiffness", "damping"} & updates.keys():
-                raise ValueError(
-                    "Cannot overwrite generalized stiffness/damping for links with material. "
-                    "Update params.segments[i].link.material and call with_params(); "
-                    "its generalized matrices are derived. Direct matrix updates remain "
-                    "supported for fixed-basis links configured without material. "
-                    "CoordinateImpedance is optional and adds a separate spring/damper; "
-                    "it does not replace the material response."
-                )
-            return self._update_packed_component("link", updates)
-        return self.with_params(
-            self.params.replace(link=self.params.link.replace(**updates))
-        )
+        return self._update_segment_components("link", updates)
 
     def update_joint_params(self, **updates: Any) -> "GVS":
-        """Return a copy with selected joint fields replaced.
+        """Replace joint fields for every segment in public coordinate order.
 
         Args:
-            **updates: Fields of :class:`JointParams` to replace. Supported
-                public fields are ``stiffness`` and ``damping``.
+            **updates: ``stiffness`` or ``damping`` sequences with one active,
+                unpadded matrix per segment. Uniform shapes may be stacked.
 
         Returns:
-            A new validated GVS model whose assembled matrices include the
-            replacement joint contributions.
+            A model with updated joint parameters and assembled matrices.
 
         Raises:
-            TypeError: If an unknown joint field is supplied.
-            ValueError: If a replacement matrix has an invalid value or padded
-                shape.
+            ValueError: If a sequence length or a joint matrix shape is invalid.
         """
-        if any(segment.link.material is not None for segment in self.params.segments):
-            return self._update_packed_component("joint", updates)
-        return self.with_params(
-            self.params.replace(joint=self.params.joint.replace(**updates))
-        )
+        return self._update_segment_components("joint", updates)
 
-    def _update_packed_component(self, owner: str, updates: dict) -> Self:
-        """Apply a batched compatibility update while retaining physical materials.
+    def _update_segment_components(self, owner: str, updates: dict) -> Self:
+        """Apply per-segment values to canonical link or joint fields.
 
         Args:
-            owner: Component owner, either ``"link"`` or ``"joint"``.
-            updates: Named replacements for the selected parameter component.
+            owner: Component field, ``"link"`` or ``"joint"``.
+            updates: Field names mapped to sequences, or None for optional fields.
 
         Returns:
-            Model copy with the selected packed compatibility updates mapped back to
-            segments.
+            A validated model with the selected component fields replaced.
         """
-        packed = self.params._pack(self.structure)
-        packed = packed.replace(**{owner: getattr(packed, owner).replace(**updates)})
-        converted = GVSParams._from_packed(
-            packed,
-            tuple(s.strain_parameterization for s in self.params.segments),
-            tuple(s.joint.stiffness.shape[0] for s in self.params.segments),
-            tuple(s.link.cross_section_coefficients.size for s in self.params.segments),
-        )
+        for name, values in updates.items():
+            if values is not None and len(values) != self.num_segments:
+                raise ValueError(f"{name} requires one value per segment.")
         segments = tuple(
-            new.replace(
-                link=new.link.replace(
-                    material=old.link.material, stiffness=None, damping=None
-                )
+            segment.replace(
+                **{
+                    owner: getattr(segment, owner).replace(
+                        **{
+                            name: None if values is None else values[i]
+                            for name, values in updates.items()
+                        }
+                    )
+                }
             )
-            if old.link.material is not None
-            else new
-            for old, new in zip(self.params.segments, converted.segments, strict=True)
+            for i, segment in enumerate(self.params.segments)
         )
         return self.with_params(self.params.replace(segments=segments))
 

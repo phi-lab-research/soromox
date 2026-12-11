@@ -21,7 +21,6 @@ from soromox.systems import (
     PCSStructure,
     SigmoidStrainParameterization,
     SoftRobot,
-    StrainBasisSpec,
     StrainParameterization,
     SumStrainParameterization,
     _dynamics,
@@ -60,10 +59,14 @@ def _model(kind="variable", *, scaled=False, fixed_joint=False):
                 reference_strain=[0.1, -0.05, 0.03, 1.0, 0.02, 0.0],
             ),
             joint=JointSpec(type="fixed") if fixed_joint else JointSpec.spherical(),
-            basis=StrainBasisSpec(
-                type="legendre",
-                strain_selector=("kappa_y", "kappa_z", "sigma_x"),
-                basis_order=[0, 1, 1, 0, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="legendre",
+                components=("kappa_y", "kappa_z", "sigma_x"),
+                order=(
+                    1,
+                    1,
+                    0,
+                ),
             ),
             num_gauss_points=5,
         )
@@ -82,10 +85,8 @@ def _model(kind="variable", *, scaled=False, fixed_joint=False):
                     reference_strain=[0.0, 0.1, 0.0, 1.0, 0.0, 0.0],
                 ),
                 joint=JointSpec.prismatic(axis="x"),
-                basis=StrainBasisSpec(
-                    type="monomial",
-                    strain_selector=("kappa_x", "sigma_y"),
-                    basis_order=1,
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="monomial", components=("kappa_x", "sigma_y"), order=1
                 ),
                 num_gauss_points=6,
             )
@@ -312,7 +313,7 @@ def test_custom_state_jvp_and_vjp_use_the_recurrence(
 def test_model_parameter_and_floating_state_directions_match_autodiff(monkeypatch):
     model = _model()
     q, qd, dq, dqd = _inputs(model)
-    rho = model.params.link.density
+    rho = model.params._pack(model.structure).link.density
 
     def parameterized(density, position, velocity, public):
         updated = model.update_link_params(density=density)
@@ -392,8 +393,17 @@ def test_constant_basis_state_derivatives_match_pcs():
             GVSSegment(
                 link=link,
                 joint=JointSpec.fixed(),
-                basis=StrainBasisSpec(
-                    type="monomial", strain_selector=[1, 1, 1, 1, 1, 1], basis_order=0
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="monomial",
+                    components=(
+                        "kappa_x",
+                        "kappa_y",
+                        "kappa_z",
+                        "sigma_x",
+                        "sigma_y",
+                        "sigma_z",
+                    ),
+                    order=0,
                 ),
                 num_gauss_points=5,
             )
@@ -501,7 +511,18 @@ def test_long_gvs_jacobians_against_extended_precision_reference():
             reference_strain=[0, 0, 0, 1, 0, 0],
         ),
         joint=JointSpec(type="fixed"),
-        basis=StrainBasisSpec(type="legendre", strain_selector=[1] * 6, basis_order=0),
+        strain_parameterization=FixedBasisStrainParameterization(
+            family="legendre",
+            components=(
+                "kappa_x",
+                "kappa_y",
+                "kappa_z",
+                "sigma_x",
+                "sigma_y",
+                "sigma_z",
+            ),
+            order=0,
+        ),
         num_gauss_points=5,
     )
     model = GVS.from_segments(

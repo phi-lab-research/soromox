@@ -539,7 +539,7 @@ def params_and_structure_from_segments(
         )
     )
     params.validate_against_structure(structure)
-    grouped = GVSParams._from_packed(
+    grouped = GVSParams._unpack(
         params,
         tuple(segment.strain_parameterization for segment in input_segments),
         tuple(joint_dofs),

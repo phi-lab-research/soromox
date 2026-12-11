@@ -8,12 +8,12 @@ import pytest
 from numpy.testing import assert_allclose
 
 from soromox.systems import (
+    FixedBasisStrainParameterization,
     GVSSegment,
     Helicoidal,
     HelicoidalHelixParams,
     JointSpec,
     LinkSpec,
-    StrainBasisSpec,
 )
 from soromox.systems.gvs._helicoidal_reduction import _fit_backbone, reduce_helix
 
@@ -127,8 +127,25 @@ def make_model(helix, active=(True, True, True, True, False, False), **kwargs):
                 damping=0.01 * jnp.eye(dof),
             ),
             joint=JointSpec(type="fixed"),
-            basis=StrainBasisSpec(
-                type="legendre", strain_selector=selector, basis_order=(0,) * 6
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="legendre",
+                components=tuple(
+                    component
+                    for component, active in zip(
+                        (
+                            "kappa_x",
+                            "kappa_y",
+                            "kappa_z",
+                            "sigma_x",
+                            "sigma_y",
+                            "sigma_z",
+                        ),
+                        selector,
+                        strict=True,
+                    )
+                    if active
+                ),
+                order=0,
             ),
             num_gauss_points=5,
         )
@@ -170,17 +187,27 @@ def test_install_and_update_without_recompilation(helix, reduced):
     assert len(traces) == 1
     for old, new in zip(before[0], after[0], strict=True):
         assert_allclose(new, old)
-    assert_allclose(changed.params.link.stiffness[:2], model.params.link.stiffness[:2])
-    assert_allclose(changed.params.link.damping[:2], model.params.link.damping[:2])
     assert_allclose(
-        changed.params.link.stiffness[2], 2 * model.params.link.stiffness[2], rtol=2e-7
+        changed.params._pack(changed.structure).link.stiffness[:2],
+        model.params._pack(model.structure).link.stiffness[:2],
     )
     assert_allclose(
-        changed.params.link.damping[2], 2 * model.params.link.damping[2], rtol=2e-7
+        changed.params._pack(changed.structure).link.damping[:2],
+        model.params._pack(model.structure).link.damping[:2],
+    )
+    assert_allclose(
+        changed.params._pack(changed.structure).link.stiffness[2],
+        2 * model.params._pack(model.structure).link.stiffness[2],
+        rtol=2e-7,
+    )
+    assert_allclose(
+        changed.params._pack(changed.structure).link.damping[2],
+        2 * model.params._pack(model.structure).link.damping[2],
+        rtol=2e-7,
     )
     # Rigid connector contributes no stiffness, independent link retains its law.
-    assert_allclose(model.params.link.stiffness[0, 0, 0], 1.0)
-    assert_allclose(model.params.link.stiffness[1], 0.0)
+    assert_allclose(model.params._pack(model.structure).link.stiffness[0, 0, 0], 1.0)
+    assert_allclose(model.params._pack(model.structure).link.stiffness[1], 0.0)
 
 
 def test_incompatible_structure_is_rejected(helix, reduced):
@@ -264,9 +291,13 @@ def test_per_strain_backbone_damping_survives_helix_reduction(helix, reduced):
     assert_allclose(backbone.stiffness_tip, reduced.backbone.stiffness_tip)
     assert backbone.admissible_strains == reduced.backbone.admissible_strains
     model = make_model(changed)
-    expected = np.zeros_like(model.params.link.damping[2])
-    expected[:4, :4] = np.diag(tau[:4] * np.diag(model.params.link.stiffness[2])[:4])
-    assert_allclose(model.params.link.damping[2], expected, atol=1e-13)
+    expected = np.zeros_like(model.params._pack(model.structure).link.damping[2])
+    expected[:4, :4] = np.diag(
+        tau[:4] * np.diag(model.params._pack(model.structure).link.stiffness[2])[:4]
+    )
+    assert_allclose(
+        model.params._pack(model.structure).link.damping[2], expected, atol=1e-13
+    )
 
 
 def test_preparation_requires_eager_inputs(helix):

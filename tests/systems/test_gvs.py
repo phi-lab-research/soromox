@@ -39,7 +39,6 @@ from soromox.systems import (
     PCSStructure,
     SectionalLinearMaterial,
     SigmoidStrainParameterization,
-    StrainBasisSpec,
     StrainParameterization,
     SumStrainParameterization,
 )
@@ -62,25 +61,28 @@ NUM_RANDOM_SAMPLES = 5
 
 
 def _updated_gvs_params(robot: GVS):
-    params = robot.params
-    return params.replace(
-        gravity=params.gravity.at[2].set(-9.7),
-        link=params.link.replace(
-            length=1.02 * params.link.length,
-            density=1.01 * params.link.density,
-            reference_strain=params.link.reference_strain.at[:, 1].add(1e-3),
-            cross_section=params.link.cross_section.replace(
-                coefficients=1.01 * params.link.cross_section.coefficients
-            ),
-            stiffness=1.03 * params.link.stiffness,
-            damping=params.link.damping
-            + 1e-4 * jnp.eye(params.link.damping.shape[-1])[None, :, :],
-        ),
-        joint=params.joint.replace(
-            stiffness=params.joint.stiffness
-            + 1e-4 * jnp.eye(params.joint.stiffness.shape[-1])[None, :, :],
-            damping=params.joint.damping
-            + 1e-4 * jnp.eye(params.joint.damping.shape[-1])[None, :, :],
+    return robot.params.replace(
+        gravity=robot.params.gravity.at[2].set(-9.7),
+        segments=tuple(
+            segment.replace(
+                link=segment.link.replace(
+                    length=1.02 * segment.link.length,
+                    density=1.01 * segment.link.density,
+                    reference_strain=segment.link.reference_strain.at[1].add(1e-3),
+                    cross_section_coefficients=1.01
+                    * segment.link.cross_section_coefficients,
+                    stiffness=1.03 * segment.link.stiffness,
+                    damping=segment.link.damping
+                    + 1e-4 * jnp.eye(segment.link.damping.shape[0]),
+                ),
+                joint=segment.joint.replace(
+                    stiffness=segment.joint.stiffness
+                    + 1e-4 * jnp.eye(segment.joint.stiffness.shape[0]),
+                    damping=segment.joint.damping
+                    + 1e-4 * jnp.eye(segment.joint.damping.shape[0]),
+                ),
+            )
+            for segment in robot.params.segments
         ),
     )
 
@@ -147,10 +149,17 @@ def build_matched_gvs_pcs(
                 reference_strain=[0, 0, 0, 1, 0, 0],
             ),
             joint=JointSpec(type="fixed"),
-            basis=StrainBasisSpec(
-                type="monomial",
-                strain_selector=[1, 1, 1, 1, 1, 1],
-                basis_order=[0, 0, 0, 0, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="monomial",
+                components=(
+                    "kappa_x",
+                    "kappa_y",
+                    "kappa_z",
+                    "sigma_x",
+                    "sigma_y",
+                    "sigma_z",
+                ),
+                order=0,
             ),
             num_gauss_points=n_gauss,
         )
@@ -312,12 +321,17 @@ def test_gvs_parameter_gradient_passes_through_compiled_update():
 
     @eqx.filter_jit
     def mass_summary(density):
-        current = params.replace(link=params.link.replace(density=density))
+        current = params.replace(
+            segments=tuple(
+                segment.replace(link=segment.link.replace(density=(density)[i]))
+                for i, segment in enumerate(params.segments)
+            )
+        )
         return jnp.sum(robot.with_params(current).mass_matrices)
 
-    gradient = jax.grad(mass_summary)(params.link.density)
+    gradient = jax.grad(mass_summary)(params._pack().link.density)
 
-    assert gradient.shape == params.link.density.shape
+    assert gradient.shape == params._pack().link.density.shape
     assert jnp.all(jnp.isfinite(gradient))
     assert jnp.any(gradient != 0.0)
 
@@ -346,10 +360,17 @@ def test_params_from_segments_stores_resolved_max_dof():
             reference_strain=[0, 0, 0, 1, 0, 0],
         ),
         joint=JointSpec(type="fixed"),
-        basis=StrainBasisSpec(
-            type="monomial",
-            strain_selector=[1, 1, 1, 1, 1, 1],
-            basis_order=[0, 0, 0, 0, 0, 0],
+        strain_parameterization=FixedBasisStrainParameterization(
+            family="monomial",
+            components=(
+                "kappa_x",
+                "kappa_y",
+                "kappa_z",
+                "sigma_x",
+                "sigma_y",
+                "sigma_z",
+            ),
+            order=0,
         ),
         num_gauss_points=5,
     )
@@ -358,14 +379,20 @@ def test_params_from_segments_stores_resolved_max_dof():
         [segment], gravity=jnp.array([0.0, 0.0, -9.81])
     )
 
-    assert structure.max_dof == params.joint.stiffness.shape[1] == 6
+    assert structure.max_dof == params._pack().joint.stiffness.shape[1] == 6
 
-    with pytest.raises(ValueError, match="joint"):
-        params.replace(
-            joint=params.joint.replace(
-                stiffness=jnp.zeros((1, 7, 7)), damping=jnp.zeros((1, 7, 7))
-            )
+    invalid = params.replace(
+        segments=(
+            params.segments[0].replace(
+                joint=params.segments[0].joint.replace(
+                    stiffness=jnp.zeros((7, 7)),
+                    damping=jnp.zeros((7, 7)),
+                ),
+            ),
         )
+    )
+    with pytest.raises(ValueError, match="joint"):
+        GVS(invalid, structure)
 
 
 def test_params_from_segments_uses_spatial_environment_defaults():
@@ -380,10 +407,17 @@ def test_params_from_segments_uses_spatial_environment_defaults():
             reference_strain=[0, 0, 0, 1, 0, 0],
         ),
         joint=JointSpec(type="fixed"),
-        basis=StrainBasisSpec(
-            type="monomial",
-            strain_selector=[1, 1, 1, 1, 1, 1],
-            basis_order=[0, 0, 0, 0, 0, 0],
+        strain_parameterization=FixedBasisStrainParameterization(
+            family="monomial",
+            components=(
+                "kappa_x",
+                "kappa_y",
+                "kappa_z",
+                "sigma_x",
+                "sigma_y",
+                "sigma_z",
+            ),
+            order=0,
         ),
         num_gauss_points=5,
     )
@@ -477,43 +511,42 @@ def build_varied_basis_gvs(num_segments: int = 3) -> GVS:
         pitch = 0.02 + 0.003 * repeat
         return JointSpec(type="helical", axis=axis, pitch=float(pitch))
 
-    def _monomial_basis(idx: int) -> StrainBasisSpec:
+    def _monomial_basis(idx: int) -> FixedBasisStrainParameterization:
         repeat = idx // pattern_count
         extra = repeat % 2
-        return StrainBasisSpec(
-            type="monomial",
-            strain_selector=[1, 1, 0, 1, 0, 0],
-            basis_order=[2 + extra, 1 + (idx % 2), 0, 2 + ((idx + repeat) % 2), 0, 0],
+        return FixedBasisStrainParameterization(
+            family="monomial",
+            components=("kappa_x", "kappa_y", "sigma_x"),
+            order=(
+                2 + extra,
+                1 + (idx % 2),
+                2 + ((idx + repeat) % 2),
+            ),
         )
 
-    def _legendre_basis(idx: int) -> StrainBasisSpec:
+    def _legendre_basis(idx: int) -> FixedBasisStrainParameterization:
         repeat = idx // pattern_count
-        return StrainBasisSpec(
-            type="legendre",
-            strain_selector=[0, 1, 1, 0, 1, 0],
-            basis_order=[
-                0,
+        return FixedBasisStrainParameterization(
+            family="legendre",
+            components=("kappa_y", "kappa_z", "sigma_y"),
+            order=(
                 2 + (repeat % 2),
                 1 + ((idx + 1) % 2),
-                0,
                 1 + (repeat % 3),
-                0,
-            ],
+            ),
         )
 
-    def _fourier_basis(idx: int) -> StrainBasisSpec:
+    def _fourier_basis(idx: int) -> FixedBasisStrainParameterization:
         repeat = idx // pattern_count
-        return StrainBasisSpec(
-            type="fourier",
-            strain_selector=[1, 0, 1, 1, 0, 1],
-            basis_order=[
+        return FixedBasisStrainParameterization(
+            family="fourier",
+            components=("kappa_x", "kappa_z", "sigma_x", "sigma_z"),
+            order=(
                 1 + (idx % 2),
-                0,
                 2 + (repeat % 2),
                 1 + ((idx + repeat) % 2),
-                0,
                 1 + ((repeat + 1) % 2),
-            ],
+            ),
         )
 
     def _monomial_gauss(idx: int) -> int:
@@ -557,7 +590,7 @@ def build_varied_basis_gvs(num_segments: int = 3) -> GVS:
             GVSSegment(
                 link=pattern["link"](idx),
                 joint=pattern["joint"](idx),
-                basis=pattern["basis"](idx),
+                strain_parameterization=pattern["basis"](idx),
                 num_gauss_points=int(pattern["n_gauss"](idx)),
             )
         )
@@ -587,10 +620,33 @@ def build_constant_strain_gvs(
                 reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             ),
             joint=JointSpec(type="fixed"),
-            basis=StrainBasisSpec(
-                type="monomial",
-                strain_selector=[int(active) for active in selector_per_segment],
-                basis_order=[0, 0, 0, 0, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="monomial",
+                components=tuple(
+                    component
+                    for component, active in zip(
+                        (
+                            "kappa_x",
+                            "kappa_y",
+                            "kappa_z",
+                            "sigma_x",
+                            "sigma_y",
+                            "sigma_z",
+                        ),
+                        [int(active) for active in selector_per_segment],
+                        strict=True,
+                    )
+                    if active
+                ),
+                order=tuple(
+                    value
+                    for value, active in zip(
+                        [0, 0, 0, 0, 0, 0],
+                        [int(active) for active in selector_per_segment],
+                        strict=True,
+                    )
+                    if active
+                ),
             ),
             num_gauss_points=5,
         )
@@ -685,7 +741,9 @@ def test_gvs_dynamics_prefix_bucket_count_validation(value, error) -> None:
         )
 
 
-def _basis_test_segment(basis: StrainBasisSpec, joint: JointSpec) -> GVSSegment:
+def _basis_test_segment(
+    basis: FixedBasisStrainParameterization, joint: JointSpec
+) -> GVSSegment:
     """Create a small segment for checking construction against analytic data.
 
     Args:
@@ -706,7 +764,7 @@ def _basis_test_segment(basis: StrainBasisSpec, joint: JointSpec) -> GVSSegment:
             material_damping_coefficient=0.1,
         ),
         joint=joint,
-        basis=basis,
+        strain_parameterization=basis,
         num_gauss_points=5,
     )
 
@@ -746,10 +804,8 @@ def test_runtime_assembly_preserves_default_precision_with_float32_params():
     Returns:
         None. Assertions check padded arrays for fixed and revolute segments.
     """
-    basis = StrainBasisSpec(
-        type="legendre",
-        strain_selector=[False, True, False, False, False, False],
-        basis_order=[0, 2, 0, 0, 0, 0],
+    basis = FixedBasisStrainParameterization(
+        family="legendre", components=("kappa_y",), order=2
     )
     segments = [
         _basis_test_segment(basis, JointSpec.fixed()),
@@ -797,10 +853,8 @@ def test_constructed_bases_match_analytic_values_and_changed_points(family):
     Returns:
         None. Assertions compare construction and JVPs with NumPy references.
     """
-    basis = StrainBasisSpec(
-        type=family,
-        strain_selector=[False, True, False, False, False, False],
-        basis_order=[0, 1 if family == "fourier" else 2, 0, 0, 0, 0],
+    basis = FixedBasisStrainParameterization(
+        family=family, components=("kappa_y",), order=1 if family == "fourier" else 2
     )
     robot = GVS.from_segments(
         [_basis_test_segment(basis, JointSpec.fixed())], max_dof=5
@@ -857,10 +911,8 @@ def test_constructed_joint_basis_matches_spatial_axes(joint):
     Returns:
         None. Assertions check joint basis columns and zero padding.
     """
-    basis = StrainBasisSpec(
-        type="monomial",
-        strain_selector=[False, True, False, False, False, False],
-        basis_order=[0] * 6,
+    basis = FixedBasisStrainParameterization(
+        family="monomial", components=("kappa_y",), order=0
     )
     spec = JointSpec(type=joint, axis="y", plane="xz", pitch=0.03)
     robot = GVS.from_segments([_basis_test_segment(basis, spec)], max_dof=6)
@@ -894,10 +946,10 @@ def test_gvs_segment_factories_match_explicit_constructor() -> None:
                 reference_strain=[0, 0, 0, 1, 0, 0],
             ),
             joint=JointSpec(type="fixed"),
-            basis=StrainBasisSpec(
-                type="monomial",
-                strain_selector=[1, 1, 1, 1, 0, 0],
-                basis_order=[0, 0, 0, 0, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="monomial",
+                components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"),
+                order=0,
             ),
             num_gauss_points=5,
         ),
@@ -913,10 +965,10 @@ def test_gvs_segment_factories_match_explicit_constructor() -> None:
                 reference_strain=[0, 0, 0, 1, 0, 0],
             ),
             joint=JointSpec(type="revolute", axis="z", stiffness=jnp.array([[0.3]])),
-            basis=StrainBasisSpec(
-                type="legendre",
-                strain_selector=[0, 1, 1, 0, 0, 0],
-                basis_order=[0, 1, 1, 0, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="legendre",
+                components=("kappa_y", "kappa_z"),
+                order=1,
             ),
             num_gauss_points=6,
         ),
@@ -936,8 +988,13 @@ def test_gvs_segment_factories_match_explicit_constructor() -> None:
         max_dof=6,
     )
 
-    assert_allclose(factory.params.link.length, params.link.length)
-    assert_allclose(factory.params.joint.stiffness, explicit.params.joint.stiffness)
+    assert_allclose(
+        factory.params._pack(factory.structure).link.length, params._pack().link.length
+    )
+    assert_allclose(
+        factory.params._pack(factory.structure).joint.stiffness,
+        explicit.params._pack(explicit.structure).joint.stiffness,
+    )
     assert_allclose(
         factory.cross_section_geometry_index, explicit.cross_section_geometry_index
     )
@@ -959,10 +1016,13 @@ def test_gvs_structure_contains_only_static_segment_choices() -> None:
             reference_strain=[0, 0, 0, 1, 0, 0],
         ),
         joint=JointSpec(type="revolute", axis="z", stiffness=jnp.array([[0.3]])),
-        basis=StrainBasisSpec(
-            type="monomial",
-            strain_selector=[1, 1, 0, 0, 0, 0],
-            basis_order=[0, 1, 0, 0, 0, 0],
+        strain_parameterization=FixedBasisStrainParameterization(
+            family="monomial",
+            components=("kappa_x", "kappa_y"),
+            order=(
+                0,
+                1,
+            ),
         ),
         num_gauss_points=5,
     )
@@ -982,7 +1042,7 @@ def test_gvs_structure_contains_only_static_segment_choices() -> None:
     assert stored_segment.basis.strain_selector == (1, 1, 0, 0, 0, 0)
     assert stored_segment.basis.basis_order == (0, 1, 0, 0, 0, 0)
     assert not hasattr(stored_segment.basis, "xi_ref")
-    assert_allclose(params.joint.stiffness[0, 0, 0], 0.3)
+    assert_allclose(params._pack().joint.stiffness[0, 0, 0], 0.3)
 
 
 def sample_arc_lengths(robot: GVS) -> jnp.ndarray:
@@ -1300,7 +1360,10 @@ def test_public_gvs_accessors_geometry_and_actuation_matrix() -> None:
     assert robot.is_planar is False
     assert_allclose(robot.length, jnp.sum(robot.segment_length), rtol=RTOL, atol=ATOL)
     assert_allclose(
-        robot.segment_length, robot.params.link.length, rtol=RTOL, atol=ATOL
+        robot.segment_length,
+        robot.params._pack(robot.structure).link.length,
+        rtol=RTOL,
+        atol=ATOL,
     )
 
     s_second = robot.segment_length[0] + 0.25 * robot.segment_length[1]
@@ -2283,12 +2346,15 @@ def test_cached_constant_matrices_refresh_after_update_params() -> None:
         max_dof=6,
     )
 
-    section = robot.params.link.cross_section.replace(
-        coefficients=0.022 * jnp.ones_like(robot.params.link.cross_section.coefficients)
+    section = robot.params._pack(robot.structure).link.cross_section.replace(
+        coefficients=0.022
+        * jnp.ones_like(
+            robot.params._pack(robot.structure).link.cross_section.coefficients
+        )
     )
     geometry_updated = robot.update_link_params(
         density=900.0 * jnp.ones_like(robot.segment_length),
-        cross_section=section,
+        cross_section_coefficients=(section).coefficients,
     )
     updated = geometry_updated.with_isotropic_material(
         IsotropicMaterialParams(
@@ -2544,10 +2610,8 @@ def test_scaled_rotational_basis_batched_partial_cells_match_scalar_paths(
             reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         ),
         joint=JointSpec(type="fixed"),
-        basis=StrainBasisSpec(
-            type=basis_type,
-            strain_selector=[1, 0, 0, 0, 0, 0],
-            basis_order=[1, 0, 0, 0, 0, 0],
+        strain_parameterization=FixedBasisStrainParameterization(
+            family=basis_type, components=("kappa_x",), order=1
         ),
         num_gauss_points=5,
     )
@@ -2632,7 +2696,10 @@ def test_scaled_compact_basis_tracks_dynamic_segment_length_updates() -> None:
     )
     updated_lengths = jnp.array([0.15, 0.32], dtype=robot.segment_lengths.dtype)
     updated_params = robot.params.replace(
-        link=robot.params.link.replace(length=updated_lengths)
+        segments=tuple(
+            segment.replace(link=segment.link.replace(length=(updated_lengths)[i]))
+            for i, segment in enumerate(robot.params.segments)
+        )
     )
     updated = robot.with_params(updated_params)
 
@@ -4182,7 +4249,7 @@ def test_material_validation_and_construction_inputs():
         material=material,
     )
     assert replace(spec, length=0.4).material is material
-    with pytest.raises(ValueError, match="material or legacy"):
+    with pytest.raises(ValueError, match="material or direct"):
         LinkSpec.circular(
             length=0.3,
             radius=0.02,
@@ -4252,8 +4319,8 @@ def test_fixed_basis_matrix_updates_and_optional_coordinate_impedance(update_api
         updated = model.with_params(params)
     else:
         updated = model.update_link_params(
-            stiffness=1.7 * model.params.link.stiffness,
-            damping=1.4 * model.params.link.damping,
+            stiffness=(1.7 * stiffness,),
+            damping=(1.4 * damping,),
         )
     q, qd = jnp.array([0.2, -0.3]), jnp.array([-0.1, 0.4])
     assert updated.params.segments[0].link.material is None
@@ -4289,7 +4356,7 @@ def test_material_bulk_updates_preserve_ownership():
     assert_allclose(bulk.stiffness_matrix(), 1.3 * model.stiffness_matrix(), rtol=1e-12)
     assert isinstance(bulk.params.segments[0].link.material, IsotropicMaterial)
     assert bulk.params.segments[0].link.stiffness is None
-    with pytest.raises(ValueError, match=r"Update params.segments\[i\].link.material"):
+    with pytest.raises(ValueError, match=r"Update link.material"):
         model.update_link_params(stiffness=jnp.ones((1, 3, 3)))
     material = SectionalLinearMaterial(elastic=jnp.eye(6))
     assert_allclose(material.viscous, jnp.zeros((6, 6)))

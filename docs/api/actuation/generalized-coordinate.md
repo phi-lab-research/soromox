@@ -216,7 +216,7 @@ link configured without `material`, update that link's `stiffness`/`damping`
 parameters directly and rebuild with `with_params(...)`. To change physical
 material stiffness, update `link.material`. Neither update requires
 `CoordinateImpedance`; attaching the existing stiffness again would double-count
-its contribution. See the [GVS migration guide](../../user-guide/gvs-strain-parameterizations.md#direct-matrix-updates-and-optional-coordinate-springs).
+its contribution. See the [GVS guide](../systems/gvs/gvs.md#configuration-dependent-strain-and-materials).
 
 ::: soromox.actuation.coordinate_impedance
     options:

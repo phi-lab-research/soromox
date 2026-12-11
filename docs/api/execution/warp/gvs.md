@@ -36,23 +36,16 @@ use the old allocation.
 
 ## Configuration-dependent strain
 
-Use the usual `GVSSegment(strain_parameterization=...)` interface with
-`SigmoidStrainParameterization`, `GaussianPulseStrainParameterization`, or `SumStrainParameterization`, and select `backend="warp"`.
-Native sampling covers fixed/floating dynamics, arbitrary-abscissa poses and
-Jacobians, and built-in fixed-routing threadlike actuation. An entirely linear
-model retains its cached sparse basis kernels and existing actuation performance
-gates. Custom fields need a native adapter; unsupported operations raise before
-launch. General straight-span relative kinematics currently requires JAX.
+Built-in strain parameterizations support native sampling, fixed/floating
+dynamics, point kinematics, directional derivatives, and fixed-routing
+threadlike actuation. Fixed-basis models use cached sparse samples. Custom
+parameterizations require a native implementation; configuration-dependent
+straight-span relative kinematics requires JAX.
 
-`GVSOperands.from_model` and `GVSKinematicsOperands.from_model` expose optional
-`strain_parameterization` metadata. `native_strain_data(metadata, device=...)`
-creates a retained native descriptor. For native cell execution, bind it to
-`GVSCellTermsData.strain` and use
-`homogeneous_parameterized_cell_terms_kernel` or the packed cell launchers.
-For sample queries, bind the local/global coordinate map and set
-`global_coordinates=1`. The existing directional launchers accept this descriptor
-as the keyword argument `strain_parameterization`. Dense numeric weights allow
-one local coordinate to affect several strain components.
+`GVSOperands.from_model` and `GVSKinematicsOperands.from_model` provide
+`strain_parameterization` metadata. Convert it with `native_strain_data`, retain
+the descriptor, and bind it to `GVSCellTermsData.strain` for parameterized cell
+kernels. Directional launchers accept it as `strain_parameterization=`.
 
 ## Native recorded differentiation
 

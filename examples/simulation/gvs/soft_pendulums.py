@@ -39,10 +39,10 @@ from jax import Array
 from soromox.actuation import AffineGeneralizedCoordinateActuator
 from soromox.systems import (
     GVS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
-    StrainBasisSpec,
     SystemState,
 )
 from soromox.utils.geometry import poses
@@ -242,14 +242,16 @@ class SoftSwingUpPendulumConfig:
         return self.furuta_arm_mass / volume
 
 
-def _affine_basis(component: str) -> StrainBasisSpec:
+def _affine_basis(component: str) -> FixedBasisStrainParameterization:
     """Return a first-order monomial basis for one bending component."""
-    return StrainBasisSpec(type="monomial", strain_selector=(component,), basis_order=1)
+    return FixedBasisStrainParameterization(
+        family="monomial", components=(component,), order=1
+    )
 
 
-def _zero_strain_basis() -> StrainBasisSpec:
+def _zero_strain_basis() -> FixedBasisStrainParameterization:
     """Return a basis with no elastic generalized coordinates."""
-    return StrainBasisSpec(type="monomial", strain_selector=(), basis_order=0)
+    return FixedBasisStrainParameterization(family="monomial", components=(), order=0)
 
 
 def _rigid_circular_segment(
@@ -271,7 +273,7 @@ def _rigid_circular_segment(
             damping=jnp.zeros((0, 0)),
         ),
         joint=joint,
-        basis=_zero_strain_basis(),
+        strain_parameterization=_zero_strain_basis(),
         num_gauss_points=num_gauss_points,
     )
 
@@ -291,7 +293,7 @@ def _sip_soft_segment(
             damping=config.damping,
         ),
         joint=joint,
-        basis=_affine_basis("kappa_z"),
+        strain_parameterization=_affine_basis("kappa_z"),
         num_gauss_points=config.num_gauss_points,
     )
 
@@ -315,7 +317,7 @@ def _paper_soft_segment(
             material_damping_coefficient=config.material_damping_coefficient,
         ),
         joint=joint,
-        basis=_affine_basis(bending_component),
+        strain_parameterization=_affine_basis(bending_component),
         num_gauss_points=config.num_gauss_points,
     )
 

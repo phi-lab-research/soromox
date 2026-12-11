@@ -454,9 +454,8 @@ class GVSParams(BaseSoftRobotParams):
     """Canonical GVS parameters grouped by segment.
 
     Use ``segments[i].link`` and ``segments[i].strain_parameterization`` for
-    updates and differentiation. ``link`` and ``joint`` are computed, batched
-    compatibility views in canonical strain-component order. They are not
-    PyTree leaves. Execution packing occurs at construction/update boundaries.
+    updates and differentiation. Execution packing occurs at construction and
+    update boundaries; padded execution arrays are derived from these leaves.
     """
 
     is_planar: ClassVar[bool] = False
@@ -721,14 +720,14 @@ class GVSParams(BaseSoftRobotParams):
         )
 
     @classmethod
-    def _from_packed(
+    def _unpack(
         cls,
         packed: _PackedGVSParams,
         parameterizations: tuple[StrainParameterization, ...],
         joint_dofs: tuple[int, ...],
         coefficient_counts: tuple[int, ...],
     ) -> GVSParams:
-        """Segment-grouped parameters reconstructed from the compatibility representation.
+        """Unpack execution arrays into active segment parameters.
 
         Args:
             packed: Derived batched link and joint parameters in execution order.
@@ -738,8 +737,7 @@ class GVSParams(BaseSoftRobotParams):
             coefficient_counts: Number of active section-profile coefficients per link.
 
         Returns:
-            Segment-grouped parameters reconstructed from the compatibility
-            representation.
+            Segment parameters with active matrix dimensions and public coordinate order.
         """
         segments = []
         for i, (field, joint_dof, count) in enumerate(
@@ -780,46 +778,6 @@ class GVSParams(BaseSoftRobotParams):
             segments=tuple(segments),
             gravity=packed.gravity,
             _max_dof=packed.link.stiffness.shape[-1],
-        )
-
-    @property
-    def link(self) -> ContinuumLinkParams:
-        """Computed compatibility view; prefer ``segments[i].link``.
-
-        Returns:
-            Derived batched link parameters; updates should target the canonical
-            segments.
-        """
-        return self._pack().link
-
-    @property
-    def joint(self) -> JointParams:
-        """Computed compatibility view; prefer ``segments[i].joint``.
-
-        Returns:
-            Derived batched joint parameters in execution order.
-        """
-        return self._pack().joint
-
-    def replace(self, **updates: object) -> GVSParams:
-        """Replace grouped parameters, or adapt legacy batched link/joint updates.
-
-        Args:
-            updates: Named replacements for the selected parameter component.
-
-        Returns:
-            Validated parameter copy containing the requested replacements.
-        """
-        if not ({"link", "joint"} & updates.keys()):
-            return super().replace(**updates)
-        if "segments" in updates:
-            raise ValueError("Replace segments or batched link/joint views, not both.")
-        packed = self._pack().replace(**updates)
-        return self._from_packed(
-            packed,
-            tuple(s.strain_parameterization for s in self.segments),
-            tuple(s.joint.stiffness.shape[0] for s in self.segments),
-            tuple(s.link.cross_section_coefficients.size for s in self.segments),
         )
 
 

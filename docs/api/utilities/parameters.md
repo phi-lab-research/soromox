@@ -26,7 +26,7 @@ Each system separates dynamic numeric values from static model structure:
   and may recompile jitted methods.
 - **Spec objects** are ergonomic construction inputs. Shared `LinkSpec` and
   `JointSpec` objects live in `soromox.systems.components`; `GVSSegment` and
-  `StrainBasisSpec` remain GVS-specific. Factory methods split specs into
+  `FixedBasisStrainParameterization` remain GVS-specific. Factory methods split specs into
   runtime params and static structures.
 
 The top-level `soromox.systems` package re-exports the public params,

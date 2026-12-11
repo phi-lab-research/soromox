@@ -13,13 +13,13 @@ from soromox.actuation.threadlike import straight_span as straight_module
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
     PlanarPCSStructure,
-    StrainBasisSpec,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -71,10 +71,17 @@ def _robot(kind, floating):
                     reference_strain=[0, 0, 0, 1, 0, 0],
                 ),
                 joint=joint,
-                basis=StrainBasisSpec(
-                    type="monomial",
-                    strain_selector=[1] * 6,
-                    basis_order=order,
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="monomial",
+                    components=(
+                        "kappa_x",
+                        "kappa_y",
+                        "kappa_z",
+                        "sigma_x",
+                        "sigma_y",
+                        "sigma_z",
+                    ),
+                    order=order,
                 ),
                 num_gauss_points=points,
             )

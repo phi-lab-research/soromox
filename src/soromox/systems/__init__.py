@@ -79,7 +79,6 @@ from .gvs import (
     Helicoidal,
     HelicoidalBackboneParams,
     HelicoidalHelixParams,
-    StrainBasisSpec,
 )
 from .pcs import (
     PCS,
@@ -142,7 +141,6 @@ __all__ = [
     "GVSJointStructure",
     "GVSStrainBasisStructure",
     "GVSSegment",
-    "StrainBasisSpec",
     "Helicoidal",
     "HelicoidalBackboneParams",
     "HelicoidalHelixParams",

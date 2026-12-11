@@ -14,11 +14,11 @@ from soromox.autodiff import custom_jvp_mode
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
-    StrainBasisSpec,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -135,10 +135,33 @@ def _build_model(
                     joint=JointSpec.spherical()
                     if varying and i == 1
                     else JointSpec.fixed(),
-                    basis=StrainBasisSpec(
-                        type="legendre",
-                        strain_selector=strain_selector,
-                        basis_order=[0, 0, 1 if varying else 0, 0, 0, 0],
+                    strain_parameterization=FixedBasisStrainParameterization(
+                        family="legendre",
+                        components=tuple(
+                            component
+                            for component, active in zip(
+                                (
+                                    "kappa_x",
+                                    "kappa_y",
+                                    "kappa_z",
+                                    "sigma_x",
+                                    "sigma_y",
+                                    "sigma_z",
+                                ),
+                                strain_selector,
+                                strict=True,
+                            )
+                            if active
+                        ),
+                        order=tuple(
+                            value
+                            for value, active in zip(
+                                [0, 0, 1 if varying else 0, 0, 0, 0],
+                                strain_selector,
+                                strict=True,
+                            )
+                            if active
+                        ),
                     ),
                     num_gauss_points=5 + 2 * (i % 2) if varying else 5,
                 )

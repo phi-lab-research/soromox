@@ -20,10 +20,10 @@ from soromox.execution.warp.gvs.operands import (
 )
 from soromox.systems import (
     GVS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
-    StrainBasisSpec,
 )
 
 from .._equivalence import assert_backend_equivalence
@@ -45,7 +45,9 @@ def test_diagonal_and_full_gvs_inertia_layouts_agree(
         pytest.skip("GVS Warp dynamics require CUDA.")
     diagonal = make_gvs_model("warp", floating_base=floating_base)
     # Normalize derived parameter dtypes through the update path before tracing.
-    diagonal = diagonal.update_link_params(density=diagonal.params.link.density)
+    diagonal = diagonal.update_link_params(
+        density=diagonal.params._pack(diagonal.structure).link.density
+    )
     full = diagonal.update_link_params(
         sectional_inertia=diagonal.inner_mass_matrices[:, 0]
     )
@@ -78,7 +80,9 @@ def test_diagonal_and_full_gvs_inertia_layouts_agree(
 
     first = evaluate(diagonal)
     doubled = evaluate(
-        diagonal.update_link_params(density=2 * diagonal.params.link.density)
+        diagonal.update_link_params(
+            density=2 * diagonal.params._pack(diagonal.structure).link.density
+        )
     )
     assert len(traces) == 1
     for term, reference in zip(doubled, first, strict=True):
@@ -108,10 +112,8 @@ def _all_basis_family_model() -> GVS:
                 material_damping_coefficient=0.01,
             ),
             joint=JointSpec(type="fixed"),
-            basis=StrainBasisSpec(
-                type=basis_type,
-                strain_selector=[False, True, False, False, False, False],
-                basis_order=[0, 6, 0, 0, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family=basis_type, components=("kappa_y",), order=6
             ),
             num_gauss_points=5 + index % 3,
         )
@@ -377,10 +379,25 @@ def test_recursive_columns_stride_and_symmetric_projection(
                     shear_modulus=3.5e5,
                     reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
                 ),
-                basis=StrainBasisSpec(
-                    type="monomial",
-                    strain_selector=[int(basis_order > 0)] * 6,
-                    basis_order=basis_order,
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="monomial",
+                    components=tuple(
+                        component
+                        for component, active in zip(
+                            (
+                                "kappa_x",
+                                "kappa_y",
+                                "kappa_z",
+                                "sigma_x",
+                                "sigma_y",
+                                "sigma_z",
+                            ),
+                            [int(basis_order > 0)] * 6,
+                            strict=True,
+                        )
+                        if active
+                    ),
+                    order=basis_order,
                 ),
                 num_gauss_points=5 + i,
             )

@@ -25,10 +25,10 @@ from soromox.rendering import (
 )
 from soromox.systems import (
     GVS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
-    StrainBasisSpec,
     SystemState,
 )
 
@@ -43,7 +43,7 @@ if __name__ == "__main__":
     # Define model inputs
     links: list[LinkSpec] = []
     joints: list[JointSpec] = []
-    bases: list[StrainBasisSpec] = []
+    bases: list[FixedBasisStrainParameterization] = []
     num_gauss_points: list[int] = []
 
     link1 = LinkSpec.circular(
@@ -58,10 +58,8 @@ if __name__ == "__main__":
     links.append(link1)
     joint1 = JointSpec(type="fixed")
     joints.append(joint1)
-    basis1 = StrainBasisSpec(
-        type="legendre",
-        strain_selector=[0, 1, 1, 0, 0, 0],
-        basis_order=[0, 0, 0, 0, 0, 0],
+    basis1 = FixedBasisStrainParameterization(
+        family="legendre", components=("kappa_y", "kappa_z"), order=0
     )
     bases.append(basis1)
     num_gauss_points.append(5)  # Number of Gauss points for the first link
@@ -79,10 +77,8 @@ if __name__ == "__main__":
     joint2 = JointSpec(type="fixed")
     # joint2 = JointSpec(type='revolute', axis='z')
     joints.append(joint2)
-    basis2 = StrainBasisSpec(
-        type="monomial",
-        strain_selector=[1, 1, 0, 0, 0, 0],
-        basis_order=[0, 0, 0, 0, 0, 0],
+    basis2 = FixedBasisStrainParameterization(
+        family="monomial", components=("kappa_x", "kappa_y"), order=0
     )
     bases.append(basis2)
     num_gauss_points.append(6)  # Number of Gauss points for the second link
@@ -91,7 +87,9 @@ if __name__ == "__main__":
     # Robot initialization
     # ======================================================
     segments = [
-        GVSSegment(link=link, joint=joint, basis=basis, num_gauss_points=n)
+        GVSSegment(
+            link=link, joint=joint, strain_parameterization=basis, num_gauss_points=n
+        )
         for link, joint, basis, n in zip(links, joints, bases, num_gauss_points)
     ]
     robot = GVS.from_segments(

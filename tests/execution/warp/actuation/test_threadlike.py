@@ -29,13 +29,13 @@ from soromox.execution.warp.pcs.actuation.operands import (
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
     PlanarPCSStructure,
-    StrainBasisSpec,
 )
 
 
@@ -117,10 +117,17 @@ def _build_system(
             GVSSegment(
                 link=_link(planar=False, length=0.1),
                 joint=JointSpec(type="fixed"),
-                basis=StrainBasisSpec(
-                    type="legendre",
-                    strain_selector=[1, 1, 1, 1, 1, 1],
-                    basis_order=[0, 0, 0, 0, 0, 0],
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="legendre",
+                    components=(
+                        "kappa_x",
+                        "kappa_y",
+                        "kappa_z",
+                        "sigma_x",
+                        "sigma_y",
+                        "sigma_z",
+                    ),
+                    order=0,
                 ),
                 num_gauss_points=num_gauss_points,
             )
@@ -223,10 +230,17 @@ def _build_with_quadrature(family: str, count: int):
             GVSSegment(
                 link=_link(planar=False, length=0.1),
                 joint=JointSpec(type="fixed"),
-                basis=StrainBasisSpec(
-                    type="legendre",
-                    strain_selector=[1, 1, 1, 1, 1, 1],
-                    basis_order=[0, 0, 0, 0, 0, 0],
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="legendre",
+                    components=(
+                        "kappa_x",
+                        "kappa_y",
+                        "kappa_z",
+                        "sigma_x",
+                        "sigma_y",
+                        "sigma_z",
+                    ),
+                    order=0,
                 ),
                 num_gauss_points=count,
             )
@@ -253,10 +267,17 @@ def _build_joint_gvs(num_paths: int = 4) -> GVS:
             joint=JointSpec(type="revolute", axis="z")
             if index == 0
             else JointSpec.fixed(),
-            basis=StrainBasisSpec(
-                type="legendre",
-                strain_selector=[1, 1, 1, 1, 1, 1],
-                basis_order=[0, 0, 0, 0, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="legendre",
+                components=(
+                    "kappa_x",
+                    "kappa_y",
+                    "kappa_z",
+                    "sigma_x",
+                    "sigma_y",
+                    "sigma_z",
+                ),
+                order=0,
             ),
             num_gauss_points=5,
         )
@@ -571,7 +592,10 @@ def test_collapsed_tangents_emit_exact_zeros(
     )
     model = _rebuild_with_actuators(base, ThreadlikeActuator.tendons(route))
     model = model.update_link_params(
-        reference_strain=jnp.zeros_like(model.params.link.reference_strain)
+        reference_strain=tuple(
+            jnp.zeros_like(segment.link.reference_strain)
+            for segment in model.params.segments
+        )
     )
     q = jnp.zeros((2, model.num_internal_dofs), dtype=jnp.float64)
     key = "gvs" if family == "gvs" else "pcs"

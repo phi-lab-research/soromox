@@ -65,38 +65,22 @@ python tools/benchmarks/benchmark_system_methods.py \
 
 ### Comparing GVS strain parameterizations
 
-The shared registry provides `gvs_fixed_basis`, `gvs_sigmoid`,
-`gvs_gaussian_pulse`, and `gvs_mixed`. These models use the same geometry,
-physical material, two bending components and six coordinates per segment.
-The fixed model uses Legendre order two. The mixed model combines a fixed
-Legendre component with a sigmoid component. Shape coordinates start at
-nonzero amplitudes and slopes/widths; equal dimensions do not imply equal
-strain fields or approximation accuracy.
+`gvs_fixed_basis`, `gvs_sigmoid`, `gvs_gaussian_pulse`, and `gvs_mixed` use
+matching geometry, material, and six coordinates per segment. The same names
+are available in the derivative and model-based-control tools.
 
 ```bash
 python tools/benchmarks/benchmark_system_methods.py \
   --systems gvs_fixed_basis gvs_sigmoid gvs_gaussian_pulse gvs_mixed \
-  --segment-counts 1 4 16 --gauss-points 9 \
+  --segment-counts 4 16 32 --gauss-points 9 \
   --methods forward_dynamics --backend jax --device cpu \
   --execution-repeats 500 --json /tmp/gvs-methods.json
 ```
 
-The same names are available in the derivative and model-based-control tools.
-Use `--device gpu` and `--backend warp` where the operation supports that backend.
-Results are generated locally; no machine-specific result files are shipped.
-
-When comparing inertia assembly, construct each model with
-`GVSBackendParams(jax_inertia_assembly="recursive")` or
-`GVSBackendParams(jax_inertia_assembly="projection")`, and time the same
-`dynamics_terms(q, qd)` call. Keep the strain parameterization, state, segment
-count, quadrature, and batch size fixed. Report the automatic selection
-separately: it selects projection on CUDA and recursive assembly elsewhere,
-independently of model size and strain family. Default CPU forward dynamics uses
-the spatial inertia solver and does not exercise this dense assembly choice.
-
-For matched parameterizations, report speedup as the fixed-basis time divided
-by the configuration-dependent time, so higher values indicate faster execution.
-Include absolute times and distinguish a single state from a whole batch.
+Use `--device gpu` or `--backend warp` for the other execution choices.
+Compare matching segment counts, quadrature, and batch sizes. Report absolute
+times and speedup as fixed-basis time divided by configuration-dependent time
+(higher is better). Equal coordinate counts do not imply equal approximation accuracy.
 
 ### Interpreting the results
 
