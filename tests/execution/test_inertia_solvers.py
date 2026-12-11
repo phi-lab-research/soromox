@@ -12,12 +12,12 @@ from soromox.execution.transforms import _assemble_dense_forward_dynamics
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
-    StrainBasisSpec,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -55,10 +55,8 @@ def model(family, solver="auto", *, backend="jax", floating=False):
             GVSSegment(
                 link=link,
                 joint=JointSpec(type="fixed"),
-                basis=StrainBasisSpec(
-                    type="legendre",
-                    strain_selector=("kappa_z", "sigma_x"),
-                    basis_order=1,
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="legendre", components=("kappa_z", "sigma_x"), order=1
                 ),
                 num_gauss_points=5,
             )
@@ -158,7 +156,14 @@ def test_parameter_fallback_and_rollout_gradient(family, solver):
     y, u, force = inputs(m)
 
     def objective(scale, initial, public):
-        mm = m.update_link_params(density=m.params.link.density * scale)
+        mm = m.update_link_params(
+            density=(
+                m.params._pack(m.structure).link
+                if hasattr(m.params, "segments")
+                else m.params.link
+            ).density
+            * scale
+        )
 
         def step(state, _):
             rate = (
@@ -183,7 +188,14 @@ def test_parameter_fallback_and_rollout_gradient(family, solver):
     for got, want in zip(actual, expected, strict=True):
         assert_allclose(got, want, rtol=1e-7, atol=2e-5)
     assert (
-        m.update_link_params(density=m.params.link.density * 1.1).inertia_solver
+        m.update_link_params(
+            density=(
+                m.params._pack(m.structure).link
+                if hasattr(m.params, "segments")
+                else m.params.link
+            ).density
+            * 1.1
+        ).inertia_solver
         == solver
     )
 

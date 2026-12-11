@@ -15,13 +15,13 @@ from soromox import custom_jvp_mode
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
     PlanarPCSStructure,
-    StrainBasisSpec,
     _dynamics,
 )
 
@@ -213,8 +213,17 @@ def _gvs_robot(*, floating_base: bool, model_type=GVS) -> GVS:
                     reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
                 ),
                 joint=JointSpec(type="fixed"),
-                basis=StrainBasisSpec(
-                    type="monomial", strain_selector=[1] * 6, basis_order=[0] * 6
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="monomial",
+                    components=(
+                        "kappa_x",
+                        "kappa_y",
+                        "kappa_z",
+                        "sigma_x",
+                        "sigma_y",
+                        "sigma_z",
+                    ),
+                    order=0,
                 ),
                 num_gauss_points=5,
             )

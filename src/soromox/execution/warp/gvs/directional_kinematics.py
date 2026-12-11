@@ -35,6 +35,13 @@ from soromox.execution.warp.gvs.kinematics import (
 
 from soromox.execution.warp.gvs.kinematics import GVSNodePosesData
 
+from .strain_parameterization import (
+    GVSStrainData,
+    strain_value,
+    strain_sample,
+    strain_column,
+)
+
 wp.set_module_options({"enable_backward": False})
 
 SPATIAL_DIM = 6
@@ -242,6 +249,7 @@ def packed_gvs_node_pose_twist_kernel(
 
 @wp.func
 def gvs_pose_twist_samples_at(
+    strain: GVSStrainData,
     environment: int,
     sample: int,
     q: wp.array2d[wp.float64],
@@ -272,6 +280,7 @@ def gvs_pose_twist_samples_at(
     full batch; packed wrappers pass one world's views and local indices.
 
     Args:
+        strain: Native strain descriptor used to evaluate configuration-dependent samples.
         environment: Batch row in the supplied arrays; use zero for a single-world view.
         sample: Sample index within the selected environment.
         q: Batched active configurations ``(E, D)``.
@@ -337,42 +346,48 @@ def gvs_pose_twist_samples_at(
     reference_item = segment * num_cells + cell
     x1 = x_base + magnus_points[0] * width
     x2 = x_base + magnus_points[1] * width
-    while local < link_local_to_global.shape[1]:
-        global_index = link_local_to_global[segment, local]
-        coordinate = wp.float64(0.0)
-        velocity = wp.float64(0.0)
-        if global_index >= 0:
-            coordinate = q[environment, global_index]
-            velocity = qd[environment, global_index]
-        basis_row = link_basis_rows[segment, local]
-        if basis_row >= 0:
-            basis_value_z1 = _basis_column_value(
-                basis_type_index,
-                basis_active_params,
-                basis_order_params,
-                link_basis_rows,
-                segment_lengths,
-                scale_rotations_array[0],
-                segment,
-                local,
-                x1,
-            )
-            basis_value_z2 = _basis_column_value(
-                basis_type_index,
-                basis_active_params,
-                basis_order_params,
-                link_basis_rows,
-                segment_lengths,
-                scale_rotations_array[0],
-                segment,
-                local,
-                x2,
-            )
-            xi1[basis_row] += basis_value_z1 * coordinate
-            xi2[basis_row] += basis_value_z2 * coordinate
-            xid1[basis_row] += basis_value_z1 * velocity
-            xid2[basis_row] += basis_value_z2 * velocity
-        local += 1
+    if strain.kinds.shape[0] > 0:
+        first = strain_sample(strain, segment, x1, q, qd, environment, length)
+        second = strain_sample(strain, segment, x2, q, qd, environment, length)
+        xi1, xid1 = first[0], first[1]
+        xi2, xid2 = second[0], second[1]
+    else:
+        while local < link_local_to_global.shape[1]:
+            global_index = link_local_to_global[segment, local]
+            coordinate = wp.float64(0.0)
+            velocity = wp.float64(0.0)
+            if global_index >= 0:
+                coordinate = q[environment, global_index]
+                velocity = qd[environment, global_index]
+            basis_row = link_basis_rows[segment, local]
+            if basis_row >= 0:
+                basis_value_z1 = _basis_column_value(
+                    basis_type_index,
+                    basis_active_params,
+                    basis_order_params,
+                    link_basis_rows,
+                    segment_lengths,
+                    scale_rotations_array[0],
+                    segment,
+                    local,
+                    x1,
+                )
+                basis_value_z2 = _basis_column_value(
+                    basis_type_index,
+                    basis_active_params,
+                    basis_order_params,
+                    link_basis_rows,
+                    segment_lengths,
+                    scale_rotations_array[0],
+                    segment,
+                    local,
+                    x2,
+                )
+                xi1[basis_row] += basis_value_z1 * coordinate
+                xi2[basis_row] += basis_value_z2 * coordinate
+                xid1[basis_row] += basis_value_z1 * velocity
+                xid2[basis_row] += basis_value_z2 * velocity
+            local += 1
     row = int(0)
     while row < SPATIAL_DIM:
         xi1[row] += link_reference_z1[reference_item, row]
@@ -447,6 +462,7 @@ class GVSPoseTwistSamplesData:
         twists: Inertial-frame sample JVP output ``(E, N, 6)``.
     """
 
+    strain: GVSStrainData
     q: wp.array2d[wp.float64]
     qd: wp.array2d[wp.float64]
     s: wp.array2d[wp.float64]
@@ -498,6 +514,7 @@ def homogeneous_gvs_pose_twist_samples_kernel(data: GVSPoseTwistSamplesData):
     """
     environment, sample = wp.tid()
     gvs_pose_twist_samples_at(
+        data.strain,
         environment,
         sample,
         data.q,
@@ -550,6 +567,7 @@ def packed_gvs_pose_twist_samples_kernel(
     entry = work_items[item]
     data = world_data[entry[0]]
     gvs_pose_twist_samples_at(
+        data.strain,
         0,
         entry[1],
         data.q,
@@ -578,6 +596,7 @@ def packed_gvs_pose_twist_samples_kernel(
 
 @wp.func
 def gvs_sample_vjp_at(
+    strain: GVSStrainData,
     environment: int,
     sample: int,
     q: wp.array2d[wp.float64],
@@ -607,6 +626,7 @@ def gvs_sample_vjp_at(
     full batch; packed wrappers pass one world's views and local indices.
 
     Args:
+        strain: Native strain descriptor used to evaluate configuration-dependent samples.
         environment: Batch row in the supplied arrays; use zero for a single-world view.
         sample: Sample index within the selected environment.
         q: Batched active configurations ``(E, D)``.
@@ -670,38 +690,42 @@ def gvs_sample_vjp_at(
     reference_item = segment * num_cells + cell
     x1 = x_base + magnus_points[0] * width
     x2 = x_base + magnus_points[1] * width
-    while local < link_local_to_global.shape[1]:
-        global_index = link_local_to_global[segment, local]
-        coordinate = wp.float64(0.0)
-        if global_index >= 0:
-            coordinate = q[environment, global_index]
-        basis_row = link_basis_rows[segment, local]
-        if basis_row >= 0:
-            value_z1 = _basis_column_value(
-                basis_type_index,
-                basis_active_params,
-                basis_order_params,
-                link_basis_rows,
-                segment_lengths,
-                scale_rotations_array[0],
-                segment,
-                local,
-                x1,
-            )
-            value_z2 = _basis_column_value(
-                basis_type_index,
-                basis_active_params,
-                basis_order_params,
-                link_basis_rows,
-                segment_lengths,
-                scale_rotations_array[0],
-                segment,
-                local,
-                x2,
-            )
-            xi1[basis_row] += value_z1 * coordinate
-            xi2[basis_row] += value_z2 * coordinate
-        local += 1
+    if strain.kinds.shape[0] > 0:
+        xi1 = strain_value(strain, segment, x1, q, environment, length)
+        xi2 = strain_value(strain, segment, x2, q, environment, length)
+    else:
+        while local < link_local_to_global.shape[1]:
+            global_index = link_local_to_global[segment, local]
+            coordinate = wp.float64(0.0)
+            if global_index >= 0:
+                coordinate = q[environment, global_index]
+            basis_row = link_basis_rows[segment, local]
+            if basis_row >= 0:
+                value_z1 = _basis_column_value(
+                    basis_type_index,
+                    basis_active_params,
+                    basis_order_params,
+                    link_basis_rows,
+                    segment_lengths,
+                    scale_rotations_array[0],
+                    segment,
+                    local,
+                    x1,
+                )
+                value_z2 = _basis_column_value(
+                    basis_type_index,
+                    basis_active_params,
+                    basis_order_params,
+                    link_basis_rows,
+                    segment_lengths,
+                    scale_rotations_array[0],
+                    segment,
+                    local,
+                    x2,
+                )
+                xi1[basis_row] += value_z1 * coordinate
+                xi2[basis_row] += value_z2 * coordinate
+            local += 1
     row = int(0)
     while row < SPATIAL_DIM:
         xi1[row] += link_reference_z1[reference_item, row]
@@ -731,31 +755,39 @@ def gvs_sample_vjp_at(
     while local < link_local_to_global.shape[1]:
         global_index = link_local_to_global[segment, local]
         basis_row = link_basis_rows[segment, local]
-        if global_index >= 0 and basis_row >= 0:
+        if global_index >= 0 and (basis_row >= 0 or strain.kinds.shape[0] > 0):
             basis_z1 = Vec6d()
             basis_z2 = Vec6d()
-            basis_z1[basis_row] = _basis_column_value(
-                basis_type_index,
-                basis_active_params,
-                basis_order_params,
-                link_basis_rows,
-                segment_lengths,
-                scale_rotations_array[0],
-                segment,
-                local,
-                x1,
-            )
-            basis_z2[basis_row] = _basis_column_value(
-                basis_type_index,
-                basis_active_params,
-                basis_order_params,
-                link_basis_rows,
-                segment_lengths,
-                scale_rotations_array[0],
-                segment,
-                local,
-                x2,
-            )
+            if strain.kinds.shape[0] > 0:
+                basis_z1 = strain_column(
+                    strain, segment, x1, q, environment, local, length
+                )
+                basis_z2 = strain_column(
+                    strain, segment, x2, q, environment, local, length
+                )
+            else:
+                basis_z1[basis_row] = _basis_column_value(
+                    basis_type_index,
+                    basis_active_params,
+                    basis_order_params,
+                    link_basis_rows,
+                    segment_lengths,
+                    scale_rotations_array[0],
+                    segment,
+                    local,
+                    x1,
+                )
+                basis_z2[basis_row] = _basis_column_value(
+                    basis_type_index,
+                    basis_active_params,
+                    basis_order_params,
+                    link_basis_rows,
+                    segment_lengths,
+                    scale_rotations_array[0],
+                    segment,
+                    local,
+                    x2,
+                )
             magnus_basis = alpha * (basis_z1 + basis_z2) + coefficient * (
                 _ad_action(xi1, basis_z2) - _ad_action(xi2, basis_z1)
             )
@@ -802,6 +834,7 @@ class GVSSampleVJPData:
         generalized_force: Generalized-force accumulator ``(E, D)``.
     """
 
+    strain: GVSStrainData
     q: wp.array2d[wp.float64]
     s: wp.array2d[wp.float64]
     inertial_wrenches: wp.array3d[wp.float64]
@@ -853,6 +886,7 @@ def homogeneous_gvs_sample_vjp_kernel(data: GVSSampleVJPData):
     """
     environment, sample = wp.tid()
     gvs_sample_vjp_at(
+        data.strain,
         environment,
         sample,
         data.q,
@@ -907,6 +941,7 @@ def packed_gvs_sample_vjp_kernel(
     entry = work_items[item]
     data = world_data[entry[0]]
     gvs_sample_vjp_at(
+        data.strain,
         0,
         entry[1],
         data.q,
@@ -1390,6 +1425,8 @@ def launch_homogeneous_gvs_forward_kinematics_and_jvp(
     node_twist: wp.array2d[wp.float64],
     poses: wp.array4d[wp.float64],
     twists: wp.array3d[wp.float64],
+    *,
+    strain_parameterization=None,
 ):
     """Launch gvs forward kinematics and jvp for a homogeneous batch.
 
@@ -1410,6 +1447,7 @@ def launch_homogeneous_gvs_forward_kinematics_and_jvp(
     homogeneous kernels on the current Warp stream.
 
     Args:
+        strain_parameterization: Optional native strain descriptors for general parameterizations.
         q: Batched active configurations ``(E, D)``.
         qd: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
@@ -1458,6 +1496,8 @@ def launch_homogeneous_gvs_forward_kinematics_and_jvp(
         inputs=[data],
     )
     data = GVSPoseTwistSamplesData()
+    if strain_parameterization is not None:
+        data.strain = strain_parameterization
     data.q = q
     data.qd = qd
     data.s = s
@@ -1518,6 +1558,7 @@ def launch_homogeneous_gvs_inertial_jacobian_vjp(
     generalized_force: wp.array2d[wp.float64],
     *,
     node_poses_ready: bool = False,
+    strain_parameterization=None,
 ):
     """Launch gvs inertial jacobian vjp for a homogeneous batch.
 
@@ -1539,6 +1580,7 @@ def launch_homogeneous_gvs_inertial_jacobian_vjp(
     homogeneous kernels on the current Warp stream.
 
     Args:
+        strain_parameterization: Optional native strain descriptors for general parameterizations.
         q: Batched active configurations ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         inertial_wrenches: Inertial-frame sample cotangents ``(E, N, 6)``.
@@ -1591,6 +1633,8 @@ def launch_homogeneous_gvs_inertial_jacobian_vjp(
             inputs=[data],
         )
     data = GVSSampleVJPData()
+    if strain_parameterization is not None:
+        data.strain = strain_parameterization
     data.q = q
     data.s = s
     data.inertial_wrenches = inertial_wrenches
@@ -1708,6 +1752,7 @@ def packed_gvs_pose_twist_samples_warp_kernel(
     sample = entry[1] + lane
     if sample < data.s.shape[1]:
         gvs_pose_twist_samples_at(
+            data.strain,
             0,
             sample,
             data.q,
@@ -1767,6 +1812,7 @@ def packed_gvs_sample_vjp_warp_kernel(
     sample = entry[1] + lane
     if sample < data.s.shape[1]:
         gvs_sample_vjp_at(
+            data.strain,
             0,
             sample,
             data.q,

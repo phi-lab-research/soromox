@@ -323,13 +323,13 @@ def test_mixed_gvs_material_projection():
     for index, segment in enumerate(structure.segments):
         points, quadrature, _ = gauss_quadrature(segment.num_gauss_points)
         basis = _strain_basis_at_points(segment.basis, points, system.max_dof)
-        length = params.link.length[index]
+        length = params.segments[index].link.length
         if structure.scale_rotational_basis_by_length:
             basis = basis.at[:, :3, :].divide(length)
         bases.append(np.asarray(basis))
         weights.append(np.asarray(length * quadrature))
         outer, inner = section_dimensions_at_points(
-            params.link.cross_section.coefficients[index], segment.link, points
+            params.segments[index].link.cross_section_coefficients, segment.link, points
         )
         hollow = inner is not None
         outer = np.asarray(outer)

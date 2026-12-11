@@ -47,6 +47,7 @@ from soromox.systems.components.inertia import (
     spatial_mass_action,
     weighted_inertias,
 )
+from soromox.systems.components.materials import sectional_material_operators
 from soromox.systems.pcs.kinematics import constant_strain_segment_kinematics
 from soromox.systems.pcs.params import PlanarPCSParams
 from soromox.systems.pcs.structures import PlanarPCSStructure
@@ -188,6 +189,8 @@ class PlanarPCS(SoftRobot):
         Args:
             links: Non-empty sequence of constant, circular link
                 specifications. Each reference strain must have shape ``(3,)``.
+                ``material`` accepts the same physical laws as GVS; these are
+                projected once into constant matrices during construction.
             gravity: Optional planar gravity vector with shape ``(2,)``.
 
         Returns:
@@ -205,7 +208,7 @@ class PlanarPCS(SoftRobot):
         for index, spec in enumerate(specs):
             if spec.hollow:
                 raise ValueError("Hollow LinkSpec sections require GVS.")
-            if spec.constitutive_law != RodConstitutiveLaw():
+            if spec.material is None and spec.constitutive_law != RodConstitutiveLaw():
                 raise ValueError(
                     "Non-default rod constitutive laws currently require GVS."
                 )
@@ -240,6 +243,20 @@ class PlanarPCS(SoftRobot):
         stiffness_items = []
         damping_items = []
         for index, spec in enumerate(specs):
+            if spec.material is not None:
+                elastic, viscous = sectional_material_operators(
+                    spec.material,
+                    spec.cross_section_geometry,
+                    jnp.asarray(spec.cross_section_coefficients),
+                    None,
+                    spec.constitutive_law,
+                )
+                indices = jnp.asarray([2, 3, 4])
+                elastic = elastic[indices[:, None], indices[None, :]]
+                viscous = viscous[indices[:, None], indices[None, :]]
+                stiffness_items.append(spec.length * elastic)
+                damping_items.append(spec.length * viscous)
+                continue
             if spec.stiffness is not None:
                 stiffness = jnp.asarray(spec.stiffness)
                 if stiffness.shape != (3, 3):
@@ -340,6 +357,8 @@ class PlanarPCS(SoftRobot):
             backend: Preferred execution backend for accelerated methods.
             backend_params: Optional tuning parameters for accelerated PCS
                 execution. Defaults to a 128-thread persistent Warp block.
+            base_pose: Fixed base pose as translation and orientation; omitted for a floating base.
+            floating_base: Whether base pose and velocity are included in the runtime state.
             **kwargs: Additional keyword arguments forwarded to
                 :class:`BaseContinuumSoftRobot`.
 
@@ -348,6 +367,8 @@ class PlanarPCS(SoftRobot):
                 component has an invalid type.
             ValueError: If parameter shapes or values, the structure, or an
                 attached component are invalid.
+        Returns:
+            None. Initializes the planar PCS model and its prepared arrays.
         """
         if not isinstance(params, PlanarPCSParams):
             raise TypeError("params must be a PlanarPCSParams instance.")
@@ -3525,6 +3546,8 @@ class PlanarPCS(SoftRobot):
             qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
             convective_only_jd: If true, propagate ``Jd @ qd`` instead of the
                 complete Jacobian time derivative.
+            jacobian_initial: Initial body Jacobian supplied by the proximal chain.
+            jacobian_dot_velocity_initial: Initial contracted body-Jacobian rate from the proximal chain.
 
         Returns:
             Tuple ``(J_tips, Jd_or_Jd_qd_tips, Ad_inv_tips)``. ``J_tips`` has
@@ -3638,11 +3661,15 @@ class PlanarPCS(SoftRobot):
             qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
             convective_only_jd: If true, return ``Jd @ qd`` directly instead
                 of materializing the complete Jacobian time derivative.
+            include_tip: Whether to retain endpoint samples for attached tip inertias.
 
         When ``convective_only_jd`` is true, the fourth returned array has
         shape ``(num_segments, num_gauss_points, 3)`` and contains the exact
         contraction ``Jd @ qd`` required by forward dynamics. Otherwise it
         contains the full Jacobian derivatives with the same shape as ``J``.
+        Returns:
+            Quadrature weights, poses, active Jacobians, and Jacobian time derivatives
+            or their contractions with velocity when convective_only_jd is true.
         """
         if self.floating_base:
             q = self.normalize_configuration(q)

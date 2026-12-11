@@ -22,19 +22,23 @@ import jax.numpy as jnp
 from jax import Array, lax
 
 
-def _prepared_basis_params(Bdof: Array, Bodr: Array) -> tuple[Array, Array]:
+def _prepared_basis_params(
+    strain_selector: Array, basis_order: Array
+) -> tuple[Array, Array]:
     """Return flattened integer basis activation/order arrays."""
-    return Bdof.flatten().astype(jnp.int32), Bodr.flatten().astype(jnp.int32)
+    return strain_selector.flatten().astype(jnp.int32), basis_order.flatten().astype(
+        jnp.int32
+    )
 
 
-def _standard_widths(Bdof: Array, Bodr: Array) -> Array:
+def _standard_widths(strain_selector: Array, basis_order: Array) -> Array:
     """Column counts for non-Fourier basis families."""
-    return Bdof * (Bodr + 1)
+    return strain_selector * (basis_order + 1)
 
 
-def _fourier_widths(Bdof: Array, Bodr: Array) -> Array:
+def _fourier_widths(strain_selector: Array, basis_order: Array) -> Array:
     """Column counts for the Fourier basis family."""
-    return Bdof * (2 * Bodr + 1)
+    return strain_selector * (2 * basis_order + 1)
 
 
 def _row_offsets(widths: Array) -> Array:
@@ -44,18 +48,57 @@ def _row_offsets(widths: Array) -> Array:
     )
 
 
-def _monomial_slots(X: Array, max_dof: int) -> tuple[Array, Array]:
-    slots = jnp.arange(max_dof, dtype=jnp.int32)
-    slots_float = slots.astype(jnp.float64)
-    values = X**slots
-    derivative_power = jnp.maximum(slots - 1, 0)
-    derivatives = slots_float * X**derivative_power
-    derivatives = jnp.where(slots == 0, 0.0, derivatives)
-    return values, derivatives
+def _monomial_slots(s_normalized: Array, max_dof: int) -> tuple[Array, Array]:
+    # Recurrence avoids zero times a negative power in higher derivatives at s_normalized=0.
+    """Monomial values and abscissa derivatives through the padded order.
+
+    Args:
+        s_normalized: Normalized reference-link abscissa.
+        max_dof: Static padded number of basis columns.
+
+    Returns:
+        Monomial values and abscissa derivatives through the padded order.
+    """
+
+    def step(carry, _):
+        """Evaluate step.
+
+        Args:
+            carry: Current scan state, including the accumulated pose or polynomial
+                values.
+            _: Unused scan input or conditional-branch operand.
+
+        Returns:
+            Updated polynomial value/derivative state and its emitted values.
+        """
+        value, derivative = carry
+        return (value * s_normalized, derivative * s_normalized + value), carry
+
+    _, pair = lax.scan(
+        step,
+        (jnp.ones_like(s_normalized), jnp.zeros_like(s_normalized, dtype=jnp.float64)),
+        None,
+        length=max_dof,
+        unroll=max_dof <= 8,
+    )
+    return pair
 
 
-def _polynomial_slots(X: Array, max_dof: int, family: str) -> tuple[Array, Array]:
-    z = 2 * X - 1
+def _polynomial_slots(
+    s_normalized: Array, max_dof: int, family: str, *, unroll: bool = False
+) -> tuple[Array, Array]:
+    """Polynomial values and abscissa derivatives for the requested family.
+
+    Args:
+        s_normalized: Normalized reference-link abscissa.
+        max_dof: Static padded number of basis columns.
+        family: Fixed basis family name.
+        unroll: Whether to unroll the polynomial recurrence at compilation.
+
+    Returns:
+        Polynomial values and abscissa derivatives for the requested family.
+    """
+    z = 2 * s_normalized - 1
     slots = jnp.arange(max_dof, dtype=jnp.int32)
 
     def scan_body(
@@ -93,16 +136,17 @@ def _polynomial_slots(X: Array, max_dof: int, family: str) -> tuple[Array, Array
         scan_body,
         (jnp.array(1.0), z, jnp.array(0.0), jnp.array(2.0)),
         slots,
+        unroll=unroll,
     )
     return values, derivatives
 
 
-def _fourier_slots(X: Array, max_dof: int) -> tuple[Array, Array]:
+def _fourier_slots(s_normalized: Array, max_dof: int) -> tuple[Array, Array]:
     slots = jnp.arange(max_dof, dtype=jnp.int32)
     is_constant = slots == 0
     is_cosine = slots % 2 == 1
     modes = ((slots + 1) // 2).astype(jnp.float64)
-    angle = 2 * jnp.pi * modes * X
+    angle = 2 * jnp.pi * modes * s_normalized
     values = jnp.where(is_cosine, jnp.cos(angle), jnp.sin(angle))
     values = jnp.where(is_constant, 1.0, values)
     derivatives = jnp.where(
@@ -114,67 +158,69 @@ def _fourier_slots(X: Array, max_dof: int) -> tuple[Array, Array]:
     return values, derivatives
 
 
-def _fourier_values(X: Array, max_dof: int) -> Array:
+def _fourier_values(s_normalized: Array, max_dof: int) -> Array:
     """Return Fourier basis slot values without derivative work."""
     slots = jnp.arange(max_dof, dtype=jnp.int32)
     is_constant = slots == 0
     is_cosine = slots % 2 == 1
     modes = ((slots + 1) // 2).astype(jnp.float64)
-    angle = 2 * jnp.pi * modes * X
+    angle = 2 * jnp.pi * modes * s_normalized
     values = jnp.where(is_cosine, jnp.cos(angle), jnp.sin(angle))
     return jnp.where(is_constant, 1.0, values)
 
 
-def _gaussian_slots(X: Array, order: Array, max_dof: int) -> tuple[Array, Array]:
+def _gaussian_slots(
+    s_normalized: Array, order: Array, max_dof: int
+) -> tuple[Array, Array]:
     slots = jnp.arange(max_dof, dtype=jnp.int32)
     order_safe = jnp.maximum(order, 1).astype(jnp.float64)
     centers = slots.astype(jnp.float64) / order_safe
     c = 2 * jnp.sqrt(jnp.log(2.0)) * order_safe
-    values = jnp.exp(-((X - centers) ** 2) * c**2)
-    derivatives = -2 * c**2 * (X - centers) * values
+    values = jnp.exp(-((s_normalized - centers) ** 2) * c**2)
+    derivatives = -2 * c**2 * (s_normalized - centers) * values
     values = jnp.where(order == 0, jnp.where(slots == 0, 1.0, 0.0), values)
     derivatives = jnp.where(order == 0, 0.0, derivatives)
     return values, derivatives
 
 
-def _gaussian_values(X: Array, order: Array, max_dof: int) -> Array:
+def _gaussian_values(s_normalized: Array, order: Array, max_dof: int) -> Array:
     """Return Gaussian basis slot values without derivative work."""
     slots = jnp.arange(max_dof, dtype=jnp.int32)
     order_safe = jnp.maximum(order, 1).astype(jnp.float64)
     centers = slots.astype(jnp.float64) / order_safe
     c = 2 * jnp.sqrt(jnp.log(2.0)) * order_safe
-    values = jnp.exp(-((X - centers) ** 2) * c**2)
+    values = jnp.exp(-((s_normalized - centers) ** 2) * c**2)
     return jnp.where(order == 0, jnp.where(slots == 0, 1.0, 0.0), values)
 
 
-def _imq_slots(X: Array, order: Array, max_dof: int) -> tuple[Array, Array]:
+def _imq_slots(s_normalized: Array, order: Array, max_dof: int) -> tuple[Array, Array]:
     slots = jnp.arange(max_dof, dtype=jnp.int32)
     order_safe = jnp.maximum(order, 1).astype(jnp.float64)
     centers = slots.astype(jnp.float64) / order_safe
     c = 2 * jnp.sqrt(3.0) * order_safe
-    scaled = 1.0 + ((X - centers) ** 2) * c**2
+    scaled = 1.0 + ((s_normalized - centers) ** 2) * c**2
     values = 1.0 / jnp.sqrt(scaled)
-    derivatives = -(c**2) * (X - centers) * scaled ** (-1.5)
+    derivatives = -(c**2) * (s_normalized - centers) * scaled ** (-1.5)
     values = jnp.where(order == 0, jnp.where(slots == 0, 1.0, 0.0), values)
     derivatives = jnp.where(order == 0, 0.0, derivatives)
     return values, derivatives
 
 
-def _imq_values(X: Array, order: Array, max_dof: int) -> Array:
+def _imq_values(s_normalized: Array, order: Array, max_dof: int) -> Array:
     """Return inverse-multiquadric basis slot values without derivative work."""
     slots = jnp.arange(max_dof, dtype=jnp.int32)
     order_safe = jnp.maximum(order, 1).astype(jnp.float64)
     centers = slots.astype(jnp.float64) / order_safe
     c = 2 * jnp.sqrt(3.0) * order_safe
-    scaled = 1.0 + ((X - centers) ** 2) * c**2
+    scaled = 1.0 + ((s_normalized - centers) ** 2) * c**2
     values = 1.0 / jnp.sqrt(scaled)
     return jnp.where(order == 0, jnp.where(slots == 0, 1.0, 0.0), values)
 
 
 def _basis(
-    X: Array,
-    Bdof: Array,
-    Bodr: Array,
+    s_normalized: Array,
+    strain_selector: Array,
+    basis_order: Array,
     max_dof: int,
     slot_values_fn,
     widths_fn=_standard_widths,
@@ -183,14 +229,14 @@ def _basis(
     if max_dof == 0:
         return jnp.zeros((6, 0), dtype=jnp.float64)
 
-    Bdof, Bodr = _prepared_basis_params(Bdof, Bodr)
-    widths = widths_fn(Bdof, Bodr)
+    strain_selector, basis_order = _prepared_basis_params(strain_selector, basis_order)
+    widths = widths_fn(strain_selector, basis_order)
     offsets = _row_offsets(widths)
     slots = jnp.arange(max_dof, dtype=jnp.int32)
     B0 = jnp.zeros((6, max_dof), dtype=jnp.float64)
 
     def row_body(B: Array, row: Array) -> tuple[Array, None]:
-        row_values = slot_values_fn(X, Bodr[row], max_dof)
+        row_values = slot_values_fn(s_normalized, basis_order[row], max_dof)
         width = widths[row]
         offset = offsets[row]
 
@@ -213,9 +259,9 @@ def _basis(
 
 
 def _basis_pair(
-    X: Array,
-    Bdof: Array,
-    Bodr: Array,
+    s_normalized: Array,
+    strain_selector: Array,
+    basis_order: Array,
     max_dof: int,
     slot_values_fn,
     widths_fn=_standard_widths,
@@ -225,8 +271,8 @@ def _basis_pair(
         empty = jnp.zeros((6, 0), dtype=jnp.float64)
         return empty, empty
 
-    Bdof, Bodr = _prepared_basis_params(Bdof, Bodr)
-    widths = widths_fn(Bdof, Bodr)
+    strain_selector, basis_order = _prepared_basis_params(strain_selector, basis_order)
+    widths = widths_fn(strain_selector, basis_order)
     offsets = _row_offsets(widths)
     slots = jnp.arange(max_dof, dtype=jnp.int32)
     B0 = jnp.zeros((6, max_dof), dtype=jnp.float64)
@@ -236,7 +282,9 @@ def _basis_pair(
         carry: tuple[Array, Array], row: Array
     ) -> tuple[tuple[Array, Array], None]:
         B, dB = carry
-        row_values, row_derivatives = slot_values_fn(X, Bodr[row], max_dof)
+        row_values, row_derivatives = slot_values_fn(
+            s_normalized, basis_order[row], max_dof
+        )
         width = widths[row]
         offset = offsets[row]
 
@@ -262,30 +310,38 @@ def _basis_pair(
     return B, dB
 
 
-def _monomial_pair(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
+def _monomial_pair(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+):
     return _basis_pair(
-        X, Bdof, Bodr, max_dof, lambda x, _order, n: _monomial_slots(x, n)
+        s_normalized,
+        strain_selector,
+        basis_order,
+        max_dof,
+        lambda x, _order, n: _monomial_slots(x, n),
     )
 
 
-def _monomial_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
+def _monomial_basis(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+):
     """
     Assemble monomial basis values without derivative work.
 
     This mirrors the pre-derivative implementation used by ``B_Monomial`` on
     ``main`` so direct basis evaluation keeps the same runtime profile.
     """
-    Bdof = Bdof.flatten()
-    Bodr = Bodr.flatten()
+    strain_selector = strain_selector.flatten()
+    basis_order = basis_order.flatten()
     B = jnp.zeros((6, max_dof), dtype=jnp.float64)
 
     def fill_basis(i, carry):
         B, k = carry
-        n_terms = Bdof[i] * (Bodr[i] + 1)
+        n_terms = strain_selector[i] * (basis_order[i] + 1)
 
         def inner_body(j, inner_carry):
             B_inner, k_inner = inner_carry
-            B_inner = B_inner.at[i, k_inner].set(X**j)
+            B_inner = B_inner.at[i, k_inner].set(s_normalized**j)
             return B_inner, k_inner + 1
 
         return lax.fori_loop(0, n_terms.astype(int), inner_body, (B, k))
@@ -294,17 +350,21 @@ def _monomial_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
     return B
 
 
-def _legendre_pair(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
+def _legendre_pair(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+):
     return _basis_pair(
-        X,
-        Bdof,
-        Bodr,
+        s_normalized,
+        strain_selector,
+        basis_order,
         max_dof,
         lambda x, _order, n: _polynomial_slots(x, n, "legendre"),
     )
 
 
-def _legendre_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
+def _legendre_basis(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+):
     """
     Assemble Legendre basis values without derivative work.
 
@@ -312,21 +372,21 @@ def _legendre_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
     public value-only path intentionally stays close to the original loop
     structure to avoid slowing down existing ``B_LegendrePolynomial`` calls.
     """
-    Bdof = Bdof.flatten()
-    Bodr = Bodr.flatten()
+    strain_selector = strain_selector.flatten()
+    basis_order = basis_order.flatten()
     B = jnp.zeros((6, max_dof), dtype=jnp.float64)
-    X = 2 * X - 1
+    s_normalized = 2 * s_normalized - 1
 
     def fill_basis(i, carry):
         B, k = carry
-        n_terms = Bdof[i] * (Bodr[i] + 1)
+        n_terms = strain_selector[i] * (basis_order[i] + 1)
 
         def inner_body(j, inner_carry):
             B_inner, k_inner = inner_carry
 
             def recurrence(n, state):
                 P0, P1 = state
-                P_next = ((2 * n + 1) * X * P1 - n * P0) / (n + 1)
+                P_next = ((2 * n + 1) * s_normalized * P1 - n * P0) / (n + 1)
                 return P1, P_next
 
             def legendre_j(j):
@@ -335,8 +395,10 @@ def _legendre_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
                     lambda j_1: 1.0,
                     lambda j_1: lax.cond(
                         j_1 == 1,
-                        lambda j_2: X,
-                        lambda j_2: lax.fori_loop(1, j_2, recurrence, (1.0, X))[1],
+                        lambda j_2: s_normalized,
+                        lambda j_2: lax.fori_loop(
+                            1, j_2, recurrence, (1.0, s_normalized)
+                        )[1],
                         j_1,
                     ),
                     j,
@@ -351,17 +413,21 @@ def _legendre_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
     return B
 
 
-def _chebychev_pair(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
+def _chebychev_pair(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+):
     return _basis_pair(
-        X,
-        Bdof,
-        Bodr,
+        s_normalized,
+        strain_selector,
+        basis_order,
         max_dof,
         lambda x, _order, n: _polynomial_slots(x, n, "chebychev"),
     )
 
 
-def _chebychev_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
+def _chebychev_basis(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+):
     """
     Assemble Chebychev basis values without derivative work.
 
@@ -369,21 +435,21 @@ def _chebychev_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
     value/derivative recurrence is substantially slower for direct
     ``B_Chebychev`` calls.
     """
-    Bdof = Bdof.flatten()
-    Bodr = Bodr.flatten()
+    strain_selector = strain_selector.flatten()
+    basis_order = basis_order.flatten()
     B = jnp.zeros((6, max_dof), dtype=jnp.float64)
-    X = 2 * X - 1
+    s_normalized = 2 * s_normalized - 1
 
     def fill_basis(i, carry):
         B, k = carry
-        n_terms = Bdof[i] * (Bodr[i] + 1)
+        n_terms = strain_selector[i] * (basis_order[i] + 1)
 
         def inner_body(j, inner_carry):
             B_inner, k_inner = inner_carry
 
             def recurrence(n, state):
                 T0, T1 = state
-                T_next = 2 * X * T1 - T0
+                T_next = 2 * s_normalized * T1 - T0
                 return T1, T_next
 
             def cheb_j(j):
@@ -392,8 +458,10 @@ def _chebychev_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
                     lambda j_1: 1.0,
                     lambda j_1: lax.cond(
                         j_1 == 1,
-                        lambda j_2: X,
-                        lambda j_2: lax.fori_loop(1, j_2, recurrence, (1.0, X))[1],
+                        lambda j_2: s_normalized,
+                        lambda j_2: lax.fori_loop(
+                            1, j_2, recurrence, (1.0, s_normalized)
+                        )[1],
                         j_1,
                     ),
                     j,
@@ -408,230 +476,268 @@ def _chebychev_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
     return B
 
 
-def _fourier_pair(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
+def _fourier_pair(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+):
     return _basis_pair(
-        X,
-        Bdof,
-        Bodr,
+        s_normalized,
+        strain_selector,
+        basis_order,
         max_dof,
         lambda x, _order, n: _fourier_slots(x, n),
         widths_fn=_fourier_widths,
     )
 
 
-def _fourier_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
+def _fourier_basis(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+):
     return _basis(
-        X,
-        Bdof,
-        Bodr,
+        s_normalized,
+        strain_selector,
+        basis_order,
         max_dof,
         lambda x, _order, n: _fourier_values(x, n),
         widths_fn=_fourier_widths,
     )
 
 
-def _gaussian_pair(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
-    return _basis_pair(X, Bdof, Bodr, max_dof, _gaussian_slots)
+def _gaussian_pair(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+):
+    return _basis_pair(
+        s_normalized, strain_selector, basis_order, max_dof, _gaussian_slots
+    )
 
 
-def _gaussian_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
-    return _basis(X, Bdof, Bodr, max_dof, _gaussian_values)
+def _gaussian_basis(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+):
+    return _basis(s_normalized, strain_selector, basis_order, max_dof, _gaussian_values)
 
 
-def _imq_pair(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
-    return _basis_pair(X, Bdof, Bodr, max_dof, _imq_slots)
+def _imq_pair(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+):
+    return _basis_pair(s_normalized, strain_selector, basis_order, max_dof, _imq_slots)
 
 
-def _imq_basis(X: Array, Bdof: Array, Bodr: Array, max_dof: int):
-    return _basis(X, Bdof, Bodr, max_dof, _imq_values)
+def _imq_basis(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+):
+    return _basis(s_normalized, strain_selector, basis_order, max_dof, _imq_values)
 
 
-def B_Monomial(X: Array, Bdof: Array, Bodr: Array, max_dof: int) -> Array:
-    """Compute the monomial strain basis evaluated at normalized position ``X``."""
-    return _monomial_basis(X, Bdof, Bodr, max_dof)
+def B_Monomial(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+) -> Array:
+    """Compute the monomial strain basis evaluated at normalized position ``s_normalized``."""
+    return _monomial_basis(s_normalized, strain_selector, basis_order, max_dof)
 
 
-def B_LegendrePolynomial(X: Array, Bdof: Array, Bodr: Array, max_dof: int) -> Array:
-    """Compute the Legendre strain basis evaluated at normalized position ``X``."""
-    return _legendre_basis(X, Bdof, Bodr, max_dof)
+def B_LegendrePolynomial(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+) -> Array:
+    """Compute the Legendre strain basis evaluated at normalized position ``s_normalized``."""
+    return _legendre_basis(s_normalized, strain_selector, basis_order, max_dof)
 
 
-def B_Chebychev(X: Array, Bdof: Array, Bodr: Array, max_dof: int) -> Array:
-    """Compute the Chebychev strain basis evaluated at normalized position ``X``."""
-    return _chebychev_basis(X, Bdof, Bodr, max_dof)
+def B_Chebychev(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+) -> Array:
+    """Compute the Chebychev strain basis evaluated at normalized position ``s_normalized``."""
+    return _chebychev_basis(s_normalized, strain_selector, basis_order, max_dof)
 
 
-def B_Fourier(X: Array, Bdof: Array, Bodr: Array, max_dof: int) -> Array:
-    """Compute the Fourier strain basis evaluated at normalized position ``X``."""
-    return _fourier_basis(X, Bdof, Bodr, max_dof)
+def B_Fourier(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+) -> Array:
+    """Compute the Fourier strain basis evaluated at normalized position ``s_normalized``."""
+    return _fourier_basis(s_normalized, strain_selector, basis_order, max_dof)
 
 
-def B_Gaussian(X: Array, Bdof: Array, Bodr: Array, max_dof: int) -> Array:
-    """Compute the Gaussian strain basis evaluated at normalized position ``X``."""
-    return _gaussian_basis(X, Bdof, Bodr, max_dof)
+def B_Gaussian(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+) -> Array:
+    """Compute the Gaussian strain basis evaluated at normalized position ``s_normalized``."""
+    return _gaussian_basis(s_normalized, strain_selector, basis_order, max_dof)
 
 
-def B_IMQ(X: Array, Bdof: Array, Bodr: Array, max_dof: int) -> Array:
-    """Compute the inverse-multiquadric strain basis at normalized position ``X``."""
-    return _imq_basis(X, Bdof, Bodr, max_dof)
+def B_IMQ(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+) -> Array:
+    """Compute the inverse-multiquadric strain basis at normalized position ``s_normalized``."""
+    return _imq_basis(s_normalized, strain_selector, basis_order, max_dof)
 
 
-def dB_Monomial(X: Array, Bdof: Array, Bodr: Array, max_dof: int) -> Array:
-    """Derivative of ``B_Monomial`` with respect to normalized coordinate ``X``."""
-    return _monomial_pair(X, Bdof, Bodr, max_dof)[1]
+def dB_Monomial(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+) -> Array:
+    """Derivative of ``B_Monomial`` with respect to normalized coordinate ``s_normalized``."""
+    return _monomial_pair(s_normalized, strain_selector, basis_order, max_dof)[1]
 
 
-def dB_LegendrePolynomial(X: Array, Bdof: Array, Bodr: Array, max_dof: int) -> Array:
-    """Derivative of ``B_LegendrePolynomial`` with respect to ``X``."""
-    return _legendre_pair(X, Bdof, Bodr, max_dof)[1]
+def dB_LegendrePolynomial(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+) -> Array:
+    """Derivative of ``B_LegendrePolynomial`` with respect to ``s_normalized``."""
+    return _legendre_pair(s_normalized, strain_selector, basis_order, max_dof)[1]
 
 
-def dB_Chebychev(X: Array, Bdof: Array, Bodr: Array, max_dof: int) -> Array:
-    """Derivative of ``B_Chebychev`` with respect to normalized coordinate ``X``."""
-    return _chebychev_pair(X, Bdof, Bodr, max_dof)[1]
+def dB_Chebychev(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+) -> Array:
+    """Derivative of ``B_Chebychev`` with respect to normalized coordinate ``s_normalized``."""
+    return _chebychev_pair(s_normalized, strain_selector, basis_order, max_dof)[1]
 
 
-def dB_Fourier(X: Array, Bdof: Array, Bodr: Array, max_dof: int) -> Array:
-    """Derivative of ``B_Fourier`` with respect to normalized coordinate ``X``."""
-    return _fourier_pair(X, Bdof, Bodr, max_dof)[1]
+def dB_Fourier(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+) -> Array:
+    """Derivative of ``B_Fourier`` with respect to normalized coordinate ``s_normalized``."""
+    return _fourier_pair(s_normalized, strain_selector, basis_order, max_dof)[1]
 
 
-def dB_Gaussian(X: Array, Bdof: Array, Bodr: Array, max_dof: int) -> Array:
-    """Derivative of ``B_Gaussian`` with respect to normalized coordinate ``X``."""
-    return _gaussian_pair(X, Bdof, Bodr, max_dof)[1]
+def dB_Gaussian(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+) -> Array:
+    """Derivative of ``B_Gaussian`` with respect to normalized coordinate ``s_normalized``."""
+    return _gaussian_pair(s_normalized, strain_selector, basis_order, max_dof)[1]
 
 
-def dB_IMQ(X: Array, Bdof: Array, Bodr: Array, max_dof: int) -> Array:
-    """Derivative of ``B_IMQ`` with respect to normalized coordinate ``X``."""
-    return _imq_pair(X, Bdof, Bodr, max_dof)[1]
+def dB_IMQ(
+    s_normalized: Array, strain_selector: Array, basis_order: Array, max_dof: int
+) -> Array:
+    """Derivative of ``B_IMQ`` with respect to normalized coordinate ``s_normalized``."""
+    return _imq_pair(s_normalized, strain_selector, basis_order, max_dof)[1]
 
 
-def dof_Monomial(Bdof: Array, Bodr: Array) -> Array:
+def dof_Monomial(strain_selector: Array, basis_order: Array) -> Array:
     """
     Function to compute the number of degrees of freedom for the monomial basis.
 
     Args:
-        Bdof (Array): list of boolean values indicating the degree of freedom.
+        strain_selector (Array): list of boolean values indicating the degree of freedom.
             0 means the degree of freedom is not used, 1 means it is used.
-        Bodr (Array): contains the order of the polynomial for each degree of freedom.
+        basis_order (Array): contains the order of the polynomial for each degree of freedom.
 
     Returns:
         dof (Array): number of degrees of freedom.
     """
-    return jnp.sum(Bdof * (Bodr + 1))
+    return jnp.sum(strain_selector * (basis_order + 1))
 
 
-def dof_LegendrePolynomial(Bdof: Array, Bodr: Array) -> Array:
+def dof_LegendrePolynomial(strain_selector: Array, basis_order: Array) -> Array:
     """
     Function to compute the number of degrees of freedom for the Legendre polynomial basis.
 
     Args:
-        Bdof (Array): list of boolean values indicating the degree of freedom.
+        strain_selector (Array): list of boolean values indicating the degree of freedom.
             0 means the degree of freedom is not used, 1 means it is used.
-        Bodr (Array): contains the order of the polynomial for each degree of freedom.
+        basis_order (Array): contains the order of the polynomial for each degree of freedom.
 
     Returns:
         dof (Array): number of degrees of freedom.
     """
-    return jnp.sum(Bdof * (Bodr + 1))
+    return jnp.sum(strain_selector * (basis_order + 1))
 
 
-def dof_Chebychev(Bdof: Array, Bodr: Array) -> Array:
+def dof_Chebychev(strain_selector: Array, basis_order: Array) -> Array:
     """
     Function to compute the number of degrees of freedom for the Chebychev basis.
 
     Args:
-        Bdof (Array): list of boolean values indicating the degree of freedom.
+        strain_selector (Array): list of boolean values indicating the degree of freedom.
             0 means the degree of freedom is not used, 1 means it is used.
-        Bodr (Array): contains the order of the polynomial for each degree of freedom.
+        basis_order (Array): contains the order of the polynomial for each degree of freedom.
 
     Returns:
         dof (Array): number of degrees of freedom.
     """
-    return jnp.sum(Bdof * (Bodr + 1))
+    return jnp.sum(strain_selector * (basis_order + 1))
 
 
-def dof_Fourier(Bdof: Array, Bodr: Array) -> Array:
+def dof_Fourier(strain_selector: Array, basis_order: Array) -> Array:
     """
     Function to compute the number of degrees of freedom for the Fourier basis.
 
     Args:
-        Bdof (Array): list of boolean values indicating the degree of freedom.
+        strain_selector (Array): list of boolean values indicating the degree of freedom.
             0 means the degree of freedom is not used, 1 means it is used.
-        Bodr (Array): contains the order of the polynomial for each degree of freedom.
+        basis_order (Array): contains the order of the polynomial for each degree of freedom.
 
     Returns:
         dof (Array): number of degrees of freedom.
     """
-    return jnp.sum(Bdof * (2 * Bodr + 1))
+    return jnp.sum(strain_selector * (2 * basis_order + 1))
 
 
-def dof_Gaussian(Bdof: Array, Bodr: Array) -> Array:
+def dof_Gaussian(strain_selector: Array, basis_order: Array) -> Array:
     """
     Function to compute the number of degrees of freedom for the Gaussian basis.
 
     Args:
-        Bdof (Array): list of boolean values indicating the degree of freedom.
+        strain_selector (Array): list of boolean values indicating the degree of freedom.
             0 means the degree of freedom is not used, 1 means it is used.
-        Bodr (Array): contains the order of the polynomial for each degree of freedom.
+        basis_order (Array): contains the order of the polynomial for each degree of freedom.
 
     Returns:
         dof (Array): number of degrees of freedom.
     """
-    return jnp.sum(Bdof * (Bodr + 1))
+    return jnp.sum(strain_selector * (basis_order + 1))
 
 
-def dof_IMQ(Bdof: Array, Bodr: Array) -> Array:
+def dof_IMQ(strain_selector: Array, basis_order: Array) -> Array:
     """
     Function to compute the number of degrees of freedom for the Inverse Multiquadric basis.
 
     Args:
-        Bdof (Array): list of boolean values indicating the degree of freedom.
+        strain_selector (Array): list of boolean values indicating the degree of freedom.
             0 means the degree of freedom is not used, 1 means it is used.
-        Bodr (Array): contains the order of the polynomial for each degree of freedom.
+        basis_order (Array): contains the order of the polynomial for each degree of freedom.
 
     Returns:
         dof (Array): number of degrees of freedom.
     """
-    return jnp.sum(Bdof * (Bodr + 1))
+    return jnp.sum(strain_selector * (basis_order + 1))
 
 
 # Example usage
 if __name__ == "__main__":
-    X = jnp.array(2.0)
+    s_normalized = jnp.array(2.0)
 
-    Bdof = jnp.array([1, 1, 1, 1, 0, 0])
-    Bodr = jnp.array([2, 4, 1, 1, 1, 0])
-
-    max_dof = (
-        dof_Monomial(Bdof, Bodr).item() + 2
-    )  # +2 to check that the 2 last colums are zero
-    B = B_Monomial(X, Bdof, Bodr, max_dof)
+    strain_selector = jnp.array([1, 1, 1, 1, 0, 0])
+    basis_order = jnp.array([2, 4, 1, 1, 1, 0])
 
     max_dof = (
-        dof_LegendrePolynomial(Bdof, Bodr).item() + 2
+        dof_Monomial(strain_selector, basis_order).item() + 2
     )  # +2 to check that the 2 last colums are zero
-    B = B_LegendrePolynomial(X, Bdof, Bodr, max_dof)
+    B = B_Monomial(s_normalized, strain_selector, basis_order, max_dof)
 
     max_dof = (
-        dof_Chebychev(Bdof, Bodr).item() + 2
+        dof_LegendrePolynomial(strain_selector, basis_order).item() + 2
     )  # +2 to check that the 2 last colums are zero
-    B = B_Chebychev(X, Bdof, Bodr, max_dof)
+    B = B_LegendrePolynomial(s_normalized, strain_selector, basis_order, max_dof)
 
     max_dof = (
-        dof_Fourier(Bdof, Bodr).item() + 2
+        dof_Chebychev(strain_selector, basis_order).item() + 2
     )  # +2 to check that the 2 last colums are zero
-    B = B_Fourier(X, Bdof, Bodr, max_dof)
+    B = B_Chebychev(s_normalized, strain_selector, basis_order, max_dof)
 
     max_dof = (
-        dof_Gaussian(Bdof, Bodr).item() + 2
+        dof_Fourier(strain_selector, basis_order).item() + 2
     )  # +2 to check that the 2 last colums are zero
-    B = B_Gaussian(X, Bdof, Bodr, max_dof)
+    B = B_Fourier(s_normalized, strain_selector, basis_order, max_dof)
 
     max_dof = (
-        dof_IMQ(Bdof, Bodr).item() + 2
+        dof_Gaussian(strain_selector, basis_order).item() + 2
     )  # +2 to check that the 2 last colums are zero
-    B = B_IMQ(X, Bdof, Bodr, max_dof)
+    B = B_Gaussian(s_normalized, strain_selector, basis_order, max_dof)
+
+    max_dof = (
+        dof_IMQ(strain_selector, basis_order).item() + 2
+    )  # +2 to check that the 2 last colums are zero
+    B = B_IMQ(s_normalized, strain_selector, basis_order, max_dof)
 
     jnp.set_printoptions(precision=4, suppress=True)
-    print("Resulting B matrix evaluated at X: \n", B)
+    print("Resulting B matrix evaluated at s_normalized: \n", B)

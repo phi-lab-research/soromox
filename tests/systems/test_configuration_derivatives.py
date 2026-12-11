@@ -120,16 +120,27 @@ def test_parameter_directions_and_override_fallback(family, overridden, monkeypa
     if overridden:
 
         def law(self, q, qd):
-            return SoftRobot.configuration_derivative(
-                self, q, qd
-            ) + 0.03 * self.params.link.density.sum() * jnp.sin(q)
+            return SoftRobot.configuration_derivative(self, q, qd) + 0.03 * (
+                sum(segment.link.density for segment in self.params.segments)
+                if family == "gvs"
+                else self.params.link.density.sum()
+            ) * jnp.sin(q)
 
         monkeypatch.setattr(type(model), "configuration_derivative", law)
 
     def fn(scale, q, qd):
-        updated = eqx.tree_at(
-            lambda m: m.params.link.density, model, scale * model.params.link.density
-        )
+        if family == "gvs":
+            updated = eqx.tree_at(
+                lambda m: tuple(s.link.density for s in m.params.segments),
+                model,
+                tuple(scale * s.link.density for s in model.params.segments),
+            )
+        else:
+            updated = eqx.tree_at(
+                lambda m: m.params.link.density,
+                model,
+                scale * model.params.link.density,
+            )
         return updated.configuration_derivative(q, qd)
 
     def evaluate(scale, q, qd):

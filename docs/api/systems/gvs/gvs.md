@@ -1,14 +1,15 @@
 # GVS (Geometric Variable Strain)
 
-3D continuum soft robots with generalized strain basis functions.
+3D continuum soft robots with fixed and configuration-dependent strain parameterizations.
 
 ## Overview
 
 `GVS` extends the PCS approach by letting each segment declare its own link,
-joint, strain basis, and quadrature resolution. For ordinary use, construct from
+joint, strain parameterization, and quadrature resolution. For ordinary use, construct from
 segment specs with `GVS.from_segments(...)`. The factory splits those specs into
 `GVSStructure`, which stores only static choices, and `GVSParams`, which stores
-all dynamic numeric arrays. The explicit `GVS(params=..., structure=...)`
+dynamic parameters under `segments[i].joint`, `segments[i].link`, and
+`segments[i].strain_parameterization`. The explicit `GVS(params=..., structure=...)`
 constructor remains available for advanced optimization and
 system-identification workflows.
 
@@ -27,7 +28,7 @@ from soromox.systems import (
     JointSpec,
     LinearProfile,
     LinkSpec,
-    StrainBasisSpec,
+    FixedBasisStrainParameterization,
 )
 
 segment = GVSSegment(
@@ -46,10 +47,10 @@ segment = GVSSegment(
         stiffness=jnp.array([[0.3]]),
         damping=jnp.array([[0.02]]),
     ),
-    basis=StrainBasisSpec(
-        type="legendre",
-        strain_selector=("kappa_y", "sigma_x"),
-        basis_order=1,
+    strain_parameterization=FixedBasisStrainParameterization(
+        family="legendre",
+        components=("kappa_y", "sigma_x"),
+        order=1,
     ),
     num_gauss_points=5,
 )
@@ -71,9 +72,17 @@ constructing a robot, use `GVS.params_from_segments(...)`.
 ## Segment Specs
 
 - `LinkSpec`: shared construction input for link geometry, reference strain, material properties or explicit generalized matrices, and length.
-- `JointSpec`: shared construction input for joint type, kinematic choices, stiffness, and damping. Matrices are copied into `GVSParams.joint`.
-- `StrainBasisSpec`: GVS-specific basis family, active strain components, and basis orders.
-- `GVSSegment`: combines one link, one preceding joint, one strain basis, and `num_gauss_points`.
+- `JointSpec`: shared construction input for joint type, kinematic choices, stiffness, and damping. Matrices belong to `params.segments[i].joint`.
+- `FixedBasisStrainParameterization`: fixed basis family, ordered components, and orders.
+- `SigmoidStrainParameterization`: configuration-dependent amplitude, slope, and center.
+- `GaussianPulseStrainParameterization`: configuration-dependent amplitude, width, and center.
+- `SumStrainParameterization`: composition of parameterizations; its strain Jacobian depends on configuration when any child has configuration-dependent shape coordinates.
+- `GVSSegment`: combines one link, one preceding joint, one strain parameterization, and `num_gauss_points`; arguments are keyword-only.
+
+The sigmoid and pulse names specify their spatial shape. Their slope/width and
+center are entries of `q`, so the basis changes with configuration. In contrast,
+`FixedBasisStrainParameterization(family="gaussian")` has fixed centers and widths;
+only its expansion coefficients belong to `q`.
 
 ## Basis And Joint Names
 
@@ -81,43 +90,93 @@ Basis names are lower-case strings: `monomial`, `legendre`, `chebyshev`, `fourie
 
 Joint names are lower-case strings: `fixed`, `revolute`, `prismatic`, `helical`, `cylindrical`, `planar`, `spherical`, and `free`.
 
-Active strain components can be passed either as a six-entry mask or as names: `kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, and `sigma_z`.
+`FixedBasisStrainParameterization.components` takes ordered names: `kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, and `sigma_z`.
 
 ## Runtime Arrays
 
-After construction, GVS exposes canonical runtime arrays:
+GVS prepares runtime arrays from the canonical segment parameters:
 
 - `segment_lengths`, `segment_end_positions`
 - `num_gauss_points`, `num_integration_points`
 - `integration_points`, `integration_weights`
 - `dofs_per_segment`, `num_internal_dofs`, `num_padded_dofs`, `active_dof_map`
-- `B_joint`, `B_Xs`, `B_Z1`, `B_Z2`
+- `B_joint`; cached `B_Xs`, `B_Z1`, `B_Z2` apply to fixed-basis models
 - `xi_ref_joint`, `xi_ref_Xs`, `xi_ref_Z1`, `xi_ref_Z2`
 - per-quadrature `mass_matrices`
-- canonical `params.link.stiffness`, `params.link.damping`
-- canonical `params.joint.stiffness`, `params.joint.damping`
+- physical materials under `params.segments[i].link.material`, or constant generalized matrices for fixed-basis links
+- canonical `params.segments[i].joint.stiffness` and `.damping`
 
 ## Immutable updates
 
 ```python
-robot = robot.update_link_params(
-    stiffness=1.1 * robot.params.link.stiffness,
-    damping=0.9 * robot.params.link.damping,
+segment_params = robot.params.segments[0]
+replacement = segment_params.replace(
+    link=segment_params.link.replace(density=1.05 * segment_params.link.density),
+    joint=segment_params.joint.replace(damping=1.2 * segment_params.joint.damping),
 )
-robot = robot.update_joint_params(
-    damping=1.2 * robot.params.joint.damping,
-)
-
-replacement = robot.params.replace(
-    link=robot.params.link.replace(
-        density=1.05 * robot.params.link.density,
-    ),
-    joint=robot.params.joint.replace(
-        stiffness=1.1 * robot.params.joint.stiffness,
-    ),
-)
-robot = robot.with_params(replacement)
+robot = robot.with_params(robot.params.replace(
+    segments=(replacement, *robot.params.segments[1:]),
+))
 ```
+
+## Configuration-dependent strain and materials
+
+A parameterization evaluates a six-component strain increment
+`increment(s_normalized, q_link)`; the link reference strain is added by GVS.
+Here `s_normalized` is the local backbone coordinate divided by link length.
+`coordinate_names` gives the order of link coordinates. Each segment contributes
+joint coordinates followed by link coordinates; fixed-basis components and
+`SumStrainParameterization` children retain their supplied order.
+
+For a configuration-dependent link, supply a physical material:
+
+```python
+from soromox.systems import IsotropicMaterial, SigmoidStrainParameterization
+
+segment = GVSSegment(
+    joint=JointSpec.fixed(),
+    link=LinkSpec.circular(
+        length=0.3, radius=0.02, density=1000.0,
+        reference_strain=[0, 0, 0, 1, 0, 0],
+        material=IsotropicMaterial(young_modulus=2000.0, shear_modulus=1000.0),
+    ),
+    strain_parameterization=SigmoidStrainParameterization(
+        components=("kappa_y", "kappa_z"),
+    ),
+    num_gauss_points=9,
+)
+```
+
+Update physical properties through `params.segments[i].link.material` and call
+`with_params(...)`. `SectionalLinearMaterial` accepts dense sectional stiffness
+and damping. Fixed-basis links can instead own constant generalized
+`stiffness` and `damping` matrices, which can be updated directly. Bulk
+`update_link_params(...)` and `update_joint_params(...)` take one value per
+segment; matrices use active coordinates without padding.
+
+`CoordinateImpedance` is optional for an additional coordinate spring or damper,
+including a nonzero rest configuration or coupling across segments. Its forces
+add to the material response; passing the existing stiffness again would
+count it twice. See [coordinate forces](../../actuation/generalized-coordinate.md).
+
+## Backends and derivatives
+
+Built-in parameterizations and their sums support JAX and native Warp. JAX also
+supports custom `StrainParameterization` subclasses; Warp requires a native
+implementation. Configuration-dependent straight-span relative kinematics uses
+JAX. Fixed-basis execution caches its basis samples and material projections.
+
+Ordinary built-in dynamics uses analytical strain-motion formulas. JAX
+transformations use autodiff by default; enable `custom_jvp_mode(True)` before
+tracing to select the analytical derivative rules. See
+[Differentiation](../../../user-guide/differentiation.md) and the
+[native Warp API](../../execution/warp/gvs.md) for directional and recorded derivatives.
+
+`inertia_solver="auto"` uses spatial elimination for JAX CPU forward dynamics
+and a dense solve on GPU or with explicit Warp. The explicit `"spatial"` and
+`"dense"` choices both support analytical derivatives.
+[JAX inertia assembly](../../execution/configuration.md) controls dense
+inertial-term queries independently of this solve.
 
 ## When To Use GVS vs PCS
 
@@ -151,12 +210,6 @@ robot = robot.with_params(replacement)
       heading_level: 3
 
 ::: soromox.systems.components.joints.JointSpec
-    options:
-      show_root_heading: true
-      show_source: false
-      heading_level: 3
-
-::: soromox.systems.gvs.specs.StrainBasisSpec
     options:
       show_root_heading: true
       show_source: false

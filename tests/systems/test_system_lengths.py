@@ -20,6 +20,7 @@ from soromox.systems import (
     GVS,
     PCS,
     ArticulatedSoftRobot,
+    FixedBasisStrainParameterization,
     GVSSegment,
     ISupport,
     ISupportParams,
@@ -32,7 +33,6 @@ from soromox.systems import (
     PlanarHSAParams,
     PlanarHSAStructure,
     PlanarPCS,
-    StrainBasisSpec,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -111,10 +111,17 @@ def _segments():
                 reference_strain=[0, 0, 0, 1, 0, 0],
             ),
             joint=JointSpec(type="fixed"),
-            basis=StrainBasisSpec(
-                type="monomial",
-                strain_selector=[1, 1, 1, 1, 1, 1],
-                basis_order=[0, 0, 0, 0, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="monomial",
+                components=(
+                    "kappa_x",
+                    "kappa_y",
+                    "kappa_z",
+                    "sigma_x",
+                    "sigma_y",
+                    "sigma_z",
+                ),
+                order=0,
             ),
             num_gauss_points=5,
         )

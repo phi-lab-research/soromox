@@ -55,6 +55,7 @@ import matplotlib.pyplot as plt
 
 from soromox.systems import SystemState
 from tools.benchmarks._benchmark_common import (
+    GVS_STRAIN_SYSTEMS,
     add_backend_arg,
     add_gauss_point_args,
     add_integration_args,
@@ -715,7 +716,7 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
         ),
     )
 
-    return {
+    registry = {
         "pendulum": SystemBenchmark(
             factory=shared["pendulum"].factory,
             size_label=shared["pendulum"].size_label,
@@ -761,6 +762,19 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
             supports_backend=shared["gvs"].supports_backend,
         ),
     }
+    for name in GVS_STRAIN_SYSTEMS:
+        cfg = shared[name]
+        registry[name] = SystemBenchmark(
+            factory=cfg.factory,
+            size_label=cfg.size_label,
+            build_context=cfg.build_context,
+            cases=gvs_cases,
+            gauss_factory=cfg.gauss_factory,
+            default_gauss_points=cfg.default_gauss_points,
+            min_gauss_points=cfg.min_gauss_points,
+            supports_backend=cfg.supports_backend,
+        )
+    return registry
 
 
 def _plot_results(

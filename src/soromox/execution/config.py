@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 DEFAULT_PLANAR_PCS_BLOCK_DIM = 128
 DEFAULT_PCS_BLOCK_DIM = 192
@@ -74,16 +75,22 @@ class PCSBackendParams:
 
 @dataclass(frozen=True)
 class GVSBackendParams:
-    """Tune execution of the optional GVS Warp kernels.
+    """Configure GVS inertia assembly and native Warp launches.
 
     Attributes:
+        jax_inertia_assembly: ``"auto"``, ``"recursive"``, or ``"projection"``.
+            Projection contracts body Jacobians with inertia actions; recursive
+            assembly accumulates subtree wrenches. Auto uses projection on CUDA
+            and recursive assembly elsewhere, independently of model size and
+            strain family. This controls JAX assembly only.
         warp_block_dim: CUDA threads per persistent dynamics and body-state
             recurrence block. It must be a multiple of 32 between 32 and 1024.
-            Defaults round the mass and two force columns up to a multiple of
-            64 threads, bounded between 64 and 320.
+            This object defaults to 64. When backend parameters are omitted,
+            GVS selects a model-sized value between 64 and 320.
     """
 
-    warp_block_dim: int
+    warp_block_dim: int = DEFAULT_GVS_BLOCK_DIM
+    jax_inertia_assembly: Literal["auto", "recursive", "projection"] = "auto"
 
     def __post_init__(self) -> None:
         """Validate the immutable launch configuration.
@@ -94,10 +101,14 @@ class GVSBackendParams:
         Raises:
             TypeError: If :attr:`warp_block_dim` is not an integer.
             ValueError: If :attr:`warp_block_dim` is not a supported CUDA block
-                dimension.
+                dimension or the inertia-assembly choice is unknown.
         """
 
         _validate_warp_block_dim(self.warp_block_dim)
+        if self.jax_inertia_assembly not in ("auto", "recursive", "projection"):
+            raise ValueError(
+                "jax_inertia_assembly must be 'auto', 'recursive', or 'projection'."
+            )
 
 
 def default_gvs_block_dim(num_dofs: int) -> int:

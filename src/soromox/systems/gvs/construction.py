@@ -5,28 +5,27 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import equinox as eqx
+import numpy as np
 from jax import Array, vmap
 from jax import numpy as jnp
 
 from soromox.systems.components import (
     ContinuumLinkParams,
     CrossSectionParams,
+    IsotropicMaterial,
     JointParams,
     section_properties,
 )
-from soromox.systems.components.cross_sections import (
-    evaluate_section_dimensions,
-)
-from soromox.systems.gvs.params import GVSParams
-from soromox.systems.gvs.primitives import Basis, Joint
+from soromox.systems.gvs.params import GVSParams, _PackedGVSParams
+from soromox.systems.gvs.primitives import Joint
 from soromox.systems.gvs.specs import GVSSegment
-from soromox.systems.gvs.strain_bases import (
-    B_IMQ,
-    B_Chebychev,
-    B_Fourier,
-    B_Gaussian,
-    B_LegendrePolynomial,
-    B_Monomial,
+from soromox.systems.gvs.strain_parameterization._layout import (
+    coordinate_order,
+    parameterization_layout,
+)
+from soromox.systems.gvs.strain_parameterization.fixed_basis import (
+    _BASIS_FUNCTIONS,
+    FixedBasisStrainParameterization,
 )
 from soromox.systems.gvs.structures import (
     GVSJointStructure,
@@ -37,35 +36,44 @@ from soromox.systems.gvs.structures import (
 )
 from soromox.utils.integration import gauss_quadrature
 
+from ._material import section_dimensions_at_points
+
 __all__ = [
     "material_operators_from_params",
     "params_and_structure_from_segments",
     "project_sectional_matrices",
 ]
 
-_BASIS_FUNCTIONS = {
-    "monomial": B_Monomial,
-    "legendre": B_LegendrePolynomial,
-    "chebyshev": B_Chebychev,
-    "fourier": B_Fourier,
-    "gaussian": B_Gaussian,
-    "imq": B_IMQ,
-}
-
 
 def _link_dof(segment: GVSSegmentStructure) -> int:
-    return int(
-        Basis.DOF_BRANCHES[Basis.BASISTYPE_MAP[segment.basis.type]](
-            (
-                jnp.asarray(segment.basis.strain_selector),
-                jnp.asarray(segment.basis.basis_order),
-            )
-        )
-    )
+    """Number of active strain coordinates for this segment.
+
+    Args:
+        segment: Segment index or resolved segment parameters for this operation.
+
+    Returns:
+        Number of active strain coordinates for this segment.
+    """
+    return segment.link_dof
 
 
-def _resolve_structure(params: GVSParams, structure: GVSStructure) -> GVSStructure:
-    """Return a fully resolved GVS structure compatible with ``params``."""
+def _resolve_structure(
+    params: GVSParams | _PackedGVSParams, structure: GVSStructure
+) -> GVSStructure:
+    """Return a fully resolved GVS structure compatible with ``params``.
+
+    Args:
+        params: Typed physical parameters with the existing coordinate and segment
+            layout.
+        structure: Static model structure against which the parameters are resolved or
+            validated.
+
+    Returns:
+        Resolved static GVS structure with explicit padding sizes.
+    """
+    if isinstance(params, GVSParams):
+        params.validate_for_update_against_structure(structure)
+        params = params._pack(structure)
     params.validate_for_update_against_structure(structure)
     max_dof = (
         int(params.link.stiffness.shape[-1])
@@ -87,7 +95,7 @@ def _resolve_structure(params: GVSParams, structure: GVSStructure) -> GVSStructu
 
 @eqx.filter_jit
 def _strain_basis_at_points(
-    basis: GVSStrainBasisStructure, points: Array, max_dof: int
+    basis: GVSStrainBasisStructure | None, points: Array, max_dof: int
 ) -> Array:
     """Evaluate a strain-basis specification at normalized material coordinates.
 
@@ -102,24 +110,12 @@ def _strain_basis_at_points(
         Basis matrices of shape ``(point_count, 6, max_dof)``. Coordinates
         remain dynamic, so transformed calls can differentiate them.
     """
+    if basis is None:
+        return jnp.zeros((points.size, 6, max_dof), dtype=points.dtype)
     function = _BASIS_FUNCTIONS[basis.type]
     selector = jnp.asarray(basis.strain_selector)
     order = jnp.asarray(basis.basis_order)
     return vmap(lambda point: function(point, selector, order, max_dof))(points)
-
-
-def section_dimensions_at_points(
-    coefficients: Array, structure: GVSLinkStructure, points: Array
-) -> tuple[Array, Array | None]:
-    """Evaluate outer and optional cavity dimensions from a GVS link layout."""
-    return evaluate_section_dimensions(
-        structure.cross_section_geometry,
-        coefficients,
-        structure.cross_section_profile_types,
-        structure.cross_section_profile_parameter_counts,
-        points,
-        hollow=structure.hollow,
-    )
 
 
 def section_properties_at_points(
@@ -131,7 +127,7 @@ def section_properties_at_points(
 
 
 def project_sectional_matrices(
-    params: GVSParams,
+    params: GVSParams | _PackedGVSParams,
     structure: GVSStructure,
     sectional_matrix: Callable[[int, Array], Array],
 ) -> Array:
@@ -148,7 +144,14 @@ def project_sectional_matrices(
         GVS's Gauss rule and rotational length scaling. Numeric inputs may
         be JAX tracers.
     """
+    if isinstance(params, GVSParams):
+        params.validate_for_update_against_structure(structure)
+        params = params._pack(structure)
     params.validate_for_update_against_structure(structure)
+    if any(segment.basis is None for segment in structure.segments):
+        raise NotImplementedError(
+            "Fixed material projections require FixedBasisStrainParameterization; use elastic_force_derivative_q(q)."
+        )
     matrices = []
     max_dof = params.link.stiffness.shape[-1]
     for index, segment in enumerate(structure.segments):
@@ -167,7 +170,10 @@ def project_sectional_matrices(
 
 
 def material_operators_from_params(
-    params: GVSParams, structure: GVSStructure, *, poisson_ratios: Array | None = None
+    params: GVSParams | _PackedGVSParams,
+    structure: GVSStructure,
+    *,
+    poisson_ratios: Array | None = None,
 ) -> tuple[Array, Array, Array]:
     """Build unit-response material operators for all GVS links.
 
@@ -197,6 +203,39 @@ def material_operators_from_params(
             coefficients, unsupported cross-section data, invalid quadrature
             configuration, or invalid Poisson ratios for Cowper shear.
     """
+    if any(segment.basis is None for segment in structure.segments):
+        raise NotImplementedError(
+            "Fixed material projections require FixedBasisStrainParameterization; use elastic_force_derivative_q(q)."
+        )
+    return _prepare_material_operators(params, structure, poisson_ratios=poisson_ratios)
+
+
+def _prepare_material_operators(
+    params: GVSParams | _PackedGVSParams,
+    structure: GVSStructure,
+    *,
+    poisson_ratios: Array | None = None,
+) -> tuple[Array, Array, Array]:
+    """Prepare linear operators and zero placeholders for general kinematics.
+
+    General fields have no constant material projection. Their placeholder
+    matrices must never be consumed by mechanics; public mechanics entry points
+    reject those models until configuration-dependent projection is available.
+
+    Args:
+        params: Typed physical parameters with the existing coordinate and segment
+            layout.
+        structure: Static model structure against which the parameters are resolved or
+            validated.
+        poisson_ratios: Optional per-link Poisson ratios used by constitutive shear
+            corrections.
+
+    Returns:
+        Prepared Young, shear, and damping unit-response matrices per link.
+    """
+    if isinstance(params, GVSParams):
+        params.validate_for_update_against_structure(structure)
+        params = params._pack(structure)
     params.validate_for_update_against_structure(structure)
     max_dof = (
         int(params.link.stiffness.shape[-1])
@@ -223,6 +262,8 @@ def material_operators_from_params(
             if poisson_ratios is None
             else poisson_ratios[index],
         )
+        if segment.basis is not None
+        else (jnp.zeros((max_dof, max_dof), dtype=params.link.length.dtype),) * 3
         for index, segment in enumerate(structure.segments)
     ]
     return tuple(jnp.stack(values) for values in zip(*operators, strict=True))
@@ -343,20 +384,19 @@ def params_and_structure_from_segments(
                 plane=segment.joint.plane,
                 pitch=float(segment.joint.pitch),
             ),
-            basis=GVSStrainBasisStructure(
-                type=segment.basis.type,
-                strain_selector=tuple(
-                    int(value)
-                    for value in jnp.asarray(segment.basis.strain_selector)
-                    .reshape(-1)
-                    .tolist()
-                ),
-                basis_order=tuple(
-                    int(value)
-                    for value in jnp.asarray(segment.basis.basis_order)
-                    .reshape(-1)
-                    .tolist()
-                ),
+            basis=(
+                GVSStrainBasisStructure(
+                    type=segment.strain_parameterization.family,
+                    strain_selector=segment.strain_parameterization.strain_selector,
+                    basis_order=segment.strain_parameterization.basis_order,
+                )
+                if type(segment.strain_parameterization)
+                is FixedBasisStrainParameterization
+                else None
+            ),
+            num_link_coordinates=segment.strain_parameterization.num_coordinates,
+            parameterization_layout=parameterization_layout(
+                segment.strain_parameterization
             ),
             num_gauss_points=int(segment.num_gauss_points),
         )
@@ -418,7 +458,7 @@ def params_and_structure_from_segments(
                 "joint damping",
             )
         )
-    params = GVSParams(
+    params = _PackedGVSParams(
         gravity=gravity,
         link=ContinuumLinkParams(
             length=jnp.asarray([segment.link.length for segment in input_segments]),
@@ -453,14 +493,16 @@ def params_and_structure_from_segments(
                 )
             nu = 0.0  # Unused when both matrices are explicit or damping is disabled.
         poisson_ratios.append(nu)
-    young_operator, shear_operator, damping_operator = material_operators_from_params(
+    young_operator, shear_operator, damping_operator = _prepare_material_operators(
         params, structure, poisson_ratios=jnp.asarray(poisson_ratios)
     )
     link_stiffness = []
     link_damping = []
     for index, segment in enumerate(input_segments):
         link_dof = link_dofs[index]
-        if segment.link.stiffness is None:
+        if segment.link.material is not None:
+            stiffness = jnp.zeros((layout_max_dof, layout_max_dof))
+        elif segment.link.stiffness is None:
             stiffness = (
                 segment.link.young_modulus * young_operator[index]
                 + segment.link._resolved_shear_modulus() * shear_operator[index]
@@ -479,6 +521,16 @@ def params_and_structure_from_segments(
             )
         else:
             damping = jnp.zeros_like(damping_operator[index])
+        # Explicit matrices use the public component order; kernels use canonical rows.
+        inverse = jnp.asarray(
+            np.argsort(coordinate_order(segment.strain_parameterization)),
+            dtype=jnp.int32,
+        )
+        permutation = jnp.concatenate([inverse, jnp.arange(link_dof, layout_max_dof)])
+        if segment.link.stiffness is not None:
+            stiffness = stiffness[permutation[:, None], permutation[None, :]]
+        if segment.link.damping is not None:
+            damping = damping[permutation[:, None], permutation[None, :]]
         link_stiffness.append(stiffness)
         link_damping.append(damping)
     params = params.replace(
@@ -487,4 +539,37 @@ def params_and_structure_from_segments(
         )
     )
     params.validate_against_structure(structure)
-    return params, structure
+    grouped = GVSParams._unpack(
+        params,
+        tuple(segment.strain_parameterization for segment in input_segments),
+        tuple(joint_dofs),
+        tuple(
+            len(segment.link.cross_section_coefficients) for segment in input_segments
+        ),
+    )
+    canonical = []
+    for source, segment in zip(input_segments, grouped.segments, strict=True):
+        material = source.link.material
+        if (
+            material is None
+            and type(source.strain_parameterization)
+            is not FixedBasisStrainParameterization
+        ):
+            if source.link.stiffness is not None or source.link.damping is not None:
+                raise ValueError(
+                    "General strain requires a material; move generalized matrices to coordinate-space passive elements."
+                )
+            material = IsotropicMaterial(
+                young_modulus=source.link.young_modulus,
+                shear_modulus=source.link.shear_modulus,
+                poisson_ratio=source.link.poisson_ratio,
+                material_damping_coefficient=source.link.material_damping_coefficient,
+            )
+        if material is not None:
+            segment = segment.replace(
+                link=segment.link.replace(
+                    material=material, stiffness=None, damping=None
+                )
+            )
+        canonical.append(segment)
+    return grouped.replace(segments=tuple(canonical)), structure

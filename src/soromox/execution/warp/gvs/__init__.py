@@ -1,10 +1,14 @@
 """Public Warp-native GVS kinematics and dynamics building blocks.
 
-The kernels and launch functions in this module operate entirely on
+The allocation-free kernels and launch functions in this module operate entirely on
 ``warp.array`` objects. They do not require JAX and do not allocate output
 buffers, making them suitable for external CUDA-graph-capturable integrators
 such as a Newton solver. Callers own the buffers and must preserve the shapes,
 dtypes, coordinate maps, and launch ordering described by each function.
+
+``DifferentiableGVSDynamics`` and ``DifferentiableGVSThreadlike`` are optional
+allocating evaluators for ``wp.Tape``. They retain fresh intermediate values for
+native Warp reverse-mode differentiation; they are not capture-ready launchers.
 
 Soromox system users should normally call :meth:`GVS.dynamics_terms
 <soromox.systems.GVS.dynamics_terms>` or :meth:`GVS.forward_dynamics
@@ -19,6 +23,22 @@ from importlib import import_module
 from typing import Any
 
 __all__ = [
+    "launch_parameterized_gvs_kinematics",
+    "launch_parameterized_cell_terms",
+    "homogeneous_parameterized_cell_terms_kernel",
+    "GVSStrainData",
+    "PreparedGVSParameters",
+    "GVSDesignParameters",
+    "GVSDesignParametersBatch",
+    "GVSMaterialOperands",
+    "DifferentiableGVSMaterial",
+    "execute_material_response",
+    "GVSStrainOperands",
+    "native_strain_data",
+    "DifferentiableGVSDynamics",
+    "DifferentiableGVSDynamicsBatch",
+    "DifferentiableGVSThreadlike",
+    "DifferentiableGVSThreadlikeBatch",
     "GVSChainData",
     "GVSCooperativeNodeVJPData",
     "GVSFloatingChainData",
@@ -93,6 +113,22 @@ __all__ = [
 ]
 
 _PUBLIC_MODULES = {
+    "GVSStrainData": "strain_parameterization",
+    "homogeneous_parameterized_cell_terms_kernel": "cell",
+    "launch_parameterized_cell_terms": "cell",
+    "launch_parameterized_gvs_kinematics": "kinematics",
+    "PreparedGVSParameters": "parameters",
+    "GVSDesignParameters": "parameters",
+    "GVSDesignParametersBatch": "parameters",
+    "GVSMaterialOperands": "material",
+    "DifferentiableGVSMaterial": "material",
+    "execute_material_response": "material",
+    "GVSStrainOperands": "operands",
+    "native_strain_data": "strain_parameterization",
+    "DifferentiableGVSDynamics": "recorded",
+    "DifferentiableGVSDynamicsBatch": "recorded",
+    "DifferentiableGVSThreadlike": "recorded",
+    "DifferentiableGVSThreadlikeBatch": "recorded",
     "GVSChainData": "chain",
     "GVSCooperativeNodeVJPData": "directional_kinematics",
     "GVSFloatingChainData": "floating_chain",

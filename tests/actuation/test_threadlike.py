@@ -30,12 +30,12 @@ from soromox.rendering import MatplotlibRenderer, actuator_visual_layers
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
-    StrainBasisSpec,
 )
 from soromox.systems.pcs import PlanarPCSStructure
 
@@ -90,10 +90,10 @@ def _gvs(*, actuators=None, passive_elements=()):
             reference_strain=[0, 0, 0, 1, 0, 0],
         ),
         joint=JointSpec(type="fixed"),
-        basis=StrainBasisSpec(
-            type="monomial",
-            strain_selector=[1, 1, 1, 1, 0, 0],
-            basis_order=[0, 0, 0, 0, 0, 0],
+        strain_parameterization=FixedBasisStrainParameterization(
+            family="monomial",
+            components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"),
+            order=0,
         ),
         num_gauss_points=5,
     )
@@ -837,10 +837,12 @@ def test_actuator_nested_update_and_topology_rejection():
     with pytest.raises(ValueError, match="topology"):
         params.transmission.routing.replace(end_segment_index=(1,))
 
-    body_updated = robot.update_link_params(stiffness=2.0 * robot.params.link.stiffness)
-    assert_allclose(
-        body_updated.params.link.stiffness, 2.0 * robot.params.link.stiffness
+    body_updated = robot.update_link_params(
+        stiffness=tuple(
+            2.0 * segment.link.stiffness for segment in robot.params.segments
+        )
     )
+    assert_allclose(body_updated.stiffness_matrix(), 2.0 * robot.stiffness_matrix())
     assert_allclose(
         body_updated.actuators[0].params.transmission.routing.intercept,
         robot.actuators[0].params.transmission.routing.intercept,

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import warp as wp
 
-from soromox.execution.warp.common.se3 import Vec6d
+from soromox.execution.warp.common.se3 import Vec6d, _ad_action
 from soromox.execution.warp.common.spatial_inertia import _mass_vector_action
 from soromox.execution.warp.common.storage import _vector_value
 
@@ -360,3 +360,80 @@ def _column_vector(values: wp.array2d[wp.float64], row: int, column: int) -> Vec
     for k in range(6):
         result[k] = values[row + k, column]
     return result
+
+
+@wp.func
+def momentum_wrench(velocity: Vec6d, momentum: Vec6d) -> Vec6d:
+    """Compute the convective wrench from body velocity and momentum.
+
+    Args:
+        velocity: Six-vector of body angular and linear velocity.
+        momentum: Six-vector of angular and linear momentum in the same frame.
+
+    Returns:
+        result (Vec6d): Moment/force six-vector representing the spatial velocity cross-dual
+            action.
+    """
+    omega = wp.vec3d(velocity[0], velocity[1], velocity[2])
+    linear = wp.vec3d(velocity[3], velocity[4], velocity[5])
+    angular_momentum = wp.vec3d(momentum[0], momentum[1], momentum[2])
+    linear_momentum = wp.vec3d(momentum[3], momentum[4], momentum[5])
+    moment = wp.cross(omega, angular_momentum) + wp.cross(linear, linear_momentum)
+    force = wp.cross(omega, linear_momentum)
+    return Vec6d(moment[0], moment[1], moment[2], force[0], force[1], force[2])
+
+
+@wp.func
+def transport_joint_bias(
+    adjoint: wp.array2d[wp.float64],
+    adjoint_dot: wp.array2d[wp.float64],
+    base: int,
+    bias: Vec6d,
+    tangent_dot: Vec6d,
+    velocity: Vec6d,
+) -> Vec6d:
+    """Transport convective acceleration through a joint.
+
+    Args:
+        adjoint: Stacked 6-by-6 motion adjoints.
+        adjoint_dot: Stacked time derivatives of the motion adjoints.
+        base: First row of the selected 6-by-6 block.
+        bias: Parent body convective-acceleration six-vector.
+        tangent_dot: Relative tangent-derivative action on generalized velocity.
+        velocity: Parent body spatial velocity in angular-linear order.
+
+    Returns:
+        result (Vec6d): Child body convective-acceleration six-vector including the adjoint-
+            rate term.
+    """
+    return _motion_action(adjoint, base, bias + tangent_dot) + _motion_action(
+        adjoint_dot, base, velocity
+    )
+
+
+@wp.func
+def transport_cell_bias(
+    adjoint: wp.array2d[wp.float64],
+    base: int,
+    bias: Vec6d,
+    tangent_dot: Vec6d,
+    step_velocity: Vec6d,
+    transported_velocity: Vec6d,
+) -> Vec6d:
+    """Transport convective acceleration through a Magnus cell.
+
+    Args:
+        adjoint: Stacked 6-by-6 motion adjoints.
+        base: First row of the selected 6-by-6 block.
+        bias: Parent body convective-acceleration six-vector.
+        tangent_dot: Relative tangent-derivative action on generalized velocity.
+        step_velocity: Cell step velocity expressed in the child frame.
+        transported_velocity: Parent velocity transported into the child frame.
+
+    Returns:
+        result (Vec6d): Child body convective-acceleration six-vector including the moving-
+            frame correction.
+    """
+    return _motion_action(adjoint, base, bias + tangent_dot) - _ad_action(
+        step_velocity, transported_velocity
+    )

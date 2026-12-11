@@ -14,17 +14,42 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
+- Configuration-dependent GVS strain parameterizations (`SigmoidStrainParameterization`,
+  `GaussianPulseStrainParameterization`, and `SumStrainParameterization`) with
+  JAX mechanics and analytical derivatives, native Warp sampling and directional products, and native
+  recorded differentiation. Physical sectional materials and
+  `CoordinateImpedance` support material and coordinate-space forces.
+
 ### Changed
 
 ### Performance
+
+- Fixed-basis JAX GPU forward dynamics is 7.1× faster than the PR base for
+  32 segments; sigmoid forward dynamics takes about 3% longer than fixed Legendre
+  at that size (FP64, 9 Gauss points, RTX 5090). See [PR #280](https://github.com/phi-lab-research/soromox/pull/280)
+  for the full CPU/GPU comparison and timing variability.
 
 ### Deprecated
 
 ### Breaking changes
 
+- GVS parameters are grouped under `params.segments[i]`, with unpadded
+  joint, link, and strain-parameterization leaves. Replace `StrainBasisSpec` and
+  `GVSSegment(basis=...)` with `FixedBasisStrainParameterization` and the required
+  `strain_parameterization=` keyword. Migrate parameter/optimizer trees and
+  batched `params.link`/`params.joint` accesses to segment leaves. Bulk link/joint
+  updates take active matrices per segment. See the [GVS guide](../api/systems/gvs/gvs.md).
+
 ### Fixed
 
+- GVS fixed-basis pose derivatives at cell endpoints use the interior one-sided
+  abscissa derivative. Polynomial pose queries also support reverse and higher
+  abscissa derivatives through the basis-derivative kernels.
+
 ### Documentation
+
+- Documented independent GVS correctness references, physical and trajectory
+  checks, and explicit native CPU/CUDA gradient validation in the shared tests.
 
 ### Contributors
 

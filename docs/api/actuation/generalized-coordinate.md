@@ -186,3 +186,40 @@ robot = robot.update_passive_element_params(0, stiffness=new_stiffness)
 Numeric values can be replaced immutably. Changing the transmission type,
 channel count, or routing-matrix shape changes structural topology and requires
 reconstructing the component and robot.
+
+## Passive coordinate springs and dampers
+
+`CoordinateImpedance` optionally adds a spring and damper to selected internal
+coordinates through `passive_elements=(impedance,)`. Its force and energy are
+added to the robot's existing response. It is useful for an additional coordinate
+spring, a nonzero rest configuration, or coupling across segments:
+
+```python
+from soromox.actuation import CoordinateImpedance
+
+impedance = CoordinateImpedance(
+    coordinate_indices=(0, 1),
+    stiffness=jnp.diag(jnp.array([0.2, 0.3])),
+    damping=0.01 * jnp.eye(2),
+    rest_configuration=jnp.zeros(2),
+)
+```
+
+Its resisting effort is `K @ (q_selected - q_rest) + D @ qd_selected`.
+Indices exclude floating-base coordinates. Matrix units follow the selected
+coordinates. Use `LinkSpec(material=...)` for physical rod elasticity and
+`ThreadlikeImpedance` for passive tendons whose extension follows routed path
+length.
+
+To replace an existing generalized stiffness/damping matrix on a fixed-basis GVS
+link configured without `material`, update that link's `stiffness`/`damping`
+parameters directly and rebuild with `with_params(...)`. To change physical
+material stiffness, update `link.material`. Neither update requires
+`CoordinateImpedance`; attaching the existing stiffness again would double-count
+its contribution. See the [GVS guide](../systems/gvs/gvs.md#configuration-dependent-strain-and-materials).
+
+::: soromox.actuation.coordinate_impedance
+    options:
+      show_root_heading: false
+      show_source: false
+      heading_level: 3

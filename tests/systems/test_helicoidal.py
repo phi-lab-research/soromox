@@ -10,13 +10,13 @@ from scipy.integrate import quad
 
 from soromox.actuation import ThreadlikeActuator, ThreadlikeRouting
 from soromox.systems import (
+    FixedBasisStrainParameterization,
     GVSParams,
     GVSSegment,
     Helicoidal,
     HelicoidalBackboneParams,
     JointSpec,
     LinkSpec,
-    StrainBasisSpec,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -34,8 +34,20 @@ def segment(length=0.2, active=(1, 1, 1, 1, 1, 1), order=(0,) * 6, gauss=8):
             damping=jnp.zeros((dof, dof)),
         ),
         joint=JointSpec(type="fixed"),
-        basis=StrainBasisSpec(
-            type="legendre", strain_selector=active, basis_order=order
+        strain_parameterization=FixedBasisStrainParameterization(
+            family="legendre",
+            components=tuple(
+                component
+                for component, active in zip(
+                    ("kappa_x", "kappa_y", "kappa_z", "sigma_x", "sigma_y", "sigma_z"),
+                    active,
+                    strict=True,
+                )
+                if active
+            ),
+            order=tuple(
+                value for value, selected in zip(order, active, strict=True) if selected
+            ),
         ),
         num_gauss_points=gauss,
     )
@@ -94,7 +106,7 @@ def test_per_strain_damping_projection(scaled):
     updated = model.with_constitutive_params(
         {0: law().replace(damping_time_constant=tau), 1: law()}
     )
-    expected = np.zeros_like(updated.params.link.damping[0])
+    expected = np.zeros_like(updated.params._pack(updated.structure).link.damping[0])
     base, tip = map(np.asarray, (law().stiffness_base, law().stiffness_tip))
     offset = 0
     for strain, order in enumerate(orders):
@@ -113,9 +125,20 @@ def test_per_strain_damping_projection(scaled):
                     1,
                 )[0]
         offset += order + 1
-    assert_allclose(updated.params.link.damping[0], expected, atol=1e-13, rtol=1e-12)
-    assert_allclose(updated.params.link.stiffness, model.params.link.stiffness)
-    assert_allclose(updated.params.link.damping[1:], model.params.link.damping[1:])
+    assert_allclose(
+        updated.params._pack(updated.structure).link.damping[0],
+        expected,
+        atol=1e-13,
+        rtol=1e-12,
+    )
+    assert_allclose(
+        updated.params._pack(updated.structure).link.stiffness,
+        model.params._pack(model.structure).link.stiffness,
+    )
+    assert_allclose(
+        updated.params._pack(updated.structure).link.damping[1:],
+        model.params._pack(model.structure).link.damping[1:],
+    )
     assert np.linalg.eigvalsh(updated.D_active).min() >= -1e-13
     uniform = model.with_constitutive_params(
         {0: law().replace(damping_time_constant=jnp.full(6, 0.02))}
@@ -179,8 +202,8 @@ def test_higher_order_projection_and_inactive_padding():
                 0.2,
             )[0]
     assert_allclose(model.K, expected, rtol=1e-12, atol=1e-13)
-    assert_allclose(model.params.link.stiffness[1], 0.0)
-    assert_allclose(model.params.link.stiffness[0, 2:], 0.0)
+    assert_allclose(model.params._pack(model.structure).link.stiffness[1], 0.0)
+    assert_allclose(model.params._pack(model.structure).link.stiffness[0, 2:], 0.0)
 
 
 def test_platform_and_distributed_mechanics():
@@ -251,7 +274,7 @@ def test_zero_configuration_batching_and_material_mass_independence():
     assert_allclose(mass[3, 3], 0.2 * 0.2**3 / 3 + 0.04 * 0.2**2, rtol=1e-12)
     assert_allclose(
         model.update_link_params(
-            density=1000 * model.params.link.density
+            density=1000 * model.params._pack(model.structure).link.density
         ).inertia_matrix(q),
         mass,
         atol=1e-12,
@@ -277,8 +300,10 @@ def test_contiguous_tendons_include_transitions_and_massless_gaps():
         actuators=ThreadlikeActuator.tendons(route),
     )
     model = model.update_link_params(
-        sectional_inertia=model.params.link.sectional_inertia.at[1].set(0),
-        tip_inertia=model.params.link.tip_inertia.at[1].set(0),
+        sectional_inertia=model.params._pack(model.structure)
+        .link.sectional_inertia.at[1]
+        .set(0),
+        tip_inertia=model.params._pack(model.structure).link.tip_inertia.at[1].set(0),
     )
     q = jnp.zeros(model.num_coordinates)
     assert_allclose(model.actuators[0].path_lengths(model, q), [0.218], atol=1e-12)
@@ -305,10 +330,19 @@ def test_parameter_updates_and_projection_reuse_compilation():
     model = build()
     q = jnp.array([0.2, -0.4, 0.3, 0.01, -0.01, 0.02])
     changed = model.params.replace(
-        link=model.params.link.replace(
-            length=jnp.array([0.23]),
-            sectional_inertia=1.5 * model.params.link.sectional_inertia,
-            tip_inertia=1.5 * model.params.link.tip_inertia,
+        segments=tuple(
+            segment.replace(
+                link=segment.link.replace(
+                    length=(jnp.array([0.23]))[i],
+                    sectional_inertia=(
+                        1.5 * model.params._pack(model.structure).link.sectional_inertia
+                    )[i],
+                    tip_inertia=(
+                        1.5 * model.params._pack(model.structure).link.tip_inertia
+                    )[i],
+                )
+            )
+            for i, segment in enumerate(model.params.segments)
         )
     )
     traces = []
@@ -418,14 +452,22 @@ def test_endpoint_inputs_and_compliance_conversion_agree():
             for length, k_base, k_tip in zip(lengths, base, tip)
         ]
     )
-    assert_allclose(updated.params.link.stiffness, expected, rtol=1e-12)
     assert_allclose(
-        updated.params.link.damping, tau[:, None, None] * expected, atol=1e-14
+        updated.params._pack(updated.structure).link.stiffness, expected, rtol=1e-12
+    )
+    assert_allclose(
+        updated.params._pack(updated.structure).link.damping,
+        tau[:, None, None] * expected,
+        atol=1e-14,
     )
     stretched = updated.update_link_params(
         length=1.3 * lengths
     ).with_constitutive_params(direct)
-    assert_allclose(stretched.params.link.stiffness, 1.3 * expected, rtol=1e-12)
+    assert_allclose(
+        stretched.params._pack(stretched.structure).link.stiffness,
+        1.3 * expected,
+        rtol=1e-12,
+    )
 
 
 @pytest.mark.parametrize("field", ["stiffness_base", "stiffness_tip"])

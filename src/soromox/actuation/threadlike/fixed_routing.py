@@ -535,7 +535,7 @@ class ThreadlikeRouting(BaseThreadlikeRouting):
         """Integrate path lengths and their configuration derivatives.
 
         Args:
-            robot: Host providing affine-strain quadrature.
+            robot: Host providing strain quadrature or general path derivative actions.
             q: Configuration, shape ``(n,)``.
 
         Returns:
@@ -548,7 +548,8 @@ class ThreadlikeRouting(BaseThreadlikeRouting):
             return None
         samples = quadrature(q)
         if samples is None:
-            return None
+            general = getattr(robot, "_general_path_length_derivatives", None)
+            return None if general is None else general(q, self)
         segments, points, weights, strains, bases = samples
 
         def sample(segment, point, strain, basis):

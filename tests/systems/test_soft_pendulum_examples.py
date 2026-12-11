@@ -95,9 +95,13 @@ def test_explicit_and_material_derived_soft_link_stiffness_modes():
     material_cart = make_soft_cart_pole(material)
     assert_allclose(explicit_cart.K[2:, 2:], explicit.stiffness)
     assert_allclose(material_cart.K[2:, 2:], material.stiffness)
-    assert_allclose(material_cart.params.link.length, explicit_cart.params.link.length)
     assert_allclose(
-        material_cart.params.link.density, explicit_cart.params.link.density
+        material_cart.params._pack(material_cart.structure).link.length,
+        explicit_cart.params._pack(explicit_cart.structure).link.length,
+    )
+    assert_allclose(
+        material_cart.params._pack(material_cart.structure).link.density,
+        explicit_cart.params._pack(explicit_cart.structure).link.density,
     )
     assert_allclose(material_cart.D_active, explicit_cart.D_active)
 
@@ -157,29 +161,38 @@ def test_mass_and_geometry_are_assigned_to_the_intended_links(
     cart = models["cart_pole"]
     pendubot = models["pendubot"]
     furuta = models["furuta"]
-    assert_allclose(r_sip.params.link.length, [sip_config.length])
-    assert_allclose(r_sip.params.link.density, [sip_config.density])
     assert_allclose(
-        cart.params.link.length, [sip_config.cart_body_length, sip_config.length]
+        r_sip.params._pack(r_sip.structure).link.length, [sip_config.length]
     )
     assert_allclose(
-        cart.params.link.density, [sip_config.cart_body_density, sip_config.density]
+        r_sip.params._pack(r_sip.structure).link.density, [sip_config.density]
     )
     assert_allclose(
-        pendubot.params.link.length,
+        cart.params._pack(cart.structure).link.length,
+        [sip_config.cart_body_length, sip_config.length],
+    )
+    assert_allclose(
+        cart.params._pack(cart.structure).link.density,
+        [sip_config.cart_body_density, sip_config.density],
+    )
+    assert_allclose(
+        pendubot.params._pack(pendubot.structure).link.length,
         [paper_config.soft_length / 2.0, paper_config.soft_length / 2.0],
     )
-    assert_allclose(pendubot.params.link.density, paper_config.soft_density)
     assert_allclose(
-        pendubot.params.link.cross_section.coefficients[:, 0],
+        pendubot.params._pack(pendubot.structure).link.density,
+        paper_config.soft_density,
+    )
+    assert_allclose(
+        pendubot.params._pack(pendubot.structure).link.cross_section.coefficients[:, 0],
         paper_config.soft_radius,
     )
     assert_allclose(
-        furuta.params.link.length,
+        furuta.params._pack(furuta.structure).link.length,
         [paper_config.furuta_arm_length, paper_config.soft_length],
     )
     assert_allclose(
-        furuta.params.link.density,
+        furuta.params._pack(furuta.structure).link.density,
         [paper_config.furuta_arm_density, paper_config.soft_density],
     )
 

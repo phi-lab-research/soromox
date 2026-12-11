@@ -18,7 +18,12 @@ from .cross_sections import (
 )
 from .joints import JOINT_DOF, JointParams, JointSpec, JointType, joint_dof
 from .links import ContinuumLinkParams, LinkSpec
-from .materials import IsotropicMaterialParams, shear_modulus_from_poisson_ratio
+from .materials import (
+    IsotropicMaterial,
+    IsotropicMaterialParams,
+    SectionalLinearMaterial,
+    shear_modulus_from_poisson_ratio,
+)
 from .strand_cross_sections import StrandCrossSection
 
 __all__ = [
@@ -32,6 +37,8 @@ __all__ = [
     "CrossSectionParams",
     "StrandCrossSection",
     "IsotropicMaterialParams",
+    "IsotropicMaterial",
+    "SectionalLinearMaterial",
     "JOINT_DOF",
     "JointParams",
     "JointSpec",

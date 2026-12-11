@@ -17,8 +17,8 @@ from soromox.execution.warp.pcs.operands import (
     PCSPipelineShapes,
 )
 
-from ._equivalence import assert_backend_equivalence
-from ._kinematics_equivalence import (
+from .._equivalence import assert_backend_equivalence
+from .._kinematics_equivalence import (
     assert_inertial_jacobian_finite_difference,
     assert_kinematics_backend_equivalence,
     assert_warp_derivatives_use_jax,

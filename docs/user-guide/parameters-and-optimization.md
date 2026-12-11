@@ -59,7 +59,7 @@ from soromox.systems import (
     GVS,
     GVSSegment,
     JointSpec,
-    StrainBasisSpec,
+    FixedBasisStrainParameterization,
 )
 
 gvs = GVS.from_segments([
@@ -78,10 +78,10 @@ gvs = GVS.from_segments([
             stiffness=jnp.array([[0.3]]),
             damping=jnp.array([[0.02]]),
         ),
-        basis=StrainBasisSpec(
-            type="legendre",
-            strain_selector=("kappa_y", "sigma_x"),
-            basis_order=1,
+        strain_parameterization=FixedBasisStrainParameterization(
+            family="legendre",
+            components=("kappa_y", "sigma_x"),
+            order=1,
         ),
         num_gauss_points=7,
     )
@@ -111,7 +111,8 @@ explicit_pcs = PCS.from_links([
 ## Immutable runtime updates
 
 Use the narrowest update method that owns a parameter. PCS, PlanarPCS, and GVS
-share `update_link_params`:
+share `update_link_params`. GVS takes a sequence of active, unpadded values
+for each segment; PCS takes batched arrays:
 
 ```python
 stiffness = pcs.params.link.stiffness
@@ -126,8 +127,10 @@ pcs = pcs.update_link_params(
 GVS additionally exposes joint updates:
 
 ```python
-joint_damping = gvs.params.joint.damping
-joint_damping = joint_damping.at[0, 0, 0].set(0.03)
+joint_damping = tuple(
+    segment.joint.damping.at[0, 0].set(0.03)
+    for segment in gvs.params.segments
+)
 gvs = gvs.update_joint_params(damping=joint_damping)
 ```
 
@@ -136,13 +139,12 @@ components atomically:
 
 ```python
 replacement = gvs.params.replace(
-    link=gvs.params.link.replace(
-        density=1.05 * gvs.params.link.density,
-        stiffness=1.1 * gvs.params.link.stiffness,
-    ),
-    joint=gvs.params.joint.replace(
-        stiffness=1.2 * gvs.params.joint.stiffness,
-        damping=1.1 * gvs.params.joint.damping,
+    segments=tuple(
+        segment.replace(
+            link=segment.link.replace(density=1.05 * segment.link.density),
+            joint=segment.joint.replace(damping=1.1 * segment.joint.damping),
+        )
+        for segment in gvs.params.segments
     ),
 )
 gvs = gvs.with_params(replacement)
@@ -259,7 +261,9 @@ runtime PyTree representation.
 
 ## Isotropic material updates
 
-Generalized stiffness and damping matrices are the canonical runtime values.
+PCS owns generalized stiffness and damping matrices. GVS links own either
+active generalized matrices or a physical `material`. Update the latter through
+`params.segments[i].link.material`; see the [GVS guide](../api/systems/gvs/gvs.md#configuration-dependent-strain-and-materials).
 Young's modulus, either shear modulus or Poisson's ratio, and optional material
 damping remain convenient construction and optimization variables in a
 separate caller-owned PyTree:

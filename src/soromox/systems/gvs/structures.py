@@ -75,9 +75,9 @@ class GVSJointStructure(eqx.Module):
 
 
 class GVSStrainBasisStructure(eqx.Module):
-    """Static strain-basis choices for one GVS segment.
+    """Derived static linear-basis layout for one GVS segment.
 
-    Reference strain is dynamic and lives in ``GVSParams.link.reference_strain``.
+    Reference strain is dynamic and lives in ``GVSParams.segments[i].link.reference_strain``.
 
     Attributes:
         type: Variable-strain basis family.
@@ -96,14 +96,40 @@ class GVSSegmentStructure(eqx.Module):
     Attributes:
         link: Static link geometry and profile choices.
         joint: Static joint kinematic choices.
-        basis: Static link strain-basis choices.
+        basis: Derived linear-basis choices, or ``None`` for a general field.
         num_gauss_points: Number of Gauss points used for segment quadrature.
+        num_link_coordinates: Active link coordinate count for a general field.
+        parameterization_layout: PyTree structure and array signatures used to
+            validate numeric updates without storing duplicate parameter values.
     """
 
     link: GVSLinkStructure = eqx.field(static=True)
     joint: GVSJointStructure = eqx.field(static=True)
-    basis: GVSStrainBasisStructure = eqx.field(static=True)
+    basis: GVSStrainBasisStructure | None = eqx.field(static=True)
     num_gauss_points: int = eqx.field(static=True)
+    num_link_coordinates: int | None = eqx.field(static=True, default=None)
+    parameterization_layout: Any = eqx.field(static=True, default=None)
+
+    @property
+    def link_dof(self) -> int:
+        """Active coordinate width, independent of a linear basis representation.
+
+        Returns:
+            Number of active strain coordinates for this segment.
+        """
+        if self.basis is None:
+            if self.num_link_coordinates is None or self.num_link_coordinates < 0:
+                raise ValueError(
+                    "General parameterizations require num_link_coordinates >= 0."
+                )
+            return self.num_link_coordinates
+        multiplier = 2 if self.basis.type == "fourier" else 1
+        return sum(
+            int(active) * (multiplier * int(order) + 1)
+            for active, order in zip(
+                self.basis.strain_selector, self.basis.basis_order, strict=True
+            )
+        )
 
 
 class GVSStructure(eqx.Module):

@@ -16,13 +16,18 @@ def clear_executor_cache() -> None:
 
     loader.load_executor.cache_clear()
     loader.load_straight_span_evaluator.cache_clear()
+    loader.load_material_evaluator.cache_clear()
     yield
     loader.load_executor.cache_clear()
     loader.load_straight_span_evaluator.cache_clear()
+    loader.load_material_evaluator.cache_clear()
 
 
+@pytest.mark.parametrize(
+    "evaluator", ["load_straight_span_evaluator", "load_material_evaluator"]
+)
 @pytest.mark.parametrize("missing", ["warp", "unexpected"])
-def test_straight_span_loader_preserves_import_errors(monkeypatch, missing):
+def test_optional_evaluator_preserves_import_errors(monkeypatch, missing, evaluator):
     """Explain missing Warp while preserving unrelated import failures."""
     failure = ModuleNotFoundError(f"No module named '{missing}'", name=missing)
 
@@ -33,10 +38,10 @@ def test_straight_span_loader_preserves_import_errors(monkeypatch, missing):
     monkeypatch.setattr(loader, "import_module", unavailable)
     if missing == "warp":
         with pytest.raises(ImportError, match=r"pip install soromox\[warp\]"):
-            loader.load_straight_span_evaluator()
+            getattr(loader, evaluator)()
     else:
         with pytest.raises(ModuleNotFoundError) as error:
-            loader.load_straight_span_evaluator()
+            getattr(loader, evaluator)()
         assert error.value is failure
 
 

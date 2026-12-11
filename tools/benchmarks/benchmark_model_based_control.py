@@ -41,6 +41,7 @@ from soromox.coordinate_transformations import (  # noqa: E402
 )
 from soromox.systems import SystemState  # noqa: E402
 from tools.benchmarks._benchmark_common import (  # noqa: E402
+    GVS_STRAIN_SYSTEMS,
     add_gauss_point_args,
     add_system_selection_args,
     block_until_ready,
@@ -102,9 +103,7 @@ def _build_computed_torque_case(system: Any, context: Mapping[str, Array]):
     return controller.model_based_term, (_system_state(context),)
 
 
-def _build_configuration_feedforward_case(
-    system: Any, context: Mapping[str, Array]
-):
+def _build_configuration_feedforward_case(system: Any, context: Mapping[str, Array]):
     with warnings.catch_warnings():
         warnings.filterwarnings(
             "ignore",
@@ -130,9 +129,7 @@ def _build_actuation_feedforward_case(system: Any, context: Mapping[str, Array])
 
 
 def _build_operational_dynamics_case(system: Any, context: Mapping[str, Array]):
-    dynamics = OperationalSpaceDynamics(
-        system, jnp.atleast_1d(context["s_tip"])
-    )
+    dynamics = OperationalSpaceDynamics(system, jnp.atleast_1d(context["s_tip"]))
     return dynamics.dynamics_terms, (context["q"], context["qd"])
 
 
@@ -195,7 +192,7 @@ def _write_csv(rows: Sequence[Mapping[str, Any]], path: Path) -> None:
 
 def _system_registry() -> Mapping[str, Any]:
     shared = get_system_registry()
-    return {name: shared[name] for name in ("pcs", "gvs")}
+    return {name: shared[name] for name in ("pcs", "gvs", *GVS_STRAIN_SYSTEMS)}
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:

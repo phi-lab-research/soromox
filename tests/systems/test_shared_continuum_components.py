@@ -7,14 +7,16 @@ from soromox.systems import (
     GVS,
     PCS,
     CrossSectionGeometry,
+    FixedBasisStrainParameterization,
     GVSSegment,
     GVSStructure,
+    IsotropicMaterial,
     IsotropicMaterialParams,
     JointSpec,
     LinearProfile,
     LinkSpec,
     PlanarPCS,
-    StrainBasisSpec,
+    SectionalLinearMaterial,
     shear_modulus_from_poisson_ratio,
 )
 from soromox.systems.components import section_properties
@@ -91,10 +93,8 @@ def _gvs() -> GVS:
                     stiffness=jnp.array([[0.3]]),
                     damping=jnp.array([[0.02]]),
                 ),
-                basis=StrainBasisSpec(
-                    type="legendre",
-                    strain_selector=("kappa_y", "sigma_x"),
-                    basis_order=1,
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="legendre", components=("kappa_y", "sigma_x"), order=1
                 ),
                 num_gauss_points=7,
             )
@@ -254,12 +254,16 @@ def test_runtime_link_params_reject_nonphysical_geometry_updates() -> None:
 
 def test_gvs_rejects_zero_active_cross_section_dimension() -> None:
     robot = _gvs()
-    coefficients = robot.params.link.cross_section.coefficients.at[0, 2].set(0.0)
+    segment = robot.params.segments[0]
     invalid_params = robot.params.replace(
-        link=robot.params.link.replace(
-            cross_section=robot.params.link.cross_section.replace(
-                coefficients=coefficients
-            )
+        segments=(
+            segment.replace(
+                link=segment.link.replace(
+                    cross_section_coefficients=segment.link.cross_section_coefficients.at[
+                        2
+                    ].set(0.0),
+                )
+            ),
         )
     )
 
@@ -317,16 +321,36 @@ def test_material_params_require_exactly_one_stiffness_parameterization(
 def test_gvs_joint_and_link_blocks_both_contribute() -> None:
     robot = _gvs()
     assert_allclose(
-        robot.K_full[: robot.max_dof, : robot.max_dof], robot.params.joint.stiffness[0]
+        robot.K_full[: robot.max_dof, : robot.max_dof],
+        (
+            robot.params._pack(robot.structure).joint
+            if hasattr(robot.params, "segments")
+            else robot.params.joint
+        ).stiffness[0],
     )
     assert_allclose(
-        robot.D_full[: robot.max_dof, : robot.max_dof], robot.params.joint.damping[0]
+        robot.D_full[: robot.max_dof, : robot.max_dof],
+        (
+            robot.params._pack(robot.structure).joint
+            if hasattr(robot.params, "segments")
+            else robot.params.joint
+        ).damping[0],
     )
     assert_allclose(
-        robot.K_full[robot.max_dof :, robot.max_dof :], robot.params.link.stiffness[0]
+        robot.K_full[robot.max_dof :, robot.max_dof :],
+        (
+            robot.params._pack(robot.structure).link
+            if hasattr(robot.params, "segments")
+            else robot.params.link
+        ).stiffness[0],
     )
     assert_allclose(
-        robot.D_full[robot.max_dof :, robot.max_dof :], robot.params.link.damping[0]
+        robot.D_full[robot.max_dof :, robot.max_dof :],
+        (
+            robot.params._pack(robot.structure).link
+            if hasattr(robot.params, "segments")
+            else robot.params.link
+        ).damping[0],
     )
 
 
@@ -439,10 +463,8 @@ def test_poisson_ratio_construction_and_omitted_damping_for_all_systems() -> Non
                     reference_strain=REFERENCE,
                 ),
                 joint=JointSpec.fixed(),
-                basis=StrainBasisSpec(
-                    type="legendre",
-                    strain_selector=("kappa_y", "sigma_x"),
-                    basis_order=1,
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="legendre", components=("kappa_y", "sigma_x"), order=1
                 ),
                 num_gauss_points=5,
             )
@@ -450,11 +472,26 @@ def test_poisson_ratio_construction_and_omitted_damping_for_all_systems() -> Non
     )
 
     assert_allclose(
-        pcs_from_poisson.params.link.stiffness,
-        pcs_from_shear.params.link.stiffness,
+        (
+            pcs_from_poisson.params._pack(pcs_from_poisson.structure).link
+            if hasattr(pcs_from_poisson.params, "segments")
+            else pcs_from_poisson.params.link
+        ).stiffness,
+        (
+            pcs_from_shear.params._pack(pcs_from_shear.structure).link
+            if hasattr(pcs_from_shear.params, "segments")
+            else pcs_from_shear.params.link
+        ).stiffness,
     )
     for robot in (pcs_from_poisson, planar_from_poisson, gvs_from_poisson):
-        assert_allclose(robot.params.link.damping, 0.0)
+        assert_allclose(
+            (
+                robot.params._pack(robot.structure).link
+                if hasattr(robot.params, "segments")
+                else robot.params.link
+            ).damping,
+            0.0,
+        )
 
 
 def test_poisson_material_gradients_and_disabled_damping_are_jittable() -> None:
@@ -463,8 +500,8 @@ def test_poisson_material_gradients_and_disabled_damping_are_jittable() -> None:
 
         def objective(candidate, robot=robot):
             updated = robot.with_isotropic_material(candidate)
-            return jnp.sum(updated.params.link.stiffness) + jnp.sum(
-                updated.params.link.damping
+            return jnp.sum(updated.stiffness_matrix()) + jnp.sum(
+                updated.damping_matrix(jnp.zeros(updated.num_coordinates))
             )
 
         stiffness, damping = jax.jit(
@@ -481,7 +518,14 @@ def test_poisson_material_gradients_and_disabled_damping_are_jittable() -> None:
         )
         gradient = jax.jit(jax.grad(objective))(material)
 
-        assert_allclose(stiffness, robot.params.link.stiffness)
+        assert_allclose(
+            stiffness,
+            (
+                robot.params._pack(robot.structure).link
+                if hasattr(robot.params, "segments")
+                else robot.params.link
+            ).stiffness,
+        )
         assert_allclose(damping, 0.0)
         assert_allclose(gradient.young_modulus, expected_young_gradient)
         assert gradient.shear_modulus is None
@@ -495,8 +539,8 @@ def test_material_gradients_and_jit_for_continuum_systems() -> None:
 
         def objective(candidate, robot=robot):
             updated = robot.with_isotropic_material(candidate)
-            return jnp.sum(updated.params.link.stiffness) + jnp.sum(
-                updated.params.link.damping
+            return jnp.sum(updated.stiffness_matrix()) + jnp.sum(
+                updated.damping_matrix(jnp.zeros(updated.num_coordinates))
             )
 
         gradient = jax.jit(jax.grad(objective))(material)
@@ -683,3 +727,72 @@ def test_log_material_optax_loop_reduces_loss() -> None:
         log_material = optax.apply_updates(log_material, updates)
     assert jnp.isfinite(loss(log_material))
     assert loss(log_material) < initial
+
+
+@pytest.mark.parametrize("system", [PCS, PlanarPCS])
+@pytest.mark.parametrize("sectional", [False, True])
+def test_shared_material_spec_projects_constant_strain(system, sectional):
+    """Physical laws agree with independent constant-strain projections."""
+    length, radius, young, shear, eta = 0.2, 0.012, 1e6, 3.4e5, 1e4
+    planar = system is PlanarPCS
+    indices = jnp.array([2, 3, 4]) if planar else jnp.arange(6)
+    if sectional:
+        factor = jnp.arange(36, dtype=float).reshape(6, 6) / 100 + jnp.eye(6)
+        elastic = factor @ factor.T
+        viscous = 0.02 * elastic
+        material = SectionalLinearMaterial(elastic=elastic, viscous=viscous)
+    else:
+        area, moment = jnp.pi * radius**2, jnp.pi * radius**4 / 4
+        elastic = jnp.diag(
+            jnp.array(
+                [
+                    2 * shear * moment,
+                    young * moment,
+                    young * moment,
+                    young * area,
+                    shear * area,
+                    shear * area,
+                ]
+            )
+        )
+        viscous = eta * jnp.diag(
+            jnp.array(
+                [
+                    2 * moment,
+                    3 * moment,
+                    3 * moment,
+                    3 * area,
+                    area,
+                    area,
+                ]
+            )
+        )
+        material = IsotropicMaterial(
+            young_modulus=young, shear_modulus=shear, material_damping_coefficient=eta
+        )
+    kwargs = {
+        "length": length,
+        "radius": radius,
+        "density": 1000.0,
+        "reference_strain": [0.0, 1.0, 0.0] if planar else REFERENCE,
+    }
+    params = system.params_from_links([LinkSpec.circular(**kwargs, material=material)])
+    expected_k = length * elastic[indices[:, None], indices[None, :]]
+    expected_d = length * viscous[indices[:, None], indices[None, :]]
+    assert_allclose(params.link.stiffness[0], expected_k, rtol=1e-12)
+    assert_allclose(params.link.damping[0], expected_d, rtol=1e-12)
+
+    def projected(scale):
+        changed = (
+            material.replace(elastic=scale * material.elastic)
+            if sectional
+            else material.replace(
+                young_modulus=scale * material.young_modulus,
+                shear_modulus=scale * material.shear_modulus,
+            )
+        )
+        return system.params_from_links(
+            [LinkSpec.circular(**kwargs, material=changed)]
+        ).link.stiffness[0]
+
+    assert_allclose(jax.jacfwd(projected)(jnp.array(1.0)), expected_k, rtol=1e-12)

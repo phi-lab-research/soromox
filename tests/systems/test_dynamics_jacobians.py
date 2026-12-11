@@ -10,11 +10,11 @@ from soromox.autodiff import custom_jvp_mode
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
-    StrainBasisSpec,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -48,12 +48,10 @@ def _model(family, kind):
                 GVSSegment(
                     link=link,
                     joint=JointSpec.fixed(),
-                    basis=StrainBasisSpec(
-                        type="legendre",
-                        strain_selector=()
-                        if kind == "rigid"
-                        else ("kappa_z", "sigma_x"),
-                        basis_order=0,
+                    strain_parameterization=FixedBasisStrainParameterization(
+                        family="legendre",
+                        components=() if kind == "rigid" else ("kappa_z", "sigma_x"),
+                        order=0,
                     ),
                     num_gauss_points=5,
                 )
@@ -159,10 +157,13 @@ def _floating_model(family, custom):
                 GVSSegment(
                     link=link,
                     joint=JointSpec.fixed() if i == 0 else JointSpec.spherical(),
-                    basis=StrainBasisSpec(
-                        type="legendre",
-                        strain_selector=("kappa_z", "sigma_x"),
-                        basis_order=[0, 0, 1, 0, 0, 0],
+                    strain_parameterization=FixedBasisStrainParameterization(
+                        family="legendre",
+                        components=("kappa_z", "sigma_x"),
+                        order=(
+                            1,
+                            0,
+                        ),
                     ),
                     num_gauss_points=5 + i,
                 )

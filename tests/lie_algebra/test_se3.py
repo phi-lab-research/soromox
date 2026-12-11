@@ -405,6 +405,58 @@ def test_fused_exp_left_jacobian_kernel_matches_public_operators(xi):
     assert_allclose(jacobian_derivative, expected_derivative, rtol=RTOL, atol=ATOL)
 
 
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+@pytest.mark.parametrize("angle", [0.0, 1e-8, 0.099, 0.101, 0.8])
+def test_left_jacobian_rate_action_and_derivatives(dtype, angle):
+    """Contracted acceleration bias agrees with full matrices and an exp series."""
+    # GPU TF32 matrix products are too coarse for an independent float32
+    # reference to these small derivative actions.
+    with jax.default_matmul_precision("highest"):
+        xi = jnp.array([angle, 0.0, 0.0, -0.7, 0.1, 0.3], dtype=dtype)
+        rate = jnp.array([-0.1, 0.5, 0.2, 0.4, -0.2, 0.6], dtype=dtype)
+        direction = rate[::-1] * 0.3
+        tolerance = 3e-5 if dtype == jnp.float32 else 2e-9
+        eps = 0.1
+
+        def action(x, v):
+            return se3._left_jacobian_rate_action(x, v, eps)
+
+        def full(x, v):
+            return se3.left_jacobian_directional_derivative(x, v, eps) @ v
+
+        def series(x):
+            a = se3.small_adjoint(x)
+            power = jnp.eye(6, dtype=dtype)
+            result = power
+            factorial = 1.0
+            for order in range(1, 22):
+                power = power @ a
+                factorial *= order + 1
+                result = result + power / factorial
+            return result
+
+        assert_allclose(
+            action(xi, rate), full(xi, rate), rtol=tolerance, atol=tolerance
+        )
+        expected = jax.jvp(series, (xi,), (rate,))[1] @ rate
+        assert_allclose(action(xi, rate), expected, rtol=tolerance, atol=tolerance)
+        for fn in (action, full):
+            value, tangent = jax.jvp(fn, (xi, rate), (direction, -direction))
+            if fn is action:
+                actual = (value, tangent)
+            else:
+                assert_allclose(
+                    actual, (value, tangent), rtol=tolerance, atol=tolerance
+                )
+        assert_allclose(
+            jax.grad(lambda x: jnp.vdot(action(x, rate), direction))(xi),
+            jax.grad(lambda x: jnp.vdot(full(x, rate), direction))(xi),
+            rtol=tolerance,
+            atol=tolerance,
+        )
+        jax.clear_caches()
+
+
 def _reduced_coefficient_references(angle_sq):
     adjoint_linear = 1.0 + angle_sq**2 * (
         -1.0 / 120.0

@@ -36,7 +36,7 @@ class Helicoidal(GVS):
 
     The local x-axis follows the backbone, with strains ordered as
     ``[twist, bend_y, bend_z, extension, shear_y, shear_z]``. Generalized
-    stiffness and damping are stored in ``params.link``. After changing link
+    stiffness and damping are stored in ``params.segments[i].link``. After changing link
     lengths, call ``with_constitutive_params`` to project the law over the new geometry.
     Numeric parameter updates reuse compilation with fixed structure, shapes,
     and dtypes. Supports JAX and Warp dynamics through GVS.
@@ -114,7 +114,7 @@ class Helicoidal(GVS):
         points = structure.max_num_gauss_points or max(
             s.num_gauss_points for s in segments
         )
-        dtype = params.link.stiffness.dtype
+        dtype = params.segments[0].link.length.dtype
         tip_mass = (
             jnp.zeros(count, dtype=dtype) if tip_mass is None else jnp.asarray(tip_mass)
         )
@@ -126,10 +126,15 @@ class Helicoidal(GVS):
             axis=1,
         )
         params = params.replace(
-            link=params.link.replace(
-                sectional_inertia=jnp.zeros((count, points, 6, 6), dtype=dtype),
-                sectional_inertia_mask=jnp.zeros(count, dtype=bool),
-                tip_inertia=jax.vmap(jnp.diag)(tip_diagonal),
+            segments=tuple(
+                segment.replace(
+                    link=segment.link.replace(
+                        sectional_inertia=jnp.zeros((points, 6, 6), dtype=dtype),
+                        sectional_inertia_mask=jnp.array(False),
+                        tip_inertia=jnp.diag(tip_diagonal[i]),
+                    )
+                )
+                for i, segment in enumerate(params.segments)
             )
         )
         model = cls(params, structure, **kwargs)
@@ -185,7 +190,7 @@ class Helicoidal(GVS):
 
         Returns:
             A model with updated stiffness, damping, and derived helix inertia
-            in ``params.link``.
+            in ``params.segments[i].link``.
 
         Raises:
             TypeError: If a value has an unsupported parameter type.
@@ -244,7 +249,7 @@ class Helicoidal(GVS):
 
         def sectional_matrix(index: int, s: Array, *, damping: bool = False) -> Array:
             if index not in laws:
-                return jnp.zeros((len(s), 6, 6), dtype=self.params.link.stiffness.dtype)
+                return jnp.zeros((len(s), 6, 6), dtype=self.segment_lengths.dtype)
             law = laws[index]
             u = s[:, None] / self.segment_lengths[index]
             compliance = (1 - u) / law.stiffness_base + u / law.stiffness_tip
@@ -261,7 +266,6 @@ class Helicoidal(GVS):
             self.structure,
             lambda index, s: sectional_matrix(index, s, damping=True),
         )
-        mask = jnp.array([i in laws for i in range(self.num_segments)])[:, None, None]
         helix_inputs = {
             i: value
             for i, value in params.items()
@@ -271,8 +275,24 @@ class Helicoidal(GVS):
             self._helix_inertia_updates(helix_inputs) if helix_inputs else {}
         )
         return self.update_link_params(
-            stiffness=jnp.where(mask, stiffness, self.params.link.stiffness),
-            damping=jnp.where(mask, damping, self.params.link.damping),
+            stiffness=tuple(
+                stiffness[i][
+                    jnp.array(segment.strain_parameterization.column_order)[:, None],
+                    jnp.array(segment.strain_parameterization.column_order)[None, :],
+                ]
+                if i in laws
+                else segment.link.stiffness
+                for i, segment in enumerate(self.params.segments)
+            ),
+            damping=tuple(
+                damping[i][
+                    jnp.array(segment.strain_parameterization.column_order)[:, None],
+                    jnp.array(segment.strain_parameterization.column_order)[None, :],
+                ]
+                if i in laws
+                else segment.link.damping
+                for i, segment in enumerate(self.params.segments)
+            ),
             **inertia_updates,
         )
 
@@ -301,15 +321,16 @@ class Helicoidal(GVS):
         self, params: Mapping[int, HelicoidalHelixParams]
     ) -> dict[str, Array]:
         shape = (self.num_segments, self.max_num_gauss_points, 6, 6)
-        inertia = self.params.link.sectional_inertia
+        packed_link = self.params._pack(self.structure).link
+        inertia = packed_link.sectional_inertia
         if inertia is None:
-            inertia = jnp.zeros(shape, dtype=self.params.link.stiffness.dtype)
+            inertia = jnp.zeros(shape, dtype=self.segment_lengths.dtype)
             mask = jnp.zeros(self.num_segments, dtype=bool)
         else:
             inertia = jnp.broadcast_to(
                 inertia[:, None] if inertia.ndim == 3 else inertia, shape
             )
-            mask = self.params.link.sectional_inertia_mask
+            mask = packed_link.sectional_inertia_mask
             if mask is None:
                 mask = jnp.ones(self.num_segments, dtype=bool)
         for index, value in params.items():

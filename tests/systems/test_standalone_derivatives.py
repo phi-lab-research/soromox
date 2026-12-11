@@ -144,8 +144,18 @@ def test_standalone_mixed_parameter_directions_use_ad(family, monkeypatch):
 
     def parameterized(scale, q, u):
         updated = model.update_link_params(
-            density=scale * model.params.link.density,
-            stiffness=scale * model.params.link.stiffness,
+            density=scale
+            * (
+                model.params._pack(model.structure).link
+                if hasattr(model.params, "segments")
+                else model.params.link
+            ).density,
+            stiffness=scale
+            * (
+                model.params._pack(model.structure).link
+                if hasattr(model.params, "segments")
+                else model.params.link
+            ).stiffness,
         )
         return _queries(updated, q, qd, u)
 
@@ -207,7 +217,14 @@ def test_damping_derivatives_preserve_float32_with_large_stiffness(
     import equinox as eqx
 
     model = _model(family, True, kind)
-    model = model.update_link_params(stiffness=1e12 * model.params.link.stiffness)
+    model = model.update_link_params(
+        stiffness=1e12
+        * (
+            model.params._pack(model.structure).link
+            if hasattr(model.params, "segments")
+            else model.params.link
+        ).stiffness
+    )
     model = jax.tree.map(
         lambda x: x.astype(jnp.float32) if eqx.is_inexact_array(x) else x, model
     )

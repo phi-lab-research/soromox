@@ -10,6 +10,34 @@ import jax.numpy as jnp
 from jax import Array
 
 
+class GVSStrainOperands(eqx.Module):
+    """Device field descriptors; local coordinates use the model's execution order.
+
+    Terms have kind 0 (padding), 1 (linear), 2 (sigmoid), or 3 (Gaussian).
+    Numeric weights map each scalar term to all six strain components. The
+    representation permits coupled components without a sparse-row assumption.
+    """
+
+    kinds: Array
+    coordinates: Array
+    basis: Array
+    weights: Array
+    starts: Array
+    angular_scaling: bool = eqx.field(static=True)
+
+    @classmethod
+    def from_model(cls, model):
+        """Obtain the model's kernel-independent strain descriptors.
+
+        Args:
+            model: GVS operand source implementing strain serialization.
+
+        Returns:
+            Padded native strain descriptors in execution coordinate order.
+        """
+        return model._warp_strain_operands()
+
+
 class GVSOperandSource(Protocol):
     """Structural source of precomputed GVS Warp operands.
 
@@ -18,6 +46,15 @@ class GVSOperandSource(Protocol):
     package acyclic.
     """
 
+    def _warp_strain_operands(self) -> GVSStrainOperands:
+        """Serialize strain functions without importing model classes here.
+
+        Returns:
+            Native descriptors with one padded row per segment.
+        """
+        ...
+
+    _uses_fixed_strain_basis: bool
     num_segments: int
     floating_base: bool
     num_internal_dofs: int
@@ -120,6 +157,8 @@ class GVSOperands(eqx.Module):
     weighted_inertias: Array
     gravity_base: Array
 
+    strain_parameterization: GVSStrainOperands | None = None
+
     @classmethod
     def from_model(cls, model: GVSOperandSource, *, block_dim: int) -> GVSOperands:
         """Build an operand view over a precomputed GVS-compatible model.
@@ -133,10 +172,12 @@ class GVSOperands(eqx.Module):
             Operand bundle referencing the model's existing JAX arrays. No
             numerical preprocessing or array copy is performed here.
         """
-
         if model.floating_base:
             raise ValueError("Fixed GVS Warp operands require a fixed-base model.")
         return cls(
+            strain_parameterization=None
+            if model._uses_fixed_strain_basis
+            else GVSStrainOperands.from_model(model),
             num_segments=model.num_segments,
             num_dofs=model.num_internal_dofs,
             max_dof=model.max_dof,
@@ -193,6 +234,8 @@ class GVSFloatingOperands(eqx.Module):
     weighted_inertias: Array
     gravity_world: Array
 
+    strain_parameterization: GVSStrainOperands | None = None
+
     @classmethod
     def from_model(
         cls, model: GVSOperandSource, *, block_dim: int
@@ -212,6 +255,9 @@ class GVSFloatingOperands(eqx.Module):
         if not model.floating_base:
             raise ValueError("Floating GVS Warp operands require a floating model.")
         return cls(
+            strain_parameterization=None
+            if model._uses_fixed_strain_basis
+            else GVSStrainOperands.from_model(model),
             num_segments=model.num_segments,
             num_internal_dofs=model.num_internal_dofs,
             num_velocities=model.num_velocities,
@@ -457,6 +503,8 @@ class GVSKinematicsOperands(eqx.Module):
     global_eps: float
     tangent_eps: float
 
+    strain_parameterization: GVSStrainOperands | None = None
+
     @classmethod
     def from_model(
         cls, model: GVSOperandSource, *, block_dim: int
@@ -470,8 +518,10 @@ class GVSKinematicsOperands(eqx.Module):
         Returns:
             Operand bundle referencing the model's existing JAX arrays.
         """
-
         return cls(
+            strain_parameterization=None
+            if model._uses_fixed_strain_basis
+            else GVSStrainOperands.from_model(model),
             num_segments=model.num_segments,
             num_dofs=model.num_internal_dofs,
             max_dof=model.max_dof,

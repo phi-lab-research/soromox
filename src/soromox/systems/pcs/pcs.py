@@ -50,6 +50,7 @@ from soromox.systems.components.inertia import (
     spatial_mass_action,
     weighted_inertias,
 )
+from soromox.systems.components.materials import sectional_material_operators
 from soromox.systems.pcs import _derivatives, _spatial
 from soromox.systems.pcs.kinematics import constant_strain_segment_kinematics
 from soromox.systems.pcs.params import PCSParams
@@ -180,7 +181,8 @@ class PCS(SoftRobot):
 
         Args:
             links: Non-empty sequence of constant, circular link
-                specifications. Each reference strain must have shape ``(6,)``.
+                specifications. Physical ``material`` laws are projected once into
+                constant matrices. Each reference strain must have shape ``(6,)``.
             gravity: Optional world-frame gravity vector with shape ``(3,)``.
 
         Returns:
@@ -198,7 +200,7 @@ class PCS(SoftRobot):
         for index, spec in enumerate(specs):
             if spec.hollow:
                 raise ValueError("Hollow LinkSpec sections require GVS.")
-            if spec.constitutive_law != RodConstitutiveLaw():
+            if spec.material is None and spec.constitutive_law != RodConstitutiveLaw():
                 raise ValueError(
                     "Non-default rod constitutive laws currently require GVS."
                 )
@@ -256,6 +258,17 @@ class PCS(SoftRobot):
         stiffness_items = []
         damping_items = []
         for index, spec in enumerate(specs):
+            if spec.material is not None:
+                elastic, viscous = sectional_material_operators(
+                    spec.material,
+                    spec.cross_section_geometry,
+                    jnp.asarray(spec.cross_section_coefficients),
+                    None,
+                    spec.constitutive_law,
+                )
+                stiffness_items.append(spec.length * elastic)
+                damping_items.append(spec.length * viscous)
+                continue
             if spec.stiffness is not None:
                 stiffness = jnp.asarray(spec.stiffness)
                 if stiffness.shape != (6, 6):
@@ -357,13 +370,6 @@ class PCS(SoftRobot):
                 model.
             passive_elements: Optional passive element or tuple of passive
                 elements. Pass ``None`` or an empty tuple to disable them.
-            inertia_solver: Static implementation of the inertia equation within
-                forward dynamics. ``"auto"`` uses spatial block elimination on
-                CPU with JAX/auto and dense factorization on accelerators or with
-                explicit Warp. ``"dense"`` forces the dense inertia solve;
-                ``"spatial"`` forces JAX spatial elimination on CPU or GPU.
-                Applies to forward evaluation and its derivatives. See
-                ``with_inertia_solver`` for supported combinations.
             backend: Preferred execution backend for accelerated methods.
                 ``"auto"`` uses Warp for supported GPU operations and JAX
                 otherwise; ``"jax"`` selects JAX; ``"warp"`` requires supported
@@ -371,6 +377,15 @@ class PCS(SoftRobot):
                 derivative transformations use JAX.
             backend_params: Optional tuning parameters for accelerated PCS
                 execution. Defaults to a 192-thread persistent Warp block.
+            base_pose: Fixed base pose as translation and orientation; omitted for a floating base.
+            floating_base: Whether base pose and velocity are included in the runtime state.
+            inertia_solver: Static implementation of the inertia equation within
+                forward dynamics. ``"auto"`` uses spatial block elimination on
+                CPU with JAX/auto and dense factorization on accelerators or with
+                explicit Warp. ``"dense"`` forces the dense inertia solve;
+                ``"spatial"`` forces JAX spatial elimination on CPU or GPU.
+                Applies to forward evaluation and its derivatives. See
+                ``with_inertia_solver`` for supported combinations.
             **kwargs: Additional keyword arguments forwarded to
                 :class:`BaseContinuumSoftRobot`.
 
@@ -379,6 +394,9 @@ class PCS(SoftRobot):
                 component has an invalid type.
             ValueError: If parameter shapes or values, the structure, or an
                 attached component are invalid.
+
+        Returns:
+            None. Initializes the instance and validates its static layout.
         """
         if not isinstance(params, PCSParams):
             raise TypeError("params must be a PCSParams instance.")
@@ -3703,6 +3721,8 @@ class PCS(SoftRobot):
             qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
             convective_only_jd: If true, propagate ``Jd @ qd`` instead of the
                 complete Jacobian time derivative.
+            jacobian_initial: Initial body Jacobian supplied by the proximal chain.
+            jacobian_dot_velocity_initial: Initial contracted body-Jacobian rate from the proximal chain.
 
         Returns:
             Tuple ``(J_tips, Jd_or_Jd_qd_tips, Ad_inv_tips)``. ``J_tips`` has
@@ -3825,6 +3845,7 @@ class PCS(SoftRobot):
             qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
             convective_only_jd: If true, return ``Jd @ qd`` directly instead
                 of materializing the complete Jacobian time derivative.
+            include_tip: Whether to retain endpoint samples for attached tip inertias.
 
         Returns:
             Tuple ``(weights, poses, jacobians, jacobian_derivatives)``.

@@ -30,13 +30,13 @@ from soromox.rendering import (
 from soromox.rendering import actuation as visual_adapter
 from soromox.systems import (
     GVS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     Helicoidal,
     JointSpec,
     LinkSpec,
     PlanarPCS,
     PlanarPCSStructure,
-    StrainBasisSpec,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -263,18 +263,21 @@ def test_joint_bridge_and_floating_base_geometry(strategy, monkeypatch):
         radius=0.02,
         reference_strain=[0, 0, 0, 1, 0, 0],
     )
-    basis = StrainBasisSpec(
-        type="monomial", strain_selector=[0, 0, 1, 0, 0, 0], basis_order=[0] * 6
+    basis = FixedBasisStrainParameterization(
+        family="monomial", components=("kappa_z",), order=0
     )
     robot = GVS.from_segments(
         [
             GVSSegment(
-                link=link, joint=JointSpec.fixed(), basis=basis, num_gauss_points=5
+                link=link,
+                joint=JointSpec.fixed(),
+                strain_parameterization=basis,
+                num_gauss_points=5,
             ),
             GVSSegment(
                 link=link,
                 joint=JointSpec(type="revolute", axis="z"),
-                basis=basis,
+                strain_parameterization=basis,
                 num_gauss_points=5,
             ),
         ],
@@ -418,10 +421,8 @@ def test_helicoidal_renderer_inherits_resolved_routing(monkeypatch):
                     reference_strain=[0, 0, 0, 1, 0, 0],
                 ),
                 joint=JointSpec.fixed(),
-                basis=StrainBasisSpec(
-                    type="monomial",
-                    strain_selector=[0, 0, 1, 0, 0, 0],
-                    basis_order=[0] * 6,
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="monomial", components=("kappa_z",), order=0
                 ),
                 num_gauss_points=5,
             )
@@ -527,10 +528,8 @@ def fixed_case(robot, request):
                 reference_strain=[0, 0, 0, 1, 0, 0],
             ),
             joint=JointSpec.fixed(),
-            basis=StrainBasisSpec(
-                type="monomial",
-                strain_selector=[0, 0, 1, 0, 0, 0],
-                basis_order=[0] * 6,
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="monomial", components=("kappa_z",), order=0
             ),
             num_gauss_points=5,
         )

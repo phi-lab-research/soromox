@@ -227,8 +227,24 @@ def test_cowper_material_updates_rebuild_shear_and_damping_with_gradients(wall):
             poisson_ratio=0.3,
         )
     )
-    assert_allclose(k, rebuilt.params.link.stiffness, atol=1e-10)
-    assert_allclose(d, rebuilt.params.link.damping, atol=1e-10)
+    assert_allclose(
+        k,
+        (
+            rebuilt.params._pack(rebuilt.structure).link
+            if hasattr(rebuilt.params, "segments")
+            else rebuilt.params.link
+        ).stiffness,
+        atol=1e-10,
+    )
+    assert_allclose(
+        d,
+        (
+            rebuilt.params._pack(rebuilt.structure).link
+            if hasattr(rebuilt.params, "segments")
+            else rebuilt.params.link
+        ).damping,
+        atol=1e-10,
+    )
     derivative = jax.grad(lambda nu: matrices(nu)[0][0, 4, 4])(jnp.array(0.3))
     finite_difference = (
         matrices(0.300001)[0][0, 4, 4] - matrices(0.299999)[0][0, 4, 4]

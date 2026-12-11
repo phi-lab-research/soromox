@@ -7,6 +7,7 @@ import jax.numpy as jnp
 
 from soromox.systems.gvs.params import GVSParams
 from soromox.systems.gvs.primitives import Basis, Joint
+from soromox.systems.gvs.strain_parameterization._layout import coordinate_order
 from soromox.systems.gvs.structures import GVSSegmentStructure, GVSStructure
 from soromox.systems.params import validate_quaternion_base_pose
 from soromox.utils.dof import build_active_dof_basis
@@ -102,17 +103,7 @@ def assign_gvs_runtime_arrays(
     _set_model_field(model, "max_num_integration_points", max_num_gauss_points + 2)
 
     dofs_joint = [Joint.DICT_JOINT_TYPE_DOF[s.joint.type] for s in segments]
-    dofs_link = [
-        int(
-            Basis.DOF_BRANCHES[Basis.BASISTYPE_MAP[s.basis.type]](
-                (
-                    jnp.asarray(s.basis.strain_selector),
-                    jnp.asarray(s.basis.basis_order),
-                )
-            )
-        )
-        for s in segments
-    ]
+    dofs_link = [s.link_dof for s in segments]
     real_max_dof = max(dofs_joint + dofs_link)
 
     if max_dof is None:
@@ -141,14 +132,10 @@ def assign_gvs_runtime_arrays(
         rectangular_pairs = pairs[:2] if geometry == 1 else [zero_pair, zero_pair]
         elliptical_pairs = pairs[:2] if geometry == 2 else [zero_pair, zero_pair]
         segment_data = model._build_segment_i(
-            z1=model.Z1,
-            z2=model.Z2,
-            max_dof=max_dof,
-            max_num_integration_points=max_num_integration_points,
-            link_structure=segment.link,
             joint_structure=segment.joint,
+            link_structure=segment.link,
             basis_structure=segment.basis,
-            num_gauss_points=segment.num_gauss_points,
+            link_dof=segment.link_dof,
             length=params.link.length[i_segment],
             density=params.link.density[i_segment],
             cross_section_coefficients=params.link.cross_section.coefficients[
@@ -156,6 +143,11 @@ def assign_gvs_runtime_arrays(
             ],
             reference_strain=params.link.reference_strain[i_segment],
             joint_stiffness=params.joint.stiffness[i_segment, :joint_dof, :joint_dof],
+            num_gauss_points=segment.num_gauss_points,
+            max_dof=max_dof,
+            max_num_integration_points=max_num_integration_points,
+            z1=model.Z1,
+            z2=model.Z2,
         )
 
         segment_rows.append(segment_data)
@@ -189,17 +181,35 @@ def assign_gvs_runtime_arrays(
     _set_model_field(
         model,
         "basis_type_index",
-        jnp.asarray([Basis.BASISTYPE_MAP[s.basis.type] for s in segments], dtype=int),
+        jnp.asarray(
+            [
+                Basis.BASISTYPE_MAP[s.basis.type] if s.basis is not None else -1
+                for s in segments
+            ],
+            dtype=int,
+        ),
     )
     _set_model_field(
         model,
         "basis_active_params",
-        jnp.asarray([s.basis.strain_selector for s in segments], dtype=float),
+        jnp.asarray(
+            [
+                s.basis.strain_selector if s.basis is not None else (0,) * 6
+                for s in segments
+            ],
+            dtype=float,
+        ),
     )
     _set_model_field(
         model,
         "basis_order_params",
-        jnp.asarray([s.basis.basis_order for s in segments], dtype=float),
+        jnp.asarray(
+            [
+                s.basis.basis_order if s.basis is not None else (0,) * 6
+                for s in segments
+            ],
+            dtype=float,
+        ),
     )
     _set_model_field(
         model,
@@ -222,7 +232,21 @@ def assign_gvs_runtime_arrays(
         _set_model_field(model, name, jnp.asarray(profiles, dtype=float))
 
     active_selector = jnp.concatenate(strain_selector, axis=0)
-    _set_model_field(model, "active_dof_map", build_active_dof_basis(active_selector))
+    active_dof_map = build_active_dof_basis(active_selector)
+    permutation = []
+    offset = 0
+    for segment in model.params.segments:
+        joint_dof = segment.joint.stiffness.shape[0]
+        permutation.extend(range(offset, offset + joint_dof))
+        offset += joint_dof
+        permutation.extend(
+            offset + column
+            for column in coordinate_order(segment.strain_parameterization)
+        )
+        offset += segment.strain_parameterization.num_coordinates
+    if permutation != list(range(offset)):
+        active_dof_map = active_dof_map[:, jnp.asarray(permutation, dtype=jnp.int32)]
+    _set_model_field(model, "active_dof_map", active_dof_map)
     _set_model_field(
         model,
         "num_internal_dofs",

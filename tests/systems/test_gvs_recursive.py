@@ -9,7 +9,13 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from soromox.systems import GVS, GVSSegment, JointSpec, LinkSpec, StrainBasisSpec
+from soromox.systems import (
+    GVS,
+    FixedBasisStrainParameterization,
+    GVSSegment,
+    JointSpec,
+    LinkSpec,
+)
 from soromox.systems.components.inertia import spatial_inertia, spatial_mass_action
 from soromox.systems.gvs import _dynamics
 from soromox.utils.lie_algebra import se3
@@ -59,10 +65,25 @@ def varied_model(floating=False, full=False, scaled=True):
                 reference_strain=[0.03, -0.02, 0.01, 1.0, 0.01, -0.02],
             ),
             joint=JointSpec(type=joint, axis="y", plane="xz", pitch=0.02),
-            basis=StrainBasisSpec(
-                type=bases[i % 6],
-                strain_selector=np.roll([1, 1, 0, 1, 0, 0], i).tolist(),
-                basis_order=i % 2 + 1,
+            strain_parameterization=FixedBasisStrainParameterization(
+                family=bases[i % 6],
+                components=tuple(
+                    component
+                    for component, active in zip(
+                        (
+                            "kappa_x",
+                            "kappa_y",
+                            "kappa_z",
+                            "sigma_x",
+                            "sigma_y",
+                            "sigma_z",
+                        ),
+                        np.roll([1, 1, 0, 1, 0, 0], i).tolist(),
+                        strict=True,
+                    )
+                    if active
+                ),
+                order=i % 2 + 1,
             ),
             num_gauss_points=5 + i % 3,
         )
@@ -163,8 +184,17 @@ def small_model():
                     reference_strain=[0.02, -0.01, 0.03, 1.0, 0.0, 0.0],
                 ),
                 joint=JointSpec(type="spherical"),
-                basis=StrainBasisSpec(
-                    type="legendre", strain_selector=[1] * 6, basis_order=1
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="legendre",
+                    components=(
+                        "kappa_x",
+                        "kappa_y",
+                        "kappa_z",
+                        "sigma_x",
+                        "sigma_y",
+                        "sigma_z",
+                    ),
+                    order=1,
                 ),
                 num_gauss_points=5,
             )
@@ -244,15 +274,18 @@ def test_jvp_vjp_batch_and_parameter_updates():
         quadrature_reference,
     ):
         gradient = jax.grad(lambda density, fn=fn: density_objective(density, fn))(
-            model.params.link.density
+            model.params._pack(model.structure).link.density
         )
         assert_allclose(
             gradient[0],
-            jnp.sum(current(q, v)[0]) / model.params.link.density[0],
+            jnp.sum(current(q, v)[0])
+            / model.params._pack(model.structure).link.density[0],
             rtol=1.0e-9,
             atol=1.0e-11,
         )
-    model = model.update_link_params(density=model.params.link.density)
+    model = model.update_link_params(
+        density=model.params._pack(model.structure).link.density
+    )
     traces = []
 
     @eqx.filter_jit
@@ -261,7 +294,11 @@ def test_jvp_vjp_batch_and_parameter_updates():
         return m.dynamics_terms(q, v, backend="jax")
 
     first = evaluate(model)
-    second = evaluate(model.update_link_params(density=2 * model.params.link.density))
+    second = evaluate(
+        model.update_link_params(
+            density=2 * model.params._pack(model.structure).link.density
+        )
+    )
     assert len(traces) == 1
     for a, b in zip(second, first, strict=True):
         assert_allclose(a, 2 * b, rtol=1.0e-9, atol=1.0e-11)
@@ -307,8 +344,8 @@ def test_rigid_links_padding():
                 reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             ),
             joint=JointSpec(type=joint),
-            basis=StrainBasisSpec(
-                type="legendre", strain_selector=[0] * 6, basis_order=0
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="legendre", components=(), order=0
             ),
             num_gauss_points=count,
         )

@@ -63,6 +63,25 @@ python tools/benchmarks/benchmark_system_methods.py \
 - `--json` / `--csv`: export raw results for regression tracking.
 - `--plot` / `--show-plot`: render Matplotlib summaries (compile vs. exec time).
 
+### Comparing GVS strain parameterizations
+
+`gvs_fixed_basis`, `gvs_sigmoid`, `gvs_gaussian_pulse`, and `gvs_mixed` use
+matching geometry, material, and six coordinates per segment. The same names
+are available in the derivative and model-based-control tools.
+
+```bash
+python tools/benchmarks/benchmark_system_methods.py \
+  --systems gvs_fixed_basis gvs_sigmoid gvs_gaussian_pulse gvs_mixed \
+  --segment-counts 4 16 32 --gauss-points 9 \
+  --methods forward_dynamics --backend jax --device cpu \
+  --execution-repeats 500 --json /tmp/gvs-methods.json
+```
+
+Use `--device gpu` or `--backend warp` for the other execution choices.
+Compare matching segment counts, quadrature, and batch sizes. Report absolute
+times and speedup as fixed-basis time divided by configuration-dependent time
+(higher is better). Equal coordinate counts do not imply equal approximation accuracy.
+
 ### Interpreting the results
 
 For each system/function pair the script prints:

@@ -9,7 +9,8 @@ for construction, replacement, and identification workflows.
 
 ## Overview
 
-GVS systems generalize PCS by allowing arbitrary strain basis functions instead of piecewise constant assumptions. A model is assembled from `GVSSegment` entries, where each segment contains a `LinkSpec`, `JointSpec`, `StrainBasisSpec`, and `num_gauss_points`.
+GVS systems generalize PCS by allowing arbitrary strain basis functions instead of piecewise constant assumptions. A model is assembled from `GVSSegment` entries, where each segment contains a `LinkSpec`, `JointSpec`, `strain_parameterization`, and `num_gauss_points`. See the
+[GVS guide](gvs.md#configuration-dependent-strain-and-materials).
 
 ## Public Specs
 
@@ -18,7 +19,9 @@ GVS systems generalize PCS by allowing arbitrary strain basis functions instead 
 | `GVSSegment` | Complete declaration of one GVS segment |
 | `LinkSpec` | Link geometry, material properties, and length |
 | `JointSpec` | Preceding joint type and optional joint parameters |
-| `StrainBasisSpec` | Strain basis family, active components, and orders |
+| `FixedBasisStrainParameterization` | Fixed basis family, ordered components, and orders |
+| `SigmoidStrainParameterization`, `GaussianPulseStrainParameterization` | Strain shape controlled by configuration coordinates |
+| `SumStrainParameterization` | Add fields and concatenate their coordinates |
 
 ## Basis Functions
 

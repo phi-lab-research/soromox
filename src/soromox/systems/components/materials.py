@@ -8,7 +8,12 @@ from jax import Array
 
 from soromox.systems.params import BaseSystemParams, _as_eager_numpy
 
-__all__ = ["IsotropicMaterialParams", "shear_modulus_from_poisson_ratio"]
+__all__ = [
+    "IsotropicMaterialParams",
+    "IsotropicMaterial",
+    "SectionalLinearMaterial",
+    "shear_modulus_from_poisson_ratio",
+]
 
 
 def shear_modulus_from_poisson_ratio(
@@ -197,3 +202,129 @@ class IsotropicMaterialParams(BaseSystemParams):
             poisson_ratio=broadcast_one("poisson_ratio"),
             material_damping_coefficient=broadcast_one("material_damping_coefficient"),
         )
+
+
+class IsotropicMaterial(IsotropicMaterialParams):
+    """Isotropic material for one continuum link, with scalar numeric leaves."""
+
+    def validate_structure(self) -> None:
+        """Validate static shapes and coordinate-layout constraints.
+
+        Returns:
+            None. Raises an exception if parameter shapes or static choices are invalid.
+        """
+        super().validate_structure()
+        for name in (
+            "young_modulus",
+            "shear_modulus",
+            "poisson_ratio",
+            "material_damping_coefficient",
+        ):
+            value = getattr(self, name)
+            if value is not None and value.ndim != 0:
+                raise ValueError(f"{name} must be scalar for a link material.")
+
+
+class SectionalLinearMaterial(BaseSystemParams):
+    """Physical elastic and viscous operators in angular-first strain coordinates.
+
+    Both operators have shape (6, 6), are symmetric positive semidefinite, and
+    act on physical strain increments/rates. They are independent of geometry;
+    use IsotropicMaterial when geometry should determine sectional stiffness.
+    """
+
+    elastic: Array
+    viscous: Array | None = None
+
+    def __check_init__(self) -> None:
+        """Normalize parameter leaves and validate the resulting component.
+
+        Returns:
+            None. Normalizes numeric leaves and validates the resulting parameters.
+        """
+        object.__setattr__(self, "elastic", jnp.asarray(self.elastic))
+        object.__setattr__(
+            self,
+            "viscous",
+            jnp.zeros_like(self.elastic)
+            if self.viscous is None
+            else jnp.asarray(self.viscous),
+        )
+        self.validate_for_update()
+
+    def _normalize_replacement(self, name, value):
+        """Normalize a replacement parameter leaf.
+
+        Args:
+            name: Parameter field name.
+            value: Replacement value to normalize before validation.
+
+        Returns:
+            Normalized replacement value suitable for the parameter PyTree.
+        """
+        return jnp.asarray(value)
+
+    def validate_structure(self) -> None:
+        """Validate static shapes and coordinate-layout constraints.
+
+        Returns:
+            None. Raises an exception if parameter shapes or static choices are invalid.
+        """
+        if self.elastic.shape != (6, 6) or self.viscous.shape != (6, 6):
+            raise ValueError("Sectional operators must have shape (6, 6).")
+
+    def validate_values(self) -> None:
+        """Validate physical values on eager arrays.
+
+        Returns:
+            None. Raises an exception if eager physical values violate their domains.
+        """
+        for name in ("elastic", "viscous"):
+            value = _as_eager_numpy(getattr(self, name))
+            if not np.all(np.isfinite(value)) or not np.allclose(value, value.T):
+                raise ValueError(f"{name} must be finite and symmetric.")
+            eig = np.linalg.eigvalsh(value)
+            tolerance = (
+                60
+                * np.finfo(np.result_type(value.dtype, np.float32)).eps
+                * np.max(np.abs(eig))
+            )
+            if np.min(eig) < -tolerance:
+                raise ValueError(f"{name} must be positive semidefinite.")
+
+
+def sectional_material_operators(material, geometry, outer, inner, law):
+    """Evaluate physical elastic and viscous strain operators for a section.
+
+    Args:
+        material: Scalar isotropic material or explicit sectional linear law.
+        geometry: Cross-section geometry tag.
+        outer: Outer dimensions in metres, shape ``(..., dimension_count)``.
+        inner: Optional cavity dimensions with the same shape as ``outer``.
+        law: Rod constitutive assumptions for shear and torsion.
+
+    Returns:
+        Elastic and viscous matrices, each with shape ``(..., 6, 6)`` in
+        angular-first physical strain coordinates. No link-length or basis
+        projection is included.
+    """
+    shape = outer.shape[:-1] + (6, 6)
+    if isinstance(material, SectionalLinearMaterial):
+        return (
+            jnp.broadcast_to(material.elastic, shape),
+            jnp.broadcast_to(material.viscous, shape),
+        )
+    if not isinstance(material, IsotropicMaterial):
+        raise TypeError(
+            "material must be IsotropicMaterial or SectionalLinearMaterial."
+        )
+    shear = material._resolved_shear_modulus()
+    poisson = material.young_modulus / (2 * shear) - 1
+    young, shear_diagonal, damping = law.material_diagonals(
+        geometry, outer, inner, poisson_ratio=poisson
+    )
+    elastic = material.young_modulus * young + shear * shear_diagonal
+    coefficient = material.material_damping_coefficient
+    viscous = (0.0 if coefficient is None else coefficient) * damping
+    identity = jnp.eye(6, dtype=elastic.dtype)
+    return elastic[..., :, None] * identity, viscous[..., :, None] * identity

@@ -10,13 +10,13 @@ from numpy.testing import assert_allclose
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
     PlanarPCSStructure,
-    StrainBasisSpec,
     spatial_inertia,
 )
 from soromox.systems.components import ContinuumLinkParams, CrossSectionParams
@@ -104,8 +104,17 @@ def make_model(family, floating=False):
             GVSSegment(
                 link=link,
                 joint=JointSpec(type="fixed"),
-                basis=StrainBasisSpec(
-                    type="legendre", strain_selector=[True] * 6, basis_order=[0] * 6
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="legendre",
+                    components=(
+                        "kappa_x",
+                        "kappa_y",
+                        "kappa_z",
+                        "sigma_x",
+                        "sigma_y",
+                        "sigma_z",
+                    ),
+                    order=0,
                 ),
                 num_gauss_points=5,
             )
@@ -174,7 +183,13 @@ def test_full_inertia_energy_consistency_and_backend_agreement(family, floating)
 def test_updates_reuse_compilation_and_zero_tip_can_be_activated(family):
     model = make_model(family)
     zero = model.update_link_params(
-        tip_inertia=jnp.zeros_like(model.params.link.tip_inertia)
+        tip_inertia=jnp.zeros_like(
+            (
+                model.params._pack(model.structure).link
+                if hasattr(model.params, "segments")
+                else model.params.link
+            ).tip_inertia
+        )
     )
     traces = []
 
@@ -189,7 +204,12 @@ def test_updates_reuse_compilation_and_zero_tip_can_be_activated(family):
     assert len(traces) == 1
     assert np.linalg.norm(changed[0] - baseline[0]) > 0
     update = model.update_link_params(
-        sectional_inertia=1.3 * model.params.link.sectional_inertia
+        sectional_inertia=1.3
+        * (
+            model.params._pack(model.structure).link
+            if hasattr(model.params, "segments")
+            else model.params.link
+        ).sectional_inertia
     )
     evaluate(update)
     assert len(traces) == 1
@@ -199,9 +219,10 @@ def test_updates_reuse_compilation_and_zero_tip_can_be_activated(family):
 def test_sampled_section_inertia_and_parameter_gradients(family):
     model = make_model(family)
     sections = (
-        model.params.link.sectional_inertia[:, None]
-        * jnp.linspace(0.7, 1.3, 5)[None, :, None, None]
-    )
+        model.params._pack(model.structure).link
+        if hasattr(model.params, "segments")
+        else model.params.link
+    ).sectional_inertia[:, None] * jnp.linspace(0.7, 1.3, 5)[None, :, None, None]
     model = model.update_link_params(sectional_inertia=sections)
     q = jnp.full(model.num_coordinates, 0.04)
     v = jnp.linspace(-0.1, 0.13, model.num_velocities)
@@ -257,16 +278,25 @@ def test_gvs_full_inertia_with_joint_rigid_link_and_quadrature_padding():
         GVSSegment(
             link=link,
             joint=JointSpec(type="revolute", axis="z"),
-            basis=StrainBasisSpec(
-                type="legendre", strain_selector=[True] * 6, basis_order=[0] * 6
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="legendre",
+                components=(
+                    "kappa_x",
+                    "kappa_y",
+                    "kappa_z",
+                    "sigma_x",
+                    "sigma_y",
+                    "sigma_z",
+                ),
+                order=0,
             ),
             num_gauss_points=5,
         ),
         GVSSegment(
             link=link,
             joint=JointSpec(type="fixed"),
-            basis=StrainBasisSpec(
-                type="legendre", strain_selector=[False] * 6, basis_order=[0] * 6
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="legendre", components=(), order=0
             ),
             num_gauss_points=7,
         ),
@@ -298,19 +328,51 @@ def test_partial_sectional_overrides_preserve_geometry_density_updates(family):
     partial = model.update_link_params(sectional_inertia_mask=jnp.array([True, False]))
     # Use the shared resolver on known section geometry to test planar/spatial
     # broadcasting independently of each backend's cached quadrature layout.
-    d = model.params.link.reference_strain.shape[1]
+    d = (
+        model.params._pack(model.structure).link
+        if hasattr(model.params, "segments")
+        else model.params.link
+    ).reference_strain.shape[1]
     geometry = jnp.broadcast_to(jnp.eye(d), (2, 5, d, d))
-    resolved = sectional_inertias(partial.params.link, geometry)
+    resolved = sectional_inertias(
+        (
+            partial.params._pack(partial.structure).link
+            if hasattr(partial.params, "segments")
+            else partial.params.link
+        ),
+        geometry,
+    )
     assert_allclose(
-        resolved[0], jnp.broadcast_to(model.params.link.sectional_inertia[0], (5, d, d))
+        resolved[0],
+        jnp.broadcast_to(
+            (
+                model.params._pack(model.structure).link
+                if hasattr(model.params, "segments")
+                else model.params.link
+            ).sectional_inertia[0],
+            (5, d, d),
+        ),
     )
     assert_allclose(resolved[1], geometry[1])
-    changed = partial.update_link_params(density=2 * partial.params.link.density)
+    changed = partial.update_link_params(
+        density=2
+        * (
+            partial.params._pack(partial.structure).link
+            if hasattr(partial.params, "segments")
+            else partial.params.link
+        ).density
+    )
     q = jnp.zeros(partial.num_internal_dofs)
     all_geometric = model.update_link_params(sectional_inertia=None)
     # Only the unmasked second link responds to density updates.
     second_only = all_geometric.update_link_params(
-        density=all_geometric.params.link.density.at[1].multiply(2)
+        density=(
+            all_geometric.params._pack(all_geometric.structure).link
+            if hasattr(all_geometric.params, "segments")
+            else all_geometric.params.link
+        )
+        .density.at[1]
+        .multiply(2)
     )
     assert_allclose(
         changed.inertia_matrix(q) - partial.inertia_matrix(q),

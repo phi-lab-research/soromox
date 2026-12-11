@@ -31,8 +31,10 @@ def test_helix_domain_example_projects_reduced_stiffness_and_damping():
             robot.structure.segments[index].basis.strain_selector
             == reduced.admissible_strains
         )
-        stiffness = np.asarray(robot.params.link.stiffness[index])
-        damping = np.asarray(robot.params.link.damping[index])
+        stiffness = np.asarray(
+            robot.params._pack(robot.structure).link.stiffness[index]
+        )
+        damping = np.asarray(robot.params._pack(robot.structure).link.damping[index])
         assert_allclose(stiffness[0, 0], length * gj, rtol=1e-12)
         assert_allclose(
             stiffness[3, 3],
@@ -105,9 +107,13 @@ def test_cylindrical_fixture_geometry_routing_and_constitutive_reduction():
         )
         # The new generalized stiffness integrates EI, not inverse interface compliance.
         bending = np.log1p(c_b * length / c_a) / c_b
-        assert_allclose(robot.params.link.stiffness[index, 3, 3], bending, rtol=5e-12)
         assert_allclose(
-            robot.params.link.stiffness[index, 0, 0],
+            robot.params._pack(robot.structure).link.stiffness[index, 3, 3],
+            bending,
+            rtol=5e-12,
+        )
+        assert_allclose(
+            robot.params._pack(robot.structure).link.stiffness[index, 0, 0],
             length**2 / compliance[2, 2],
             rtol=1e-12,
         )
@@ -121,21 +127,21 @@ def test_cylindrical_fixture_geometry_routing_and_constitutive_reduction():
             * length
             / (np.sqrt(c_a + c_b * length) + np.sqrt(c_a))
         )
-        damping = np.asarray(robot.params.link.damping[index])
+        damping = np.asarray(robot.params._pack(robot.structure).link.damping[index])
         assert_allclose(damping[0, 0], expected_twist_damping, rtol=5e-12)
         # Bending and extension keep the fixture's original damping exactly.
         assert_allclose(
             damping[3:, 3:],
-            tau * robot.params.link.stiffness[index, 3:, 3:],
+            tau * robot.params._pack(robot.structure).link.stiffness[index, 3:, 3:],
             rtol=1e-12,
             atol=1e-16,
         )
         assert np.linalg.eigvalsh(damping[:11, :11]).min() > 0
     for index in (0, 2, 4):
         assert not any(robot.structure.segments[index].basis.strain_selector)
-        assert_allclose(robot.params.link.stiffness[index], 0.0)
+        assert_allclose(robot.params._pack(robot.structure).link.stiffness[index], 0.0)
     assert_allclose(
-        robot.params.link.tip_inertia[np.array([1, 3, 5]), 3, 3],
+        robot.params._pack(robot.structure).link.tip_inertia[np.array([1, 3, 5]), 3, 3],
         [0.0, 0.0, 0.01613238885980728],
     )
 
@@ -149,11 +155,15 @@ def test_rigid_cylinders_preserve_total_mass_and_sectional_moments():
         for link in data["links"]
     )
     sections = np.asarray(
-        sectional_inertias(robot.params.link, robot.inner_mass_matrices)
+        sectional_inertias(
+            robot.params._pack(robot.structure).link, robot.inner_mass_matrices
+        )
     )
     actual_mass = (
         np.sum(sections[:, :, 3, 3] * np.asarray(robot.inner_integration_weights))
-        + np.asarray(robot.params.link.tip_inertia)[:, 3, 3].sum()
+        + np.asarray(robot.params._pack(robot.structure).link.tip_inertia)[
+            :, 3, 3
+        ].sum()
     )
     assert_allclose(actual_mass, expected_mass, rtol=1e-13)
     for index, source_index in ((0, 0), (2, 3), (4, 6)):
@@ -172,11 +182,16 @@ def test_rigid_cylinders_preserve_total_mass_and_sectional_moments():
         assert_allclose(
             sections[index], np.broadcast_to(np.diag(expected), sections[index].shape)
         )
-        assert not robot.params.link.sectional_inertia_mask[index]
+        assert not robot.params._pack(robot.structure).link.sectional_inertia_mask[
+            index
+        ]
         assert_allclose(
-            robot.params.link.density[index], mass / (length * np.pi * radius**2)
+            robot.params._pack(robot.structure).link.density[index],
+            mass / (length * np.pi * radius**2),
         )
-        assert_allclose(robot.params.link.tip_inertia[index], 0.0)
+        assert_allclose(
+            robot.params._pack(robot.structure).link.tip_inertia[index], 0.0
+        )
 
 
 def test_terminal_cylinder_inertia_matches_volume_integration():
@@ -201,4 +216,6 @@ def test_terminal_cylinder_inertia_matches_volume_integration():
                 (np.array([[0, z, -y], [-z, 0, x], [y, -x, 0]]), np.eye(3))
             )
             integrated += mass * weight / 8 * velocity_map.T @ velocity_map
-    assert_allclose(robot.params.link.tip_inertia[-1], integrated, atol=1e-16)
+    assert_allclose(
+        robot.params._pack(robot.structure).link.tip_inertia[-1], integrated, atol=1e-16
+    )

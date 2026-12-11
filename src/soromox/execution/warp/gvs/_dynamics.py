@@ -12,12 +12,16 @@ Structural dimensions remain runtime inputs, including packed world batches.
 import warp as wp
 
 from soromox.execution.warp.common.floating_base import _spatial_root_jacobian_entry
-from soromox.execution.warp.common.se3 import Vec6d, _ad_action
+from soromox.execution.warp.common.se3 import Vec6d
 from soromox.execution.warp.common.spatial import (
     _column_vector,
     _force_action,
     _motion_action,
+    momentum_wrench,
+    transport_cell_bias,
+    transport_joint_bias,
 )
+from soromox.execution.warp.common.spatial_inertia import make_mass_action
 
 wp.set_module_options({"enable_backward": False})
 
@@ -79,30 +83,7 @@ def make_chain_sweep(
         dimensions remain runtime inputs.
     """
 
-    @wp.func
-    def mass_action(masses: wp.array2d[wp.float64], item: int, value: Vec6d) -> Vec6d:
-        """Apply a weighted spatial inertia to a motion vector.
-
-        Args:
-            masses: Packed inertias with 6 diagonal or 36 row-major entries per row.
-            item: Index of the inertia to apply.
-            value: Six-component motion vector in angular-then-linear order.
-
-        Returns:
-            Six-component momentum or wrench produced by the inertia action.
-        """
-        result = Vec6d()
-        for row in range(6):
-            if wp.static(diagonal):
-                result[row] = masses[item, row] * value[row]
-            else:
-                # Packed/native generic entry points also accept diagonal storage.
-                if masses.shape[1] == 6:
-                    result[row] = masses[item, row] * value[row]
-                else:
-                    for k in range(6):
-                        result[row] += masses[item, row * 6 + k] * value[k]
-        return result
+    mass_action = make_mass_action(diagonal)
 
     @wp.func
     def chain_sweep(
@@ -306,12 +287,14 @@ def make_chain_sweep(
                                 )
                     elif column == n:
                         if cell < 0:
-                            motion = _motion_action(
+                            motion = transport_joint_bias(
                                 joint_adjoint,
+                                joint_adjoint_dot,
                                 joint_row,
-                                motion
-                                + _column_vector(joint_tangent_dot_qd, joint_row, 0),
-                            ) + _motion_action(joint_adjoint_dot, joint_row, velocity)
+                                motion,
+                                _column_vector(joint_tangent_dot_qd, joint_row, 0),
+                                velocity,
+                            )
                             velocity = _motion_action(
                                 joint_adjoint,
                                 joint_row,
@@ -321,14 +304,11 @@ def make_chain_sweep(
                             transported = _motion_action(
                                 cell_adjoint, cell_row, velocity
                             )
-                            motion = _motion_action(
+                            motion = transport_cell_bias(
                                 cell_adjoint,
                                 cell_row,
-                                motion
-                                + _column_vector(
-                                    cell_tangent_velocity_dot, cell_row, 0
-                                ),
-                            ) - _ad_action(
+                                motion,
+                                _column_vector(cell_tangent_velocity_dot, cell_row, 0),
                                 _column_vector(cell_step_velocity, cell_row, 0),
                                 transported,
                             )
@@ -348,21 +328,7 @@ def make_chain_sweep(
                     own = mass_action(weighted_masses, item, motion)
                     if column == n:
                         momentum = mass_action(weighted_masses, item, velocity)
-                        omega = wp.vec3d(velocity[0], velocity[1], velocity[2])
-                        linear = wp.vec3d(velocity[3], velocity[4], velocity[5])
-                        angular_momentum = wp.vec3d(
-                            momentum[0], momentum[1], momentum[2]
-                        )
-                        linear_momentum = wp.vec3d(
-                            momentum[3], momentum[4], momentum[5]
-                        )
-                        moment = wp.cross(omega, angular_momentum) + wp.cross(
-                            linear, linear_momentum
-                        )
-                        force = wp.cross(omega, linear_momentum)
-                        for k in range(3):
-                            own[k] += moment[k]
-                            own[k + 3] += force[k]
+                        own += momentum_wrench(velocity, momentum)
                     elif column == n + 1:
                         own = -own
                 for k in range(6):

@@ -13,13 +13,13 @@ from soromox.execution import ExecutionBackend
 from soromox.systems import (
     GVS,
     PCS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
     PlanarPCSStructure,
-    StrainBasisSpec,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -63,30 +63,95 @@ def make_gvs_model() -> ModelFactory:
         GVSSegment(
             link=_spatial_link(0.12),
             joint=JointSpec.revolute(axis="z", stiffness=[[0.2]], damping=[[0.01]]),
-            basis=StrainBasisSpec(
-                type="legendre",
-                strain_selector=[False, True, False, True, False, False],
-                basis_order=[0, 1, 0, 1, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="legendre", components=("kappa_y", "sigma_x"), order=1
             ),
             num_gauss_points=5,
         ),
         GVSSegment(
             link=_spatial_link(0.09),
             joint=JointSpec.prismatic(axis="x", stiffness=[[0.3]], damping=[[0.015]]),
-            basis=StrainBasisSpec(
-                type="monomial",
-                strain_selector=[True, False, False, True, False, True],
-                basis_order=[1, 0, 0, 0, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="monomial",
+                components=("kappa_x", "sigma_x", "sigma_z"),
+                order=(
+                    1,
+                    0,
+                    0,
+                ),
             ),
             num_gauss_points=5,
         ),
     )
 
-    def make(backend: ExecutionBackend, *, floating_base: bool = False) -> GVS:
+    def make(
+        backend: ExecutionBackend,
+        *,
+        floating_base: bool = False,
+        reverse_components: bool = False,
+        strain: str = "linear",
+        actuators=None,
+    ) -> GVS:
         """Build a GVS model with identical parameters for one backend."""
 
+        model_segments = segments
+        if reverse_components:
+            model_segments = tuple(
+                GVSSegment(
+                    joint=segment.joint,
+                    link=segment.link,
+                    strain_parameterization=FixedBasisStrainParameterization(
+                        family=segment.strain_parameterization.family,
+                        components=segment.strain_parameterization.components[::-1],
+                        order=segment.strain_parameterization.order[::-1],
+                    ),
+                    num_gauss_points=segment.num_gauss_points,
+                )
+                for segment in segments
+            )
+        if strain != "linear":
+            from soromox.systems import (
+                GaussianPulseStrainParameterization,
+                IsotropicMaterial,
+                SigmoidStrainParameterization,
+                SumStrainParameterization,
+            )
+
+            fields = {
+                "sigmoid": SigmoidStrainParameterization(components=("kappa_z",)),
+                "gaussian": GaussianPulseStrainParameterization(
+                    components=("kappa_y",)
+                ),
+                "mixed": SumStrainParameterization(
+                    FixedBasisStrainParameterization(components=("sigma_x",)),
+                    SigmoidStrainParameterization(components=("kappa_z",)),
+                    GaussianPulseStrainParameterization(components=("kappa_z",)),
+                ),
+            }
+            model_segments = tuple(
+                GVSSegment(
+                    joint=segment.joint,
+                    link=LinkSpec.circular(
+                        length=0.12 if i == 0 else 0.09,
+                        radius=0.018,
+                        density=1040.0,
+                        reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                        material=IsotropicMaterial(
+                            young_modulus=2.5e5,
+                            shear_modulus=9.0e4,
+                            material_damping_coefficient=0.02,
+                        ),
+                    ),
+                    strain_parameterization=fields[strain]
+                    if i == 0
+                    else segment.strain_parameterization,
+                    num_gauss_points=segment.num_gauss_points,
+                )
+                for i, segment in enumerate(model_segments)
+            )
         return GVS.from_segments(
-            segments,
+            model_segments,
+            **({"actuators": actuators} if actuators is not None else {}),
             floating_base=floating_base,
             base_pose=jnp.asarray(
                 [0.0, 2**-0.5, 0.0, 2**-0.5, 0.03, -0.02, 0.01],
@@ -176,3 +241,17 @@ def state_batch() -> Callable[[Any], tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray
         return q, qd, jnp.concatenate((q, qd), axis=1)
 
     return make
+
+
+@pytest.fixture(params=["cpu", "cuda:0"])
+def native_gvs_device(request):
+    """Explicit native device, restored after each case to prevent order effects."""
+    wp = pytest.importorskip("warp")
+    if request.param.startswith("cuda") and not wp.is_cuda_available():
+        pytest.skip("Native GVS CUDA validation requires a CUDA device.")
+    try:
+        with wp.ScopedDevice(request.param):
+            yield wp.get_device(request.param)
+    finally:
+        # Each topology compiles a large reference; bound retained XLA memory.
+        jax.clear_caches()

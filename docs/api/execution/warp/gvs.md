@@ -34,6 +34,56 @@ alive throughout CUDA graph use. Updating array contents preserves the binding;
 replacing an allocation requires rebinding the field and recapturing graphs that
 use the old allocation.
 
+## Configuration-dependent strain
+
+Built-in strain parameterizations support native sampling, fixed/floating
+dynamics, point kinematics, directional derivatives, and fixed-routing
+threadlike actuation. Fixed-basis models use cached sparse samples. Custom
+parameterizations require a native implementation; configuration-dependent
+straight-span relative kinematics requires JAX.
+
+`GVSOperands.from_model` and `GVSKinematicsOperands.from_model` provide
+`strain_parameterization` metadata. Convert it with `native_strain_data`, retain
+the descriptor, and bind it to `GVSCellTermsData.strain` for parameterized cell
+kernels. Directional launchers accept it as `strain_parameterization=`.
+
+## Native recorded differentiation
+
+```python
+import warp as wp
+
+from soromox.execution.warp.gvs import (
+    GVSOperands, DifferentiableGVSDynamics,
+    GVSMaterialOperands, DifferentiableGVSMaterial,
+)
+
+# Prepare outside the Tape; q_wp/qd_wp are FP64 native arrays with gradients.
+dynamics = DifferentiableGVSDynamics(GVSOperands.from_model(robot, block_dim=1))
+material = DifferentiableGVSMaterial(GVSMaterialOperands.from_model(robot))
+with wp.Tape() as tape:
+    inertia, bias, gravity = dynamics.evaluate(q_wp, qd_wp)
+    energy, elastic_force, damping = material.evaluate(q_wp)
+```
+
+This example uses internal fixed-base coordinates. Use `GVSFloatingOperands`
+and `floating=True` for recorded floating dynamics. The material evaluator takes
+internal coordinates, with floating-base padding handled by the high-level model.
+`DifferentiableGVSDynamicsBatch` and `DifferentiableGVSThreadlikeBatch` share
+launches across heterogeneous models. Every evaluation retains fresh intermediates;
+keep its inputs unchanged until backward completes.
+
+`GVSDesignParameters` and `GVSDesignParametersBatch` prepare differentiable
+physical leaves. Record `prepare()` inside the Tape and pass its result as
+`parameters=` to the evaluator. Sectional outputs `elastic_diag` and
+`viscous_diag` support configuration-dependent material projection; constant
+projected matrices apply only to affine strain parameterizations. Direct dense
+material operands support sectional laws beyond this isotropic preparation API.
+
+`RecordedGraph` in `execution.warp.common.recorded` captures a completed native
+Tape on CUDA. Update array contents in place between `launch()` calls. Include
+material energy buffers in its `zero=` argument because they accumulate point
+contributions. Ordinary forward execution uses no recorded workspace. JAX
+transformations of Warp-backed models retain the analytical/JAX reference route.
 ## Packed chain dynamics
 
 Use `launch_packed_mixed_chain` for CPU or CUDA dynamics on identical or

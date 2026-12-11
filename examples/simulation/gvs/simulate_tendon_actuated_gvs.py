@@ -19,11 +19,11 @@ from soromox.rendering.config import (
 )
 from soromox.systems import (
     GVS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinearProfile,
     LinkSpec,
-    StrainBasisSpec,
     SystemState,
 )
 from soromox.utils.geometry import poses
@@ -153,15 +153,11 @@ link2 = LinkSpec.circular(
 joint1 = JointSpec(type="fixed")
 joint2 = JointSpec(type="fixed")
 
-basis1 = StrainBasisSpec(
-    type="monomial",
-    strain_selector=[1, 1, 1, 1, 0, 0],
-    basis_order=[1, 1, 1, 1, 0, 0],
+basis1 = FixedBasisStrainParameterization(
+    family="monomial", components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"), order=1
 )
-basis2 = StrainBasisSpec(
-    type="monomial",
-    strain_selector=[0, 1, 1, 0, 0, 0],
-    basis_order=[0, 0, 0, 0, 0, 0],
+basis2 = FixedBasisStrainParameterization(
+    family="monomial", components=("kappa_y", "kappa_z"), order=0
 )
 
 
@@ -189,10 +185,16 @@ base_pose = poses.spatial_mounting_pose("hanging")
 # 2 link version
 segments = [
     GVSSegment(
-        link=link1, joint=joint1, basis=basis1, num_gauss_points=num_gauss_points[0]
+        link=link1,
+        joint=joint1,
+        strain_parameterization=basis1,
+        num_gauss_points=num_gauss_points[0],
     ),
     GVSSegment(
-        link=link2, joint=joint2, basis=basis2, num_gauss_points=num_gauss_points[1]
+        link=link2,
+        joint=joint2,
+        strain_parameterization=basis2,
+        num_gauss_points=num_gauss_points[1],
     ),
 ]
 robot = GVS.from_segments(

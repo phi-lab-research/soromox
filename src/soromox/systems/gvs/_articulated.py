@@ -1,7 +1,6 @@
 """GVS layout adapter for shared spatial block elimination."""
 
 from soromox.systems import _articulated
-from soromox.systems.components.inertia import has_custom_inertia
 from soromox.systems.gvs.primitives import Joint
 
 
@@ -25,7 +24,7 @@ def factor(model, nodes, base_j):
         previous = model.active_dof_prefixes[i]
         joint = min(Joint.DICT_JOINT_TYPE_DOF[segment.joint.type], model.max_dof)
         count = int(joint > 0) + segment.num_gauss_points + 1
-        if i == model.num_segments - 1 and not has_custom_inertia(model.params.link):
+        if i == model.num_segments - 1 and not model._has_custom_inertia:
             count -= 1
         counts.append(count)
     return _articulated.factor(model, nodes, base_j, widths, counts)

@@ -1,0 +1,978 @@
+"""Packed launches and owned storage for native Warp reverse-mode execution.
+
+Descriptors retain ordinary array views, including their native gradient pointers.
+The Tape additionally needs the owning arrays registered for reset and lifetime
+management; this does not replace or customize any generated adjoint.
+"""
+
+import math
+from functools import cache
+
+import numpy as np
+import warp as wp
+
+
+class RecordedArena:
+    """Allocate one primal/adjoint buffer and expose disjoint shaped views."""
+
+    def __init__(self, size, *, device):
+        """Allocate retained FP64 workspace and its zero-initialized gradient buffer.
+
+        Args:
+            size (int): Total number of scalar entries reserved for this evaluation.
+            device (str | wp.Device): Warp device or device alias owning the allocation.
+
+        Returns:
+            result (None): Initializes the allocation and its next-free offset.
+        """
+        self.values = wp.empty(
+            size, dtype=wp.float64, device=device, requires_grad=True
+        )
+        self.offset = 0
+
+    def empty(self, shape):
+        """Reserve a disjoint shaped view into the retained workspace.
+
+        Args:
+            shape (tuple[int, ...]): Contiguous output dimensions; their product consumes arena entries.
+
+        Returns:
+            result (wp.array): FP64 Warp array view with a matching gradient view and an owner
+                reference. Primal entries are uninitialized.
+
+        Raises:
+            ValueError: If the requested view exceeds the remaining allocation.
+        """
+        size = math.prod(shape)
+        end = self.offset + size
+        if end > self.values.size:
+            raise ValueError("Recorded workspace layout exceeds its allocation")
+
+        result = self.view(self.offset, shape)
+        self.offset = end
+        return result
+
+    def view(self, offset, shape):
+        """Expose an already reserved region without copying or advancing the cursor.
+
+        Args:
+            offset (int): FP64 element offset within this arena.
+            shape (tuple[int, ...]): Contiguous dimensions of the requested region.
+
+        Returns:
+            result (wp.array): Primal view with a matching gradient view and owning references.
+
+        Raises:
+            ValueError: If the requested region falls outside the allocation.
+        """
+        return recorded_view(self.values, offset, shape)
+
+
+def recorded_view(values, offset, shape):
+    """Expose contiguous FP64 storage and its gradient without intermediate slices.
+
+    Args:
+        values (wp.array): Contiguous FP64 owner or view, with optional gradients.
+        offset (int): Scalar offset relative to values.
+        shape (tuple[int, ...]): Nonnegative dimensions of the requested region.
+
+    Returns:
+        result (wp.array): Non-owning shaped view retaining values and its gradient owner.
+
+    Raises:
+        ValueError: If the array is not contiguous FP64 or the region is out of bounds.
+    """
+    if values.dtype != wp.float64 or not values.is_contiguous:
+        raise ValueError("Recorded views require contiguous FP64 storage")
+    if (
+        offset < 0
+        or any(n < 0 for n in shape)
+        or offset + math.prod(shape) > values.size
+    ):
+        raise ValueError("Recorded workspace view exceeds its allocation")
+    gradient = None
+    if values.grad is not None:
+        gradient = wp.array(
+            ptr=values.grad.ptr + offset * 8 if values.grad.ptr else None,
+            dtype=wp.float64,
+            shape=shape,
+            device=values.device,
+            pinned=values.grad.pinned,
+        )
+        gradient._ref = values.grad
+    result = wp.array(
+        ptr=values.ptr + offset * 8 if values.ptr else None,
+        dtype=wp.float64,
+        shape=shape,
+        device=values.device,
+        pinned=values.pinned,
+        grad=gradient,
+    )
+    result._ref = values
+    return result
+
+
+class RecordedViews:
+    """Compile heterogeneous FP64 view metadata without retaining numerical storage.
+
+    Bindings are ordinary Warp arrays with independent Python/ctypes/interface
+    state and owning references. Only immutable initialization metadata is reused;
+    each binding can coexist with older recordings and different gradient buffers.
+    """
+
+    def __init__(self, offsets, shapes, *, device):
+        """Validate offsets/shapes and prepare non-owning metadata templates.
+
+        Args:
+            offsets (Sequence[int]): Nonnegative scalar offsets within the future owner.
+            shapes (Sequence[tuple[int, ...]]): Contiguous dimensions, one per offset;
+                dimensions and view lengths may differ between instances.
+            device (str | wp.Device): Device of all owners accepted by this layout.
+
+        Returns:
+            result (None): Stores view entries and the minimum required owner size;
+                no numerical memory or references to previous bindings are retained.
+
+        Raises:
+            ValueError: If offsets are negative or sequence lengths differ.
+        """
+        self.device = wp.get_device(device)
+        self.entries = []
+        self.size = 0
+        templates = {}
+        for offset, shape in zip(offsets, shapes, strict=True):
+            if offset < 0:
+                raise ValueError("Recorded view offsets must be nonnegative")
+            shape = tuple(shape)
+            if shape not in templates:
+                # A never-used, non-owning array supplies Warp's complete initial
+                # state. It has no deleter, owner, gradient or cached interfaces.
+                template = wp.array(
+                    ptr=0, dtype=wp.float64, shape=shape, device=self.device
+                )
+                templates[shape] = template.__dict__.copy()
+            self.entries.append((int(offset), templates[shape]))
+            self.size = max(self.size, int(offset) + math.prod(shape))
+
+    @staticmethod
+    def _view(metadata, owner, offset):
+        """Bind one validated template to an existing allocation without copying values.
+
+        Args:
+            metadata (dict): Complete initial state of an unexposed non-owning Warp array.
+            owner (wp.array): Contiguous FP64 primal or gradient storage on the layout device.
+            offset (int): Validated scalar offset into owner.
+
+        Returns:
+            result (wp.array): Native non-owning view with fresh metadata and a strong owner reference.
+        """
+        # Copy the complete initialized state rather than duplicating Warp's
+        # constructor field list. Never use an owning/user array as the template:
+        # cached ctypes/interfaces, access flags and deleters must not be shared.
+        result = wp.array.__new__(wp.array)
+        result.__dict__ = metadata.copy()
+        result.ptr = owner.ptr + offset * 8 if owner.ptr else 0
+        result._ref = owner
+        return result
+
+    def bind(self, values):
+        """Create independent native views for the current primal/gradient allocation.
+
+        Args:
+            values (wp.array): Contiguous FP64 storage on the layout device, large
+                enough for all views. Its current gradient buffer is bound by reference.
+
+        Returns:
+            result (list[wp.array]): Native views in layout order, retaining values
+                and the gradient allocation selected at binding time.
+
+        Raises:
+            ValueError: If precision, contiguity, device or capacity does not match.
+        """
+        if (
+            values.dtype != wp.float64
+            or not values.is_contiguous
+            or values.device != self.device
+            or values.size < self.size
+        ):
+            raise ValueError(
+                "Recorded views require sufficient contiguous FP64 storage on the layout device"
+            )
+        gradient = values.grad
+        # Pinned CPU storage has different memory-kind metadata. Keep its less
+        # common construction path in Warp's public constructor.
+        if values.pinned or (gradient is not None and gradient.pinned):
+            return [
+                recorded_view(values, offset, metadata["shape"])
+                for offset, metadata in self.entries
+            ]
+        outputs = []
+        for offset, metadata in self.entries:
+            result = self._view(metadata, values, offset)
+            if gradient is not None:
+                result.grad = self._view(metadata, gradient, offset)
+            outputs.append(result)
+        return outputs
+
+
+def _upload_descriptors(table, dtype, device):
+    """Upload an already serialized struct table without reconstructing its NumPy dtype.
+
+    Args:
+        table (np.ndarray): Contiguous one-dimensional table with dtype's exact Warp ABI.
+        dtype: Warp struct type describing each record.
+        device (str | wp.Device): Destination device.
+
+    Returns:
+        result (wp.array): Struct array retaining the host staging table until its
+            last recorded use; CPU execution aliases that fresh table directly.
+    """
+    if not table.flags.writeable:
+        table = table.copy()
+    host = wp.array(ptr=table.ctypes.data, dtype=dtype, shape=table.shape, device="cpu")
+    host._recorded_host = table
+    device = wp.get_device(device)
+    if device.is_cpu:
+        return host
+    result = wp.empty(table.shape, dtype=dtype, device=device)
+    wp.copy(result, host)
+    result._recorded_host = host
+    return result
+
+
+def recorded_placeholder(value):
+    """Create distinct binding metadata without allocating or copying numerical values.
+
+    Args:
+        value (wp.array): Array whose shape, strides, precision and device define an input slot.
+
+    Returns:
+        result (wp.array): Distinct non-owning placeholder retaining value and its gradients.
+    """
+    result = wp.array(
+        ptr=value.ptr,
+        dtype=value.dtype,
+        shape=value.shape,
+        strides=value.strides,
+        device=value.device,
+        grad=value.grad,
+    )
+    result._ref = value
+    return result
+
+
+@cache
+def _descriptor_dtype(descriptor):
+    """Cache Warp's structured NumPy representation for descriptor uploads.
+
+    Args:
+        descriptor: Warp struct type defining the C field layout.
+
+    Returns:
+        result (np.dtype): Structured dtype with Warp's authoritative offsets and alignment.
+    """
+    return np.dtype(descriptor.numpy_dtype())
+
+
+def _register_owners(arrays):
+    """Register retained owners with the active Tape for native gradient reset.
+
+    Args:
+        arrays (Iterable[wp.array]): Input, constant and workspace arrays, possibly overlapping views.
+
+    Returns:
+        result (None): Adds each gradient-owning allocation to the active Tape once.
+    """
+    tape = wp._src.context.runtime.tape
+    if tape is not None:
+        for value in arrays:
+            while isinstance(value._ref, wp.array):
+                value = value._ref
+            if value.requires_grad and value not in tape.gradients:
+                tape.get_adjoint(value)
+
+
+def recorded_descriptors(values, dtype, *, device):
+    """Upload per-rod descriptors and retain their array owners.
+
+    Warp uses embedded array gradient pointers for native differentiation. When a
+    Tape is active, register owning arrays once so zero/reset clears gradients
+    through shared and overlapping views. This does not install a custom adjoint.
+
+    Args:
+        values (Sequence): Sequence of initialized Warp struct instances, including nested
+            structs.
+        dtype (type): Warp struct type shared by all descriptors.
+        device (str | wp.Device): Warp device or device alias receiving the descriptor array.
+
+    Returns:
+        result (wp.array): Warp struct array retaining the supplied structs and their
+            referenced arrays.
+    """
+    values = tuple(values)
+    table = np.frombuffer(
+        b"".join(bytes(value.__ctype__()) for value in values),
+        dtype=_descriptor_dtype(dtype),
+    )
+    result = _upload_descriptors(table, dtype, device)
+    # Device descriptors contain pointers, not Python references. The launch's
+    # descriptor array must keep all source views and constants alive as well.
+    result._recorded_references = values
+    tape = wp._src.context.runtime.tape
+    if tape is not None:
+        pending = list(values)
+        arrays = []
+        while pending:
+            value = pending.pop()
+            for name in value._cls.vars:
+                field = getattr(value, name)
+                if isinstance(field, wp.array):
+                    arrays.append(field)
+                elif hasattr(field, "_cls"):
+                    pending.append(field)
+        _register_owners(arrays)
+    return result
+
+
+class RecordedWork:
+    """Compact per-world index ranges, without padding every world to the largest."""
+
+    def __init__(self, counts, *, device):
+        """Build compact index ranges for a heterogeneous launch.
+
+        Args:
+            counts (Sequence[int]): Nonnegative scalar work-item counts, one per rod in descriptor
+                order.
+            device (str | wp.Device): Warp device or alias owning the immutable work map.
+
+        Returns:
+            result (None): Stores (rod, start, end) ranges and the launch width.
+        """
+        counts = tuple(map(int, counts))
+        self.width = max(1, min(128, max(counts, default=0)))
+        entries = [
+            (world, start, min(start + self.width, count))
+            for world, count in enumerate(counts)
+            for start in range(0, count, self.width)
+        ]
+        self.items = wp.array(
+            np.asarray(entries, dtype=np.int32).reshape((-1, 3)),
+            dtype=wp.vec3i,
+            device=device,
+        )
+
+    def launch(self, kernel, descriptors):
+        """Launch one stage over the precomputed per-rod ranges.
+
+        Args:
+            kernel (wp.Kernel): Packed Warp kernel accepting descriptors and a vec3i work map.
+            descriptors (wp.array): Device array of per-rod structs in the order used by counts.
+
+        Returns:
+            result (None): The kernel writes its descriptor output fields; empty maps launch
+                nothing.
+        """
+        if self.items.size:
+            wp.launch(
+                kernel,
+                (self.items.size, self.width),
+                inputs=[descriptors, self.items],
+                device=self.items.device,
+                # Recorded stages often have only one work item per environment.
+                # Small CUDA blocks spread these across SMs instead of
+                # concentrating the batch in a single block.
+                block_dim=32 if self.items.device.is_cuda else 256,
+            )
+
+
+def make_recorded_kernel(function, descriptor_type):
+    """Wrap a per-item Warp function in a packed differentiable kernel.
+
+    Args:
+        function (wp.Function): Warp function with signature (descriptor, local_index), writing
+            descriptor outputs.
+        descriptor_type (type): Warp struct type accepted by function.
+
+    Returns:
+        result (wp.Kernel): Warp kernel with backward compilation enabled in the function's
+            module.
+    """
+
+    def kernel(data: wp.array(dtype=descriptor_type), work: wp.array(dtype=wp.vec3i)):
+        """Dispatch each valid work lane to its rod-local function.
+
+        Args:
+            data: Per-rod descriptor array retaining all inputs and outputs.
+            work: Compact (rod, start, end) ranges indexed by the first launch
+                dimension.
+
+        Returns:
+            result (None): Calls the supplied function for active lanes and writes its output
+                fields.
+        """
+        group, lane = wp.tid()
+        item = work[group]
+        index = item[1] + lane
+        if index < item[2]:
+            function(data[item[0]], index)
+
+    return wp.Kernel(
+        kernel,
+        key=function.key + "_packed",
+        module=function.module,
+        options={"enable_backward": True},
+    )
+
+
+class RecordedSchedule:
+    """Cache stage work maps and allocate fresh retained buffers per evaluation."""
+
+    def __init__(self, descriptor, kernels, counts, shapes, *, device):
+        """Build a schedule for heterogeneous instances on one device.
+
+        Args:
+            descriptor: Warp struct type passed to each stage kernel.
+            kernels: Ordered native Warp kernels, one per stage.
+            counts: Per-instance sequences of stage work counts, without padding.
+            shapes: Per-instance sequences of retained FP64 array shapes.
+            device: Warp device or device alias for buffers and work maps.
+
+        Returns:
+            result (None): Caches immutable work maps and required arena capacity.
+        """
+        self.device = wp.get_device(device)
+        self.descriptor = descriptor
+        self.kernels = tuple(kernels)
+        self.work = tuple(
+            RecordedWork(stage, device=self.device)
+            for stage in zip(*counts, strict=True)
+        )
+        if len(self.kernels) != len(self.work):
+            raise ValueError("Each recorded stage requires one work map")
+        self.size = sum(math.prod(shape) for group in shapes for shape in group)
+
+    def arena(self):
+        """Allocate retained storage for one evaluation.
+
+        Returns:
+            result (RecordedArena): A fresh FP64 primal/gradient arena sized for all instances.
+        """
+        return RecordedArena(self.size, device=self.device)
+
+    def launch(self, frames):
+        """Register descriptor owners and launch every stage in dependency order.
+
+        Args:
+            frames: Per-instance structs referencing inputs and fresh arena views.
+
+        Returns:
+            result (None): Enqueues kernels on the device's current stream and records
+                native adjoints when a Warp Tape is active.
+        """
+        descriptors = recorded_descriptors(frames, self.descriptor, device=self.device)
+        self.launch_descriptors(descriptors)
+
+    def launch_descriptors(self, descriptors):
+        """Launch a schedule with an already bound descriptor array.
+
+        Args:
+            descriptors (wp.array): Packed descriptors retaining inputs and fresh workspaces.
+
+        Returns:
+            result (None): Enqueues stages in dependency order, recording native adjoints if active.
+        """
+        for kernel, work in zip(self.kernels, self.work, strict=True):
+            work.launch(kernel, descriptors)
+
+
+class RecordedLayout:
+    """Cache descriptor metadata and bind fresh pointers in bulk for each evaluation.
+
+    Warp's public structured NumPy dtype supplies field offsets and array metadata.
+    Shapes, strides and constants are compiled once from prototype descriptors;
+    each binding copies that metadata and replaces only primal/gradient pointers.
+    Intermediate Python array views are materialized only for requested outputs.
+    Each evaluation still owns independent storage and uses native Warp adjoints.
+    """
+
+    def __init__(self, frames, inputs, arena, outputs):
+        """Compile heterogeneous descriptors into a reusable pointer-binding plan.
+
+        Args:
+            frames (Sequence): Prototype Warp structs referencing inputs and arena views.
+            inputs (Sequence[wp.array]): Distinct placeholder arrays in runtime binding order.
+            arena (RecordedArena): Prototype workspace containing every retained intermediate.
+            outputs (Sequence[str]): Top-level output array fields to expose per instance;
+                fields may refer to workspace or runtime input aliases.
+
+        Returns:
+            result (None): Caches immutable metadata, pointer locations and output layouts.
+
+        Raises:
+            ValueError: If a placeholder is repeated or an output is neither workspace nor an input alias.
+        """
+        self.descriptor = frames[0]._cls
+        self.device = arena.values.device
+        self.size = arena.values.size
+        dtype = _descriptor_dtype(self.descriptor)
+        # Copy Warp's C representation, including nested-struct alignment.
+        self.template = np.frombuffer(
+            b"".join(bytes(frame.__ctype__()) for frame in frames), dtype=dtype
+        ).copy()
+        self.contracts = [(a.shape, a.strides, a.dtype) for a in inputs]
+        indices = {id(a): i for i, a in enumerate(inputs)}
+        if len(indices) != len(inputs):
+            raise ValueError("Recorded layout placeholders must be distinct arrays")
+        workspace, dynamic, constants = [], [], {}
+
+        def visit(value, record_dtype, offset):
+            """Collect array pointer locations in nested Warp structs.
+
+            Args:
+                value: Prototype Warp struct at the current nesting level.
+                record_dtype (np.dtype): Corresponding structured NumPy dtype.
+                offset (int): Byte offset within the packed descriptor table.
+
+            Returns:
+                result (None): Appends workspace/dynamic pointer patches and retained constants.
+            """
+            for name in value._cls.vars:
+                field = getattr(value, name)
+                field_dtype, relative = record_dtype.fields[name][:2]
+                position = offset + relative
+                if isinstance(field, wp.array):
+                    data_slot = (position + field_dtype.fields["data"][1]) // 8
+                    grad_slot = (position + field_dtype.fields["grad"][1]) // 8
+                    flags_slot = (position + field_dtype.fields["flags"][1]) // 2
+                    if field._ref is arena.values:
+                        workspace.append(
+                            (
+                                data_slot,
+                                grad_slot,
+                                (field.ptr or 0) - (arena.values.ptr or 0),
+                            )
+                        )
+                    elif id(field) in indices:
+                        dynamic.append(
+                            (data_slot, grad_slot, flags_slot, indices[id(field)])
+                        )
+                    else:
+                        constants[id(field)] = field
+                elif hasattr(field, "_cls"):
+                    visit(field, field_dtype, position)
+
+        for i, frame in enumerate(frames):
+            visit(frame, dtype, i * dtype.itemsize)
+        self.workspace = np.asarray(workspace, dtype=np.uint64).reshape((-1, 3)).T
+        self.dynamic = np.asarray(dynamic, dtype=np.uint64).reshape((-1, 4)).T
+        self.constants = tuple(constants.values())
+        self.outputs = []
+        view_offsets, view_shapes = [], []
+        for frame in frames:
+            row = []
+            for name in outputs:
+                value = getattr(frame, name)
+                if value._ref is arena.values:
+                    row.append(("workspace", len(view_offsets)))
+                    view_offsets.append(
+                        ((value.ptr or 0) - (arena.values.ptr or 0)) // 8
+                    )
+                    view_shapes.append(value.shape)
+                elif id(value) in indices:
+                    row.append(("input", indices[id(value)]))
+                else:
+                    raise ValueError(
+                        "Recorded outputs must be workspace views or input aliases"
+                    )
+            self.outputs.append(tuple(row))
+        self.views = RecordedViews(view_offsets, view_shapes, device=self.device)
+
+    def bind(self, inputs, *, scalars=None, arena=None):
+        """Bind fresh inputs and retained workspace without rebuilding nested structs.
+
+        Args:
+            inputs (Sequence[wp.array]): Runtime arrays in placeholder order, with matching
+                shapes, strides, precision and device. Gradient pointers may differ.
+            scalars (dict[str, object] | None): Runtime values for top-level scalar fields,
+                broadcast to every instance; e.g. a non-differentiable integration interval.
+            arena (RecordedArena | None): Fresh workspace shared with another layout from the
+                same prototype arena; None allocates independent storage for this binding.
+
+        Returns:
+            result (tuple[wp.array, list[tuple[wp.array, ...]]]): Uploaded descriptors and
+                per-instance output views; descriptors retain all allocations until backward.
+
+        Raises:
+            ValueError: If inputs, scalar overrides or shared workspace violate the layout contract.
+        """
+        inputs = tuple(inputs)
+        for value, (shape, strides, dtype) in zip(inputs, self.contracts, strict=True):
+            if (
+                value.shape != shape
+                or value.strides != strides
+                or value.dtype != dtype
+                or value.device != self.device
+            ):
+                raise ValueError(
+                    "Recorded inputs must match the layout's shape, strides, dtype and device"
+                )
+        if arena is None:
+            arena = RecordedArena(self.size, device=self.device)
+        elif arena.values.size != self.size or arena.values.device != self.device:
+            raise ValueError(
+                "Recorded workspace must match the layout's size and device"
+            )
+        table = self.template.copy()
+        for name, value in (scalars or {}).items():
+            if (
+                name not in table.dtype.fields
+                or table.dtype.fields[name][0].kind not in "biuf"
+            ):
+                raise ValueError(
+                    "Recorded scalar overrides require top-level scalar fields"
+                )
+            table[name] = value
+        words = table.view(np.uint64).reshape(-1)
+        data_slots, grad_slots, offsets = self.workspace
+        words[data_slots] = np.uint64(arena.values.ptr or 0) + offsets
+        words[grad_slots] = np.uint64(arena.values.grad.ptr or 0) + offsets
+        data_slots, grad_slots, flag_slots, sources = self.dynamic
+        pointers = np.fromiter(
+            (a.ptr or 0 for a in inputs), dtype=np.uint64, count=len(inputs)
+        )
+        gradients = np.fromiter(
+            ((a.grad.ptr or 0) if a.grad is not None else 0 for a in inputs),
+            dtype=np.uint64,
+            count=len(inputs),
+        )
+        # Match Warp's array_t flags without materializing a ctypes descriptor
+        # for every view: shapes/strides are already present in the layout.
+        retain_flag = wp._src.types.ARRAY_FLAG_RETAIN_GRAD
+        flags = np.fromiter(
+            (retain_flag if a.retain_grad else 0 for a in inputs),
+            dtype=np.uint16,
+            count=len(inputs),
+        )
+        words[data_slots] = pointers[sources]
+        words[grad_slots] = gradients[sources]
+        table.view(np.uint16).reshape(-1)[flag_slots] = flags[sources]
+        descriptors = _upload_descriptors(table, self.descriptor, self.device)
+        descriptors._recorded_references = (self, inputs, arena.values)
+        _register_owners((*inputs, *self.constants, arena.values))
+        views = self.views.bind(arena.values)
+        outputs = [
+            tuple(
+                inputs[index] if kind == "input" else views[index]
+                for kind, index in row
+            )
+            for row in self.outputs
+        ]
+        return descriptors, outputs
+
+
+@wp.struct
+class _SeedCopy:
+    """Flat views for one cotangent assignment.
+
+    Attributes:
+        source: Persistent incoming FP64 cotangent values.
+        target: Current output's existing gradient buffer.
+    """
+
+    source: wp.array[wp.float64]
+    target: wp.array[wp.float64]
+
+
+@wp.kernel(enable_backward=False)
+def _seed_cotangents(data: wp.array(dtype=_SeedCopy), work: wp.array(dtype=wp.vec3i)):
+    """Assign disjoint output gradients before native reverse execution.
+
+    Args:
+        data: Source and destination views for each output.
+        work: Compact (output, start, end) ranges for heterogeneous output sizes.
+
+    Returns:
+        result (None): Copies incoming cotangents into the existing adjoint storage.
+    """
+    group, lane = wp.tid()
+    item = work[group]
+    index = item[1] + lane
+    if index < item[2]:
+        entry = data[item[0]]
+        entry.target[index] = entry.source[index]
+
+
+class RecordedSeeds:
+    """Reuse cotangent metadata across fresh recordings with heterogeneous outputs.
+
+    Contiguous FP64 seeds on one device are assigned with one packed kernel when
+    destination buffers are disjoint and do not overlap any source. Small seed
+    sets and other cases use Warp's ordered assignments, including missing
+    gradients and aliased views.
+    This only seeds native reverse execution; it does not define derivatives.
+    """
+
+    def __init__(self, cotangents):
+        """Compile work ranges and source descriptors for persistent cotangents.
+
+        Args:
+            cotangents (Sequence[wp.array]): Incoming gradients in output order.
+                Values may change in place; shapes, strides, device and addresses
+                must stay fixed. Different outputs may have different shapes.
+
+        Returns:
+            result (None): Retains the cotangents and reusable assignment metadata.
+        """
+        self.cotangents = tuple(cotangents)
+        self.template = None
+        # For a handful of seeds, descriptor upload costs more than direct copies.
+        if len(self.cotangents) < 8:
+            return
+        self.device = self.cotangents[0].device
+        if any(
+            seed.dtype != wp.float64
+            or not seed.is_contiguous
+            or seed.device != self.device
+            for seed in self.cotangents
+        ):
+            return
+        self.work = RecordedWork(
+            [seed.size for seed in self.cotangents], device=self.device
+        )
+        table = np.empty(len(self.cotangents), dtype=_descriptor_dtype(_SeedCopy))
+        for index, seed in enumerate(self.cotangents):
+            frame = _SeedCopy()
+            frame.source = seed.flatten()
+            frame.target = frame.source
+            table[index] = frame.numpy_value()
+        self.template = table
+        self.sizes = np.asarray(
+            [seed.size * 8 for seed in self.cotangents], dtype=np.uint64
+        )
+        starts = table["source"]["data"]
+        order = np.argsort(starts)
+        self.source_starts = starts[order]
+        self.source_ends = np.maximum.accumulate((starts + self.sizes)[order])
+
+    def _bind(self, outputs):
+        """Bind fresh gradient pointers when parallel assignment is safe.
+
+        Args:
+            outputs (tuple[wp.array, ...]): Current outputs in cotangent order.
+
+        Returns:
+            result (wp.array | None): Retained device descriptors, or None to use
+                Warp's ordered assignment semantics for this binding.
+
+        Raises:
+            ValueError: If the output count differs from the cotangent count.
+        """
+        if len(outputs) != len(self.cotangents):
+            raise ValueError("Each recorded output requires one cotangent")
+        if self.template is None:
+            return None
+        gradients = []
+        for output, seed in zip(outputs, self.cotangents, strict=True):
+            gradient = output.grad
+            if (
+                output.shape != seed.shape
+                or gradient is None
+                or gradient.dtype != wp.float64
+                or gradient.shape != seed.shape
+                or not gradient.is_contiguous
+                or gradient.device != self.device
+            ):
+                return None
+            gradients.append(gradient)
+        starts = np.fromiter(
+            (g.ptr or 0 for g in gradients), dtype=np.uint64, count=len(gradients)
+        )
+        active = self.sizes != 0
+        begin, end = starts[active], (starts + self.sizes)[active]
+        order = np.argsort(begin)
+        if np.any(begin[order][1:] < np.maximum.accumulate(end[order])[:-1]):
+            return None
+        # Also reject source/destination dependencies: a preceding assignment may
+        # change a later cotangent, so parallel copies would change Warp semantics.
+        indices = np.searchsorted(self.source_starts, end, side="left") - 1
+        if np.any((indices >= 0) & (self.source_ends[np.maximum(indices, 0)] > begin)):
+            return None
+        table = self.template.copy()
+        table["target"]["data"] = starts
+        descriptors = _upload_descriptors(table, _SeedCopy, self.device)
+        descriptors._recorded_references = (self, outputs, tuple(gradients))
+        return descriptors
+
+    def _backward(self, tape, outputs, descriptors):
+        """Seed a bound recording and execute its native adjoints.
+
+        Args:
+            tape (wp.Tape): Completed recording to differentiate.
+            outputs (tuple[wp.array, ...]): Arrays receiving incoming gradients.
+            descriptors (wp.array | None): Binding from _bind, retained through use.
+
+        Returns:
+            result (None): Enqueues seed assignments and native backward kernels.
+        """
+        if descriptors is None:
+            tape.backward(grads=dict(zip(outputs, self.cotangents, strict=True)))
+        else:
+            if self.work.items.size:
+                wp.launch(
+                    _seed_cotangents,
+                    (self.work.items.size, self.work.width),
+                    inputs=[descriptors, self.work.items],
+                    device=self.device,
+                    record_tape=False,
+                )
+            tape.backward()
+
+    def backward(self, tape, outputs):
+        """Seed fresh outputs and evaluate native Warp reverse-mode derivatives.
+
+        Args:
+            tape (wp.Tape): Completed recording, outside any active Tape or capture.
+            outputs (Sequence[wp.array]): Current outputs in cotangent order. Their
+                gradient pointers may change between calls. Existing gradients are
+                not cleared; use tape.zero/reset according to normal Warp semantics.
+
+        Returns:
+            result (None): Enqueues assignments and backward on the current stream.
+                Input and parameter gradients remain in their native .grad buffers.
+
+        Raises:
+            ValueError: If a Tape/capture is active or output/cotangent counts differ.
+        """
+        if wp._src.context.runtime.tape is not None:
+            raise ValueError("Seed completed recordings outside an active Tape")
+        outputs = tuple(outputs)
+        if any(output.device.is_capturing for output in outputs):
+            raise ValueError("Bind fresh cotangents outside CUDA capture")
+        self._backward(tape, outputs, self._bind(outputs))
+
+
+class RecordedGraph:
+    """Replay a fixed native Tape's forward and backward kernels as one CUDA graph.
+
+    Construct after recording, outside a Tape/capture. Input and cotangent arrays
+    may be updated in place between launches; shapes, addresses, scalar kernel
+    arguments and the recorded operation sequence stay fixed. Each launch clears
+    gradients, recomputes every forward intermediate, and runs native adjoints.
+    Outputs and gradients are reused, so copy results that must survive a replay.
+    Unrecorded forward initialization must be explicit: pass accumulation buffers
+    (for example an atomic-sum loss) in zero. Other forward host side effects cannot
+    be replayed.
+    """
+
+    def __init__(self, tape, *, loss=None, grads=None, zero=()):
+        """Warm native adjoints and capture a reusable value-and-gradient execution.
+
+        Args:
+            tape (wp.Tape): Completed, nonempty recording containing only kernel
+                launches on one CUDA device. Its inputs must still match recording.
+            loss (wp.array | None): Recorded scalar loss whose seed is one.
+            grads (dict[wp.array, wp.array] | None): Recorded outputs and persistent
+                cotangent arrays. Supply these or loss, but not both.
+            zero (Sequence[wp.array]): Forward accumulation buffers to zero before
+                every replay; ordinary outputs that overwrite all entries need none.
+
+        Returns:
+            result (None): Retains the recording, buffers and captured graph. Warmup
+                initializes native adjoints and leaves gradients cleared.
+
+        Raises:
+            ValueError: If objectives are missing/ambiguous, recording is empty,
+                devices differ, or construction occurs inside a Tape or capture.
+            NotImplementedError: If the recording contains callbacks, copies recorded
+                only for backward, or non-CUDA launches.
+        """
+        if wp._src.context.runtime.tape is not None:
+            raise ValueError("Compile recorded graphs outside an active Tape")
+        if (loss is None) == (not grads):
+            raise ValueError(
+                "Provide either a scalar loss or nonempty output cotangents"
+            )
+        if not tape.launches:
+            raise ValueError("Provide a nonempty kernel recording")
+        if any(callable(launch) for launch in tape.launches):
+            raise NotImplementedError(
+                "Recorded graphs require kernel-only Tapes; callbacks/copies cannot be replayed"
+            )
+        self.device = wp.get_device(tape.launches[0][5])
+        if not self.device.is_cuda:
+            raise NotImplementedError("Recorded graph replay requires CUDA")
+        if self.device.is_capturing:
+            raise ValueError("Compile recorded graphs outside CUDA capture")
+        if any(wp.get_device(launch[5]) != self.device for launch in tape.launches):
+            raise ValueError("Recorded graph kernels must share one CUDA device")
+        self.zero_arrays = tuple(zero)
+        if any(value.device != self.device for value in self.zero_arrays):
+            raise ValueError(
+                "Forward initialization buffers must share the graph device"
+            )
+        self.tape = tape
+        self.loss = loss
+        self.grads = dict(grads) if grads is not None else None
+        # Own a snapshot independently of Tape.reset(), which clears its launch list.
+        self.launches = tuple(
+            (kernel, dim, max_blocks, tuple(inputs), tuple(outputs), device, block_dim)
+            for kernel, dim, max_blocks, inputs, outputs, device, block_dim, _ in tape.launches
+        )
+        self.seeds = RecordedSeeds(tuple(self.grads.values())) if self.grads else None
+        self.seed_outputs = tuple(self.grads) if self.grads else ()
+        self.seed_descriptors = (
+            self.seeds._bind(self.seed_outputs) if self.seeds else None
+        )
+        tape.zero()
+        self._backward()
+        tape.zero()
+        with wp.ScopedCapture(device=self.device, force_module_load=False) as capture:
+            tape.zero()
+            for value in self.zero_arrays:
+                value.zero_()
+            for (
+                kernel,
+                dim,
+                max_blocks,
+                inputs,
+                outputs,
+                device,
+                block_dim,
+            ) in self.launches:
+                wp.launch(
+                    kernel,
+                    dim,
+                    inputs=inputs,
+                    outputs=outputs,
+                    device=device,
+                    max_blocks=max_blocks,
+                    block_dim=block_dim,
+                )
+            self._backward()
+        self.graph = capture.graph
+
+    def _backward(self):
+        """Assign the captured objective and run native adjoints.
+
+        Returns:
+            result (None): Enqueues batched cotangents or a scalar seed and backward.
+        """
+        if self.seeds is None:
+            self.tape.backward(loss=self.loss)
+        else:
+            self.seeds._backward(self.tape, self.seed_outputs, self.seed_descriptors)
+
+    def launch(self):
+        """Recompute outputs and native gradients using the current input values.
+
+        Returns:
+            result (None): Enqueues graph execution on the device's current stream;
+                synchronize before reading results from another stream or the host.
+
+        Raises:
+            ValueError: If called inside an active Tape; differentiating graph replay
+                itself is unsupported.
+        """
+        if wp._src.context.runtime.tape is not None:
+            raise ValueError("Launch recorded graphs outside an active Tape")
+        wp.capture_launch(self.graph)

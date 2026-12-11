@@ -9,12 +9,12 @@ from numpy.testing import assert_allclose
 from soromox.rendering.cross_sections import CrossSection, evaluate_cross_sections
 from soromox.systems import (
     GVS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     IsotropicMaterialParams,
     JointSpec,
     LinearProfile,
     LinkSpec,
-    StrainBasisSpec,
     StrandCrossSection,
 )
 from soromox.systems.components import CrossSectionGeometry, section_properties
@@ -59,20 +59,27 @@ def test_rendered_taper_matches_gvs_inertia_bending_and_damping(updated):
                     reference_strain=[0, 0, 0, 1, 0, 0],
                 ),
                 joint=JointSpec(type="fixed"),
-                basis=StrainBasisSpec(
-                    type="monomial",
-                    strain_selector=[1, 1, 1, 1, 1, 1],
-                    basis_order=[0, 0, 0, 0, 0, 0],
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="monomial",
+                    components=(
+                        "kappa_x",
+                        "kappa_y",
+                        "kappa_z",
+                        "sigma_x",
+                        "sigma_y",
+                        "sigma_z",
+                    ),
+                    order=0,
                 ),
                 num_gauss_points=5,
             )
         ]
     )
     if updated:
-        section = robot.params.link.cross_section
+        coefficients = robot.params.segments[0].link.cross_section_coefficients
         robot = robot.update_link_params(
-            cross_section=section.replace(
-                coefficients=section.coefficients * jnp.array([[2.0, 1.5, 0.5, 0.75]])
+            cross_section_coefficients=(
+                coefficients * jnp.array([2.0, 1.5, 0.5, 0.75]),
             )
         ).with_isotropic_material(
             IsotropicMaterialParams(
@@ -98,12 +105,12 @@ def test_rendered_taper_matches_gvs_inertia_bending_and_damping(updated):
         length * np.asarray(robot.integration_weights[0, :count]) @ properties[:, 1:3]
     )
     assert_allclose(
-        np.diag(robot.params.link.stiffness[0])[1:3],
+        np.diag(robot.stiffness_matrix())[1:3],
         young * integrated_moments,
         rtol=1e-6,
     )
     assert_allclose(
-        np.diag(robot.params.link.damping[0])[1:3],
+        np.diag(robot.damping_matrix(jnp.zeros(robot.num_coordinates)))[1:3],
         3 * damping * integrated_moments,
         rtol=1e-6,
     )

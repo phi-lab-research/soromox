@@ -32,13 +32,13 @@ from soromox.rendering import (
     SceneConfig,
 )
 from soromox.systems import (
+    FixedBasisStrainParameterization,
     GVSSegment,
     Helicoidal,
     HelicoidalBackboneParams,
     HelicoidalHelixParams,
     JointSpec,
     LinkSpec,
-    StrainBasisSpec,
     SystemState,
     spatial_inertia,
 )
@@ -145,10 +145,31 @@ def build_robot(
                     damping=jnp.zeros((dof, dof)),
                 ),
                 joint=JointSpec(type="fixed"),
-                basis=StrainBasisSpec(
-                    type="legendre",
-                    strain_selector=strain_selector,
-                    basis_order=basis_order,
+                strain_parameterization=FixedBasisStrainParameterization(
+                    family="legendre",
+                    components=tuple(
+                        component
+                        for component, active in zip(
+                            (
+                                "kappa_x",
+                                "kappa_y",
+                                "kappa_z",
+                                "sigma_x",
+                                "sigma_y",
+                                "sigma_z",
+                            ),
+                            strain_selector,
+                            strict=True,
+                        )
+                        if active
+                    ),
+                    order=tuple(
+                        value
+                        for value, selected in zip(
+                            basis_order, strain_selector, strict=True
+                        )
+                        if selected
+                    ),
                 ),
                 num_gauss_points=num_gauss_points if link["role"] == "module" else 8,
             )
@@ -216,7 +237,10 @@ def build_robot(
         jnp.diag(jnp.array([axial, transverse, transverse])),
     )
     return robot.update_link_params(
-        tip_inertia=robot.params.link.tip_inertia.at[-1].set(tip_inertia),
+        tip_inertia=tuple(
+            segment.link.tip_inertia for segment in robot.params.segments[:-1]
+        )
+        + (tip_inertia,),
         damping=_square_root_damping(robot, links, laws),
     )
 
@@ -246,7 +270,18 @@ def _square_root_damping(robot, links, laws):
             law.damping_time_constant * jnp.sqrt(reference * stiffness)
         )
 
-    return project_sectional_matrices(robot.params, robot.structure, sectional)
+    projected = project_sectional_matrices(robot.params, robot.structure, sectional)
+    return tuple(
+        projected[i][
+            jnp.asarray(segment.strain_parameterization.column_order, dtype=int)[
+                :, None
+            ],
+            jnp.asarray(segment.strain_parameterization.column_order, dtype=int)[
+                None, :
+            ],
+        ]
+        for i, segment in enumerate(robot.params.segments)
+    )
 
 
 def build_renderer(robot: Helicoidal, **kwargs):

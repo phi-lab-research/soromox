@@ -17,7 +17,12 @@ from soromox.systems.components.rod_constitutive_laws import (
     TransverseShearRodModel,
 )
 
-__all__ = ["rod_section_function", "rod_section_kernel", "project_rod_material_kernel"]
+__all__ = [
+    "rod_section_values",
+    "rod_section_function",
+    "rod_section_kernel",
+    "project_rod_material_kernel",
+]
 
 # Define this locally: the dynamics spatial helpers disable Warp autodiff.
 Vec6d = wp.types.vector(length=6, dtype=wp.float64)
@@ -114,6 +119,87 @@ def _rectangular_shear_area(
     return moment * moment / energy
 
 
+@wp.func
+def rod_section_values(
+    geometry_id: int,
+    effective: bool,
+    saint_venant: bool,
+    hollow: bool,
+    outer: wp.vec2d,
+    inner: wp.vec2d,
+    nu: wp.float64,
+):
+    """Evaluate section properties for runtime or compile-time topology choices.
+
+    Args:
+        geometry_id: Validated circular (0), rectangular (1), or elliptical (2) family.
+        effective: Whether to use effective rather than geometric shear areas.
+        saint_venant: Whether to use the Saint-Venant torsion model.
+        hollow: Whether inner dimensions define a centered cavity.
+        outer: Radius, height/width, or ellipse semi-axes [m].
+        inner: Cavity dimensions in the same layout [m]; ignored for solid sections.
+        nu: Poisson ratio, used by circular effective shear; must be in (-1, 0.5].
+
+    Returns:
+        result (tuple[Vec6d, Vec6d, Vec6d, Vec6d]): Inertia, unit Young's modulus,
+            unit shear modulus and unit viscosity diagonals in angular-linear order.
+            Rotational entries have units [m^4], translational entries [m^2].
+    """
+    cavity = wp.vec2d(wp.float64(0.0))
+    if hollow:
+        cavity = inner
+    props = _section_properties(geometry_id, outer, cavity)
+    polar, iy, iz, area = props[0], props[1], props[2], props[3]
+    torsion = polar
+    if saint_venant and geometry_id == 1:
+        thickness = wp.min(outer[0], outer[1]) / wp.float64(2.0)
+        if hollow:
+            thickness = (outer[0] - cavity[0]) / wp.float64(2.0)
+        mid_h, mid_w = outer[0] - thickness, outer[1] - thickness
+        perimeter = wp.float64(2.0) * (mid_h + mid_w)
+        mid_area = mid_h * mid_w
+        torsion = wp.float64(4.0) * thickness * (
+            mid_area * mid_area
+        ) / perimeter + perimeter * (thickness * thickness * thickness) / wp.float64(
+            3.0
+        )
+    elif saint_venant and geometry_id == 2:
+        a, b = outer[0], outer[1]
+        torsion = (
+            wp.float64(3.141592653589793) * (a * a * a) * (b * b * b) / (a * a + b * b)
+        )
+    sy, sz = area, area
+    if effective and geometry_id == 0:
+        ratio2 = (cavity[0] / outer[0]) * (cavity[0] / outer[0])
+        ratio_term = (wp.float64(1.0) + ratio2) * (wp.float64(1.0) + ratio2)
+        factor = (
+            wp.float64(6.0)
+            * (wp.float64(1.0) + nu)
+            * ratio_term
+            / (
+                (wp.float64(7.0) + wp.float64(6.0) * nu) * ratio_term
+                + (wp.float64(20.0) + wp.float64(12.0) * nu) * ratio2
+            )
+        )
+        sy, sz = area * factor, area * factor
+    elif effective and geometry_id == 1:
+        sy = _rectangular_shear_area(outer[0], outer[1], cavity[0], cavity[1])
+        sz = _rectangular_shear_area(outer[1], outer[0], cavity[1], cavity[0])
+    zero = wp.float64(0.0)
+    inertia = Vec6d(polar, iy, iz, area, area, area)
+    young = Vec6d(zero, iy, iz, area, zero, zero)
+    shear = Vec6d(torsion, zero, zero, zero, sy, sz)
+    damping = Vec6d(
+        torsion,
+        wp.float64(3.0) * iy,
+        wp.float64(3.0) * iz,
+        wp.float64(3.0) * area,
+        sy,
+        sz,
+    )
+    return inertia, young, shear, damping
+
+
 @cache
 def rod_section_function(
     geometry: CrossSectionGeometry,
@@ -176,62 +262,15 @@ def rod_section_function(
             effective shear areas have units [m^2]. Rotational mass inertia uses
             the polar moment Ix independently of the torsion constant J.
         """
-        cavity = wp.vec2d(wp.float64(0.0))
-        if wp.static(hollow):
-            cavity = inner
-        props = _section_properties(wp.static(geometry_id), outer, cavity)
-        polar, iy, iz, area = props[0], props[1], props[2], props[3]
-        torsion = polar
-        if wp.static(saint_venant and geometry_id == 1):
-            thickness = wp.min(outer[0], outer[1]) / wp.float64(2.0)
-            if wp.static(hollow):
-                thickness = (outer[0] - cavity[0]) / wp.float64(2.0)
-            mid_h, mid_w = outer[0] - thickness, outer[1] - thickness
-            perimeter = wp.float64(2.0) * (mid_h + mid_w)
-            mid_area = mid_h * mid_w
-            torsion = wp.float64(4.0) * thickness * (
-                mid_area * mid_area
-            ) / perimeter + perimeter * (
-                thickness * thickness * thickness
-            ) / wp.float64(3.0)
-        elif wp.static(saint_venant and geometry_id == 2):
-            a, b = outer[0], outer[1]
-            torsion = (
-                wp.float64(3.141592653589793)
-                * (a * a * a)
-                * (b * b * b)
-                / (a * a + b * b)
-            )
-        sy, sz = area, area
-        if wp.static(effective and geometry_id == 0):
-            ratio2 = (cavity[0] / outer[0]) * (cavity[0] / outer[0])
-            ratio_term = (wp.float64(1.0) + ratio2) * (wp.float64(1.0) + ratio2)
-            factor = (
-                wp.float64(6.0)
-                * (wp.float64(1.0) + nu)
-                * ratio_term
-                / (
-                    (wp.float64(7.0) + wp.float64(6.0) * nu) * ratio_term
-                    + (wp.float64(20.0) + wp.float64(12.0) * nu) * ratio2
-                )
-            )
-            sy, sz = area * factor, area * factor
-        elif wp.static(effective and geometry_id == 1):
-            sy = _rectangular_shear_area(outer[0], outer[1], cavity[0], cavity[1])
-            sz = _rectangular_shear_area(outer[1], outer[0], cavity[1], cavity[0])
-        zero = wp.float64(0.0)
-        inertia = Vec6d(polar, iy, iz, area, area, area)
-        young = Vec6d(zero, iy, iz, area, zero, zero)
-        shear = Vec6d(torsion, zero, zero, zero, sy, sz)
-        damping = Vec6d(
-            torsion,
-            wp.float64(3.0) * iy,
-            wp.float64(3.0) * iz,
-            wp.float64(3.0) * area,
-            sy,
-            sz,
+        return rod_section_values(
+            wp.static(geometry_id),
+            wp.static(effective),
+            wp.static(saint_venant),
+            wp.static(hollow),
+            outer,
+            inner,
+            nu,
         )
-        return inertia, young, shear, damping
 
     return section
 

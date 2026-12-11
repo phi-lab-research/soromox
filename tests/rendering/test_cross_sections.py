@@ -14,11 +14,11 @@ from soromox.rendering.cross_sections import (
 )
 from soromox.systems import (
     GVS,
+    FixedBasisStrainParameterization,
     GVSSegment,
     JointSpec,
     LinearProfile,
     LinkSpec,
-    StrainBasisSpec,
     StrandCrossSection,
 )
 from soromox.systems.components import CrossSectionGeometry
@@ -281,10 +281,8 @@ def test_soft_robot_cross_sections_use_vectorized_mixed_profile_evaluation():
         GVSSegment(
             link=link,
             joint=JointSpec(type="fixed"),
-            basis=StrainBasisSpec(
-                type="monomial",
-                strain_selector=[1, 0, 0, 0, 0, 0],
-                basis_order=[0, 0, 0, 0, 0, 0],
+            strain_parameterization=FixedBasisStrainParameterization(
+                family="monomial", components=("kappa_x",), order=0
             ),
             num_gauss_points=5,
         )

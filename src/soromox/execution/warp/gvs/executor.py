@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import jax.numpy as jnp
-from jax import Array
+from jax import Array, lax
 
 from soromox.execution.warp.common.joint_terms import _evaluate_joint_terms
-from soromox.execution.warp.gvs.cell import scalable_cell_terms
+from soromox.execution.warp.gvs.cell import (
+    parameterized_cell_terms,
+    scalable_cell_terms,
+)
 from soromox.execution.warp.gvs.chain import scalable_persistent_chain
 from soromox.execution.warp.gvs.floating_chain import (
     scalable_floating_persistent_chain,
@@ -69,20 +72,65 @@ def _cell_terms(
     output_dims = shape_type.from_operands(
         operands, batch_size=batch_size
     ).cell_outputs()
-    outputs = scalable_cell_terms(
-        q_link.reshape(batch_size * num_segments, max_dof),
-        qd_link.reshape(batch_size * num_segments, max_dof),
-        operands.link_basis_z1_values.reshape(num_segments * num_cells, max_dof),
-        operands.link_basis_z2_values.reshape(num_segments * num_cells, max_dof),
-        operands.link_basis_rows,
-        operands.link_reference_z1.reshape(num_segments * num_cells, SPATIAL_DIM),
-        operands.link_reference_z2.reshape(num_segments * num_cells, SPATIAL_DIM),
-        operands.segment_lengths,
-        operands.cell_widths.reshape(num_segments * num_cells),
-        jnp.asarray([num_cells], dtype=jnp.int32),
-        jnp.asarray([0], dtype=jnp.int32),
-        output_dims=output_dims,
-    )
+    field = operands.strain_parameterization
+    if field is not None:
+
+        def evaluate(cache_cells):
+            """Evaluate evaluate.
+
+            Args:
+                cache_cells: Whether to reuse native cell preparation across coordinate
+                    columns.
+
+            Returns:
+                Native inverse cell adjoints, local tangents, link/step velocities, and
+                acceleration biases.
+            """
+            return parameterized_cell_terms(
+                q_link.reshape(batch_size * num_segments, max_dof),
+                qd_link.reshape(batch_size * num_segments, max_dof),
+                field.kinds,
+                field.coordinates,
+                field.basis,
+                field.weights,
+                field.starts,
+                int(field.angular_scaling),
+                operands.link_reference_z1.reshape(-1, 6),
+                operands.link_reference_z2.reshape(-1, 6),
+                operands.segment_lengths,
+                operands.cell_widths.reshape(-1),
+                output_dims={
+                    **output_dims,
+                    "projection_cache": (cache_cells,),
+                    "derivative_cache": (
+                        batch_size * num_segments * num_cells,
+                        field.kinds.shape[1],
+                        6,
+                    ),
+                },
+            )[:5]
+
+        # Both devices rebuild term derivatives on every call. CPU needs only
+        # that workspace; CUDA also shares projection data across two launches.
+        outputs = lax.platform_dependent(
+            cpu=lambda: evaluate(0),
+            default=lambda: evaluate(batch_size * num_segments * num_cells),
+        )
+    else:
+        outputs = scalable_cell_terms(
+            q_link.reshape(batch_size * num_segments, max_dof),
+            qd_link.reshape(batch_size * num_segments, max_dof),
+            operands.link_basis_z1_values.reshape(num_segments * num_cells, max_dof),
+            operands.link_basis_z2_values.reshape(num_segments * num_cells, max_dof),
+            operands.link_basis_rows,
+            operands.link_reference_z1.reshape(num_segments * num_cells, SPATIAL_DIM),
+            operands.link_reference_z2.reshape(num_segments * num_cells, SPATIAL_DIM),
+            operands.segment_lengths,
+            operands.cell_widths.reshape(num_segments * num_cells),
+            jnp.asarray([num_cells], dtype=jnp.int32),
+            jnp.asarray([0], dtype=jnp.int32),
+            output_dims=output_dims,
+        )
     leading = (batch_size, num_segments, num_cells, SPATIAL_DIM)
     return (
         outputs[0].reshape(*leading, SPATIAL_DIM),

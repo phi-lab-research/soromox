@@ -18,7 +18,11 @@ from .cross_sections import (
     evaluate_section_dimensions,
     validate_section_profiles,
 )
-from .materials import shear_modulus_from_poisson_ratio
+from .materials import (
+    IsotropicMaterial,
+    SectionalLinearMaterial,
+    shear_modulus_from_poisson_ratio,
+)
 from .rod_constitutive_laws import RodConstitutiveLaw
 
 __all__ = ["ContinuumLinkParams", "LinkSpec"]
@@ -255,7 +259,9 @@ class LinkSpec:
     """Construction specification for one continuum link.
 
     Prefer the geometry-specific :meth:`circular`, :meth:`rectangular`, and
-    :meth:`elliptical` factories. Stiffness must be described by an explicit
+    :meth:`elliptical` factories. GVS accepts ``material=IsotropicMaterial(...)``
+    or ``material=SectionalLinearMaterial(...)`` as canonical physical data.
+    Legacy stiffness may be described by an explicit
     ``stiffness`` matrix or by ``young_modulus`` together with exactly one of
     ``shear_modulus`` and ``poisson_ratio``. Damping may use
     ``material_damping_coefficient`` or an explicit ``damping`` matrix; omitting
@@ -298,10 +304,16 @@ class LinkSpec:
     material_damping_coefficient: float | None = None
     stiffness: Array | None = None
     damping: Array | None = None
+    material: IsotropicMaterial | SectionalLinearMaterial | None = None
     hollow: bool = False
     constitutive_law: RodConstitutiveLaw = RodConstitutiveLaw()
 
     def __post_init__(self) -> None:
+        """Validate the immutable construction specification.
+
+        Returns:
+            None. Raises an exception when the construction specification is invalid.
+        """
         if not isinstance(self.constitutive_law, RodConstitutiveLaw):
             raise TypeError("constitutive_law must be a RodConstitutiveLaw.")
         self.constitutive_law.validate_geometry(
@@ -345,6 +357,29 @@ class LinkSpec:
             self.cross_section_coefficients,
             strictly_positive=True,
         )
+        if self.material is not None:
+            if not isinstance(
+                self.material, (IsotropicMaterial, SectionalLinearMaterial)
+            ):
+                raise TypeError(
+                    "material must be IsotropicMaterial or SectionalLinearMaterial."
+                )
+            if any(
+                value is not None
+                for value in (
+                    self.young_modulus,
+                    self.shear_modulus,
+                    self.poisson_ratio,
+                    self.material_damping_coefficient,
+                    self.stiffness,
+                    self.damping,
+                )
+            ):
+                raise ValueError(
+                    "Provide material or direct moduli/matrices, not both."
+                )
+            self.material.validate_for_update()
+            return
         material_stiffness = any(
             value is not None
             for value in (
@@ -436,8 +471,32 @@ class LinkSpec:
         stiffness: Array | None,
         damping: Array | None,
         constitutive_law: RodConstitutiveLaw,
+        material: IsotropicMaterial | SectionalLinearMaterial | None = None,
         wall_thickness: float | LinearProfile | None = None,
     ) -> LinkSpec:
+        """Evaluate make.
+
+        Args:
+            geometry: Cross-section geometry family.
+            profiles: Static dimension-profile specifications in geometry-defined order.
+            length: Physical reference link length in metres.
+            density: Material mass density in kilograms per cubic metre.
+            reference_strain: Physical reference strain in the system component order.
+            young_modulus: Young's modulus in pascals, used by the isotropic material
+                shorthand.
+            shear_modulus: Optional shear modulus in pascals.
+            poisson_ratio: Optional Poisson ratio supplied instead of shear modulus.
+            material_damping_coefficient: Optional scalar Kelvin–Voigt material
+                viscosity.
+            stiffness: Symmetric positive-semidefinite coordinate stiffness matrix.
+            damping: Symmetric positive-semidefinite coordinate damping matrix.
+            constitutive_law: Static rod-law assumptions for shear and torsion.
+            material: Isotropic or sectional physical material specification.
+            wall_thickness: Optional uniform cavity wall thickness in metres.
+
+        Returns:
+            Validated immutable link specification with packed geometry profiles.
+        """
         if wall_thickness is not None:
             profiles = (*profiles, ("wall_thickness", wall_thickness))
         packed = [_profile(value, name) for name, value in profiles]
@@ -464,6 +523,7 @@ class LinkSpec:
             stiffness=stiffness,
             damping=damping,
             constitutive_law=constitutive_law,
+            material=material,
         )
 
     @classmethod
@@ -481,11 +541,13 @@ class LinkSpec:
         stiffness: Array | None = None,
         damping: Array | None = None,
         constitutive_law: RodConstitutiveLaw = RodConstitutiveLaw(),
+        material: IsotropicMaterial | SectionalLinearMaterial | None = None,
         wall_thickness: float | LinearProfile | None = None,
     ) -> LinkSpec:
         """Create a solid or hollow circular-link specification.
 
         Args:
+            material: Physical isotropic or sectional material; exclusive with direct moduli and generalized matrices.
             length: Link length.
             radius: Constant radius or a base-to-tip linear radius profile.
             wall_thickness: Optional uniform wall, constant or linear along the
@@ -532,6 +594,7 @@ class LinkSpec:
             stiffness=stiffness,
             damping=damping,
             constitutive_law=constitutive_law,
+            material=material,
             wall_thickness=wall_thickness,
         )
 
@@ -551,11 +614,13 @@ class LinkSpec:
         stiffness: Array | None = None,
         damping: Array | None = None,
         constitutive_law: RodConstitutiveLaw = RodConstitutiveLaw(),
+        material: IsotropicMaterial | SectionalLinearMaterial | None = None,
         wall_thickness: float | LinearProfile | None = None,
     ) -> LinkSpec:
         """Create a solid or hollow rectangular-link specification.
 
         Args:
+            material: Physical isotropic or sectional material; exclusive with direct moduli and generalized matrices.
             length: Link length.
             height: Full extent along local material y, constant or linear.
             width: Full extent along local material z, constant or linear.
@@ -602,6 +667,7 @@ class LinkSpec:
             stiffness=stiffness,
             damping=damping,
             constitutive_law=constitutive_law,
+            material=material,
             wall_thickness=wall_thickness,
         )
 
@@ -620,11 +686,13 @@ class LinkSpec:
         material_damping_coefficient: float | None = None,
         stiffness: Array | None = None,
         damping: Array | None = None,
+        material: IsotropicMaterial | SectionalLinearMaterial | None = None,
         constitutive_law: RodConstitutiveLaw = RodConstitutiveLaw(),
     ) -> LinkSpec:
         """Create a solid elliptical-link specification.
 
         Args:
+            material: Physical isotropic or sectional material; exclusive with direct moduli and generalized matrices.
             length: Link length.
             semi_major: Constant semi-major axis or base-to-tip linear profile.
             semi_minor: Constant semi-minor axis or base-to-tip linear profile.
@@ -669,4 +737,5 @@ class LinkSpec:
             stiffness=stiffness,
             damping=damping,
             constitutive_law=constitutive_law,
+            material=material,
         )

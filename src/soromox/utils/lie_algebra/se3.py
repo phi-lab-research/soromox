@@ -857,6 +857,39 @@ def _kinematic_operators_with_state_directional_derivatives(
     )
 
 
+def _left_jacobian_rate_action(omega: Array, rate: Array, eps: float) -> Array:
+    """Return ``D T(omega)[rate] @ rate`` without forming a matrix derivative.
+
+    For ``A = ad(omega)``, differentiate each power in the left-Jacobian
+    polynomial directly on ``rate``. The first power's derivative vanishes
+    because ``ad(rate) @ rate = 0``. Coefficients use the same stable series
+    and threshold as the full left Jacobian, including at zero rotation.
+
+    Args:
+        omega: Integrated angular-first twist, shape ``(6,)``.
+        rate: Time derivative of the integrated twist, shape ``(6,)``.
+        eps: Small-angle threshold for stable Lie-group evaluation.
+
+    Returns:
+        Contracted tangent-map rate ``D J_l(omega)[rate] @ rate``, shape ``(6,)``.
+    """
+    angle_sq = jnp.dot(omega[:3], omega[:3])
+    angle_sq_rate = 2 * jnp.dot(omega[:3], rate[:3])
+    coefficients, derivatives = _left_jacobian_coefficients_and_x_derivatives(
+        angle_sq, eps
+    )
+    power = small_adjoint_action(omega, rate)
+    direction = jnp.zeros_like(rate)
+    result = derivatives[0] * angle_sq_rate * power
+    for coefficient, derivative in zip(coefficients[1:], derivatives[1:], strict=True):
+        direction = small_adjoint_action(rate, power) + small_adjoint_action(
+            omega, direction
+        )
+        power = small_adjoint_action(omega, power)
+        result = result + coefficient * direction + derivative * angle_sq_rate * power
+    return result
+
+
 def _exp_with_left_jacobian_and_directional_derivative(
     xi: Array,
     xid: Array,

@@ -1,3 +1,4 @@
+from tools.benchmarks._benchmark_common import GVS_STRAIN_SYSTEMS
 from tools.benchmarks.benchmark_model_based_control import (
     _benchmark_cases,
     _system_registry,
@@ -6,7 +7,7 @@ from tools.benchmarks.benchmark_model_based_control import (
 
 
 def test_registry_is_limited_to_controller_benchmark_systems():
-    assert tuple(_system_registry()) == ("pcs", "gvs")
+    assert tuple(_system_registry()) == ("pcs", "gvs", *GVS_STRAIN_SYSTEMS)
 
 
 def test_cases_track_only_current_default_paths():
