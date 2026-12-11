@@ -70,10 +70,23 @@ and `floating=True` for recorded floating dynamics. The material evaluator takes
 internal coordinates, with floating-base padding handled by the high-level model.
 `DifferentiableGVSDynamicsBatch` and `DifferentiableGVSThreadlikeBatch` share
 launches across heterogeneous models. Every evaluation retains fresh intermediates;
-keep its inputs unchanged until backward completes.
+keep its inputs unchanged until backward completes. Reuse evaluators across
+recordings to reuse descriptor layouts; each evaluation still owns independent
+intermediates. Call `tape.reset()` to clear gradients and replace the Tape between
+optimization iterations to release intermediate references retained by Warp 1.19.
+
+For many output arrays, reuse `RecordedSeeds(cotangents)` from
+`execution.warp.common.recorded` and call `seeds.backward(tape, outputs)`.
+Disjoint contiguous FP64 outputs use one packed seed assignment; output shapes
+may differ. Other layouts and overlapping storage retain Warp's ordered assignment
+behavior. Keep seed arrays alive and rebuild the plan if their addresses, shapes
+or devices change.
 
 `GVSDesignParameters` and `GVSDesignParametersBatch` prepare differentiable
-physical leaves. Record `prepare()` inside the Tape and pass its result as
+physical leaves: length, density, section-profile coefficients, Young's/shear
+moduli and damping, plus explicit sectional/tip inertia where applicable.
+Repeated parameter objects sum gradients across their rods; distinct objects
+retain independent gradients. Record `prepare()` inside the Tape and pass its result as
 `parameters=` to the evaluator. Sectional outputs `elastic_diag` and
 `viscous_diag` support configuration-dependent material projection; constant
 projected matrices apply only to affine strain parameterizations. Direct dense
@@ -84,6 +97,12 @@ Tape on CUDA. Update array contents in place between `launch()` calls. Include
 material energy buffers in its `zero=` argument because they accumulate point
 contributions. Ordinary forward execution uses no recorded workspace. JAX
 transformations of Warp-backed models retain the analytical/JAX reference route.
+
+After changing physical arrays, call `parameters.validate()` outside the Tape.
+Validation reads values back to the host. Forward integrations can prepare and
+copy updated operands once per parameter update, then reuse their existing
+buffers and captured graphs.
+
 ## Packed chain dynamics
 
 Use `launch_packed_mixed_chain` for CPU or CUDA dynamics on identical or
