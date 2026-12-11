@@ -1417,6 +1417,12 @@ class GVS(SoftRobot):
     def update_link_params(self, **updates: Any) -> "GVS":
         """Return a copy with selected continuum-link fields replaced.
 
+        Fixed-basis links configured with generalized matrices support direct
+        ``stiffness`` and ``damping`` updates in the padded compatibility layout.
+        For links with ``material``, update the canonical material parameters
+        through ``with_params``; their generalized matrices are derived.
+        ``CoordinateImpedance`` is only needed for an additional coordinate spring.
+
         Args:
             **updates: Fields of :class:`ContinuumLinkParams` to replace, such
                 as ``length``, ``density``, ``reference_strain``,
@@ -1433,7 +1439,12 @@ class GVS(SoftRobot):
         if any(segment.link.material is not None for segment in self.params.segments):
             if {"stiffness", "damping"} & updates.keys():
                 raise ValueError(
-                    "Update link.material or install CoordinateImpedance; material-backed links do not store generalized matrices."
+                    "Cannot overwrite generalized stiffness/damping for links with material. "
+                    "Update params.segments[i].link.material and call with_params(); "
+                    "its generalized matrices are derived. Direct matrix updates remain "
+                    "supported for fixed-basis links configured without material. "
+                    "CoordinateImpedance is optional and adds a separate spring/damper; "
+                    "it does not replace the material response."
                 )
             return self._update_packed_component("link", updates)
         return self.with_params(

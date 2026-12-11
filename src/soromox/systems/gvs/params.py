@@ -285,7 +285,7 @@ class GVSLinkParams(BaseSystemParams):
     cross-section coefficients have shape ``(coefficient_count,)``. ``material``
     stores physical elastic and viscous properties. Material-backed links leave
     ``stiffness`` and ``damping`` unset; constant matrices for fixed-basis fields are
-    derived during preparation. Legacy linear links may instead retain explicit
+    derived during preparation. Fixed-basis links may instead retain editable
     generalized matrices of shape ``(link_dof, link_dof)`` in public order.
 
     Optional sectional inertia has shape ``(6, 6)`` or ``(quadrature_nodes, 6,
@@ -368,11 +368,16 @@ class GVSLinkParams(BaseSystemParams):
                 raise TypeError("Unknown link material.")
             if self.stiffness is not None or self.damping is not None:
                 raise ValueError(
-                    "Material-backed links do not store generalized matrices."
+                    "Links with material do not store generalized stiffness/damping matrices. "
+                    "Update link.material and rebuild the model with with_params(). "
+                    "For a fixed-basis link defined by generalized matrices, "
+                    "provide stiffness and damping with material=None."
                 )
             self.material.validate_structure()
         elif self.stiffness is None or self.damping is None:
-            raise ValueError("Provide a material or both legacy generalized matrices.")
+            raise ValueError(
+                "Provide link.material, or both stiffness and damping for a fixed-basis link."
+            )
         self._as_batch().validate_structure()
         if self.reference_strain.shape != (6,):
             raise ValueError("reference_strain must have shape (6,).")
@@ -511,7 +516,11 @@ class GVSParams(BaseSoftRobotParams):
                 and segment.link.material is None
             ):
                 raise ValueError(
-                    "General strain mechanics requires link.material; use CoordinateImpedance for generalized matrices."
+                    "Configuration-dependent strain mechanics requires link.material "
+                    "(IsotropicMaterial or SectionalLinearMaterial). Constant generalized "
+                    "stiffness/damping matrices are supported for fixed-basis links. "
+                    "CoordinateImpedance is optional for an additional coordinate "
+                    "spring/damper; it does not replace link.material."
                 )
             if (
                 layout.parameterization_layout is not None

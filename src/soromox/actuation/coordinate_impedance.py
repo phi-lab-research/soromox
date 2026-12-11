@@ -82,7 +82,11 @@ class CoordinateImpedance(PassiveElement):
 
     Indices select internal coordinates, excluding floating-base coordinates.
     The resisting effort is ``K @ (q_selected - q_rest) + D @ qd_selected``.
-    This supports identified reduced stiffness/damping or coordinate springs.
+    This optional component adds its force and energy to the robot's intrinsic
+    response; it does not replace existing material or generalized matrices.
+    It supports additional coordinate springs, including nonzero rest states
+    and coupling across segments. Fixed-basis links configured with generalized
+    matrices can update those matrices directly without this component.
     Physical rod elasticity belongs in ``LinkSpec.material``. Routed passive
     tendons use ``ThreadlikeImpedance``, whose extension is a path-length change.
 

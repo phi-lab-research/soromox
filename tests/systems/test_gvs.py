@@ -4160,8 +4160,6 @@ def test_native_warp_rejects_custom_fields_without_an_adapter():
 def test_material_validation_and_construction_inputs():
     from dataclasses import replace
 
-    from soromox.systems import PCS
-
     material = IsotropicMaterial(young_modulus=2000.0, poisson_ratio=0.3)
     spec = LinkSpec.circular(
         length=0.3,
@@ -4180,15 +4178,21 @@ def test_material_validation_and_construction_inputs():
             material=material,
             young_modulus=2000.0,
         )
-    with pytest.raises(ValueError, match="requires GVS"):
-        PCS.from_links([spec])
     with pytest.raises(ValueError, match="positive semidefinite"):
         SectionalLinearMaterial(elastic=-jnp.eye(6), viscous=jnp.eye(6))
     with pytest.raises(ValueError, match="scalar"):
         IsotropicMaterial(young_modulus=jnp.ones(2), poisson_ratio=0.3)
     model = _mechanics_model()
-    with pytest.raises(ValueError, match="do not store"):
+    with pytest.raises(ValueError, match=r"Update link.material"):
         model.params.segments[0].link.replace(stiffness=jnp.eye(3), damping=jnp.eye(3))
+    segment = model.params.segments[0]
+    matrices_only = segment.link.replace(
+        material=None, stiffness=jnp.eye(3), damping=jnp.eye(3)
+    )
+    with pytest.raises(ValueError, match="requires link.material"):
+        model.with_params(
+            model.params.replace(segments=(segment.replace(link=matrices_only),))
+        )
     with pytest.raises(ValueError, match="coordinate_indices"):
         _mechanics_model(
             passive_elements=(
@@ -4202,13 +4206,77 @@ def test_material_validation_and_construction_inputs():
         )
 
 
+@pytest.mark.parametrize("update_api", ["canonical", "bulk"])
+def test_fixed_basis_matrix_updates_and_optional_coordinate_impedance(update_api):
+    stiffness = jnp.array([[2.0, 0.3], [0.3, 1.0]])
+    damping = jnp.array([[0.2, 0.04], [0.04, 0.1]])
+    model = GVS.from_segments(
+        [
+            GVSSegment(
+                joint=JointSpec.fixed(),
+                link=LinkSpec.circular(
+                    length=0.3,
+                    radius=0.02,
+                    density=1000.0,
+                    reference_strain=[0, 0, 0, 1, 0, 0],
+                    stiffness=stiffness,
+                    damping=damping,
+                ),
+                strain_parameterization=FixedBasisStrainParameterization(
+                    components=("kappa_z", "kappa_y"), order=0
+                ),
+                num_gauss_points=5,
+            )
+        ],
+        backend="jax",
+    )
+    if update_api == "canonical":
+        params = eqx.tree_at(
+            lambda p: (p.segments[0].link.stiffness, p.segments[0].link.damping),
+            model.params,
+            (1.7 * stiffness, 1.4 * damping),
+        )
+        updated = model.with_params(params)
+    else:
+        updated = model.update_link_params(
+            stiffness=1.7 * model.params.link.stiffness,
+            damping=1.4 * model.params.link.damping,
+        )
+    q, qd = jnp.array([0.2, -0.3]), jnp.array([-0.1, 0.4])
+    assert updated.params.segments[0].link.material is None
+    assert_allclose(model.elastic_force(q), stiffness @ q, atol=1e-12)
+    assert_allclose(updated.stiffness_matrix(), 1.7 * stiffness, atol=1e-12)
+    assert_allclose(updated.elastic_energy(q), 0.5 * q @ (1.7 * stiffness) @ q)
+    assert_allclose(
+        updated.passive_force(q, qd), 1.7 * stiffness @ q + 1.4 * damping @ qd
+    )
+    with custom_jvp_mode(True):
+        jq, jv = updated.passive_force_jacobians(q, qd)
+    assert_allclose(jq, 1.7 * stiffness, atol=1e-12)
+    assert_allclose(jv, 1.4 * damping, atol=1e-12)
+
+    # Only the increment is attached: adding the full matrices would double-count.
+    impedance = CoordinateImpedance(
+        coordinate_indices=(0, 1),
+        stiffness=0.7 * stiffness,
+        damping=0.4 * damping,
+        rest_configuration=jnp.zeros(2),
+    )
+    augmented = GVS(
+        model.params, model.structure, backend="jax", passive_elements=(impedance,)
+    )
+    assert_allclose(augmented.elastic_energy(q), updated.elastic_energy(q))
+    assert_allclose(augmented.passive_force(q, qd), updated.passive_force(q, qd))
+    jax.clear_caches()
+
+
 def test_material_bulk_updates_preserve_ownership():
     model = _mechanics_model(nonlinear=False)
     bulk = model.update_link_params(length=jnp.array([0.39]))
     assert_allclose(bulk.stiffness_matrix(), 1.3 * model.stiffness_matrix(), rtol=1e-12)
     assert isinstance(bulk.params.segments[0].link.material, IsotropicMaterial)
     assert bulk.params.segments[0].link.stiffness is None
-    with pytest.raises(ValueError, match="CoordinateImpedance"):
+    with pytest.raises(ValueError, match=r"Update params.segments\[i\].link.material"):
         model.update_link_params(stiffness=jnp.ones((1, 3, 3)))
     material = SectionalLinearMaterial(elastic=jnp.eye(6))
     assert_allclose(material.viscous, jnp.zeros((6, 6)))

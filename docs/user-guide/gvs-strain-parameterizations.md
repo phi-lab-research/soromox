@@ -82,6 +82,7 @@ and any explicit coordinate matrices are unpadded.
 | `params.link.reference_strain[i]` | `params.segments[i].link.reference_strain` |
 | `params.link.cross_section.coefficients[i, :n]` | `params.segments[i].link.cross_section_coefficients` |
 | `params.joint.stiffness[i, :n, :n]` | `params.segments[i].joint.stiffness` |
+| Explicit link stiffness/damping | `params.segments[i].link.stiffness` / `.damping` (unpadded, public coordinate order) |
 | Fixed-basis metadata | `params.segments[i].strain_parameterization` |
 
 Update a canonical leaf, then call `with_params` to rebuild derived data:
@@ -141,9 +142,24 @@ configuration coordinates varies with `q`. `SectionalLinearMaterial(elastic=...,
 viscous=...)` accepts dense physical `(6, 6)` operators. Do not supply `material`
 together with the legacy moduli or generalized matrices. Material-backed links
 store physical material leaves rather than constant generalized stiffness and
-damping. For a deliberate spring/damper in selected configuration coordinates,
-attach `CoordinateImpedance` through `passive_elements=`; keep the physical link
-material explicit.
+damping. Changing material stiffness does not require a passive element; update
+`params.segments[i].link.material` and call `with_params(...)`. For example, for
+the isotropic material above:
+
+```python
+params = eqx.tree_at(
+    lambda p: p.segments[0].link.material.young_modulus,
+    robot.params,
+    1.2 * robot.params.segments[0].link.material.young_modulus,
+)
+robot = robot.with_params(params)
+```
+
+For `SectionalLinearMaterial`, update its `elastic` or `viscous` matrix in the same
+way. Fixed-basis material projections are refreshed during rebuilding;
+configuration-dependent models evaluate their changing projection at runtime.
+`elastic_force_derivative_q(q)` returns the resulting tangent stiffness. It is
+a derived quantity, not an independently editable force law.
 
 Sigmoid coordinates are `(amplitude, slope, center)` per component; Gaussian
 coordinates are `(amplitude, width, center)`. `SumStrainParameterization(a, b)`
@@ -155,6 +171,44 @@ Public kinematics continues to use physical backbone coordinate `s`. The custom
 field contract is `increment(s_normalized, q_link) -> (6,)`, with
 `s_normalized` in `[0, 1]`; reference strain is added by GVS. The existing
 `scale_rotational_basis_by_length` convention still applies to angular increments.
+
+## Direct matrix updates and optional coordinate springs
+
+Fixed-basis links configured with `LinkSpec(..., stiffness=K, damping=D)` continue
+to support direct generalized matrix updates. This also applies to fixed-basis
+links constructed with the legacy modulus keywords, whose stored parameters are
+projected matrices. No `CoordinateImpedance` is required. Use the unpadded matrices
+in the parameterization's public coordinate order:
+
+```python
+# fixed_robot is a fixed-basis model whose links have material=None.
+params = eqx.tree_at(
+    lambda p: (p.segments[0].link.stiffness, p.segments[0].link.damping),
+    fixed_robot.params,
+    (K_new, D_new),
+)
+fixed_robot = fixed_robot.with_params(params)
+```
+
+The bulk `fixed_robot.update_link_params(stiffness=..., damping=...)` API also
+remains supported when all links use generalized matrices. Its arrays retain the
+padded execution order of `fixed_robot.params.link`, so prefer the canonical paths
+above for individual links. Update parameters and rebuild rather than editing the
+derived `robot.K` or `robot.D` caches. Models with `link.material` use the material
+update procedure above, including when their strain basis is fixed.
+
+`CoordinateImpedance`, attached through `passive_elements=`, is an **optional
+additional** spring/damper on selected internal coordinates. Its resisting force
+is `K_c @ (q_selected - q_rest) + D_c @ qd_selected`. It is useful for a separate
+coordinate spring, a nonzero rest configuration, or coupling across segments.
+Its force and energy are added to the existing response; supplying the existing
+robot stiffness again would double-count it.
+
+For a fixed basis and zero rest configuration, adding coordinate stiffness is
+equivalent to adding its selected matrix into the generalized stiffness matrix
+(and likewise for damping). Use direct matrix updates when replacing an existing
+identified fixed-basis stiffness/damping model. Configuration-dependent material
+forces generally cannot be replaced by one constant generalized matrix.
 
 ## Backends and derivatives
 
