@@ -82,7 +82,10 @@ inverse adjoints after the three dynamics terms. Pass `result[3:]` to
 parameters=prepared)` to obtain retained sample poses and inertial Jacobians.
 Samples keep their original segment identity and normalized position as design
 lengths change. This reuses dynamics histories and the ordinary sample formulas;
-regular dynamics evaluations do not retain these additional outputs.
+regular dynamics evaluations do not retain these additional outputs. For heterogeneous
+rods, use `DifferentiableGVSKinematicsBatch(evaluators).evaluate(q, histories,
+parameters=prepared)` to share three launches and one retained workspace across
+different models and sample counts. Single-rod evaluation uses the same schedule.
 
 For many output arrays, reuse `RecordedSeeds(cotangents)` from
 `execution.warp.common.recorded` and call `seeds.backward(tape, outputs)`.
