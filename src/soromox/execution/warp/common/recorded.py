@@ -169,7 +169,7 @@ class RecordedViews:
         # Copy the complete initialized state rather than duplicating Warp's
         # constructor field list. Never use an owning/user array as the template:
         # cached ctypes/interfaces, access flags and deleters must not be shared.
-        result = wp.array.__new__(wp.array)
+        result = object.__new__(wp.array)
         result.__dict__ = metadata.copy()
         result.ptr = owner.ptr + offset * 8 if owner.ptr else 0
         result._ref = owner
@@ -210,7 +210,11 @@ class RecordedViews:
         for offset, metadata in self.entries:
             result = self._view(metadata, values, offset)
             if gradient is not None:
-                result.grad = self._view(metadata, gradient, offset)
+                # The owner and compiled view contract already establish matching
+                # shape, stride, dtype and device. Bind the fresh native state once,
+                # without repeating Warp's public setter checks for every view.
+                result._grad = self._view(metadata, gradient, offset)
+                result._requires_grad = True
             outputs.append(result)
         return outputs
 
@@ -285,11 +289,15 @@ def _register_owners(arrays):
     """
     tape = wp._src.context.runtime.tape
     if tape is not None:
+        seen = set()
         for value in arrays:
-            while isinstance(value._ref, wp.array):
+            while value not in seen:
+                seen.add(value)
+                if not isinstance(value._ref, wp.array):
+                    if value.requires_grad and value not in tape.gradients:
+                        tape.get_adjoint(value)
+                    break
                 value = value._ref
-            if value.requires_grad and value not in tape.gradients:
-                tape.get_adjoint(value)
 
 
 def recorded_descriptors(values, dtype, *, device):
@@ -587,6 +595,66 @@ class RecordedLayout:
             self.outputs.append(tuple(row))
         self.views = RecordedViews(view_offsets, view_shapes, device=self.device)
 
+    def _input_metadata(self, inputs):
+        """Validate runtime contracts and collect native pointers in one traversal.
+
+        Args:
+            inputs (tuple[wp.array, ...]): Current arrays in placeholder order.
+                Shared arrays may occur at multiple positions.
+
+        Returns:
+            result (np.ndarray): Data pointers, current gradient pointers and native
+                retain flags, without retaining arrays beyond this binding.
+
+        Raises:
+            ValueError: If an array or input count violates the compiled contract.
+        """
+        # Independent environments need no dictionary of per-array tuples. Besides
+        # wasted work, that transient object graph causes avoidable GC pressure.
+        cache = {} if len(set(inputs)) != len(inputs) else None
+        retain_flag = wp._src.types.ARRAY_FLAG_RETAIN_GRAD
+
+        def entries():
+            """Yield validated metadata, reusing inspection only for shared arrays.
+
+            Yields:
+                result (tuple[int, int, int]): Primal pointer, adjoint pointer and flags.
+            """
+            for value, contract in zip(inputs, self.contracts, strict=True):
+                cached = cache.get(value) if cache is not None else None
+                if cached is not None:
+                    if cached[0] != contract:
+                        raise ValueError(
+                            "Recorded inputs must match the layout's shape, strides, dtype and device"
+                        )
+                    yield cached[1]
+                    continue
+                shape, strides, dtype = contract
+                if (
+                    value.shape != shape
+                    or value.strides != strides
+                    or value.dtype != dtype
+                    or value.device != self.device
+                ):
+                    raise ValueError(
+                        "Recorded inputs must match the layout's shape, strides, dtype and device"
+                    )
+                gradient = value.grad
+                item = (
+                    value.ptr or 0,
+                    (gradient.ptr or 0) if gradient is not None else 0,
+                    retain_flag if value.retain_grad else 0,
+                )
+                if cache is not None:
+                    cache[value] = (contract, item)
+                yield item
+
+        # Consume all entries so strict zip detects both short and long sequences.
+        return np.fromiter(
+            entries(),
+            dtype=[("data", np.uint64), ("grad", np.uint64), ("flags", np.uint16)],
+        )
+
     def bind(self, inputs, *, scalars=None, arena=None):
         """Bind fresh inputs and retained workspace without rebuilding nested structs.
 
@@ -606,16 +674,7 @@ class RecordedLayout:
             ValueError: If inputs, scalar overrides or shared workspace violate the layout contract.
         """
         inputs = tuple(inputs)
-        for value, (shape, strides, dtype) in zip(inputs, self.contracts, strict=True):
-            if (
-                value.shape != shape
-                or value.strides != strides
-                or value.dtype != dtype
-                or value.device != self.device
-            ):
-                raise ValueError(
-                    "Recorded inputs must match the layout's shape, strides, dtype and device"
-                )
+        metadata = self._input_metadata(inputs)
         if arena is None:
             arena = RecordedArena(self.size, device=self.device)
         elif arena.values.size != self.size or arena.values.device != self.device:
@@ -637,25 +696,9 @@ class RecordedLayout:
         words[data_slots] = np.uint64(arena.values.ptr or 0) + offsets
         words[grad_slots] = np.uint64(arena.values.grad.ptr or 0) + offsets
         data_slots, grad_slots, flag_slots, sources = self.dynamic
-        pointers = np.fromiter(
-            (a.ptr or 0 for a in inputs), dtype=np.uint64, count=len(inputs)
-        )
-        gradients = np.fromiter(
-            ((a.grad.ptr or 0) if a.grad is not None else 0 for a in inputs),
-            dtype=np.uint64,
-            count=len(inputs),
-        )
-        # Match Warp's array_t flags without materializing a ctypes descriptor
-        # for every view: shapes/strides are already present in the layout.
-        retain_flag = wp._src.types.ARRAY_FLAG_RETAIN_GRAD
-        flags = np.fromiter(
-            (retain_flag if a.retain_grad else 0 for a in inputs),
-            dtype=np.uint16,
-            count=len(inputs),
-        )
-        words[data_slots] = pointers[sources]
-        words[grad_slots] = gradients[sources]
-        table.view(np.uint16).reshape(-1)[flag_slots] = flags[sources]
+        words[data_slots] = metadata["data"][sources]
+        words[grad_slots] = metadata["grad"][sources]
+        table.view(np.uint16).reshape(-1)[flag_slots] = metadata["flags"][sources]
         descriptors = _upload_descriptors(table, self.descriptor, self.device)
         descriptors._recorded_references = (self, inputs, arena.values)
         _register_owners((*inputs, *self.constants, arena.values))
@@ -846,7 +889,12 @@ class RecordedSeeds:
         if wp._src.context.runtime.tape is not None:
             raise ValueError("Seed completed recordings outside an active Tape")
         outputs = tuple(outputs)
-        if any(output.device.is_capturing for output in outputs):
+        if any(
+            device.is_capturing
+            for device in {
+                id(output.device): output.device for output in outputs
+            }.values()
+        ):
             raise ValueError("Bind fresh cotangents outside CUDA capture")
         self._backward(tape, outputs, self._bind(outputs))
 
