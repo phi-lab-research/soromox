@@ -4,6 +4,34 @@ Configuration-dependent strain parameterizations use the shared GVS system,
 derivative, and native Warp tests. This report records the additional validation
 for PR #280. It complements the [performance report](gvs-strain-benchmarks.md).
 
+## JAX CUDA intermediate reuse and larger chains
+
+The shared changes passed **38 selected case/device checks: 19 CPU and 19 CUDA**.
+Existing tests cover serial motion histories, separate inverse dynamics,
+distinct-state batches, floating/full/tip inertia, custom fields, analytical JVP/VJP,
+higher derivatives, ordinary dynamics without runtime autodiff, and fixed-basis
+references. The existing large-chain test now covers 51/96/99 coordinates and a
+96-coordinate fixed-basis model. It checks inertial terms against inverse dynamics
+and the acceleration solve through the independent equation residual. Both CPU
+and CUDA workflow selections retain this shared test.
+
+All 30 paired smaller-model and CPU-control outputs pass `rtol=3e-8, atol=3e-9`;
+27 are bitwise identical. At sixteen segments, all four final inertial-term
+comparisons pass `rtol=2e-9, atol=1e-11`. All eight final acceleration comparisons
+exceed the original componentwise saved-output tolerance. This is recorded
+explicitly; existing tolerances are unchanged. The matrices have condition numbers
+between `3.6e8` and `3.9e12`. The largest relative acceleration difference in norm
+is `6.30e-07`, while the largest independent normalized equation
+residual across both schedules is `1.50e-17`. Agreement of forces
+and backward stability do not guarantee componentwise acceleration accuracy for
+these ill-conditioned models.
+
+These are selected local checks, not a full suite or hosted workflow run.
+[The raw artifact](benchmarks/gvs-jax-cuda-fusion-boundaries.json) records exact
+selections, summaries, numerical diagnostics, scripts and source hashes. The
+[performance report](gvs-strain-benchmarks.md) describes the final CUDA cutoff
+and distinguishes final results from isolated compiler-boundary experiments.
+
 ## Prepared material quadrature
 
 Reusing normalized material quadrature passed **20 selected checks: 10 CPU and

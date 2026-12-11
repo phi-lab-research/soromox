@@ -66,7 +66,7 @@ jobs:
       - name: Inertial projection values and derivatives
         run: |
           python -m pytest tests/systems/test_gvs_derivatives.py -q \
-            -k 'inertial_actions_and_shared_columns or batched_inertial_terms_match_inverse_dynamics or inertial_terms_for_large_general_chain'
+            -k 'inertial_actions_and_shared_columns or batched_inertial_terms_match_inverse_dynamics or inertial_terms_for_large_chain'
       - name: Cached tip values and derivatives
         run: |
           python -m pytest tests/systems/test_gvs.py -q \
@@ -143,7 +143,7 @@ jobs:
           python -m pytest tests/systems/test_gvs.py -q \
             -k 'mixed_chain_jacobians_rates_and_batches or fixed_basis_pose_queries or fixed_basis_tip or boundaries_scaling or lower_precision_coordinates or sum_and_magnus_motion_include_nonlinear_acceleration'
           python -m pytest tests/systems/test_gvs_derivatives.py -q \
-            -k 'local_motion_actions or builtin_dynamics_requires_no_autodiff_transforms or inertial_actions_and_shared_columns or batched_inertial_terms_match_inverse_dynamics or inertial_terms_for_large_general_chain'
+            -k 'local_motion_actions or builtin_dynamics_requires_no_autodiff_transforms or inertial_actions_and_shared_columns or batched_inertial_terms_match_inverse_dynamics or inertial_terms_for_large_chain'
           python -m pytest tests/systems/test_gvs_strain_parameterization.py -q \
             -k 'fixed_basis_values_and_abscissa_derivatives or linear_adapter_reuses_existing_prepared_operands'
           python -m pytest tests/systems/test_gvs_recursive.py -q \

@@ -671,6 +671,7 @@ def _parameterized_model(
 ):
     """Exercise the normal GVS interface with amplitude and shape coordinates."""
     field = {
+        "fixed": FixedBasisStrainParameterization(components=("kappa_z",), order=2),
         "sigmoid": SigmoidStrainParameterization(components=("kappa_z",)),
         "gaussian": GaussianPulseStrainParameterization(components=("kappa_z",)),
         "custom": _CustomStrain(jnp.array(0.7)),
@@ -867,14 +868,32 @@ def test_batched_inertial_terms_match_inverse_dynamics(kind):
     jax.clear_caches()
 
 
-def test_inertial_terms_for_large_general_chain():
-    # Exercise the recursive fallback beyond the dense-projection size limit.
-    model = _parameterized_model(repeats=17)
-    q = jnp.tile(jnp.array([0.45, 2.3, 0.4]), 17)
+@pytest.mark.parametrize(
+    ("kind", "repeats"),
+    [("sigmoid", 17), ("sigmoid", 32), ("sigmoid", 33), ("fixed", 32)],
+)
+def test_inertial_terms_for_large_chain(kind, repeats):
+    # 51/96/99 coordinates cross the CPU and CUDA projection limits; the
+    # 96-coordinate fixed basis also checks the larger shared CUDA path.
+    model = _parameterized_model(kind, repeats=repeats)
+    q = jnp.tile(jnp.array([0.45, 2.3, 0.4]), repeats)
     qd = jnp.linspace(-0.12, 0.13, model.num_velocities)
     actual = jax.jit(lambda q, v: model.dynamics_terms(q, v))(q, qd)
     expected = jax.jit(lambda q, v: _terms_from_inverse_dynamics(model, q, v))(q, qd)
     _assert_tree(actual, expected, rtol=2e-9, atol=1e-11)
+
+    # Check the acceleration solve through the independent force recurrence.
+    # Large strain-coordinate inertia matrices can amplify assembly rounding,
+    # so compare the equation residual rather than two rounded accelerations.
+    state = model.pack_state(q, qd)
+    acceleration = jax.jit(lambda y: model.forward_dynamics(0.0, y))(state)[
+        model.num_coordinates : model.num_coordinates + model.num_velocities
+    ]
+    residual = jax.jit(lambda a: model.inverse_dynamics(q, qd, a))(acceleration)
+    mass, bias, gravity = actual
+    rhs = -model.passive_force(q, qd) - bias - gravity
+    scale = jnp.linalg.norm(mass) * jnp.linalg.norm(acceleration) + jnp.linalg.norm(rhs)
+    assert jnp.linalg.norm(residual) < 1e-12 * scale
     jax.clear_caches()
 
 

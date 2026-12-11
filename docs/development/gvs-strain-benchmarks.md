@@ -33,6 +33,92 @@ preliminary GPU latency runs. The benchmark script is
   comparison below additionally measures nine points. These are small representative layouts;
   the measurements do not establish a bound for all model sizes or quadrature choices.
 
+## JAX CUDA intermediate reuse and larger chains (2026-12-10)
+
+CUDA graph node tracing identified large generated fusion kernels in local SE(3)
+evaluation and body inertia assembly. The four-segment sigmoid baseline spends
+about 34 microseconds in a local fused kernel and 82 microseconds in the body-action
+fusion. The fixed-basis body-action fusion also costs about 79 microseconds.
+Solver kernel costs are nearly identical for the two fields. Generated local/body
+fusions contain over 400/500 intermediate instructions, including producer
+expressions expanded into their consumers.
+
+CUDA now materializes local SE(3) operands before motion projection and completed
+motion histories before body inertia actions. Summed kernel time per query drops
+from 300.62 to 254.99 microseconds for fixed Legendre and from 411.42 to 343.83
+microseconds for sigmoid. Kernel counts increase from 93 to 97 and from 138 to
+142: extra launches are outweighed by cheaper kernels. These sums exclude gaps
+and host overhead; synchronized end-to-end latencies are reported below.
+The compiler boundaries preserve the equations and differentiation rules. CPU
+retains its previous fusion choices. An attempted rewrite of material contractions
+as elementwise reductions did not consistently improve complete forward dynamics
+and was rejected.
+
+The 16-segment measurements exposed a separate scheduling limit. The shared
+48-coordinate cutoff sent 96-coordinate CUDA models through recursive assembly.
+The reuse boundaries alone were approximately neutral for these larger models.
+CUDA now uses parallel motion/projection through **96 velocity coordinates**;
+CPU general fields retain the **48-coordinate** limit and CPU fixed bases retain
+recursive assembly. Models above the device-specific limit remain recursive.
+The limits bound quadratic projection work and memory; they are measured coverage
+limits, not a claim of an optimal crossover on every device or batch size.
+
+The final matched sweep uses six coordinates and nine Gauss points per segment,
+500 warmed synchronized queries, and milliseconds for the whole query:
+
+| Segments | Field | Single state before → after | Batch 32 before → after |
+| ---: | --- | ---: | ---: |
+| 4 | linear | 0.33571 → 0.28903 | 0.74416 → 0.63339 |
+| 4 | sigmoid | 0.57532 → 0.50392 | 0.69637 → 0.64143 |
+| 4 | gaussian | 0.57609 → 0.50642 | 0.69873 → 0.64871 |
+| 4 | mixed | 0.62757 → 0.56151 | 0.70351 → 0.64113 |
+| 16 | linear | 3.85250 → 0.67900 | 4.61135 → 2.07756 |
+| 16 | sigmoid | 4.16296 → 1.03456 | 4.94120 → 2.16588 |
+| 16 | gaussian | 4.20065 → 1.08608 | 4.97099 → 2.19882 |
+| 16 | mixed | 4.16990 → 0.97903 | 4.95338 → 2.22152 |
+
+Fixed bases benefit alongside configuration-dependent fields, so lower absolute
+latency does not imply that their runtime ratio shrinks. Remaining general work
+includes shape, gradient, acceleration-bias evaluation and material projection.
+One-, four-, and sixteen-segment final comparisons are retained in the raw report.
+
+Four-segment fresh-process controls (milliseconds):
+
+| Field | Single-state GPU range | CPU single state before → after | CPU batch 32 before → after |
+| --- | ---: | ---: | ---: |
+| linear | 0.28903–0.31108 | 0.11073 → 0.10923 | 2.44014 → 2.41603 |
+| sigmoid | 0.39993–0.50392 | 0.11783 → 0.11532 | 2.27714 → 2.27528 |
+| gaussian | 0.48700–0.50642 | — | — |
+| mixed | 0.56151–0.57312 | — | — |
+
+GPU ranges contain two process medians, not confidence intervals. The paired CPU
+outputs are bitwise identical. The final 16-segment sweep repeats the separate
+projection candidate on the final guarded implementation; both runs are retained.
+
+### Numerical effects at sixteen segments
+
+All four final inertial-term comparisons against the recursive baseline pass
+`rtol=2e-9, atol=1e-11`. Eight acceleration-array comparisons (four fields, batches
+1 and 32) exceed the existing `rtol=3e-8, atol=3e-9` saved-output tolerance; they
+are recorded as failures, without widening that tolerance. Inertia condition
+numbers range from about `3.6e8` to `3.9e12`, so different summation orders can
+amplify small matrix changes. The maximum relative acceleration difference in
+norm is `6.30e-07`.
+
+Both recursive and projected accelerations satisfy the independent inverse-dynamics
+force balance. The largest normalized residual is `1.50e-17`, using
+`||inertial_effort - applied_force|| / (||M|| ||qdd|| + ||rhs||)`.
+Here `inertial_effort = M @ qdd + Cqd + G` is evaluated by the separate backward
+force recurrence, and `rhs = applied_force - Cqd - G`.
+These checks establish agreement of the inertial terms and backward stability;
+they do not guarantee componentwise acceleration accuracy in ill-conditioned
+models. The shared large-chain tests now check 51, 96 and 99 coordinates and
+include a 96-coordinate fixed-basis model, covering both device limits and the
+recursive fallback.
+
+[Raw profiling, ablations, repeated controls and validation](benchmarks/gvs-jax-cuda-fusion-boundaries.json)
+include exact selections, embedded scripts, candidate patches and source hashes.
+
 ## JAX material quadrature reuse (2026-12-10)
 
 The remaining single-state GPU forward-dynamics gap included regeneration of

@@ -468,15 +468,16 @@ def _assemble_prepared(model: GVS, nodes: _Nodes, initial):
         result = _backward(model, nodes, own, initial[0])
         return result[:, :-2], result[:, -2], result[:, -1]
 
-    # Dense projection has quadratic per-node cost. Keep recursive assembly
-    # above the measured small-model range, including on accelerators.
-    if model.num_velocities > 48:
-        return recursive(nodes, initial)
-
     def project(nodes, initial, *, parallel=False):
         jacobians, velocities, biases, gravity = (
             _parallel_motion if parallel else _motion
         )(nodes, initial)
+        if parallel:
+            # Reuse completed histories in both inertia actions and projection.
+            # Without this boundary XLA expands the prefix into a large fusion.
+            jacobians, velocities, biases, gravity = lax.optimization_barrier(
+                (jacobians, velocities, biases, gravity)
+            )
         own = jax.vmap(_body_inertia_actions)(
             nodes.inertias, jacobians, velocities, biases, gravity
         )
@@ -485,13 +486,22 @@ def _assemble_prepared(model: GVS, nodes: _Nodes, initial):
         result = jacobians.reshape(rows, dofs).T @ own.reshape(rows, dofs + 2)
         return result[:, :-2], result[:, -2], result[:, -1]
 
-    # Both field types share the CUDA schedule. CPU fixed-basis models retain
-    # their efficient cached preparation and recursive assembly.
+    # Projection has quadratic per-node cost. CUDA benefits through the measured
+    # 96-coordinate layouts; CPU general fields use it through 48 coordinates.
+    # Larger models and CPU fixed-basis models retain recursive assembly.
     return lax.platform_dependent(
         nodes,
         initial,
-        cuda=lambda nodes, initial: project(nodes, initial, parallel=True),
-        default=recursive if model._uses_linear_strain else project,
+        cuda=(
+            recursive
+            if model.num_velocities > 96
+            else lambda nodes, initial: project(nodes, initial, parallel=True)
+        ),
+        default=(
+            recursive
+            if model._uses_linear_strain or model.num_velocities > 48
+            else project
+        ),
     )
 
 
@@ -718,6 +728,13 @@ def _prepare_general(model, q, qd):
         # The acceleration bias below needs only its action on omega_rate.
         g, tangent, _ = se3._exp_with_left_jacobian_and_directional_derivative(
             omega, jnp.zeros_like(omega), model.global_eps, model.tangent_eps
+        )
+        # Keep local SE(3) evaluation out of its consumers' CUDA fusions.
+        # CPU retains its existing fusion choices.
+        g, tangent, gradient, omega_rate, omega_bias = lax.platform_dependent(
+            (g, tangent, gradient, omega_rate, omega_bias),
+            cuda=lax.optimization_barrier,
+            default=lambda values: values,
         )
         inverse = se3.adjoint_inverse(g)
         subspace = inverse @ (tangent @ gradient)
