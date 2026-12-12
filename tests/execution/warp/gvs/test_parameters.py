@@ -362,6 +362,8 @@ def test_batched_validation_checks_current_leaves(validation_parameters):
     second.length = wp.ones(original.size + 1, dtype=wp.float64, device=second.device)
     with pytest.raises(ValueError, match="shape and device"):
         batch.validate()
+    with pytest.raises(ValueError, match="shape and device"):
+        GVSDesignParametersBatch([first, second]).prepare()
     second.length = original
     with pytest.raises(ValueError, match="density must be finite"):
         batch.validate()

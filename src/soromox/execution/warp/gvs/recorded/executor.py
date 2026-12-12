@@ -249,7 +249,7 @@ class DifferentiableGVSDynamicsBatch:
     """Record heterogeneous rods together, with shared or independent physical parameters.
 
     Construct from single-model evaluators outside the Tape. Inputs and returned
-    triples contain one array view per rod; shapes and base types may differ.
+    triples contain one native array view per rod by default; shapes and base types may differ.
     Every call owns one packed workspace, preserving all nodes until backward.
     """
 
@@ -327,7 +327,7 @@ class DifferentiableGVSDynamicsBatch:
             outputs += ("jac", "joint.adjoint", "cell.adjoint")
         self.layout = RecordedLayout(frames, inputs, arena, outputs)
 
-    def evaluate(self, q, v, *, parameters=None):
+    def evaluate(self, q, v, *, parameters=None, output_references=False):
         """Evaluate heterogeneous rods in shared recorded launches.
 
         Args:
@@ -335,13 +335,16 @@ class DifferentiableGVSDynamicsBatch:
             v (Sequence[wp.array]): Sequence of one-row velocity arrays, in evaluator order.
             parameters (Sequence[PreparedGVSParameters | None] | None): Sequence of prepared operand bundles or None entries; None
                 for the sequence uses all authored operands.
+            output_references (bool): Return retained buffer references for another packed stage;
+                False exposes ordinary Warp arrays.
 
         Returns:
             result (list[tuple[wp.array, wp.array, wp.array]]): List of (M, C @ v, g) tuples in
                 evaluator order. Each tuple has that rod's velocity dimensions and owns
                 views into this call's retained workspace. With retain_kinematics,
                 each tuple additionally contains node body Jacobians, joint inverse
-                adjoints, and cell inverse adjoints.
+                adjoints, and cell inverse adjoints. With output_references, entries are
+                retained bindings; call array() to expose a native array for inspection or seeding.
 
         Raises:
             ValueError: If sequence lengths or any rod's input shape, precision or
@@ -356,7 +359,9 @@ class DifferentiableGVSDynamicsBatch:
                 else tuple(p.binding(name) for name in self.parameter_names)
             )
             inputs.extend((qi, vi, *physical))
-        descriptors, outputs = self.layout.bind(inputs)
+        descriptors, outputs = self.layout.bind(
+            inputs, output_references=output_references
+        )
         self.schedule.launch_descriptors(descriptors)
         return outputs
 

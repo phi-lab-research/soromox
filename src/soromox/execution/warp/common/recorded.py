@@ -179,16 +179,17 @@ class RecordedViews:
             result._requires_grad = True
         return result
 
-    def bind(self, values):
+    def bind(self, values, *, references=False):
         """Create independent native views for the current primal/gradient allocation.
 
         Args:
             values (wp.array): Contiguous FP64 storage on the layout device, large
                 enough for all views. Its current gradient buffer is bound by reference.
+            references (bool): Return lightweight retained bindings for another packed stage.
 
         Returns:
-            result (list[wp.array]): Native views in layout order, retaining values
-                and the gradient allocation selected at binding time.
+            result (list[wp.array | RecordedArray]): Native views or retained references
+                in layout order, retaining the primal and selected adjoint allocations.
 
         Raises:
             ValueError: If precision, contiguity, device or capacity does not match.
@@ -208,6 +209,11 @@ class RecordedViews:
         if values.pinned or (gradient is not None and gradient.pinned):
             return [
                 recorded_view(values, offset, metadata["shape"])
+                for offset, metadata in self.entries
+            ]
+        if references:
+            return [
+                RecordedArray(values, gradient, offset, metadata)
                 for offset, metadata in self.entries
             ]
         return [
@@ -820,12 +826,22 @@ class RecordedLayout:
             dtype=[("data", np.uint64), ("grad", np.uint64), ("flags", np.uint16)],
         )
 
-    def bind(self, inputs, *, scalars=None, arena=None, materialize_outputs=True):
+    def bind(
+        self,
+        inputs,
+        *,
+        scalars=None,
+        arena=None,
+        materialize_outputs=True,
+        output_references=False,
+    ):
         """Bind fresh inputs and retained workspace without rebuilding nested structs.
 
         Args:
             inputs (Sequence[wp.array | RecordedArray]): Runtime arrays or retained references in placeholder order, with matching
                 shapes, strides, precision and device. Gradient pointers may differ.
+            output_references (bool): Return retained bindings instead of native arrays
+                for workspace outputs consumed by subsequent packed stages.
             scalars (dict[str, object] | None): Runtime values for top-level scalar fields,
                 broadcast to every instance; e.g. a non-differentiable integration interval.
             arena (RecordedArena | None): Fresh workspace shared with another layout from the
@@ -834,8 +850,10 @@ class RecordedLayout:
                 an empty output list so a caller with an explicit arena can expose views lazily.
 
         Returns:
-            result (tuple[wp.array, list[tuple[wp.array, ...]]]): Uploaded descriptors and
-                per-instance output views; descriptors retain all allocations until backward.
+            result (tuple[wp.array, list[tuple[wp.array | RecordedArray, ...]]]): Uploaded
+                descriptors and per-instance output bindings. Native views are the default;
+                retained references expose native arrays through array(). Descriptors retain
+                all allocations until backward.
 
         Raises:
             ValueError: If inputs, scalar overrides or shared workspace violate the layout contract.
@@ -874,12 +892,13 @@ class RecordedLayout:
         _register_owners((*inputs, *self.gradient_constants, arena.values))
         if not materialize_outputs:
             return descriptors, []
-        views = self.views.bind(arena.values)
+        views = self.views.bind(arena.values, references=output_references)
         outputs = [
             tuple(
                 (
                     inputs[index].array()
                     if isinstance(inputs[index], RecordedArray)
+                    and not output_references
                     else inputs[index]
                 )
                 if kind == "input"
