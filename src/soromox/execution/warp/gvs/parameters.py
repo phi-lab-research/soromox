@@ -13,6 +13,8 @@ from soromox.execution.warp.common.recorded import (
     RecordedSchedule,
     recorded_placeholder,
 )
+from soromox.execution.warp.sections import rod_section_kernel
+from soromox.systems.components.cross_sections import CrossSectionGeometry
 
 from ._parameter_kernels import _KERNELS, _DesignData
 
@@ -176,14 +178,22 @@ class GVSDesignParameters:
                             values[s, :, j] *= np.asarray(model.segment_lengths)[s]
             raw.append(array(values.reshape(self.segments * self.cells, -1)))
         self.raw_z1, self.raw_z2 = raw
-        starts = np.full((self.segments, 3), -1, dtype=np.int32)
+        self._section_laws = tuple(
+            s.link.constitutive_law for s in model.structure.segments
+        )
+        starts = np.full((self.segments, 4), -1, dtype=np.int32)
         counts = np.zeros_like(starts)
         geometries, hollows, shears, torsions = [], [], [], []
         for s, segment in enumerate(model.structure.segments):
             link = segment.link
             geometry = int(link.cross_section_geometry)
             geometries.append(geometry)
-            hollows.append(int(link.hollow))
+            explicit_inner = (
+                geometry == 2
+                and link.hollow
+                and len(link.cross_section_profile_types) == 4
+            )
+            hollows.append(2 if explicit_inner else int(link.hollow))
             shears.append(
                 int(link.constitutive_law.transverse_shear.value == "effective_area")
             )
@@ -329,7 +339,7 @@ class GVSDesignParameters:
         starts, counts, geometries, hollows = self._profile_layout
         for s in range(self.segments):
             dims = []
-            for dim in range(3):
+            for dim in range(4):
                 start, count = starts[s, dim], counts[s, dim]
                 if start >= 0:
                     values = coeff[s, start : start + count]
@@ -338,17 +348,67 @@ class GVSDesignParameters:
                             "Section dimensions and wall thickness must be positive"
                         )
                     dims.append(np.repeat(values, 2) if count == 1 else values)
-            if hollows[s]:
+            if hollows[s] == 2:
+                if any(
+                    np.any(inner >= outer)
+                    for outer, inner in zip(dims[:2], dims[2:], strict=True)
+                ):
+                    raise ValueError(
+                        "Inner semiaxes must lie strictly inside the outer boundary"
+                    )
+            elif hollows[s]:
                 factor = 2 if geometries[s] == 1 else 1
                 if any(np.any(d <= factor * dims[-1]) for d in dims[:-1]):
                     raise ValueError("Wall thickness must leave a positive cavity")
-            if self.shear_law.numpy()[s] and geometries[s] == 0:
+            if self.shear_law.numpy()[s] and geometries[s] in (0, 2):
                 nu = (
                     self.young_modulus.numpy()[s] / (2 * self.shear_modulus.numpy()[s])
                     - 1
                 )
-                if not -1 < nu < 0.5:
-                    raise ValueError("Cowper shear requires -1 < Poisson ratio < 0.5")
+                if not -1 < nu <= 0.5:
+                    raise ValueError("Cowper shear requires -1 < Poisson ratio <= 0.5")
+            if geometries[s] == int(CrossSectionGeometry.ELLIPTICAL):
+                points = np.unique(
+                    np.concatenate(([0.0, 1.0], self.normalized_points.numpy()[s]))
+                )
+                values = np.array([np.interp(points, [0.0, 1.0], d) for d in dims]).T
+                outer = values[:, :2]
+                inner = np.zeros_like(outer)
+                if hollows[s] == 2:
+                    inner = values[:, 2:]
+                elif hollows[s]:
+                    inner = outer - values[:, 2, None]
+                nu = (
+                    self.young_modulus.numpy()[s] / (2 * self.shear_modulus.numpy()[s])
+                    - 1
+                )
+                inputs = [
+                    wp.array(outer, dtype=wp.vec2d, device=self.device),
+                    wp.array(inner, dtype=wp.vec2d, device=self.device),
+                    wp.array(
+                        np.full(len(points), nu), dtype=wp.float64, device=self.device
+                    ),
+                ]
+                outputs = [
+                    wp.empty((len(points), 6), dtype=wp.float64, device=self.device)
+                    for _ in range(4)
+                ]
+                wp.launch(
+                    rod_section_kernel(
+                        CrossSectionGeometry.ELLIPTICAL,
+                        self._section_laws[s],
+                        hollow=bool(hollows[s]),
+                    ),
+                    dim=len(points),
+                    inputs=inputs,
+                    outputs=outputs,
+                    device=self.device,
+                )
+                properties = outputs[2].numpy()[:, [0, 4, 5]]
+                if not np.all(np.isfinite(properties) & (properties > 0)):
+                    raise ValueError(
+                        "Elliptical shear areas and torsion must be finite and positive"
+                    )
 
     def prepare(self):
         """Prepare fresh physical operands with native Warp differentiation.

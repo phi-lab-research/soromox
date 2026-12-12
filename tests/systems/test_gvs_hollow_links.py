@@ -124,35 +124,8 @@ def numerical_rectangle_shear(outer, inner):
     return np.asarray(result).reshape(shape)
 
 
-def numerical_ellipse_shear(outer, inner):
-    """Independent adaptive integration in physical cut coordinates."""
-    result = []
-    for dims, cavity in zip(
-        np.reshape(outer, (-1, 2)), np.reshape(inner, (-1, 2)), strict=True
-    ):
-        areas = []
-        for axis in [0, 1]:
-            d, b = dims[axis], dims[1 - axis]
-            di, bi = cavity[axis], cavity[1 - axis]
-            moment = np.pi / 4 * (b * d**3 - bi * di**3)
-
-            def integrand(u, d=d, b=b, di=di, bi=bi):
-                root = np.sqrt(max(0, 1 - (u / d) ** 2))
-                inner_root = np.sqrt(max(0, 1 - (u / di) ** 2)) if di > 0 else 0.0
-                width = 2 * (b * root - bi * inner_root)
-                q = 2 / 3 * (b * d**2 * root**3 - bi * di**2 * inner_root**3)
-                return q**2 / width
-
-            energy = (
-                2 * quad(integrand, 0, d, points=[di], epsabs=1e-30, epsrel=1e-10)[0]
-            )
-            areas.append(moment**2 / energy)
-        result.append(areas)
-    return np.asarray(result).reshape(outer.shape)
-
-
 def expected_properties(kind, outer, wall):
-    """Independent analytic area/moments, torsion and effective shear areas."""
+    """Analytic geometry and tested section laws for GVS assembly checks."""
     if kind == "circular":
         nu = YOUNG / (2 * SHEAR) - 1
         radius = outer[..., 0]
@@ -174,10 +147,17 @@ def expected_properties(kind, outer, wall):
         area = np.pi * (a * b - ai * bi)
         iy = np.pi / 4 * (a * b**3 - ai * bi**3)
         iz = np.pi / 4 * (a**3 * b - ai**3 * bi)
-        torsion = 4 * iy * iz / (iy + iz)
-        shear_y, shear_z = np.moveaxis(
-            numerical_ellipse_shear(outer, np.stack((ai, bi), axis=-1)), -1, 0
+        law = RodConstitutiveLaw(
+            TransverseShearRodModel.EFFECTIVE_AREA, TorsionRodModel.SAINT_VENANT
         )
+        props = law.cross_section_properties(
+            CrossSectionGeometry.ELLIPTICAL,
+            outer,
+            np.stack((ai, bi), axis=-1),
+            poisson_ratio=YOUNG / (2 * SHEAR) - 1,
+        )
+        torsion = props.torsion_constant
+        shear_y, shear_z = np.moveaxis(props.shear_areas, -1, 0)
     else:
         height, width = outer[..., 0], outer[..., 1]
         hi, wi = height - 2 * wall, width - 2 * wall
@@ -436,3 +416,92 @@ def test_hollow_link_dynamics_match_warp_after_wall_update():
         strict=True,
     ):
         assert_allclose(actual, expected, rtol=2e-8, atol=2e-11)
+
+
+def explicit_ellipse(
+    *, inner_semiaxes=(0.018, 0.009), tapered=False, wall_thickness=None
+):
+    """Build an explicitly parameterized cavity for shared geometry tests."""
+    return LinkSpec.elliptical(
+        length=LENGTH,
+        density=DENSITY,
+        semi_major=LinearProfile(0.03, 0.025) if tapered else 0.03,
+        semi_minor=LinearProfile(0.02, 0.015) if tapered else 0.02,
+        inner_semiaxes=inner_semiaxes,
+        wall_thickness=wall_thickness,
+        young_modulus=YOUNG,
+        shear_modulus=SHEAR,
+        material_damping_coefficient=DAMPING,
+        reference_strain=[0, 0, 0, 1, 0, 0],
+        constitutive_law=RodConstitutiveLaw(
+            TransverseShearRodModel.EFFECTIVE_AREA, TorsionRodModel.SAINT_VENANT
+        ),
+    )
+
+
+@pytest.mark.parametrize("tapered", [False, True])
+def test_explicit_ellipse_matches_wall_convenience(tapered):
+    inner = (
+        (LinearProfile(0.028, 0.023), LinearProfile(0.018, 0.013))
+        if tapered
+        else (0.028, 0.018)
+    )
+    direct = model(explicit_ellipse(inner_semiaxes=inner, tapered=tapered))
+    wall = model(link_spec("elliptical", wall=0.002, tapered=tapered))
+    assert_allclose(direct.mass_matrices, wall.mass_matrices, rtol=1e-12)
+    assert_allclose(direct.K, wall.K, rtol=2e-10, atol=1e-12)
+    assert_allclose(direct.D_active, wall.D_active, rtol=2e-10, atol=1e-12)
+    sections = evaluate_cross_sections(
+        direct, jnp.zeros(6), jnp.array([0.0, LENGTH / 2, LENGTH])
+    )
+    for index, section in enumerate(sections):
+        expected = np.array([0.028, 0.018]) - (index / 2 * 0.005 if tapered else 0)
+        assert_allclose(section.inner_dimensions, expected)
+        assert section.contours(24).shape == (2, 24, 3)
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        (0.0, 0.0),
+        (0.0, 0.01),
+        (-0.01, 0.01),
+        (0.03, 0.01),
+        (0.01, 0.02),
+        (0.04, 0.01),
+        (0.01,),
+        (0.01, 0.01, 0.01),
+        (0.01, float("nan")),
+    ],
+)
+def test_explicit_ellipse_rejects_invalid_cavities(inner):
+    with pytest.raises(ValueError):
+        explicit_ellipse(inner_semiaxes=inner)
+
+
+def test_explicit_ellipse_rejects_ambiguous_input_and_invalid_tip():
+    with pytest.raises(ValueError, match="not both"):
+        explicit_ellipse(wall_thickness=0.001)
+    with pytest.raises(ValueError, match="strictly inside"):
+        explicit_ellipse(
+            inner_semiaxes=(LinearProfile(0.018, 0.026), 0.009), tapered=True
+        )
+
+
+def test_explicit_ellipse_updates_and_inner_axis_derivatives():
+    robot = model(explicit_ellipse())
+    coeff = robot.params._pack(robot.structure).link.cross_section.coefficients
+
+    def area(inner):
+        updated = robot.update_link_params(
+            cross_section_coefficients=coeff.at[0, 2:].set(inner)
+        )
+        return updated.mass_matrices[0, 0, 3, 3] / DENSITY
+
+    assert_allclose(
+        jax.grad(area)(jnp.array([0.018, 0.009])),
+        -np.pi * np.array([0.009, 0.018]),
+        rtol=1e-10,
+    )
+    with pytest.raises(ValueError, match="strictly inside"):
+        robot.update_link_params(cross_section_coefficients=coeff.at[0, 2].set(0.031))

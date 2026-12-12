@@ -83,7 +83,10 @@ linear circular, rectangular, and elliptical cross-sections. Add
 `LinkSpec.elliptical(...)` for a tube, together with an explicit
 [rod constitutive law](#rod-constitutive-laws). Cavity dimensions subtract one
 wall thickness from radii and semiaxes, or two from rectangular dimensions.
-Elliptical walls approximate constant normal thickness.
+Elliptical walls approximate constant normal thickness. Ellipses also accept
+`inner_semiaxes=(inner_y, inner_z)`, each constant or a `LinearProfile`,
+exclusive with `wall_thickness`. Axes remain paired with the material y/z
+directions; both inner axes must be positive and strictly inside the outer axes.
 
 Wall thickness must be positive and leave an open cavity throughout the link.
 The same geometry supplies rendering, inertia, and material-derived stiffness
@@ -204,9 +207,9 @@ differ from \(J\).
 | Choice | Supported sections and behavior |
 |---|---|
 | `TransverseShearRodModel.UNIFORM` (default) | Solid sections; shear stiffness is \(GA\). |
-| `TransverseShearRodModel.EFFECTIVE_AREA` | Solid/hollow circles use material-dependent Cowper factors; solid/hollow rectangles and ellipses use Jourawski shear-energy matching. |
+| `TransverseShearRodModel.EFFECTIVE_AREA` | Solid/hollow circles and ellipses use material-dependent Cowper shear; solid/hollow rectangles use Jourawski shear-energy matching. |
 | `TorsionRodModel.POLAR_MOMENT` (default) | Solid sections; torsional stiffness is \(G(I_y+I_z)\). |
-| `TorsionRodModel.SAINT_VENANT` | Marshall for solid/hollow rectangles; exact circular/annular and solid elliptical torsion; bilinear-warping approximation for hollow ellipses. |
+| `TorsionRodModel.SAINT_VENANT` | Marshall for solid/hollow rectangles; exact circular/annular and solid elliptical torsion; harmonic section solve for hollow ellipses. |
 
 For solid circular and rectangular links, consider `EFFECTIVE_AREA` when
 transverse shear contributes appreciably to deformation, especially for short,
@@ -238,16 +241,16 @@ change them. Hollow links require effective shear areas and Saint-Venant
 torsion, using Marshall for rectangles. PCS/PlanarPCS use uniform shear and
 polar-moment torsion for solid circular sections.
 
-The effective shear laws connect continuously to their solid counterparts:
-Cowper's circular factor becomes \(6(1+\nu)/(7+6\nu)\), while rectangular and
-elliptical shear areas become \(5A/6\) and \(9A/10\). These differ from uniform
-shear, so opting in also changes solid-link stiffness. Circular torsion is exact
-at every wall thickness.
-Marshall approaches Bredt for thin walls; its solid-square extension is about
-3.74% above the exact solid solution. Rectangular and elliptical shear use the
-mean stress over each material cut; the elliptical approximation does not
-recover the circular-tube shear limit. Saint-Venant torsion assumes free
-warping and stable cross-sectional walls. See the
+Cowper's solid circular factor is \(6(1+\nu)/(7+6\nu)\); solid rectangular
+shear areas are \(5A/6\). Elliptical Cowper factors depend on both aspect ratio
+and Poisson ratio, recover the circular model, and approach the solid result
+when both cavity axes shrink to zero. These choices differ from uniform shear,
+so opting in also changes solid-link stiffness. Circular torsion is exact at
+every wall thickness. Marshall approaches Bredt for thin walls; its solid-square
+extension is about 3.74% above the exact solution. The elliptical harmonic solve
+has finite resolution, with reduced accuracy for highly eccentric, nearly
+touching cavities. Saint-Venant torsion assumes free warping and stable
+cross-sectional walls. See the
 [transverse-shear][soromox.systems.components.TransverseShearRodModel] and
 [torsion][soromox.systems.components.TorsionRodModel]
 API references below for formulas, limits, and publications.

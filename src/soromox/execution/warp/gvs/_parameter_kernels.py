@@ -73,7 +73,7 @@ class _DesignData:
             for absent dimensions.
         profile_counts: One or two coefficients per populated profile dimension.
         geometry: CrossSectionGeometry integer per segment.
-        hollow: Per-segment flag for a centered cavity.
+        hollow: Per-segment cavity mode: 0 solid, 1 wall, 2 explicit inner axes.
         shear_law: Per-segment flag selecting effective-area rather than uniform
             shear.
         torsion_law: Per-segment flag selecting Saint-Venant rather than polar-
@@ -190,7 +190,10 @@ def _sections(frame: _DesignData, index: int):
     ai = wp.float64(0.0)
     bi = wp.float64(0.0)
     geom = geometry[segment]
-    if hollow[segment] != 0:
+    if hollow[segment] == 2:
+        ai = t
+        bi = _profile(coeff, starts, counts, segment, 3, x)
+    elif hollow[segment] != 0:
         ai = a - wp.float64(2.0) * t
         bi = b - wp.float64(2.0) * t
         if geom != 1:

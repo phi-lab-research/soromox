@@ -209,7 +209,7 @@ class _PackedGVSParams(BaseSoftRobotParams):
                     f"for GVS segment {index}."
                 )
             if segment.link.hollow:
-                _, inner = evaluate_section_dimensions(
+                outer, inner = evaluate_section_dimensions(
                     segment.link.cross_section_geometry,
                     active_coefficients,
                     segment.link.cross_section_profile_types,
@@ -217,9 +217,11 @@ class _PackedGVSParams(BaseSoftRobotParams):
                     jnp.array([0.0, 1.0]),
                     hollow=True,
                 )
-                if not bool(jnp.all(inner > 0)):
+                if not bool(
+                    jnp.all(jnp.isfinite(inner) & (inner > 0) & (inner < outer))
+                ):
                     raise ValueError(
-                        f"wall_thickness must leave a positive cavity at both ends of GVS segment {index}."
+                        f"Cross-section profiles must leave a positive cavity strictly inside the outer boundary at both ends of GVS segment {index}."
                     )
 
 

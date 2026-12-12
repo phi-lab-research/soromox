@@ -72,8 +72,8 @@ class CrossSectionParams(BaseSystemParams):
         coefficients: Cross-section coefficients with shape
             ``(num_links, max_num_coefficients)``. Each row contains the
             coefficients required by that link's static geometry and profile
-            declarations: outer dimensions followed by a wall-thickness profile
-            for hollow links, then zero padding when necessary.
+            declarations: outer dimensions followed by a wall-thickness profile or two explicit
+            inner semiaxis profiles, then zero padding when necessary.
     """
 
     coefficients: Array
@@ -244,13 +244,18 @@ def validate_section_profiles(
     *,
     hollow: bool = False,
 ) -> None:
-    """Validate the static layout of outer-dimension and optional wall profiles."""
+    """Validate outer profiles and optional wall or explicit inner-axis profiles."""
     geometry = CrossSectionGeometry(geometry)
     if not isinstance(hollow, bool):
         raise TypeError("hollow must be a boolean.")
     expected = (1 if geometry == CrossSectionGeometry.CIRCULAR else 2) + int(hollow)
-    if len(profile_types) != expected or len(parameter_counts) != expected:
-        raise ValueError(f"Cross section requires {expected} dimension/wall profiles.")
+    allowed = {expected}
+    if geometry == CrossSectionGeometry.ELLIPTICAL and hollow:
+        allowed.add(4)
+    if len(profile_types) not in allowed or len(parameter_counts) != len(profile_types):
+        raise ValueError(
+            f"Cross section requires {sorted(allowed)} dimension/cavity profiles."
+        )
     for kind, count in zip(profile_types, parameter_counts, strict=True):
         if kind not in ("constant", "linear") or count != (
             1 if kind == "constant" else 2
@@ -273,12 +278,12 @@ def evaluate_section_dimensions(
 
     Args:
         geometry: Cross-section family.
-        coefficients: Outer-dimension coefficients, then wall coefficients for
-            hollow sections. Each profile is constant or linear.
+        coefficients: Outer dimensions, followed by one wall profile or, for
+            explicit elliptical cavities, two inner-axis profiles.
         profile_types: Static profile kinds in coefficient order.
         parameter_counts: Number of coefficients per profile.
         points: Normalized reference coordinates in [0, 1], scalar or array.
-        hollow: Whether a wall-thickness profile follows the outer dimensions.
+        hollow: Whether wall or inner-axis profiles define a cavity.
 
     Returns:
         Outer and optional inner dimension arrays, with dimensions on the last
@@ -293,5 +298,7 @@ def evaluate_section_dimensions(
     dimensions = jnp.stack(values, axis=-1)
     if not hollow:
         return dimensions, None
+    if geometry == CrossSectionGeometry.ELLIPTICAL and len(profile_types) == 4:
+        return dimensions[..., :2], dimensions[..., 2:]
     outer, wall = dimensions[..., :-1], dimensions[..., -1]
     return outer, section_inner_dimensions(geometry, outer, wall)

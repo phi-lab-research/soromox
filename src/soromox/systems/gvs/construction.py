@@ -11,6 +11,7 @@ from jax import numpy as jnp
 
 from soromox.systems.components import (
     ContinuumLinkParams,
+    CrossSectionGeometry,
     CrossSectionParams,
     IsotropicMaterial,
     JointParams,
@@ -249,6 +250,21 @@ def _prepare_material_operators(
             geometry = segment.link.cross_section_geometry
             if law.requires_poisson_ratio(geometry):
                 law.validate_poisson_ratio(geometry, poisson_ratios[index])
+    # Check numerical section results before material projection is traced.
+    for index, segment in enumerate(structure.segments):
+        link = segment.link
+        if link.cross_section_geometry == CrossSectionGeometry.ELLIPTICAL:
+            points, _, _ = gauss_quadrature(segment.num_gauss_points)
+            points = jnp.concatenate((jnp.array([0.0, 1.0]), points))
+            outer, inner = section_dimensions_at_points(
+                params.link.cross_section.coefficients[index], link, points
+            )
+            link.constitutive_law.cross_section_properties(
+                link.cross_section_geometry,
+                outer,
+                inner,
+                poisson_ratio=0.0 if poisson_ratios is None else poisson_ratios[index],
+            )
     operators = [
         _material_operators_for_link(
             segment.link,

@@ -14,8 +14,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
-- Hollow elliptical GVS links with constant or linear wall profiles in JAX
-  and Warp ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
+- Hollow elliptical GVS links with constant or linear inner-axis or wall
+  profiles, Cowper shear, and Saint-Venant torsion in JAX and Warp
+  ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
 - Configuration-dependent GVS strain parameterizations (`SigmoidStrainParameterization`,
   `GaussianPulseStrainParameterization`, and `SumStrainParameterization`) with
   JAX mechanics and analytical derivatives, native Warp sampling and directional products, and native
@@ -23,6 +24,10 @@ Describe the delta from the last release, not intermediate development changes.
   `CoordinateImpedance` support material and coordinate-space forces.
 
 ### Changed
+
+- Effective shear for solid ellipses now uses aspect- and Poisson-dependent
+  Cowper factors, consistent with the circular and shrinking-cavity limits
+  ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
 
 ### Performance
 

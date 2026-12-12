@@ -191,6 +191,11 @@ def test_section_adjoints_match_jax(geometry, law, hollow):
     outer, inner, nu = samples(geometry, hollow)
     # Derivatives away from geometric endpoints; compare all output channels.
     outer, inner, nu = outer[2:3], inner[2:3], nu[2:3]
+    _assert_section_adjoints(geometry, law, hollow, outer, inner, nu)
+
+
+def _assert_section_adjoints(geometry, law, hollow, outer, inner, nu):
+    """Compare all section input adjoints with the independent JAX backend."""
     inputs, outputs = buffers(outer, inner, nu, grad=True)
     kernel = rod_section_kernel(geometry, law, hollow=hollow)
     rng = np.random.default_rng(22)
@@ -212,6 +217,26 @@ def test_section_adjoints_match_jax(geometry, law, hollow):
     expected = pullback(tuple(jnp.asarray(s) for s in seeds))
     for actual, target in zip(inputs, expected, strict=True):
         np.testing.assert_allclose(actual.grad.numpy(), target, rtol=2e-10, atol=2e-14)
+
+
+@pytest.mark.parametrize(
+    "outer,inner",
+    [
+        ([1.0, 1.0], [0.7, 0.7]),
+        ([1.00000001, 1.0], [0.70000001, 0.7]),
+        ([2.0, 1.0], [0.8, 0.7]),
+        ([1.55, 1.0], [1e-5, 2e-5]),
+    ],
+)
+def test_ellipse_independent_axis_adjoints(outer, inner):
+    _assert_section_adjoints(
+        Geometry.ELLIPTICAL,
+        RodConstitutiveLaw(Shear.EFFECTIVE_AREA, Torsion.SAINT_VENANT),
+        True,
+        np.array([outer]),
+        np.array([inner]),
+        np.array([0.3]),
+    )
 
 
 def test_projection_values_and_adjoints():
@@ -451,7 +476,10 @@ def test_section_cuda_graph_reuses_runtime_inputs():
 
 
 @pytest.mark.parametrize("tapered", [False, True])
-def test_hollow_ellipse_native_gvs_preparation_and_wall_gradients(tapered):
+@pytest.mark.parametrize("explicit_inner", [False, True])
+def test_hollow_ellipse_native_gvs_preparation_and_geometry_gradients(
+    tapered, explicit_inner
+):
     """Native GVS packing retains semiaxis offsets and differentiable mechanics."""
     from systems.test_gvs_hollow_links import (
         DAMPING,
@@ -466,7 +494,17 @@ def test_hollow_ellipse_native_gvs_preparation_and_wall_gradients(tapered):
     from soromox.systems import LinearProfile
 
     wall = LinearProfile(0.012, 0.008) if tapered else 0.012
-    robot = model(link_spec("elliptical", wall=wall, tapered=tapered))
+    if explicit_inner:
+        from systems.test_gvs_hollow_links import explicit_ellipse
+
+        inner = (
+            (LinearProfile(0.018, 0.017), LinearProfile(0.008, 0.007))
+            if tapered
+            else (0.018, 0.008)
+        )
+        robot = model(explicit_ellipse(inner_semiaxes=inner, tapered=tapered))
+    else:
+        robot = model(link_spec("elliptical", wall=wall, tapered=tapered))
     design = GVSDesignParameters(
         robot,
         young_modulus=YOUNG,
@@ -514,5 +552,26 @@ def test_hollow_ellipse_native_gvs_preparation_and_wall_gradients(tapered):
     )
     coefficients[0, -1] = 0.03
     design.cross_section_coefficients.assign(coefficients)
-    with pytest.raises(ValueError, match="positive cavity"):
+    with pytest.raises(ValueError, match="positive cavity|strictly inside"):
+        design.validate()
+
+
+def test_native_ellipse_rejects_nonpositive_auxetic_reduction():
+    from dataclasses import replace
+
+    from systems.test_gvs_hollow_links import link_spec, model
+
+    from soromox.execution.warp.gvs import GVSDesignParameters
+
+    spec = replace(
+        link_spec("elliptical", wall=None),
+        cross_section_coefficients=(5.0, 1.0),
+        constitutive_law=RodConstitutiveLaw(Shear.EFFECTIVE_AREA, Torsion.SAINT_VENANT),
+    )
+    robot = model(spec)
+    design = GVSDesignParameters(
+        robot, young_modulus=1e6, shear_modulus=4e5, device=device()
+    )
+    design.shear_modulus.assign(np.full(design.shear_modulus.shape, 1e6))
+    with pytest.raises(ValueError, match="finite and positive"):
         design.validate()

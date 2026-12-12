@@ -12,12 +12,15 @@ import warp as wp
 
 from soromox.systems.components.cross_sections import CrossSectionGeometry
 from soromox.systems.components.rod_constitutive_laws import (
-    _ELLIPSE_COSINES,
-    _ELLIPSE_SINES,
-    _ELLIPSE_WEIGHTS,
     RodConstitutiveLaw,
     TorsionRodModel,
     TransverseShearRodModel,
+)
+
+from ._elliptical_sections import (
+    hollow_ellipse_shear_area,
+    hollow_ellipse_torsion,
+    solid_ellipse_shear_factor,
 )
 
 __all__ = [
@@ -29,10 +32,6 @@ __all__ = [
 
 # Define this locally: the dynamics spatial helpers disable Warp autodiff.
 Vec6d = wp.types.vector(length=6, dtype=wp.float64)
-_Vec32d = wp.types.vector(length=32, dtype=wp.float64)
-_ellipse_sines = wp.constant(_Vec32d(*_ELLIPSE_SINES))
-_ellipse_cosines = wp.constant(_Vec32d(*_ELLIPSE_COSINES))
-_ellipse_weights = wp.constant(_Vec32d(*_ELLIPSE_WEIGHTS))
 
 
 @wp.func
@@ -127,81 +126,6 @@ def _rectangular_shear_area(
 
 
 @wp.func
-def _elliptical_shear_energy(
-    depth: wp.float64,
-    breadth: wp.float64,
-    inner_depth: wp.float64,
-    inner_breadth: wp.float64,
-) -> wp.float64:
-    """Match elliptical Jourawski energy using two angular quadrature intervals.
-
-    Args:
-        depth: Outer semiaxis along the shear direction [m].
-        breadth: Outer semiaxis perpendicular to that direction [m].
-        inner_depth: Cavity semiaxis along shear, or zero for a solid [m].
-        inner_breadth: Other cavity semiaxis, or zero for a solid [m].
-
-    Returns:
-        Integral of Q²/b [m⁶], using the same 32-point Gauss rule and
-        mean-breadth stress assumption as the JAX implementation.
-    """
-    energy = wp.float64(0.0)
-    delta = (depth - inner_depth) * (depth + inner_depth)
-    for i in range(32):
-        sine, cosine = _ellipse_sines[i], _ellipse_cosines[i]
-        u = inner_depth * sine
-        root = wp.sqrt(wp.float64(1.0) - (u / depth) * (u / depth))
-        width = wp.float64(2.0) * (breadth * root - inner_breadth * cosine)
-        q = (wp.float64(2.0) / wp.float64(3.0)) * (
-            breadth * depth * depth * root * root * root
-            - inner_breadth * inner_depth * inner_depth * cosine * cosine * cosine
-        )
-        central = q * q / width * inner_depth * cosine
-        u = wp.sqrt(inner_depth * inner_depth + delta * sine * sine)
-        root = wp.sqrt(delta) / depth * cosine
-        q = (
-            (wp.float64(2.0) / wp.float64(3.0))
-            * breadth
-            * depth
-            * depth
-            * root
-            * root
-            * root
-        )
-        cap = q * q / (wp.float64(2.0) * breadth * root) * delta * sine * cosine / u
-        energy += wp.float64(2.0) * _ellipse_weights[i] * (central + cap)
-    return energy
-
-
-@wp.func
-def _elliptical_shear_area(
-    depth: wp.float64,
-    breadth: wp.float64,
-    inner_depth: wp.float64,
-    inner_breadth: wp.float64,
-) -> wp.float64:
-    """Convert the elliptical shear-energy integral into an effective area.
-
-    Args:
-        depth: Outer semiaxis along shear [m].
-        breadth: Other outer semiaxis [m].
-        inner_depth: Cavity semiaxis along shear, or zero for a solid [m].
-        inner_breadth: Other cavity semiaxis, or zero for a solid [m].
-
-    Returns:
-        Effective shear area I²/integral(Q²/b) [m²]. Keeping the quadrature in
-        its own function lets Warp replay the complete dynamic sum before
-        differentiating this nonlinear conversion.
-    """
-    energy = _elliptical_shear_energy(depth, breadth, inner_depth, inner_breadth)
-    moment = (wp.float64(3.141592653589793) / wp.float64(4.0)) * (
-        breadth * depth * depth * depth
-        - inner_breadth * inner_depth * inner_depth * inner_depth
-    )
-    return moment * moment / energy
-
-
-@wp.func
 def rod_section_values(
     geometry_id: int,
     effective: bool,
@@ -220,7 +144,7 @@ def rod_section_values(
         hollow: Whether inner dimensions define a centered cavity.
         outer: Radius, height/width, or ellipse semi-axes [m].
         inner: Cavity dimensions in the same layout [m]; ignored for solid sections.
-        nu: Poisson ratio, used by circular effective shear; must be in (-1, 0.5].
+        nu: Poisson ratio, used by circular and elliptical effective shear; must be in (-1, 0.5].
 
     Returns:
         result (tuple[Vec6d, Vec6d, Vec6d, Vec6d]): Inertia, unit Young's modulus,
@@ -247,6 +171,8 @@ def rod_section_values(
         )
     elif saint_venant and geometry_id == 2:
         torsion = wp.float64(4.0) * iy * iz / (iy + iz)
+        if hollow:
+            torsion = hollow_ellipse_torsion(outer, cavity)
     sy, sz = area, area
     if effective and geometry_id == 0:
         ratio2 = (cavity[0] / outer[0]) * (cavity[0] / outer[0])
@@ -265,8 +191,13 @@ def rod_section_values(
         sy = _rectangular_shear_area(outer[0], outer[1], cavity[0], cavity[1])
         sz = _rectangular_shear_area(outer[1], outer[0], cavity[1], cavity[0])
     elif effective and geometry_id == 2:
-        sy = _elliptical_shear_area(outer[0], outer[1], cavity[0], cavity[1])
-        sz = _elliptical_shear_area(outer[1], outer[0], cavity[1], cavity[0])
+        sy = area * solid_ellipse_shear_factor(outer[0], outer[1], nu)
+        sz = area * solid_ellipse_shear_factor(outer[1], outer[0], nu)
+        if hollow:
+            sy = hollow_ellipse_shear_area(outer, cavity, nu)
+            sz = hollow_ellipse_shear_area(
+                wp.vec2d(outer[1], outer[0]), wp.vec2d(cavity[1], cavity[0]), nu
+            )
     zero = wp.float64(0.0)
     inertia = Vec6d(polar, iy, iz, area, area, area)
     young = Vec6d(zero, iy, iz, area, zero, zero)

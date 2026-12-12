@@ -269,7 +269,7 @@ class LinkSpec:
 
     Attributes:
         cross_section_geometry: Static cross-section family.
-        hollow: Whether a wall-thickness profile follows the outer dimensions.
+        hollow: Whether wall or explicit inner-axis profiles define a cavity.
         constitutive_law: Static shear and torsion assumptions for GVS links.
         length: Link length.
         density: Volumetric mass density.
@@ -332,7 +332,7 @@ class LinkSpec:
                 "Cross-section coefficients must match the profile layout."
             )
         if self.hollow:
-            _, inner = evaluate_section_dimensions(
+            outer, inner = evaluate_section_dimensions(
                 self.cross_section_geometry,
                 jnp.asarray(self.cross_section_coefficients),
                 self.cross_section_profile_types,
@@ -340,9 +340,9 @@ class LinkSpec:
                 jnp.array([0.0, 1.0]),
                 hollow=True,
             )
-            if not bool(jnp.all(inner > 0)):
+            if not bool(jnp.all(jnp.isfinite(inner) & (inner > 0) & (inner < outer))):
                 raise ValueError(
-                    "wall_thickness must leave a positive cavity at both link ends."
+                    "Cross-section profiles must leave a positive cavity strictly inside the outer boundary at both link ends."
                 )
         _validate_finite_domain("length", self.length, strictly_positive=True)
         _validate_finite_domain("density", self.density, strictly_positive=True)
@@ -473,6 +473,8 @@ class LinkSpec:
         constitutive_law: RodConstitutiveLaw,
         material: IsotropicMaterial | SectionalLinearMaterial | None = None,
         wall_thickness: float | LinearProfile | None = None,
+        inner_semiaxes: tuple[float | LinearProfile, float | LinearProfile]
+        | None = None,
     ) -> LinkSpec:
         """Evaluate make.
 
@@ -497,12 +499,24 @@ class LinkSpec:
         Returns:
             Validated immutable link specification with packed geometry profiles.
         """
+        if inner_semiaxes is not None:
+            if wall_thickness is not None:
+                raise ValueError("Specify inner_semiaxes or wall_thickness, not both.")
+            if len(inner_semiaxes) != 2:
+                raise ValueError(
+                    "inner_semiaxes must contain two dimensions along material y/z."
+                )
+            profiles = (
+                *profiles,
+                ("inner_semi_axis_y", inner_semiaxes[0]),
+                ("inner_semi_axis_z", inner_semiaxes[1]),
+            )
         if wall_thickness is not None:
             profiles = (*profiles, ("wall_thickness", wall_thickness))
         packed = [_profile(value, name) for name, value in profiles]
         return cls(
             cross_section_geometry=geometry,
-            hollow=wall_thickness is not None,
+            hollow=wall_thickness is not None or inner_semiaxes is not None,
             length=length,
             density=density,
             reference_strain=reference_strain,
@@ -689,6 +703,8 @@ class LinkSpec:
         material: IsotropicMaterial | SectionalLinearMaterial | None = None,
         constitutive_law: RodConstitutiveLaw = RodConstitutiveLaw(),
         wall_thickness: float | LinearProfile | None = None,
+        inner_semiaxes: tuple[float | LinearProfile, float | LinearProfile]
+        | None = None,
     ) -> LinkSpec:
         """Create a solid or hollow elliptical-link specification.
 
@@ -697,6 +713,10 @@ class LinkSpec:
             length: Link length.
             semi_major: Constant semi-major axis or base-to-tip linear profile.
             semi_minor: Constant semi-minor axis or base-to-tip linear profile.
+            inner_semiaxes: Optional cavity axes along material y/z, each
+                constant or linear. Both must be positive and strictly smaller
+                than the corresponding outer axes. Exclusive with wall_thickness.
+                Omit both cavity inputs for a solid section.
             wall_thickness: Optional semiaxis offset, constant or linear along
                 the link. The cavity semiaxes are outer semiaxes minus this
                 value. This approximates constant normal thickness; both
@@ -717,7 +737,7 @@ class LinkSpec:
             constitutive_law: Static shear and torsion assumptions. Defaults
                 select uniform shear and polar-moment torsion. Hollow links
                 require effective shear areas and Saint-Venant torsion, which
-                uses a bilinear-warping approximation for hollow ellipses.
+                uses a harmonic section solve for hollow ellipses.
 
         Returns:
             An elliptical :class:`LinkSpec` ready for GVS construction.
@@ -744,4 +764,5 @@ class LinkSpec:
             constitutive_law=constitutive_law,
             material=material,
             wall_thickness=wall_thickness,
+            inner_semiaxes=inner_semiaxes,
         )
