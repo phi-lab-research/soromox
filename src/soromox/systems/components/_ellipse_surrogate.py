@@ -66,6 +66,39 @@ def _cell(z):
     return cell, coordinate - cell
 
 
+def _weights(z):
+    """Return each axis's first coefficient index and four cubic weights."""
+    cell, t = _cell(z)
+    t = t[:, None]
+    basis = jnp.asarray(BASIS, dtype=z.dtype)[cell]
+    weights = ((basis[:, 3] * t + basis[:, 2]) * t + basis[:, 1]) * t + basis[:, 0]
+    starts = jnp.asarray(STARTS)[cell]
+    return starts, weights
+
+
+def _logs(starts, weights):
+    """Contract one local coefficient block with a section's basis weights."""
+    indices = starts[:, None] + jnp.arange(4)
+    coefficients = jnp.asarray(COEFFICIENTS, dtype=weights.dtype)[
+        indices[0, :, None, None], indices[1, None, :, None], indices[2, None, None, :]
+    ]
+    return jnp.einsum("i,j,k,ijkp->p", weights[0], weights[1], weights[2], coefficients)
+
+
+def _limits(start, aspect_weights, mean):
+    """Evaluate the circular shear and homothetic torsion restrictions."""
+    interval, u = _cell(mean)
+    powers = jnp.stack([u**i for i in range(7)])
+    circle = powers @ jnp.asarray(_CIRCLE, dtype=aspect_weights.dtype)[interval]
+    torsion = jax.lax.dynamic_slice(
+        jnp.asarray(_HOMOTHETIC, dtype=aspect_weights.dtype),
+        (interval, jnp.int32(0), start),
+        (1, 7, 4),
+        allow_negative_indices=False,
+    )[0]
+    return circle, powers @ torsion @ aspect_weights
+
+
 def _evaluate(z, mean):
     """Evaluate the section spline and both analytical limit corrections.
 
@@ -77,26 +110,37 @@ def _evaluate(z, mean):
         Five logarithmic properties, four circular shear values and the
         homothetic torsion value, all in logarithmic units.
     """
-    cell, t = _cell(z)
-    t = t[:, None]
-    basis = jnp.asarray(BASIS, dtype=z.dtype)[cell]
-    weights = ((basis[:, 3] * t + basis[:, 2]) * t + basis[:, 1]) * t + basis[:, 0]
-    starts = jnp.asarray(STARTS)[cell]
-    indices = starts[:, None] + jnp.arange(4)
-    coefficients = jnp.asarray(COEFFICIENTS, dtype=z.dtype)[
-        indices[0, :, None, None], indices[1, None, :, None], indices[2, None, None, :]
-    ]
-    logs = jnp.einsum("i,j,k,ijkp->p", weights[0], weights[1], weights[2], coefficients)
-    interval, u = _cell(mean)
-    powers = jnp.stack([u**i for i in range(7)])
-    circle = powers @ jnp.asarray(_CIRCLE, dtype=z.dtype)[interval]
-    torsion = jax.lax.dynamic_slice(
-        jnp.asarray(_HOMOTHETIC, dtype=z.dtype),
-        (interval, jnp.int32(0), starts[0]),
-        (1, 7, 4),
-        allow_negative_indices=False,
-    )[0]
-    return logs, circle, powers @ torsion @ weights[0]
+    starts, weights = _weights(z)
+    return _logs(starts, weights), *_limits(starts[0], weights[0], mean)
+
+
+def _coordinates(outer, inner):
+    """Map the physical semiaxes to the normalized spline coordinates."""
+    fractions = jnp.clip(inner / outer, 0.005, 0.995)
+    log_aspect = jnp.clip(jnp.log(outer[0] / outer[1]), -LOG_ASPECT, LOG_ASPECT)
+    z = jnp.concatenate(
+        (
+            jnp.array([log_aspect / LOG_ASPECT]),
+            jnp.log(fractions / (1 - fractions)) / LOG_ODDS,
+        )
+    )
+    mean = (z[1] + z[2]) / 2
+    return z, mean, log_aspect
+
+
+def _properties(logs, circle, log_hom, mean, log_aspect, nu):
+    """Recover the dimensionless response with the analytical limits enforced."""
+    f = jax.nn.sigmoid(LOG_ODDS * mean)
+    ratio_term = (1 + f * f) ** 2
+    k0 = 6 * ratio_term / (7 * ratio_term + 20 * f * f)
+    kh = 9 * ratio_term / (10 * ratio_term + 26 * f * f)
+    shear = jnp.exp(logs[:4] - circle + jnp.log(jnp.array([k0, k0, kh, kh])))
+    d0 = 1 / shear[:2]
+    d1 = 2 * (1.5 / shear[2:] - d0)
+    k = (1 + nu) / (d0 + nu * d1)
+    j0 = jnp.pi / (2 * jnp.cosh(log_aspect)) * (1 - f**4)
+    torsion = j0 * jnp.exp(logs[4] - log_hom)
+    return k, torsion
 
 
 def values(outer, inner, nu):
@@ -110,27 +154,8 @@ def values(outer, inner, nu):
     Returns:
         Two shear factors and normalized torsion, as a tuple in JAX or three-vector in Warp.
     """
-    fractions = jnp.clip(inner / outer, 0.005, 0.995)
-    log_aspect = jnp.clip(jnp.log(outer[0] / outer[1]), -LOG_ASPECT, LOG_ASPECT)
-    z = jnp.concatenate(
-        (
-            jnp.array([log_aspect / LOG_ASPECT]),
-            jnp.log(fractions / (1 - fractions)) / LOG_ODDS,
-        )
-    )
-    mean = (z[1] + z[2]) / 2
-    f = jax.nn.sigmoid(LOG_ODDS * mean)
-    logs, circle, log_hom = _evaluate(z, mean)
-    ratio_term = (1 + f * f) ** 2
-    k0 = 6 * ratio_term / (7 * ratio_term + 20 * f * f)
-    kh = 9 * ratio_term / (10 * ratio_term + 26 * f * f)
-    shear = jnp.exp(logs[:4] - circle + jnp.log(jnp.array([k0, k0, kh, kh])))
-    d0 = 1 / shear[:2]
-    d1 = 2 * (1.5 / shear[2:] - d0)
-    k = (1 + nu) / (d0 + nu * d1)
-    j0 = jnp.pi / (2 * jnp.cosh(log_aspect)) * (1 - f**4)
-    torsion = j0 * jnp.exp(logs[4] - log_hom)
-    return k, torsion
+    z, mean, log_aspect = _coordinates(outer, inner)
+    return _properties(*_evaluate(z, mean), mean, log_aspect, nu)
 
 
 def weight(outer, inner):
@@ -163,6 +188,57 @@ def weight(outer, inner):
     )
 
 
+def _block_values(inputs):
+    """Reuse one cubic coefficient block when adjacent sections share its indices.
+
+    Each row retains its own coordinates and weights. A block crossing a knot
+    can still use the same coefficients if all three starting indices agree.
+    """
+    outer, inner, nu = inputs
+    z, mean, aspect = jax.vmap(_coordinates)(outer, inner)
+    starts, weights = jax.vmap(_weights)(z)
+
+    def shared():
+        """Contract the common 4 x 4 x 4 block for all rows at once."""
+        coefficients = jax.lax.dynamic_slice(
+            jnp.asarray(COEFFICIENTS, dtype=z.dtype),
+            (*starts[0], jnp.int32(0)),
+            (4, 4, 4, 5),
+            allow_negative_indices=False,
+        )
+        return jnp.einsum(
+            "bi,bj,bk,ijkp->bp",
+            weights[:, 0],
+            weights[:, 1],
+            weights[:, 2],
+            coefficients,
+        )
+
+    logs = jax.lax.cond(
+        jnp.all(starts == starts[0]), shared, lambda: jax.vmap(_logs)(starts, weights)
+    )
+    circle, hom = jax.vmap(_limits)(starts[:, 0], weights[:, 0], mean)
+    return jax.vmap(_properties)(logs, circle, hom, mean, aspect, nu)
+
+
+def _cpu_values(outer, inner, nu):
+    """Process long profiles in contiguous groups and handle the tail independently."""
+    count = outer.shape[0]
+    if count < 64:
+        return jax.vmap(values)(outer, inner, nu)
+    size = 128 if count >= 128 else 64
+    end = count - count % size
+    blocks = tuple(
+        x[:end].reshape((-1, size, *x.shape[1:])) for x in (outer, inner, nu)
+    )
+    factors, torsion = jax.lax.map(_block_values, blocks)
+    factors, torsion = factors.reshape(-1, 2), torsion.reshape(-1)
+    if end == count:
+        return factors, torsion
+    tail, twist = jax.vmap(values)(outer[end:], inner[end:], nu[end:])
+    return jnp.concatenate((factors, tail)), jnp.concatenate((torsion, twist))
+
+
 def _independent_values(outer, inner, nu):
     """Evaluate every section with independent dimensions.
 
@@ -178,9 +254,7 @@ def _independent_values(outer, inner, nu):
         outer,
         inner,
         nu,
-        cpu=lambda a, b, v: jax.lax.map(
-            lambda args: values(*args), (a, b, v), batch_size=32
-        ),
+        cpu=_cpu_values,
         default=jax.vmap(values),
     )
 

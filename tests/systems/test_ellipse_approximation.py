@@ -230,3 +230,26 @@ def test_similar_sections_have_independent_derivatives():
     np.testing.assert_allclose(
         derivative, difference / (2 * step), rtol=2e-7, atol=1e-8
     )
+
+
+def test_tapered_spline_blocks_match_independent_values_and_gradients():
+    """Cover a shared stencil, a mixed block, and a partial final block."""
+    from soromox.systems.components import _ellipse_surrogate as spline
+
+    t = jnp.linspace(0.0, 1.0, 275)
+    aspect = jnp.where(t < 0.5, 1.52 + 0.001 * t, 1.5 + t)
+    outer = jnp.stack((aspect, jnp.ones_like(t)), axis=-1)
+    inner = outer * jnp.stack((0.42 + 0.002 * t, 0.72 - 0.002 * t), axis=-1)
+    args = (outer, inner, 0.2 + 0.1 * t)
+    rng = np.random.default_rng(42)
+    directions = tuple(jnp.asarray(rng.normal(size=x.shape)) for x in args)
+    reference = jax.vmap(spline.values)
+    actual = jax.jit(spline.batch_values)
+    for left, right in zip(
+        jax.tree.leaves(jax.jvp(actual, args, directions)),
+        jax.tree.leaves(jax.jvp(reference, args, directions)),
+        strict=True,
+    ):
+        np.testing.assert_allclose(left, right, rtol=2e-12, atol=2e-13)
+    for left, right in zip(actual(*args), reference(*args), strict=True):
+        np.testing.assert_allclose(left, right, rtol=2e-13, atol=2e-14)

@@ -261,6 +261,10 @@ for sections that need them.
 Uniformly scaling all four semiaxes by a factor $s$ multiplies both effective
 shear areas by $s^2$ and the torsion constant by $s^4$. JAX reuses the spline
 solution when all rows have the same normalized shape and Poisson ratio.
+For a taper on CPU, JAX also checks whether nearby points use the same
+cubic spline coefficients. When they do, one matrix product applies the
+shared coefficients with each point's own weights. Points in a group
+that spans different coefficient ranges use individual lookups.
 The Warp section kernel on CPU can reuse the first solution in each group of
 32 rows. CUDA threads evaluate sections independently. Both backends
 differentiate each input row independently, even when the shapes coincide.
