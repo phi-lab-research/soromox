@@ -115,7 +115,7 @@ def recorded_view(values, offset, shape):
 class RecordedViews:
     """Compile heterogeneous FP64 view metadata without retaining numerical storage.
 
-    Bindings are ordinary Warp arrays with independent Python/ctypes/interface
+    Materialized bindings are Warp arrays with independent Python/ctypes/interface
     state and owning references. Only immutable initialization metadata is reused;
     each binding can coexist with older recordings and different gradient buffers.
     """
@@ -244,6 +244,76 @@ class RecordedViews:
             return recorded_view(values, offset, metadata["shape"])
         return self._view(metadata, values, offset, gradient)
 
+    def reference(self, values, index):
+        """Retain one output for another packed stage without building Warp wrappers.
+
+        Args:
+            values: Contiguous FP64 owner of this recording's primal/adjoint workspace.
+            index: Output entry in this compiled view layout.
+
+        Returns:
+            Lightweight RecordedArray binding, or a native view for pinned storage.
+
+        Raises:
+            ValueError: If the owner violates this layout's allocation contract.
+            IndexError: If index is outside the compiled outputs.
+        """
+        if (
+            values.dtype != wp.float64
+            or not values.is_contiguous
+            or values.device != self.device
+            or values.size < self.size
+        ):
+            raise ValueError(
+                "Recorded views require sufficient contiguous FP64 storage on the layout device"
+            )
+        gradient = values.grad
+        if values.pinned or (gradient is not None and gradient.pinned):
+            return self.view(values, index)
+        offset, metadata = self.entries[index]
+        return RecordedArray(values, gradient, offset, metadata)
+
+
+class RecordedArray:
+    """Retained FP64 array metadata passed between packed native Warp stages.
+
+    This is a host binding description, not a different device array or adjoint.
+    Native descriptors receive the same primal and gradient pointers. array()
+    exposes an ordinary Warp view when an external caller needs one.
+    """
+
+    __slots__ = ("owner", "gradient", "offset", "metadata", "contract")
+
+    def __init__(self, owner, gradient, offset, metadata):
+        """Capture validated storage and compiled metadata from RecordedViews.
+
+        Args:
+            owner: Contiguous FP64 primal allocation retained by the recording.
+            gradient: Corresponding adjoint allocation, or None; captured by reference.
+            offset: Scalar offset into the primal and adjoint allocations.
+            metadata: Immutable native-array initialization template for this output.
+
+        Returns:
+            None. Retains both allocations without allocating device memory or array wrappers.
+        """
+        self.owner, self.gradient, self.offset, self.metadata = (
+            owner,
+            gradient,
+            offset,
+            metadata,
+        )
+        self.contract = (metadata["shape"], metadata["strides"], metadata["dtype"])
+
+    def array(self):
+        """Expose this binding as an independent native Warp array view.
+
+        Returns:
+            FP64 view retaining the primal and the adjoint captured at binding creation.
+        """
+        return RecordedViews._view(
+            self.metadata, self.owner, self.offset, self.gradient
+        )
+
 
 def _upload_descriptors(table, dtype, device):
     """Upload an already serialized struct table without reconstructing its NumPy dtype.
@@ -274,11 +344,13 @@ def recorded_placeholder(value):
     """Create distinct binding metadata without allocating or copying numerical values.
 
     Args:
-        value (wp.array): Array whose shape, strides, precision and device define an input slot.
+        value (wp.array | RecordedArray): Array or retained binding defining an input slot's contract.
 
     Returns:
         result (wp.array): Distinct non-owning placeholder retaining value and its gradients.
     """
+    if isinstance(value, RecordedArray):
+        value = value.array()
     result = wp.array(
         ptr=value.ptr,
         dtype=value.dtype,
@@ -308,7 +380,8 @@ def _register_owners(arrays):
     """Register retained owners with the active Tape for native gradient reset.
 
     Args:
-        arrays (Iterable[wp.array]): Input, constant and workspace arrays, possibly overlapping views.
+        arrays (Iterable[wp.array | RecordedArray]): Input, constant and workspace
+            bindings, possibly overlapping views or retained operand references.
 
     Returns:
         result (None): Adds each gradient-owning allocation to the active Tape once.
@@ -317,19 +390,27 @@ def _register_owners(arrays):
     if tape is not None:
         seen = set()
         for value in arrays:
-            if value.grad is None:
+            if isinstance(value, RecordedArray):
+                value = (
+                    value.owner if value.owner.grad is value.gradient else value.array()
+                )
+            if value in seen or value in tape.gradients:
+                continue
+            gradient = value.grad
+            if gradient is None:
                 continue
             while value not in seen:
                 seen.add(value)
+                if value in tape.gradients:
+                    break
                 parent = value._ref
-                # Follow ownership only while the adjoint still aliases the
-                # parent's storage. A replaced view.grad needs its own reset.
-                if (
-                    isinstance(parent, wp.array)
-                    and parent.grad is not None
-                    and (value.grad._ref is parent.grad or value.grad is parent.grad)
+                parent_gradient = parent.grad if isinstance(parent, wp.array) else None
+                # A replacement adjoint is independently owned even when its
+                # primal remains a view of the original allocation.
+                if parent_gradient is not None and (
+                    gradient._ref is parent_gradient or gradient is parent_gradient
                 ):
-                    value = parent
+                    value, gradient = parent, parent_gradient
                     continue
                 if value not in tape.gradients:
                     tape.get_adjoint(value)
@@ -545,6 +626,8 @@ class RecordedLayout:
         Args:
             frames (Sequence): Prototype Warp structs referencing inputs and arena views.
             inputs (Sequence[wp.array]): Distinct placeholder arrays in runtime binding order.
+                Descriptor fields may use same-dtype views into a placeholder; their
+                byte offsets and view metadata are compiled with the layout.
             arena (RecordedArena): Prototype workspace containing every retained intermediate.
             outputs (Sequence[str]): Output array paths to expose per instance; dots select nested structs;
                 fields may refer to workspace or runtime input aliases.
@@ -598,7 +681,30 @@ class RecordedLayout:
                         )
                     elif id(field) in indices:
                         dynamic.append(
-                            (data_slot, grad_slot, flags_slot, indices[id(field)])
+                            (data_slot, grad_slot, flags_slot, indices[id(field)], 0)
+                        )
+                    elif id(field._ref) in indices:
+                        parent = field._ref
+                        byte_offset = (field.ptr or 0) - (parent.ptr or 0)
+                        if byte_offset < 0 or field.dtype != parent.dtype:
+                            raise ValueError(
+                                "Recorded input views must preserve the owner's dtype and offset"
+                            )
+                        if field.grad is not None and (
+                            parent.grad is None
+                            or field.grad.ptr - parent.grad.ptr != byte_offset
+                        ):
+                            raise ValueError(
+                                "Recorded input views must alias their owner's adjoint"
+                            )
+                        dynamic.append(
+                            (
+                                data_slot,
+                                grad_slot,
+                                flags_slot,
+                                indices[id(parent)],
+                                byte_offset,
+                            )
                         )
                     else:
                         constants[id(field)] = field
@@ -608,7 +714,7 @@ class RecordedLayout:
         for i, frame in enumerate(frames):
             visit(frame, dtype, i * dtype.itemsize)
         self.workspace = np.asarray(workspace, dtype=np.uint64).reshape((-1, 3)).T
-        self.dynamic = np.asarray(dynamic, dtype=np.uint64).reshape((-1, 4)).T
+        self.dynamic = np.asarray(dynamic, dtype=np.uint64).reshape((-1, 5)).T
         self.constants = tuple(constants.values())
         # Constant gradient pointers are already frozen in the template. Retain
         # every array, but only gradient-enabled constants need Tape ownership.
@@ -640,8 +746,8 @@ class RecordedLayout:
         """Validate runtime contracts and collect native pointers in one traversal.
 
         Args:
-            inputs (tuple[wp.array, ...]): Current arrays in placeholder order.
-                Shared arrays may occur at multiple positions.
+            inputs (tuple[wp.array | RecordedArray, ...]): Current bindings in placeholder
+                order. Shared arrays or retained references may occupy multiple positions.
 
         Returns:
             result (np.ndarray): Data pointers, current gradient pointers and native
@@ -669,6 +775,24 @@ class RecordedLayout:
                             "Recorded inputs must match the layout's shape, strides, dtype and device"
                         )
                     yield cached[1]
+                    continue
+                if isinstance(value, RecordedArray):
+                    if value.contract != contract or value.owner.device != self.device:
+                        raise ValueError(
+                            "Recorded inputs must match the layout's shape, strides, dtype and device"
+                        )
+                    offset = value.offset * 8
+                    gradient = value.gradient
+                    item = (
+                        value.owner.ptr + offset if value.owner.ptr else 0,
+                        gradient.ptr + offset
+                        if gradient is not None and gradient.ptr
+                        else 0,
+                        0,
+                    )
+                    if cache is not None:
+                        cache[value] = (contract, item)
+                    yield item
                     continue
                 shape, strides, dtype = contract
                 if (
@@ -700,7 +824,7 @@ class RecordedLayout:
         """Bind fresh inputs and retained workspace without rebuilding nested structs.
 
         Args:
-            inputs (Sequence[wp.array]): Runtime arrays in placeholder order, with matching
+            inputs (Sequence[wp.array | RecordedArray]): Runtime arrays or retained references in placeholder order, with matching
                 shapes, strides, precision and device. Gradient pointers may differ.
             scalars (dict[str, object] | None): Runtime values for top-level scalar fields,
                 broadcast to every instance; e.g. a non-differentiable integration interval.
@@ -738,9 +862,12 @@ class RecordedLayout:
         data_slots, grad_slots, offsets = self.workspace
         words[data_slots] = np.uint64(arena.values.ptr or 0) + offsets
         words[grad_slots] = np.uint64(arena.values.grad.ptr or 0) + offsets
-        data_slots, grad_slots, flag_slots, sources = self.dynamic
-        words[data_slots] = metadata["data"][sources]
-        words[grad_slots] = metadata["grad"][sources]
+        data_slots, grad_slots, flag_slots, sources, input_offsets = self.dynamic
+        words[data_slots] = metadata["data"][sources] + input_offsets
+        gradient_pointers = metadata["grad"][sources]
+        words[grad_slots] = np.where(
+            gradient_pointers, gradient_pointers + input_offsets, 0
+        )
         table.view(np.uint16).reshape(-1)[flag_slots] = metadata["flags"][sources]
         descriptors = _upload_descriptors(table, self.descriptor, self.device)
         descriptors._recorded_references = (self, inputs, arena.values)
@@ -750,7 +877,13 @@ class RecordedLayout:
         views = self.views.bind(arena.values)
         outputs = [
             tuple(
-                inputs[index] if kind == "input" else views[index]
+                (
+                    inputs[index].array()
+                    if isinstance(inputs[index], RecordedArray)
+                    else inputs[index]
+                )
+                if kind == "input"
+                else views[index]
                 for kind, index in row
             )
             for row in self.outputs
