@@ -81,10 +81,9 @@ linear circular, rectangular, and elliptical cross-sections. Add
 `wall_thickness=0.001` or `wall_thickness=LinearProfile(0.002, 0.001)` to
 `LinkSpec.circular(...)`, `LinkSpec.rectangular(...)`, or
 `LinkSpec.elliptical(...)` for a tube, together with an explicit
-[rod constitutive law](#rod-constitutive-laws). For ellipses, the cavity has
-semiaxes `semi_major - wall_thickness` and `semi_minor - wall_thickness`.
-These concentric elliptical boundaries approximate constant normal thickness;
-the wall parameter is the offset at the axis intercepts.
+[rod constitutive law](#rod-constitutive-laws). Cavity dimensions subtract one
+wall thickness from radii and semiaxes, or two from rectangular dimensions.
+Elliptical walls approximate constant normal thickness.
 
 Wall thickness must be positive and leave an open cavity throughout the link.
 The same geometry supplies rendering, inertia, and material-derived stiffness
@@ -209,15 +208,6 @@ differ from \(J\).
 | `TorsionRodModel.POLAR_MOMENT` (default) | Solid sections; torsional stiffness is \(G(I_y+I_z)\). |
 | `TorsionRodModel.SAINT_VENANT` | Marshall for solid/hollow rectangles; exact circular/annular and solid elliptical torsion; bilinear-warping approximation for hollow ellipses. |
 
-For ellipses, effective shear integrates the assumed Jourawski energy over
-both elliptical boundaries; solid ellipses give \(9A/10\). This approximation
-uses the average stress over each material cut and is independent of Poisson
-ratio. Its circular limit differs from the Cowper model used by circular links.
-Elliptical torsion uses \(J=4I_yI_z/(I_y+I_z)\), minimizing the warping energy
-over \(\omega=c yz\). It is exact for solid ellipses and homothetic elliptical
-annuli. For the nonhomothetic cavity generally produced by a semiaxis offset,
-it is an upper-bound approximation to free-warping torsional rigidity.
-
 For solid circular and rectangular links, consider `EFFECTIVE_AREA` when
 transverse shear contributes appreciably to deformation, especially for short,
 thick links under transverse loading. It accounts approximately for nonuniform
@@ -249,12 +239,14 @@ torsion, using Marshall for rectangles. PCS/PlanarPCS use uniform shear and
 polar-moment torsion for solid circular sections.
 
 The effective shear laws connect continuously to their solid counterparts:
-Cowper's circular factor becomes \(6(1+\nu)/(7+6\nu)\), and rectangular
-shear area becomes \(5A/6\). These differ from uniform shear, so opting in also
-changes solid-link stiffness. Circular torsion is exact at every wall thickness.
+Cowper's circular factor becomes \(6(1+\nu)/(7+6\nu)\), while rectangular and
+elliptical shear areas become \(5A/6\) and \(9A/10\). These differ from uniform
+shear, so opting in also changes solid-link stiffness. Circular torsion is exact
+at every wall thickness.
 Marshall approaches Bredt for thin walls; its solid-square extension is about
-3.74% above the exact solid solution. Rectangular shear uses the mean stress
-over the material breadth at each cut. Saint-Venant torsion assumes free
+3.74% above the exact solid solution. Rectangular and elliptical shear use the
+mean stress over each material cut; the elliptical approximation does not
+recover the circular-tube shear limit. Saint-Venant torsion assumes free
 warping and stable cross-sectional walls. See the
 [transverse-shear][soromox.systems.components.TransverseShearRodModel] and
 [torsion][soromox.systems.components.TorsionRodModel]

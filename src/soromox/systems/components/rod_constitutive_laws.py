@@ -55,9 +55,7 @@ class TransverseShearRodModel(Enum):
     ``UNIFORM`` uses the material area, $A_{s,y}=A_{s,z}=A$, and supports
     solid sections only. ``EFFECTIVE_AREA`` uses Cowper's expression for
     circles and annuli, and Jourawski shear-energy matching for rectangles
-    and ellipses. Elliptical solids give $9A/10$; elliptical cavities use
-    numerical quadrature of the same assumed stress energy. This elliptical
-    approximation does not converge to Cowper's law when the axes coincide.
+    and ellipses.
 
     For circles, with $m=r/R$ and elastic Poisson ratio $\nu$,
 
@@ -72,13 +70,12 @@ class TransverseShearRodModel(Enum):
     $k=2(1+\nu)/(4+3\nu)$. The material supplies $\nu$ directly or through
     $E/(2G)-1$, and the same factor enters the scalar damping model.
 
-    For rectangles, $A_s=I^2/\int Q(u)^2/b(u)\,du$ matches the energy of
+    For rectangles and ellipses, $A_s=I^2/\int Q(u)^2/b(u)\,du$ matches the energy of
     the assumed stress $\tau=VQ/(Ib)$. Here $b$ is the material breadth at
     a cut, $Q$ its first area moment, and $I$ the bending moment of area
-    for the chosen shear direction. This recovers $5A/6$ for solids and
-    continuously as a cavity closes. The assumed shear field uses the mean
-    stress over the material breadth at each cut. These effective areas give
-    solid shear stiffnesses of $kGA$ for circles and $5GA/6$ for rectangles.
+    for the chosen shear direction. The solid limits are $5A/6$ for rectangles
+    and $9A/10$ for ellipses. Both average stress over each material cut;
+    the elliptical approximation does not recover the circular-tube shear limit.
 
     References:
         Cowper, G. R. (1966). The Shear Coefficient in Timoshenko's Beam
@@ -122,13 +119,9 @@ class TorsionRodModel(Enum):
     cross-sectional walls.
 
     For ``SAINT_VENANT``, circular torsion is exact for solids and annuli,
-    $J=\pi(R^4-r^4)/2$. Ellipses use $J=4I_yI_z/(I_y+I_z)$, obtained by minimizing
-    $\int_A[(\omega_{,y}-z)^2+(\omega_{,z}+y)^2]\,dA$ over the
-    bilinear warping field $\omega=c yz$. This is exact for solids and
-    homothetic elliptical annuli. For other concentric elliptical cavities,
-    it is an upper-bound approximation to free-warping torsional rigidity,
-    not an exact Saint-Venant solution. A semiaxis offset generally produces
-    such a nonhomothetic cavity.
+    $J=\pi(R^4-r^4)/2$. Ellipses use the bilinear-warping result
+    $J=4I_yI_z/(I_y+I_z)$: exact for solids and homothetic annuli, and an
+    upper-bound approximation for other concentric elliptical cavities.
 
     References:
         Ridley-Ellis, D. J., Owen, J. S., & Davies, G. (2003). Torsional
