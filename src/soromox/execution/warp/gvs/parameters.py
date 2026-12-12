@@ -170,7 +170,13 @@ class GVSDesignParameters:
         self.normalized_weights = array(model.integration_weights[:, 1:-1])
         self.raw_basis = array(model.B_Xs[:, 1:-1])
         self.rows = array(model.link_basis_rows, integer=True)
-        self.mapping = array(model.link_global_to_local, integer=True)
+        # Only fixed bases contribute to the constant material projection.
+        # General fields project the prepared physical diagonals at run time.
+        mapping = np.asarray(model.link_global_to_local).copy()
+        for i, segment in enumerate(model.structure.segments):
+            if segment.basis is None:
+                mapping[i] = -1
+        self.mapping = array(mapping, integer=True)
         raw = []
         for values in (model.scaled_B_Z1_values, model.scaled_B_Z2_values):
             values = np.asarray(values).copy()
@@ -282,6 +288,18 @@ class GVSDesignParameters:
             "stiffness": (self.internal, self.internal),
             "damping_matrix": (self.internal, self.internal),
         }
+        # Basis samples depend on the design only when an angular column
+        # is scaled by length. Otherwise the read-only outputs can alias
+        # their original arrays, just as segment_lengths aliases length.
+        rows = np.asarray(model.link_basis_rows)
+        self._scale_basis = self.scale_rotations and bool(
+            np.any((rows >= 0) & (rows < 3))
+        )
+        self._input_names = self.parameter_names
+        if not self._scale_basis:
+            self._input_names += ("raw_z1", "raw_z2", "raw_basis")
+            for name in ("z1", "z2", "basis"):
+                del self.workspace_shapes[name]
         self._batch = GVSDesignParametersBatch([self])
 
     @property
@@ -417,8 +435,9 @@ class GVSDesignParameters:
         """Prepare fresh physical operands with native Warp differentiation.
 
         Record this call inside the Tape when physical gradients are required.
-        Derived arrays are fresh for each call; segment_lengths references the
-        length leaf. No host validation is performed here. Preserve inputs until
+        The length leaf and basis samples independent of the design are
+        shared. Each call allocates fresh design-dependent arrays.
+        No host validation is performed here. Preserve inputs until
         backward completes.
 
         Returns:
@@ -451,6 +470,8 @@ class GVSDesignParameters:
         for name in data._cls.vars:
             if name in self.workspace_shapes:
                 value = arena.empty(self.workspace_shapes[name])
+            elif name in ("z1", "z2", "basis"):
+                value = leaves["raw_" + name]
             elif name in leaves:
                 value = leaves[name]
             else:
@@ -493,8 +514,8 @@ class GVSDesignParametersBatch:
         counts = [
             (
                 p.segments * p.points,
-                2 * p.raw_z1.size,
-                p.raw_basis.size,
+                2 * p.raw_z1.size if p._scale_basis else 0,
+                p.raw_basis.size if p._scale_basis else 0,
                 p.normalized_points.size,
                 math.prod(p.workspace_shapes["masses"]),
                 p.internal**2,
@@ -513,8 +534,7 @@ class GVSDesignParametersBatch:
         frames, inputs = [], []
         for p in self.unique:
             leaves = {
-                name: recorded_placeholder(getattr(p, name))
-                for name in p.parameter_names
+                name: recorded_placeholder(getattr(p, name)) for name in p._input_names
             }
             inputs.extend(leaves.values())
             frames.append(p._frame(arena, leaves))
@@ -540,8 +560,9 @@ class GVSDesignParametersBatch:
     def prepare(self):
         """Prepare heterogeneous physical operands in shared launches.
 
-        Derived buffers are fresh on each call. Record inside the Tape for physical
-        gradients and validate edits separately outside it. Empty or all-None inputs
+        Each call allocates fresh design-dependent buffers and reuses constant
+        bases. Record inside the Tape for physical gradients and validate edits
+        separately outside it. Empty or all-None inputs
         require no launches.
 
         Returns:
@@ -551,7 +572,7 @@ class GVSDesignParametersBatch:
         """
         if not self.unique:
             return [None] * len(self.parameters)
-        inputs = [getattr(p, name) for p in self.unique for name in p.parameter_names]
+        inputs = [getattr(p, name) for p in self.unique for name in p._input_names]
         descriptors, outputs = self.layout.bind(inputs)
         self.schedule.launch_descriptors(descriptors)
         shared = {

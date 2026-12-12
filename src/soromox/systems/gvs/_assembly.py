@@ -165,7 +165,7 @@ def assign_gvs_runtime_arrays(
         "num_integration_points",
         "integration_points",
         "integration_weights",
-        "mass_matrices",
+        "mass_diagonals",
         "B_joint",
         "B_Xs",
         "B_Z1",

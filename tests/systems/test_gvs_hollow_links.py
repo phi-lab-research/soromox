@@ -667,7 +667,8 @@ def test_material_quadrature_reuses_sections_across_configurations(monkeypatch):
             expected,
             strict=True,
         ):
-            assert_allclose(actual[:n], ref, rtol=1e-11, atol=1e-13)
+            assert actual.shape[-2:] == (6, 1)
+            assert_allclose(actual[:n] * np.eye(6), ref, rtol=1e-11, atol=1e-13)
             assert_allclose(actual[n:], 0.0)
 
     def forbidden(*args, **kwargs):

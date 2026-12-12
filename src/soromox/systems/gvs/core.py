@@ -177,7 +177,8 @@ class GVS(SoftRobot):
         dofs_per_segment: Number of DOFs for each link/joint pair (shape: num_segments x 2).
         integration_points, integration_weights: Gauss quadrature nodes and weights for each link.
         sectional_elastic, sectional_viscous: Physical stiffness and damping
-            matrices at interior Gauss points, padded to the longest rule.
+            at interior Gauss points, stored as six diagonal entries with a
+            singleton final axis unless a link supplies a dense material.
         mass_matrices: Mass matrices at integration points. Generalized link
             stiffness and damping are stored canonically in ``params.segments[i].link``.
         B_joint, B_Xs, B_Z1, B_Z2: Basis matrices for joints and links at quadrature points and intermediate points.
@@ -265,16 +266,13 @@ class GVS(SoftRobot):
     integration_weights: Array  # List of weights for each link (num_segments, max_num_integration_points)
     # Length-scaled non-endpoint quadrature weights.
     inner_integration_weights: Array
-    mass_matrices: Array
-    inner_mass_matrices: Array
+    mass_diagonals: Array
     # Model-invariant operands reused by the batched Warp dynamics backend.
     cell_widths: Array
     link_basis_rows: Array
     scaled_B_Z1_values: Array
     scaled_B_Z2_values: Array
-    inner_mass_diagonals: Array
     weighted_inertias: Array
-    inner_weighted_mass_diagonals: Array
     gravity_base: Array
 
     B_joint: Array
@@ -298,7 +296,7 @@ class GVS(SoftRobot):
     young_stiffness_operator: Array
     shear_stiffness_operator: Array
     material_damping_operator: Array
-    # Physical matrices at interior Gauss points, before strain projection.
+    # Shape (segments, points, 6, 1) for diagonal laws or (..., 6, 6) for dense laws.
     sectional_elastic: Array
     sectional_viscous: Array
     gather_indices: Array  # Indices for active-to-padded coordinate gather
@@ -774,7 +772,6 @@ class GVS(SoftRobot):
 
         # Prepare the component vectors
         Ms_diag = jnp.stack([Ix_p, Iy_p, Iz_p, A_p, A_p, A_p], axis=1)  # Shape: (np, 6)
-        Ms = rho * vmap(jnp.diag)(Ms_diag)  # Shape: (np, 6, 6)
 
         # Pad the arrays to the maximum number of integration points and DOFs
         # Repeat the normalized terminal node so heterogeneous quadrature rows
@@ -793,13 +790,8 @@ class GVS(SoftRobot):
         )
 
         Ms_full = jnp.pad(
-            Ms,
-            (
-                (0, max_num_integration_points - num_integration_points_i),
-                (0, 0),
-                (0, 0),
-            ),
-            mode="constant",
+            rho * Ms_diag,
+            ((0, max_num_integration_points - num_integration_points_i), (0, 0)),
         )
         B_Xs_full = jnp.pad(
             B_Xs,
@@ -858,7 +850,7 @@ class GVS(SoftRobot):
             strain_selector=strain_selector_segment,
             integration_points=integration_points_full,
             integration_weights=integration_weights_full,
-            mass_matrices=Ms_full,
+            mass_diagonals=Ms_full,
             B_joint=B_joint_full,
             B_Xs=B_Xs_full,
             B_Z1=B_Z1_full,
@@ -1037,12 +1029,7 @@ class GVS(SoftRobot):
             self.integration_weights[:, 1 : self.max_num_integration_points - 1]
             * self.segment_lengths[:, None]
         )
-        inner_mass_matrices = self.mass_matrices[
-            :, 1 : self.max_num_integration_points - 1
-        ]
-        inner_mass_diagonals = jnp.diagonal(inner_mass_matrices, axis1=-2, axis2=-1)
         object.__setattr__(self, "inner_integration_weights", inner_integration_weights)
-        object.__setattr__(self, "inner_mass_matrices", inner_mass_matrices)
         object.__setattr__(
             self,
             "cell_widths",
@@ -1054,18 +1041,8 @@ class GVS(SoftRobot):
         object.__setattr__(self, "link_basis_rows", link_basis_rows)
         object.__setattr__(self, "scaled_B_Z1_values", scaled_B_Z1_values)
         object.__setattr__(self, "scaled_B_Z2_values", scaled_B_Z2_values)
-        object.__setattr__(self, "inner_mass_diagonals", inner_mass_diagonals)
         object.__setattr__(
-            self,
-            "inner_weighted_mass_diagonals",
-            inner_integration_weights[..., None] * inner_mass_diagonals,
-        )
-        object.__setattr__(
-            self,
-            "weighted_inertias",
-            weighted_inertias(
-                packed.link, inner_mass_matrices, inner_integration_weights
-            ),
+            self, "weighted_inertias", self._prepare_inertias(packed.link)
         )
         object.__setattr__(self, "gravity_base", se3.adjoint_inverse(self.g0) @ self.g)
         object.__setattr__(self, "gather_indices", gather_indices)
@@ -1123,8 +1100,8 @@ class GVS(SoftRobot):
             - ``segment_lengths``: segment lengths, shape ``(self.num_segments,)``.
             - ``segment_end_positions``: cumulative segment endpoints including zero, shape
               ``(self.num_segments + 1,)``.
-            - ``mass_matrices``: local mass matrices at stored quadrature nodes, shape
-              ``(self.num_segments, self.max_num_integration_points, 6, 6)``.
+            - ``mass_diagonals``: six geometric mass entries per stored quadrature node,
+              shape ``(self.num_segments, self.max_num_integration_points, 6)``.
             - ``cross_section_geometry_index``: cross-section enum indices, shape
               ``(self.num_segments,)``.
             - ``radius_params``: circular radius interpolation parameters, shape
@@ -1148,7 +1125,7 @@ class GVS(SoftRobot):
             )
 
         segment_length_items = []
-        mass_matrix_items = []
+        mass_diagonal_items = []
         cross_section_geometry_items = []
         radius_param_items = []
         height_param_items = []
@@ -1194,7 +1171,7 @@ class GVS(SoftRobot):
             Ms_diag = jnp.stack([Ix_p, Iy_p, Iz_p, A_p, A_p, A_p], axis=1)
 
             segment_length_items.append(L)
-            mass_matrix_items.append(rho * vmap(jnp.diag)(Ms_diag))
+            mass_diagonal_items.append(rho * Ms_diag)
             cross_section_geometry_items.append(cross_section_geometry_idx)
             radius_param_items.append(jnp.stack(r_params))
             height_param_items.append(jnp.stack(h_params))
@@ -1212,7 +1189,7 @@ class GVS(SoftRobot):
         return (
             segment_lengths,
             segment_end_positions,
-            jnp.stack(mass_matrix_items),
+            jnp.stack(mass_diagonal_items),
             jnp.asarray(cross_section_geometry_items, dtype=jnp.int32),
             jnp.asarray(radius_param_items, dtype=jnp.float64),
             jnp.asarray(height_param_items, dtype=jnp.float64),
@@ -1275,6 +1252,15 @@ class GVS(SoftRobot):
                     "Changing the strain parameterization requires reconstruction."
                 )
         packed = params._pack(self.structure)
+        # Keep eager material validation here. Fuse the numerical refresh
+        # and reuse its executable across designs with the same layout.
+        operators = _prepare_material_operators(packed, self.structure)
+        return self._with_prepared_params(params, packed, operators)
+
+    @eqx.filter_jit
+    def _with_prepared_params(self, params, packed, operators):
+        """Refresh dynamic model arrays after parameter validation."""
+        young_operator, shear_operator, damping_operator = operators
         link_arrays = self._link_parameter_arrays(packed.link)
         (
             xi_ref_joint,
@@ -1299,7 +1285,7 @@ class GVS(SoftRobot):
                 model._cross_section_coefficients,
                 model.segment_lengths,
                 model.segment_end_positions,
-                model.mass_matrices,
+                model.mass_diagonals,
                 model.cross_section_geometry_index,
                 model.radius_params,
                 model.height_params,
@@ -1330,21 +1316,20 @@ class GVS(SoftRobot):
         )
         K_full = updated_self._stiffness_full_matrix(packed)
         D_full = updated_self._damping_full_matrix(packed)
-        young_operator, shear_operator, damping_operator = _prepare_material_operators(
-            packed, self.structure
-        )
-        link_basis_rows, scaled_B_Z1_values, scaled_B_Z2_values = (
-            updated_self._compact_link_basis_operands(updated_self.segment_lengths)
-        )
+        if self.scale_rotational_basis_by_length:
+            link_basis_rows, scaled_B_Z1_values, scaled_B_Z2_values = (
+                updated_self._compact_link_basis_operands(updated_self.segment_lengths)
+            )
+        else:
+            link_basis_rows = self.link_basis_rows
+            scaled_B_Z1_values = self.scaled_B_Z1_values
+            scaled_B_Z2_values = self.scaled_B_Z2_values
         updated_self = eqx.tree_at(
             lambda model: (
                 model.inner_integration_weights,
-                model.inner_mass_matrices,
                 model.link_basis_rows,
                 model.scaled_B_Z1_values,
                 model.scaled_B_Z2_values,
-                model.inner_mass_diagonals,
-                model.inner_weighted_mass_diagonals,
                 model.gravity_base,
                 model.young_stiffness_operator,
                 model.shear_stiffness_operator,
@@ -1362,32 +1347,9 @@ class GVS(SoftRobot):
                     :, 1 : updated_self.max_num_integration_points - 1
                 ]
                 * updated_self.segment_lengths[:, None],
-                updated_self.mass_matrices[
-                    :, 1 : updated_self.max_num_integration_points - 1
-                ],
                 link_basis_rows,
                 scaled_B_Z1_values,
                 scaled_B_Z2_values,
-                jnp.diagonal(
-                    updated_self.mass_matrices[
-                        :, 1 : updated_self.max_num_integration_points - 1
-                    ],
-                    axis1=-2,
-                    axis2=-1,
-                ),
-                (
-                    updated_self.integration_weights[
-                        :, 1 : updated_self.max_num_integration_points - 1
-                    ]
-                    * updated_self.segment_lengths[:, None]
-                )[..., None]
-                * jnp.diagonal(
-                    updated_self.mass_matrices[
-                        :, 1 : updated_self.max_num_integration_points - 1
-                    ],
-                    axis1=-2,
-                    axis2=-1,
-                ),
                 se3.adjoint_inverse(updated_self.g0) @ updated_self.g,
                 young_operator,
                 shear_operator,
@@ -1405,11 +1367,7 @@ class GVS(SoftRobot):
         return eqx.tree_at(
             lambda model: model.weighted_inertias,
             updated_self,
-            weighted_inertias(
-                packed.link,
-                updated_self.inner_mass_matrices,
-                updated_self.inner_integration_weights,
-            ),
+            updated_self._prepare_inertias(packed.link),
         )
 
     def update_params(self, **updates: Array) -> "GVS":
@@ -4807,6 +4765,40 @@ class GVS(SoftRobot):
             ``(self.num_segments, self.max_num_integration_points - 2)``.
         """
         return self.inner_integration_weights
+
+    @property
+    def mass_matrices(self) -> Array:
+        """Expand the geometric inertia diagonals at all nodes on request."""
+        return self.mass_diagonals[..., None] * jnp.eye(
+            6, dtype=self.mass_diagonals.dtype
+        )
+
+    @property
+    def inner_mass_diagonals(self) -> Array:
+        """Return the six geometric inertia entries at the interior nodes."""
+        return self.mass_diagonals[:, 1:-1]
+
+    @property
+    def inner_mass_matrices(self) -> Array:
+        """Expand the interior geometric inertia diagonals on request."""
+        return self.inner_mass_diagonals[..., None] * jnp.eye(
+            6, dtype=self.mass_diagonals.dtype
+        )
+
+    @property
+    def inner_weighted_mass_diagonals(self) -> Array:
+        """Return the weighted geometric inertia entries, excluding tip inertia."""
+        if self.weighted_inertias.shape[-1] == 6:
+            return self.weighted_inertias
+        return self.inner_integration_weights[..., None] * self.inner_mass_diagonals
+
+    def _prepare_inertias(self, link: ContinuumLinkParams) -> Array:
+        """Pack full spatial matrices only for links with custom inertia."""
+        if has_custom_inertia(link):
+            return weighted_inertias(
+                link, self.inner_mass_matrices, self.inner_integration_weights
+            )
+        return self.inner_integration_weights[..., None] * self.inner_mass_diagonals
 
     def _inner_mass_matrices(self) -> Array:
         """

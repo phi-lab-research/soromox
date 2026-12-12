@@ -17,7 +17,7 @@ class SegmentRuntimeData:
     strain_selector: Array
     integration_points: Array
     integration_weights: Array
-    mass_matrices: Array
+    mass_diagonals: Array
     B_joint: Array
     B_Xs: Array
     B_Z1: Array
@@ -36,7 +36,7 @@ class SegmentRuntimeData:
             self.strain_selector,
             self.integration_points,
             self.integration_weights,
-            self.mass_matrices,
+            self.mass_diagonals,
             self.B_joint,
             self.B_Xs,
             self.B_Z1,

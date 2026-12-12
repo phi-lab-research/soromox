@@ -184,6 +184,13 @@ def _material_response_at_points(
     All numeric inputs are explicit so matching segment layouts can share a
     vectorized evaluation while retaining distinct material and strain values.
     """
+
+    def stress(matrix, increment):
+        """Apply a diagonal or fully coupled material law at each point."""
+        if matrix.shape[-1] == 1:
+            return matrix[..., 0] * increment
+        return jnp.einsum("pab,pb->pa", matrix, increment)
+
     if kind == "energy":
         strain = jax.vmap(
             lambda s: _sampling.evaluate_strain(
@@ -191,20 +198,23 @@ def _material_response_at_points(
             )
         )(points)
         increment = strain - reference
-        return 0.5 * jnp.einsum("p,pa,pab,pb->", weights, increment, elastic, increment)
+        return 0.5 * jnp.einsum(
+            "p,pa,pa->", weights, increment, stress(elastic, increment)
+        )
     strain, gradient = jax.vmap(
         lambda s: _sampling.linearize_strain(
             field, reference, s, q_link, angular_scale=scale
         )
     )(points)
-    if kind == "passive":
-        strain_rate = jnp.einsum("pai,i->pa", gradient, qd_link)
-        stress = jnp.einsum("pab,pb->pa", elastic, strain - reference)
-        stress = stress + jnp.einsum("pab,pb->pa", viscous, strain_rate)
-        return jnp.einsum("p,pai,pa->i", weights, gradient, stress)
-    if kind == "force":
+    if kind in ("passive", "force"):
+        total = stress(elastic, strain - reference)
+        if kind == "passive":
+            strain_rate = jnp.einsum("pai,i->pa", gradient, qd_link)
+            total = total + stress(viscous, strain_rate)
+        return jnp.einsum("p,pai,pa->i", weights, gradient, total)
+    if viscous.shape[-1] == 1:
         return jnp.einsum(
-            "p,pai,pab,pb->i", weights, gradient, elastic, strain - reference
+            "p,pai,pa,paj->ij", weights, gradient, viscous[..., 0], gradient
         )
     return jnp.einsum("p,pai,pab,pbj->ij", weights, gradient, viscous, gradient)
 
@@ -280,6 +290,10 @@ def force_jacobians(model, q, qd, *, damping_only=False):
             Returns:
                 Coordinate and velocity effort derivatives at one quadrature station.
             """
+
+            if sigma.shape[-1] == 1:
+                sigma = jnp.diag(sigma[:, 0])
+                upsilon = jnp.diag(upsilon[:, 0])
 
             def direction(dq):
                 """Evaluate one coordinate direction of the station effort.

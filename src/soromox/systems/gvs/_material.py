@@ -6,7 +6,10 @@ import jax.numpy as jnp
 from jax import Array
 
 from soromox.systems.components.cross_sections import evaluate_section_dimensions
-from soromox.systems.components.materials import sectional_material_operators
+from soromox.systems.components.materials import (
+    SectionalLinearMaterial,
+    sectional_material_operators,
+)
 from soromox.utils.integration import gauss_quadrature
 
 from .strain_parameterization import FixedBasisStrainParameterization
@@ -37,17 +40,19 @@ def section_dimensions_at_points(
     )
 
 
-def sectional_operators(link, layout, points):
+def sectional_operators(link, layout, points, *, compact=False):
     """Physical elastic/viscous operators at normalized reference abscissae.
 
     Args:
+        compact: Store only the diagonal entries of an isotropic law.
         link: Physical link parameters including reference strain, section, and
             material.
         layout: Static segment or link structure used to interpret physical parameters.
         points: Normalized reference-link sampling abscissae.
 
     Returns:
-        Elastic and viscous physical strain operators, each shape ``(points, 6, 6)``.
+        Physical strain operators with shape ``(points, 6, 6)``, or
+        ``(points, 6, 1)`` for compact isotropic diagonals.
     """
     outer, inner = section_dimensions_at_points(
         link.cross_section_coefficients, layout, points
@@ -58,6 +63,7 @@ def sectional_operators(link, layout, points):
         outer,
         inner,
         layout.constitutive_law,
+        compact=compact,
     )
 
 
@@ -71,18 +77,26 @@ def prepare_sectional_operators(params, structure, points):
         points: Interior nodes padded to the longest quadrature rule.
 
     Returns:
-        Elastic and viscous arrays of shape (segments, points, 6, 6). Explicit
-        generalized matrices and unused quadrature slots contribute zeros.
+        Elastic and viscous arrays of shape (segments, points, 6, 1) for
+        diagonal laws, or (segments, points, 6, 6) if any link uses a dense law.
+        Explicit generalized matrices and unused slots contribute zeros.
     """
+    compact = not any(
+        isinstance(segment.link.material, SectionalLinearMaterial)
+        for segment in params.segments
+    )
+    shape = (points.shape[1], 6, 1 if compact else 6)
     rows = []
     for i, (segment, layout) in enumerate(
         zip(params.segments, structure.segments, strict=True)
     ):
         count = layout.num_gauss_points
         if segment.link.material is None:
-            rows.append((jnp.zeros((points.shape[1], 6, 6), dtype=points.dtype),) * 2)
+            rows.append((jnp.zeros(shape, dtype=points.dtype),) * 2)
             continue
-        operators = sectional_operators(segment.link, layout.link, points[i, :count])
+        operators = sectional_operators(
+            segment.link, layout.link, points[i, :count], compact=compact
+        )
         padding = ((0, points.shape[1] - count), (0, 0), (0, 0))
         rows.append(tuple(jnp.pad(operator, padding) for operator in operators))
     return tuple(jnp.stack(values) for values in zip(*rows, strict=True))

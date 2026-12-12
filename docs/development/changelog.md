@@ -27,6 +27,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 - GVS reuses sectional stiffness and damping at the Gauss points for every
   cross section in JAX and Warp. Parameter updates refresh these matrices.
+  GVS stores isotropic material and geometric inertia diagonals compactly.
+  Tapered hollow ellipses can share cubic spline coefficients across nearby
+  points on CPU. Native Warp reuses basis samples independent of length.
   Gauss nodes and weights are precomputed per order before interval scaling.
 - Effective shear for solid ellipses now uses aspect- and Poisson-dependent
   Cowper factors, consistent with the circular and shrinking-cavity limits

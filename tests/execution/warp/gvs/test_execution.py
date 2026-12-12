@@ -984,3 +984,59 @@ def test_cell_preparation_replays_current_state(
         if velocity_scale == 0.0:
             for name in ("link_velocity", "step_velocity", "tangent_velocity_dot"):
                 assert_allclose(actual[name], 0.0, atol=0.0)
+
+
+def test_design_reuses_length_independent_basis(make_gvs_model, native_gvs_device):
+    """Batch fixed and moving fields and change their lengths on a second update."""
+    import numpy as np
+
+    from soromox.execution.warp.gvs import GVSDesignParameters, GVSDesignParametersBatch
+    from soromox.systems import SigmoidStrainParameterization
+
+    moving = GVS.from_segments(
+        [
+            GVSSegment(
+                link=LinkSpec.circular(
+                    length=0.1,
+                    radius=0.02,
+                    density=1000.0,
+                    young_modulus=2.5e5,
+                    shear_modulus=9e4,
+                    reference_strain=[0, 0, 0, 1, 0, 0],
+                ),
+                joint=JointSpec.fixed(),
+                strain_parameterization=SigmoidStrainParameterization(
+                    components=("sigma_y",)
+                ),
+                num_gauss_points=7,
+            )
+        ],
+        scale_rotational_basis_by_length=True,
+        backend="jax",
+    )
+    designs = [
+        GVSDesignParameters(
+            model, young_modulus=2.5e5, shear_modulus=9e4, device=native_gvs_device
+        )
+        for model in (moving, make_gvs_model("jax"))
+    ]
+    batch = GVSDesignParametersBatch(designs)
+    first, fixed = batch.prepare()
+    assert first.link_basis is designs[0].raw_basis
+    assert first.link_basis_z1_values is designs[0].raw_z1
+    assert first.link_basis_z2_values is designs[0].raw_z2
+    for design in designs:
+        design.length.assign(2 * design.length.numpy())
+    again, scaled = batch.prepare()
+    assert again.link_basis is first.link_basis
+    assert_allclose(
+        again.integration_weights.numpy(), 2 * first.integration_weights.numpy()
+    )
+    assert_allclose(again.stiffness.numpy(), np.zeros((3, 3)))
+    assert np.any(fixed.link_basis.numpy()[:, :, :3] != 0)
+    assert_allclose(
+        scaled.link_basis.numpy()[:, :, :3], fixed.link_basis.numpy()[:, :, :3] / 2
+    )
+    assert_allclose(
+        scaled.link_basis.numpy()[:, :, 3:], fixed.link_basis.numpy()[:, :, 3:]
+    )
