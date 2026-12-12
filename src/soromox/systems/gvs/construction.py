@@ -122,7 +122,17 @@ def _strain_basis_at_points(
 def section_properties_at_points(
     coefficients: Array, structure: GVSLinkStructure, points: Array
 ) -> tuple[Array, Array, Array, Array]:
-    """Evaluate area moments and area for GVS mass assembly at all nodes."""
+    """Evaluate area moments and area for GVS mass assembly.
+
+    Args:
+        coefficients: Packed cross-section profile coefficients for one link.
+        structure: Static link geometry and profile layout.
+        points: Normalized arc-length positions, shape (point_count,).
+
+    Returns:
+        Tuple (Ix, Iy, Iz, area) with one value per point. Moments are in metres to the
+        fourth power and areas in square metres.
+    """
     outer, inner = section_dimensions_at_points(coefficients, structure, points)
     return section_properties(structure.cross_section_geometry, outer, inner)
 
@@ -329,6 +339,21 @@ def _material_operators_for_link(
 
 
 def _pad_matrix(value: Array | list, dof: int, max_dof: int, name: str) -> Array:
+    """Pad a link matrix to the shared generalized-coordinate size.
+
+    Args:
+        value: Square matrix in active or already padded coordinates. An empty array
+            denotes a zero matrix.
+        dof: Number of active coordinates for this link.
+        max_dof: Shared padded matrix dimension.
+        name: Matrix name used in shape-validation errors.
+
+    Returns:
+        A JAX array of shape (max_dof, max_dof) with zero padding.
+
+    Raises:
+        ValueError: If the input matrix has neither the active nor padded shape.
+    """
     matrix = jnp.asarray(value)
     if matrix.size == 0:
         return jnp.zeros((max_dof, max_dof))

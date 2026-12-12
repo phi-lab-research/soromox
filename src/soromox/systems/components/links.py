@@ -104,6 +104,12 @@ class ContinuumLinkParams(BaseSystemParams):
     tip_inertia: Array | None = None
 
     def __check_init__(self) -> None:
+        """Normalize link arrays and validate the parameter object.
+
+        Returns:
+            None. Numeric leaves are converted to JAX arrays and their structure and
+            values are checked.
+        """
         for name in ("length", "density", "reference_strain", "stiffness", "damping"):
             object.__setattr__(self, name, jnp.asarray(getattr(self, name)))
         for name in ("sectional_inertia", "sectional_inertia_mask", "tip_inertia"):
@@ -113,7 +119,16 @@ class ContinuumLinkParams(BaseSystemParams):
         self.validate_for_update()
 
     def _normalize_replacement(self, name: str, value: object) -> object:
-        """Normalize replacement link-array values to JAX arrays."""
+        """Normalize a replacement link field.
+
+        Args:
+            name: Parameter field being replaced.
+            value: Replacement field value supplied by the caller.
+
+        Returns:
+            A JAX array for numeric link fields, or the unchanged value for other
+            fields.
+        """
         if name in ("length", "density", "reference_strain", "stiffness", "damping"):
             return jnp.asarray(value)
         if (
@@ -206,7 +221,15 @@ class ContinuumLinkParams(BaseSystemParams):
                 )
 
     def validate_values(self) -> None:
-        """Validate eager link values and canonical matrix properties."""
+        """Validate eager link dimensions, matrices, and inertia properties.
+
+        Returns:
+            None. Valid values are left unchanged.
+
+        Raises:
+            ValueError: If dimensions, density, reference strains, matrix symmetry, or
+                inertia positivity and spatial structure are invalid.
+        """
         _validate_finite_domain("length", self.length, strictly_positive=True)
         _validate_finite_domain("density", self.density, strictly_positive=True)
         _validate_finite_domain("reference_strain", self.reference_strain)
@@ -249,6 +272,16 @@ class ContinuumLinkParams(BaseSystemParams):
 def _profile(
     value: float | LinearProfile, name: str
 ) -> tuple[tuple[float, ...], ProfileType, tuple[str, ...]]:
+    """Pack one constant or linear cross-section dimension.
+
+    Args:
+        value: Constant dimension in metres or a LinearProfile with base/tip values.
+        name: Dimension name used to label packed coefficients.
+
+    Returns:
+        Tuple of coefficient values, profile kind, and coefficient names in packed
+        order.
+    """
     if isinstance(value, LinearProfile):
         return (value.base, value.tip), "linear", (f"{name}_base", f"{name}_tip")
     return (float(value),), "constant", (name,)
@@ -448,7 +481,15 @@ class LinkSpec:
             _validate_symmetric(name, matrix)
 
     def _resolved_shear_modulus(self) -> Array | float:
-        """Return the supplied or Poisson-ratio-derived shear modulus."""
+        """Resolve the supplied or Poisson-derived shear modulus.
+
+        Returns:
+            Shear modulus in pascals from the direct value or E/(2*(1+nu)).
+
+        Raises:
+            ValueError: If neither a direct shear modulus nor a complete Young/Poisson
+                pair is supplied.
+        """
         if self.shear_modulus is not None:
             return self.shear_modulus
         if self.young_modulus is None or self.poisson_ratio is None:
@@ -476,7 +517,7 @@ class LinkSpec:
         inner_semiaxes: tuple[float | LinearProfile, float | LinearProfile]
         | None = None,
     ) -> LinkSpec:
-        """Evaluate make.
+        """Pack cross-section profiles into a validated link specification.
 
         Args:
             geometry: Cross-section geometry family.
@@ -494,7 +535,9 @@ class LinkSpec:
             damping: Symmetric positive-semidefinite coordinate damping matrix.
             constitutive_law: Static rod-law assumptions for shear and torsion.
             material: Isotropic or sectional physical material specification.
-            wall_thickness: Optional uniform cavity wall thickness in metres.
+            wall_thickness: Optional cavity wall profile in metres.
+            inner_semiaxes: Optional pair of elliptical cavity profiles along
+                material y/z. Exclusive with wall_thickness.
 
         Returns:
             Validated immutable link specification with packed geometry profiles.
@@ -546,22 +589,21 @@ class LinkSpec:
         *,
         length: float,
         radius: float | LinearProfile,
+        wall_thickness: float | LinearProfile | None = None,
         density: float,
         reference_strain: Array | list[float],
+        material: IsotropicMaterial | SectionalLinearMaterial | None = None,
+        constitutive_law: RodConstitutiveLaw = RodConstitutiveLaw(),
         young_modulus: float | None = None,
         shear_modulus: float | None = None,
         poisson_ratio: float | None = None,
         material_damping_coefficient: float | None = None,
         stiffness: Array | None = None,
         damping: Array | None = None,
-        constitutive_law: RodConstitutiveLaw = RodConstitutiveLaw(),
-        material: IsotropicMaterial | SectionalLinearMaterial | None = None,
-        wall_thickness: float | LinearProfile | None = None,
     ) -> LinkSpec:
         """Create a solid or hollow circular-link specification.
 
         Args:
-            material: Physical isotropic or sectional material; exclusive with direct moduli and generalized matrices.
             length: Link length.
             radius: Constant radius or a base-to-tip linear radius profile.
             wall_thickness: Optional uniform wall, constant or linear along the
@@ -569,6 +611,12 @@ class LinkSpec:
             density: Volumetric mass density.
             reference_strain: Reference strain vector. Spatial systems use six
                 entries and planar PCS uses three entries.
+            material: Physical isotropic or sectional material. It is mutually exclusive
+                with direct moduli and generalized matrices.
+            constitutive_law: Static shear and torsion assumptions. Defaults
+                select uniform shear and polar-moment torsion. Hollow links
+                require effective shear areas and exact annular Saint-Venant
+                torsion.
             young_modulus: Young's modulus used with ``shear_modulus`` to build
                 generalized stiffness. Mutually exclusive with ``stiffness``.
             shear_modulus: Shear modulus used with ``young_modulus``.
@@ -580,10 +628,6 @@ class LinkSpec:
                 both are omitted, damping is disabled.
             stiffness: Explicit generalized stiffness matrix.
             damping: Explicit generalized damping matrix.
-            constitutive_law: Static shear and torsion assumptions. Defaults
-                select uniform shear and polar-moment torsion. Hollow links
-                require effective shear areas and Saint-Venant torsion, which
-                uses Marshall for rectangles.
 
         Returns:
             A circular :class:`LinkSpec` ready for PCS or GVS construction.
@@ -619,22 +663,21 @@ class LinkSpec:
         length: float,
         height: float | LinearProfile,
         width: float | LinearProfile,
+        wall_thickness: float | LinearProfile | None = None,
         density: float,
         reference_strain: Array | list[float],
+        material: IsotropicMaterial | SectionalLinearMaterial | None = None,
+        constitutive_law: RodConstitutiveLaw = RodConstitutiveLaw(),
         young_modulus: float | None = None,
         shear_modulus: float | None = None,
         poisson_ratio: float | None = None,
         material_damping_coefficient: float | None = None,
         stiffness: Array | None = None,
         damping: Array | None = None,
-        constitutive_law: RodConstitutiveLaw = RodConstitutiveLaw(),
-        material: IsotropicMaterial | SectionalLinearMaterial | None = None,
-        wall_thickness: float | LinearProfile | None = None,
     ) -> LinkSpec:
         """Create a solid or hollow rectangular-link specification.
 
         Args:
-            material: Physical isotropic or sectional material; exclusive with direct moduli and generalized matrices.
             length: Link length.
             height: Full extent along local material y, constant or linear.
             width: Full extent along local material z, constant or linear.
@@ -642,6 +685,12 @@ class LinkSpec:
                 link. Omit for a solid section. Must leave a positive cavity.
             density: Volumetric mass density.
             reference_strain: Reference strain vector for the link.
+            material: Physical isotropic or sectional material. It is mutually exclusive
+                with direct moduli and generalized matrices.
+            constitutive_law: Static shear and torsion assumptions. Defaults
+                select uniform shear and polar-moment torsion. Hollow links
+                require effective shear areas and Saint-Venant torsion, which
+                uses Marshall for rectangles.
             young_modulus: Young's modulus used with ``shear_modulus`` to build
                 generalized stiffness. Mutually exclusive with ``stiffness``.
             shear_modulus: Shear modulus used with ``young_modulus``.
@@ -653,10 +702,6 @@ class LinkSpec:
                 both are omitted, damping is disabled.
             stiffness: Explicit generalized stiffness matrix.
             damping: Explicit generalized damping matrix.
-            constitutive_law: Static shear and torsion assumptions. Defaults
-                select uniform shear and polar-moment torsion. Hollow links
-                require effective shear areas and Saint-Venant torsion, which
-                uses Marshall for rectangles.
 
         Returns:
             A rectangular :class:`LinkSpec` ready for GVS construction.
@@ -692,24 +737,23 @@ class LinkSpec:
         length: float,
         semi_major: float | LinearProfile,
         semi_minor: float | LinearProfile,
+        inner_semiaxes: tuple[float | LinearProfile, float | LinearProfile]
+        | None = None,
+        wall_thickness: float | LinearProfile | None = None,
         density: float,
         reference_strain: Array | list[float],
+        material: IsotropicMaterial | SectionalLinearMaterial | None = None,
+        constitutive_law: RodConstitutiveLaw = RodConstitutiveLaw(),
         young_modulus: float | None = None,
         shear_modulus: float | None = None,
         poisson_ratio: float | None = None,
         material_damping_coefficient: float | None = None,
         stiffness: Array | None = None,
         damping: Array | None = None,
-        material: IsotropicMaterial | SectionalLinearMaterial | None = None,
-        constitutive_law: RodConstitutiveLaw = RodConstitutiveLaw(),
-        wall_thickness: float | LinearProfile | None = None,
-        inner_semiaxes: tuple[float | LinearProfile, float | LinearProfile]
-        | None = None,
     ) -> LinkSpec:
         """Create a solid or hollow elliptical-link specification.
 
         Args:
-            material: Physical isotropic or sectional material; exclusive with direct moduli and generalized matrices.
             length: Link length.
             semi_major: Constant semi-major axis or base-to-tip linear profile.
             semi_minor: Constant semi-minor axis or base-to-tip linear profile.
@@ -719,10 +763,16 @@ class LinkSpec:
                 Omit both cavity inputs for a solid section.
             wall_thickness: Optional semiaxis offset, constant or linear along
                 the link. The cavity semiaxes are outer semiaxes minus this
-                value. This approximates constant normal thickness; both
+                value. This approximates constant normal thickness. Both
                 inner semiaxes must remain positive. Omit for a solid section.
             density: Volumetric mass density.
             reference_strain: Reference strain vector for the link.
+            material: Physical isotropic or sectional material. It is mutually exclusive
+                with direct moduli and generalized matrices.
+            constitutive_law: Static shear and torsion assumptions. Defaults
+                select uniform shear and polar-moment torsion. Hollow links
+                require effective shear areas and Saint-Venant torsion, which
+                uses a harmonic section solve for hollow ellipses.
             young_modulus: Young's modulus used with ``shear_modulus`` to build
                 generalized stiffness. Mutually exclusive with ``stiffness``.
             shear_modulus: Shear modulus used with ``young_modulus``.
@@ -734,10 +784,6 @@ class LinkSpec:
                 both are omitted, damping is disabled.
             stiffness: Explicit generalized stiffness matrix.
             damping: Explicit generalized damping matrix.
-            constitutive_law: Static shear and torsion assumptions. Defaults
-                select uniform shear and polar-moment torsion. Hollow links
-                require effective shear areas and Saint-Venant torsion, which
-                uses a harmonic section solve for hollow ellipses.
 
         Returns:
             An elliptical :class:`LinkSpec` ready for GVS construction.

@@ -25,7 +25,7 @@ GVSParams
 The hierarchy expresses physical ownership rather than a different material
 model for every system. A link owns its geometry, reference strain, mass
 properties, stiffness, and damping. A GVS joint separately owns joint
-stiffness and damping. System parameters own gravity; the model owns a fixed base pose.
+stiffness and damping. System parameters own gravity. The model owns a fixed base pose.
 
 ## Cross-sections
 
@@ -33,9 +33,9 @@ stiffness and damping. System parameters own gravity; the model owns a fixed bas
 unpadded vector in `params.segments[i].link.cross_section_coefficients`. The
 static structure determines how each link’s coefficients are interpreted:
 
-- a scalar dimension defines a constant profile;
-- `LinearProfile(base, tip)` defines a base-to-tip linear profile;
-- execution arrays are padded internally when GVS links use different profiles.
+- A scalar dimension defines a constant profile.
+- `LinearProfile(base, tip)` defines a base-to-tip linear profile.
+- Execution arrays are padded internally when GVS links use different profiles.
 
 The supported solid cross-sections are circular, rectangular, and elliptical.
 `CrossSectionGeometry` identifies the family, while shared geometry utilities
@@ -45,7 +45,7 @@ strictly positive. `robot.cross_section_geometry(q, s)` returns
 solid models and zero inner dimensions at solid links in mixed models.
 Shared evaluators and this query use
 `[height, width]` for rectangular sections and `[semi_major, semi_minor]` for
-elliptical sections. Height and semi-major radius span local material y; width
+elliptical sections. Height and semi-major radius span local material y, while width
 and semi-minor radius span local material z. These axes rotate with the link
 and do not imply a world-up direction.
 
@@ -86,12 +86,12 @@ wall thickness from radii and semiaxes, or two from rectangular dimensions.
 Elliptical walls approximate constant normal thickness. Ellipses also accept
 `inner_semiaxes=(inner_y, inner_z)`, each constant or a `LinearProfile`,
 exclusive with `wall_thickness`. Axes remain paired with the material y/z
-directions; both inner axes must be positive and strictly inside the outer axes.
+directions. Both inner axes must be positive and strictly inside the outer axes.
 
 Wall thickness must be positive and leave an open cavity throughout the link.
 The same geometry supplies rendering, inertia, and material-derived stiffness
-and damping. Tubes require effective shear areas and Saint-Venant torsion; rectangular
-tubes use Marshall within that choice.
+and damping. Tubes require effective shear areas and Saint-Venant torsion.
+For rectangular tubes, this torsion choice uses Marshall’s approximation.
 Switching between solid and hollow sections requires constructing a new model.
 For geometry updates, follow the [material update guidance](#isotropic-material-model).
 
@@ -109,13 +109,13 @@ these quantities per segment, with a physical material or active generalized mat
 | `stiffness` | `(N, generalized_dimension, generalized_dimension)` | Generalized link stiffness |
 | `damping` | same as `stiffness` | Generalized link damping |
 | `sectional_inertia` | `(N, d, d)` or `(N, Q, d, d)`, optional | Angular-first inertia per reference length |
-| `sectional_inertia_mask` | `(N,)`, optional boolean | Select supplied sectional inertia per link; other links use geometry and density |
+| `sectional_inertia_mask` | `(N,)`, optional boolean | Select supplied sectional inertia per link. Other links use geometry and density. |
 | `tip_inertia` | `(N, d, d)`, optional | Attached-body inertia about each link tip |
 
 Stiffness and damping are finite symmetric matrices. They are not required to
 be diagonal or positive definite, which permits anisotropic, coupled, fitted,
 and learned constitutive models. Link lengths and densities must be finite and
-strictly positive; reference strains must be finite.
+strictly positive. Reference strains must also be finite.
 
 The generalized dimension depends on the system:
 
@@ -132,9 +132,9 @@ GVS matrices are zero-padded beyond each link's active basis coordinates.
 Optional `sectional_inertia` and `tip_inertia` matrices describe mass and
 rotational inertia in each link's local material frame, including an offset
 center of mass. Use angular-first order with `d=3` for planar mechanics and
-`d=6` for spatial mechanics. Sectional matrices are per unit reference length;
-tip matrices describe the whole attached body about the link tip. Omitting
-sectional inertia uses geometry and density; omitting tip inertia adds no attached
+`d=6` for spatial mechanics. Sectional matrices are per unit reference length,
+while tip matrices describe the whole attached body about the link tip. Omitting
+sectional inertia uses geometry and density. Omitting tip inertia adds no attached
 body. With supplied sectional matrices, `sectional_inertia_mask` selects which
 links use them: `True` selects the override and `False` keeps geometry-and-density
 evaluation. Omitting the mask selects every supplied row. This allows mixed
@@ -165,7 +165,7 @@ and units.
 `IsotropicMaterialParams` holds Young's modulus, either shear modulus or
 Poisson's ratio, and optional scalar material damping. Each field may be a
 scalar or one value per link. These are caller-owned construction and
-identification inputs; the robot stores the resulting stiffness and damping
+identification inputs. The robot stores the resulting stiffness and damping
 matrices.
 
 ```python
@@ -206,15 +206,15 @@ differ from \(J\).
 
 | Choice | Supported sections and behavior |
 |---|---|
-| `TransverseShearRodModel.UNIFORM` (default) | Solid sections; shear stiffness is \(GA\). |
-| `TransverseShearRodModel.EFFECTIVE_AREA` | Solid/hollow circles and ellipses use material-dependent Cowper shear; solid/hollow rectangles use Jourawski shear-energy matching. |
-| `TorsionRodModel.POLAR_MOMENT` (default) | Solid sections; torsional stiffness is \(G(I_y+I_z)\). |
-| `TorsionRodModel.SAINT_VENANT` | Marshall for solid/hollow rectangles; exact circular/annular and solid elliptical torsion; harmonic section solve for hollow ellipses. |
+| `TransverseShearRodModel.UNIFORM` (default) | Solid sections use shear stiffness \(GA\). |
+| `TransverseShearRodModel.EFFECTIVE_AREA` | Solid and hollow circles and ellipses use material-dependent Cowper shear. Solid and hollow rectangles use Jourawski shear-energy matching. |
+| `TorsionRodModel.POLAR_MOMENT` (default) | Solid sections use torsional stiffness \(G(I_y+I_z)\). |
+| `TorsionRodModel.SAINT_VENANT` | Solid and hollow rectangles use Marshall’s approximation. Circles, annuli, and solid ellipses use exact torsion formulas. Hollow ellipses use a harmonic section solve. |
 
 For solid circular and rectangular links, consider `EFFECTIVE_AREA` when
 transverse shear contributes appreciably to deformation, especially for short,
 thick links under transverse loading. It accounts approximately for nonuniform
-shear stress; its effect on overall deflection depends on the geometry and
+shear stress. Its effect on overall deflection depends on the geometry and
 loading. Hollow links require this choice at every supported wall thickness.
 
 For a rectangular tube, select both alternatives explicitly:
@@ -236,18 +236,18 @@ link = LinkSpec.rectangular(
 )
 ```
 
-These choices are retained in `GVSLinkStructure`; reconstruct the model to
-change them. Hollow links require effective shear areas and Saint-Venant
+These choices are retained in `GVSLinkStructure`. Changing them requires
+reconstructing the model. Hollow links require effective shear areas and Saint-Venant
 torsion, using Marshall for rectangles. PCS/PlanarPCS use uniform shear and
 polar-moment torsion for solid circular sections.
 
-Cowper's solid circular factor is \(6(1+\nu)/(7+6\nu)\); solid rectangular
-shear areas are \(5A/6\). Elliptical Cowper factors depend on both aspect ratio
+Cowper's solid circular factor is \(6(1+\nu)/(7+6\nu)\). For solid rectangular
+sections, the effective shear areas are \(5A/6\). Elliptical Cowper factors depend on both aspect ratio
 and Poisson ratio, recover the circular model, and approach the solid result
 when both cavity axes shrink to zero. These choices differ from uniform shear,
 so opting in also changes solid-link stiffness. Circular torsion is exact at
-every wall thickness. Marshall approaches Bredt for thin walls; its solid-square
-extension is about 3.74% above the exact solution. The elliptical harmonic solve
+every wall thickness. Marshall approaches Bredt for thin walls. At the solid-square
+limit, its extension is about 3.74% above the exact solution. The elliptical harmonic solve
 has finite resolution, with reduced accuracy for highly eccentric, nearly
 touching cavities. Saint-Venant torsion assumes free warping and stable
 cross-sectional walls. See the
@@ -265,7 +265,7 @@ supply an explicit damping matrix or leave damping disabled.
 
 `GVS`, `PCS`, and `PlanarPCS` all accept `LinkSpec(material=...)` with
 `IsotropicMaterial` or `SectionalLinearMaterial`. A sectional law uses
-six angular-first strain components; PlanarPCS selects `(kappa_z, sigma_x,
+six angular-first strain components. PlanarPCS selects `(kappa_z, sigma_x,
 sigma_y)`.
 
 PCS and PlanarPCS project the physical material into constant link stiffness
@@ -331,8 +331,8 @@ The three object categories have different lifetimes:
 
 Specs may contain either isotropic material values or explicit generalized
 matrices. Construction resolves them to one canonical runtime representation.
-Changing numeric params with the same layout supports JAX transformations;
-changing segment count, basis order, active strains, or padding requires
+Changing numeric params with the same layout supports JAX transformations.
+Changes to segment count, basis order, active strains, or padding require
 reconstruction with a new structure.
 
 ## API reference

@@ -13,7 +13,7 @@ from soromox.execution.warp.common.recorded import (
     RecordedSchedule,
     recorded_placeholder,
 )
-from soromox.execution.warp.sections import rod_section_kernel
+from soromox.execution.warp.cross_sections import rod_section_kernel
 from soromox.systems.components.cross_sections import CrossSectionGeometry
 
 from ._parameter_kernels import _KERNELS, _DesignData
@@ -102,7 +102,8 @@ class GVSDesignParameters:
         and validation use host values.
 
         Args:
-            model (GVS): Canonical GVS model defining topology, profile layout, basis and
+            model (GVS): Canonical GVS model defining topology, profile layout, basis
+                and
                 quadrature.
             young_modulus (float | array_like): Young's modulus [Pa], positive scalar or one value per
                 segment.
@@ -112,7 +113,8 @@ class GVSDesignParameters:
             device (str | wp.Device): Warp device or device alias for leaves and prepared operands.
 
         Returns:
-            result (None): Copies physical leaves into gradient-enabled FP64 arrays and validates
+            result (None): Copies physical leaves into gradient-enabled FP64 arrays and
+                validates
                 them.
 
         Raises:
@@ -134,7 +136,8 @@ class GVSDesignParameters:
 
             Args:
                 value (array_like): Host-convertible model values.
-                grad (bool): Whether to allocate an adjoint buffer for a differentiable physical
+                grad (bool): Whether to allocate an adjoint buffer for a differentiable
+                    physical
                     leaf.
                 integer (bool): Whether to use INT32 metadata instead of FP64 values.
 
@@ -431,11 +434,14 @@ class GVSDesignParameters:
         """Build prototype physical bindings and derived workspace views.
 
         Args:
-            arena (RecordedArena): Prototype allocation with capacity for workspace_shapes.
-            leaves (dict[str, wp.array]): Distinct placeholders for replaceable physical leaves.
+            arena (RecordedArena): Prototype allocation with capacity for
+                workspace_shapes.
+            leaves (dict[str, wp.array]): Distinct placeholders for replaceable physical
+                leaves.
 
         Returns:
-            result (_DesignData): _DesignData descriptor referencing physical leaves, fixed
+            result (_DesignData): _DesignData descriptor referencing physical leaves,
+                fixed
                 metadata and fresh arena views. Numerical preparation has not yet run.
 
         Raises:
@@ -469,7 +475,8 @@ class GVSDesignParametersBatch:
                 None objects must share a device; their topology and values may differ.
 
         Returns:
-            result (None): Stores unique parameter objects and immutable per-stage work maps.
+            result (None): Stores unique parameter objects and immutable per-stage work
+                maps.
 
         Raises:
             ValueError: If non-None parameter objects use different devices.

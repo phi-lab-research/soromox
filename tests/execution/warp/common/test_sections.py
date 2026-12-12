@@ -11,7 +11,7 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
-from soromox.execution.warp.sections import (
+from soromox.execution.warp.cross_sections import (
     project_rod_material_kernel,
     rod_section_function,
     rod_section_kernel,
@@ -195,7 +195,19 @@ def test_section_adjoints_match_jax(geometry, law, hollow):
 
 
 def _assert_section_adjoints(geometry, law, hollow, outer, inner, nu):
-    """Compare all section input adjoints with the independent JAX backend."""
+    """Compare native sectional adjoints with JAX.
+
+    Args:
+        geometry: Cross-section family under test.
+        law: Static shear and torsion choices.
+        hollow: Whether inner dimensions define a cavity.
+        outer: Outer dimensions in metres, shape (1, 2).
+        inner: Cavity dimensions in metres, shape (1, 2).
+        nu: Elastic Poisson ratio, shape (1,).
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     inputs, outputs = buffers(outer, inner, nu, grad=True)
     kernel = rod_section_kernel(geometry, law, hollow=hollow)
     rng = np.random.default_rng(22)
@@ -229,6 +241,15 @@ def _assert_section_adjoints(geometry, law, hollow, outer, inner, nu):
     ],
 )
 def test_ellipse_independent_axis_adjoints(outer, inner):
+    """Check native derivatives for circular and independent elliptical axes.
+
+    Args:
+        outer: Outer semiaxes in metres, ordered along material y/z.
+        inner: Cavity semiaxes in metres in the same order.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     _assert_section_adjoints(
         Geometry.ELLIPTICAL,
         RodConstitutiveLaw(Shear.EFFECTIVE_AREA, Torsion.SAINT_VENANT),
@@ -480,7 +501,16 @@ def test_section_cuda_graph_reuses_runtime_inputs():
 def test_hollow_ellipse_native_gvs_preparation_and_geometry_gradients(
     tapered, explicit_inner
 ):
-    """Native GVS packing retains semiaxis offsets and differentiable mechanics."""
+    """Check native GVS packing, updates, and elliptical geometry derivatives.
+
+    Args:
+        tapered: Whether the section dimensions vary linearly along the link.
+        explicit_inner: Whether the cavity is given by inner axes instead of a wall
+            offset.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     from systems.test_gvs_hollow_links import (
         DAMPING,
         MATERIAL,
@@ -541,6 +571,15 @@ def test_hollow_ellipse_native_gvs_preparation_and_geometry_gradients(
     )
 
     def objective(coeff):
+        """Evaluate a scalar objective for native/JAX gradient comparison.
+
+        Args:
+            coeff: Packed cross-section coefficients with shape (1, coefficient_count).
+
+        Returns:
+            Sum of generalized stiffness and weighted inertia entries after a geometry
+            update.
+        """
         m = robot.update_link_params(
             cross_section_coefficients=coeff
         ).with_isotropic_material(MATERIAL)
@@ -557,6 +596,11 @@ def test_hollow_ellipse_native_gvs_preparation_and_geometry_gradients(
 
 
 def test_native_ellipse_rejects_nonpositive_auxetic_reduction():
+    """Reject nonpositive elliptical Cowper properties in native validation.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     from dataclasses import replace
 
     from systems.test_gvs_hollow_links import link_spec, model

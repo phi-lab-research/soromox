@@ -3,7 +3,7 @@
 import warp as wp
 
 from soromox.execution.warp.common.recorded import make_recorded_kernel
-from soromox.execution.warp.sections import rod_section_values
+from soromox.execution.warp.cross_sections import rod_section_values
 
 
 @wp.func
@@ -314,7 +314,8 @@ def _inertias(frame: _DesignData, index: int):
             diagonal or full layout.
 
     Returns:
-        result (None): Writes masses, applying the explicit-sectional-inertia mask and tip
+        result (None): Writes masses, applying the explicit-sectional-inertia mask and
+            tip
             layout.
     """
     diagonal = frame.mass_diag

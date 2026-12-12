@@ -9,9 +9,10 @@ from jax import Array
 
 from soromox.systems.params import _contains_tracer
 
-from ._elliptical_sections import elliptical_shear_areas, elliptical_torsion
 from .cross_sections import (
     CrossSectionGeometry,
+    elliptical_shear_areas,
+    elliptical_torsion,
     section_properties,
 )
 
@@ -24,7 +25,19 @@ __all__ = [
 
 
 def _validate_elliptical_property(value: Array, name: str) -> Array:
-    """Reject nonphysical eager section results; traced callers validate inputs."""
+    """Reject nonphysical section results during eager evaluation.
+
+    Args:
+        value: Computed section-property array, which must be finite and positive.
+        name: Property name used in the validation error.
+
+    Returns:
+        The unchanged property array. Traced values defer checks to eager parameter
+        validation.
+
+    Raises:
+        ValueError: If an eager result is nonfinite or nonpositive.
+    """
     valid = jnp.all(jnp.isfinite(value) & (value > 0))
     if not _contains_tracer(valid) and not bool(valid):
         raise ValueError(
@@ -56,7 +69,11 @@ class RodCrossSectionProperties(NamedTuple):
 
     @property
     def shear_factors(self) -> Array:
-        """Dimensionless effective-area fractions along y/z."""
+        """Compute dimensionless effective-area fractions along y/z.
+
+        Returns:
+            Shear factors with the section batch shape followed by size two.
+        """
         return self.shear_areas / self.area[..., None]
 
 
