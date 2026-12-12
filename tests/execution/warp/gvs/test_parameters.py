@@ -421,3 +421,36 @@ def test_persistent_parameter_refresh(validation_parameters):
             for name, value in leaves.items():
                 setattr(p, name, value)
     assert GVSDesignParametersBatch([None]).refresh() == [None]
+
+
+def test_prepared_views_are_lazy_and_retained(validation_parameters):
+    """Expose only requested prepared arrays while keeping earlier recordings intact.
+
+    Args:
+        validation_parameters: Heterogeneous physical objects with packed native leaves.
+
+    Returns:
+        None. Checks deferred array creation, shared storage, gradients, reset and retention.
+    """
+    parameter = validation_parameters[0]
+    leaves = [getattr(parameter, name) for name in parameter.parameter_names[:6]]
+    assert all(value._ref is parameter._leaf_storage for value in leaves)
+    with wp.Tape() as tape:
+        first = parameter.prepare()
+        assert "weighted_masses" not in first.__dict__
+        masses = first.weighted_masses
+        assert first.weighted_masses is masses
+        assert "link_basis" not in first.__dict__
+        second = parameter.prepare()
+        other = second.weighted_masses
+    np.testing.assert_array_equal(masses.numpy(), other.numpy())
+    assert masses.ptr != other.ptr
+    tape.backward(grads={masses: wp.ones_like(masses, requires_grad=False)})
+    assert np.any(parameter.density.grad.numpy())
+    assert parameter._leaf_storage in tape.gradients
+    assert all(value not in tape.gradients for value in leaves)
+    tape.reset()
+    for value in leaves:
+        np.testing.assert_array_equal(value.grad.numpy(), 0.0)
+    # Accessing a previously unused output remains valid after reset and a newer recording.
+    assert_allclose(first.link_basis.numpy(), second.link_basis.numpy())
