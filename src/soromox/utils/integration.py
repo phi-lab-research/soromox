@@ -5,10 +5,11 @@ __all__ = [
 ]
 
 # For documentation purposes
-from functools import partial
+from functools import lru_cache, partial
 
-from jax import Array, jit, lax
+from jax import Array, jit
 from jax import numpy as jnp
+from scipy.special import roots_legendre
 
 
 def gauss_quadrature(
@@ -33,6 +34,12 @@ def gauss_quadrature(
     return nodes, weights, N_GQ + 2
 
 
+@lru_cache(maxsize=32)
+def _reference_rule(count: int):
+    """Compute host constants once per order, independent of JAX device and dtype."""
+    return roots_legendre(count)
+
+
 @partial(jit, static_argnames=("N_GQ",))
 def _gauss_quadrature_arrays(N_GQ: int, a: Array, b: Array) -> tuple[Array, Array]:
     """Evaluate a Gauss rule using an executable reusable for each order.
@@ -46,86 +53,15 @@ def _gauss_quadrature_arrays(N_GQ: int, a: Array, b: Array) -> tuple[Array, Arra
         Nodes and weights of shape ``(N_GQ + 2,)``, including zero-weight
         endpoints, on the input device and at the active JAX precision.
     """
-    N = N_GQ - 1
-    N1 = N + 1
-    N2 = N + 2
-
-    xu = jnp.linspace(-1, 1, N1)
-
-    # Initial guess
-    y = jnp.cos((2 * jnp.arange(N + 1) + 1) * jnp.pi / (2 * N + 2)) + (
-        0.27 / N1
-    ) * jnp.sin(jnp.pi * xu * N / N2)
-
-    def legendre_iteration(y: Array) -> Array:
-        """
-        Perform one Newton–Raphson update for the Legendre roots.
-
-        Builds Legendre polynomials up to order `N1` at the current points `y`,
-        evaluates their derivative via the stable identity using `N2`, and
-        returns the refined estimate `y_new = y - P_N(y)/P_N'(y)`.
-
-        Args:
-            y (Array): Current estimates of the roots (shape: [...]).
-
-        Returns:
-            y_next (Array): Updated root estimates after a single iteration (same shape as `y`).
-        """
-        _L_ls = [jnp.ones_like(y), y]
-        for k in range(2, N1 + 1):
-            Lk = ((2 * k - 1) * y * _L_ls[-1] - (k - 1) * _L_ls[-2]) / k
-            _L_ls.append(Lk)
-        _L = jnp.stack(_L_ls, axis=1)
-        Lp = N2 * (_L[:, N1 - 1] - y * _L[:, N1]) / (1 - y**2)
-        y_next = y - _L[:, N1] / Lp
-        return y_next
-
-    def convergence_condition(y: Array) -> Array:
-        """
-        Convergence predicate for the Newton iterations in Gauss–Legendre.
-
-        Computes the next Newton update and checks if the maximum absolute
-        change across all entries is larger than machine epsilon of the node dtype.
-        Used as the loop condition in `lax.while_loop`.
-
-        Args:
-            y (Array): Current estimates of the roots (shape: [...]).
-
-        Returns:
-            needs_more_its (Array): Boolean array of shape () that contains True if another iteration is required; False otherwise.
-        """
-        L_ls_ = [jnp.ones_like(y), y]
-        for k in range(2, N1 + 1):
-            Lk = ((2 * k - 1) * y * L_ls_[-1] - (k - 1) * L_ls_[-2]) / k
-            L_ls_.append(Lk)
-        L_ = jnp.stack(L_ls_, axis=1)
-        Lp = N2 * (L_[:, N1 - 1] - y * L_[:, N1]) / (1 - y**2)
-        y_new = y - L_[:, N1] / Lp
-        needs_more_its = jnp.max(jnp.abs(y_new - y)) > jnp.finfo(y.dtype).eps
-        return needs_more_its
-
-    y = lax.while_loop(convergence_condition, legendre_iteration, y)
-
-    # Linear map from [-1, 1] to [a, b]
-    Xs = (a * (1 - y) + b * (1 + y)) / 2
-    Xs = jnp.flip(Xs)
-
-    # Add the boundary points
-    Xs = jnp.concatenate([jnp.array([a]), Xs, jnp.array([b])])
-
-    # Compute the weights
-    L_ls = [jnp.ones_like(y), y]
-    for k in range(2, N1 + 1):
-        Lk = ((2 * k - 1) * y * L_ls[-1] - (k - 1) * L_ls[-2]) / k
-        L_ls.append(Lk)
-    L = jnp.stack(L_ls, axis=1)
-    Lp = N2 * (L[:, N1 - 1] - y * L[:, N1]) / (1 - y**2)
-    Ws = (b - a) / ((1 - y**2) * Lp**2) * (N2 / N1) ** 2
-
-    # Add the boundary points
-    Ws = jnp.concatenate([jnp.zeros((1,)), Ws, jnp.zeros((1,))], axis=0)
-
-    return Xs, Ws
+    # Only the interval depends on dynamic parameters. Keeping root finding
+    # outside the trace avoids unrolling a polynomial recurrence for each order.
+    roots, weights = _reference_rule(N_GQ)
+    nodes = jnp.asarray(roots, dtype=float)
+    interior = (a * (1 - nodes) + b * (1 + nodes)) / 2
+    return (
+        jnp.concatenate((jnp.array([a]), interior, jnp.array([b]))),
+        jnp.pad((b - a) * jnp.asarray(weights, dtype=float) / 2, (1, 1)),
+    )
 
 
 def scale_gaussian_quadrature(
