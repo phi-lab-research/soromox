@@ -1,4 +1,4 @@
-"""Compact Chebyshev representation of normalized elliptical section solutions."""
+"""Local cubic spline representation of normalized elliptical section solutions."""
 
 from importlib.resources import files
 
@@ -6,64 +6,97 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-ORDER = 33
+from soromox.utils._spline import uniform_cubic_basis
+
 LOG_ASPECT = float(np.log(5.2))
 LOG_ODDS = float(np.log(199.0))
 with (
     files(__package__).joinpath("_ellipse_surrogate.npz").open("rb") as stream,
     np.load(stream) as data,
 ):
-    FIRST, MIDDLE, LAST, CIRCLE, HOMOTHETIC = (
-        data[k] for k in ["first", "middle", "last", "circle", "homothetic"]
+    COEFFICIENTS, KNOTS = data["coefficients"], data["knots"]
+COEFFICIENTS.setflags(write=False)
+KNOTS.setflags(write=False)
+STARTS, BASIS = uniform_cubic_basis(COEFFICIENTS.shape[0])
+
+
+def _restriction_coefficients():
+    """Restrict the cubic spline to equal cavity fractions for limit corrections.
+
+    Returns:
+        Piecewise polynomial coefficients for circular shear and for torsion
+        when both cavity fractions are equal.
+    """
+    # On the diagonal the two cavity coordinates share a cell and parameter.
+    # Multiplying their cubic weights gives a degree-six polynomial in that
+    # parameter. Contract those weights once, leaving the aspect axis free.
+    n = COEFFICIENTS.shape[0]
+    diagonal = np.zeros((n - 1, 7, n, 5))
+    for cell, start in enumerate(STARTS):
+        for i in range(4):
+            for j in range(4):
+                product = np.convolve(BASIS[cell, :, i], BASIS[cell, :, j])
+                diagonal[cell] += (
+                    product[:, None, None] * COEFFICIENTS[:, start + i, start + j, :]
+                )
+    # A circle has zero log aspect, at the central node of the odd grid.
+    mid = (n - 1) // 2
+    start = STARTS[mid]
+    circle = np.einsum(
+        "cpio,i->cpo", diagonal[:, :, start : start + 4, :4], BASIS[mid, 0]
     )
-for array in (FIRST, MIDDLE, LAST, CIRCLE, HOMOTHETIC):
-    array.setflags(write=False)
+    return circle, diagonal[..., 4].copy()
 
 
-def _polynomial(z, coefficients):
-    """Evaluate vector Chebyshev series using a scalar recurrence and contraction.
-
-    Args:
-        z: Normalized scalar polynomial coordinate.
-        coefficients: Coefficients with polynomial degree on the first axis.
-
-    Returns:
-        Polynomial values with the trailing coefficient shape.
-    """
-    c = jnp.asarray(coefficients, dtype=z.dtype)
-
-    def step(state, unused):
-        """Advance a scalar Chebyshev recurrence.
-
-        Args:
-            state: Previous and current Chebyshev polynomial values.
-            unused: Unused scan input.
-
-        Returns:
-            Updated state and the next polynomial value.
-        """
-        previous, current = state
-        following = 2 * z * current - previous
-        return (current, following), following
-
-    _, tail = jax.lax.scan(step, (jnp.ones_like(z), z), None, length=c.shape[0] - 2)
-    basis = jnp.concatenate((jnp.stack((jnp.ones_like(z), z)), tail))
-    return jnp.tensordot(basis, c, axes=1)
+_CIRCLE, _HOMOTHETIC = _restriction_coefficients()
 
 
-def _raw(z):
-    """Contract three polynomial factors into five logarithmic section values.
+def _cell(z):
+    """Locate normalized coordinates on the uniform interpolation grid.
 
     Args:
-        z: Normalized polynomial coordinate, scalar or three-vector as applicable.
+        z: Scalar or vector of normalized spline coordinates.
 
     Returns:
-        Five logarithms: both shear factors at nu=0 and 0.5, and J/(a*b)^2.
+        Interval indices and local coordinates in the selected intervals.
     """
-    first = _polynomial(z[0], FIRST)
-    middle = _polynomial(z[1], MIDDLE.transpose(1, 0, 2))
-    last = _polynomial(z[2], LAST.transpose(1, 0, 2))
-    return first @ middle @ last
+    n = COEFFICIENTS.shape[0]
+    coordinate = (z + 1) * ((n - 1) / 2)
+    cell = jnp.clip(jnp.floor(coordinate).astype(jnp.int32), 0, n - 2)
+    return cell, coordinate - cell
+
+
+def _evaluate(z, mean):
+    """Evaluate the section spline and both analytical limit corrections.
+
+    Args:
+        z: Normalized log aspect and cavity log odds.
+        mean: Mean of the two normalized cavity coordinates.
+
+    Returns:
+        Five logarithmic properties, four circular shear values and the
+        homothetic torsion value, all in logarithmic units.
+    """
+    cell, t = _cell(z)
+    t = t[:, None]
+    basis = jnp.asarray(BASIS, dtype=z.dtype)[cell]
+    weights = ((basis[:, 3] * t + basis[:, 2]) * t + basis[:, 1]) * t + basis[:, 0]
+    starts = jnp.asarray(STARTS)[cell]
+    indices = starts[:, None] + jnp.arange(4)
+    coefficients = jnp.asarray(COEFFICIENTS, dtype=z.dtype)[
+        indices[0, :, None, None], indices[1, None, :, None], indices[2, None, None, :]
+    ]
+    logs = jnp.einsum("i,j,k,ijkp->p", weights[0], weights[1], weights[2], coefficients)
+    interval, u = _cell(mean)
+    powers = jnp.stack([u**i for i in range(7)])
+    circle = powers @ jnp.asarray(_CIRCLE, dtype=z.dtype)[interval]
+    torsion = jax.lax.dynamic_slice(
+        jnp.asarray(_HOMOTHETIC, dtype=z.dtype),
+        (interval, jnp.int32(0), starts[0]),
+        (1, 7, 4),
+        allow_negative_indices=False,
+    )[0]
+    return logs, circle, powers @ torsion @ weights[0]
 
 
 def values(outer, inner, nu):
@@ -85,12 +118,9 @@ def values(outer, inner, nu):
             jnp.log(fractions / (1 - fractions)) / LOG_ODDS,
         )
     )
-    logs = (
-        _raw(z) + _raw(jnp.array([-z[0], z[2], z[1]]))[jnp.array([1, 0, 3, 2, 4])]
-    ) / 2
     mean = (z[1] + z[2]) / 2
     f = jax.nn.sigmoid(LOG_ODDS * mean)
-    circle = _polynomial(mean, CIRCLE)
+    logs, circle, log_hom = _evaluate(z, mean)
     ratio_term = (1 + f * f) ** 2
     k0 = 6 * ratio_term / (7 * ratio_term + 20 * f * f)
     kh = 9 * ratio_term / (10 * ratio_term + 26 * f * f)
@@ -98,8 +128,6 @@ def values(outer, inner, nu):
     d0 = 1 / shear[:2]
     d1 = 2 * (1.5 / shear[2:] - d0)
     k = (1 + nu) / (d0 + nu * d1)
-    hom = _polynomial(mean, HOMOTHETIC.T)
-    log_hom = _polynomial(z[0], hom)
     j0 = jnp.pi / (2 * jnp.cosh(log_aspect)) * (1 - f**4)
     torsion = j0 * jnp.exp(logs[4] - log_hom)
     return k, torsion

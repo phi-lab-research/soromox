@@ -26,12 +26,6 @@ __all__ = [
 ]
 
 
-# Shared harmonic spaces and quadrature for JAX and native Warp.
-ELLIPSE_MODE_PAIRS = ellipse_reduction.MODE_PAIRS
-ELLIPSE_QUADRATURE = ellipse_reduction.QUADRATURE
-ELLIPSE_COSINES, ELLIPSE_SINES, ELLIPSE_WEIGHTS = ellipse_reduction.QUADRATURE_DATA
-
-
 class CrossSectionGeometry(IntEnum):
     """Supported cross-section boundary families."""
 
@@ -373,9 +367,7 @@ def solid_ellipse_shear_factors(outer: Array, poisson_ratio: Array) -> Array:
     )
 
 
-def _ellipse_boundary_modes(
-    outer, inner, boundary, orientation, torsion, *, fast=False
-):
+def _ellipse_boundary_modes(outer, inner, boundary, orientation, torsion):
     """Evaluate harmonic modes on one normalized elliptical boundary.
 
     Args:
@@ -385,20 +377,15 @@ def _ellipse_boundary_modes(
         orientation: Material-outward normal sign: +1 outside or -1 at the cavity.
         torsion: Whether to use imaginary even modes for torsion instead of real odd
             flexure modes.
-        fast: Use the four-mode trial space for nearly uniform thin walls.
 
     Returns:
         Tuple (x, y, nx, ny, h, dn). Coordinates and normal components multiplied by
         ds/dtheta have shape (nodes,). Mode values h and weighted normal derivatives
-        have shape (nodes, modes): (12, 4) for fast and (96, 16) for general evaluation.
+        have shape (nodes, modes), currently (96, 16).
         Here x/y denote transverse coordinates.
     """
-    pairs = ellipse_reduction.FAST_MODE_PAIRS if fast else ELLIPSE_MODE_PAIRS
-    quadrature = (
-        ellipse_reduction.FAST_QUADRATURE_DATA
-        if fast
-        else ellipse_reduction.QUADRATURE_DATA
-    )
+    pairs = ellipse_reduction.MODE_PAIRS
+    quadrature = ellipse_reduction.QUADRATURE_DATA
     cosine = jnp.asarray(quadrature[0], dtype=outer.dtype)
     sine = jnp.asarray(quadrature[1], dtype=outer.dtype)
     x, y = boundary[0] * cosine, boundary[1] * sine
@@ -431,7 +418,6 @@ def _ellipse_boundary_modes(
         (jnp.full_like(z, 2), p1, jnp.zeros_like(z), dp1),
         None,
         length=2 * pairs - 1,
-        unroll=fast,
     )
     polynomial = jnp.concatenate((p1[None], tail), axis=0)
     derivative = jnp.concatenate((dp1[None], dtail), axis=0)
@@ -461,9 +447,7 @@ def _ellipse_boundary_modes(
         following = current * step
         return following, following
 
-    _, tail = jax.lax.scan(
-        inverse_recurrence, first, None, length=pairs - 1, unroll=fast
-    )
+    _, tail = jax.lax.scan(inverse_recurrence, first, None, length=pairs - 1)
     inverse = jnp.concatenate((first[None], tail), axis=0).T
     dinverse = -powers * inverse / root[:, None]
     values = jnp.concatenate((polynomial, inverse), axis=-1)
@@ -473,46 +457,38 @@ def _ellipse_boundary_modes(
     else:
         h, gx, gy = values.real, derivatives.real, -derivatives.imag
     dn = gx * nx[:, None] + gy * ny[:, None]
-    if not fast:
-        basis = jnp.asarray(
-            ellipse_reduction.TORSION_BASIS
-            if torsion
-            else ellipse_reduction.SHEAR_BASIS,
-            dtype=outer.dtype,
-        )
-        h, dn = h @ basis, dn @ basis
+    basis = jnp.asarray(
+        ellipse_reduction.TORSION_BASIS if torsion else ellipse_reduction.SHEAR_BASIS,
+        dtype=outer.dtype,
+    )
+    h, dn = h @ basis, dn @ basis
     return x, y, nx, ny, h, dn
 
 
-def _ellipse_warping_integrals(outer, inner, torsion, *, fast=False):
+def _ellipse_warping_integrals(outer, inner, torsion):
     """Assemble and solve the normalized elliptical warping problem.
 
     Args:
         outer: Normalized outer semiaxes, shape (2,).
         inner: Strictly nested normalized cavity semiaxes, shape (2,).
         torsion: Select torsional warping when true or flexural warping when false.
-        fast: Select the small trial space instead of the reduced general space.
 
     Returns:
         For torsion, a scalar warping correction to the normalized polar moment. For
         shear, a size-two array of constant and Poisson-dependent coefficients of the
         warping moment.
     """
-    size = (
-        2 * ellipse_reduction.FAST_MODE_PAIRS
-        if fast
-        else ellipse_reduction.REDUCED_SIZE
-    )
+    size = ellipse_reduction.REDUCED_SIZE
     g = jnp.zeros((size, size), dtype=outer.dtype)
     rhs = jnp.zeros((size, 2), dtype=outer.dtype)
     moment = jnp.zeros(size, dtype=outer.dtype)
     weights = jnp.asarray(
-        ellipse_reduction.FAST_QUADRATURE_DATA[2] if fast else ELLIPSE_WEIGHTS,
+        ellipse_reduction.QUADRATURE_DATA[2],
         dtype=outer.dtype,
     )
     for boundary, orientation in ((outer, 1), (inner, -1)):
         x, y, nx, ny, h, dn = _ellipse_boundary_modes(
-            outer, inner, boundary, orientation, torsion, fast=fast
+            outer, inner, boundary, orientation, torsion
         )
         weighted = h.T * weights
         g = g + weighted @ dn
@@ -541,14 +517,13 @@ def _ellipse_warping_integrals(outer, inner, torsion, *, fast=False):
     return integrals.at[0].add(-jnp.pi * (a**5 * b - ai**5 * bi) / 24)
 
 
-def _hollow_ellipse_shear_areas(outer, inner, nu, *, fast=False):
+def _hollow_ellipse_shear_areas(outer, inner, nu):
     """Compute both effective shear areas for one hollow ellipse.
 
     Args:
         outer: Outer semiaxes along material y/z, shape (2,), in metres.
         inner: Positive, strictly nested cavity semiaxes in the same order, in metres.
         nu: Elastic Poisson ratio for Cowper reduction.
-        fast: Select the small trial space.
 
     Returns:
         Effective shear areas along y/z, shape (2,), in square metres.
@@ -559,8 +534,8 @@ def _hollow_ellipse_shear_areas(outer, inner, nu, *, fast=False):
     moments = jnp.pi / 4 * (outer**3 * outer[::-1] - inner**3 * inner[::-1])
     integrals = jnp.stack(
         (
-            _ellipse_warping_integrals(outer, inner, False, fast=fast),
-            _ellipse_warping_integrals(outer[::-1], inner[::-1], False, fast=fast),
+            _ellipse_warping_integrals(outer, inner, False),
+            _ellipse_warping_integrals(outer[::-1], inner[::-1], False),
         )
     ) @ jnp.array([1, nu])
     factors = (
@@ -572,13 +547,12 @@ def _hollow_ellipse_shear_areas(outer, inner, nu, *, fast=False):
     return length**2 * area * factors
 
 
-def _hollow_ellipse_torsion(outer, inner, *, fast=False):
+def _hollow_ellipse_torsion(outer, inner):
     """Compute Saint-Venant torsion for one hollow ellipse.
 
     Args:
         outer: Outer semiaxes along material y/z, shape (2,), in metres.
         inner: Positive, strictly nested cavity semiaxes in the same order, in metres.
-        fast: Select the small trial space.
 
     Returns:
         Scalar torsion constant in metres to the fourth power.
@@ -586,49 +560,65 @@ def _hollow_ellipse_torsion(outer, inner, *, fast=False):
     length = jnp.sqrt(outer[0] * outer[1])
     outer, inner = outer / length, inner / length
     polar = jnp.pi / 4 * jnp.sum(outer**3 * outer[::-1] - inner**3 * inner[::-1])
-    return length**4 * (
-        polar - _ellipse_warping_integrals(outer, inner, True, fast=fast)
-    )
+    return length**4 * (polar - _ellipse_warping_integrals(outer, inner, True))
 
 
-def _ellipse_fast_weight(outer, inner):
-    """Smoothly select the small trial space for mildly elliptical thin tubes.
+@jax.jit
+def hollow_ellipse_properties(outer: Array, inner: Array, nu: Array) -> Array:
+    """Evaluate both shear areas and torsion in a shared hollow-section calculation.
 
     Args:
         outer: Outer semiaxes with final dimension two.
-        inner: Strictly nested inner semiaxes with the same shape.
+        inner: Strictly nested inner semiaxes with the same axis order.
+        nu: Broadcastable elastic Poisson ratio.
 
     Returns:
-        Weight in [0, 1], with zero first derivative at both endpoints.
+        Effective shear areas and torsion constant, with final dimension three.
     """
+    outer = jnp.asarray(outer, dtype=float)
+    inner = jnp.asarray(inner, dtype=outer.dtype)
+    nu = jnp.asarray(nu, dtype=outer.dtype)
+    shape = jnp.broadcast_shapes(outer.shape[:-1], inner.shape[:-1], nu.shape)
+    o = jnp.broadcast_to(outer, (*shape, 2)).reshape(-1, 2)
+    i = jnp.broadcast_to(inner, (*shape, 2)).reshape(-1, 2)
+    n = jnp.broadcast_to(nu, shape).reshape(-1)
+    w = jax.vmap(ellipse_surrogate.weight)(o, i)
 
-    def ramp(x):
-        """Clamp a cubic transition with flat endpoint derivatives.
+    def table():
+        """Return the local spline properties in physical units."""
+        # Bound the CPU working set for the local coefficient gathers. Keep
+        # accelerator batches parallel across all sections.
+        factors, torsion = jax.lax.platform_dependent(
+            o,
+            i,
+            n,
+            cpu=lambda a, b, v: jax.lax.map(
+                lambda args: ellipse_surrogate.values(*args), (a, b, v), batch_size=8
+            ),
+            default=jax.vmap(ellipse_surrogate.values),
+        )
+        scale = jnp.prod(o, axis=1)
+        area = jnp.pi * (scale - jnp.prod(i, axis=1))
+        return jnp.concatenate(
+            (factors * area[:, None], (torsion * scale**2)[:, None]), axis=1
+        )
 
-        Args:
-            x: Unclamped transition coordinate.
+    def solve():
+        """Evaluate the harmonic fallback and blend at the spline domain boundary."""
+        shear = jax.vmap(_hollow_ellipse_shear_areas)(o, i, n)
+        torsion = jax.vmap(_hollow_ellipse_torsion)(o, i)
+        full = jnp.concatenate((shear, torsion[:, None]), axis=1)
 
-        Returns:
-            Cubic transition clamped to [0, 1].
-        """
-        x = jnp.clip(x, 0, 1)
-        return x * x * (3 - 2 * x)
+        def blend():
+            """Blend reciprocal shear areas and torsional stiffness smoothly."""
+            fast = table()
+            shear = 1 / (w[:, None] / fast[:, :2] + (1 - w[:, None]) / full[:, :2])
+            torsion = w * fast[:, 2] + (1 - w) * full[:, 2]
+            return jnp.concatenate((shear, torsion[:, None]), axis=1)
 
-    aspect = jnp.maximum(outer[..., 0] / outer[..., 1], outer[..., 1] / outer[..., 0])
-    cavity_aspect = jnp.maximum(
-        inner[..., 0] / inner[..., 1], inner[..., 1] / inner[..., 0]
-    )
-    fraction = inner / outer
-    contrast = (fraction[..., 0] - fraction[..., 1]) / (2 - jnp.sum(fraction, axis=-1))
-    ellipticity = (outer[..., 0] - outer[..., 1]) / jnp.sum(outer, axis=-1)
-    mismatch = jnp.abs(contrast - ellipticity)
-    return (
-        ramp((2 - aspect) / 0.2)
-        * ramp((2 - cavity_aspect) / 0.2)
-        * ramp((fraction[..., 0] - 0.85) / 0.05)
-        * ramp((fraction[..., 1] - 0.85) / 0.05)
-        * ramp((0.05 - mismatch) / 0.025)
-    )
+        return jax.lax.cond(jnp.all(w == 0), lambda: full, blend)
+
+    return jax.lax.cond(jnp.all(w == 1), table, solve).reshape(*shape, 3)
 
 
 @jax.jit
@@ -652,71 +642,7 @@ def elliptical_shear_areas(outer: Array, inner: Array | None, nu: Array) -> Arra
         return (jnp.pi * outer[..., 0] * outer[..., 1])[
             ..., None
         ] * solid_ellipse_shear_factors(outer, nu)
-    inner = jnp.asarray(inner, dtype=outer.dtype)
-    shape = jnp.broadcast_shapes(outer.shape[:-1], inner.shape[:-1], nu.shape)
-    o = jnp.broadcast_to(outer, (*shape, 2)).reshape(-1, 2)
-    i = jnp.broadcast_to(inner, (*shape, 2)).reshape(-1, 2)
-    n = jnp.broadcast_to(nu, shape).reshape(-1)
-    weight = _ellipse_fast_weight(o, i)[:, None]
-
-    def small(mask=False):
-        """Evaluate the small-space branch.
-
-        Args:
-            mask: Replace inactive entries by safe inputs before evaluating a mixed batch.
-
-        Returns:
-            Section properties evaluated in the small harmonic trial space.
-        """
-        a, b, v = o, i, n
-        if mask:
-            active = weight[:, 0] > 0
-            a = jnp.where(active[:, None], o, jnp.array([1.5, 1.0], dtype=o.dtype))
-            b = jnp.where(active[:, None], i, jnp.array([1.49, 0.99], dtype=i.dtype))
-            v = jnp.where(active, n, 0.3)
-        return jax.vmap(
-            lambda x, y, z: _hollow_ellipse_shear_areas(x, y, z, fast=True)
-        )(a, b, v)
-
-    def general():
-        """Evaluate the general section branch.
-
-        Returns:
-            Section properties using the general approximation and smooth transitions.
-        """
-        w = jax.vmap(ellipse_surrogate.weight)(o, i)[:, None]
-
-        def table():
-            """Evaluate the polynomial approximation.
-
-            Returns:
-                Properties from the fixed polynomial approximation.
-            """
-            factors, _ = jax.vmap(ellipse_surrogate.values)(o, i, n)
-            area = jnp.pi * (jnp.prod(o, axis=1) - jnp.prod(i, axis=1))
-            return factors * area[:, None]
-
-        def solve():
-            """Evaluate and blend the harmonic branch.
-
-            Returns:
-                Properties from the reduced harmonic solve, blended near the polynomial domain boundary.
-            """
-            full = jax.vmap(_hollow_ellipse_shear_areas)(o, i, n)
-            return jax.lax.cond(
-                jnp.all(w == 0),
-                lambda: full,
-                lambda: 1 / (w / table() + (1 - w) / full),
-            )
-
-        reduced = jax.lax.cond(jnp.all(w == 1), table, solve)
-        return jax.lax.cond(
-            jnp.all(weight == 0),
-            lambda: reduced,
-            lambda: 1 / (weight / small(mask=True) + (1 - weight) / reduced),
-        )
-
-    return jax.lax.cond(jnp.all(weight == 1), small, general).reshape(*shape, 2)
+    return hollow_ellipse_properties(outer, inner, nu)[..., :2]
 
 
 @jax.jit
@@ -740,61 +666,4 @@ def elliptical_torsion(outer: Array, inner: Array | None) -> Array:
             * outer[..., 1] ** 3
             / jnp.sum(outer**2, axis=-1)
         )
-    inner = jnp.asarray(inner, dtype=outer.dtype)
-    shape = jnp.broadcast_shapes(outer.shape[:-1], inner.shape[:-1])
-    o = jnp.broadcast_to(outer, (*shape, 2)).reshape(-1, 2)
-    i = jnp.broadcast_to(inner, (*shape, 2)).reshape(-1, 2)
-    weight = _ellipse_fast_weight(o, i)
-
-    def small(mask=False):
-        """Evaluate the small-space branch.
-
-        Args:
-            mask: Replace inactive entries by safe inputs before evaluating a mixed batch.
-
-        Returns:
-            Section properties evaluated in the small harmonic trial space.
-        """
-        a, b = o, i
-        if mask:
-            active = weight > 0
-            a = jnp.where(active[:, None], o, jnp.array([1.5, 1.0], dtype=o.dtype))
-            b = jnp.where(active[:, None], i, jnp.array([1.49, 0.99], dtype=i.dtype))
-        return jax.vmap(lambda x, y: _hollow_ellipse_torsion(x, y, fast=True))(a, b)
-
-    def general():
-        """Evaluate the general section branch.
-
-        Returns:
-            Section properties using the general approximation and smooth transitions.
-        """
-        w = jax.vmap(ellipse_surrogate.weight)(o, i)
-
-        def table():
-            """Evaluate the polynomial approximation.
-
-            Returns:
-                Properties from the fixed polynomial approximation.
-            """
-            _, torsion = jax.vmap(ellipse_surrogate.values)(o, i, jnp.zeros(len(o)))
-            return torsion * jnp.prod(o, axis=1) ** 2
-
-        def solve():
-            """Evaluate and blend the harmonic branch.
-
-            Returns:
-                Properties from the reduced harmonic solve, blended near the polynomial domain boundary.
-            """
-            full = jax.vmap(_hollow_ellipse_torsion)(o, i)
-            return jax.lax.cond(
-                jnp.all(w == 0), lambda: full, lambda: w * table() + (1 - w) * full
-            )
-
-        reduced = jax.lax.cond(jnp.all(w == 1), table, solve)
-        return jax.lax.cond(
-            jnp.all(weight == 0),
-            lambda: reduced,
-            lambda: weight * small(mask=True) + (1 - weight) * reduced,
-        )
-
-    return jax.lax.cond(jnp.all(weight == 1), small, general).reshape(shape)
+    return hollow_ellipse_properties(outer, inner, jnp.asarray(0.0))[..., 2]

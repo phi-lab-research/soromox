@@ -1,11 +1,13 @@
 """Warp maps with fixed coefficients stored once in read-only memory.
 
 Native constexpr tables avoid copying coefficient matrices to every CUDA
-thread's local memory. Forward and reverse recurrences use bounded workspace.
+thread's local memory. Forward and reverse evaluations use bounded workspace.
 """
 
 import numpy as np
 import warp as wp
+
+from soromox.utils._spline import uniform_cubic_basis
 
 
 def _coefficient_matrix(coefficients: np.ndarray) -> np.ndarray:
@@ -24,79 +26,6 @@ def _coefficient_matrix(coefficients: np.ndarray) -> np.ndarray:
     if result.ndim != 2 or 0 in result.shape or not np.isfinite(result).all():
         raise ValueError("Coefficients must be a finite, nonempty matrix")
     return result
-
-
-def chebyshev_function(coefficients: np.ndarray) -> wp.Function:
-    """Build Clenshaw evaluation with an analytic scalar-input adjoint.
-
-    Args:
-        coefficients: Finite matrix (degree + 1, outputs) of Chebyshev coefficients.
-
-    Returns:
-        FP64 Warp function mapping one scalar to an output vector.
-    """
-    coefficients = _coefficient_matrix(coefficients)
-    degree, size = coefficients.shape
-    Vector = wp.types.vector(length=size, dtype=wp.float64)
-
-    literals = ",".join(format(float(x), ".17g") for x in coefficients.ravel())
-    declaration = f"static constexpr double c[{degree * size}] = {{{literals}}};"
-    snippet = (
-        declaration
-        + f"""
-        wp::vec_t<{size}, wp::float64> result;
-#if defined(__CUDA_ARCH__)
-        for (int j=0; j<{size}; ++j) {{
-            double previous=0.0, current=0.0;
-            for (int k={degree - 1}; k>0; --k) {{
-                const double next=2.0*z*current-previous+c[k*{size}+j];
-                previous=current; current=next;
-            }}
-            result[j]=z*current-previous+c[j];
-        }}
-#else
-        // Contiguous coefficient rows permit SIMD across the output series.
-        double previous[{size}]={{}}, current[{size}]={{}};
-        for (int k={degree - 1}; k>0; --k) {{
-            for (int j=0; j<{size}; ++j) {{
-                const double next=2.0*z*current[j]-previous[j]+c[k*{size}+j];
-                previous[j]=current[j]; current[j]=next;
-            }}
-        }}
-        for (int j=0; j<{size}; ++j)
-            result[j]=z*current[j]-previous[j]+c[j];
-#endif
-        return result;
-    """
-    )
-    adjoint = (
-        declaration
-        + f"""
-        for (int j=0; j<{size}; ++j) {{
-            double previous=0.0, current=0.0, dp=0.0, dc=0.0;
-            for (int k={degree - 1}; k>0; --k) {{
-                const double next=2.0*z*current-previous+c[k*{size}+j];
-                const double dn=2.0*current+2.0*z*dc-dp;
-                previous=current; current=next; dp=dc; dc=dn;
-            }}
-            adj_z+=adj_ret[j]*(current+z*dc-dp);
-        }}
-    """
-    )
-
-    @wp.func_native(snippet, adj_snippet=adjoint)
-    def polynomial(z: wp.float64) -> Vector:
-        """Evaluate fixed Chebyshev coefficients in read-only device memory.
-
-        Args:
-            z: Scalar polynomial coordinate.
-
-        Returns:
-            Vector of polynomial values.
-        """
-        ...
-
-    return polynomial
 
 
 def linear_function(coefficients: np.ndarray) -> wp.Function:
@@ -146,3 +75,102 @@ def linear_function(coefficients: np.ndarray) -> wp.Function:
         ...
 
     return linear
+
+
+def cubic_spline_function(coefficients: np.ndarray, knots: np.ndarray) -> wp.Function:
+    """Build a local three-dimensional cubic spline with analytic derivatives.
+
+    Args:
+        coefficients: Finite tensor of shape (n,n,n,outputs).
+        knots: Nondecreasing not-a-knot spline knots for a uniform grid on [-1,1].
+
+    Returns:
+        Differentiable Warp map from three coordinates to the output vector.
+
+    Raises:
+        ValueError: If coefficient or knot dimensions are inconsistent.
+    """
+    c = np.array(coefficients, dtype=np.float64, copy=True)
+    k = np.array(knots, dtype=np.float64, copy=True)
+    if c.ndim != 4 or len(set(c.shape[:3])) != 1 or c.shape[0] < 4 or c.shape[3] < 1:
+        raise ValueError("Coefficients must have shape (n,n,n,outputs), with n >= 4")
+    n, size = c.shape[0], c.shape[3]
+    expected = np.r_[np.full(4, -1.0), np.linspace(-1.0, 1.0, n)[2:-2], np.full(4, 1.0)]
+    if (
+        not np.isfinite(c).all()
+        or k.shape != expected.shape
+        or not np.allclose(k, expected, rtol=0, atol=1e-14)
+    ):
+        raise ValueError(
+            "Expected finite coefficients and uniform not-a-knot knots on [-1,1]"
+        )
+    Vector = wp.types.vector(length=size, dtype=wp.float64)
+    literals = ",".join(format(float(x), ".17g") for x in c.ravel())
+    declaration = f"static constexpr double c[{c.size}]={{{literals}}};"
+    starts, polynomial = uniform_cubic_basis(n)
+    polynomial_literals = ",".join(format(float(x), ".17g") for x in polynomial.ravel())
+    start_literals = ",".join(str(int(x)) for x in starts)
+    declaration += f"static constexpr double basis[{polynomial.size}]={{{polynomial_literals}}}; static constexpr int offsets[{n - 1}]={{{start_literals}}};"
+    basis = f"""
+        int starts[3];
+        double weights[3][4], derivatives[3][4];
+        for (int axis=0; axis<3; ++axis) {{
+            double coordinate=(z[axis]+1.0)*{(n - 1) / 2:.17g};
+            int cell=static_cast<int>(floor(coordinate));
+            cell=cell<0?0:(cell>{n - 2}?{n - 2}:cell);
+            double t=coordinate-cell;
+            starts[axis]=offsets[cell];
+            for (int r=0; r<4; ++r) {{
+                const int b=cell*16+r;
+                weights[axis][r]=((basis[b+12]*t+basis[b+8])*t+basis[b+4])*t+basis[b];
+                derivatives[axis][r]=((3.0*basis[b+12]*t+2.0*basis[b+8])*t+basis[b+4])*{(n - 1) / 2:.17g};
+            }}
+        }}
+    """
+    loops = f"""
+        for (int i=0; i<4; ++i)
+            for (int j=0; j<4; ++j)
+                for (int k=0; k<4; ++k) {{
+                    const int index=(((starts[0]+i)*{n}+starts[1]+j)*{n}+starts[2]+k)*{size};
+    """
+    forward = (
+        declaration
+        + basis
+        + f"wp::vec_t<{size}, wp::float64> result(0.0);"
+        + loops
+        + f"""
+                    double w=weights[0][i]*weights[1][j]*weights[2][k];
+                    for (int output=0; output<{size}; ++output)
+                        result[output]+=w*c[index+output];
+                }}
+        return result;
+    """
+    )
+    backward = (
+        declaration
+        + basis
+        + loops
+        + f"""
+                    double pullback=0.0;
+                    for (int output=0; output<{size}; ++output)
+                        pullback+=adj_ret[output]*c[index+output];
+                    adj_z[0]+=pullback*derivatives[0][i]*weights[1][j]*weights[2][k];
+                    adj_z[1]+=pullback*weights[0][i]*derivatives[1][j]*weights[2][k];
+                    adj_z[2]+=pullback*weights[0][i]*weights[1][j]*derivatives[2][k];
+                }}
+    """
+    )
+
+    @wp.func_native(forward, adj_snippet=backward)
+    def spline(z: wp.vec3d) -> Vector:
+        """Evaluate the local spline from read-only coefficients.
+
+        Args:
+            z: Three coordinates within [-1,1].
+
+        Returns:
+            Interpolated output vector.
+        """
+        ...
+
+    return spline

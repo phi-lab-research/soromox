@@ -13,6 +13,7 @@ from .cross_sections import (
     CrossSectionGeometry,
     elliptical_shear_areas,
     elliptical_torsion,
+    hollow_ellipse_properties,
     section_properties,
 )
 
@@ -103,8 +104,8 @@ class TransverseShearRodModel(Enum):
     a cut, $Q$ its first area moment, and $I$ the bending moment of area
     for the chosen shear direction. The solid limit is $5A/6$.
 
-    Ellipses use the closed-form Cowper solid result and a harmonic section
-    solve for concentric cavities. Both cavity axes shrinking to zero recover
+    Ellipses use the closed-form Cowper solid result and a spline fit
+    to harmonic section solutions for concentric cavities. Both cavity axes shrinking to zero recover
     the solid result; equal outer and inner axis pairs recover the circular
     formula above. The numerical solve uses fixed boundary quadrature and
     finite harmonic order; nearly touching or highly eccentric cavities can
@@ -235,7 +236,7 @@ class RodConstitutiveLaw:
         torsion: Polar area moment for solid sections, or free-warping
             Saint-Venant torsion using Marshall for rectangles and exact
             constants for circular/annular and solid elliptical sections.
-            Hollow ellipses use a harmonic section solve.
+            Hollow ellipses approximate harmonic section solutions.
 
     Axial and bending stiffness always use EA, EIy and EIz. Rotational mass
     inertia always uses area moments, independently of these choices. The
@@ -308,6 +309,19 @@ class RodConstitutiveLaw:
         """
         self.validate_geometry(geometry, inner is not None)
         _, iy, iz, area = section_properties(geometry, outer, inner)
+        if (
+            geometry == CrossSectionGeometry.ELLIPTICAL
+            and inner is not None
+            and shear_factors_override is None
+        ):
+            self.validate_poisson_ratio(geometry, jnp.asarray(poisson_ratio))
+            values = hollow_ellipse_properties(outer, inner, poisson_ratio)
+            return RodCrossSectionProperties(
+                area,
+                jnp.stack((iy, iz), axis=-1),
+                _validate_elliptical_property(values[..., 2], "torsion constant"),
+                _validate_elliptical_property(values[..., :2], "shear areas"),
+            )
         if shear_factors_override is None:
             shear = self.shear_areas(
                 geometry, outer, inner, poisson_ratio=poisson_ratio

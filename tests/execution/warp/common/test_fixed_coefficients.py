@@ -1,5 +1,5 @@
 # ruff: noqa: E402
-"""Values and native adjoints for fixed polynomial and linear maps."""
+"""Values and native adjoints for fixed spline and linear maps."""
 
 import os
 
@@ -8,27 +8,23 @@ import pytest
 
 wp = pytest.importorskip("warp")
 from soromox.execution.warp.common.fixed_coefficients import (
-    chebyshev_function,
+    cubic_spline_function,
     linear_function,
 )
 
-COEFFICIENTS = np.array([[0.5, -0.3], [0.2, 0.6], [-0.7, 0.4], [0.8, 0.2], [0.3, -0.1]])
 MATRIX = np.array([[0.3, 0.2], [-0.5, 0.7], [0.9, -0.4]])
-polynomial = chebyshev_function(COEFFICIENTS)
 linear = linear_function(MATRIX)
 second_linear = linear_function(-2 * MATRIX)
 
 
 @wp.kernel
 def _evaluate(
-    z: wp.array(dtype=wp.float64),
     x: wp.array(dtype=wp.vec3d),
     out: wp.array(dtype=wp.float64),
 ):
     """Evaluate a weighted scalar objective for both fixed maps.
 
     Args:
-        z: Scalar polynomial coordinates.
         x: Linear-map input vectors.
         out: Scalar objective output for each sample.
 
@@ -36,9 +32,8 @@ def _evaluate(
         None. Writes the objective into out.
     """
     i = wp.tid()
-    p = polynomial(z[i])
     a, b = linear(x[i]), second_linear(x[i])
-    out[i] = p[0] + wp.float64(2.0) * p[1] + a[0] + a[1] + b[0]
+    out[i] = a[0] + a[1] + b[0]
 
 
 def test_fixed_maps_and_adjoints():
@@ -48,26 +43,14 @@ def test_fixed_maps_and_adjoints():
         None. Both native maps and all input derivatives must agree.
     """
     device = "cuda:0" if os.environ.get("SOROMOX_TEST_CUDA") == "1" else "cpu"
-    coordinates = np.array([-1.0, -0.4, 0.0, 0.3, 1.0])
     inputs = np.arange(15, dtype=float).reshape(5, 3) / 7
-    z = wp.array(coordinates, dtype=wp.float64, device=device, requires_grad=True)
     x = wp.array(inputs, dtype=wp.vec3d, device=device, requires_grad=True)
     out = wp.empty(5, dtype=wp.float64, device=device, requires_grad=True)
     with wp.Tape() as tape:
-        wp.launch(_evaluate, dim=5, inputs=[z, x, out], device=device)
+        wp.launch(_evaluate, dim=5, inputs=[x, out], device=device)
     tape.backward(grads={out: wp.ones(5, dtype=wp.float64, device=device)})
-    weights = np.array([1.0, 2.0])
-    expected = np.polynomial.chebyshev.chebval(
-        coordinates, COEFFICIENTS
-    ).T @ weights + inputs @ (MATRIX[:, 1] - MATRIX[:, 0])
-    dz = (
-        np.polynomial.chebyshev.chebval(
-            coordinates, np.polynomial.chebyshev.chebder(COEFFICIENTS)
-        ).T
-        @ weights
-    )
+    expected = inputs @ (MATRIX[:, 1] - MATRIX[:, 0])
     np.testing.assert_allclose(out.numpy(), expected, rtol=1e-13, atol=1e-14)
-    np.testing.assert_allclose(z.grad.numpy(), dz, rtol=1e-13, atol=1e-14)
     np.testing.assert_allclose(
         x.grad.numpy(),
         np.broadcast_to(MATRIX[:, 1] - MATRIX[:, 0], (5, 3)),
@@ -86,8 +69,54 @@ def test_fixed_maps_reject_invalid_coefficients(coefficients):
         coefficients: Malformed, empty, or nonfinite coefficient data.
 
     Returns:
-        None. Both factories must reject the data.
+        None. The linear map must reject the data.
     """
-    for factory in [chebyshev_function, linear_function]:
-        with pytest.raises(ValueError, match="finite, nonempty matrix"):
-            factory(coefficients)
+    with pytest.raises(ValueError, match="finite, nonempty matrix"):
+        linear_function(coefficients)
+
+
+def test_cubic_spline_values_and_adjoints():
+    """Check the native local spline against a known cubic and its gradient."""
+    from scipy.interpolate import make_interp_spline
+
+    grid = np.linspace(-1.0, 1.0, 7)
+    x, y, z = np.meshgrid(grid, grid, grid, indexing="ij")
+    coefficients = (x**3 + x * y + y * z**2)[..., None]
+    for axis in range(3):
+        fit = make_interp_spline(grid, coefficients, axis=axis)
+        coefficients = np.moveaxis(fit.c, 0, axis)
+    spline = cubic_spline_function(coefficients, fit.t)
+
+    @wp.kernel
+    def evaluate(x: wp.array(dtype=wp.vec3d), out: wp.array(dtype=wp.float64)):
+        """Evaluate the scalar cubic at each input coordinate.
+
+        Args:
+            x: Three-dimensional input points.
+            out: Scalar objective for each point.
+
+        Returns:
+            None. Writes the values to out.
+        """
+        i = wp.tid()
+        out[i] = spline(x[i])[0]
+
+    device = "cuda:0" if os.environ.get("SOROMOX_TEST_CUDA") == "1" else "cpu"
+    # Include both domain ends, every knot, and points on either side of knots.
+    coordinate = np.r_[grid, grid[1:-1] - 1e-8, grid[1:-1] + 1e-8, [-0.83, 0.17, 0.86]]
+    points = np.stack([coordinate, coordinate[::-1], coordinate * 0.7], axis=1)
+    inputs = wp.array(points, dtype=wp.vec3d, device=device, requires_grad=True)
+    out = wp.empty(len(points), dtype=wp.float64, device=device, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(evaluate, dim=len(points), inputs=[inputs, out], device=device)
+    tape.backward(grads={out: wp.ones(len(points), dtype=wp.float64, device=device)})
+    x, y, z = points.T
+    np.testing.assert_allclose(
+        out.numpy(), x**3 + x * y + y * z**2, rtol=2e-12, atol=2e-12
+    )
+    np.testing.assert_allclose(
+        inputs.grad.numpy(),
+        np.stack([3 * x * x + y, x + z * z, 2 * y * z], axis=1),
+        rtol=2e-12,
+        atol=2e-12,
+    )

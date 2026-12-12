@@ -13,8 +13,6 @@ import numpy as np
 MODE_PAIRS = 64
 REDUCED_SIZE = 16
 QUADRATURE = 96
-FAST_MODE_PAIRS = 2
-FAST_QUADRATURE = 12
 
 with (
     files(__package__).joinpath("_ellipse_reduction.npz").open("rb") as _stream,
@@ -41,4 +39,3 @@ def boundary_quadrature(count: int) -> tuple[tuple, tuple, tuple]:
 
 
 QUADRATURE_DATA = boundary_quadrature(QUADRATURE)
-FAST_QUADRATURE_DATA = boundary_quadrature(FAST_QUADRATURE)

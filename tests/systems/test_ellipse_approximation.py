@@ -181,3 +181,28 @@ def test_mixed_ellipse_batch_derivatives():
             2 * step
         )
     np.testing.assert_allclose(gradient, numerical, rtol=3e-5, atol=3e-7)
+
+
+def test_spline_limit_restrictions():
+    """Compare precomputed limit corrections with full cubic spline evaluation.
+
+    Returns:
+        None. Both restrictions must agree at knots, endpoints and interior points.
+    """
+    from scipy.interpolate import NdBSpline
+
+    from soromox.systems.components import _ellipse_surrogate as spline
+
+    knots = spline.KNOTS
+    reference = NdBSpline((knots,) * 3, spline.COEFFICIENTS, (3, 3, 3))
+    mean = np.r_[knots[3:-3], np.linspace(-0.997, 0.997, 53)]
+    aspect = np.linspace(1.0, -1.0, len(mean))
+    points = np.column_stack((aspect, mean, mean))
+    circle = points.copy()
+    circle[:, 0] = 0.0
+    logs, shear, torsion = jax.vmap(spline._evaluate)(
+        jnp.array(points), jnp.array(mean)
+    )
+    np.testing.assert_allclose(logs, reference(points), rtol=2e-13, atol=2e-14)
+    np.testing.assert_allclose(shear, reference(circle)[:, :4], rtol=2e-13, atol=2e-14)
+    np.testing.assert_allclose(torsion, reference(points)[:, 4], rtol=2e-13, atol=2e-14)

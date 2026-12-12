@@ -209,7 +209,7 @@ differ from \(J\).
 | `TransverseShearRodModel.UNIFORM` (default) | Solid sections use shear stiffness \(GA\). |
 | `TransverseShearRodModel.EFFECTIVE_AREA` | Solid and hollow circles and ellipses use material-dependent Cowper shear. Solid and hollow rectangles use Jourawski shear-energy matching. |
 | `TorsionRodModel.POLAR_MOMENT` (default) | Solid sections use torsional stiffness \(G(I_y+I_z)\). |
-| `TorsionRodModel.SAINT_VENANT` | Solid and hollow rectangles use Marshall’s approximation. Circles, annuli, and solid ellipses use exact torsion formulas. Hollow ellipses use a harmonic section solve. |
+| `TorsionRodModel.SAINT_VENANT` | Solid and hollow rectangles use Marshall’s approximation. Circles, annuli, and solid ellipses use exact torsion formulas. Hollow ellipses approximate harmonic section solutions. |
 
 For solid circular and rectangular links, consider `EFFECTIVE_AREA` when
 transverse shear contributes appreciably to deformation, especially for short,
@@ -250,11 +250,13 @@ every wall thickness. Marshall approaches Bredt for thin walls. At the solid-squ
 limit, its extension is about 3.74% above the exact solution.
 
 The elliptical model approximates harmonic section solutions. Runtime evaluation
-uses fixed Chebyshev coefficients for outer aspect ratios up to 5 and independent
-cavity fractions from 0.01 to 0.99, and a four-mode solve for nearly uniform thin
-walls. Smooth transitions connect these to a 16-coordinate harmonic solve
-outside the interpolation domain. Analytical corrections preserve circular
-shear and homothetic torsion; vanishing cavities recover the solid formulas.
+uses one local cubic spline for outer aspect ratios up to 5 and independent
+cavity fractions from 0.01 to 0.99. Smooth transitions connect this to a
+harmonic solve with 16 coordinates outside the interpolation domain.
+Analytical corrections preserve circular shear and torsion for geometrically
+similar inner and outer ellipses. Shrinking both cavity axes recovers the solid
+formulas. JAX evaluates the harmonic solve for the whole batch if any section
+requires it. Warp makes this choice per section.
 The coefficient generators are in `tools/generate_ellipse_*.py`. The harmonic
 reference itself has finite resolution, with reduced accuracy for highly
 eccentric, nearly touching cavities. Saint-Venant torsion assumes free warping

@@ -1,12 +1,13 @@
-"""Generate the fixed polynomial approximation of the hollow-ellipse solver.
+"""Generate a local cubic spline approximation of hollow-ellipse section solutions.
 
 The reference uses 64+64 harmonic modes and 256 boundary nodes per quadrant.
 A 33x33x33 Chebyshev grid spans log(a/b) in +-log(5.2) and each cavity
-log-odds in +-log(199), corresponding to fractions 0.005..0.995. The stored
-quantities are logs of both shear factors at nu=0 and 0.5 and of J/(a*b)^2.
-Two SVDs factor the coefficient tensor with ranks 20 and 32. Its circular
-and homothetic restrictions permit exact analytical corrections at runtime.
+log-odds in +-log(199), corresponding to fractions 0.005..0.995. Spectral
+compression suppresses small reference-solve fluctuations before resampling
+to a 25x25x25 uniform grid and constructing a not-a-knot cubic spline.
 
+The five outputs are logs of both shear factors at nu=0 and 0.5 and of
+J/(a*b)^2. Runtime restrictions provide exact circular and homothetic limits.
 Run with single-thread BLAS; --workers controls independent reference solves.
 Only functional coefficients are written, without validation or timing data.
 """
@@ -18,6 +19,7 @@ from pathlib import Path
 import numpy as np
 from generate_ellipse_reduction import _system
 from scipy.fft import dctn
+from scipy.interpolate import make_interp_spline
 from scipy.linalg import svd
 from scipy.special import expit
 
@@ -62,13 +64,13 @@ def _reference(parameters):
 
 
 def _factor(coefficients):
-    """Factor the polynomial tensor and calculate its exact restrictions.
+    """Compress the polynomial tensor and enforce axis-exchange symmetry.
 
     Args:
         coefficients: Chebyshev coefficients with shape (33,33,33,5).
 
     Returns:
-        First, middle, last factors and circular/homothetic restrictions.
+        Symmetric coefficient tensor after rank-20/32 spectral compression.
     """
     n = ORDER
     u, s, v = svd(coefficients.reshape(n, -1), full_matrices=False)
@@ -84,15 +86,28 @@ def _factor(coefficients):
         + (-1.0) ** np.arange(n)[:, None, None, None]
         * c.transpose(0, 2, 1, 3)[:, :, :, [1, 0, 3, 2, 4]]
     )
-    diagonal = np.zeros((n, 2 * n - 1, 5))
-    for j in range(n):
-        for k in range(n):
-            diagonal[:, j + k] += 0.5 * c[:, j, k]
-            diagonal[:, abs(j - k)] += 0.5 * c[:, j, k]
-    circle = np.einsum(
-        "i,ijp->jp", np.polynomial.chebyshev.chebvander(0.0, n - 1)[0], diagonal
-    )[:, :4]
-    return first, middle, last, circle, diagonal[:, :, 4]
+    return c
+
+
+def _local_spline(coefficients, size=25):
+    """Resample a spectral tensor into local cubic spline coefficients.
+
+    Args:
+        coefficients: Symmetric spectral tensor with shape (33,33,33,5).
+        size: Number of uniform sample nodes per coordinate.
+
+    Returns:
+        Tensor cubic coefficients and their common knot vector.
+    """
+    nodes = np.linspace(-1.0, 1.0, size)
+    basis = np.polynomial.chebyshev.chebvander(nodes, ORDER - 1)
+    samples = np.einsum("ai,ijkp->ajkp", basis, coefficients, optimize=True)
+    samples = np.einsum("bj,ajkp->abkp", basis, samples, optimize=True)
+    samples = np.einsum("ck,abkp->abcp", basis, samples, optimize=True)
+    for axis in range(3):
+        fit = make_interp_spline(nodes, samples, k=3, axis=axis)
+        samples = np.moveaxis(fit.c, 0, axis)
+    return samples, fit.t
 
 
 def generate(destination, workers):
@@ -103,7 +118,7 @@ def generate(destination, workers):
         workers: Number of independent reference workers.
 
     Returns:
-        None. Writes only the five runtime coefficient arrays.
+        None. Writes only the runtime spline coefficients and knot vector.
     """
     n = ORDER
     nodes = np.cos(np.pi * np.arange(n) / (n - 1))
@@ -123,15 +138,8 @@ def generate(destination, workers):
         index = [slice(None)] * 4
         index[axis] = [0, -1]
         c[tuple(index)] *= 0.5
-    arrays = _factor(c)
-    np.savez(
-        destination,
-        **dict(
-            zip(
-                ["first", "middle", "last", "circle", "homothetic"], arrays, strict=True
-            )
-        ),
-    )
+    coefficients, knots = _local_spline(_factor(c))
+    np.savez_compressed(destination, coefficients=coefficients, knots=knots)
 
 
 if __name__ == "__main__":

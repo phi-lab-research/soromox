@@ -45,13 +45,13 @@ def _ellipse_warping_function(pairs: int, quadrature: int, bases):
     Args:
         pairs: Number of regular and cavity harmonic modes before projection.
         quadrature: Gauss nodes per boundary quadrant.
-        bases: Shear/torsion reduction matrices, or None for the unreduced small space.
+        bases: Shear and torsion reduction matrices.
 
     Returns:
         Differentiable Warp function of normalized outer/inner axes, Poisson ratio,
         and a torsion selector. Its scalar result is a warping moment or energy.
     """
-    size = 2 * pairs if bases is None else bases[0].shape[1]
+    size = bases[0].shape[1]
     Vector = wp.types.vector(length=size, dtype=wp.float64)
     Matrix = wp.types.matrix(shape=(size, size), dtype=wp.float64)
     ModeData = wp.types.matrix(shape=(pairs, 3), dtype=wp.float64)
@@ -61,9 +61,8 @@ def _ellipse_warping_function(pairs: int, quadrature: int, bases):
     sines = wp.constant(QuadratureVector(*data[1]))
     weights = wp.constant(QuadratureVector(*data[2]))
     RawVector = wp.types.vector(length=2 * pairs, dtype=wp.float64)
-    if bases is not None:
-        shear_project = linear_function(bases[0])
-        torsion_project = linear_function(bases[1])
+    shear_project = linear_function(bases[0])
+    torsion_project = linear_function(bases[1])
 
     @wp.func
     def polynomial(z: wp.vec2d, ratio: wp.float64, scale: wp.float64, torsion: bool):
@@ -272,12 +271,9 @@ def _ellipse_warping_function(pairs: int, quadrature: int, bases):
             h[k + pairs] = hi
             dn[k] = dp
             dn[k + pairs] = di
-        if wp.static(bases is not None):
-            if torsion:
-                return x, y, nx, ny, torsion_project(h), torsion_project(dn)
-            return x, y, nx, ny, shear_project(h), shear_project(dn)
-        else:
-            return x, y, nx, ny, h, dn
+        if torsion:
+            return x, y, nx, ny, torsion_project(h), torsion_project(dn)
+        return x, y, nx, ny, shear_project(h), shear_project(dn)
 
     @wp.func
     def solve(g: Matrix, rhs: Vector):
@@ -397,57 +393,11 @@ def _ellipse_warping_function(pairs: int, quadrature: int, bases):
     return integral
 
 
-_fast_ellipse_integral = _ellipse_warping_function(
-    ellipse_reduction.FAST_MODE_PAIRS,
-    ellipse_reduction.FAST_QUADRATURE,
-    None,
-)
 _reduced_ellipse_integral = _ellipse_warping_function(
     ellipse_reduction.MODE_PAIRS,
     ellipse_reduction.QUADRATURE,
     (ellipse_reduction.SHEAR_BASIS, ellipse_reduction.TORSION_BASIS),
 )
-
-
-@wp.func
-def _ellipse_ramp(x: wp.float64):
-    """Return a cubic transition with flat endpoint derivatives.
-
-    Args:
-        x: Unclamped interpolation coordinate.
-
-    Returns:
-        Smooth transition from zero to one on [0, 1].
-    """
-    y = wp.clamp(x, wp.float64(0.0), wp.float64(1.0))
-    return y * y * (wp.float64(3.0) - wp.float64(2.0) * y)
-
-
-@wp.func
-def _ellipse_fast_weight(outer: wp.vec2d, inner: wp.vec2d):
-    """Select the small space for nearly uniform thin elliptical walls.
-
-    Args:
-        outer: Outer semiaxes in consistent length units.
-        inner: Nested cavity semiaxes in the same axis order.
-
-    Returns:
-        Smooth weight in [0, 1] with flat endpoint derivatives.
-    """
-    aspect = wp.max(outer[0] / outer[1], outer[1] / outer[0])
-    cavity_aspect = wp.max(inner[0] / inner[1], inner[1] / inner[0])
-    alpha, beta = inner[0] / outer[0], inner[1] / outer[1]
-    contrast = (alpha - beta) / (wp.float64(2.0) - alpha - beta)
-    ellipticity = (outer[0] - outer[1]) / (outer[0] + outer[1])
-    mismatch = wp.abs(contrast - ellipticity)
-    weight = (
-        _ellipse_ramp((wp.float64(2.0) - aspect) / wp.float64(0.2))
-        * _ellipse_ramp((wp.float64(2.0) - cavity_aspect) / wp.float64(0.2))
-        * _ellipse_ramp((alpha - wp.float64(0.85)) / wp.float64(0.05))
-        * _ellipse_ramp((beta - wp.float64(0.85)) / wp.float64(0.05))
-        * _ellipse_ramp((wp.float64(0.05) - mismatch) / wp.float64(0.025))
-    )
-    return weight
 
 
 @wp.func
@@ -479,9 +429,7 @@ def solid_ellipse_shear_factor(a: wp.float64, b: wp.float64, nu: wp.float64):
 
 
 @wp.func
-def _harmonic_ellipse_shear_area(
-    outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64, fast: bool
-):
+def _harmonic_ellipse_shear_area(outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64):
     """Compute one Cowper effective shear area for a hollow ellipse.
 
     Args:
@@ -489,18 +437,12 @@ def _harmonic_ellipse_shear_area(
         inner: Positive, strictly nested cavity semiaxes in the same order, in metres.
         nu: Elastic Poisson ratio.
 
-        fast: Select the small trial space instead of the general reduced space.
-
     Returns:
         Effective shear area in square metres for the first transverse axis.
     """
     length = wp.sqrt(outer[0] * outer[1])
     o, i = outer / length, inner / length
-    fw = wp.float64(0.0)
-    if fast:
-        fw = _fast_ellipse_integral(o, i, nu, False)
-    else:
-        fw = _reduced_ellipse_integral(o, i, nu, False)
+    fw = _reduced_ellipse_integral(o, i, nu, False)
     area = _PI * (o[0] * o[1] - i[0] * i[1])
     ix = _PI / wp.float64(4.0) * (o[0] * o[0] * o[0] * o[1] - i[0] * i[0] * i[0] * i[1])
     iy = _PI / wp.float64(4.0) * (o[1] * o[1] * o[1] * o[0] - i[1] * i[1] * i[1] * i[0])
@@ -515,25 +457,19 @@ def _harmonic_ellipse_shear_area(
 
 
 @wp.func
-def _harmonic_ellipse_torsion(outer: wp.vec2d, inner: wp.vec2d, fast: bool):
+def _harmonic_ellipse_torsion(outer: wp.vec2d, inner: wp.vec2d):
     """Compute Saint-Venant torsion for a hollow ellipse.
 
     Args:
         outer: Outer semiaxes along material y/z, in metres.
         inner: Positive, strictly nested cavity semiaxes in the same order, in metres.
 
-        fast: Select the small trial space instead of the general reduced space.
-
     Returns:
         Scalar torsion constant in metres to the fourth power.
     """
     length = wp.sqrt(outer[0] * outer[1])
     o, i = outer / length, inner / length
-    correction = wp.float64(0.0)
-    if fast:
-        correction = _fast_ellipse_integral(o, i, wp.float64(0.0), True)
-    else:
-        correction = _reduced_ellipse_integral(o, i, wp.float64(0.0), True)
+    correction = _reduced_ellipse_integral(o, i, wp.float64(0.0), True)
     polar = (
         _PI
         / wp.float64(4.0)
@@ -580,26 +516,23 @@ def _section_properties(geometry: int, outer: wp.vec2d, inner: wp.vec2d) -> wp.v
 
 
 @wp.func
-def _harmonic_ellipse_properties(
-    outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64, fast: bool
-):
+def _harmonic_ellipse_properties(outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64):
     """Return shear areas and torsion from one harmonic trial space.
 
     Args:
         outer: Outer ellipse semiaxes in consistent length units.
         inner: Nested cavity semiaxes in the same axis order and units.
         nu: Poisson ratio for the Cowper shear reduction.
-        fast: Select the small harmonic trial space.
 
     Returns:
         Vector of two shear areas [length squared] and torsion [length to the fourth power].
     """
     return wp.vec3d(
-        _harmonic_ellipse_shear_area(outer, inner, nu, fast),
+        _harmonic_ellipse_shear_area(outer, inner, nu),
         _harmonic_ellipse_shear_area(
-            wp.vec2d(outer[1], outer[0]), wp.vec2d(inner[1], inner[0]), nu, fast
+            wp.vec2d(outer[1], outer[0]), wp.vec2d(inner[1], inner[0]), nu
         ),
-        _harmonic_ellipse_torsion(outer, inner, fast),
+        _harmonic_ellipse_torsion(outer, inner),
     )
 
 
@@ -635,9 +568,6 @@ def hollow_ellipse_properties(outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64):
     Returns:
         Vector of two effective shear areas and the torsion constant.
     """
-    fast = _ellipse_fast_weight(outer, inner)
-    if fast == wp.float64(1.0):
-        return _harmonic_ellipse_properties(outer, inner, nu, True)
     weight = ellipse_surrogate.weight(outer, inner)
     general = wp.vec3d(wp.float64(0.0))
     if weight > wp.float64(0.0):
@@ -646,15 +576,11 @@ def hollow_ellipse_properties(outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64):
         area = _PI * (scale - inner[0] * inner[1])
         general = wp.vec3d(area * v[0], area * v[1], scale * scale * v[2])
     if weight < wp.float64(1.0):
-        full = _harmonic_ellipse_properties(outer, inner, nu, False)
+        full = _harmonic_ellipse_properties(outer, inner, nu)
         if weight == wp.float64(0.0):
             general = full
         else:
             general = _blend_ellipse(general, full, weight)
-    if fast > wp.float64(0.0):
-        return _blend_ellipse(
-            _harmonic_ellipse_properties(outer, inner, nu, True), general, fast
-        )
     return general
 
 
