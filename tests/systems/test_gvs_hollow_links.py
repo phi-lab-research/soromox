@@ -22,6 +22,7 @@ from soromox.systems import (
     LinkSpec,
     PlanarPCS,
     RodConstitutiveLaw,
+    SigmoidStrainParameterization,
     TorsionRodModel,
     TransverseShearRodModel,
 )
@@ -626,3 +627,94 @@ def test_explicit_ellipse_updates_and_inner_axis_derivatives():
     )
     with pytest.raises(ValueError, match="strictly inside"):
         robot.update_link_params(cross_section_coefficients=coeff.at[0, 2].set(0.031))
+
+
+def _shear_model(*links):
+    """Use unequal quadrature orders to exercise padding in material integration."""
+    return GVS.from_segments(
+        [
+            GVSSegment(
+                joint=JointSpec.fixed(),
+                link=link,
+                strain_parameterization=SigmoidStrainParameterization(
+                    components=("sigma_y",)
+                ),
+                num_gauss_points=5 + i,
+            )
+            for i, link in enumerate(links)
+        ],
+        backend="jax",
+    )
+
+
+def test_material_quadrature_reuses_sections_across_configurations(monkeypatch):
+    """State evaluation must reuse the prepared physical matrices."""
+    from soromox.systems.gvs import _constitutive, _material
+
+    robot = _shear_model(
+        *(
+            link_spec(kind, tapered=True)
+            for kind in ("circular", "rectangular", "elliptical")
+        )
+    )
+    for i, segment in enumerate(robot.params.segments):
+        layout = robot.structure.segments[i]
+        n = layout.num_gauss_points
+        points = robot.integration_points[i, 1 : n + 1]
+        expected = _material.sectional_operators(segment.link, layout.link, points)
+        for actual, ref in zip(
+            (robot.sectional_elastic[i], robot.sectional_viscous[i]),
+            expected,
+            strict=True,
+        ):
+            assert_allclose(actual[:n], ref, rtol=1e-11, atol=1e-13)
+            assert_allclose(actual[n:], 0.0)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("State evaluation recomputed sectional properties")
+
+    monkeypatch.setattr(_material, "sectional_material_operators", forbidden)
+
+    def response(q, kind):
+        return _constitutive._material_response_jax(robot, q, kind=kind)
+
+    for center in (0.25, 0.6):
+        q = jnp.tile(jnp.array([0.1, 4.0, center]), 3)
+        v = q * 0.01
+        force = response(q, "force")
+        damping = response(q, "damping")
+        assert_allclose(force, jax.grad(lambda x: response(x, "energy"))(q), rtol=1e-11)
+        dq, dv = _constitutive.force_jacobians(robot, q, v)
+        assert_allclose(dv, damping, atol=1e-12)
+        expected = jax.jacfwd(
+            lambda x, v=v: _constitutive._material_response_jax(
+                robot, x, kind="passive", qd=v
+            )
+        )(q)
+        assert_allclose(dq, expected, rtol=1e-11, atol=1e-12)
+
+
+def test_material_quadrature_tracks_geometry_and_material_gradients():
+    """Updating a cavity and modulus refreshes the force and its derivatives."""
+    robot = _shear_model(explicit_ellipse(tapered=True))
+    link = robot.params.segments[0].link
+    q = jnp.array([0.1, 4.0, 0.4])
+
+    def force(scales):
+        coeff = link.cross_section_coefficients.at[-1].multiply(scales[0])
+        material = link.material.replace(
+            young_modulus=link.material.young_modulus * scales[1]
+        )
+        updated = robot.update_link_params(
+            cross_section_coefficients=[coeff], material=[material]
+        )
+        return updated._elastic_force(q)[0]
+
+    x = jnp.ones(2)
+    assert_allclose(force(x), robot._elastic_force(q)[0], rtol=1e-12)
+    derivative = jax.jit(jax.grad(force))(x)
+    for i, direction in enumerate(jnp.eye(2)):
+        h = 1e-5
+        finite = (force(x + h * direction) - force(x - h * direction)) / (2 * h)
+        assert abs(finite) > 1e-7
+        assert_allclose(derivative[i], finite, rtol=1e-6, atol=1e-10)

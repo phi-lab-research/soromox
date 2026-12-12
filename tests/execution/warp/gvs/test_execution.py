@@ -539,6 +539,8 @@ def test_native_sectional_material(make_gvs_model, strain, native_gvs_device):
     model = make_gvs_model("jax", strain=strain)
     q = jnp.linspace(-0.2, 0.4, model.num_coordinates)
     operands = GVSMaterialOperands.from_model(model)
+    assert operands.elastic is model.sectional_elastic
+    assert operands.viscous is model.sectional_viscous
     actual = execute_material_response(operands, q[None])
     expected = [
         material_response(model, q, kind=k) for k in ("energy", "force", "damping")

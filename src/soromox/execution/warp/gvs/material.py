@@ -13,7 +13,6 @@ import warp as wp
 from jax import Array
 
 from soromox.execution.warp.common.se3 import Vec6d
-from soromox.systems.gvs._material import sectional_operators
 
 from .operands import GVSStrainOperands
 from .strain_parameterization import (
@@ -51,11 +50,10 @@ class GVSMaterialOperands(eqx.Module):
             matrices.
         """
         points = model.integration_points[:, 1:-1]
-        elastic, viscous = [], []
         k = jnp.zeros((model.num_internal_dofs, model.num_internal_dofs))
         d = jnp.zeros_like(k)
         offset = 0
-        for i, segment in enumerate(model.params.segments):
+        for segment in model.params.segments:
             nj, nl = (
                 segment.joint.stiffness.shape[0],
                 segment.strain_parameterization.num_coordinates,
@@ -74,13 +72,6 @@ class GVSMaterialOperands(eqx.Module):
                 d = d.at[offset : offset + nl, offset : offset + nl].set(
                     segment.link.damping
                 )
-                operators = (jnp.zeros((points.shape[1], 6, 6)),) * 2
-            else:
-                operators = sectional_operators(
-                    segment.link, model.structure.segments[i].link, points[i]
-                )
-            elastic.append(operators[0])
-            viscous.append(operators[1])
             offset += nl
         return cls(
             GVSStrainOperands.from_model(model),
@@ -89,8 +80,8 @@ class GVSMaterialOperands(eqx.Module):
             points,
             model.inner_integration_weights,
             model.segment_lengths,
-            jnp.stack(elastic),
-            jnp.stack(viscous),
+            model.sectional_elastic,
+            model.sectional_viscous,
             k,
             d,
         )

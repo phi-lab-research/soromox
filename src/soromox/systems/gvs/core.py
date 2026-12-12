@@ -58,6 +58,7 @@ from soromox.systems.gvs import (
 from soromox.systems.gvs import _dynamics as _gvs_dynamics
 from soromox.systems.gvs import _kinematics as general_kinematics
 from soromox.systems.gvs._assembly import assign_gvs_runtime_arrays
+from soromox.systems.gvs._material import prepare_sectional_operators
 from soromox.systems.gvs._runtime import SegmentRuntimeData
 from soromox.systems.gvs._warp_strain import (
     strain_operands,
@@ -175,6 +176,8 @@ class GVS(SoftRobot):
         num_integration_points: Number of integration/evaluation points for each link.
         dofs_per_segment: Number of DOFs for each link/joint pair (shape: num_segments x 2).
         integration_points, integration_weights: Gauss quadrature nodes and weights for each link.
+        sectional_elastic, sectional_viscous: Physical stiffness and damping
+            matrices at interior Gauss points, padded to the longest rule.
         mass_matrices: Mass matrices at integration points. Generalized link
             stiffness and damping are stored canonically in ``params.segments[i].link``.
         B_joint, B_Xs, B_Z1, B_Z2: Basis matrices for joints and links at quadrature points and intermediate points.
@@ -295,6 +298,9 @@ class GVS(SoftRobot):
     young_stiffness_operator: Array
     shear_stiffness_operator: Array
     material_damping_operator: Array
+    # Physical matrices at interior Gauss points, before strain projection.
+    sectional_elastic: Array
+    sectional_viscous: Array
     gather_indices: Array  # Indices for active-to-padded coordinate gather
     gather_mask: Array  # Valid-entry mask for active-to-padded coordinate gather
     # Runtime-shaped maps consumed by the optional Warp dynamics backend.
@@ -969,9 +975,9 @@ class GVS(SoftRobot):
     def precompute(self) -> None:
         """Precompute padded gathers and canonical system matrices.
 
-        This refreshes material unit-response operators and projects the stored
-        link and joint stiffness and damping matrices into active generalized
-        coordinates.
+        Prepare the physical material matrices at the interior Gauss points,
+        refresh the material unit responses and project constant link and joint
+        matrices into active generalized coordinates.
 
         Returns:
             ``None``. Cached arrays on the model are replaced in place during
@@ -1013,8 +1019,13 @@ class GVS(SoftRobot):
         young_operator, shear_operator, damping_operator = _prepare_material_operators(
             packed, self.structure
         )
-        K_full = self._stiffness_full_matrix()
-        D_full = self._damping_full_matrix()
+        elastic, viscous = prepare_sectional_operators(
+            self.params, self.structure, self.integration_points[:, 1:-1]
+        )
+        object.__setattr__(self, "sectional_elastic", elastic)
+        object.__setattr__(self, "sectional_viscous", viscous)
+        K_full = self._stiffness_full_matrix(packed)
+        D_full = self._damping_full_matrix(packed)
         object.__setattr__(
             self,
             "active_dof_map_blocks",
@@ -1236,9 +1247,9 @@ class GVS(SoftRobot):
     def with_params(self, params: GVSParams) -> "GVS":
         """Return a model copy using a complete parameter PyTree.
 
-        Geometry-dependent mass data and material unit-response operators are
-        rebuilt. Canonical stiffness and damping are taken directly from
-        ``params`` and are not implicitly regenerated from material variables.
+        Rebuild the mass data, physical matrices at the quadrature points and
+        material unit responses. Links with explicit generalized stiffness and
+        damping use the matrices supplied in ``params``.
 
         Args:
             params: Complete replacement parameter object compatible with this
@@ -1317,8 +1328,8 @@ class GVS(SoftRobot):
                 jnp.concatenate([jnp.zeros(3, dtype=gravity.dtype), gravity]),
             ),
         )
-        K_full = updated_self._stiffness_full_matrix()
-        D_full = updated_self._damping_full_matrix()
+        K_full = updated_self._stiffness_full_matrix(packed)
+        D_full = updated_self._damping_full_matrix(packed)
         young_operator, shear_operator, damping_operator = _prepare_material_operators(
             packed, self.structure
         )
@@ -1338,6 +1349,8 @@ class GVS(SoftRobot):
                 model.young_stiffness_operator,
                 model.shear_stiffness_operator,
                 model.material_damping_operator,
+                model.sectional_elastic,
+                model.sectional_viscous,
                 model.K_full,
                 model.K,
                 model.D_full,
@@ -1379,6 +1392,9 @@ class GVS(SoftRobot):
                 young_operator,
                 shear_operator,
                 damping_operator,
+                *prepare_sectional_operators(
+                    params, self.structure, self.integration_points[:, 1:-1]
+                ),
                 K_full,
                 updated_self.active_dof_map.T @ K_full @ updated_self.active_dof_map,
                 D_full,
@@ -5870,13 +5886,17 @@ class GVS(SoftRobot):
         )[2]
 
     @eqx.filter_jit
-    def _stiffness_full_matrix(self) -> Array:
+    def _stiffness_full_matrix(self, packed=None) -> Array:
         """Assemble interleaved canonical joint/link stiffness blocks.
+
+        Args:
+            packed: Parameters already packed during preparation or an update.
 
         Returns:
             Prepared fixed-basis generalized stiffness matrix.
         """
-        packed = self.params._pack(self.structure)
+        if packed is None:
+            packed = self.params._pack(self.structure)
         blocks = jnp.stack(
             [packed.joint.stiffness, packed.link.stiffness],
             axis=1,
@@ -5948,13 +5968,17 @@ class GVS(SoftRobot):
         )
 
     @eqx.filter_jit
-    def _damping_full_matrix(self) -> Array:
+    def _damping_full_matrix(self, packed=None) -> Array:
         """Assemble interleaved canonical joint/link damping blocks.
+
+        Args:
+            packed: Parameters already packed during preparation or an update.
 
         Returns:
             Prepared fixed-basis generalized damping matrix.
         """
-        packed = self.params._pack(self.structure)
+        if packed is None:
+            packed = self.params._pack(self.structure)
         blocks = jnp.stack(
             [packed.joint.damping, packed.link.damping],
             axis=1,

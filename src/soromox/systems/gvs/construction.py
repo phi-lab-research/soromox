@@ -229,9 +229,8 @@ def _prepare_material_operators(
 ) -> tuple[Array, Array, Array]:
     """Prepare linear operators and zero placeholders for general kinematics.
 
-    General fields have no constant material projection. Their placeholder
-    matrices must never be consumed by mechanics; public mechanics entry points
-    reject those models until configuration-dependent projection is available.
+    General fields project the prepared physical matrices at the current
+    configuration. Only fixed bases use the constant projections returned here.
 
     Args:
         params: Typed physical parameters with the existing coordinate and segment

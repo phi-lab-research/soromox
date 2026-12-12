@@ -7,7 +7,6 @@ import jax.numpy as jnp
 from soromox.execution.warp.loader import load_material_evaluator
 
 from . import _kinematics, _sampling
-from ._material import sectional_operators
 from .strain_parameterization import FixedBasisStrainParameterization
 
 
@@ -130,15 +129,11 @@ def _material_response_jax(model, q, *, kind, qd=None):
             else:
                 energy = energy + 0.5 * q_link @ link.stiffness @ q_link
             continue
-        # The normalized rule is prepared with the model; only physical length
-        # and material operators change during evaluation. Slice away padding.
-        count = model.structure.segments[i].num_gauss_points + 2
-        points = model.integration_points[i, :count]
-        weights = model.integration_weights[i, :count]
-        weights = link.length * weights
-        elastic, viscous = sectional_operators(
-            link, model.structure.segments[i].link, points
-        )
+        count = model.structure.segments[i].num_gauss_points
+        points = model.integration_points[i, 1 : count + 1]
+        weights = model.inner_integration_weights[i, :count]
+        elastic = model.sectional_elastic[i, :count]
+        viscous = model.sectional_viscous[i, :count]
         scale = (
             1 / link.length
             if model.scale_rotational_basis_by_length
@@ -247,14 +242,11 @@ def force_jacobians(model, q, qd, *, damping_only=False):
             )
             v_blocks.append(link.damping)
             continue
-        # The normalized rule is prepared with the model; only physical length
-        # and material operators change during evaluation. Slice away padding.
-        count = model.structure.segments[i].num_gauss_points + 2
-        points = model.integration_points[i, :count]
-        weights = model.integration_weights[i, :count]
-        elastic, viscous = sectional_operators(
-            link, model.structure.segments[i].link, points
-        )
+        count = model.structure.segments[i].num_gauss_points
+        points = model.integration_points[i, 1 : count + 1]
+        weights = model.inner_integration_weights[i, :count]
+        elastic = model.sectional_elastic[i, :count]
+        viscous = model.sectional_viscous[i, :count]
         velocity = internal_velocity[
             offset + q_joint.size : offset + q_joint.size + q_link.size
         ]
@@ -331,8 +323,8 @@ def force_jacobians(model, q, qd, *, damping_only=False):
         # A zero-coordinate link still contributes its geometry, but no force block.
         if q_link.size:
             stiffness, damping = jax.vmap(station)(points, elastic, viscous)
-            q_blocks.append(link.length * jnp.einsum("p,pij->ij", weights, stiffness))
-            v_blocks.append(link.length * jnp.einsum("p,pij->ij", weights, damping))
+            q_blocks.append(jnp.einsum("p,pij->ij", weights, stiffness))
+            v_blocks.append(jnp.einsum("p,pij->ij", weights, damping))
         else:
             q_blocks.append(jnp.zeros((0, 0), dtype=q.dtype))
             v_blocks.append(jnp.zeros((0, 0), dtype=q.dtype))

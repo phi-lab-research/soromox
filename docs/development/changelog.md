@@ -25,6 +25,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Changed
 
+- GVS reuses sectional stiffness and damping at the Gauss points for every
+  cross section in JAX and Warp. Parameter updates refresh these matrices.
+  Gauss nodes and weights are precomputed per order before interval scaling.
 - Effective shear for solid ellipses now uses aspect- and Poisson-dependent
   Cowper factors, consistent with the circular and shrinking-cavity limits
   ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).

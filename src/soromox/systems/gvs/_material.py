@@ -62,6 +62,33 @@ def sectional_operators(link, layout, points):
 
 
 @eqx.filter_jit
+def prepare_sectional_operators(params, structure, points):
+    """Sample physical matrices once per interior Gauss point for both backends.
+
+    Args:
+        params: Canonical segment parameters.
+        structure: Static segment layouts and quadrature counts.
+        points: Interior nodes padded to the longest quadrature rule.
+
+    Returns:
+        Elastic and viscous arrays of shape (segments, points, 6, 6). Explicit
+        generalized matrices and unused quadrature slots contribute zeros.
+    """
+    rows = []
+    for i, (segment, layout) in enumerate(
+        zip(params.segments, structure.segments, strict=True)
+    ):
+        count = layout.num_gauss_points
+        if segment.link.material is None:
+            rows.append((jnp.zeros((points.shape[1], 6, 6), dtype=points.dtype),) * 2)
+            continue
+        operators = sectional_operators(segment.link, layout.link, points[i, :count])
+        padding = ((0, points.shape[1] - count), (0, 0), (0, 0))
+        rows.append(tuple(jnp.pad(operator, padding) for operator in operators))
+    return tuple(jnp.stack(values) for values in zip(*rows, strict=True))
+
+
+@eqx.filter_jit
 def projected_matrices(segment, layout, scale_angular):
     """Prepare constant matrices only where the field is a fixed basis.
 
