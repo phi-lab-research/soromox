@@ -70,10 +70,38 @@ and `floating=True` for recorded floating dynamics. The material evaluator takes
 internal coordinates, with floating-base padding handled by the high-level model.
 `DifferentiableGVSDynamicsBatch` and `DifferentiableGVSThreadlikeBatch` share
 launches across heterogeneous models. Every evaluation retains fresh intermediates;
-keep its inputs unchanged until backward completes.
+keep its inputs unchanged until backward completes. Reuse evaluators across
+recordings to reuse descriptor layouts; each evaluation still owns independent
+intermediates. Call `tape.reset()` to clear gradients and replace the Tape between
+optimization iterations to release intermediate references retained by Warp 1.19.
+
+For contact kinematics, construct `DifferentiableGVSDynamicsBatch(evaluators,
+retain_kinematics=True)`. Its per-rod result adds the node Jacobians and joint/cell
+inverse adjoints after the three dynamics terms. Pass `result[3:]` to
+`DifferentiableGVSKinematics(robot, samples, evaluator).evaluate(q, history,
+parameters=prepared)` to obtain retained sample poses and inertial Jacobians.
+Samples keep their original segment identity and normalized position as design
+lengths change. This reuses dynamics histories and the ordinary sample formulas;
+regular dynamics evaluations do not retain these additional outputs. For heterogeneous
+rods, use `DifferentiableGVSKinematicsBatch(evaluators).evaluate(q, histories,
+parameters=prepared)` to share three launches and one retained workspace across
+different models and sample counts. Single-rod evaluation uses the same schedule.
+
+For many output arrays, reuse `RecordedSeeds(cotangents)` from
+`execution.warp.common.recorded` and call `seeds.backward(tape, outputs)`.
+Disjoint contiguous FP64 outputs use one packed seed assignment; output shapes
+may differ. Other layouts and overlapping storage retain Warp's ordered assignment
+behavior. Keep seed arrays alive and rebuild the plan if their addresses, shapes
+or devices change.
 
 `GVSDesignParameters` and `GVSDesignParametersBatch` prepare differentiable
-physical leaves. Record `prepare()` inside the Tape and pass its result as
+physical leaves: length, density, section-profile coefficients, Young's/shear
+moduli and damping, plus explicit sectional/tip inertia where applicable.
+Repeated parameter objects sum gradients across their rods; distinct objects
+retain independent gradients. Each object's physical leaves share one allocation
+with disjoint views; batched Tape reset clears independent adjoint allocations
+in one launch. Prepared workspace views are created when accessed and remain owned
+by their recording. Record `prepare()` inside the Tape and pass its result as
 `parameters=` to the evaluator. Sectional outputs `elastic_diag` and
 `viscous_diag` support configuration-dependent material projection; constant
 projected matrices apply only to affine strain parameterizations. Direct dense
@@ -84,6 +112,18 @@ Tape on CUDA. Update array contents in place between `launch()` calls. Include
 material energy buffers in its `zero=` argument because they accumulate point
 contributions. Ordinary forward execution uses no recorded workspace. JAX
 transformations of Warp-backed models retain the analytical/JAX reference route.
+
+After changing physical arrays, call `parameters.validate()` or `batch.validate()`
+outside the Tape. Physical-domain checks run on the device and return only compact
+error flags. For untaped integration, `batch.refresh()` validates and recomputes
+operands directly in persistent buffers. Their addresses remain stable when leaves
+are edited or replaced, so existing forward graphs see refreshed values. Use
+`batch.prepare()` inside the Tape for independently retained differentiable outputs.
+When a recorded query also needs refreshed forward operands, use
+`retained, forward = batch.prepare_and_refresh()` inside the Tape. It validates
+the leaves, prepares them once, and copies the derived values into the stable
+forward buffers.
+
 ## Packed chain dynamics
 
 Use `launch_packed_mixed_chain` for CPU or CUDA dynamics on identical or

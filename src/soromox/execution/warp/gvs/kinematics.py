@@ -50,26 +50,16 @@ def _relative_pose_from_inverse_adjoint(
     """
 
     result = wp.mat44d()
-    row = int(0)
-    while row < 3:
-        column = int(0)
-        while column < 3:
+    for row in range(3):
+        for column in range(3):
             result[row, column] = adjoint[base_row + column, row]
-            column += 1
-        row += 1
     p_hat = wp.mat33d()
-    row = int(0)
-    while row < 3:
-        column = int(0)
-        while column < 3:
+    for row in range(3):
+        for column in range(3):
             value = wp.float64(0.0)
-            k = int(0)
-            while k < 3:
+            for k in range(3):
                 value -= result[row, k] * adjoint[base_row + 3 + k, column]
-                k += 1
             p_hat[row, column] = value
-            column += 1
-        row += 1
     result[0, 3] = p_hat[2, 1]
     result[1, 3] = p_hat[0, 2]
     result[2, 3] = p_hat[1, 0]
@@ -90,13 +80,9 @@ def _load_node_pose(node_pose: wp.array2d[wp.float64], node_item: int) -> wp.mat
     """
 
     result = wp.mat44d()
-    row = int(0)
-    while row < 4:
-        column = int(0)
-        while column < 4:
+    for row in range(4):
+        for column in range(4):
             result[row, column] = node_pose[node_item * 4 + row, column]
-            column += 1
-        row += 1
     return result
 
 
@@ -115,13 +101,9 @@ def _store_node_pose(
         None. ``node_pose`` is updated in place.
     """
 
-    row = int(0)
-    while row < 4:
-        column = int(0)
-        while column < 4:
+    for row in range(4):
+        for column in range(4):
             node_pose[node_item * 4 + row, column] = value[row, column]
-            column += 1
-        row += 1
 
 
 @wp.func
@@ -1153,8 +1135,7 @@ def write_gvs_sample_jacobian(
     commutator_coefficient = wp.sqrt(wp.float64(3.0)) * ds * ds / wp.float64(12.0)
     x1 = x_base + magnus_points[0] * width
     x2 = x_base + magnus_points[1] * width
-    column = int(0)
-    while column < jacobians.shape[3]:
+    for column in range(jacobians.shape[3]):
         tangent = Vec6d()
         local = link_global_to_local[segment, column]
         if local >= 0:
@@ -1207,10 +1188,8 @@ def write_gvs_sample_jacobian(
                     )
                     tangent = _left_action(magnus, magnus_basis, coefficients)
         source = Vec6d()
-        k = int(0)
-        while k < SPATIAL_DIM:
+        for k in range(SPATIAL_DIM):
             source[k] = node_jacobian[node_item * SPATIAL_DIM + k, column] + tangent[k]
-            k += 1
         body = _adjoint_inverse_action(
             omega,
             translation,
@@ -1218,18 +1197,13 @@ def write_gvs_sample_jacobian(
             exponential_coefficients,
             source,
         )
-        row = int(0)
-        while row < SPATIAL_DIM:
+        for row in range(SPATIAL_DIM):
             local_row = row if row < 3 else row - 3
             offset = 0 if row < 3 else 3
             output = wp.float64(0.0)
-            k = int(0)
-            while k < 3:
+            for k in range(3):
                 output += pose[local_row, k] * body[offset + k]
-                k += 1
             jacobians[environment, sample, row, column] = output
-            row += 1
-        column += 1
 
 
 @wp.func
@@ -1569,6 +1543,183 @@ def packed_gvs_jacobian_samples_kernel(
 
 
 @wp.func
+def segment_start_at(lengths: wp.array[wp.float64], index: int) -> wp.float64:
+    """Compute a physical segment boundary from preceding lengths.
+
+    Args:
+        lengths: Physical segment lengths [m].
+        index: Boundary index, including the terminal boundary.
+
+    Returns:
+        Arc length [m] of the boundary.
+    """
+    value = wp.float64(0.0)
+    for j in range(index):
+        value += lengths[j]
+    return value
+
+
+@wp.func
+def material_sample_at(
+    lengths: wp.array[wp.float64],
+    starts: wp.array[wp.float64],
+    segment: int,
+    fraction: wp.float64,
+) -> wp.float64:
+    """Map one fixed material coordinate to its current physical abscissa.
+
+    Args:
+        lengths: Physical segment lengths [m].
+        starts: Cumulative segment boundaries [m].
+        segment: Fixed segment identity.
+        fraction: Normalized material coordinate in that segment.
+
+    Returns:
+        Physical sample position [m].
+    """
+    return starts[segment] + fraction * lengths[segment]
+
+
+@wp.kernel(enable_backward=True)
+def segment_starts_kernel(lengths: wp.array[wp.float64], starts: wp.array[wp.float64]):
+    """Compute retained cumulative physical segment boundaries.
+
+    Args:
+        lengths: Physical segment lengths [m].
+        starts: Output boundaries [m], with one more entry than lengths.
+
+    Returns:
+        None. Writes each boundary using a linear prefix reduction.
+    """
+    index = wp.tid()
+    starts[index] = segment_start_at(lengths, index)
+
+
+@wp.kernel(enable_backward=True)
+def material_samples_kernel(
+    lengths: wp.array[wp.float64],
+    starts: wp.array[wp.float64],
+    segments: wp.array[wp.int32],
+    fractions: wp.array[wp.float64],
+    samples: wp.array2d[wp.float64],
+):
+    """Move material samples with their segment's design length.
+
+    Args:
+        lengths: Physical segment lengths [m].
+        starts: Cumulative segment boundaries [m].
+        segments: Fixed segment identity per sample.
+        fractions: Fixed normalized material coordinate per sample.
+        samples: Output physical abscissae (1,samples) [m].
+
+    Returns:
+        None. Writes differentiable physical sample locations.
+    """
+    i = wp.tid()
+    s = segments[i]
+    samples[0, i] = material_sample_at(lengths, starts, s, fractions[i])
+
+
+@wp.func
+def sample_interval(abscissa: wp.float64, starts: wp.array[wp.float64], count: int):
+    """Find the clamped segment index for a material sample.
+
+    Args:
+        abscissa: Physical sample coordinate [m].
+        starts: Cumulative segment starts, including the terminal boundary.
+        count: Number of segments.
+
+    Returns:
+        Segment index. Selection is discrete; derivatives apply within a segment.
+    """
+    segment = int(0)
+    for i in range(count + 1):
+        if abscissa > starts[i]:
+            segment = i
+    return wp.max(0, wp.min(segment, count - 1))
+
+
+@wp.func
+def sample_cell(
+    x: wp.float64, points: wp.array2d[wp.float64], segment: int, count: int
+):
+    """Find the clamped integration cell of a normalized material coordinate.
+
+    Args:
+        x: Normalized coordinate in the segment.
+        points: Per-segment normalized integration boundaries.
+        segment: Selected segment index.
+        count: Number of integration cells.
+
+    Returns:
+        Cell index. Selection is discrete; derivatives apply within a cell.
+    """
+    cell = int(0)
+    for i in range(count + 1):
+        if x >= points[segment, i]:
+            cell = i
+    return wp.max(0, wp.min(cell, count - 1))
+
+
+@wp.func
+def sample_strain_at(
+    strain: GVSStrainData,
+    q: wp.array2d[wp.float64],
+    environment: int,
+    segment: int,
+    x: wp.float64,
+    link_local_to_global: wp.array2d[wp.int32],
+    link_basis_rows: wp.array2d[wp.int32],
+    segment_lengths: wp.array[wp.float64],
+    basis_type_index: wp.array[wp.int32],
+    basis_active_params: wp.array2d[wp.float64],
+    basis_order_params: wp.array2d[wp.float64],
+    scale_rotations: int,
+) -> Vec6d:
+    """Evaluate the strain increment before nonlinear partial-cell operations.
+
+    Args:
+        strain: Native strain descriptor, or an empty legacy descriptor.
+        q: Global internal configurations (E,Ni).
+        environment: Configuration row index.
+        segment: Selected segment index.
+        x: Normalized sample coordinate within the segment.
+        link_local_to_global: Segment-local to global coordinate map.
+        link_basis_rows: Spatial row of each legacy basis column.
+        segment_lengths: Physical lengths [m].
+        basis_type_index: Per-segment legacy basis families.
+        basis_active_params: Legacy active-component metadata.
+        basis_order_params: Legacy basis orders.
+        scale_rotations: Whether rotational strains are scaled by inverse length.
+
+    Returns:
+        Six-component strain increment, excluding the reference strain.
+    """
+    if strain.kinds.shape[0] > 0:
+        return strain_value(
+            strain, segment, x, q, environment, segment_lengths[segment]
+        )
+    result = Vec6d()
+    for local in range(link_local_to_global.shape[1]):
+        global_index = link_local_to_global[segment, local]
+        row = link_basis_rows[segment, local]
+        if global_index >= 0 and row >= 0:
+            value = _basis_column_value(
+                basis_type_index,
+                basis_active_params,
+                basis_order_params,
+                link_basis_rows,
+                segment_lengths,
+                scale_rotations,
+                segment,
+                local,
+                x,
+            )
+            result[row] += value * q[environment, global_index]
+    return result
+
+
+@wp.func
 def gvs_samples_at(
     strain: GVSStrainData,
     environment: int,
@@ -1632,13 +1783,7 @@ def gvs_samples_at(
     num_segments = segment_lengths.shape[0]
     num_cells = num_cells_array[0]
     abscissa = s[environment, sample]
-    segment = int(0)
-    i = int(0)
-    while i < num_segments + 1:
-        if abscissa > segment_starts[i]:
-            segment = i
-        i += 1
-    segment = wp.max(0, wp.min(segment, num_segments - 1))
+    segment = sample_interval(abscissa, segment_starts, num_segments)
     length = segment_lengths[segment]
     x = wp.float64(0.0)
     if wp.abs(length) >= epsilons[0]:
@@ -1647,83 +1792,54 @@ def gvs_samples_at(
             wp.float64(0.0),
             wp.float64(1.0),
         )
-    cell = int(0)
-    i = int(0)
-    while i < num_cells + 1:
-        if x >= integration_points[segment, i]:
-            cell = i
-        i += 1
-    cell = wp.max(0, wp.min(cell, num_cells - 1))
+    cell = sample_cell(x, integration_points, segment, num_cells)
     x_base = integration_points[segment, cell]
     width = x - x_base
     ds = width * length
     node_item = (environment * num_segments + segment) * (num_cells + 1) + cell
     base_pose = _load_node_pose(node_pose, node_item)
     magnus = Vec6d()
-    xi1 = Vec6d()
-    xi2 = Vec6d()
-    local = int(0)
     reference_item = segment * num_cells + cell
-    if strain.kinds.shape[0] > 0:
-        xi1 = strain_value(
-            strain, segment, x_base + magnus_points[0] * width, q, environment, length
-        )
-        xi2 = strain_value(
-            strain, segment, x_base + magnus_points[1] * width, q, environment, length
-        )
-    else:
-        while local < link_local_to_global.shape[1]:
-            global_index = link_local_to_global[segment, local]
-            coordinate = wp.float64(0.0)
-            if global_index >= 0:
-                coordinate = q[environment, global_index]
-            row = link_basis_rows[segment, local]
-            if row >= 0:
-                x1 = x_base + magnus_points[0] * width
-                x2 = x_base + magnus_points[1] * width
-                basis_value_z1 = _basis_column_value(
-                    basis_type_index,
-                    basis_active_params,
-                    basis_order_params,
-                    link_basis_rows,
-                    segment_lengths,
-                    scale_rotations_array[0],
-                    segment,
-                    local,
-                    x1,
-                )
-                basis_value_z2 = _basis_column_value(
-                    basis_type_index,
-                    basis_active_params,
-                    basis_order_params,
-                    link_basis_rows,
-                    segment_lengths,
-                    scale_rotations_array[0],
-                    segment,
-                    local,
-                    x2,
-                )
-                xi1[row] += basis_value_z1 * coordinate
-                xi2[row] += basis_value_z2 * coordinate
-            local += 1
-    row = int(0)
-    while row < SPATIAL_DIM:
+    xi1 = sample_strain_at(
+        strain,
+        q,
+        environment,
+        segment,
+        x_base + magnus_points[0] * width,
+        link_local_to_global,
+        link_basis_rows,
+        segment_lengths,
+        basis_type_index,
+        basis_active_params,
+        basis_order_params,
+        scale_rotations_array[0],
+    )
+    xi2 = sample_strain_at(
+        strain,
+        q,
+        environment,
+        segment,
+        x_base + magnus_points[1] * width,
+        link_local_to_global,
+        link_basis_rows,
+        segment_lengths,
+        basis_type_index,
+        basis_active_params,
+        basis_order_params,
+        scale_rotations_array[0],
+    )
+    for row in range(SPATIAL_DIM):
         xi1[row] += link_reference_z1[reference_item, row]
         xi2[row] += link_reference_z2[reference_item, row]
-        row += 1
     commutator_coefficient = wp.sqrt(wp.float64(3.0)) * ds * ds / wp.float64(12.0)
     magnus = ds * wp.float64(0.5) * (xi1 + xi2) + commutator_coefficient * _ad_action(
         xi1, xi2
     )
     relative = _exponential_transform(magnus)
     pose = base_pose * relative
-    row = int(0)
-    while row < 4:
-        column = int(0)
-        while column < 4:
+    for row in range(4):
+        for column in range(4):
             poses[environment, sample, row, column] = pose[row, column]
-            column += 1
-        row += 1
     write_gvs_sample_jacobian(
         strain,
         q,

@@ -399,3 +399,31 @@ _KERNELS = tuple(
         _project_passive,
     )
 )
+
+
+@wp.kernel(enable_backward=False)
+def _refresh_forward_inputs(
+    source: wp.array(dtype=_DesignData),
+    target: wp.array(dtype=_DesignData),
+):
+    """Refresh physical input bindings and stable lengths for each unique object.
+
+    Args:
+        source: Validated current physical leaves, including replacement arrays.
+        target: Persistent preparation descriptors with stable output allocations.
+
+    Returns:
+        None. Copies lengths in place and updates input descriptors on the device.
+    """
+    i = wp.tid()
+    src, dst = source[i], target[i]
+    for s in range(src.length.shape[0]):
+        dst.length[s] = src.length[s]
+    dst.density = src.density
+    dst.cross_section_coefficients = src.cross_section_coefficients
+    dst.young_modulus = src.young_modulus
+    dst.shear_modulus = src.shear_modulus
+    dst.material_damping = src.material_damping
+    dst.sectional_inertia = src.sectional_inertia
+    dst.tip_inertia = src.tip_inertia
+    target[i] = dst

@@ -9,21 +9,27 @@ import numpy as np
 import warp as wp
 
 from soromox.execution.warp.common.recorded import (
+    RecordedArena,
+    RecordedArray,
+    RecordedGradientGroup,
     RecordedLayout,
     RecordedSchedule,
     recorded_placeholder,
+    recorded_view,
 )
 
-from ._parameter_kernels import _KERNELS, _DesignData
+from ._parameter_kernels import _KERNELS, _DesignData, _refresh_forward_inputs
+from ._parameter_validation import ParameterValidation
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class PreparedGVSParameters:
-    """Read-only references to one recording's derived FP64 operands.
+    """References to derived FP64 physical operands.
 
-    The arrays remain mutable Warp storage; retain them and their input leaves
-    unchanged until backward completes. S is the segment count, Q the quadrature
-    count, and N the number of internal coordinates.
+    prepare() returns fresh retained storage; keep it and its input leaves unchanged
+    until backward completes. refresh() returns persistent untaped storage that the
+    next refresh overwrites. S is the segment count, Q the quadrature count, and N
+    the number of internal coordinates.
 
     Attributes:
         segment_lengths: Physical lengths (S,) [m]; aliases the input leaf.
@@ -50,6 +56,100 @@ class PreparedGVSParameters:
     viscous_diag: wp.array
     joint_stiffness: wp.array
     joint_damping: wp.array
+
+    @classmethod
+    def _recorded(cls, parameter, outputs, owner):
+        """Retain prepared storage and defer Python views until an operand is used.
+
+        Args:
+            parameter: Physical input object supplying length and fixed joint matrices.
+            outputs: Compiled mapping from public operand names to view templates.
+            owner: Fresh primal/adjoint workspace for this recording.
+
+        Returns:
+            Prepared bundle with lazy workspace views and ordinary native input aliases.
+        """
+        result = object.__new__(cls)
+        object.__setattr__(result, "_binding", (outputs, owner, owner.grad))
+        object.__setattr__(result, "segment_lengths", parameter.length)
+        object.__setattr__(result, "joint_stiffness", parameter.joint_stiffness)
+        object.__setattr__(result, "joint_damping", parameter.joint_damping)
+        return result
+
+    def __getattr__(self, name):
+        """Materialize and cache an accessed physical workspace operand.
+
+        Args:
+            name: Declared prepared operand name.
+
+        Returns:
+            Native Warp array sharing this recording's retained allocation.
+
+        Raises:
+            AttributeError: If the name is not a deferred workspace operand.
+        """
+        value = self.binding(name)
+        if isinstance(value, RecordedArray):
+            value = value.array()
+        object.__setattr__(self, name, value)
+        return value
+
+    def binding(self, name):
+        """Expose a prepared operand to a packed stage without unnecessary wrappers.
+
+        Args:
+            name: Canonical prepared operand name.
+
+        Returns:
+            Native Warp array if already exposed, otherwise a retained RecordedArray
+            carrying the same data and adjoint pointers. Public attributes still return arrays.
+
+        Raises:
+            AttributeError: If name is not a prepared operand.
+        """
+        return self.bindings((name,))[0]
+
+    def bindings(self, names):
+        """Resolve several physical operands while sharing retained-layout lookup.
+
+        Args:
+            names: Prepared operand names in the order required by a packed stage.
+
+        Returns:
+            Tuple of native arrays or retained references. Accessed public arrays take
+            precedence, preserving changes to their gradient buffers and retain flags.
+
+        Raises:
+            AttributeError: If a name is not a prepared operand.
+        """
+        values = self.__dict__
+        binding = values.get("_binding")
+        if binding is None:
+            for name in names:
+                if name not in self.__dataclass_fields__:
+                    raise AttributeError(name)
+            return tuple(getattr(self, name) for name in names)
+        cached = values.get("_references")
+        if cached is None:
+            cached = {}
+            object.__setattr__(self, "_references", cached)
+        outputs, owner, gradient = binding
+        result = []
+        for name in names:
+            if name not in self.__dataclass_fields__:
+                raise AttributeError(name)
+            value = values.get(name)
+            if value is None:
+                value = cached.get(name)
+                if value is None:
+                    try:
+                        offset, metadata = outputs[name]
+                    except KeyError:
+                        raise AttributeError(name) from None
+                    value = RecordedArray(owner, gradient, offset, metadata)
+                    cached[name] = value
+            result.append(value)
+        return tuple(result)
 
     def as_operands(self) -> dict[str, wp.array]:
         """Expose arrays by canonical operand names for persistent executors.
@@ -128,17 +228,18 @@ class GVSDesignParameters:
         self.full = model.weighted_inertias.shape[-1] == 36
 
         def array(value, *, grad=False, integer=False):
-            """Copy one model value to a typed Warp array.
+            """Stage physical values or upload fixed model metadata.
 
             Args:
                 value (array_like): Host-convertible model values.
-                grad (bool): Whether to allocate an adjoint buffer for a differentiable physical
-                    leaf.
+                grad (bool): Stage a differentiable physical leaf for shared primal/adjoint storage.
                 integer (bool): Whether to use INT32 metadata instead of FP64 values.
 
             Returns:
-                result (wp.array): Warp array on this parameter object's device.
+                Warp metadata array, or host physical values awaiting one packed upload.
             """
+            if grad:
+                return np.asarray(value, dtype=np.float64)
             return wp.array(
                 np.asarray(value),
                 dtype=wp.int32 if integer else wp.float64,
@@ -249,10 +350,35 @@ class GVSDesignParameters:
         self.tip_inertia = array(
             np.zeros((self.segments, 6, 6)) if tip is None else tip, grad=self.full
         )
+        # One owner per physical object lets Tape.reset clear all native leaf
+        # adjoints together while each named leaf keeps its own disjoint values.
+        names = self.parameter_names if self.full else self.parameter_names[:6]
+        shapes = [getattr(self, name).shape for name in names]
+        packed = np.concatenate([getattr(self, name).reshape(-1) for name in names])
+        self._leaf_storage = wp.array(
+            packed, dtype=wp.float64, device=self.device, requires_grad=True
+        )
+        offset = 0
+        for name, shape in zip(names, shapes, strict=True):
+            setattr(self, name, recorded_view(self._leaf_storage, offset, shape))
+            offset += math.prod(shape)
+        self._packed_gradient = self._leaf_storage.grad
+        self._packed_leaves = tuple(
+            (
+                name,
+                getattr(self, name),
+                getattr(self, name).grad,
+                getattr(self, name).shape,
+                getattr(self, name).strides,
+                getattr(self, name).ptr,
+            )
+            for name in names
+        )
         self._shapes = {
             name: getattr(self, name).shape for name in self.parameter_names
         }
-        self.validate()
+        self._validation = None
+        ParameterValidation([self]).validate()
         self.workspace_shapes = {
             "mass_diag": (self.segments, self.points, 6),
             "elastic_diag": (self.segments, self.points, 6),
@@ -269,7 +395,7 @@ class GVSDesignParameters:
             "stiffness": (self.internal, self.internal),
             "damping_matrix": (self.internal, self.internal),
         }
-        self._batch = GVSDesignParametersBatch([self])
+        self._batch = None
 
     @property
     def parameter_names(self):
@@ -292,11 +418,54 @@ class GVSDesignParameters:
             "tip_inertia",
         )
 
-    def validate(self):
-        """Validate leaf array contracts and physical domains on the host.
+    def _packed_inputs(self, validated=None):
+        """Use one physical owner when every leaf still has its original view contract.
 
-        Call outside a Tape after editing values. Reading device arrays synchronizes
-        the device and transfers their contents to the host.
+        Args:
+            validated: Optional leaf tuple whose shape, precision and device were just
+                checked by this query's ParameterValidation. Adjoint, alias, stride
+                and retain-flag checks still run. None checks every contract here.
+
+        Returns:
+            Packed owner and any inactive inertia arrays, or None when a leaf, adjoint
+            or contract was replaced. The general binding path handles replacements.
+        """
+        if self._leaf_storage.grad is not self._packed_gradient:
+            return None
+        for i, (name, original, gradient, shape, strides, pointer) in enumerate(
+            self._packed_leaves
+        ):
+            value = getattr(self, name) if validated is None else validated[i]
+            if (
+                value is not original
+                or value.grad is not gradient
+                or value.strides != strides
+                or (
+                    validated is None
+                    and (
+                        value.shape != shape
+                        or value.dtype != wp.float64
+                        or (
+                            value.device is not self.device
+                            and value.device != self.device
+                        )
+                    )
+                )
+                or value.ptr != pointer
+                or value.retain_grad
+            ):
+                return None
+        return (
+            (self._leaf_storage,)
+            if self.full
+            else (self._leaf_storage, self.sectional_inertia, self.tip_inertia)
+        )
+
+    def validate(self):
+        """Validate leaf contracts and physical domains with one status readback.
+
+        Call outside a Tape after editing values. Validation runs on the device; reading
+        the compact status synchronizes once without transferring the leaves.
 
         Returns:
             result (None): Leaves all parameter arrays unchanged.
@@ -305,50 +474,9 @@ class GVSDesignParameters:
             ValueError: If a leaf changes shape, precision or device, contains nonfinite
                 values, or violates positive material/dimension and cavity constraints.
         """
-        for name in self.parameter_names:
-            value = getattr(self, name)
-            if (
-                value.shape != self._shapes[name]
-                or value.dtype != wp.float64
-                or value.device != self.device
-            ):
-                raise ValueError(f"{name} must preserve its FP64 shape and device")
-            host = value.numpy()
-            if not np.isfinite(host).all():
-                raise ValueError(f"{name} must be finite")
-            if name in (
-                "length",
-                "density",
-                "young_modulus",
-                "shear_modulus",
-            ) and np.any(host <= 0):
-                raise ValueError(f"{name} must be positive")
-            if name == "material_damping" and np.any(host < 0):
-                raise ValueError("material_damping must be nonnegative")
-        coeff = self.cross_section_coefficients.numpy()
-        starts, counts, geometries, hollows = self._profile_layout
-        for s in range(self.segments):
-            dims = []
-            for dim in range(3):
-                start, count = starts[s, dim], counts[s, dim]
-                if start >= 0:
-                    values = coeff[s, start : start + count]
-                    if np.any(values <= 0):
-                        raise ValueError(
-                            "Section dimensions and wall thickness must be positive"
-                        )
-                    dims.append(np.repeat(values, 2) if count == 1 else values)
-            if hollows[s]:
-                factor = 1 if geometries[s] == 0 else 2
-                if any(np.any(d <= factor * dims[-1]) for d in dims[:-1]):
-                    raise ValueError("Wall thickness must leave a positive cavity")
-            if self.shear_law.numpy()[s] and geometries[s] == 0:
-                nu = (
-                    self.young_modulus.numpy()[s] / (2 * self.shear_modulus.numpy()[s])
-                    - 1
-                )
-                if not -1 < nu < 0.5:
-                    raise ValueError("Cowper shear requires -1 < Poisson ratio < 0.5")
+        if self._validation is None:
+            self._validation = ParameterValidation([self])
+        self._validation.validate()
 
     def prepare(self):
         """Prepare fresh physical operands with native Warp differentiation.
@@ -365,18 +493,21 @@ class GVSDesignParameters:
                 integration_weights. Shapes follow the model's canonical operand
                 layouts.
         """
+        if self._batch is None:
+            self._batch = GVSDesignParametersBatch([self])
         return self._batch.prepare()[0]
 
     def _frame(self, arena, leaves):
         """Build prototype physical bindings and derived workspace views.
 
         Args:
-            arena (RecordedArena): Prototype allocation with capacity for workspace_shapes.
-            leaves (dict[str, wp.array]): Distinct placeholders for replaceable physical leaves.
+            arena (RecordedArena | None): Prototype allocation with capacity for workspace_shapes;
+                None allocates persistent forward buffers without gradients.
+            leaves (dict[str, wp.array]): Physical leaves or distinct placeholders for their bindings.
 
         Returns:
             result (_DesignData): _DesignData descriptor referencing physical leaves, fixed
-                metadata and fresh arena views. Numerical preparation has not yet run.
+                metadata and writable workspace views. Numerical preparation has not yet run.
 
         Raises:
             ValueError: If the arena lacks sufficient capacity.
@@ -384,13 +515,68 @@ class GVSDesignParameters:
         data = _DesignData()
         for name in data._cls.vars:
             if name in self.workspace_shapes:
-                value = arena.empty(self.workspace_shapes[name])
+                value = (
+                    wp.empty(
+                        self.workspace_shapes[name],
+                        dtype=wp.float64,
+                        device=self.device,
+                    )
+                    if arena is None
+                    else arena.empty(self.workspace_shapes[name])
+                )
             elif name in leaves:
                 value = leaves[name]
             else:
                 value = getattr(self, name)
             setattr(data, name, value)
         return data
+
+
+_PREPARED_FIELDS = (
+    "length",
+    "z1",
+    "z2",
+    "masses",
+    "stiffness",
+    "damping_matrix",
+    "basis",
+    "physical",
+    "integration_weights",
+    "elastic_diag",
+    "damping_diag",
+)
+
+
+def _prepared_layout(frames, inputs, arena):
+    """Compile physical descriptors and direct named output bindings together.
+
+    Args:
+        frames: Prototype physical descriptors, one per unique parameter object.
+        inputs: Placeholder leaves or packed owners referenced by the descriptors.
+        arena: Prototype workspace owning all derived physical operands.
+
+    Returns:
+        Pair of the RecordedLayout and per-object dictionaries mapping public
+        operand names to immutable view templates and scalar offsets.
+
+    Raises:
+        ValueError: If a derived operand does not belong to the preparation workspace.
+    """
+    layout = RecordedLayout(frames, inputs, arena, _PREPARED_FIELDS[1:])
+    names = tuple(
+        field.name for field in fields(PreparedGVSParameters)[1 : len(_PREPARED_FIELDS)]
+    )
+    outputs = []
+    for row in layout.outputs:
+        bindings = {}
+        for name, (kind, index) in zip(names, row, strict=True):
+            if kind != "workspace":
+                raise ValueError(
+                    "Derived physical operands require preparation workspace"
+                )
+            bindings[name] = layout.views.entries[index]
+        outputs.append(bindings)
+    return layout, tuple(outputs)
 
 
 class GVSDesignParametersBatch:
@@ -442,6 +628,21 @@ class GVSDesignParametersBatch:
             device=self.device,
         )
 
+        self.layout = None
+        self.packed_layout = None
+        self._gradient_group = None
+        self._gradient_owners = ()
+
+    def _compile_general(self):
+        """Compile independent physical inputs when packed leaf views are unavailable.
+
+        Returns:
+            Compiled layout and named output templates accepting all physical arrays,
+            including replacements.
+
+        Raises:
+            ValueError: If an input changes its authored shape, precision or device.
+        """
         arena = self.schedule.arena()
         frames, inputs = [], []
         for p in self.unique:
@@ -449,26 +650,178 @@ class GVSDesignParametersBatch:
                 name: recorded_placeholder(getattr(p, name))
                 for name in p.parameter_names
             }
+            for name, value in leaves.items():
+                if (
+                    value.shape != p._shapes[name]
+                    or value.dtype != wp.float64
+                    or value.device != self.device
+                ):
+                    raise ValueError(f"{name} must preserve its FP64 shape and device")
             inputs.extend(leaves.values())
             frames.append(p._frame(arena, leaves))
-        self.layout = RecordedLayout(
-            frames,
-            inputs,
-            arena,
-            (
-                "length",
-                "z1",
-                "z2",
-                "masses",
-                "stiffness",
-                "damping_matrix",
-                "basis",
-                "physical",
-                "integration_weights",
-                "elastic_diag",
-                "damping_diag",
-            ),
+        return _prepared_layout(frames, inputs, arena)
+
+    def _compile_packed(self):
+        """Compile physical leaf views relative to one input owner per object.
+
+        Returns:
+            Compiled layout and named output templates binding physical families through
+            their shared owner.
+            Inactive explicit inertia arrays remain separate checked inputs.
+        """
+        arena = self.schedule.arena()
+        frames, inputs = [], []
+        for p in self.unique:
+            owner = recorded_placeholder(p._leaf_storage)
+            inputs.append(owner)
+            leaves = {}
+            for name, _, _, shape, _, pointer in p._packed_leaves:
+                leaves[name] = recorded_view(
+                    owner, (pointer - p._leaf_storage.ptr) // 8, shape
+                )
+            for name in p.parameter_names[len(p._packed_leaves) :]:
+                leaves[name] = recorded_placeholder(getattr(p, name))
+                inputs.append(leaves[name])
+            frames.append(p._frame(arena, leaves))
+        return _prepared_layout(frames, inputs, arena)
+
+    def validate(self):
+        """Validate unique physical objects in one launch and one status readback.
+
+        Returns:
+            None. Checks current values, including replaced arrays, without modifying leaves.
+
+        Raises:
+            ValueError: If any leaf violates its shape/device or physical-domain contract.
+        """
+        if self.unique:
+            if not hasattr(self, "_validation"):
+                self._validation = ParameterValidation(self.unique)
+            self._validation.validate()
+
+    def refresh(self):
+        """Validate and prepare persistent forward operands in shared launches.
+
+        Call outside a Tape/capture after changing physical values. Repeated calls
+        overwrite the same output buffers, including lengths when a leaf array is
+        replaced. Recorded derivatives must use prepare() and its independent storage.
+
+        Returns:
+            List of persistent PreparedGVSParameters bundles in input order, preserving
+            None entries and shared objects. All derived addresses remain stable.
+
+        Raises:
+            RuntimeError: If called inside a Tape or CUDA capture.
+            ValueError: If current physical leaves violate their contracts.
+        """
+        if not self.unique:
+            return [None] * len(self.parameters)
+        if wp._src.context.runtime.tape is not None or self.device.is_capturing:
+            raise RuntimeError(
+                "Refresh design parameters outside a Warp Tape and CUDA capture"
+            )
+        self.validate()
+        self._ensure_forward()
+        self._refresh_forward_inputs()
+        self.schedule.launch_descriptors(self._forward_descriptors)
+        return self._forward_bundles
+
+    def _ensure_forward(self):
+        """Allocate stable forward views in the same packed order as retained operands.
+
+        Returns:
+            None. Initializes persistent primal-only workspace and descriptors once.
+        """
+        if hasattr(self, "_forward_frames"):
+            return
+        self._forward_arena = RecordedArena(
+            self.schedule.size, device=self.device, requires_grad=False
         )
+        self._forward_frames = []
+        for p in self.unique:
+            leaves = {name: getattr(p, name) for name in p.parameter_names}
+            leaves["length"] = wp.empty_like(p.length, requires_grad=False)
+            self._forward_frames.append(p._frame(self._forward_arena, leaves))
+        self._forward_descriptors = wp.array(
+            self._forward_frames, dtype=_DesignData, device=self.device
+        )
+        rows = [
+            tuple(getattr(frame, name) for name in _PREPARED_FIELDS)
+            for frame in self._forward_frames
+        ]
+        self._forward_bundles = self._bundles(rows)
+
+    def _refresh_forward_inputs(self):
+        """Bind the latest validated leaves without per-array host descriptor updates.
+
+        Returns:
+            None. Updates input metadata and persistent lengths in one untaped launch.
+        """
+        wp.launch(
+            _refresh_forward_inputs,
+            len(self.unique),
+            [self._validation.descriptors, self._forward_descriptors],
+            device=self.device,
+        )
+
+    def prepare_and_refresh(self):
+        """Record physical preparation once and publish its values to forward buffers.
+
+        Call inside a Tape when the same query needs both differentiable operands and
+        an ordinary forward solve. Validation and the bulk forward copy run outside
+        recording; preparation uses native Warp adjoints and independent storage.
+
+        Returns:
+            Pair (retained, forward) of prepared bundles in caller order. Retained
+            operands belong to this evaluation; forward operands keep stable addresses.
+
+        Raises:
+            RuntimeError: If called during CUDA capture.
+            ValueError: If current physical leaves violate their contracts or domains.
+        """
+        if not self.unique:
+            empty = [None] * len(self.parameters)
+            return empty, list(empty)
+        if self.device.is_capturing:
+            raise RuntimeError("Refresh design parameters outside CUDA capture")
+        runtime = wp._src.context.runtime
+        tape = runtime.tape
+        runtime.tape = None
+        try:
+            self.validate()
+            self._ensure_forward()
+        finally:
+            runtime.tape = tape
+        groups = [
+            p._packed_inputs(leaves)
+            for p, leaves in zip(self.unique, self._validation._arrays, strict=True)
+        ]
+        retained = self._prepare(groups)
+        owner = next(bundle for bundle in retained if bundle is not None)._binding[1]
+        runtime.tape = None
+        try:
+            self._refresh_forward_inputs()
+            wp.copy(self._forward_arena.values, owner)
+        finally:
+            runtime.tape = tape
+        return retained, self._forward_bundles
+
+    def _bundles(self, rows):
+        """Expose prepared native fields in caller order with shared ownership.
+
+        Args:
+            rows: Arrays in _PREPARED_FIELDS order for each unique parameter object.
+
+        Returns:
+            Prepared bundles with repeated objects aliased and None entries preserved.
+        """
+        shared = {
+            id(p): PreparedGVSParameters(
+                *row, joint_stiffness=p.joint_stiffness, joint_damping=p.joint_damping
+            )
+            for p, row in zip(self.unique, rows, strict=True)
+        }
+        return [None if p is None else shared[id(p)] for p in self.parameters]
 
     def prepare(self):
         """Prepare heterogeneous physical operands in shared launches.
@@ -484,13 +837,45 @@ class GVSDesignParametersBatch:
         """
         if not self.unique:
             return [None] * len(self.parameters)
-        inputs = [getattr(p, name) for p in self.unique for name in p.parameter_names]
-        descriptors, outputs = self.layout.bind(inputs)
+        return self._prepare([p._packed_inputs() for p in self.unique])
+
+    def _prepare(self, groups):
+        """Bind checked physical leaves and evaluate fresh retained operands.
+
+        Args:
+            groups: Packed input bindings or None for each unique parameter object.
+                None selects the general layout, preserving replaced leaves/adjoints.
+
+        Returns:
+            Prepared bundles in caller order with independent intermediate storage.
+        """
+        owners = tuple(
+            p._leaf_storage
+            for p, group in zip(self.unique, groups, strict=True)
+            if group is not None
+        )
+        if len(owners) > 1:
+            if owners != self._gradient_owners:
+                self._gradient_group = RecordedGradientGroup(owners)
+                self._gradient_owners = owners
+            self._gradient_group.register()
+        if all(group is not None for group in groups):
+            if self.packed_layout is None:
+                self.packed_layout = self._compile_packed()
+            layout, outputs = self.packed_layout
+            inputs = [value for group in groups for value in group]
+        else:
+            if self.layout is None:
+                self.layout = self._compile_general()
+            layout, outputs = self.layout
+            inputs = [
+                getattr(p, name) for p in self.unique for name in p.parameter_names
+            ]
+        arena = self.schedule.arena()
+        descriptors, _ = layout.bind(inputs, arena=arena, materialize_outputs=False)
         self.schedule.launch_descriptors(descriptors)
         shared = {
-            id(p): PreparedGVSParameters(
-                *row, joint_stiffness=p.joint_stiffness, joint_damping=p.joint_damping
-            )
-            for p, row in zip(self.unique, outputs, strict=True)
+            id(p): PreparedGVSParameters._recorded(p, outputs[i], arena.values)
+            for i, p in enumerate(self.unique)
         }
         return [None if p is None else shared[id(p)] for p in self.parameters]
