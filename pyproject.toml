@@ -262,6 +262,10 @@ all = [
 [tool.setuptools]
 # packages = ["soromox"]
 include-package-data = false
+
+[tool.setuptools.package-data]
+"soromox.systems.components" = ["_ellipse_reduction.npz", "_ellipse_surrogate.npz"]
+
 [tool.setuptools.packages.find]
 where = ["src"]  # list of folders that contain the packages (["."] by default)
 # exclude = ["build", "examples", "tests"]

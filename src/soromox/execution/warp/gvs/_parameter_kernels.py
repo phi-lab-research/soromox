@@ -3,7 +3,7 @@
 import warp as wp
 
 from soromox.execution.warp.common.recorded import make_recorded_kernel
-from soromox.execution.warp.sections import rod_section_values
+from soromox.execution.warp.cross_sections import rod_section_values
 
 
 @wp.func
@@ -73,7 +73,7 @@ class _DesignData:
             for absent dimensions.
         profile_counts: One or two coefficients per populated profile dimension.
         geometry: CrossSectionGeometry integer per segment.
-        hollow: Per-segment flag for a centered cavity.
+        hollow: Per-segment cavity mode: 0 solid, 1 wall, 2 explicit inner axes.
         shear_law: Per-segment flag selecting effective-area rather than uniform
             shear.
         torsion_law: Per-segment flag selecting Saint-Venant rather than polar-
@@ -190,11 +190,15 @@ def _sections(frame: _DesignData, index: int):
     ai = wp.float64(0.0)
     bi = wp.float64(0.0)
     geom = geometry[segment]
-    if hollow[segment] != 0:
+    if hollow[segment] == 2:
+        ai = t
+        bi = _profile(coeff, starts, counts, segment, 3, x)
+    elif hollow[segment] != 0:
         ai = a - wp.float64(2.0) * t
         bi = b - wp.float64(2.0) * t
-        if geom == 0:
+        if geom != 1:
             ai = a - t
+            bi = b - t
     nu = young[segment] / (wp.float64(2.0) * shear_mod[segment]) - wp.float64(1.0)
     md, unit_young, unit_shear, unit_damping = rod_section_values(
         geom,
@@ -310,7 +314,8 @@ def _inertias(frame: _DesignData, index: int):
             diagonal or full layout.
 
     Returns:
-        result (None): Writes masses, applying the explicit-sectional-inertia mask and tip
+        result (None): Writes masses, applying the explicit-sectional-inertia mask and
+            tip
             layout.
     """
     diagonal = frame.mass_diag

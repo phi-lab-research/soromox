@@ -119,9 +119,14 @@ def test_marshall_thin_wall_correction(fraction):
 
 
 def test_static_law_validation_and_hollow_rejection():
+    """Check enum validation and unsupported hollow constitutive choices.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     with pytest.raises(TypeError, match="transverse_shear"):
         RodConstitutiveLaw(transverse_shear="effective_area")
-    for kind in ["circular", "rectangular"]:
+    for kind in ["circular", "rectangular", "elliptical"]:
         with pytest.raises(ValueError, match="UNIFORM"):
             replace(link_spec(kind), constitutive_law=RodConstitutiveLaw())
     with pytest.raises(ValueError, match="SAINT_VENANT"):
@@ -131,8 +136,6 @@ def test_static_law_validation_and_hollow_rejection():
                 transverse_shear=TransverseShearRodModel.EFFECTIVE_AREA
             ),
         )
-    with pytest.raises(ValueError, match="circular and rectangular"):
-        replace(link_spec("elliptical"), constitutive_law=EFFECTIVE)
     with pytest.raises(ValueError, match="UNIFORM"):
         GVSLinkStructure(
             cross_section_geometry=Geometry.CIRCULAR,
@@ -373,17 +376,21 @@ def test_material_operators_accept_valid_cowper_ratios_under_jit(wall, nu):
 @pytest.mark.parametrize("shear", list(TransverseShearRodModel))
 @pytest.mark.parametrize("torsion", list(TorsionRodModel))
 def test_law_geometry_support_matrix_including_jit(geometry, hollow, shear, torsion):
-    """All public model combinations obey the same restrictions at every layer."""
+    """Check consistent geometry/law support in eager and compiled APIs.
+
+    Args:
+        geometry: Cross-section family.
+        hollow: Whether the section contains a cavity.
+        shear: Transverse-shear model under test.
+        torsion: Torsion model under test.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     law = RodConstitutiveLaw(transverse_shear=shear, torsion=torsion)
-    supported = (
-        not hollow
-        or (
-            shear == TransverseShearRodModel.EFFECTIVE_AREA
-            and torsion == TorsionRodModel.SAINT_VENANT
-        )
-    ) and (
-        geometry != Geometry.ELLIPTICAL
-        or (not hollow and shear == TransverseShearRodModel.UNIFORM)
+    supported = not hollow or (
+        shear == TransverseShearRodModel.EFFECTIVE_AREA
+        and torsion == TorsionRodModel.SAINT_VENANT
     )
     outer = jnp.array([0.03] if geometry == Geometry.CIRCULAR else [0.04, 0.06])
     inner = (
@@ -392,6 +399,12 @@ def test_law_geometry_support_matrix_including_jit(geometry, hollow, shear, tors
     count = len(outer) + int(hollow)
 
     def structure():
+        """Construct the tested static geometry and constitutive combination.
+
+        Returns:
+            GVSLinkStructure for the selected case, or a validation error for
+            unsupported combinations.
+        """
         return GVSLinkStructure(
             cross_section_geometry=geometry,
             cross_section_profile_types=("constant",) * count,
@@ -401,9 +414,25 @@ def test_law_geometry_support_matrix_including_jit(geometry, hollow, shear, tors
         )
 
     def areas(x):
+        """Evaluate the tested shear model.
+
+        Args:
+            x: Outer section dimensions in metres.
+
+        Returns:
+            Two effective shear areas in square metres.
+        """
         return law.shear_areas(geometry, x, inner)
 
     def twist(x):
+        """Evaluate the tested torsion model.
+
+        Args:
+            x: Outer section dimensions in metres.
+
+        Returns:
+            Scalar torsion constant in metres to the fourth power.
+        """
         return law.torsion_constant(geometry, x, inner)
 
     calls = (
@@ -470,3 +499,232 @@ def test_shared_properties_reject_invalid_calibrated_shear(factors):
             jnp.array([0.02]),
             shear_factors_override=jnp.array(factors),
         )
+
+
+@pytest.mark.parametrize("nu", [-0.5, 0.0, 0.3, 0.5])
+@pytest.mark.parametrize("ratio", [0.01, 0.5, 0.99])
+def test_elliptical_circle_matches_cowper(nu, ratio):
+    """Recover circular-annulus shear and torsion from equal elliptical axes.
+
+    Args:
+        nu: Elastic Poisson ratio.
+        ratio: Inner-to-outer radius ratio.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    outer = jnp.array([0.03, 0.03])
+    inner = ratio * outer
+    actual = EFFECTIVE.cross_section_properties(
+        Geometry.ELLIPTICAL, outer, inner, poisson_ratio=nu
+    )
+    expected = EFFECTIVE.cross_section_properties(
+        Geometry.CIRCULAR, outer[:1], inner[:1], poisson_ratio=nu
+    )
+    assert_allclose(actual.shear_areas, expected.shear_areas, rtol=2e-10)
+    assert_allclose(actual.torsion_constant, expected.torsion_constant, rtol=2e-10)
+
+
+@pytest.mark.parametrize("aspect", [1.0, 1.55, 5.0])
+def test_elliptical_cavity_shrinks_to_solid(aspect):
+    """Recover solid properties as both inner axes shrink together.
+
+    Args:
+        aspect: Outer ellipse aspect ratio.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    outer = jnp.array([0.02 * aspect, 0.02])
+    # Different inner and outer aspect ratios; both cavity axes vanish.
+    inner = jnp.array([0.6 * outer[0], 0.8 * outer[1]])
+    solid = EFFECTIVE.cross_section_properties(
+        Geometry.ELLIPTICAL, outer, poisson_ratio=0.3
+    )
+    for scale in [1e-4, 1e-6]:
+        hollow = EFFECTIVE.cross_section_properties(
+            Geometry.ELLIPTICAL, outer, scale * inner, poisson_ratio=0.3
+        )
+        assert_allclose(hollow.shear_areas, solid.shear_areas, rtol=2e-6)
+        assert_allclose(hollow.torsion_constant, solid.torsion_constant, rtol=2e-6)
+
+
+@pytest.mark.parametrize(
+    "a,ai,bi,kx,ky,j",
+    [
+        (1.55, 1.53, 0.98, 0.67749663, 0.35893568, 0.2255276388471076),
+        (2.0, 0.8, 0.7, 0.55252032, 0.57613690, 4.288592867834773),
+    ],
+)
+def test_elliptical_section_matches_independent_finite_elements(a, ai, bi, kx, ky, j):
+    # Quadratic FE reference on exact annular coordinates, refined to 512x48.
+    """Compare sectional properties with independent quadratic finite elements.
+
+    Args:
+        a: Outer semiaxis along material y, with z semiaxis fixed to one metre.
+        ai: Inner semiaxis along material y, in metres.
+        bi: Inner semiaxis along material z, in metres.
+        kx: Reference shear factor along the first transverse coordinate, material y.
+        ky: Reference shear factor along the second transverse coordinate, material z.
+        j: Reference torsion constant in metres to the fourth power.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    props = EFFECTIVE.cross_section_properties(
+        Geometry.ELLIPTICAL, jnp.array([a, 1.0]), jnp.array([ai, bi]), poisson_ratio=0.3
+    )
+    # Include the runtime approximation budget; analytical limit tests remain tight.
+    assert_allclose(props.shear_factors, [kx, ky], rtol=1e-3)
+    assert_allclose(props.torsion_constant, j, rtol=1e-3)
+
+
+@pytest.mark.parametrize("ratio", [1.0, 2.0, 10.0])
+def test_ellipse_solid_and_homothetic_torsion_limits(ratio):
+    """Recover exact torsion for solid ellipses and similarly scaled cavities.
+
+    Args:
+        ratio: Outer ellipse aspect ratio.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    a, b = 0.03 * ratio, 0.03
+    outer = jnp.array([a, b])
+    solid = np.pi * a**3 * b**3 / (a * a + b * b)
+    assert_allclose(EFFECTIVE.torsion_constant(Geometry.ELLIPTICAL, outer), solid)
+    assert_allclose(
+        EFFECTIVE.shear_areas(Geometry.ELLIPTICAL, outer),
+        np.pi
+        * a
+        * b
+        * np.array(
+            [
+                12 * (3 * a * a + b * b) / (40 * a * a + 16 * b * b),
+                12 * (3 * b * b + a * a) / (40 * b * b + 16 * a * a),
+            ]
+        ),
+    )
+    for scale in [1e-7, 0.3, 0.99]:
+        assert_allclose(
+            EFFECTIVE.torsion_constant(Geometry.ELLIPTICAL, outer, scale * outer),
+            solid * (1 - scale**4),
+            rtol=1e-12,
+        )
+
+
+@pytest.mark.parametrize(
+    "dimensions",
+    [
+        [1.55, 1.0, 1.53, 0.98, 0.3],
+        [2.0, 1.0, 0.8, 0.7, 0.3],
+        [1.0, 1.0, 0.7, 0.7, 0.3],
+        [1.00000001, 1.0, 0.70000001, 0.7, 0.3],
+    ],
+)
+def test_ellipse_derivatives_match_finite_differences(dimensions):
+    """Check four-axis and Poisson derivatives against finite differences.
+
+    Args:
+        dimensions: Values (a, b, ai, bi, nu), with semiaxes in metres.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+
+    def evaluate(p):
+        """Evaluate the properties used in the derivative check.
+
+        Args:
+            p: Packed outer axes, inner axes, and Poisson ratio, shape (5,).
+
+        Returns:
+            Vector (As_y, As_z, J), in square metres for shear and metres to the fourth
+            power for torsion.
+        """
+        props = EFFECTIVE.cross_section_properties(
+            Geometry.ELLIPTICAL, p[:2], p[2:4], poisson_ratio=p[4]
+        )
+        return jnp.concatenate(
+            (props.shear_areas, jnp.atleast_1d(props.torsion_constant))
+        )
+
+    evaluate = jax.jit(evaluate)
+    p = np.array(dimensions)
+    actual = jax.jit(jax.jacfwd(evaluate))(p)
+    expected = np.empty((3, 5))
+    for axis in range(5):
+        step = 1e-5 * max(abs(p[axis]), 0.1)
+        delta = np.eye(5)[axis] * step
+        expected[:, axis] = (
+            evaluate(p - 2 * delta)
+            - 8 * evaluate(p - delta)
+            + 8 * evaluate(p + delta)
+            - evaluate(p + 2 * delta)
+        ) / (12 * step)
+    assert_allclose(actual, expected, rtol=2e-6, atol=2e-8)
+
+
+def test_ellipse_float32_precision():
+    """Compare FP32 and FP64 evaluation of the measured tape section.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+
+    def evaluate():
+        """Evaluate the tape section in the active JAX precision.
+
+        Returns:
+            RodCrossSectionProperties for the fixed tape dimensions and Poisson ratio
+            0.3.
+        """
+        return EFFECTIVE.cross_section_properties(
+            Geometry.ELLIPTICAL,
+            jnp.array([0.0133604, 0.0086233]),
+            jnp.array([0.013208, 0.0084709]),
+            poisson_ratio=0.3,
+        )
+
+    expected = evaluate()
+    try:
+        jax.config.update("jax_enable_x64", False)
+        actual = evaluate()
+    finally:
+        jax.config.update("jax_enable_x64", True)
+    assert actual.shear_areas.dtype == jnp.float32
+    assert_allclose(actual.shear_areas, expected.shear_areas, rtol=5e-4)
+    assert_allclose(actual.torsion_constant, expected.torsion_constant, rtol=5e-4)
+
+
+@pytest.mark.parametrize("inner", [None, [0.1, 0.1]])
+def test_ellipse_rejects_nonpositive_auxetic_reduction(inner):
+    """Reject nonpositive reduced shear areas for an extreme auxetic section.
+
+    Args:
+        inner: Inner semiaxes in metres, or None for a solid ellipse.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    with pytest.raises(ValueError, match="finite and positive"):
+        EFFECTIVE.shear_areas(
+            Geometry.ELLIPTICAL, jnp.array([5.0, 1.0]), inner, poisson_ratio=-0.5
+        )
+
+
+def test_gvs_rejects_nonpositive_elliptical_shear_before_jit():
+    """Validate nonpositive elliptical shear before compiled GVS assembly.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    spec = replace(
+        link_spec("elliptical", wall=None),
+        cross_section_coefficients=(5.0, 1.0),
+        constitutive_law=EFFECTIVE,
+        young_modulus=1e6,
+        shear_modulus=1e6,
+    )
+    with pytest.raises(ValueError, match="finite and positive"):
+        model(spec)

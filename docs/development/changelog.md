@@ -14,6 +14,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
+- Hollow elliptical GVS links with constant or linear inner-axis or wall
+  profiles, Cowper shear, and Saint-Venant torsion in JAX and Warp
+  ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
 - Configuration-dependent GVS strain parameterizations (`SigmoidStrainParameterization`,
   `GaussianPulseStrainParameterization`, and `SumStrainParameterization`) with
   JAX mechanics and analytical derivatives, native Warp sampling and directional products, and native
@@ -22,7 +25,21 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Changed
 
+- GVS reuses sectional stiffness and damping at the Gauss points for every
+  cross section in JAX and Warp. Parameter updates refresh these matrices.
+  GVS stores isotropic material and geometric inertia diagonals compactly.
+  Tapered hollow ellipses can share cubic spline coefficients across nearby
+  points on CPU. Native Warp reuses basis samples independent of length.
+  Gauss nodes and weights are precomputed per order before interval scaling.
+- Effective shear for solid ellipses now uses aspect- and Poisson-dependent
+  Cowper factors, consistent with the circular and shrinking-cavity limits
+  ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
+
 ### Performance
+
+- Accelerated hollow ellipse preparation in JAX and Warp by evaluating
+  shear and torsion together, reusing spline results for similar sections,
+  and restricting harmonic solves to sections outside the spline range ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
 
 - Fixed-basis JAX GPU forward dynamics is 7.1× faster than the PR base for
   32 segments; sigmoid forward dynamics takes about 3% longer than fixed Legendre

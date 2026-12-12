@@ -147,6 +147,24 @@ segment = GVSSegment(
 )
 ```
 
+GVS prepares the elastic and viscous matrices at the interior Gauss points
+for each material link. This includes shear and torsion corrections for solid
+and hollow sections with constant or varying dimensions. JAX and Warp reuse
+these matrices as the configuration changes. With a fixed strain basis, GVS
+also prepares the projected stiffness and damping matrices. With a moving
+strain field, each evaluation computes the current strain and projects the
+stress through its current Jacobian.
+
+For isotropic links, GVS stores the six diagonal entries of each sectional
+operator. If a link uses a dense `SectionalLinearMaterial`, the model retains
+all 36 entries per operator. Geometric mass matrices are stored as diagonals
+and expanded when requested. Custom spatial inertia keeps its full matrix.
+
+Build the model before a rollout. Calling `with_params(...)` refreshes the
+prepared matrices and preserves derivatives with respect to the new design.
+When differentiating a rollout with respect to geometry or material, call
+`with_params(...)` inside the differentiated function before the time loop.
+
 Update physical properties through `params.segments[i].link.material` and call
 `with_params(...)`. `SectionalLinearMaterial` accepts dense sectional stiffness
 and damping. Fixed-basis links can instead own constant generalized
@@ -164,7 +182,7 @@ count it twice. See [coordinate forces](../../actuation/generalized-coordinate.m
 Built-in parameterizations and their sums support JAX and native Warp. JAX also
 supports custom `StrainParameterization` subclasses; Warp requires a native
 implementation. Configuration-dependent straight-span relative kinematics uses
-JAX. Fixed-basis execution caches its basis samples and material projections.
+JAX.
 
 Ordinary built-in dynamics uses analytical strain-motion formulas. JAX
 transformations use autodiff by default; enable `custom_jvp_mode(True)` before

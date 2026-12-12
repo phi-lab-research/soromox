@@ -22,6 +22,7 @@ from soromox.systems import (
     LinkSpec,
     PlanarPCS,
     RodConstitutiveLaw,
+    SigmoidStrainParameterization,
     TorsionRodModel,
     TransverseShearRodModel,
 )
@@ -40,6 +41,16 @@ MATERIAL = IsotropicMaterialParams(
 
 
 def link_spec(kind, *, wall=0.002, tapered=False):
+    """Build a link specification with shared test material parameters.
+
+    Args:
+        kind: Circular, rectangular, or elliptical section family name.
+        wall: Wall thickness in metres, or None for a solid section.
+        tapered: Whether outer dimensions vary linearly from base to tip.
+
+    Returns:
+        A LinkSpec for the selected geometry and cavity.
+    """
     kwargs = {
         "length": LENGTH,
         "density": DENSITY,
@@ -48,7 +59,7 @@ def link_spec(kind, *, wall=0.002, tapered=False):
         "material_damping_coefficient": DAMPING,
         "reference_strain": [0, 0, 0, 1, 0, 0],
     }
-    if wall is not None and kind != "elliptical":
+    if wall is not None:
         kwargs["constitutive_law"] = RodConstitutiveLaw(
             transverse_shear=TransverseShearRodModel.EFFECTIVE_AREA,
             torsion=TorsionRodModel.SAINT_VENANT,
@@ -66,7 +77,12 @@ def link_spec(kind, *, wall=0.002, tapered=False):
             wall_thickness=wall,
             **kwargs,
         )
-    return LinkSpec.elliptical(semi_major=0.03, semi_minor=0.02, **kwargs)
+    return LinkSpec.elliptical(
+        semi_major=LinearProfile(0.03, 0.025) if tapered else 0.03,
+        semi_minor=LinearProfile(0.02, 0.015) if tapered else 0.02,
+        wall_thickness=wall,
+        **kwargs,
+    )
 
 
 def model(*links):
@@ -120,7 +136,18 @@ def numerical_rectangle_shear(outer, inner):
 
 
 def expected_properties(kind, outer, wall):
-    """Independent analytic area/moments, torsion and effective shear areas."""
+    """Compute geometry and sectional references for GVS assembly checks.
+
+    Args:
+        kind: Circular, rectangular, or elliptical section family name.
+        outer: Outer dimensions in metres with section dimension on the last axis.
+        wall: Wall thickness in metres, broadcastable over the section batch.
+
+    Returns:
+        Tuple (area, Iy, Iz, J, As_y, As_z). Areas are in square metres and moments and
+        torsion are in metres to the fourth power. Elliptical mechanics use the
+        separately tested section law.
+    """
     if kind == "circular":
         nu = YOUNG / (2 * SHEAR) - 1
         radius = outer[..., 0]
@@ -136,6 +163,23 @@ def expected_properties(kind, outer, wall):
             * (1 + ratio2) ** 2
             / ((7 + 6 * nu) * (1 + ratio2) ** 2 + (20 + 12 * nu) * ratio2)
         )
+    elif kind == "elliptical":
+        a, b = outer[..., 0], outer[..., 1]
+        ai, bi = a - wall, b - wall
+        area = np.pi * (a * b - ai * bi)
+        iy = np.pi / 4 * (a * b**3 - ai * bi**3)
+        iz = np.pi / 4 * (a**3 * b - ai**3 * bi)
+        law = RodConstitutiveLaw(
+            TransverseShearRodModel.EFFECTIVE_AREA, TorsionRodModel.SAINT_VENANT
+        )
+        props = law.cross_section_properties(
+            CrossSectionGeometry.ELLIPTICAL,
+            outer,
+            np.stack((ai, bi), axis=-1),
+            poisson_ratio=YOUNG / (2 * SHEAR) - 1,
+        )
+        torsion = props.torsion_constant
+        shear_y, shear_z = np.moveaxis(props.shear_areas, -1, 0)
     else:
         height, width = outer[..., 0], outer[..., 1]
         hi, wi = height - 2 * wall, width - 2 * wall
@@ -153,9 +197,18 @@ def expected_properties(kind, outer, wall):
     return area, iy, iz, torsion, shear_y, shear_z
 
 
-@pytest.mark.parametrize("kind", ["circular", "rectangular"])
+@pytest.mark.parametrize("kind", ["circular", "rectangular", "elliptical"])
 @pytest.mark.parametrize("tapered", [False, True])
 def test_hollow_geometry_drives_all_sectional_mechanics(kind, tapered):
+    """Verify that cavity geometry drives mass, material operators, and rendering.
+
+    Args:
+        kind: Cross-section family name.
+        tapered: Whether to use linear dimension profiles.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     wall = LinearProfile(0.002, 0.001) if tapered else 0.002
     robot = model(link_spec(kind, wall=wall, tapered=tapered))
     count = int(robot.num_integration_points[0])
@@ -163,7 +216,7 @@ def test_hollow_geometry_drives_all_sectional_mechanics(kind, tapered):
     sections = evaluate_cross_sections(robot, jnp.zeros(6), LENGTH * points)
     outer = np.stack([section.outer_dimensions for section in sections])
     thickness = 0.002 - 0.001 * points if tapered else np.full_like(points, 0.002)
-    factor = 1 if kind == "circular" else 2
+    factor = 2 if kind == "rectangular" else 1
     assert_allclose(
         np.stack([s.inner_dimensions for s in sections]),
         outer - factor * thickness[:, None],
@@ -197,13 +250,29 @@ def test_hollow_geometry_drives_all_sectional_mechanics(kind, tapered):
     )
 
 
-@pytest.mark.parametrize("kind", ["circular", "rectangular"])
+@pytest.mark.parametrize("kind", ["circular", "rectangular", "elliptical"])
 def test_wall_updates_match_reconstruction_and_are_differentiable(kind):
+    """Compare compiled wall updates with reconstructed models and analytic gradients.
+
+    Args:
+        kind: Cross-section family name.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     robot = model(link_spec(kind))
     traces = []
 
     @eqx.filter_jit
     def update(wall):
+        """Update the wall profile and rebuild material responses.
+
+        Args:
+            wall: Scalar wall thickness in metres.
+
+        Returns:
+            Tuple of mass matrices, stiffness, damping, and the mid-link geometry query.
+        """
         traces.append(True)
         section = robot.params._pack(robot.structure).link.cross_section
         updated = robot.update_link_params(
@@ -233,12 +302,19 @@ def test_wall_updates_match_reconstruction_and_are_differentiable(kind):
     expected = DENSITY * (
         2 * np.pi * (0.03 - 0.002)
         if kind == "circular"
+        else np.pi * (0.03 + 0.02 - 2 * 0.002)
+        if kind == "elliptical"
         else 2 * (0.04 + 0.06 - 4 * 0.002)
     )
     assert_allclose(derivative, expected, rtol=1e-10)
 
 
 def test_mixed_solid_hollow_families_use_one_geometry_query():
+    """Check shared geometry queries for mixed solid and hollow section families.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     robot = model(
         link_spec("circular", wall=None),
         link_spec("rectangular"),
@@ -252,13 +328,21 @@ def test_mixed_solid_hollow_families_use_one_geometry_query():
         False,
         True,
         True,
-        False,
+        True,
     ]
     assert [s.geometry for s in sections] == [0, 1, 0, 2]
 
 
-@pytest.mark.parametrize("kind", ["circular", "rectangular"])
+@pytest.mark.parametrize("kind", ["circular", "rectangular", "elliptical"])
 def test_axial_dynamics_use_material_area_after_wall_update(kind):
+    """Verify that axial dynamics use the updated hollow material area.
+
+    Args:
+        kind: Cross-section family name.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     robot = model(link_spec(kind))
     section = robot.params._pack(robot.structure).link.cross_section
     robot = robot.update_link_params(
@@ -270,7 +354,11 @@ def test_axial_dynamics_use_material_area_after_wall_update(kind):
     q = jnp.zeros(6)
     _, outer, _ = robot.cross_section_geometry(q, LENGTH / 2)
     area = expected_properties(kind, np.asarray(outer), 0.003)[0]
-    solid_area = np.pi * 0.03**2 if kind == "circular" else 0.04 * 0.06
+    solid_area = {
+        "circular": np.pi * 0.03**2,
+        "rectangular": 0.04 * 0.06,
+        "elliptical": np.pi * 0.03 * 0.02,
+    }[kind]
     mass, _, gravity = robot.dynamics_terms(q, q, backend="jax")
     solid_mass, _, solid_gravity = solid.dynamics_terms(q, q, backend="jax")
     # Uniform axial strain gives each material point velocity proportional to s.
@@ -287,15 +375,37 @@ def test_axial_dynamics_use_material_area_after_wall_update(kind):
         ("rectangular", 0.02),
         ("circular", -0.001),
         ("rectangular", 0.0),
+        ("elliptical", 0.02),
+        ("elliptical", -0.001),
     ],
 )
 def test_invalid_cavities_are_rejected_at_construction(kind, wall):
+    """Reject cavity dimensions outside the construction domain.
+
+    Args:
+        kind: Cross-section family name.
+        wall: Invalid wall thickness in metres.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     with pytest.raises(ValueError):
         link_spec(kind, wall=wall)
 
 
-@pytest.mark.parametrize("kind,wall", [("circular", 0.025), ("rectangular", 0.016)])
+@pytest.mark.parametrize(
+    "kind,wall", [("circular", 0.025), ("rectangular", 0.016), ("elliptical", 0.016)]
+)
 def test_tapered_cavity_must_fit_at_tip_on_construction_and_update(kind, wall):
+    """Validate tapered cavity bounds at the link tip.
+
+    Args:
+        kind: Cross-section family name.
+        wall: Wall thickness that closes or exceeds the tip cavity, in metres.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     with pytest.raises(ValueError, match="positive cavity"):
         link_spec(kind, wall=wall, tapered=True)
     robot = model(link_spec(kind, tapered=True))
@@ -384,3 +494,228 @@ def test_hollow_link_dynamics_match_warp_after_wall_update():
         strict=True,
     ):
         assert_allclose(actual, expected, rtol=2e-8, atol=2e-11)
+
+
+def explicit_ellipse(
+    *, inner_semiaxes=(0.018, 0.009), tapered=False, wall_thickness=None
+):
+    """Build an explicitly parameterized cavity for shared geometry tests.
+
+    Args:
+        inner_semiaxes: Cavity axes along material y/z in metres, each constant or
+            linear.
+        tapered: Whether outer dimensions vary linearly along the link.
+        wall_thickness: Optional competing wall input used to test ambiguity rejection.
+
+    Returns:
+        An elliptical LinkSpec using the shared material and constitutive law.
+    """
+    return LinkSpec.elliptical(
+        length=LENGTH,
+        density=DENSITY,
+        semi_major=LinearProfile(0.03, 0.025) if tapered else 0.03,
+        semi_minor=LinearProfile(0.02, 0.015) if tapered else 0.02,
+        inner_semiaxes=inner_semiaxes,
+        wall_thickness=wall_thickness,
+        young_modulus=YOUNG,
+        shear_modulus=SHEAR,
+        material_damping_coefficient=DAMPING,
+        reference_strain=[0, 0, 0, 1, 0, 0],
+        constitutive_law=RodConstitutiveLaw(
+            TransverseShearRodModel.EFFECTIVE_AREA, TorsionRodModel.SAINT_VENANT
+        ),
+    )
+
+
+@pytest.mark.parametrize("tapered", [False, True])
+def test_explicit_ellipse_matches_wall_convenience(tapered):
+    """Compare equivalent explicit-axis and wall-offset models.
+
+    Args:
+        tapered: Whether both models use linear profiles.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    inner = (
+        (LinearProfile(0.028, 0.023), LinearProfile(0.018, 0.013))
+        if tapered
+        else (0.028, 0.018)
+    )
+    direct = model(explicit_ellipse(inner_semiaxes=inner, tapered=tapered))
+    wall = model(link_spec("elliptical", wall=0.002, tapered=tapered))
+    assert_allclose(direct.mass_matrices, wall.mass_matrices, rtol=1e-12)
+    assert_allclose(direct.K, wall.K, rtol=2e-10, atol=1e-12)
+    assert_allclose(direct.D_active, wall.D_active, rtol=2e-10, atol=1e-12)
+    sections = evaluate_cross_sections(
+        direct, jnp.zeros(6), jnp.array([0.0, LENGTH / 2, LENGTH])
+    )
+    for index, section in enumerate(sections):
+        expected = np.array([0.028, 0.018]) - (index / 2 * 0.005 if tapered else 0)
+        assert_allclose(section.inner_dimensions, expected)
+        assert section.contours(24).shape == (2, 24, 3)
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        (0.0, 0.0),
+        (0.0, 0.01),
+        (-0.01, 0.01),
+        (0.03, 0.01),
+        (0.01, 0.02),
+        (0.04, 0.01),
+        (0.01,),
+        (0.01, 0.01, 0.01),
+        (0.01, float("nan")),
+    ],
+)
+def test_explicit_ellipse_rejects_invalid_cavities(inner):
+    """Reject malformed, nonfinite, or non-nested inner semiaxes.
+
+    Args:
+        inner: Invalid inner-axis input supplied to the link factory.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    with pytest.raises(ValueError):
+        explicit_ellipse(inner_semiaxes=inner)
+
+
+def test_explicit_ellipse_rejects_ambiguous_input_and_invalid_tip():
+    """Reject competing cavity inputs and tapered cavities outside the tip boundary.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    with pytest.raises(ValueError, match="not both"):
+        explicit_ellipse(wall_thickness=0.001)
+    with pytest.raises(ValueError, match="strictly inside"):
+        explicit_ellipse(
+            inner_semiaxes=(LinearProfile(0.018, 0.026), 0.009), tapered=True
+        )
+
+
+def test_explicit_ellipse_updates_and_inner_axis_derivatives():
+    """Check inner-axis update validation and analytic material-area derivatives.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    robot = model(explicit_ellipse())
+    coeff = robot.params._pack(robot.structure).link.cross_section.coefficients
+
+    def area(inner):
+        """Recover material area from an updated translational mass entry.
+
+        Args:
+            inner: Inner semiaxes along material y/z, shape (2,), in metres.
+
+        Returns:
+            Scalar material area in square metres.
+        """
+        updated = robot.update_link_params(
+            cross_section_coefficients=coeff.at[0, 2:].set(inner)
+        )
+        return updated.mass_matrices[0, 0, 3, 3] / DENSITY
+
+    assert_allclose(
+        jax.grad(area)(jnp.array([0.018, 0.009])),
+        -np.pi * np.array([0.009, 0.018]),
+        rtol=1e-10,
+    )
+    with pytest.raises(ValueError, match="strictly inside"):
+        robot.update_link_params(cross_section_coefficients=coeff.at[0, 2].set(0.031))
+
+
+def _shear_model(*links):
+    """Use unequal quadrature orders to exercise padding in material integration."""
+    return GVS.from_segments(
+        [
+            GVSSegment(
+                joint=JointSpec.fixed(),
+                link=link,
+                strain_parameterization=SigmoidStrainParameterization(
+                    components=("sigma_y",)
+                ),
+                num_gauss_points=5 + i,
+            )
+            for i, link in enumerate(links)
+        ],
+        backend="jax",
+    )
+
+
+def test_material_quadrature_reuses_sections_across_configurations(monkeypatch):
+    """State evaluation must reuse the prepared physical matrices."""
+    from soromox.systems.gvs import _constitutive, _material
+
+    robot = _shear_model(
+        *(
+            link_spec(kind, tapered=True)
+            for kind in ("circular", "rectangular", "elliptical")
+        )
+    )
+    for i, segment in enumerate(robot.params.segments):
+        layout = robot.structure.segments[i]
+        n = layout.num_gauss_points
+        points = robot.integration_points[i, 1 : n + 1]
+        expected = _material.sectional_operators(segment.link, layout.link, points)
+        for actual, ref in zip(
+            (robot.sectional_elastic[i], robot.sectional_viscous[i]),
+            expected,
+            strict=True,
+        ):
+            assert actual.shape[-2:] == (6, 1)
+            assert_allclose(actual[:n] * np.eye(6), ref, rtol=1e-11, atol=1e-13)
+            assert_allclose(actual[n:], 0.0)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("State evaluation recomputed sectional properties")
+
+    monkeypatch.setattr(_material, "sectional_material_operators", forbidden)
+
+    def response(q, kind):
+        return _constitutive._material_response_jax(robot, q, kind=kind)
+
+    for center in (0.25, 0.6):
+        q = jnp.tile(jnp.array([0.1, 4.0, center]), 3)
+        v = q * 0.01
+        force = response(q, "force")
+        damping = response(q, "damping")
+        assert_allclose(force, jax.grad(lambda x: response(x, "energy"))(q), rtol=1e-11)
+        dq, dv = _constitutive.force_jacobians(robot, q, v)
+        assert_allclose(dv, damping, atol=1e-12)
+        expected = jax.jacfwd(
+            lambda x, v=v: _constitutive._material_response_jax(
+                robot, x, kind="passive", qd=v
+            )
+        )(q)
+        assert_allclose(dq, expected, rtol=1e-11, atol=1e-12)
+
+
+def test_material_quadrature_tracks_geometry_and_material_gradients():
+    """Updating a cavity and modulus refreshes the force and its derivatives."""
+    robot = _shear_model(explicit_ellipse(tapered=True))
+    link = robot.params.segments[0].link
+    q = jnp.array([0.1, 4.0, 0.4])
+
+    def force(scales):
+        coeff = link.cross_section_coefficients.at[-1].multiply(scales[0])
+        material = link.material.replace(
+            young_modulus=link.material.young_modulus * scales[1]
+        )
+        updated = robot.update_link_params(
+            cross_section_coefficients=[coeff], material=[material]
+        )
+        return updated._elastic_force(q)[0]
+
+    x = jnp.ones(2)
+    assert_allclose(force(x), robot._elastic_force(q)[0], rtol=1e-12)
+    derivative = jax.jit(jax.grad(force))(x)
+    for i, direction in enumerate(jnp.eye(2)):
+        h = 1e-5
+        finite = (force(x + h * direction) - force(x - h * direction)) / (2 * h)
+        assert abs(finite) > 1e-7
+        assert_allclose(derivative[i], finite, rtol=1e-6, atol=1e-10)

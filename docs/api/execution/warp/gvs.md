@@ -79,6 +79,12 @@ physical leaves. Record `prepare()` inside the Tape and pass its result as
 projected matrices apply only to affine strain parameterizations. Direct dense
 material operands support sectional laws beyond this isotropic preparation API.
 
+`GVSMaterialOperands.from_model` stores isotropic diagonals with shape
+`(segments, points, 6, 1)`. Models with coupled sectional laws use
+`(segments, points, 6, 6)`. Native design preparation reuses basis arrays when
+their entries are independent of length. Treat these shared arrays as read only.
+When angular entries scale with length, each preparation updates those samples.
+
 `RecordedGraph` in `execution.warp.common.recorded` captures a completed native
 Tape on CUDA. Update array contents in place between `launch()` calls. Include
 material energy buffers in its `zero=` argument because they accumulate point

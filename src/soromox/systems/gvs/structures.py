@@ -30,7 +30,7 @@ class GVSLinkStructure(eqx.Module):
         cross_section_profile_types: Profile type for each geometry dimension.
         cross_section_profile_parameter_counts: Number of packed coefficients
             consumed by each geometry dimension.
-        hollow: Whether an additional wall-thickness profile defines a cavity.
+        hollow: Whether wall or explicit inner-axis profiles define a cavity.
         constitutive_law: Static transverse-shear and torsion choices.
     """
 

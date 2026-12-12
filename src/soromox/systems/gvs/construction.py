@@ -11,6 +11,7 @@ from jax import numpy as jnp
 
 from soromox.systems.components import (
     ContinuumLinkParams,
+    CrossSectionGeometry,
     CrossSectionParams,
     IsotropicMaterial,
     JointParams,
@@ -121,7 +122,17 @@ def _strain_basis_at_points(
 def section_properties_at_points(
     coefficients: Array, structure: GVSLinkStructure, points: Array
 ) -> tuple[Array, Array, Array, Array]:
-    """Evaluate area moments and area for GVS mass assembly at all nodes."""
+    """Evaluate area moments and area for GVS mass assembly.
+
+    Args:
+        coefficients: Packed cross-section profile coefficients for one link.
+        structure: Static link geometry and profile layout.
+        points: Normalized arc-length positions, shape (point_count,).
+
+    Returns:
+        Tuple (Ix, Iy, Iz, area) with one value per point. Moments are in metres to the
+        fourth power and areas in square metres.
+    """
     outer, inner = section_dimensions_at_points(coefficients, structure, points)
     return section_properties(structure.cross_section_geometry, outer, inner)
 
@@ -218,9 +229,8 @@ def _prepare_material_operators(
 ) -> tuple[Array, Array, Array]:
     """Prepare linear operators and zero placeholders for general kinematics.
 
-    General fields have no constant material projection. Their placeholder
-    matrices must never be consumed by mechanics; public mechanics entry points
-    reject those models until configuration-dependent projection is available.
+    General fields project the prepared physical matrices at the current
+    configuration. Only fixed bases use the constant projections returned here.
 
     Args:
         params: Typed physical parameters with the existing coordinate and segment
@@ -249,6 +259,21 @@ def _prepare_material_operators(
             geometry = segment.link.cross_section_geometry
             if law.requires_poisson_ratio(geometry):
                 law.validate_poisson_ratio(geometry, poisson_ratios[index])
+    # Check numerical section results before material projection is traced.
+    for index, segment in enumerate(structure.segments):
+        link = segment.link
+        if link.cross_section_geometry == CrossSectionGeometry.ELLIPTICAL:
+            points, _, _ = gauss_quadrature(segment.num_gauss_points)
+            points = jnp.concatenate((jnp.array([0.0, 1.0]), points))
+            outer, inner = section_dimensions_at_points(
+                params.link.cross_section.coefficients[index], link, points
+            )
+            link.constitutive_law.cross_section_properties(
+                link.cross_section_geometry,
+                outer,
+                inner,
+                poisson_ratio=0.0 if poisson_ratios is None else poisson_ratios[index],
+            )
     operators = [
         _material_operators_for_link(
             segment.link,
@@ -313,6 +338,21 @@ def _material_operators_for_link(
 
 
 def _pad_matrix(value: Array | list, dof: int, max_dof: int, name: str) -> Array:
+    """Pad a link matrix to the shared generalized-coordinate size.
+
+    Args:
+        value: Square matrix in active or already padded coordinates. An empty array
+            denotes a zero matrix.
+        dof: Number of active coordinates for this link.
+        max_dof: Shared padded matrix dimension.
+        name: Matrix name used in shape-validation errors.
+
+    Returns:
+        A JAX array of shape (max_dof, max_dof) with zero padding.
+
+    Raises:
+        ValueError: If the input matrix has neither the active nor padded shape.
+    """
     matrix = jnp.asarray(value)
     if matrix.size == 0:
         return jnp.zeros((max_dof, max_dof))

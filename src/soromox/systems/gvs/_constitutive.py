@@ -7,7 +7,6 @@ import jax.numpy as jnp
 from soromox.execution.warp.loader import load_material_evaluator
 
 from . import _kinematics, _sampling
-from ._material import sectional_operators
 from .strain_parameterization import FixedBasisStrainParameterization
 
 
@@ -130,15 +129,11 @@ def _material_response_jax(model, q, *, kind, qd=None):
             else:
                 energy = energy + 0.5 * q_link @ link.stiffness @ q_link
             continue
-        # The normalized rule is prepared with the model; only physical length
-        # and material operators change during evaluation. Slice away padding.
-        count = model.structure.segments[i].num_gauss_points + 2
-        points = model.integration_points[i, :count]
-        weights = model.integration_weights[i, :count]
-        weights = link.length * weights
-        elastic, viscous = sectional_operators(
-            link, model.structure.segments[i].link, points
-        )
+        count = model.structure.segments[i].num_gauss_points
+        points = model.integration_points[i, 1 : count + 1]
+        weights = model.inner_integration_weights[i, :count]
+        elastic = model.sectional_elastic[i, :count]
+        viscous = model.sectional_viscous[i, :count]
         scale = (
             1 / link.length
             if model.scale_rotational_basis_by_length
@@ -189,6 +184,13 @@ def _material_response_at_points(
     All numeric inputs are explicit so matching segment layouts can share a
     vectorized evaluation while retaining distinct material and strain values.
     """
+
+    def stress(matrix, increment):
+        """Apply a diagonal or fully coupled material law at each point."""
+        if matrix.shape[-1] == 1:
+            return matrix[..., 0] * increment
+        return jnp.einsum("pab,pb->pa", matrix, increment)
+
     if kind == "energy":
         strain = jax.vmap(
             lambda s: _sampling.evaluate_strain(
@@ -196,20 +198,23 @@ def _material_response_at_points(
             )
         )(points)
         increment = strain - reference
-        return 0.5 * jnp.einsum("p,pa,pab,pb->", weights, increment, elastic, increment)
+        return 0.5 * jnp.einsum(
+            "p,pa,pa->", weights, increment, stress(elastic, increment)
+        )
     strain, gradient = jax.vmap(
         lambda s: _sampling.linearize_strain(
             field, reference, s, q_link, angular_scale=scale
         )
     )(points)
-    if kind == "passive":
-        strain_rate = jnp.einsum("pai,i->pa", gradient, qd_link)
-        stress = jnp.einsum("pab,pb->pa", elastic, strain - reference)
-        stress = stress + jnp.einsum("pab,pb->pa", viscous, strain_rate)
-        return jnp.einsum("p,pai,pa->i", weights, gradient, stress)
-    if kind == "force":
+    if kind in ("passive", "force"):
+        total = stress(elastic, strain - reference)
+        if kind == "passive":
+            strain_rate = jnp.einsum("pai,i->pa", gradient, qd_link)
+            total = total + stress(viscous, strain_rate)
+        return jnp.einsum("p,pai,pa->i", weights, gradient, total)
+    if viscous.shape[-1] == 1:
         return jnp.einsum(
-            "p,pai,pab,pb->i", weights, gradient, elastic, strain - reference
+            "p,pai,pa,paj->ij", weights, gradient, viscous[..., 0], gradient
         )
     return jnp.einsum("p,pai,pab,pbj->ij", weights, gradient, viscous, gradient)
 
@@ -247,14 +252,11 @@ def force_jacobians(model, q, qd, *, damping_only=False):
             )
             v_blocks.append(link.damping)
             continue
-        # The normalized rule is prepared with the model; only physical length
-        # and material operators change during evaluation. Slice away padding.
-        count = model.structure.segments[i].num_gauss_points + 2
-        points = model.integration_points[i, :count]
-        weights = model.integration_weights[i, :count]
-        elastic, viscous = sectional_operators(
-            link, model.structure.segments[i].link, points
-        )
+        count = model.structure.segments[i].num_gauss_points
+        points = model.integration_points[i, 1 : count + 1]
+        weights = model.inner_integration_weights[i, :count]
+        elastic = model.sectional_elastic[i, :count]
+        viscous = model.sectional_viscous[i, :count]
         velocity = internal_velocity[
             offset + q_joint.size : offset + q_joint.size + q_link.size
         ]
@@ -288,6 +290,10 @@ def force_jacobians(model, q, qd, *, damping_only=False):
             Returns:
                 Coordinate and velocity effort derivatives at one quadrature station.
             """
+
+            if sigma.shape[-1] == 1:
+                sigma = jnp.diag(sigma[:, 0])
+                upsilon = jnp.diag(upsilon[:, 0])
 
             def direction(dq):
                 """Evaluate one coordinate direction of the station effort.
@@ -331,8 +337,8 @@ def force_jacobians(model, q, qd, *, damping_only=False):
         # A zero-coordinate link still contributes its geometry, but no force block.
         if q_link.size:
             stiffness, damping = jax.vmap(station)(points, elastic, viscous)
-            q_blocks.append(link.length * jnp.einsum("p,pij->ij", weights, stiffness))
-            v_blocks.append(link.length * jnp.einsum("p,pij->ij", weights, damping))
+            q_blocks.append(jnp.einsum("p,pij->ij", weights, stiffness))
+            v_blocks.append(jnp.einsum("p,pij->ij", weights, damping))
         else:
             q_blocks.append(jnp.zeros((0, 0), dtype=q.dtype))
             v_blocks.append(jnp.zeros((0, 0), dtype=q.dtype))

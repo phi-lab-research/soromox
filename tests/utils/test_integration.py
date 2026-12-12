@@ -80,3 +80,17 @@ def test_gauss_dynamic_interval_and_derivatives(double):
             assert_allclose(
                 derivatives[1, :, 1], weights, rtol=tolerance, atol=tolerance
             )
+
+
+@pytest.mark.parametrize("double", [False, True])
+def test_large_gauss_rule(double):
+    """Check a high order rule at both precisions, including a non-unit interval."""
+    with jax.enable_x64(double):
+        x, w, size = gauss_quadrature(1024, -1.0, 1.0)
+        dtype = jnp.float64 if double else jnp.float32
+        assert x.dtype == w.dtype == dtype
+        assert x.size == w.size == size == 1026
+        assert np.all(np.diff(x) > 0)
+        assert np.all(np.asarray(w)[1:-1] > 0)
+        assert_allclose(np.asarray(w)[[0, -1]], 0)
+        assert_allclose(jnp.sum(w * x**12), 2 / 13, atol=1e-12 if double else 1e-6)

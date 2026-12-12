@@ -11,7 +11,7 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
-from soromox.execution.warp.sections import (
+from soromox.execution.warp.cross_sections import (
     project_rod_material_kernel,
     rod_section_function,
     rod_section_kernel,
@@ -40,13 +40,8 @@ VALID = [
     for geometry, shear, torsion, hollow in CASES
     if (
         not hollow
-        or (
-            geometry != Geometry.ELLIPTICAL
-            and shear == Shear.EFFECTIVE_AREA
-            and torsion == Torsion.SAINT_VENANT
-        )
+        or (shear == Shear.EFFECTIVE_AREA and torsion == Torsion.SAINT_VENANT)
     )
-    and (geometry != Geometry.ELLIPTICAL or shear == Shear.UNIFORM)
 ]
 
 
@@ -196,27 +191,98 @@ def test_section_adjoints_match_jax(geometry, law, hollow):
     outer, inner, nu = samples(geometry, hollow)
     # Derivatives away from geometric endpoints; compare all output channels.
     outer, inner, nu = outer[2:3], inner[2:3], nu[2:3]
+    _assert_section_adjoints(geometry, law, hollow, outer, inner, nu)
+
+
+def _assert_section_adjoints(geometry, law, hollow, outer, inner, nu):
+    """Compare native sectional adjoints with JAX.
+
+    Args:
+        geometry: Cross-section family under test.
+        law: Static shear and torsion choices.
+        hollow: Whether inner dimensions define a cavity.
+        outer: Outer dimensions in metres, shape (N, 2).
+        inner: Cavity dimensions in metres, shape (N, 2).
+        nu: Elastic Poisson ratio, shape (N,).
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
     inputs, outputs = buffers(outer, inner, nu, grad=True)
     kernel = rod_section_kernel(geometry, law, hollow=hollow)
     rng = np.random.default_rng(22)
-    seeds = [rng.normal(size=(1, 6)) for _ in outputs]
+    seeds = [rng.normal(size=(len(nu), 6)) for _ in outputs]
     with wp.Tape() as tape:
-        wp.launch(kernel, dim=1, inputs=inputs, outputs=outputs, device=device())
+        wp.launch(kernel, dim=len(nu), inputs=inputs, outputs=outputs, device=device())
     tape.backward(
         grads={
             out: wp.array(seed, dtype=wp.float64, device=device())
             for out, seed in zip(outputs, seeds, strict=True)
         }
     )
-    _, pullback = jax.vjp(
+    expected_values, pullback = jax.vjp(
         lambda a, b, n: reference(geometry, law, hollow, a, b, n),
         jnp.asarray(outer),
         jnp.asarray(inner),
         jnp.asarray(nu),
     )
+    for actual, target in zip(outputs, expected_values, strict=True):
+        np.testing.assert_allclose(actual.numpy(), target, rtol=2e-11, atol=1e-20)
     expected = pullback(tuple(jnp.asarray(s) for s in seeds))
     for actual, target in zip(inputs, expected, strict=True):
         np.testing.assert_allclose(actual.grad.numpy(), target, rtol=2e-10, atol=2e-14)
+
+
+def test_scaled_ellipse_batch_adjoints():
+    """Check independent sensitivities in full and partial CPU groups.
+
+    Returns:
+        None. Values and gradients must agree across both backends.
+    """
+    scale = np.linspace(0.9, 1.1, 35)[:, None]
+    outer = scale * [2.0, 1.0]
+    inner = scale * [0.8, 0.7]
+    nu = np.full(len(scale), 0.3)
+    law = RodConstitutiveLaw(Shear.EFFECTIVE_AREA, Torsion.SAINT_VENANT)
+    _assert_section_adjoints(Geometry.ELLIPTICAL, law, True, outer, inner, nu)
+    # A different shape and a different material inside an otherwise
+    # similar group must each use their own solution.
+    inner[2, 1] *= 0.8
+    nu[33] = 0.2
+    _assert_section_adjoints(Geometry.ELLIPTICAL, law, True, outer, inner, nu)
+
+
+@pytest.mark.parametrize(
+    "outer,inner",
+    [
+        ([1.0, 1.0], [0.7, 0.7]),
+        ([1.00000001, 1.0], [0.70000001, 0.7]),
+        ([2.0, 1.0], [0.8, 0.7]),
+        ([1.55, 1.0], [1e-5, 2e-5]),
+        ([1.55, 1.0], [1.5345, 0.9845]),
+        ([1.85, 1.0], [1.813, 0.963]),
+        ([5.1, 1.0], [2.04, 0.7]),
+        ([2.0, 1.0], [0.015, 0.6]),
+    ],
+)
+def test_ellipse_independent_axis_adjoints(outer, inner):
+    """Check native derivatives for circular and independent elliptical axes.
+
+    Args:
+        outer: Outer semiaxes in metres, ordered along material y/z.
+        inner: Cavity semiaxes in metres in the same order.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    _assert_section_adjoints(
+        Geometry.ELLIPTICAL,
+        RodConstitutiveLaw(Shear.EFFECTIVE_AREA, Torsion.SAINT_VENANT),
+        True,
+        np.array([outer]),
+        np.array([inner]),
+        np.array([0.3]),
+    )
 
 
 def test_projection_values_and_adjoints():
@@ -453,3 +519,128 @@ def test_section_cuda_graph_reuses_runtime_inputs():
     expected = reference(Geometry.RECTANGULAR, law, True, outer * 1.2, inner * 1.2, nu)
     for actual, target in zip(outputs, expected, strict=True):
         np.testing.assert_allclose(actual.numpy(), target, rtol=2e-11, atol=1e-20)
+
+
+@pytest.mark.parametrize("tapered", [False, True])
+@pytest.mark.parametrize("explicit_inner", [False, True])
+def test_hollow_ellipse_native_gvs_preparation_and_geometry_gradients(
+    tapered, explicit_inner
+):
+    """Check native GVS packing, updates, and elliptical geometry derivatives.
+
+    Args:
+        tapered: Whether the section dimensions vary linearly along the link.
+        explicit_inner: Whether the cavity is given by inner axes instead of a wall
+            offset.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    from systems.test_gvs_hollow_links import (
+        DAMPING,
+        MATERIAL,
+        SHEAR,
+        YOUNG,
+        link_spec,
+        model,
+    )
+
+    from soromox.execution.warp.gvs import GVSDesignParameters
+    from soromox.systems import LinearProfile
+
+    wall = LinearProfile(0.012, 0.008) if tapered else 0.012
+    if explicit_inner:
+        from systems.test_gvs_hollow_links import explicit_ellipse
+
+        inner = (
+            (LinearProfile(0.018, 0.017), LinearProfile(0.008, 0.007))
+            if tapered
+            else (0.018, 0.008)
+        )
+        robot = model(explicit_ellipse(inner_semiaxes=inner, tapered=tapered))
+    else:
+        robot = model(link_spec("elliptical", wall=wall, tapered=tapered))
+    design = GVSDesignParameters(
+        robot,
+        young_modulus=YOUNG,
+        shear_modulus=SHEAR,
+        material_damping=DAMPING,
+        device=device(),
+    )
+    coefficients = design.cross_section_coefficients.numpy().copy()
+    coefficients[0, -1] += 0.0003
+    design.cross_section_coefficients.assign(coefficients)
+    design.validate()
+    updated = robot.update_link_params(
+        cross_section_coefficients=jnp.asarray(coefficients)
+    ).with_isotropic_material(MATERIAL)
+    with wp.Tape() as tape:
+        prepared = design.prepare()
+    np.testing.assert_allclose(
+        prepared.stiffness.numpy(), updated.K, rtol=1e-10, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        prepared.damping.numpy(), updated.D_active, rtol=1e-10, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        prepared.weighted_masses.numpy(),
+        updated.weighted_inertias.reshape((-1, 6)),
+        rtol=1e-10,
+        atol=1e-14,
+    )
+    tape.backward(
+        grads={
+            prepared.stiffness: wp.ones_like(prepared.stiffness),
+            prepared.weighted_masses: wp.ones_like(prepared.weighted_masses),
+        }
+    )
+
+    def objective(coeff):
+        """Evaluate a scalar objective for native/JAX gradient comparison.
+
+        Args:
+            coeff: Packed cross-section coefficients with shape (1, coefficient_count).
+
+        Returns:
+            Sum of generalized stiffness and weighted inertia entries after a geometry
+            update.
+        """
+        m = robot.update_link_params(
+            cross_section_coefficients=coeff
+        ).with_isotropic_material(MATERIAL)
+        return jnp.sum(m.K) + jnp.sum(m.weighted_inertias)
+
+    expected = jax.grad(objective)(jnp.asarray(coefficients))
+    np.testing.assert_allclose(
+        design.cross_section_coefficients.grad.numpy(), expected, rtol=1e-9, atol=1e-10
+    )
+    coefficients[0, -1] = 0.03
+    design.cross_section_coefficients.assign(coefficients)
+    with pytest.raises(ValueError, match="positive cavity|strictly inside"):
+        design.validate()
+
+
+def test_native_ellipse_rejects_nonpositive_auxetic_reduction():
+    """Reject nonpositive elliptical Cowper properties in native validation.
+
+    Returns:
+        None. Assertions verify the expected numerical values or validation behavior.
+    """
+    from dataclasses import replace
+
+    from systems.test_gvs_hollow_links import link_spec, model
+
+    from soromox.execution.warp.gvs import GVSDesignParameters
+
+    spec = replace(
+        link_spec("elliptical", wall=None),
+        cross_section_coefficients=(5.0, 1.0),
+        constitutive_law=RodConstitutiveLaw(Shear.EFFECTIVE_AREA, Torsion.SAINT_VENANT),
+    )
+    robot = model(spec)
+    design = GVSDesignParameters(
+        robot, young_modulus=1e6, shear_modulus=4e5, device=device()
+    )
+    design.shear_modulus.assign(np.full(design.shear_modulus.shape, 1e6))
+    with pytest.raises(ValueError, match="finite and positive"):
+        design.validate()

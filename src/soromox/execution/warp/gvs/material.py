@@ -13,7 +13,6 @@ import warp as wp
 from jax import Array
 
 from soromox.execution.warp.common.se3 import Vec6d
-from soromox.systems.gvs._material import sectional_operators
 
 from .operands import GVSStrainOperands
 from .strain_parameterization import (
@@ -51,11 +50,10 @@ class GVSMaterialOperands(eqx.Module):
             matrices.
         """
         points = model.integration_points[:, 1:-1]
-        elastic, viscous = [], []
         k = jnp.zeros((model.num_internal_dofs, model.num_internal_dofs))
         d = jnp.zeros_like(k)
         offset = 0
-        for i, segment in enumerate(model.params.segments):
+        for segment in model.params.segments:
             nj, nl = (
                 segment.joint.stiffness.shape[0],
                 segment.strain_parameterization.num_coordinates,
@@ -74,13 +72,6 @@ class GVSMaterialOperands(eqx.Module):
                 d = d.at[offset : offset + nl, offset : offset + nl].set(
                     segment.link.damping
                 )
-                operators = (jnp.zeros((points.shape[1], 6, 6)),) * 2
-            else:
-                operators = sectional_operators(
-                    segment.link, model.structure.segments[i].link, points[i]
-                )
-            elastic.append(operators[0])
-            viscous.append(operators[1])
             offset += nl
         return cls(
             GVSStrainOperands.from_model(model),
@@ -89,8 +80,8 @@ class GVSMaterialOperands(eqx.Module):
             points,
             model.inner_integration_weights,
             model.segment_lengths,
-            jnp.stack(elastic),
-            jnp.stack(viscous),
+            model.sectional_elastic,
+            model.sectional_viscous,
             k,
             d,
         )
@@ -152,22 +143,32 @@ def material_point(
             gj = strain_column(
                 data.field, segment, s, data.q, environment, local_j, length
             )
-        for a in range(6):
-            for b in range(6):
-                elastic = wp.float64(data.elastic[segment, point, a, b])
-                viscous = wp.float64(data.viscous[segment, point, a, b])
+        if data.elastic_diag.shape[0] > 0 or data.elastic.shape[3] == 1:
+            for a in range(6):
+                elastic = wp.float64(data.elastic[segment, point, a, 0])
+                viscous = wp.float64(data.viscous[segment, point, a, 0])
                 if data.elastic_diag.shape[0] > 0:
-                    elastic, viscous = wp.float64(0.0), wp.float64(0.0)
-                    if a == b:
-                        elastic = data.elastic_diag[segment, point, a]
-                        viscous = data.viscous_diag[segment, point, a]
-                damping += gi[a] * viscous * gj[b]
+                    elastic = data.elastic_diag[segment, point, a]
+                    viscous = data.viscous_diag[segment, point, a]
+                damping += gi[a] * viscous * gj[a]
                 if j == 0:
-                    force += gi[a] * elastic * increment[b]
+                    force += gi[a] * elastic * increment[a]
                     if i == 0:
                         energy += (
-                            wp.float64(0.5) * increment[a] * elastic * increment[b]
+                            wp.float64(0.5) * increment[a] * elastic * increment[a]
                         )
+        else:
+            for a in range(6):
+                for b in range(6):
+                    elastic = wp.float64(data.elastic[segment, point, a, b])
+                    viscous = wp.float64(data.viscous[segment, point, a, b])
+                    damping += gi[a] * viscous * gj[b]
+                    if j == 0:
+                        force += gi[a] * elastic * increment[b]
+                        if i == 0:
+                            energy += (
+                                wp.float64(0.5) * increment[a] * elastic * increment[b]
+                            )
     return data.weights[segment, point] * wp.vec3d(damping, force, energy)
 
 

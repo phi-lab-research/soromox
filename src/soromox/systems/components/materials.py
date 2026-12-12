@@ -293,7 +293,9 @@ class SectionalLinearMaterial(BaseSystemParams):
                 raise ValueError(f"{name} must be positive semidefinite.")
 
 
-def sectional_material_operators(material, geometry, outer, inner, law):
+def sectional_material_operators(
+    material, geometry, outer, inner, law, *, compact=False
+):
     """Evaluate physical elastic and viscous strain operators for a section.
 
     Args:
@@ -302,11 +304,12 @@ def sectional_material_operators(material, geometry, outer, inner, law):
         outer: Outer dimensions in metres, shape ``(..., dimension_count)``.
         inner: Optional cavity dimensions with the same shape as ``outer``.
         law: Rod constitutive assumptions for shear and torsion.
+        compact: Store isotropic diagonals as ``(..., 6, 1)`` to avoid expanding zeros.
 
     Returns:
-        Elastic and viscous matrices, each with shape ``(..., 6, 6)`` in
-        angular-first physical strain coordinates. No link-length or basis
-        projection is included.
+        Elastic and viscous matrices in angular-first physical strain coordinates.
+        Each has shape ``(..., 6, 6)`` or ``(..., 6, 1)`` for compact isotropic
+        diagonals. Link length and basis projection are applied separately.
     """
     shape = outer.shape[:-1] + (6, 6)
     if isinstance(material, SectionalLinearMaterial):
@@ -326,5 +329,7 @@ def sectional_material_operators(material, geometry, outer, inner, law):
     elastic = material.young_modulus * young + shear * shear_diagonal
     coefficient = material.material_damping_coefficient
     viscous = (0.0 if coefficient is None else coefficient) * damping
+    if compact:
+        return elastic[..., None], viscous[..., None]
     identity = jnp.eye(6, dtype=elastic.dtype)
     return elastic[..., :, None] * identity, viscous[..., :, None] * identity

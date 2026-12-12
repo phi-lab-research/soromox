@@ -13,6 +13,8 @@ from soromox.execution.warp.common.recorded import (
     RecordedSchedule,
     recorded_placeholder,
 )
+from soromox.execution.warp.cross_sections import rod_section_kernel
+from soromox.systems.components.cross_sections import CrossSectionGeometry
 
 from ._parameter_kernels import _KERNELS, _DesignData
 
@@ -64,8 +66,8 @@ class PreparedGVSParameters:
 class GVSDesignParameters:
     """Physical GVS parameters with native Warp gradients and reusable topology.
 
-    Supports constant/linear profiles for solid circles, rectangles and ellipses,
-    and hollow circles/rectangles with the model's supported shear/torsion law.
+    Supports constant/linear profiles for solid and hollow circles, rectangles
+    and ellipses with the model's supported shear/torsion law.
     Profile dimensions are radius, rectangle height/width, or ellipse semi-axes,
     followed by wall thickness for cavities. Material constants must be supplied
     because canonical projected matrices do not retain the original moduli. These
@@ -100,7 +102,8 @@ class GVSDesignParameters:
         and validation use host values.
 
         Args:
-            model (GVS): Canonical GVS model defining topology, profile layout, basis and
+            model (GVS): Canonical GVS model defining topology, profile layout, basis
+                and
                 quadrature.
             young_modulus (float | array_like): Young's modulus [Pa], positive scalar or one value per
                 segment.
@@ -110,7 +113,8 @@ class GVSDesignParameters:
             device (str | wp.Device): Warp device or device alias for leaves and prepared operands.
 
         Returns:
-            result (None): Copies physical leaves into gradient-enabled FP64 arrays and validates
+            result (None): Copies physical leaves into gradient-enabled FP64 arrays and
+                validates
                 them.
 
         Raises:
@@ -132,7 +136,8 @@ class GVSDesignParameters:
 
             Args:
                 value (array_like): Host-convertible model values.
-                grad (bool): Whether to allocate an adjoint buffer for a differentiable physical
+                grad (bool): Whether to allocate an adjoint buffer for a differentiable
+                    physical
                     leaf.
                 integer (bool): Whether to use INT32 metadata instead of FP64 values.
 
@@ -165,7 +170,13 @@ class GVSDesignParameters:
         self.normalized_weights = array(model.integration_weights[:, 1:-1])
         self.raw_basis = array(model.B_Xs[:, 1:-1])
         self.rows = array(model.link_basis_rows, integer=True)
-        self.mapping = array(model.link_global_to_local, integer=True)
+        # Only fixed bases contribute to the constant material projection.
+        # General fields project the prepared physical diagonals at run time.
+        mapping = np.asarray(model.link_global_to_local).copy()
+        for i, segment in enumerate(model.structure.segments):
+            if segment.basis is None:
+                mapping[i] = -1
+        self.mapping = array(mapping, integer=True)
         raw = []
         for values in (model.scaled_B_Z1_values, model.scaled_B_Z2_values):
             values = np.asarray(values).copy()
@@ -176,14 +187,22 @@ class GVSDesignParameters:
                             values[s, :, j] *= np.asarray(model.segment_lengths)[s]
             raw.append(array(values.reshape(self.segments * self.cells, -1)))
         self.raw_z1, self.raw_z2 = raw
-        starts = np.full((self.segments, 3), -1, dtype=np.int32)
+        self._section_laws = tuple(
+            s.link.constitutive_law for s in model.structure.segments
+        )
+        starts = np.full((self.segments, 4), -1, dtype=np.int32)
         counts = np.zeros_like(starts)
         geometries, hollows, shears, torsions = [], [], [], []
         for s, segment in enumerate(model.structure.segments):
             link = segment.link
             geometry = int(link.cross_section_geometry)
             geometries.append(geometry)
-            hollows.append(int(link.hollow))
+            explicit_inner = (
+                geometry == 2
+                and link.hollow
+                and len(link.cross_section_profile_types) == 4
+            )
+            hollows.append(2 if explicit_inner else int(link.hollow))
             shears.append(
                 int(link.constitutive_law.transverse_shear.value == "effective_area")
             )
@@ -269,6 +288,18 @@ class GVSDesignParameters:
             "stiffness": (self.internal, self.internal),
             "damping_matrix": (self.internal, self.internal),
         }
+        # Basis samples depend on the design only when an angular column
+        # is scaled by length. Otherwise the read-only outputs can alias
+        # their original arrays, just as segment_lengths aliases length.
+        rows = np.asarray(model.link_basis_rows)
+        self._scale_basis = self.scale_rotations and bool(
+            np.any((rows >= 0) & (rows < 3))
+        )
+        self._input_names = self.parameter_names
+        if not self._scale_basis:
+            self._input_names += ("raw_z1", "raw_z2", "raw_basis")
+            for name in ("z1", "z2", "basis"):
+                del self.workspace_shapes[name]
         self._batch = GVSDesignParametersBatch([self])
 
     @property
@@ -329,7 +360,7 @@ class GVSDesignParameters:
         starts, counts, geometries, hollows = self._profile_layout
         for s in range(self.segments):
             dims = []
-            for dim in range(3):
+            for dim in range(4):
                 start, count = starts[s, dim], counts[s, dim]
                 if start >= 0:
                     values = coeff[s, start : start + count]
@@ -338,24 +369,75 @@ class GVSDesignParameters:
                             "Section dimensions and wall thickness must be positive"
                         )
                     dims.append(np.repeat(values, 2) if count == 1 else values)
-            if hollows[s]:
-                factor = 1 if geometries[s] == 0 else 2
+            if hollows[s] == 2:
+                if any(
+                    np.any(inner >= outer)
+                    for outer, inner in zip(dims[:2], dims[2:], strict=True)
+                ):
+                    raise ValueError(
+                        "Inner semiaxes must lie strictly inside the outer boundary"
+                    )
+            elif hollows[s]:
+                factor = 2 if geometries[s] == 1 else 1
                 if any(np.any(d <= factor * dims[-1]) for d in dims[:-1]):
                     raise ValueError("Wall thickness must leave a positive cavity")
-            if self.shear_law.numpy()[s] and geometries[s] == 0:
+            if self.shear_law.numpy()[s] and geometries[s] in (0, 2):
                 nu = (
                     self.young_modulus.numpy()[s] / (2 * self.shear_modulus.numpy()[s])
                     - 1
                 )
-                if not -1 < nu < 0.5:
-                    raise ValueError("Cowper shear requires -1 < Poisson ratio < 0.5")
+                if not -1 < nu <= 0.5:
+                    raise ValueError("Cowper shear requires -1 < Poisson ratio <= 0.5")
+            if geometries[s] == int(CrossSectionGeometry.ELLIPTICAL):
+                points = np.unique(
+                    np.concatenate(([0.0, 1.0], self.normalized_points.numpy()[s]))
+                )
+                values = np.array([np.interp(points, [0.0, 1.0], d) for d in dims]).T
+                outer = values[:, :2]
+                inner = np.zeros_like(outer)
+                if hollows[s] == 2:
+                    inner = values[:, 2:]
+                elif hollows[s]:
+                    inner = outer - values[:, 2, None]
+                nu = (
+                    self.young_modulus.numpy()[s] / (2 * self.shear_modulus.numpy()[s])
+                    - 1
+                )
+                inputs = [
+                    wp.array(outer, dtype=wp.vec2d, device=self.device),
+                    wp.array(inner, dtype=wp.vec2d, device=self.device),
+                    wp.array(
+                        np.full(len(points), nu), dtype=wp.float64, device=self.device
+                    ),
+                ]
+                outputs = [
+                    wp.empty((len(points), 6), dtype=wp.float64, device=self.device)
+                    for _ in range(4)
+                ]
+                wp.launch(
+                    rod_section_kernel(
+                        CrossSectionGeometry.ELLIPTICAL,
+                        self._section_laws[s],
+                        hollow=bool(hollows[s]),
+                    ),
+                    dim=len(points),
+                    inputs=inputs,
+                    outputs=outputs,
+                    device=self.device,
+                )
+                properties = outputs[2].numpy()[:, [0, 4, 5]]
+                if not np.all(np.isfinite(properties) & (properties > 0)):
+                    raise ValueError(
+                        "Elliptical shear areas and torsion must be finite and positive"
+                    )
 
     def prepare(self):
         """Prepare fresh physical operands with native Warp differentiation.
 
         Record this call inside the Tape when physical gradients are required.
-        Derived arrays are fresh for each call; segment_lengths references the
-        length leaf. No host validation is performed here. Preserve inputs until
+        The length leaf and basis samples independent of the design are
+        shared. Each call allocates fresh design-dependent arrays.
+        No host validation is performed here. Preserve inputs until
         backward completes.
 
         Returns:
@@ -371,11 +453,14 @@ class GVSDesignParameters:
         """Build prototype physical bindings and derived workspace views.
 
         Args:
-            arena (RecordedArena): Prototype allocation with capacity for workspace_shapes.
-            leaves (dict[str, wp.array]): Distinct placeholders for replaceable physical leaves.
+            arena (RecordedArena): Prototype allocation with capacity for
+                workspace_shapes.
+            leaves (dict[str, wp.array]): Distinct placeholders for replaceable physical
+                leaves.
 
         Returns:
-            result (_DesignData): _DesignData descriptor referencing physical leaves, fixed
+            result (_DesignData): _DesignData descriptor referencing physical leaves,
+                fixed
                 metadata and fresh arena views. Numerical preparation has not yet run.
 
         Raises:
@@ -385,6 +470,8 @@ class GVSDesignParameters:
         for name in data._cls.vars:
             if name in self.workspace_shapes:
                 value = arena.empty(self.workspace_shapes[name])
+            elif name in ("z1", "z2", "basis"):
+                value = leaves["raw_" + name]
             elif name in leaves:
                 value = leaves[name]
             else:
@@ -409,7 +496,8 @@ class GVSDesignParametersBatch:
                 None objects must share a device; their topology and values may differ.
 
         Returns:
-            result (None): Stores unique parameter objects and immutable per-stage work maps.
+            result (None): Stores unique parameter objects and immutable per-stage work
+                maps.
 
         Raises:
             ValueError: If non-None parameter objects use different devices.
@@ -426,8 +514,8 @@ class GVSDesignParametersBatch:
         counts = [
             (
                 p.segments * p.points,
-                2 * p.raw_z1.size,
-                p.raw_basis.size,
+                2 * p.raw_z1.size if p._scale_basis else 0,
+                p.raw_basis.size if p._scale_basis else 0,
                 p.normalized_points.size,
                 math.prod(p.workspace_shapes["masses"]),
                 p.internal**2,
@@ -446,8 +534,7 @@ class GVSDesignParametersBatch:
         frames, inputs = [], []
         for p in self.unique:
             leaves = {
-                name: recorded_placeholder(getattr(p, name))
-                for name in p.parameter_names
+                name: recorded_placeholder(getattr(p, name)) for name in p._input_names
             }
             inputs.extend(leaves.values())
             frames.append(p._frame(arena, leaves))
@@ -473,8 +560,9 @@ class GVSDesignParametersBatch:
     def prepare(self):
         """Prepare heterogeneous physical operands in shared launches.
 
-        Derived buffers are fresh on each call. Record inside the Tape for physical
-        gradients and validate edits separately outside it. Empty or all-None inputs
+        Each call allocates fresh design-dependent buffers and reuses constant
+        bases. Record inside the Tape for physical gradients and validate edits
+        separately outside it. Empty or all-None inputs
         require no launches.
 
         Returns:
@@ -484,7 +572,7 @@ class GVSDesignParametersBatch:
         """
         if not self.unique:
             return [None] * len(self.parameters)
-        inputs = [getattr(p, name) for p in self.unique for name in p.parameter_names]
+        inputs = [getattr(p, name) for p in self.unique for name in p._input_names]
         descriptors, outputs = self.layout.bind(inputs)
         self.schedule.launch_descriptors(descriptors)
         shared = {
