@@ -450,3 +450,42 @@ def test_layout_rebinds_shared_and_independent_inputs():
     for invalid in ([x], [x, scales[0], x, scales[1], x], [x, x, x, scales[0]]):
         with pytest.raises(ValueError):
             layout.bind(invalid)
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_replaced_view_gradient_is_reset(compiled):
+    """Reset a view's replacement adjoint without clearing unrelated parent storage.
+
+    Args:
+        compiled: Use a cached layout rather than direct descriptor serialization.
+
+    Returns:
+        None. Checks native adjoints and reset ownership after view.grad replacement.
+    """
+    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    source = wp.array(
+        [2.0, 3.0, 4.0], dtype=wp.float64, device=device, requires_grad=True
+    )
+    view = source[:2]
+    view.grad = wp.zeros_like(view, requires_grad=False)
+    arena = RecordedArena(2, device=device)
+    data = _Data()
+    data.x = view
+    data.scale = wp.array([3.0], dtype=wp.float64, device=device)
+    data.y = arena.empty((2,))
+    work = RecordedWork([2], device=device)
+    if compiled:
+        layout = RecordedLayout([data], [view], arena, ("y",))
+    with wp.Tape() as tape:
+        if compiled:
+            descriptors, rows = layout.bind([view])
+            output = rows[0][0]
+        else:
+            descriptors = recorded_descriptors([data], _Data, device=device)
+            output = data.y
+        work.launch(_kernel, descriptors)
+    tape.backward(grads={output: wp.ones_like(output, requires_grad=False)})
+    np.testing.assert_array_equal(view.grad.numpy(), [12.0, 18.0])
+    np.testing.assert_array_equal(source.grad.numpy(), 0.0)
+    tape.reset()
+    np.testing.assert_array_equal(view.grad.numpy(), 0.0)

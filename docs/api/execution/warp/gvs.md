@@ -98,7 +98,9 @@ or devices change.
 physical leaves: length, density, section-profile coefficients, Young's/shear
 moduli and damping, plus explicit sectional/tip inertia where applicable.
 Repeated parameter objects sum gradients across their rods; distinct objects
-retain independent gradients. Record `prepare()` inside the Tape and pass its result as
+retain independent gradients. Each object's physical leaves share one allocation
+with disjoint views, so native Tape reset clears their adjoints together. Prepared
+workspace views are created when accessed and remain owned by their recording. Record `prepare()` inside the Tape and pass its result as
 `parameters=` to the evaluator. Sectional outputs `elastic_diag` and
 `viscous_diag` support configuration-dependent material projection; constant
 projected matrices apply only to affine strain parameterizations. Direct dense

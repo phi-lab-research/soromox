@@ -12,13 +12,14 @@ from soromox.execution.warp.common.recorded import (
     RecordedLayout,
     RecordedSchedule,
     recorded_placeholder,
+    recorded_view,
 )
 
 from ._parameter_kernels import _KERNELS, _copy_forward_lengths, _DesignData
 from ._parameter_validation import ParameterValidation
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class PreparedGVSParameters:
     """References to derived FP64 physical operands.
 
@@ -52,6 +53,49 @@ class PreparedGVSParameters:
     viscous_diag: wp.array
     joint_stiffness: wp.array
     joint_damping: wp.array
+
+    @classmethod
+    def _recorded(cls, parameter, layout, owner, index):
+        """Retain prepared storage and defer Python views until an operand is used.
+
+        Args:
+            parameter: Physical input object supplying length and fixed joint matrices.
+            layout: Compiled preparation layout with its public output mapping.
+            owner: Fresh primal/adjoint workspace for this recording.
+            index: Unique parameter object's row in the preparation batch.
+
+        Returns:
+            Prepared bundle with lazy workspace views and ordinary native input aliases.
+        """
+        result = object.__new__(cls)
+        object.__setattr__(result, "_binding", (layout, owner, index))
+        object.__setattr__(result, "segment_lengths", parameter.length)
+        object.__setattr__(result, "joint_stiffness", parameter.joint_stiffness)
+        object.__setattr__(result, "joint_damping", parameter.joint_damping)
+        return result
+
+    def __getattr__(self, name):
+        """Materialize and cache an accessed physical workspace operand.
+
+        Args:
+            name: Declared prepared operand name.
+
+        Returns:
+            Native Warp array sharing this recording's retained allocation.
+
+        Raises:
+            AttributeError: If the name is not a deferred workspace operand.
+        """
+        binding = self.__dict__.get("_binding")
+        if binding is None or name not in _PREPARED_OUTPUT_INDEX:
+            raise AttributeError(name)
+        layout, owner, instance = binding
+        kind, index = layout.outputs[instance][_PREPARED_OUTPUT_INDEX[name]]
+        if kind != "workspace":
+            raise AttributeError(name)
+        value = layout.views.view(owner, index)
+        object.__setattr__(self, name, value)
+        return value
 
     def as_operands(self) -> dict[str, wp.array]:
         """Expose arrays by canonical operand names for persistent executors.
@@ -130,17 +174,18 @@ class GVSDesignParameters:
         self.full = model.weighted_inertias.shape[-1] == 36
 
         def array(value, *, grad=False, integer=False):
-            """Copy one model value to a typed Warp array.
+            """Stage physical values or upload fixed model metadata.
 
             Args:
                 value (array_like): Host-convertible model values.
-                grad (bool): Whether to allocate an adjoint buffer for a differentiable physical
-                    leaf.
+                grad (bool): Stage a differentiable physical leaf for shared primal/adjoint storage.
                 integer (bool): Whether to use INT32 metadata instead of FP64 values.
 
             Returns:
-                result (wp.array): Warp array on this parameter object's device.
+                Warp metadata array, or host physical values awaiting one packed upload.
             """
+            if grad:
+                return np.asarray(value, dtype=np.float64)
             return wp.array(
                 np.asarray(value),
                 dtype=wp.int32 if integer else wp.float64,
@@ -251,6 +296,18 @@ class GVSDesignParameters:
         self.tip_inertia = array(
             np.zeros((self.segments, 6, 6)) if tip is None else tip, grad=self.full
         )
+        # One owner per physical object lets Tape.reset clear all native leaf
+        # adjoints together while each named leaf keeps its own disjoint values.
+        names = self.parameter_names if self.full else self.parameter_names[:6]
+        shapes = [getattr(self, name).shape for name in names]
+        packed = np.concatenate([getattr(self, name).reshape(-1) for name in names])
+        self._leaf_storage = wp.array(
+            packed, dtype=wp.float64, device=self.device, requires_grad=True
+        )
+        offset = 0
+        for name, shape in zip(names, shapes, strict=True):
+            setattr(self, name, recorded_view(self._leaf_storage, offset, shape))
+            offset += math.prod(shape)
         self._shapes = {
             name: getattr(self, name).shape for name in self.parameter_names
         }
@@ -376,6 +433,12 @@ _PREPARED_FIELDS = (
     "elastic_diag",
     "damping_diag",
 )
+
+
+_PREPARED_OUTPUT_INDEX = {
+    field.name: i
+    for i, field in enumerate(fields(PreparedGVSParameters)[: len(_PREPARED_FIELDS)])
+}
 
 
 class GVSDesignParametersBatch:
@@ -547,6 +610,13 @@ class GVSDesignParametersBatch:
         if not self.unique:
             return [None] * len(self.parameters)
         inputs = [getattr(p, name) for p in self.unique for name in p.parameter_names]
-        descriptors, outputs = self.layout.bind(inputs)
+        arena = self.schedule.arena()
+        descriptors, _ = self.layout.bind(
+            inputs, arena=arena, materialize_outputs=False
+        )
         self.schedule.launch_descriptors(descriptors)
-        return self._bundles(outputs)
+        shared = {
+            id(p): PreparedGVSParameters._recorded(p, self.layout, arena.values, i)
+            for i, p in enumerate(self.unique)
+        }
+        return [None if p is None else shared[id(p)] for p in self.parameters]
