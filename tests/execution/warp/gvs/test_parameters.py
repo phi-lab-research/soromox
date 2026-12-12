@@ -9,7 +9,7 @@ import pytest
 import warp as wp
 from numpy.testing import assert_allclose
 
-from soromox.execution.warp.gvs import GVSDesignParameters
+from soromox.execution.warp.gvs import GVSDesignParameters, GVSDesignParametersBatch
 from soromox.systems import (
     GVS,
     FixedBasisStrainParameterization,
@@ -270,3 +270,154 @@ def test_full_inertia_inputs():
         assert_allclose(
             analytical, (losses[1] - losses[0]) / 2e-5, rtol=1e-6, atol=1e-10
         )
+
+
+@pytest.fixture(scope="module")
+def validation_parameters():
+    """Build heterogeneous physical inputs for batched validation and refresh checks.
+
+    Returns:
+        Pair of independent circular and rectangular hollow parameter objects.
+    """
+    return tuple(
+        GVSDesignParameters(
+            make_design_model(geometry, True),
+            young_modulus=2.5e5,
+            shear_modulus=9e4,
+            material_damping=0.02,
+            device=os.environ.get("GVS_AUTODIFF_DEVICE", "cpu"),
+        )
+        for geometry in ("circular_hollow", "rectangular_hollow")
+    )
+
+
+def test_batched_validation_checks_current_leaves(validation_parameters):
+    """Reject invalid values and contracts after descriptor caches are populated.
+
+    Args:
+        validation_parameters: Two parameter objects with different section layouts.
+
+    Returns:
+        None. Checks every leaf family, cavity/Poisson constraints, replacements and None/shared entries.
+    """
+    first, second = validation_parameters
+    batch = GVSDesignParametersBatch([first, None, second, first])
+    batch.validate()
+    for parameter in (first, second):
+        for name in parameter.parameter_names:
+            original = getattr(parameter, name)
+            values = original.numpy().copy()
+            invalid = values.copy()
+            invalid.reshape(-1)[-1] = np.nan
+            replacement = wp.array(
+                invalid,
+                dtype=wp.float64,
+                device=parameter.device,
+                requires_grad=original.requires_grad,
+            )
+            setattr(parameter, name, replacement)
+            with pytest.raises(ValueError, match=f"{name} must be finite"):
+                batch.validate()
+            replacement.assign(values)
+            batch.validate()
+            setattr(parameter, name, original)
+        for name in (
+            "length",
+            "density",
+            "young_modulus",
+            "shear_modulus",
+            "material_damping",
+        ):
+            variable = getattr(parameter, name)
+            original = variable.numpy().copy()
+            for invalid in (0.0, -1.0) if name != "material_damping" else (-1.0,):
+                variable.fill_(invalid)
+                with pytest.raises(ValueError, match="positive|nonnegative"):
+                    batch.validate()
+            variable.assign(original)
+        variable = parameter.cross_section_coefficients
+        original = variable.numpy().copy()
+        starts, counts, _, _ = parameter._profile_layout
+        for message, index, value in (
+            ("positive", starts[0, 0], 0.0),
+            ("cavity", starts[0, 2], 0.1),
+        ):
+            invalid = original.copy()
+            invalid[0, index + counts[0, 2 if message == "cavity" else 0] - 1] = value
+            variable.assign(invalid)
+            with pytest.raises(ValueError, match=message):
+                batch.validate()
+        variable.assign(original)
+    original = first.young_modulus.numpy().copy()
+    first.young_modulus.assign(3.0 * first.shear_modulus.numpy())
+    with pytest.raises(ValueError, match="Poisson"):
+        batch.validate()
+    first.young_modulus.assign(original)
+    # A later contract failure must not leave earlier replacement bindings stale.
+    saved_density = first.density
+    first.density = wp.full(
+        saved_density.shape, np.nan, dtype=wp.float64, device=first.device
+    )
+    original = second.length
+    second.length = wp.ones(original.size + 1, dtype=wp.float64, device=second.device)
+    with pytest.raises(ValueError, match="shape and device"):
+        batch.validate()
+    second.length = original
+    with pytest.raises(ValueError, match="density must be finite"):
+        batch.validate()
+    first.density = saved_density
+    batch.validate()
+    GVSDesignParametersBatch([None]).validate()
+
+
+def test_persistent_parameter_refresh(validation_parameters):
+    """Update changed and replaced leaves while keeping all forward addresses stable.
+
+    Args:
+        validation_parameters: Independent parameter objects with heterogeneous profiles.
+
+    Returns:
+        None. Checks shared ownership, fresh-preparation parity, stable addresses and Tape rejection.
+    """
+    first, second = validation_parameters
+    batch = GVSDesignParametersBatch([first, None, second, first])
+    original = [
+        {name: getattr(p, name) for name in p.parameter_names} for p in (first, second)
+    ]
+    forward = batch.refresh()
+    assert forward[0] is forward[3] and forward[1] is None
+    addresses = [
+        {name: value.ptr for name, value in bundle.as_operands().items()}
+        for bundle in (forward[0], forward[2])
+    ]
+    try:
+        for iteration in range(2):
+            for p, leaves in zip((first, second), original, strict=True):
+                for name in p.parameter_names[:6]:
+                    values = leaves[name].numpy() * (1.01 + 0.01 * iteration)
+                    setattr(
+                        p,
+                        name,
+                        wp.array(
+                            values,
+                            dtype=wp.float64,
+                            device=p.device,
+                            requires_grad=True,
+                        ),
+                    )
+            refreshed = batch.refresh()
+            prepared = batch.prepare()
+            for index, pointers in zip((0, 2), addresses, strict=True):
+                actual = refreshed[index].as_operands()
+                assert {name: value.ptr for name, value in actual.items()} == pointers
+                for name, value in prepared[index].as_operands().items():
+                    assert_allclose(
+                        actual[name].numpy(), value.numpy(), rtol=2e-12, atol=1e-13
+                    )
+            with wp.Tape(), pytest.raises(RuntimeError, match="outside a Warp Tape"):
+                batch.refresh()
+    finally:
+        for p, leaves in zip((first, second), original, strict=True):
+            for name, value in leaves.items():
+                setattr(p, name, value)
+    assert GVSDesignParametersBatch([None]).refresh() == [None]
