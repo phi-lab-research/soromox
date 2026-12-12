@@ -201,9 +201,9 @@ def _assert_section_adjoints(geometry, law, hollow, outer, inner, nu):
         geometry: Cross-section family under test.
         law: Static shear and torsion choices.
         hollow: Whether inner dimensions define a cavity.
-        outer: Outer dimensions in metres, shape (1, 2).
-        inner: Cavity dimensions in metres, shape (1, 2).
-        nu: Elastic Poisson ratio, shape (1,).
+        outer: Outer dimensions in metres, shape (N, 2).
+        inner: Cavity dimensions in metres, shape (N, 2).
+        nu: Elastic Poisson ratio, shape (N,).
 
     Returns:
         None. Assertions verify the expected numerical values or validation behavior.
@@ -211,24 +211,45 @@ def _assert_section_adjoints(geometry, law, hollow, outer, inner, nu):
     inputs, outputs = buffers(outer, inner, nu, grad=True)
     kernel = rod_section_kernel(geometry, law, hollow=hollow)
     rng = np.random.default_rng(22)
-    seeds = [rng.normal(size=(1, 6)) for _ in outputs]
+    seeds = [rng.normal(size=(len(nu), 6)) for _ in outputs]
     with wp.Tape() as tape:
-        wp.launch(kernel, dim=1, inputs=inputs, outputs=outputs, device=device())
+        wp.launch(kernel, dim=len(nu), inputs=inputs, outputs=outputs, device=device())
     tape.backward(
         grads={
             out: wp.array(seed, dtype=wp.float64, device=device())
             for out, seed in zip(outputs, seeds, strict=True)
         }
     )
-    _, pullback = jax.vjp(
+    expected_values, pullback = jax.vjp(
         lambda a, b, n: reference(geometry, law, hollow, a, b, n),
         jnp.asarray(outer),
         jnp.asarray(inner),
         jnp.asarray(nu),
     )
+    for actual, target in zip(outputs, expected_values, strict=True):
+        np.testing.assert_allclose(actual.numpy(), target, rtol=2e-11, atol=1e-20)
     expected = pullback(tuple(jnp.asarray(s) for s in seeds))
     for actual, target in zip(inputs, expected, strict=True):
         np.testing.assert_allclose(actual.grad.numpy(), target, rtol=2e-10, atol=2e-14)
+
+
+def test_scaled_ellipse_batch_adjoints():
+    """Check independent sensitivities in full and partial CPU groups.
+
+    Returns:
+        None. Values and gradients must agree across both backends.
+    """
+    scale = np.linspace(0.9, 1.1, 35)[:, None]
+    outer = scale * [2.0, 1.0]
+    inner = scale * [0.8, 0.7]
+    nu = np.full(len(scale), 0.3)
+    law = RodConstitutiveLaw(Shear.EFFECTIVE_AREA, Torsion.SAINT_VENANT)
+    _assert_section_adjoints(Geometry.ELLIPTICAL, law, True, outer, inner, nu)
+    # A different shape and a different material inside an otherwise
+    # similar group must each use their own solution.
+    inner[2, 1] *= 0.8
+    nu[33] = 0.2
+    _assert_section_adjoints(Geometry.ELLIPTICAL, law, True, outer, inner, nu)
 
 
 @pytest.mark.parametrize(

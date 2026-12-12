@@ -206,3 +206,27 @@ def test_spline_limit_restrictions():
     np.testing.assert_allclose(logs, reference(points), rtol=2e-13, atol=2e-14)
     np.testing.assert_allclose(shear, reference(circle)[:, :4], rtol=2e-13, atol=2e-14)
     np.testing.assert_allclose(torsion, reference(points)[:, 4], rtol=2e-13, atol=2e-14)
+
+
+def test_similar_sections_have_independent_derivatives():
+    """Perturb every dimension and material in a batch of scaled copies.
+
+    Returns:
+        None. Forward derivatives must match independent finite differences.
+    """
+    from soromox.systems.components.cross_sections import hollow_ellipse_properties
+
+    scale = np.linspace(0.9, 1.1, 35)[:, None]
+    inputs = (scale * [2.0, 1.0], scale * [0.8, 0.7], np.full(len(scale), 0.3))
+    rng = np.random.default_rng(4137)
+    directions = tuple(rng.normal(size=x.shape) for x in inputs)
+    result, derivative = jax.jvp(hollow_ellipse_properties, inputs, directions)
+    powers = scale ** np.array([2, 2, 4])
+    np.testing.assert_allclose(result, result[17] * powers, rtol=2e-13)
+    step = 1e-6
+    plus = tuple(x + step * v for x, v in zip(inputs, directions, strict=True))
+    minus = tuple(x - step * v for x, v in zip(inputs, directions, strict=True))
+    difference = hollow_ellipse_properties(*plus) - hollow_ellipse_properties(*minus)
+    np.testing.assert_allclose(
+        derivative, difference / (2 * step), rtol=2e-7, atol=1e-8
+    )

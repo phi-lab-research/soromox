@@ -31,9 +31,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
-- Accelerated hollow-ellipse section preparation in JAX and Warp with fixed
-  local cubic interpolation, shared shear/torsion evaluation, and reduced
-  harmonic solves outside the interpolation domain ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
+- Accelerated hollow ellipse preparation in JAX and Warp by evaluating
+  shear and torsion together, reusing spline results for similar sections,
+  and restricting harmonic solves to sections outside the spline range ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
 
 - Fixed-basis JAX GPU forward dynamics is 7.1× faster than the PR base for
   32 segments; sigmoid forward dynamics takes about 3% longer than fixed Legendre

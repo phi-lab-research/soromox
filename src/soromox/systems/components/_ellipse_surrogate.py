@@ -161,3 +161,73 @@ def weight(outer, inner):
     return ramp((5.2 - aspect) / 0.2) * jnp.prod(
         ramp((fraction - 0.005) / 0.005) * ramp((0.995 - fraction) / 0.005)
     )
+
+
+def _independent_values(outer, inner, nu):
+    """Evaluate every section with independent dimensions.
+
+    Args:
+        outer: Outer axes for each section, shape (N, 2).
+        inner: Inner axes in the same order, shape (N, 2).
+        nu: Poisson ratios, shape (N,).
+
+    Returns:
+        Shear factors and normalized torsion for each row.
+    """
+    return jax.lax.platform_dependent(
+        outer,
+        inner,
+        nu,
+        cpu=lambda a, b, v: jax.lax.map(
+            lambda args: values(*args), (a, b, v), batch_size=32
+        ),
+        default=jax.vmap(values),
+    )
+
+
+@jax.custom_jvp
+def batch_values(outer, inner, nu):
+    """Reuse the normalized solution for geometrically similar sections.
+
+    Args:
+        outer: Outer axes for each section, shape (N, 2).
+        inner: Inner axes in the same order, shape (N, 2).
+        nu: Poisson ratios, shape (N,).
+
+    Returns:
+        Shear factors and normalized torsion for each row.
+    """
+    count = outer.shape[0]
+    if count < 2:
+        return jax.vmap(values)(outer, inner, nu)
+    # Allow roundoff from scaling each dimension by the same length.
+    ratio = outer[:, 0:1] / outer[0, 0]
+    tol = 8 * jnp.finfo(outer.dtype).eps
+    similar = (
+        jnp.all(jnp.abs(outer[:, 1:] - ratio * outer[0, 1]) <= tol * outer[:, 1:])
+        & jnp.all(jnp.abs(inner - ratio * inner[0]) <= tol * inner)
+        & jnp.all(nu == nu[0])
+    )
+
+    def shared():
+        """Broadcast the dimensionless response of one representative."""
+        factors, torsion = values(outer[0], inner[0], nu[0])
+        return jnp.broadcast_to(factors, (count, 2)), jnp.broadcast_to(
+            torsion, (count,)
+        )
+
+    return jax.lax.cond(similar, shared, lambda: _independent_values(outer, inner, nu))
+
+
+@batch_values.defjvp
+def _batch_jvp(primals, tangents):
+    """Differentiate each section independently even at coincident shapes.
+
+    Args:
+        primals: Outer and inner axes and Poisson ratios.
+        tangents: Perturbations of the three batched inputs.
+
+    Returns:
+        Normalized values and their directional derivatives.
+    """
+    return jax.jvp(_independent_values, primals, tangents)

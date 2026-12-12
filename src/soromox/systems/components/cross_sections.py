@@ -584,41 +584,50 @@ def hollow_ellipse_properties(outer: Array, inner: Array, nu: Array) -> Array:
     n = jnp.broadcast_to(nu, shape).reshape(-1)
     w = jax.vmap(ellipse_surrogate.weight)(o, i)
 
-    def table():
-        """Return the local spline properties in physical units."""
-        # Bound the CPU working set for the local coefficient gathers. Keep
-        # accelerator batches parallel across all sections.
-        factors, torsion = jax.lax.platform_dependent(
-            o,
-            i,
-            n,
-            cpu=lambda a, b, v: jax.lax.map(
-                lambda args: ellipse_surrogate.values(*args), (a, b, v), batch_size=8
-            ),
-            default=jax.vmap(ellipse_surrogate.values),
-        )
-        scale = jnp.prod(o, axis=1)
-        area = jnp.pi * (scale - jnp.prod(i, axis=1))
-        return jnp.concatenate(
-            (factors * area[:, None], (torsion * scale**2)[:, None]), axis=1
-        )
+    factors, torsion = ellipse_surrogate.batch_values(o, i, n)
+    scale = jnp.prod(o, axis=1)
+    area = jnp.pi * (scale - jnp.prod(i, axis=1))
+    table = jnp.concatenate(
+        (factors * area[:, None], (torsion * scale**2)[:, None]), axis=1
+    )
 
-    def solve():
-        """Evaluate the harmonic fallback and blend at the spline domain boundary."""
-        shear = jax.vmap(_hollow_ellipse_shear_areas)(o, i, n)
-        torsion = jax.vmap(_hollow_ellipse_torsion)(o, i)
-        full = jnp.concatenate((shear, torsion[:, None]), axis=1)
+    def correct(args):
+        """Apply the harmonic correction only where the spline loses support.
 
-        def blend():
-            """Blend reciprocal shear areas and torsional stiffness smoothly."""
-            fast = table()
-            shear = 1 / (w[:, None] / fast[:, :2] + (1 - w[:, None]) / full[:, :2])
-            torsion = w * fast[:, 2] + (1 - w) * full[:, 2]
-            return jnp.concatenate((shear, torsion[:, None]), axis=1)
+        Args:
+            args: One section's dimensions, Poisson ratio, weight and spline values.
 
-        return jax.lax.cond(jnp.all(w == 0), lambda: full, blend)
+        Returns:
+            Shear areas and torsion for that section.
+        """
+        a, b, v, weight, fast = args
 
-    return jax.lax.cond(jnp.all(w == 1), table, solve).reshape(*shape, 3)
+        def solve():
+            """Evaluate the reduced system and blend at the domain boundary."""
+            shear = _hollow_ellipse_shear_areas(a, b, v)
+            torsion = _hollow_ellipse_torsion(a, b)
+            full = jnp.concatenate((shear, torsion[None]))
+            return jax.lax.cond(
+                weight == 0,
+                lambda: full,
+                lambda: jnp.concatenate(
+                    (
+                        1 / (weight / fast[:2] + (1 - weight) / shear),
+                        (weight * fast[2] + (1 - weight) * torsion)[None],
+                    )
+                ),
+            )
+
+        return jax.lax.cond(weight == 1, lambda: fast, solve)
+
+    # Keep a scalar predicate per row. A vmap over cond evaluates both
+    # branches and would assemble harmonic systems for every spline row.
+    result = jax.lax.cond(
+        jnp.all(w == 1),
+        lambda: table,
+        lambda: jax.lax.map(correct, (o, i, n, w, table)),
+    )
+    return result.reshape(*shape, 3)
 
 
 @jax.jit

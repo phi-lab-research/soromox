@@ -639,6 +639,34 @@ def _rectangular_shear_area(
 
 
 @wp.func
+def _section_diagonals(props: wp.vec4d, elastic: wp.vec3d):
+    """Assemble inertia and unit material contributions.
+
+    Args:
+        props: Polar moment, principal area moments and material area.
+        elastic: Effective shear areas and torsion constant.
+
+    Returns:
+        Inertia, Young modulus, shear modulus and viscosity diagonals.
+    """
+    polar, iy, iz, area = props[0], props[1], props[2], props[3]
+    sy, sz, torsion = elastic[0], elastic[1], elastic[2]
+    zero = wp.float64(0.0)
+    inertia = Vec6d(polar, iy, iz, area, area, area)
+    young = Vec6d(zero, iy, iz, area, zero, zero)
+    shear = Vec6d(torsion, zero, zero, zero, sy, sz)
+    damping = Vec6d(
+        torsion,
+        wp.float64(3.0) * iy,
+        wp.float64(3.0) * iz,
+        wp.float64(3.0) * area,
+        sy,
+        sz,
+    )
+    return inertia, young, shear, damping
+
+
+@wp.func
 def rod_section_values(
     geometry_id: int,
     effective: bool,
@@ -709,19 +737,7 @@ def rod_section_values(
         if hollow:
             elastic = hollow_ellipse_properties(outer, cavity, nu)
             sy, sz, torsion = elastic[0], elastic[1], elastic[2]
-    zero = wp.float64(0.0)
-    inertia = Vec6d(polar, iy, iz, area, area, area)
-    young = Vec6d(zero, iy, iz, area, zero, zero)
-    shear = Vec6d(torsion, zero, zero, zero, sy, sz)
-    damping = Vec6d(
-        torsion,
-        wp.float64(3.0) * iy,
-        wp.float64(3.0) * iz,
-        wp.float64(3.0) * area,
-        sy,
-        sz,
-    )
-    return inertia, young, shear, damping
+    return _section_diagonals(props, wp.vec3d(sy, sz, torsion))
 
 
 @cache
@@ -797,6 +813,64 @@ def rod_section_function(
     return section
 
 
+@wp.func_native(
+    """
+#if defined(__CUDA_ARCH__)
+    return 1;
+#else
+    return count < 32 ? count : 32;
+#endif
+    """,
+    adj_snippet=" ",
+)
+def _ellipse_group_size(count: int) -> int:
+    """Group adjacent CPU samples for forward evaluation only.
+
+    Args:
+        count: Number of input sections.
+
+    Returns:
+        CPU group size, or one for CUDA and reverse replay. Replay evaluates
+        every section independently so gradients never couple equal shapes.
+    """
+    ...
+
+
+@wp.func_replay(_ellipse_group_size)
+def _replay_ellipse_group_size(count: int):
+    """Replay each row using its own shape and material.
+
+    Args:
+        count: Number of input sections.
+
+    Returns:
+        One row per thread so each section has independent adjoints.
+    """
+    return 1
+
+
+@wp.func
+def _similar_ellipse(a: wp.vec2d, b: wp.vec2d, o: wp.vec2d, i: wp.vec2d):
+    """Check if two ellipses differ only by a uniform length scale.
+
+    Args:
+        a: Reference outer semiaxes.
+        b: Reference inner semiaxes.
+        o: Current outer semiaxes.
+        i: Current inner semiaxes.
+
+    Returns:
+        True if the three remaining dimensions scale within eight FP64 epsilons.
+    """
+    scale = o[0] / a[0]
+    tol = wp.float64(1.7763568394002505e-15)
+    return (
+        wp.abs(o[1] - a[1] * scale) <= tol * o[1]
+        and wp.abs(i[0] - b[0] * scale) <= tol * i[0]
+        and wp.abs(i[1] - b[1] * scale) <= tol * i[1]
+    )
+
+
 @cache
 def rod_section_kernel(
     geometry: CrossSectionGeometry,
@@ -825,6 +899,7 @@ def rod_section_kernel(
             is unsupported.
     """
     section = rod_section_function(geometry, law, hollow=hollow)
+    group_ellipses = hollow and geometry == CrossSectionGeometry.ELLIPTICAL
 
     @wp.kernel
     def evaluate(
@@ -839,7 +914,8 @@ def rod_section_kernel(
         """Write the sectional inertia and material diagonals for a batch of samples.
 
         Launch with ``dim=N``. Geometry and law choices come from the enclosing
-        factory. Each thread owns one row in each distinct caller-owned output.
+        factory. Each CUDA thread writes one row. On CPU a thread may own
+        a contiguous group of rows to reuse a common normalized shape.
 
         Args:
             outer: Outer dimensions [m], shape ``(N,)`` of two-component vectors.
@@ -864,6 +940,40 @@ def rod_section_kernel(
             None. Overwrites ``inertia``, ``young``, ``shear`` and ``damping`` in place.
         """
         sample = wp.tid()
+        if wp.static(group_ellipses):
+            width = _ellipse_group_size(outer.shape[0])
+            if width > 1:
+                if sample % width != 0:
+                    return
+                # A CPU group owns a disjoint range. Its first row supplies
+                # dimensionless shear and torsion for similar sections.
+                a, b, v = outer[sample], inner[sample], nu[sample]
+                reference = hollow_ellipse_properties(a, b, v)
+                reusable = ellipse_surrogate.weight(a, b) == wp.float64(1.0)
+                base_area = _PI * (a[0] * a[1] - b[0] * b[1])
+                for index in range(sample, wp.min(sample + width, outer.shape[0])):
+                    o, i = outer[index], inner[index]
+                    props = _section_properties(2, o, i)
+                    if index == sample:
+                        elastic = reference
+                    elif reusable and nu[index] == v and _similar_ellipse(a, b, o, i):
+                        area = props[3]
+                        ratio = (o[0] * o[1]) / (a[0] * a[1])
+                        elastic = wp.vec3d(
+                            reference[0] * (area / base_area),
+                            reference[1] * (area / base_area),
+                            reference[2] * ratio * ratio,
+                        )
+                    else:
+                        elastic = hollow_ellipse_properties(o, i, nu[index])
+                    m, e, g, d = _section_diagonals(props, elastic)
+                    for row in range(6):
+                        inertia[index, row] = m[row]
+                        young[index, row] = e[row]
+                        shear[index, row] = g[row]
+                        damping[index, row] = d[row]
+                return
+
         m, e, g, d = section(outer[sample], inner[sample], nu[sample])
         for row in range(6):
             inertia[sample, row] = m[row]

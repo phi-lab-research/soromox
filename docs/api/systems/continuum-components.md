@@ -255,8 +255,16 @@ cavity fractions from 0.01 to 0.99. Smooth transitions connect this to a
 harmonic solve with 16 coordinates outside the interpolation domain.
 Analytical corrections preserve circular shear and torsion for geometrically
 similar inner and outer ellipses. Shrinking both cavity axes recovers the solid
-formulas. JAX evaluates the harmonic solve for the whole batch if any section
-requires it. Warp makes this choice per section.
+formulas. In mixed batches, both backends evaluate harmonic corrections only
+for sections that need them.
+
+Uniformly scaling all four semiaxes by a factor $s$ multiplies both effective
+shear areas by $s^2$ and the torsion constant by $s^4$. JAX reuses the spline
+solution when all rows have the same normalized shape and Poisson ratio.
+The Warp section kernel on CPU can reuse the first solution in each group of
+32 rows. CUDA threads evaluate sections independently. Both backends
+differentiate each input row independently, even when the shapes coincide.
+
 The coefficient generators are in `tools/generate_ellipse_*.py`. The harmonic
 reference itself has finite resolution, with reduced accuracy for highly
 eccentric, nearly touching cavities. Saint-Venant torsion assumes free warping
