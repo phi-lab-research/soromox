@@ -1,8 +1,7 @@
 """Packed launches and owned storage for native Warp reverse-mode execution.
 
-Descriptors retain ordinary array views, including their native gradient pointers.
-The Tape additionally needs the owning arrays registered for reset and lifetime
-management; this does not replace or customize any generated adjoint.
+Descriptors point to Warp arrays and their gradients. Registering the owners
+with the Tape keeps the arrays alive and lets the Tape clear their gradients.
 """
 
 import math
@@ -17,7 +16,7 @@ class RecordedArena:
     """Allocate packed primal storage with optional adjoints and disjoint shaped views."""
 
     def __init__(self, size, *, device, requires_grad=True):
-        """Allocate retained FP64 workspace and an optional zero-initialized gradient buffer.
+        """Allocate FP64 workspace and an optional zero-initialized gradient buffer.
 
         Args:
             size (int): Total number of scalar entries reserved for this evaluation.
@@ -33,13 +32,13 @@ class RecordedArena:
         self.offset = 0
 
     def empty(self, shape):
-        """Reserve a disjoint shaped view into the retained workspace.
+        """Reserve a disjoint shaped view into the workspace.
 
         Args:
             shape (tuple[int, ...]): Contiguous output dimensions; their product consumes arena entries.
 
         Returns:
-            result (wp.array): FP64 Warp array view retaining its owner and optional matching
+            result (wp.array): FP64 Warp array view referencing its owner and optional matching
                 gradient view. Primal entries are uninitialized.
 
         Raises:
@@ -55,7 +54,7 @@ class RecordedArena:
         return result
 
     def view(self, offset, shape):
-        """Expose an already reserved region without copying or advancing the cursor.
+        """Return a view of an existing region in the workspace.
 
         Args:
             offset (int): FP64 element offset within this arena.
@@ -71,7 +70,7 @@ class RecordedArena:
 
 
 def recorded_view(values, offset, shape):
-    """Expose contiguous FP64 storage and its gradient without intermediate slices.
+    """Return a view of contiguous FP64 values and their gradients.
 
     Args:
         values (wp.array): Contiguous FP64 owner or view, with optional gradients.
@@ -79,7 +78,7 @@ def recorded_view(values, offset, shape):
         shape (tuple[int, ...]): Nonnegative dimensions of the requested region.
 
     Returns:
-        result (wp.array): Non-owning shaped view retaining values and its gradient owner.
+        result (wp.array): Non-owning shaped view referencing values and its gradient buffer.
 
     Raises:
         ValueError: If the array is not contiguous FP64 or the region is out of bounds.
@@ -119,7 +118,7 @@ class _ViewTemplate(NamedTuple):
 
     Attributes:
         array_state: Unexposed Warp array initialization dictionary, copied per view.
-        contract: Immutable shape, strides and precision shared by retained references.
+        contract: Immutable shape, strides and precision shared by buffer references.
     """
 
     array_state: dict
@@ -127,7 +126,7 @@ class _ViewTemplate(NamedTuple):
 
 
 class RecordedViews:
-    """Compile heterogeneous FP64 view metadata without retaining numerical storage.
+    """Prepare reusable metadata for FP64 views of different shapes.
 
     Materialized bindings are Warp arrays with independent Python/ctypes/interface
     state and owning references. Only immutable initialization metadata is reused;
@@ -144,8 +143,7 @@ class RecordedViews:
             device (str | wp.Device): Device of all owners accepted by this layout.
 
         Returns:
-            result (None): Stores view entries and the minimum required owner size;
-                no numerical memory or references to previous bindings are retained.
+            result (None): Stores the view metadata and the minimum allocation size.
 
         Raises:
             ValueError: If offsets are negative or sequence lengths differ.
@@ -173,7 +171,7 @@ class RecordedViews:
 
     @staticmethod
     def _view(metadata, owner, offset, gradient=None):
-        """Bind one validated template to an existing allocation without copying values.
+        """Create a view of an existing allocation from a validated template.
 
         Args:
             metadata (_ViewTemplate): Shared native initialization state and array contract.
@@ -184,9 +182,8 @@ class RecordedViews:
         Returns:
             result (wp.array): Native non-owning view with fresh metadata and a strong owner reference.
         """
-        # Copy the complete initialized state rather than duplicating Warp's
-        # constructor field list. Never use an owning/user array as the template:
-        # cached ctypes/interfaces, access flags and deleters must not be shared.
+        # Copy the initial state of a fresh Warp array. Each view needs its
+        # own cached interfaces, access flags and deleter.
         result = object.__new__(wp.array)
         result.__dict__ = metadata.array_state.copy()
         result.ptr = owner.ptr + offset * 8 if owner.ptr else 0
@@ -202,11 +199,11 @@ class RecordedViews:
         Args:
             values (wp.array): Contiguous FP64 storage on the layout device, large
                 enough for all views. Its current gradient buffer is bound by reference.
-            references (bool): Return lightweight retained bindings for another packed stage.
+            references (bool): Return lightweight bindings for another packed stage.
 
         Returns:
-            result (list[wp.array | RecordedArray]): Native views or retained references
-                in layout order, retaining the primal and selected adjoint allocations.
+            result (list[wp.array | RecordedArray]): Native views or buffer references
+                in layout order. Each keeps the values and selected gradient buffer alive.
 
         Raises:
             ValueError: If precision, contiguity, device or capacity does not match.
@@ -239,14 +236,14 @@ class RecordedViews:
         ]
 
     def view(self, values, index):
-        """Materialize one retained output without creating its unused siblings.
+        """Create a Warp view for the output at the requested index.
 
         Args:
             values: Contiguous FP64 allocation supplying primal and optional adjoint storage.
             index: Zero-based entry in this layout's compiled output views.
 
         Returns:
-            Independent native Warp view retaining the current primal/gradient owners.
+            A Warp view that keeps the values and their current gradient buffer alive.
 
         Raises:
             ValueError: If the owning allocation violates the compiled contract.
@@ -268,7 +265,7 @@ class RecordedViews:
         return self._view(metadata, values, offset, gradient)
 
     def reference(self, values, index):
-        """Retain one output for another packed stage without building Warp wrappers.
+        """Bind one output for use by the next packed stage.
 
         Args:
             values: Contiguous FP64 owner of this recording's primal/adjoint workspace.
@@ -298,11 +295,10 @@ class RecordedViews:
 
 
 class RecordedArray:
-    """Retained FP64 array metadata passed between packed native Warp stages.
+    """Describe an FP64 array shared by consecutive Warp kernels.
 
-    This is a host binding description, not a different device array or adjoint.
-    Native descriptors receive the same primal and gradient pointers. array()
-    exposes an ordinary Warp view when an external caller needs one.
+    The binding stores references to the values and their current gradients.
+    Call array() to access them as a Warp view.
     """
 
     __slots__ = ("owner", "gradient", "offset", "metadata", "contract")
@@ -311,13 +307,13 @@ class RecordedArray:
         """Capture validated storage and compiled metadata from RecordedViews.
 
         Args:
-            owner: Contiguous FP64 primal allocation retained by the recording.
-            gradient: Corresponding adjoint allocation, or None; captured by reference.
+            owner: Contiguous FP64 primal allocation for this recording.
+            gradient: Reference to the gradient buffer, if present.
             offset: Scalar offset into the primal and adjoint allocations.
             metadata (_ViewTemplate): Shared native initialization state and array contract.
 
         Returns:
-            None. Retains both allocations without allocating device memory or array wrappers.
+            None. Stores references to both allocations.
         """
         self.owner, self.gradient, self.offset, self.metadata = (
             owner,
@@ -331,7 +327,7 @@ class RecordedArray:
         """Expose this binding as an independent native Warp array view.
 
         Returns:
-            FP64 view retaining the primal and the adjoint captured at binding creation.
+            FP64 view of the values and gradient buffer selected when the binding was created.
         """
         return RecordedViews._view(
             self.metadata, self.owner, self.offset, self.gradient
@@ -339,7 +335,7 @@ class RecordedArray:
 
 
 def _upload_descriptors(table, dtype, device):
-    """Upload an already serialized struct table without reconstructing its NumPy dtype.
+    """Upload a serialized table of Warp structs.
 
     Args:
         table (np.ndarray): Contiguous one-dimensional table with dtype's exact Warp ABI.
@@ -347,8 +343,8 @@ def _upload_descriptors(table, dtype, device):
         device (str | wp.Device): Destination device.
 
     Returns:
-        result (wp.array): Struct array retaining the host staging table until its
-            last recorded use; CPU execution aliases that fresh table directly.
+        result (wp.array): Struct array that keeps the host table alive. On the CPU,
+            the array points directly to the table.
     """
     if not table.flags.writeable:
         table = table.copy()
@@ -364,13 +360,13 @@ def _upload_descriptors(table, dtype, device):
 
 
 def recorded_placeholder(value):
-    """Create distinct binding metadata without allocating or copying numerical values.
+    """Create an input placeholder that shares the original array storage.
 
     Args:
-        value (wp.array | RecordedArray): Array or retained binding defining an input slot's contract.
+        value (wp.array | RecordedArray): Array or binding defining an input slot's contract.
 
     Returns:
-        result (wp.array): Distinct non-owning placeholder retaining value and its gradients.
+        result (wp.array): Distinct non-owning placeholder referencing value and its gradients.
     """
     if isinstance(value, RecordedArray):
         value = value.array()
@@ -404,7 +400,7 @@ def _zero_gradient_buckets(values: wp.fabricarray(dtype=wp.float64)):
     """Clear one FP64 element across independent native adjoint allocations.
 
     Args:
-        values: Bucketed view of nonoverlapping retained gradient buffers.
+        values: Bucketed view of nonoverlapping gradient buffers.
 
     Returns:
         None. Clears every logical element without recording a derivative operation.
@@ -434,12 +430,11 @@ class _GradientBuckets(wp.fabricarray):
 class RecordedGradientGroup:
     """Clear independent native gradient allocations through one Warp bucketed view.
 
-    Native adjoints continue to write the original arrays. The bucketed view only
-    combines Tape zero/reset bookkeeping; it never changes a gradient's address.
+    The Tape uses one view to clear the original gradient buffers together.
     """
 
     def __init__(self, owners):
-        """Retain a fixed group of distinct, contiguous FP64 adjoint buffers.
+        """Register a fixed group of distinct, contiguous FP64 adjoint buffers.
 
         Args:
             owners: Nonempty independent primal owners with gradients on one device.
@@ -492,7 +487,7 @@ class RecordedGradientGroup:
 
         Returns:
             None. Zero/reset clears each captured gradient in one native Warp operation.
-            Other gradients retain their usual ownership registration.
+            The Tape tracks other gradients individually.
 
         Raises:
             ValueError: If an owner now refers to a different adjoint allocation.
@@ -515,11 +510,11 @@ class RecordedGradientGroup:
 
 
 def _register_owners(arrays):
-    """Register retained owners with the active Tape for native gradient reset.
+    """Register array owners with the active Tape for native gradient reset.
 
     Args:
         arrays (Iterable[wp.array | RecordedArray]): Input, constant and workspace
-            bindings, possibly overlapping views or retained operand references.
+            bindings, possibly overlapping views or operand references.
 
     Returns:
         result (None): Adds each gradient-owning allocation to the active Tape once.
@@ -559,7 +554,7 @@ def _register_owners(arrays):
 
 
 def recorded_descriptors(values, dtype, *, device):
-    """Upload per-rod descriptors and retain their array owners.
+    """Upload descriptors for each rod and keep their arrays alive.
 
     Warp uses embedded array gradient pointers for native differentiation. When a
     Tape is active, register owning arrays once so zero/reset clears gradients
@@ -572,7 +567,7 @@ def recorded_descriptors(values, dtype, *, device):
         device (str | wp.Device): Warp device or device alias receiving the descriptor array.
 
     Returns:
-        result (wp.array): Warp struct array retaining the supplied structs and their
+        result (wp.array): Warp struct array referencing the supplied structs and their
             referenced arrays.
     """
     values = tuple(values)
@@ -645,8 +640,7 @@ class RecordedWork:
                 inputs=[descriptors, self.items],
                 device=self.items.device,
                 # Recorded stages often have only one work item per environment.
-                # Small CUDA blocks spread these across SMs instead of
-                # concentrating the batch in a single block.
+                # Small CUDA blocks distribute work across multiprocessors.
                 block_dim=32 if self.items.device.is_cuda else 256,
             )
 
@@ -664,11 +658,11 @@ def make_recorded_kernel(function, descriptor_type):
             module.
     """
 
-    def kernel(data: wp.array(dtype=descriptor_type), work: wp.array(dtype=wp.vec3i)):
+    def kernel(data: wp.array[descriptor_type], work: wp.array[wp.vec3i]):
         """Dispatch each valid work lane to its rod-local function.
 
         Args:
-            data: Per-rod descriptor array retaining all inputs and outputs.
+            data: Per-rod descriptor array referencing all inputs and outputs.
             work: Compact (rod, start, end) ranges indexed by the first launch
                 dimension.
 
@@ -691,7 +685,7 @@ def make_recorded_kernel(function, descriptor_type):
 
 
 class RecordedSchedule:
-    """Cache stage work maps and allocate fresh retained buffers per evaluation."""
+    """Cache stage work maps and allocate fresh buffers per evaluation."""
 
     def __init__(self, descriptor, kernels, counts, shapes, *, device):
         """Build a schedule for heterogeneous instances on one device.
@@ -700,7 +694,7 @@ class RecordedSchedule:
             descriptor: Warp struct type passed to each stage kernel.
             kernels: Ordered native Warp kernels, one per stage.
             counts: Per-instance sequences of stage work counts, without padding.
-            shapes: Per-instance sequences of retained FP64 array shapes.
+            shapes: Per-instance sequences of FP64 array shapes.
             device: Warp device or device alias for buffers and work maps.
 
         Returns:
@@ -718,7 +712,7 @@ class RecordedSchedule:
         self.size = sum(math.prod(shape) for group in shapes for shape in group)
 
     def arena(self):
-        """Allocate retained storage for one evaluation.
+        """Allocate storage for one evaluation.
 
         Returns:
             result (RecordedArena): A fresh FP64 primal/gradient arena sized for all instances.
@@ -742,7 +736,7 @@ class RecordedSchedule:
         """Launch a schedule with an already bound descriptor array.
 
         Args:
-            descriptors (wp.array): Packed descriptors retaining inputs and fresh workspaces.
+            descriptors (wp.array): Packed descriptors referencing inputs and fresh workspaces.
 
         Returns:
             result (None): Enqueues stages in dependency order, recording native adjoints if active.
@@ -769,7 +763,7 @@ class RecordedLayout:
             inputs (Sequence[wp.array]): Distinct placeholder arrays in runtime binding order.
                 Descriptor fields may use same-dtype views into a placeholder; their
                 byte offsets and view metadata are compiled with the layout.
-            arena (RecordedArena): Prototype workspace containing every retained intermediate.
+            arena (RecordedArena): Prototype workspace containing all intermediate values.
             outputs (Sequence[str]): Output array paths to expose per instance; dots select nested structs;
                 fields may refer to workspace or runtime input aliases.
 
@@ -802,7 +796,7 @@ class RecordedLayout:
                 offset (int): Byte offset within the packed descriptor table.
 
             Returns:
-                result (None): Appends workspace/dynamic pointer patches and retained constants.
+                result (None): Appends workspace/dynamic pointer patches and constants.
             """
             for name in value._cls.vars:
                 field = getattr(value, name)
@@ -857,8 +851,8 @@ class RecordedLayout:
         self.workspace = np.asarray(workspace, dtype=np.uint64).reshape((-1, 3)).T
         self.dynamic = np.asarray(dynamic, dtype=np.uint64).reshape((-1, 5)).T
         self.constants = tuple(constants.values())
-        # Constant gradient pointers are already frozen in the template. Retain
-        # every array, but only gradient-enabled constants need Tape ownership.
+        # The template fixes the gradient pointers. Register constants with
+        # the Tape only when they have gradient buffers.
         self.gradient_constants = tuple(a for a in self.constants if a.grad is not None)
         self.outputs = []
         view_offsets, view_shapes = [], []
@@ -888,12 +882,12 @@ class RecordedLayout:
 
         Args:
             inputs (tuple[wp.array | RecordedArray, ...]): Current bindings in placeholder
-                order. Shared arrays or retained references may occupy multiple positions.
+                order. Shared arrays or buffer references may occupy multiple positions.
 
         Returns:
             Pair of native pointer/flag metadata and unique gradient-bearing owners.
-            Shared retained views contribute their allocation once; replaced adjoints
-            retain their original binding. No arrays survive beyond this evaluation.
+            Shared views contribute their allocation once. A binding continues to use
+            the gradient buffer it referenced when it was created.
 
         Raises:
             ValueError: If an array or input count violates the compiled contract.
@@ -992,13 +986,13 @@ class RecordedLayout:
         materialize_outputs=True,
         output_references=False,
     ):
-        """Bind fresh inputs and retained workspace without rebuilding nested structs.
+        """Bind the inputs and workspace to the compiled descriptors.
 
         Args:
-            inputs (Sequence[wp.array | RecordedArray]): Runtime arrays or retained references in placeholder order, with matching
+            inputs (Sequence[wp.array | RecordedArray]): Runtime arrays or buffer references in placeholder order, with matching
                 shapes, strides, precision and device. Gradient pointers may differ.
-            output_references (bool): Return retained bindings instead of native arrays
-                for workspace outputs consumed by subsequent packed stages.
+            output_references (bool): Return references to workspace outputs for use
+                by subsequent packed stages.
             scalars (dict[str, object] | None): Runtime values for top-level scalar fields,
                 broadcast to every instance; e.g. a non-differentiable integration interval.
             arena (RecordedArena | None): Fresh workspace shared with another layout from the
@@ -1008,9 +1002,8 @@ class RecordedLayout:
 
         Returns:
             result (tuple[wp.array, list[tuple[wp.array | RecordedArray, ...]]]): Uploaded
-                descriptors and per-instance output bindings. Native views are the default;
-                retained references expose native arrays through array(). Descriptors retain
-                all allocations until backward.
+                descriptors and per-instance output bindings. Call array() on an output reference
+                to get a Warp view. Descriptors keep the arrays alive through backward.
 
         Raises:
             ValueError: If inputs, scalar overrides or shared workspace violate the layout contract.
@@ -1081,7 +1074,7 @@ class _SeedCopy:
 
 
 @wp.kernel(enable_backward=False)
-def _seed_cotangents(data: wp.array(dtype=_SeedCopy), work: wp.array(dtype=wp.vec3i)):
+def _seed_cotangents(data: wp.array[_SeedCopy], work: wp.array[wp.vec3i]):
     """Assign disjoint output gradients before native reverse execution.
 
     Args:
@@ -1106,7 +1099,6 @@ class RecordedSeeds:
     destination buffers are disjoint and do not overlap any source. Small seed
     sets and other cases use Warp's ordered assignments, including missing
     gradients and aliased views.
-    This only seeds native reverse execution; it does not define derivatives.
     """
 
     def __init__(self, cotangents):
@@ -1114,11 +1106,11 @@ class RecordedSeeds:
 
         Args:
             cotangents (Sequence[wp.array]): Incoming gradients in output order.
-                Values may change in place; shapes, strides, device and addresses
-                must stay fixed. Different outputs may have different shapes.
+                Update values in place. Keep shapes, strides, device and addresses
+                fixed. Different outputs may have different shapes.
 
         Returns:
-            result (None): Retains the cotangents and reusable assignment metadata.
+            result (None): Stores the cotangents and reusable assignment metadata.
         """
         self.cotangents = tuple(cotangents)
         self.template = None
@@ -1158,7 +1150,7 @@ class RecordedSeeds:
             outputs (tuple[wp.array, ...]): Current outputs in cotangent order.
 
         Returns:
-            result (wp.array | None): Retained device descriptors, or None to use
+            result (wp.array | None): Device descriptors, or None to use
                 Warp's ordered assignment semantics for this binding.
 
         Raises:
@@ -1206,7 +1198,7 @@ class RecordedSeeds:
         Args:
             tape (wp.Tape): Completed recording to differentiate.
             outputs (tuple[wp.array, ...]): Arrays receiving incoming gradients.
-            descriptors (wp.array | None): Binding from _bind, retained through use.
+            descriptors (wp.array | None): Binding from _bind for this launch.
 
         Returns:
             result (None): Enqueues seed assignments and native backward kernels.
@@ -1230,8 +1222,8 @@ class RecordedSeeds:
         Args:
             tape (wp.Tape): Completed recording, outside any active Tape or capture.
             outputs (Sequence[wp.array]): Current outputs in cotangent order. Their
-                gradient pointers may change between calls. Existing gradients are
-                not cleared; use tape.zero/reset according to normal Warp semantics.
+                gradient pointers may change between calls. Use tape.zero() or
+                tape.reset() to clear existing gradients.
 
         Returns:
             result (None): Enqueues assignments and backward on the current stream.
@@ -1279,7 +1271,7 @@ class RecordedGraph:
                 every replay; ordinary outputs that overwrite all entries need none.
 
         Returns:
-            result (None): Retains the recording, buffers and captured graph. Warmup
+            result (None): Stores the recording, buffers and captured graph. Warmup
                 initializes native adjoints and leaves gradients cleared.
 
         Raises:

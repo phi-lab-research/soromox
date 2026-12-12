@@ -1543,11 +1543,11 @@ def packed_gvs_jacobian_samples_kernel(
 
 
 @wp.func
-def segment_start_at(lengths: wp.array[wp.float64], index: int) -> wp.float64:
+def segment_start_at(segment_lengths: wp.array[wp.float64], index: int) -> wp.float64:
     """Compute a physical segment boundary from preceding lengths.
 
     Args:
-        lengths: Physical segment lengths [m].
+        segment_lengths: Physical segment lengths [m].
         index: Boundary index, including the terminal boundary.
 
     Returns:
@@ -1555,73 +1555,33 @@ def segment_start_at(lengths: wp.array[wp.float64], index: int) -> wp.float64:
     """
     value = wp.float64(0.0)
     for j in range(index):
-        value += lengths[j]
+        value += segment_lengths[j]
     return value
 
 
 @wp.func
 def material_sample_at(
-    lengths: wp.array[wp.float64],
-    starts: wp.array[wp.float64],
+    segment_lengths: wp.array[wp.float64],
+    segment_starts: wp.array[wp.float64],
     segment: int,
     fraction: wp.float64,
 ) -> wp.float64:
     """Map one fixed material coordinate to its current physical abscissa.
 
     Args:
-        lengths: Physical segment lengths [m].
-        starts: Cumulative segment boundaries [m].
+        segment_lengths: Physical segment lengths [m].
+        segment_starts: Cumulative segment boundaries [m].
         segment: Fixed segment identity.
         fraction: Normalized material coordinate in that segment.
 
     Returns:
         Physical sample position [m].
     """
-    return starts[segment] + fraction * lengths[segment]
-
-
-@wp.kernel(enable_backward=True)
-def segment_starts_kernel(lengths: wp.array[wp.float64], starts: wp.array[wp.float64]):
-    """Compute retained cumulative physical segment boundaries.
-
-    Args:
-        lengths: Physical segment lengths [m].
-        starts: Output boundaries [m], with one more entry than lengths.
-
-    Returns:
-        None. Writes each boundary using a linear prefix reduction.
-    """
-    index = wp.tid()
-    starts[index] = segment_start_at(lengths, index)
-
-
-@wp.kernel(enable_backward=True)
-def material_samples_kernel(
-    lengths: wp.array[wp.float64],
-    starts: wp.array[wp.float64],
-    segments: wp.array[wp.int32],
-    fractions: wp.array[wp.float64],
-    samples: wp.array2d[wp.float64],
-):
-    """Move material samples with their segment's design length.
-
-    Args:
-        lengths: Physical segment lengths [m].
-        starts: Cumulative segment boundaries [m].
-        segments: Fixed segment identity per sample.
-        fractions: Fixed normalized material coordinate per sample.
-        samples: Output physical abscissae (1,samples) [m].
-
-    Returns:
-        None. Writes differentiable physical sample locations.
-    """
-    i = wp.tid()
-    s = segments[i]
-    samples[0, i] = material_sample_at(lengths, starts, s, fractions[i])
+    return segment_starts[segment] + fraction * segment_lengths[segment]
 
 
 @wp.func
-def sample_interval(abscissa: wp.float64, starts: wp.array[wp.float64], count: int):
+def _sample_interval(abscissa: wp.float64, starts: wp.array[wp.float64], count: int):
     """Find the clamped segment index for a material sample.
 
     Args:
@@ -1630,7 +1590,7 @@ def sample_interval(abscissa: wp.float64, starts: wp.array[wp.float64], count: i
         count: Number of segments.
 
     Returns:
-        Segment index. Selection is discrete; derivatives apply within a segment.
+        Segment index. Derivatives apply within a segment.
     """
     segment = int(0)
     for i in range(count + 1):
@@ -1640,7 +1600,7 @@ def sample_interval(abscissa: wp.float64, starts: wp.array[wp.float64], count: i
 
 
 @wp.func
-def sample_cell(
+def _sample_cell(
     x: wp.float64, points: wp.array2d[wp.float64], segment: int, count: int
 ):
     """Find the clamped integration cell of a normalized material coordinate.
@@ -1652,7 +1612,7 @@ def sample_cell(
         count: Number of integration cells.
 
     Returns:
-        Cell index. Selection is discrete; derivatives apply within a cell.
+        Cell index. Derivatives apply within a cell.
     """
     cell = int(0)
     for i in range(count + 1):
@@ -1661,223 +1621,17 @@ def sample_cell(
     return wp.max(0, wp.min(cell, count - 1))
 
 
-@wp.func
-def sample_strain_at(
-    strain: GVSStrainData,
-    q: wp.array2d[wp.float64],
-    environment: int,
-    segment: int,
-    x: wp.float64,
-    link_local_to_global: wp.array2d[wp.int32],
-    link_basis_rows: wp.array2d[wp.int32],
-    segment_lengths: wp.array[wp.float64],
-    basis_type_index: wp.array[wp.int32],
-    basis_active_params: wp.array2d[wp.float64],
-    basis_order_params: wp.array2d[wp.float64],
-    scale_rotations: int,
-) -> Vec6d:
-    """Evaluate the strain increment before nonlinear partial-cell operations.
-
-    Args:
-        strain: Native strain descriptor, or an empty legacy descriptor.
-        q: Global internal configurations (E,Ni).
-        environment: Configuration row index.
-        segment: Selected segment index.
-        x: Normalized sample coordinate within the segment.
-        link_local_to_global: Segment-local to global coordinate map.
-        link_basis_rows: Spatial row of each legacy basis column.
-        segment_lengths: Physical lengths [m].
-        basis_type_index: Per-segment legacy basis families.
-        basis_active_params: Legacy active-component metadata.
-        basis_order_params: Legacy basis orders.
-        scale_rotations: Whether rotational strains are scaled by inverse length.
-
-    Returns:
-        Six-component strain increment, excluding the reference strain.
-    """
-    if strain.kinds.shape[0] > 0:
-        return strain_value(
-            strain, segment, x, q, environment, segment_lengths[segment]
-        )
-    result = Vec6d()
-    for local in range(link_local_to_global.shape[1]):
-        global_index = link_local_to_global[segment, local]
-        row = link_basis_rows[segment, local]
-        if global_index >= 0 and row >= 0:
-            value = _basis_column_value(
-                basis_type_index,
-                basis_active_params,
-                basis_order_params,
-                link_basis_rows,
-                segment_lengths,
-                scale_rotations,
-                segment,
-                local,
-                x,
-            )
-            result[row] += value * q[environment, global_index]
-    return result
-
-
-@wp.func
-def gvs_samples_at(
-    strain: GVSStrainData,
-    environment: int,
-    sample: int,
-    q: wp.array2d[wp.float64],
-    s: wp.array2d[wp.float64],
-    link_local_to_global: wp.array2d[wp.int32],
-    link_global_to_local: wp.array2d[wp.int32],
-    link_basis_rows: wp.array2d[wp.int32],
-    link_reference_z1: wp.array2d[wp.float64],
-    link_reference_z2: wp.array2d[wp.float64],
-    segment_lengths: wp.array[wp.float64],
-    segment_starts: wp.array[wp.float64],
-    integration_points: wp.array2d[wp.float64],
-    basis_type_index: wp.array[wp.int32],
-    basis_active_params: wp.array2d[wp.float64],
-    basis_order_params: wp.array2d[wp.float64],
-    magnus_points: wp.array[wp.float64],
-    scale_rotations_array: wp.array[wp.int32],
-    epsilons: wp.array[wp.float64],
-    num_cells_array: wp.array[wp.int32],
-    node_pose: wp.array2d[wp.float64],
-    node_jacobian: wp.array2d[wp.float64],
-    poses: wp.array4d[wp.float64],
-    jacobians: wp.array4d[wp.float64],
-):
-    """Evaluate fused GVS poses and inertial Jacobians at runtime samples.
-
-    Explicit indices address the supplied array views. Homogeneous wrappers pass the
-    full batch; packed wrappers pass one world's views and local indices.
-
-    Args:
-        strain: Native strain descriptor used to evaluate configuration-dependent samples.
-        environment: Batch row in the supplied arrays; use zero for a single-world view.
-        sample: Sample index within the selected environment.
-        q: Batched active configurations ``(E, D)``.
-        s: Per-environment abscissae with shape ``(E, N)``.
-        link_local_to_global: Padded local-to-active link-coordinate map.
-        link_global_to_local: Active-to-local link-coordinate map.
-        link_basis_rows: Spatial row occupied by every local basis column.
-        link_reference_z1: Reference strain at first Magnus nodes.
-        link_reference_z2: Reference strain at second Magnus nodes.
-        segment_lengths: Physical link lengths.
-        segment_starts: Cumulative link-start positions.
-        integration_points: Normalized cell-boundary coordinates.
-        basis_type_index: Basis-family index for every segment.
-        basis_active_params: Per-row basis activation parameters.
-        basis_order_params: Per-row basis-order parameters.
-        magnus_points: Two normalized Gauss points within a partial cell.
-        scale_rotations_array: One-entry rotational-basis scaling flag.
-        epsilons: Exponential and tangent thresholds.
-        num_cells_array: One-entry array containing the padded cell count.
-        node_pose: Precomputed flattened node poses.
-        node_jacobian: Precomputed flattened boundary body Jacobians.
-        poses: Caller-owned SE(3) pose output.
-        jacobians: Caller-owned inertial-Jacobian output.
-
-    Returns:
-        None. Fused outputs are written in place.
-    """
-    num_segments = segment_lengths.shape[0]
-    num_cells = num_cells_array[0]
-    abscissa = s[environment, sample]
-    segment = sample_interval(abscissa, segment_starts, num_segments)
-    length = segment_lengths[segment]
-    x = wp.float64(0.0)
-    if wp.abs(length) >= epsilons[0]:
-        x = wp.clamp(
-            (abscissa - segment_starts[segment]) / length,
-            wp.float64(0.0),
-            wp.float64(1.0),
-        )
-    cell = sample_cell(x, integration_points, segment, num_cells)
-    x_base = integration_points[segment, cell]
-    width = x - x_base
-    ds = width * length
-    node_item = (environment * num_segments + segment) * (num_cells + 1) + cell
-    base_pose = _load_node_pose(node_pose, node_item)
-    magnus = Vec6d()
-    reference_item = segment * num_cells + cell
-    xi1 = sample_strain_at(
-        strain,
-        q,
-        environment,
-        segment,
-        x_base + magnus_points[0] * width,
-        link_local_to_global,
-        link_basis_rows,
-        segment_lengths,
-        basis_type_index,
-        basis_active_params,
-        basis_order_params,
-        scale_rotations_array[0],
-    )
-    xi2 = sample_strain_at(
-        strain,
-        q,
-        environment,
-        segment,
-        x_base + magnus_points[1] * width,
-        link_local_to_global,
-        link_basis_rows,
-        segment_lengths,
-        basis_type_index,
-        basis_active_params,
-        basis_order_params,
-        scale_rotations_array[0],
-    )
-    for row in range(SPATIAL_DIM):
-        xi1[row] += link_reference_z1[reference_item, row]
-        xi2[row] += link_reference_z2[reference_item, row]
-    commutator_coefficient = wp.sqrt(wp.float64(3.0)) * ds * ds / wp.float64(12.0)
-    magnus = ds * wp.float64(0.5) * (xi1 + xi2) + commutator_coefficient * _ad_action(
-        xi1, xi2
-    )
-    relative = _exponential_transform(magnus)
-    pose = base_pose * relative
-    for row in range(4):
-        for column in range(4):
-            poses[environment, sample, row, column] = pose[row, column]
-    write_gvs_sample_jacobian(
-        strain,
-        q,
-        environment,
-        sample,
-        segment,
-        node_item,
-        x_base,
-        width,
-        ds,
-        magnus,
-        xi1,
-        xi2,
-        pose,
-        link_global_to_local,
-        link_basis_rows,
-        segment_lengths,
-        basis_type_index,
-        basis_active_params,
-        basis_order_params,
-        magnus_points,
-        scale_rotations_array,
-        node_jacobian,
-        jacobians,
-    )
-
-
 @wp.struct
 class GVSSamplesData:
     """Buffers for GVS samples.
 
-    Array fields are non-owning views; the caller must retain their allocations
-    for every launch and captured graph. Homogeneous kernels receive this struct
+    Keep the arrays alive for every launch and captured graph. Homogeneous kernels receive this struct
     directly with batched fields spanning E worlds and shared structural fields.
     Packed kernels select it from a device array with E = 1 per descriptor; each
     descriptor may have its own structural dimensions and parameter values.
 
     Attributes:
+        strain: Native strain descriptor for configuration-dependent samples.
         q: Batched active configurations ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         link_local_to_global: Padded local-to-active link-coordinate map.
@@ -1925,6 +1679,118 @@ class GVSSamplesData:
     jacobians: wp.array4d[wp.float64]
 
 
+@wp.func
+def _sample_strain_at(
+    data: GVSSamplesData, environment: int, segment: int, x: wp.float64
+) -> Vec6d:
+    """Evaluate the strain increment at a Magnus point.
+
+    Args:
+        data: Model and configuration arrays for the sample.
+        environment: Configuration row.
+        segment: Segment containing the sample.
+        x: Normalized position in the segment.
+
+    Returns:
+        Six strain components relative to the reference strain.
+    """
+    if data.strain.kinds.shape[0] > 0:
+        return strain_value(
+            data.strain, segment, x, data.q, environment, data.segment_lengths[segment]
+        )
+    result = Vec6d()
+    for local in range(data.link_local_to_global.shape[1]):
+        global_index = data.link_local_to_global[segment, local]
+        row = data.link_basis_rows[segment, local]
+        if global_index >= 0 and row >= 0:
+            value = _basis_column_value(
+                data.basis_type_index,
+                data.basis_active_params,
+                data.basis_order_params,
+                data.link_basis_rows,
+                data.segment_lengths,
+                data.scale_rotations_array[0],
+                segment,
+                local,
+                x,
+            )
+            result[row] += value * data.q[environment, global_index]
+    return result
+
+
+@wp.func
+def _gvs_samples_at(data: GVSSamplesData, environment: int, sample: int):
+    """Write the pose and inertial Jacobian at one material sample.
+
+    Args:
+        data: Model, node states and output arrays for the selected batch.
+        environment: Configuration row. Packed descriptors use row zero.
+        sample: Sample index within that row.
+    """
+    num_segments = data.segment_lengths.shape[0]
+    num_cells = data.num_cells_array[0]
+    abscissa = data.s[environment, sample]
+    segment = _sample_interval(abscissa, data.segment_starts, num_segments)
+    length = data.segment_lengths[segment]
+    x = wp.float64(0.0)
+    if wp.abs(length) >= data.epsilons[0]:
+        x = wp.clamp(
+            (abscissa - data.segment_starts[segment]) / length,
+            wp.float64(0.0),
+            wp.float64(1.0),
+        )
+    cell = _sample_cell(x, data.integration_points, segment, num_cells)
+    x_base = data.integration_points[segment, cell]
+    width = x - x_base
+    ds = width * length
+    node_item = (environment * num_segments + segment) * (num_cells + 1) + cell
+    base_pose = _load_node_pose(data.node_pose, node_item)
+    reference_item = segment * num_cells + cell
+    xi1 = _sample_strain_at(
+        data, environment, segment, x_base + data.magnus_points[0] * width
+    )
+    xi2 = _sample_strain_at(
+        data, environment, segment, x_base + data.magnus_points[1] * width
+    )
+    for row in range(SPATIAL_DIM):
+        xi1[row] += data.link_reference_z1[reference_item, row]
+        xi2[row] += data.link_reference_z2[reference_item, row]
+    commutator_coefficient = wp.sqrt(wp.float64(3.0)) * ds * ds / wp.float64(12.0)
+    magnus = ds * wp.float64(0.5) * (xi1 + xi2) + commutator_coefficient * _ad_action(
+        xi1, xi2
+    )
+    relative = _exponential_transform(magnus)
+    pose = base_pose * relative
+    for row in range(4):
+        for column in range(4):
+            data.poses[environment, sample, row, column] = pose[row, column]
+    write_gvs_sample_jacobian(
+        data.strain,
+        data.q,
+        environment,
+        sample,
+        segment,
+        node_item,
+        x_base,
+        width,
+        ds,
+        magnus,
+        xi1,
+        xi2,
+        pose,
+        data.link_global_to_local,
+        data.link_basis_rows,
+        data.segment_lengths,
+        data.basis_type_index,
+        data.basis_active_params,
+        data.basis_order_params,
+        data.magnus_points,
+        data.scale_rotations_array,
+        data.node_jacobian,
+        data.jacobians,
+    )
+
+
 @wp.kernel(enable_backward=False)
 def homogeneous_gvs_samples_kernel(data: GVSSamplesData):
     """Evaluate sampled poses and Jacobians for a homogeneous batch.
@@ -1952,32 +1818,7 @@ def homogeneous_gvs_samples_kernel(data: GVSSamplesData):
         None. Fused outputs are written in place.
     """
     environment, sample = wp.tid()
-    gvs_samples_at(
-        data.strain,
-        environment,
-        sample,
-        data.q,
-        data.s,
-        data.link_local_to_global,
-        data.link_global_to_local,
-        data.link_basis_rows,
-        data.link_reference_z1,
-        data.link_reference_z2,
-        data.segment_lengths,
-        data.segment_starts,
-        data.integration_points,
-        data.basis_type_index,
-        data.basis_active_params,
-        data.basis_order_params,
-        data.magnus_points,
-        data.scale_rotations_array,
-        data.epsilons,
-        data.num_cells_array,
-        data.node_pose,
-        data.node_jacobian,
-        data.poses,
-        data.jacobians,
-    )
+    _gvs_samples_at(data, environment, sample)
 
 
 @wp.kernel(enable_backward=False)
@@ -2004,32 +1845,7 @@ def packed_gvs_samples_kernel(
     item = wp.tid()
     entry = work_items[item]
     data = world_data[entry[0]]
-    gvs_samples_at(
-        data.strain,
-        0,
-        entry[1],
-        data.q,
-        data.s,
-        data.link_local_to_global,
-        data.link_global_to_local,
-        data.link_basis_rows,
-        data.link_reference_z1,
-        data.link_reference_z2,
-        data.segment_lengths,
-        data.segment_starts,
-        data.integration_points,
-        data.basis_type_index,
-        data.basis_active_params,
-        data.basis_order_params,
-        data.magnus_points,
-        data.scale_rotations_array,
-        data.epsilons,
-        data.num_cells_array,
-        data.node_pose,
-        data.node_jacobian,
-        data.poses,
-        data.jacobians,
-    )
+    _gvs_samples_at(data, 0, entry[1])
 
 
 def launch_homogeneous_gvs_forward_kinematics(
@@ -2474,6 +2290,8 @@ __all__ += [
     "GVSJacobianSamplesData",
     "packed_gvs_jacobian_samples_kernel",
     "GVSSamplesData",
+    "segment_start_at",
+    "material_sample_at",
     "packed_gvs_samples_kernel",
 ]
 
@@ -2559,32 +2377,7 @@ def packed_gvs_samples_warp_kernel(
     data = world_data[entry[0]]
     sample = entry[1] + lane
     if sample < data.s.shape[1]:
-        gvs_samples_at(
-            data.strain,
-            0,
-            sample,
-            data.q,
-            data.s,
-            data.link_local_to_global,
-            data.link_global_to_local,
-            data.link_basis_rows,
-            data.link_reference_z1,
-            data.link_reference_z2,
-            data.segment_lengths,
-            data.segment_starts,
-            data.integration_points,
-            data.basis_type_index,
-            data.basis_active_params,
-            data.basis_order_params,
-            data.magnus_points,
-            data.scale_rotations_array,
-            data.epsilons,
-            data.num_cells_array,
-            data.node_pose,
-            data.node_jacobian,
-            data.poses,
-            data.jacobians,
-        )
+        _gvs_samples_at(data, 0, sample)
 
 
 __all__ += ["packed_gvs_pose_samples_warp_kernel", "packed_gvs_samples_warp_kernel"]

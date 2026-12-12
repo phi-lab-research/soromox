@@ -877,6 +877,77 @@ def test_actuation_batch_validation_rejects_empty_and_non_fp64() -> None:
         )
 
 
+@pytest.mark.parametrize("floating", [False, True])
+@pytest.mark.parametrize("heterogeneous", [False, True])
+def test_gvs_threadlike_gradients(
+    make_gvs_model, floating, heterogeneous, native_gvs_device
+):
+    """Check native threadlike force gradients for mixed coordinate layouts.
+
+    Args:
+        make_gvs_model (Callable): Fixture used to construct the underlying GVS topology.
+        floating (bool): Whether configuration includes a spatial floating base.
+        heterogeneous (bool): Whether to use different joint and padded link coordinate
+            layouts.
+
+    Returns:
+        result (None): Asserts native configuration and command gradients against finite
+            differences.
+    """
+    wp = pytest.importorskip("warp")
+    from soromox.execution.warp.gvs import DifferentiableGVSThreadlike
+
+    # Mixed joints and unequal local coordinate counts exercise padding and
+    # the mapping from segment-local force contributions to global coordinates.
+    fixed = make_gvs_model("jax") if heterogeneous else _build_system("gvs", 2, 4)
+    actuators = (
+        ThreadlikeActuator.tendons(_routing(fixed.num_segments, 4, planar=False))
+        if heterogeneous
+        else fixed.actuators
+    )
+    model = GVS(
+        params=fixed.params,
+        structure=fixed.structure,
+        actuators=actuators,
+        floating_base=floating,
+        backend="jax",
+    )
+    device = native_gvs_device
+    evaluator = DifferentiableGVSThreadlike(
+        GVSThreadlikeOperands.from_model(model), device=device, floating=floating
+    )
+    q = np.linspace(-0.03, 0.03, model.num_coordinates)
+    if floating:
+        q[:7] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    u = np.linspace(0.1, 0.4, model.num_actuators)
+    inputs = [
+        wp.array(x[None], dtype=wp.float64, device=device, requires_grad=True)
+        for x in (q, u)
+    ]
+    with wp.Tape() as tape:
+        force = evaluator.evaluate(*inputs)
+    expected = model.actuation_force(jnp.asarray(q), jnp.asarray(u), backend="jax")
+    assert_allclose(
+        force.numpy()[0], expected[model.num_base_velocities :], rtol=1e-10, atol=1e-12
+    )
+    seed = np.random.default_rng(123).normal(size=force.shape)
+    tape.backward(grads={force: wp.array(seed, dtype=wp.float64, device=device)})
+    for variable in inputs:
+        original = variable.numpy().copy()
+        gradient = variable.grad.numpy().copy()
+        for i in range(original.shape[1]):
+            values = []
+            for sign in (-1, 1):
+                x = original.copy()
+                x[0, i] += sign * 1e-6
+                variable.assign(x)
+                values.append(np.sum(evaluator.evaluate(*inputs).numpy() * seed))
+            variable.assign(original)
+            assert_allclose(
+                gradient[0, i], (values[1] - values[0]) / 2e-6, rtol=2e-5, atol=1e-9
+            )
+
+
 @pytest.mark.parametrize("strain", ["linear", "sigmoid", "gaussian", "mixed"])
 def test_gvs_field_actuation_and_native_gradients(
     make_gvs_model, strain, native_gvs_device

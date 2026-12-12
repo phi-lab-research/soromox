@@ -1,7 +1,5 @@
 """Batched VJP seeds match native Warp assignment and alias semantics."""
 
-import os
-
 import numpy as np
 import pytest
 import warp as wp
@@ -27,14 +25,14 @@ def _scaled_square(
     y[i] = scale[0] * x[i] * x[i]
 
 
-def test_seeds_rebind_fresh_heterogeneous_outputs_and_replay():
+def test_seeds_rebind_fresh_heterogeneous_outputs_and_replay(native_warp_device):
     """Compare packed seeds, ordinary backward and graph replay on fresh storage.
 
     Returns:
         result (None): Checks differing shapes, an input/output alias, shared parameter
             gradients, changed seed values, owner reset and independent recordings.
     """
-    device = wp.get_device(os.environ.get("GVS_AUTODIFF_DEVICE", "cpu"))
+    device = native_warp_device
     variables = [
         wp.array(
             np.arange(n) + 1.0, dtype=wp.float64, device=device, requires_grad=True
@@ -107,7 +105,7 @@ def test_seeds_rebind_fresh_heterogeneous_outputs_and_replay():
     "case",
     ["destinations", "source_dependency", "missing", "strided", "float32", "duplicate"],
 )
-def test_seed_fallback_preserves_warp_assignment_order(case):
+def test_seed_fallback_preserves_warp_assignment_order(case, native_warp_device):
     """Preserve native assignment semantics when parallel copying is unsafe.
 
     Args:
@@ -116,7 +114,7 @@ def test_seed_fallback_preserves_warp_assignment_order(case):
     Returns:
         result (None): Checks gradients and source dependencies against ordinary backward.
     """
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    device = native_warp_device
     dtype = wp.float32 if case == "float32" else wp.float64
     owner = wp.zeros(6, dtype=dtype, device=device, requires_grad=True)
     outputs = [owner[:3], owner[3:]]

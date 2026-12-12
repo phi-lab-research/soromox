@@ -1,7 +1,5 @@
 """Physical parameter preparation agrees with independently rebuilt GVS models."""
 
-import os
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -149,7 +147,7 @@ def reference(model, values):
     ],
 )
 @pytest.mark.parametrize("scale", [False, True])
-def test_physical_parameter_gradients(geometry, scale):
+def test_physical_parameter_gradients(geometry, scale, native_warp_device):
     """Compare prepared operands and physical gradients with rebuilt models.
 
     Args:
@@ -166,7 +164,7 @@ def test_physical_parameter_gradients(geometry, scale):
         young_modulus=2.5e5,
         shear_modulus=9e4,
         material_damping=0.02,
-        device=os.environ.get("GVS_AUTODIFF_DEVICE", "cpu"),
+        device=native_warp_device,
     )
     names = parameters.parameter_names[:6]
     values = {n: getattr(parameters, n).numpy().copy() for n in names}
@@ -221,7 +219,7 @@ def test_invalid_physical_dimensions_are_rejected():
         parameters.validate()
 
 
-def test_full_inertia_inputs():
+def test_full_inertia_inputs(native_warp_device):
     """Check explicit sectional and tip-inertia preparation and gradients.
 
     Returns:
@@ -241,7 +239,7 @@ def test_full_inertia_inputs():
         young_modulus=2.5e5,
         shear_modulus=9e4,
         material_damping=0.02,
-        device=os.environ.get("GVS_AUTODIFF_DEVICE", "cpu"),
+        device=native_warp_device,
     )
     batch = GVSDesignParametersBatch([parameters])
     with wp.Tape() as tape:
@@ -278,7 +276,7 @@ def test_full_inertia_inputs():
 
 
 @pytest.fixture(scope="module")
-def validation_parameters():
+def validation_parameters(native_warp_device):
     """Build heterogeneous physical inputs for batched validation and refresh checks.
 
     Returns:
@@ -290,7 +288,7 @@ def validation_parameters():
             young_modulus=2.5e5,
             shear_modulus=9e4,
             material_damping=0.02,
-            device=os.environ.get("GVS_AUTODIFF_DEVICE", "cpu"),
+            device=native_warp_device,
         )
         for geometry in ("circular_hollow", "rectangular_hollow")
     )
@@ -430,7 +428,7 @@ def test_persistent_parameter_refresh(validation_parameters):
     assert GVSDesignParametersBatch([None]).refresh() == [None]
 
 
-def test_prepared_views_are_lazy_and_retained(validation_parameters):
+def test_prepared_views_are_lazy_and_keep_storage_alive(validation_parameters):
     """Expose only requested prepared arrays while keeping earlier recordings intact.
 
     Args:
@@ -518,7 +516,7 @@ def test_packed_preparation_falls_back_for_replaced_leaves(validation_parameters
         original.grad = gradient
 
 
-def test_combined_preparation_retains_tapes_and_forward_addresses(
+def test_combined_preparation_preserves_tapes_and_forward_addresses(
     validation_parameters,
 ):
     """Publish recorded physical values without overwriting prior Tape intermediates.

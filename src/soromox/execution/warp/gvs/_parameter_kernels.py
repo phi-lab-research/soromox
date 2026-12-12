@@ -408,8 +408,8 @@ _KERNELS = tuple(
 
 @wp.kernel(enable_backward=False)
 def _refresh_forward_inputs(
-    source: wp.array(dtype=_DesignData),
-    target: wp.array(dtype=_DesignData),
+    source: wp.array[_DesignData],
+    target: wp.array[_DesignData],
 ):
     """Refresh physical input bindings and stable lengths for each unique object.
 

@@ -1,7 +1,6 @@
-"""Check native Warp adjoints against finite differences of the GVS equations."""
+"""Compare native GVS dynamics and kinematics gradients with finite differences."""
 
-import os
-
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -10,15 +9,49 @@ from numpy.testing import assert_allclose
 
 from soromox.execution.warp.gvs import (
     DifferentiableGVSDynamics,
+    DifferentiableGVSDynamicsBatch,
+    DifferentiableGVSKinematics,
+    DifferentiableGVSKinematicsBatch,
+    GVSDesignParameters,
     GVSFloatingOperands,
     GVSOperands,
 )
 
 
+def _check_gradients(tape, outputs, variables, evaluate, rng, *, rtol, atol):
+    """Compare a seeded Warp backward pass with centered directional differences."""
+    seeds = [rng.normal(size=output.shape) for output in outputs]
+    tape.backward(
+        grads={
+            output: wp.array(seed, dtype=wp.float64, device=output.device)
+            for output, seed in zip(outputs, seeds, strict=True)
+        }
+    )
+    for variable in variables:
+        original = variable.numpy().copy()
+        direction = rng.normal(size=original.shape)
+        analytical = np.sum(variable.grad.numpy() * direction)
+        values = []
+        try:
+            for sign in (1, -1):
+                variable.assign(original + sign * 1e-6 * direction)
+                values.append(
+                    sum(
+                        np.sum(output.numpy() * seed)
+                        for output, seed in zip(evaluate(), seeds, strict=True)
+                    )
+                )
+        finally:
+            variable.assign(original)
+        assert_allclose(
+            analytical, (values[0] - values[1]) / 2e-6, rtol=rtol, atol=atol
+        )
+
+
 @pytest.mark.parametrize("floating", [False, True])
 @pytest.mark.parametrize("full", [False, True])
-def test_dynamics_native_gradients(make_gvs_model, floating, full):
-    """Check dynamics values and native adjoints across retained evaluations.
+def test_dynamics_native_gradients(make_gvs_model, floating, full, native_gvs_device):
+    """Check dynamics values and native adjoints across repeated evaluations.
 
     Args:
         make_gvs_model (Callable): Fixture constructing a general-joint GVS model.
@@ -33,7 +66,7 @@ def test_dynamics_native_gradients(make_gvs_model, floating, full):
         model = model.update_link_params(
             sectional_inertia=model.inner_mass_matrices[:, 0]
         )
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    device = native_gvs_device
     operands = (GVSFloatingOperands if floating else GVSOperands).from_model(
         model, block_dim=1
     )
@@ -50,7 +83,7 @@ def test_dynamics_native_gradients(make_gvs_model, floating, full):
     ]
     with wp.Tape() as tape:
         outputs = evaluator.evaluate(*inputs)
-        # A second evaluation on the same Tape must retain the first call's
+        # A second evaluation on the same Tape must preserve the first call's
         # intermediates, including when its own outputs receive no seed.
         evaluator.evaluate(
             wp.array((0.9 * q)[None], dtype=wp.float64, device=device),
@@ -59,102 +92,174 @@ def test_dynamics_native_gradients(make_gvs_model, floating, full):
     expected = model.dynamics_terms(jnp.asarray(q), jnp.asarray(v), backend="jax")
     for actual, reference in zip(outputs, expected, strict=True):
         assert_allclose(actual.numpy()[0], reference, rtol=2e-8, atol=2e-10)
-    seeds = [rng.normal(size=o.shape) for o in outputs]
-    tape.backward(
-        grads={
-            o: wp.array(s, dtype=wp.float64, device=device)
-            for o, s in zip(outputs, seeds, strict=True)
-        }
+    _check_gradients(
+        tape,
+        outputs,
+        inputs,
+        lambda: evaluator.evaluate(*inputs),
+        rng,
+        rtol=2e-5,
+        atol=2e-8,
     )
-    for variable in inputs:
-        original = variable.numpy().copy()
-        direction = rng.normal(size=original.shape)
-        analytical = np.sum(variable.grad.numpy() * direction)
-        values = []
-        for sign in (-1, 1):
-            variable.assign(original + sign * 1e-6 * direction)
-            values.append(
-                sum(
-                    np.sum(o.numpy() * s)
-                    for o, s in zip(evaluator.evaluate(*inputs), seeds, strict=True)
-                )
-            )
-        variable.assign(original)
-        assert_allclose(
-            analytical, (values[1] - values[0]) / 2e-6, rtol=2e-5, atol=2e-8
-        )
 
 
 @pytest.mark.parametrize("floating", [False, True])
-@pytest.mark.parametrize("heterogeneous", [False, True])
-def test_threadlike_gradients(make_gvs_model, floating, heterogeneous):
-    """Check native threadlike force gradients for mixed coordinate layouts.
+@pytest.mark.parametrize("strain", ["linear", "mixed"])
+@pytest.mark.parametrize("rest", [False, True])
+def test_recorded_samples(make_gvs_model, floating, strain, rest, native_gvs_device):
+    """Check sampled values and derivatives of state and segment lengths.
 
     Args:
-        make_gvs_model (Callable): Fixture used to construct the underlying GVS topology.
-        floating (bool): Whether configuration includes a spatial floating base.
-        heterogeneous (bool): Whether to use different joint and padded link coordinate
-            layouts.
+        make_gvs_model: Factory for general-joint, multi-segment rods.
+        floating: Whether the model includes a spatial floating base.
+        strain: Linear basis or nonlinear native strain field.
+        rest: Whether to evaluate zero internal deformation.
 
     Returns:
-        result (None): Asserts native configuration and command gradients against finite
-            differences.
+        None. Asserts JAX value parity and centered finite-difference gradients.
     """
-    from soromox.actuation import ThreadlikeActuator
-    from soromox.execution.warp.gvs import (
-        DifferentiableGVSThreadlike,
-        GVSThreadlikeOperands,
+    model = make_gvs_model("jax", floating_base=floating, strain=strain)
+    device = native_gvs_device
+    rng = np.random.default_rng(27)
+    coordinates = (
+        np.zeros(model.num_coordinates)
+        if rest
+        else rng.uniform(-0.025, 0.025, model.num_coordinates)
     )
-    from soromox.systems import GVS
-
-    from ..actuation.test_threadlike import _build_system, _routing
-
-    # Mixed joints and unequal local coordinate counts exercise padding and
-    # the mapping from segment-local force contributions to global coordinates.
-    fixed = make_gvs_model("jax") if heterogeneous else _build_system("gvs", 2, 4)
-    actuators = (
-        ThreadlikeActuator.tendons(_routing(fixed.num_segments, 4, planar=False))
-        if heterogeneous
-        else fixed.actuators
-    )
-    model = GVS(
-        params=fixed.params,
-        structure=fixed.structure,
-        actuators=actuators,
-        floating_base=floating,
-        backend="jax",
-    )
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
-    evaluator = DifferentiableGVSThreadlike(
-        GVSThreadlikeOperands.from_model(model), device=device, floating=floating
-    )
-    q = np.linspace(-0.03, 0.03, model.num_coordinates)
     if floating:
-        q[:7] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
-    u = np.linspace(0.1, 0.4, model.num_actuators)
-    inputs = [
-        wp.array(x[None], dtype=wp.float64, device=device, requires_grad=True)
-        for x in (q, u)
-    ]
-    with wp.Tape() as tape:
-        force = evaluator.evaluate(*inputs)
-    expected = model.actuation_force(jnp.asarray(q), jnp.asarray(u), backend="jax")
-    assert_allclose(
-        force.numpy()[0], expected[model.num_base_velocities :], rtol=1e-10, atol=1e-12
+        coordinates[:4] = [0.1, -0.05, 0.08, 1.0]
+        coordinates[:4] /= np.linalg.norm(coordinates[:4])
+    q = wp.array(coordinates[None], dtype=wp.float64, device=device, requires_grad=True)
+    v = wp.zeros((1, model.num_velocities), dtype=wp.float64, device=device)
+    operands = (GVSFloatingOperands if floating else GVSOperands).from_model(
+        model, block_dim=1
     )
-    seed = np.random.default_rng(123).normal(size=force.shape)
-    tape.backward(grads={force: wp.array(seed, dtype=wp.float64, device=device)})
-    for variable in inputs:
-        original = variable.numpy().copy()
-        gradient = variable.grad.numpy().copy()
-        for i in range(original.shape[1]):
-            values = []
-            for sign in (-1, 1):
-                x = original.copy()
-                x[0, i] += sign * 1e-6
-                variable.assign(x)
-                values.append(np.sum(evaluator.evaluate(*inputs).numpy() * seed))
-            variable.assign(original)
-            assert_allclose(
-                gradient[0, i], (values[1] - values[0]) / 2e-6, rtol=2e-5, atol=1e-9
+    evaluator = DifferentiableGVSDynamics(operands, device=device, floating=floating)
+    batch = DifferentiableGVSDynamicsBatch([evaluator], retain_kinematics=True)
+    lengths = np.asarray(model.segment_lengths)
+    samples = np.array(
+        [lengths.sum(), 0.37 * lengths.sum(), lengths[0], 0.0, 0.81 * lengths.sum()]
+    )
+    kinematics = DifferentiableGVSKinematics(model, samples, evaluator)
+    parameters = GVSDesignParameters(
+        model,
+        device=device,
+        young_modulus=2.5e5,
+        shear_modulus=9e4,
+        material_damping=0.02,
+    )
+
+    def evaluate():
+        """Evaluate material samples with current physical leaves.
+
+        Returns:
+            Pose and inertial Jacobian arrays for all samples.
+        """
+        prepared = parameters.prepare()
+        terms = batch.evaluate([q], [v], parameters=[prepared])[0]
+        return kinematics.evaluate(q, terms[3:], parameters=prepared)
+
+    with wp.Tape() as tape:
+        outputs = evaluate()
+    reference = jax.vmap(
+        lambda s: model.forward_kinematics_and_jacobian_inertialframe(
+            jnp.asarray(coordinates), s, backend="jax"
+        )
+    )(jnp.asarray(samples))
+    for actual, expected in zip(outputs, reference, strict=True):
+        assert_allclose(actual.numpy()[0], expected, rtol=3e-8, atol=2e-9)
+    _check_gradients(
+        tape, outputs, (q, parameters.length), evaluate, rng, rtol=3e-5, atol=2e-7
+    )
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_heterogeneous_recorded_samples(make_gvs_model, shared, native_gvs_device):
+    """Check packed histories and shared or independent geometry gradients.
+
+    Args:
+        make_gvs_model: Factory for general-joint models with native strain fields.
+        shared: Reuse physical leaves for repeated instances of each model.
+
+    Returns:
+        None. Verifies sample values, heterogeneous layouts, and state/length VJPs.
+    """
+    device = native_gvs_device
+    models = [
+        make_gvs_model("jax"),
+        make_gvs_model("jax", floating_base=True, strain="mixed"),
+    ]
+    models = models + models
+    evaluators, kinematics, parameters, q, v = [], [], [], [], []
+    rng = np.random.default_rng(57)
+    for i, model in enumerate(models):
+        coordinates = rng.uniform(-0.02, 0.02, model.num_coordinates)
+        if model.floating_base:
+            coordinates[:4] = [0.1, -0.05, 0.02, 1.0]
+            coordinates[:4] /= np.linalg.norm(coordinates[:4])
+        q.append(
+            wp.array(
+                coordinates[None], dtype=wp.float64, device=device, requires_grad=True
             )
+        )
+        v.append(wp.zeros((1, model.num_velocities), dtype=wp.float64, device=device))
+        operands = (
+            GVSFloatingOperands if model.floating_base else GVSOperands
+        ).from_model(model, block_dim=1)
+        evaluator = DifferentiableGVSDynamics(
+            operands, device=device, floating=model.floating_base
+        )
+        evaluators.append(evaluator)
+        samples = np.asarray(model.segment_lengths).sum() * np.linspace(0.0, 1.0, i + 2)
+        kinematics.append(DifferentiableGVSKinematics(model, samples, evaluator))
+        parameters.append(
+            parameters[i - 2]
+            if shared and i >= 2
+            else GVSDesignParameters(
+                model,
+                device=device,
+                young_modulus=2.5e5,
+                shear_modulus=9e4,
+                material_damping=0.02,
+            )
+        )
+    dynamics = DifferentiableGVSDynamicsBatch(evaluators, retain_kinematics=True)
+    batch = DifferentiableGVSKinematicsBatch(kinematics)
+
+    def evaluate(coordinates):
+        """Evaluate kinematics with current parameter ownership.
+
+        Args:
+            coordinates: Per-rod generalized configurations.
+
+        Returns:
+            Flattened pose and Jacobian arrays for all rod instances.
+        """
+        prepared = [p.prepare() for p in parameters]
+        terms = dynamics.evaluate(coordinates, v, parameters=prepared)
+        return [
+            a
+            for row in batch.evaluate(
+                coordinates, [t[3:] for t in terms], parameters=prepared
+            )
+            for a in row
+        ]
+
+    with wp.Tape() as tape:
+        outputs = evaluate(q)
+        originals = [a.numpy().copy() for a in outputs]
+        # A second evaluation must neither overwrite the first nor reuse its adjoints.
+        other = [wp.array(a.numpy() * 0.9, dtype=wp.float64, device=device) for a in q]
+        evaluate(other)
+    for a, expected in zip(outputs, originals, strict=True):
+        np.testing.assert_array_equal(a.numpy(), expected)
+    physical = parameters[:2] if shared else parameters
+    _check_gradients(
+        tape,
+        outputs,
+        [*q, *(p.length for p in physical)],
+        lambda: evaluate(q),
+        rng,
+        rtol=4e-5,
+        atol=5e-7,
+    )

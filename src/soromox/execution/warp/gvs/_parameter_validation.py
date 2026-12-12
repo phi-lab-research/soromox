@@ -1,37 +1,16 @@
 """Batched physical-domain checks with one device-to-host status transfer."""
 
-from operator import attrgetter
-
 import numpy as np
 import warp as wp
 
+from ..common._parameter_validation import ParameterBindings, scalar_status
 from ._parameter_kernels import _DesignData
-
-
-@wp.func
-def _scalar_status(value: wp.float64, index: int, nonnegative: bool) -> int:
-    """Encode finiteness and sign failures for one physical scalar.
-
-    Args:
-        value: Physical value to inspect.
-        index: Parameter-family bit position.
-        nonnegative: Permit zero instead of requiring a positive value.
-
-    Returns:
-        Integer failure mask; zero means the scalar satisfies its domain.
-    """
-    status = 0
-    if not wp.isfinite(value):
-        status = status | (1 << index)
-    if value < wp.float64(0.0) or (not nonnegative and value == wp.float64(0.0)):
-        status = status | (1 << (index + 8))
-    return status
 
 
 @wp.kernel(enable_backward=False)
 def _validate(
-    data: wp.array(dtype=_DesignData),
-    work: wp.array(dtype=wp.vec2i),
+    data: wp.array[_DesignData],
+    work: wp.array[wp.vec2i],
     status: wp.array[int],
 ):
     """Check every leaf value and section endpoint for one segment per thread.
@@ -47,11 +26,11 @@ def _validate(
     i = wp.tid()
     item = work[i]
     d, s = data[item[0]], item[1]
-    result = _scalar_status(d.length[s], 0, False)
-    result = result | _scalar_status(d.density[s], 1, False)
-    result = result | _scalar_status(d.young_modulus[s], 3, False)
-    result = result | _scalar_status(d.shear_modulus[s], 4, False)
-    result = result | _scalar_status(d.material_damping[s], 5, True)
+    result = scalar_status(d.length[s], 0, False)
+    result = result | scalar_status(d.density[s], 1, False)
+    result = result | scalar_status(d.young_modulus[s], 3, False)
+    result = result | scalar_status(d.shear_modulus[s], 4, False)
+    result = result | scalar_status(d.material_damping[s], 5, True)
     for j in range(d.cross_section_coefficients.shape[1]):
         if not wp.isfinite(d.cross_section_coefficients[s, j]):
             result = result | (1 << 2)
@@ -103,10 +82,7 @@ def _validate(
     status[i] = result
 
 
-_array_contract = attrgetter("shape", "dtype", "device")
-
-
-class ParameterValidation:
+class GVSParameterValidation:
     """Reuse descriptors while checking current physical values on their device."""
 
     def __init__(self, parameters):
@@ -121,13 +97,12 @@ class ParameterValidation:
         self.parameters = tuple(parameters)
         self.device = self.parameters[0].device
         self.frames = []
-        self.names = self.parameters[0].parameter_names
-        self._leaves = attrgetter(*self.names)
-        self._arrays = [self._leaves(p) for p in self.parameters]
-        self._contracts = [
-            tuple((p._shapes[name], wp.float64, self.device) for name in self.names)
-            for p in self.parameters
-        ]
+        self.bindings = ParameterBindings(
+            self.parameters,
+            self.parameters[0].parameter_names,
+            [p._shapes for p in self.parameters],
+            self.device,
+        )
         work = []
         for i, p in enumerate(self.parameters):
             frame = _DesignData()
@@ -155,29 +130,7 @@ class ParameterValidation:
         Raises:
             ValueError: If a leaf changes its contract or violates a physical domain.
         """
-        updates = []
-        for i, p in enumerate(self.parameters):
-            values = self._leaves(p)
-            contracts = tuple(map(_array_contract, values))
-            if contracts != self._contracts[i]:
-                for name, actual, expected in zip(
-                    self.names, contracts, self._contracts[i], strict=True
-                ):
-                    if actual != expected:
-                        raise ValueError(
-                            f"{name} must preserve its FP64 shape and device"
-                        )
-            if values != self._arrays[i]:
-                updates.append((i, values))
-        if updates:
-            for i, values in updates:
-                for name, value, previous in zip(
-                    self.names, values, self._arrays[i], strict=True
-                ):
-                    if value is not previous:
-                        setattr(self.frames[i], name, value)
-                self._arrays[i] = values
-            self.descriptors.assign(self.frames)
+        self.bindings.update(self.frames, self.descriptors)
         wp.launch(
             _validate,
             self.work.size,

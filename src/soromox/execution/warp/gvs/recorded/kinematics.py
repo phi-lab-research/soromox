@@ -1,4 +1,4 @@
-"""Retained GVS contact kinematics sharing the ordinary sample formulas."""
+"""Record contact kinematics from the node states computed by GVS dynamics."""
 
 import math
 
@@ -17,160 +17,25 @@ from ...common.recorded import (
     recorded_placeholder,
 )
 from ..kinematics import (
+    SPATIAL_DIM,
     GVSSamplesData,
+    _gvs_samples_at,
     _load_node_pose,
     _relative_pose_from_inverse_adjoint,
     _store_node_pose,
-    gvs_samples_at,
     material_sample_at,
     segment_start_at,
 )
 from ..operands import GVSFloatingKinematicsOperands, GVSKinematicsOperands
 from ..strain_parameterization import GVSStrainData
 
-
-@wp.func
-def _advance_pose(
-    poses: wp.array2d[wp.float64], node: int, adjoint: wp.array2d[wp.float64], item: int
-):
-    """Advance one retained pose using a shared inverse-adjoint conversion.
-
-    Args:
-        poses: Flattened retained transform history, including the root.
-        node: Destination node index; node-1 is the retained parent.
-        adjoint: Flattened joint or cell inverse adjoints.
-        item: Joint or cell index within adjoint.
-
-    Returns:
-        None. Writes the destination transform without overwriting its parent.
-    """
-    previous = _load_node_pose(poses, node - 1)
-    relative = _relative_pose_from_inverse_adjoint(adjoint, item * 6)
-    _store_node_pose(poses, node, previous * relative)
-
-
-@wp.func
-def _poses(
-    base: wp.array2d[wp.float64],
-    joints: wp.array2d[wp.float64],
-    cells: wp.array2d[wp.float64],
-    count: int,
-    poses: wp.array2d[wp.float64],
-):
-    """Build retained base-relative transforms for one rod.
-
-    Args:
-        base: Fixed 4-by-4 base transform.
-        joints: Retained joint inverse adjoints.
-        cells: Retained cell inverse adjoints.
-        count: Integration cells per segment.
-        poses: Flattened output transforms, including the root (nodes*4,4).
-
-    Returns:
-        None. Writes each transform exactly once in chain order.
-    """
-    _store_node_pose(poses, 0, _load_node_pose(base, 0))
-    for node in range(1, poses.shape[0] // 4):
-        segment = (node - 1) // (count + 1)
-        local = (node - 1) % (count + 1)
-        if local == 0:
-            _advance_pose(poses, node, joints, segment)
-        else:
-            _advance_pose(poses, node, cells, segment * count + local - 1)
-
-
-@wp.func
-def _internal_jacobians(
-    source: wp.array3d[wp.float64],
-    base: int,
-    output: wp.array2d[wp.float64],
-    index: int,
-):
-    """Copy internal columns into the ordinary sample evaluator's layout.
-
-    Args:
-        source: Retained node body Jacobians, including root, (nodes,6,Nv).
-        base: Number of base velocity columns, zero or six.
-        output: Internal Jacobians without root, ((nodes-1)*6,Ni).
-        index: Flattened output entry.
-
-    Returns:
-        None. Writes one independent output entry per thread.
-    """
-    row, column = index // output.shape[1], index % output.shape[1]
-    output[row, column] = source[1 + row // 6, row % 6, base + column]
-
-
-@wp.func
-def _evaluate(data: GVSSamplesData, sample: int):
-    """Evaluate retained samples using the shared GVS pose/Jacobian formulas.
-
-    Args:
-        data: Sample inputs, retained node histories and fresh output arrays.
-        sample: Material sample index.
-
-    Returns:
-        None. Writes sampled poses and internal inertial Jacobians.
-    """
-    gvs_samples_at(
-        data.strain,
-        0,
-        sample,
-        data.q,
-        data.s,
-        data.link_local_to_global,
-        data.link_global_to_local,
-        data.link_basis_rows,
-        data.link_reference_z1,
-        data.link_reference_z2,
-        data.segment_lengths,
-        data.segment_starts,
-        data.integration_points,
-        data.basis_type_index,
-        data.basis_active_params,
-        data.basis_order_params,
-        data.magnus_points,
-        data.scale_rotations_array,
-        data.epsilons,
-        data.num_cells_array,
-        data.node_pose,
-        data.node_jacobian,
-        data.poses,
-        data.jacobians,
-    )
-
-
-@wp.func
-def _floating(
-    q: wp.array2d[wp.float64],
-    relative: wp.array4d[wp.float64],
-    internal: wp.array4d[wp.float64],
-    poses: wp.array4d[wp.float64],
-    jacobians: wp.array4d[wp.float64],
-    sample: int,
-):
-    """Compose floating-base poses and Jacobians through shared operators.
-
-    Args:
-        q: Generalized configuration with scalar-last quaternion and translation.
-        relative: Retained base-relative sample transforms (1,S,4,4).
-        internal: Internal sample Jacobians (1,S,6,Ni).
-        poses: Output world transforms (1,S,4,4).
-        jacobians: Output augmented Jacobians (1,S,6,Nv).
-        sample: Material sample index.
-
-    Returns:
-        None. Writes world poses and full generalized-velocity Jacobians.
-    """
-    _compose_spatial_poses_at(0, sample, q, relative, poses)
-    _compose_spatial_jacobians_at(0, sample, q, relative, internal, jacobians)
+__all__ = ["DifferentiableGVSKinematics", "DifferentiableGVSKinematicsBatch"]
 
 
 class DifferentiableGVSKinematics:
     """Evaluate material samples from an existing recorded dynamics history.
 
-    Sample identities are fixed segment/fraction pairs. Physical abscissae follow
-    design length updates; no dynamics kernels or strain formulas are duplicated.
+    Each sample stays at a fixed fraction of its segment as the length changes.
     """
 
     def __init__(self, model, samples, dynamics):
@@ -186,10 +51,10 @@ class DifferentiableGVSKinematics:
         """
         self.dynamics = dynamics
         self.device = dynamics.device
-        self.floating = bool(model.floating_base)
+        self.floating_base = bool(model.floating_base)
         operands = (
             GVSFloatingKinematicsOperands.from_model(model, block_dim=1).relative
-            if self.floating
+            if self.floating_base
             else GVSKinematicsOperands.from_model(model, block_dim=1)
         )
         lengths = np.asarray(model.segment_lengths)
@@ -206,13 +71,13 @@ class DifferentiableGVSKinematics:
         segments = np.clip(
             np.searchsorted(starts, samples, side="left") - 1, 0, len(lengths) - 1
         )
-        self.segments = wp.array(segments, dtype=wp.int32, device=self.device)
-        self.fractions = wp.array(
+        self.sample_segments = wp.array(segments, dtype=wp.int32, device=self.device)
+        self.sample_fractions = wp.array(
             (samples - starts[segments]) / lengths[segments],
             dtype=wp.float64,
             device=self.device,
         )
-        self.count = len(samples)
+        self.num_samples = len(samples)
         self.constants = dict(dynamics.arrays)
         self.sample_strain = GVSStrainData()
         for name, field in GVSStrainData.vars.items():
@@ -254,7 +119,7 @@ class DifferentiableGVSKinematics:
             self.constants[name] = wp.array(values, dtype=dtype, device=self.device)
 
     def evaluate(self, q, history, *, parameters=None):
-        """Record sample kinematics from retained dynamics outputs.
+        """Compute sample poses and Jacobians from the dynamics outputs.
 
         Args:
             q: Generalized configuration (1,Nq).
@@ -270,102 +135,106 @@ class DifferentiableGVSKinematics:
         return self._batch.evaluate([q], [history], parameters=[parameters])[0]
 
 
+@wp.func
+def _advance_node_pose(
+    node_pose: wp.array2d[wp.float64],
+    node_item: int,
+    adjoint: wp.array2d[wp.float64],
+    base_row: int,
+):
+    """Write the next pose and keep its parent available for the backward pass."""
+    parent = _load_node_pose(node_pose, node_item - 1)
+    relative = _relative_pose_from_inverse_adjoint(adjoint, base_row)
+    _store_node_pose(node_pose, node_item, parent * relative)
+
+
 @wp.struct
 class _KinematicsData:
-    """One rod's inputs and retained buffers in a packed kinematics schedule.
+    """Inputs, workspace and outputs for one rod in a packed evaluation.
 
     Attributes:
-        sample: Shared sample evaluator operands and relative outputs.
-        q: Full generalized configuration (1,Nq).
-        nodes: Retained body Jacobians (nodes,6,Nv).
-        joints: Retained joint inverse adjoints.
-        cells: Retained cell inverse adjoints.
-        base: Fixed base transform (4,4).
-        poses: Node transforms including the root (nodes*4,4).
-        segments: Fixed segment identity for each material sample.
-        fractions: Fixed normalized material coordinates.
-        cell_count: Integration cells per segment.
-        floating: Whether the configuration includes a spatial floating base.
-        world_poses: Final sample poses (1,S,4,4).
-        world_jacobians: Final inertial Jacobians (1,S,6,Nv).
+        q: Full generalized configuration (1, Nq).
+        floating_base: Whether q includes a floating base.
+        base_transform: Fixed base transform (4, 4).
+        joint_adjoint: Inverse adjoints at joints from the dynamics evaluation.
+        cell_adjoint: Inverse adjoints at integration cells.
+        node_jacobian: Body Jacobians including the root (nodes, 6, Nv).
+        sample_segments: Segment index of each material sample.
+        sample_fractions: Normalized position of each sample in its segment.
+        node_pose: Node transforms including the root (nodes * 4, 4).
+        samples: Internal coordinates, node views and relative sample outputs.
+        world_poses: World poses (1, S, 4, 4).
+        world_jacobians: Inertial Jacobians (1, S, 6, Nv).
     """
 
-    sample: GVSSamplesData
     q: wp.array2d[wp.float64]
-    nodes: wp.array3d[wp.float64]
-    joints: wp.array2d[wp.float64]
-    cells: wp.array2d[wp.float64]
-    base: wp.array2d[wp.float64]
-    poses: wp.array2d[wp.float64]
-    segments: wp.array[wp.int32]
-    fractions: wp.array[wp.float64]
-    cell_count: int
-    floating: bool
+    floating_base: bool
+    base_transform: wp.array2d[wp.float64]
+    joint_adjoint: wp.array2d[wp.float64]
+    cell_adjoint: wp.array2d[wp.float64]
+    node_jacobian: wp.array3d[wp.float64]
+    sample_segments: wp.array[wp.int32]
+    sample_fractions: wp.array[wp.float64]
+    node_pose: wp.array2d[wp.float64]
+    samples: GVSSamplesData
     world_poses: wp.array4d[wp.float64]
     world_jacobians: wp.array4d[wp.float64]
 
 
 @wp.func
 def _prepare_kinematics(frame: _KinematicsData, index: int):
-    """Prepare each rod's retained coordinates, boundaries and node poses.
-
-    Args:
-        frame: Descriptor for one rod with fresh workspace.
-        index: Whole-rod work index, always zero.
-
-    Returns:
-        None. Writes independent geometry buffers in dependency order.
-    """
-    data = frame.sample
-    offset = 7 if frame.floating else 0
+    """Compute internal coordinates, segment boundaries and node poses once per rod."""
+    data = frame.samples
+    offset = 7 if frame.floating_base else 0
     for i in range(data.q.shape[1]):
         data.q[0, i] = frame.q[0, offset + i]
     for i in range(data.segment_starts.shape[0]):
         data.segment_starts[i] = segment_start_at(data.segment_lengths, i)
-    _poses(frame.base, frame.joints, frame.cells, frame.cell_count, frame.poses)
+
+    # Backward reads the parent transform at each joint and cell.
+    num_cells = data.num_cells_array[0]
+    _store_node_pose(frame.node_pose, 0, _load_node_pose(frame.base_transform, 0))
+    for node_item in range(1, frame.node_pose.shape[0] // 4):
+        segment = (node_item - 1) // (num_cells + 1)
+        local = (node_item - 1) % (num_cells + 1)
+        if local == 0:
+            _advance_node_pose(
+                frame.node_pose, node_item, frame.joint_adjoint, segment * SPATIAL_DIM
+            )
+        else:
+            cell = segment * num_cells + local - 1
+            _advance_node_pose(
+                frame.node_pose, node_item, frame.cell_adjoint, cell * SPATIAL_DIM
+            )
 
 
 @wp.func
 def _copy_kinematics_jacobian(frame: _KinematicsData, index: int):
-    """Copy one internal node-Jacobian entry from retained dynamics.
-
-    Args:
-        frame: Descriptor with source body Jacobians and internal output storage.
-        index: Flattened output entry in this rod.
-
-    Returns:
-        None. Writes one independent scalar entry.
-    """
-    _internal_jacobians(
-        frame.nodes, 6 if frame.floating else 0, frame.sample.node_jacobian, index
-    )
+    """Copy one internal Jacobian entry, skipping the root and base velocities."""
+    node_jacobian = frame.samples.node_jacobian
+    num_dofs = node_jacobian.shape[1]
+    row, column = index // num_dofs, index % num_dofs
+    num_base_velocities = SPATIAL_DIM if frame.floating_base else 0
+    node_jacobian[row, column] = frame.node_jacobian[
+        1 + row // SPATIAL_DIM, row % SPATIAL_DIM, num_base_velocities + column
+    ]
 
 
 @wp.func
-def _sample_kinematics(frame: _KinematicsData, index: int):
-    """Evaluate one material sample and compose its floating-base frame.
-
-    Args:
-        frame: Retained rod geometry and sample inputs/outputs.
-        index: Material sample index within this rod.
-
-    Returns:
-        None. Writes relative sample intermediates and final poses/Jacobians.
-    """
-    data = frame.sample
-    segment = frame.segments[index]
-    data.s[0, index] = material_sample_at(
-        data.segment_lengths, data.segment_starts, segment, frame.fractions[index]
+def _sample_kinematics(frame: _KinematicsData, sample: int):
+    """Evaluate a material sample and express its pose and Jacobian in the world frame."""
+    data = frame.samples
+    data.s[0, sample] = material_sample_at(
+        data.segment_lengths,
+        data.segment_starts,
+        frame.sample_segments[sample],
+        frame.sample_fractions[sample],
     )
-    _evaluate(data, index)
-    if frame.floating:
-        _floating(
-            frame.q,
-            data.poses,
-            data.jacobians,
-            frame.world_poses,
-            frame.world_jacobians,
-            index,
+    _gvs_samples_at(data, 0, sample)
+    if frame.floating_base:
+        _compose_spatial_poses_at(0, sample, frame.q, data.poses, frame.world_poses)
+        _compose_spatial_jacobians_at(
+            0, sample, frame.q, data.poses, data.jacobians, frame.world_jacobians
         )
 
 
@@ -375,10 +244,10 @@ _SAMPLES = make_recorded_kernel(_sample_kinematics, _KinematicsData)
 
 
 class DifferentiableGVSKinematicsBatch:
-    """Retain heterogeneous sample kinematics with three shared launches.
+    """Compute poses and Jacobians for rods with different models and sample counts.
 
-    Each evaluation owns a fresh packed workspace. Model identity, rod sizes,
-    sample counts, and physical parameter ownership may differ across instances.
+    Each call shares three kernel launches across the batch and allocates a fresh
+    workspace for the backward pass.
     """
 
     def __init__(self, evaluators):
@@ -397,25 +266,25 @@ class DifferentiableGVSKinematicsBatch:
         if not self.evaluators:
             raise ValueError("Provide at least one kinematics evaluator")
         self.device = self.evaluators[0].device
-        if any(e.device != self.device for e in self.evaluators):
+        if any(evaluator.device != self.device for evaluator in self.evaluators):
             raise ValueError("All evaluators must use the same device")
         self.shapes = []
-        for e in self.evaluators:
-            d = e.dynamics
-            nodes = d.shapes["jac"][0]
+        for evaluator in self.evaluators:
+            dynamics = evaluator.dynamics
+            nodes = dynamics.shapes["jac"][0]
             shapes = {
-                "q": (1, d.internal),
-                "starts": (d.segments + 1,),
-                "samples": (1, e.count),
-                "poses": (nodes * 4, 4),
-                "jacobian": ((nodes - 1) * 6, d.internal),
-                "relative_poses": (1, e.count, 4, 4),
-                "relative_jacobians": (1, e.count, 6, d.internal),
+                "q": (1, dynamics.internal),
+                "segment_starts": (dynamics.segments + 1,),
+                "s": (1, evaluator.num_samples),
+                "node_pose": (nodes * 4, 4),
+                "node_jacobian": ((nodes - 1) * 6, dynamics.internal),
+                "relative_poses": (1, evaluator.num_samples, 4, 4),
+                "relative_jacobians": (1, evaluator.num_samples, 6, dynamics.internal),
             }
-            if e.floating:
+            if evaluator.floating_base:
                 shapes.update(
-                    world_poses=(1, e.count, 4, 4),
-                    world_jacobians=(1, e.count, 6, d.velocities),
+                    world_poses=(1, evaluator.num_samples, 4, 4),
+                    world_jacobians=(1, evaluator.num_samples, 6, dynamics.velocities),
                 )
             self.shapes.append(shapes)
         self.size = sum(
@@ -423,10 +292,10 @@ class DifferentiableGVSKinematicsBatch:
         )
         self.prepare = RecordedWork([1] * len(self.evaluators), device=self.device)
         self.jacobian = RecordedWork(
-            [math.prod(s["jacobian"]) for s in self.shapes], device=self.device
+            [math.prod(s["node_jacobian"]) for s in self.shapes], device=self.device
         )
         self.samples = RecordedWork(
-            [e.count for e in self.evaluators], device=self.device
+            [evaluator.num_samples for evaluator in self.evaluators], device=self.device
         )
         self.layout = None
 
@@ -434,20 +303,20 @@ class DifferentiableGVSKinematicsBatch:
         """Compile nested descriptor bindings once for the heterogeneous input shapes.
 
         Args:
-            inputs: Flattened per-rod (q,nodes,joints,cells,lengths) arrays.
+            inputs: Configuration, node Jacobians, joint and cell adjoints, and segment lengths per rod.
 
         Returns:
             RecordedLayout exposing final poses and inertial Jacobians per rod.
         """
         placeholders = [recorded_placeholder(a) for a in inputs]
-        for i, e in enumerate(self.evaluators):
-            d = e.dynamics
+        for i, evaluator in enumerate(self.evaluators):
+            dynamics = evaluator.dynamics
             expected = (
-                (1, d.internal + (7 if e.floating else 0)),
-                d.shapes["jac"],
-                d.shapes["ja"],
-                d.shapes["ca"],
-                (d.segments,),
+                (1, dynamics.internal + (7 if evaluator.floating_base else 0)),
+                dynamics.shapes["jac"],
+                dynamics.shapes["ja"],
+                dynamics.shapes["ca"],
+                (dynamics.segments,),
             )
             for value, shape in zip(
                 placeholders[5 * i : 5 * i + 5], expected, strict=True
@@ -462,41 +331,52 @@ class DifferentiableGVSKinematicsBatch:
                     )
         arena = RecordedArena(self.size, device=self.device)
         frames = []
-        for i, (e, shapes) in enumerate(zip(self.evaluators, self.shapes, strict=True)):
+        for i, (evaluator, shapes) in enumerate(
+            zip(self.evaluators, self.shapes, strict=True)
+        ):
             frame = _KinematicsData()
-            frame.q, frame.nodes, frame.joints, frame.cells, lengths = placeholders[
-                5 * i : 5 * i + 5
-            ]
+            (
+                frame.q,
+                frame.node_jacobian,
+                frame.joint_adjoint,
+                frame.cell_adjoint,
+                lengths,
+            ) = placeholders[5 * i : 5 * i + 5]
             buffers = {name: arena.empty(shape) for name, shape in shapes.items()}
             data = GVSSamplesData()
-            data.strain = e.sample_strain
+            data.strain = evaluator.sample_strain
             for name in GVSSamplesData.vars:
-                if name in e.constants:
-                    setattr(data, name, e.constants[name])
-            data.q, data.s = buffers["q"], buffers["samples"]
-            data.segment_lengths, data.segment_starts = lengths, buffers["starts"]
-            frame.poses = buffers["poses"]
-            offset = (frame.poses.ptr - arena.values.ptr) // 8 + 16
-            data.node_pose = arena.view(offset, (shapes["poses"][0] - 4, 4))
-            data.node_jacobian = buffers["jacobian"]
-            data.num_cells_array = e.dynamics.cell_count
+                if name in evaluator.constants:
+                    setattr(data, name, evaluator.constants[name])
+            data.q, data.s = buffers["q"], buffers["s"]
+            data.segment_lengths, data.segment_starts = (
+                lengths,
+                buffers["segment_starts"],
+            )
+            frame.node_pose = buffers["node_pose"]
+            # The shared sampler starts at the first joint, after the 4 by 4 root pose.
+            offset = (frame.node_pose.ptr - arena.values.ptr) // 8 + 16
+            data.node_pose = arena.view(offset, (shapes["node_pose"][0] - 4, 4))
+            data.node_jacobian = buffers["node_jacobian"]
+            data.num_cells_array = evaluator.dynamics.cell_count
             data.poses, data.jacobians = (
                 buffers["relative_poses"],
                 buffers["relative_jacobians"],
             )
-            frame.sample = data
-            frame.base, frame.cell_count = (
-                e.constants["base_transform"],
-                e.dynamics.cells,
+            frame.samples = data
+            frame.base_transform = evaluator.constants["base_transform"]
+            frame.sample_segments, frame.sample_fractions, frame.floating_base = (
+                evaluator.sample_segments,
+                evaluator.sample_fractions,
+                evaluator.floating_base,
             )
-            frame.segments, frame.fractions, frame.floating = (
-                e.segments,
-                e.fractions,
-                e.floating,
+            frame.world_poses = (
+                buffers["world_poses"] if evaluator.floating_base else data.poses
             )
-            frame.world_poses = buffers["world_poses"] if e.floating else data.poses
             frame.world_jacobians = (
-                buffers["world_jacobians"] if e.floating else data.jacobians
+                buffers["world_jacobians"]
+                if evaluator.floating_base
+                else data.jacobians
             )
             frames.append(frame)
         return RecordedLayout(
@@ -504,25 +384,29 @@ class DifferentiableGVSKinematicsBatch:
         )
 
     def evaluate(self, q, histories, *, parameters=None, output_references=False):
-        """Record sample values for all rods without grouping by model identity.
+        """Record sample poses and Jacobians in the order of the evaluators.
 
         Args:
             q: Per-rod generalized configuration arrays (1,Nq).
             histories: Per-rod (node Jacobian, joint adjoints, cell adjoints) histories.
             parameters: Prepared physical parameters per rod, or None for authored lengths.
-            output_references: Return retained buffer references for another packed stage;
-                False exposes ordinary Warp arrays.
+            output_references: Return buffer references for the next packed stage.
+                The default returns Warp arrays.
 
         Returns:
             List of (poses,jacobians) arrays with each rod's sample and velocity dimensions.
-            With output_references, entries are retained bindings; array() exposes native arrays.
+            Call array() on a buffer reference to access its Warp array.
         """
         parameters = [None] * len(self.evaluators) if parameters is None else parameters
         inputs = []
-        for e, qi, history, p in zip(
+        for evaluator, qi, history, p in zip(
             self.evaluators, q, histories, parameters, strict=True
         ):
-            lengths = e.constants["segment_lengths"] if p is None else p.segment_lengths
+            lengths = (
+                evaluator.constants["segment_lengths"]
+                if p is None
+                else p.segment_lengths
+            )
             inputs.extend((qi, *history, lengths))
         if self.layout is None:
             self.layout = self._compile(inputs)

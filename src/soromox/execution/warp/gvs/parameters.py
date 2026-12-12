@@ -21,14 +21,14 @@ from soromox.execution.warp.cross_sections import rod_section_kernel
 from soromox.systems.components.cross_sections import CrossSectionGeometry
 
 from ._parameter_kernels import _KERNELS, _DesignData, _refresh_forward_inputs
-from ._parameter_validation import ParameterValidation
+from ._parameter_validation import GVSParameterValidation
 
 
 @dataclass(frozen=True)
 class PreparedGVSParameters:
     """References to derived FP64 physical operands.
 
-    prepare() returns fresh retained storage; keep it and its input leaves unchanged
+    prepare() returns fresh storage. Keep it and its input leaves unchanged
     until backward completes. refresh() returns persistent untaped storage that the
     next refresh overwrites. S is the segment count, Q the quadrature count, and N
     the number of internal coordinates.
@@ -85,7 +85,7 @@ class PreparedGVSParameters:
             name: Declared prepared operand name.
 
         Returns:
-            Native Warp array sharing this recording's retained allocation.
+            Native Warp array sharing this recording's allocation.
 
         Raises:
             AttributeError: If the name is not a deferred workspace operand.
@@ -103,7 +103,7 @@ class PreparedGVSParameters:
             name: Canonical prepared operand name.
 
         Returns:
-            Native Warp array if already exposed, otherwise a retained RecordedArray
+            Native Warp array if already exposed, otherwise a RecordedArray
             carrying the same data and adjoint pointers. Public attributes still return arrays.
 
         Raises:
@@ -112,14 +112,14 @@ class PreparedGVSParameters:
         return self.bindings((name,))[0]
 
     def bindings(self, names):
-        """Resolve several physical operands while sharing retained-layout lookup.
+        """Resolve several physical operands from the same recording.
 
         Args:
             names: Prepared operand names in the order required by a packed stage.
 
         Returns:
-            Tuple of native arrays or retained references. Accessed public arrays take
-            precedence, preserving changes to their gradient buffers and retain flags.
+            Tuple of native arrays or buffer references. Accessed public arrays take
+            precedence, preserving changes to their gradient buffers and `retain_grad` flags.
 
         Raises:
             AttributeError: If a name is not a prepared operand.
@@ -170,7 +170,7 @@ class GVSDesignParameters:
     and ellipses with the model's supported shear/torsion law.
     Profile dimensions are radius, rectangle height/width, or ellipse semi-axes,
     followed by wall thickness for cavities. Material constants must be supplied
-    because canonical projected matrices do not retain the original moduli. These
+    because the projected matrices alone cannot determine the original moduli. These
     constants replace the link constitutive response; authored joint matrices stay
     fixed. S is the segment count and Q the padded interior quadrature count.
 
@@ -396,7 +396,7 @@ class GVSDesignParameters:
             name: getattr(self, name).shape for name in self.parameter_names
         }
         self._validation = None
-        ParameterValidation([self]).validate()
+        GVSParameterValidation([self]).validate()
         self.workspace_shapes = {
             "mass_diag": (self.segments, self.points, 6),
             "elastic_diag": (self.segments, self.points, 6),
@@ -451,8 +451,8 @@ class GVSDesignParameters:
 
         Args:
             validated: Optional leaf tuple whose shape, precision and device were just
-                checked by this query's ParameterValidation. Adjoint, alias, stride
-                and retain-flag checks still run. None checks every contract here.
+                checked by this query's GVSParameterValidation. Adjoint, alias, stride
+                and `retain_grad` checks still run. None checks every contract here.
 
         Returns:
             Packed owner and any inactive inertia arrays, or None when a leaf, adjoint
@@ -503,7 +503,7 @@ class GVSDesignParameters:
                 values, or violates positive material/dimension and cavity constraints.
         """
         if self._validation is None:
-            self._validation = ParameterValidation([self])
+            self._validation = GVSParameterValidation([self])
         self._validation.validate()
 
     def prepare(self):
@@ -614,7 +614,7 @@ class GVSDesignParametersBatch:
     """Prepare shared and independent physical parameters in heterogeneous launches.
 
     Repeated parameter objects are prepared once and their gradients accumulate;
-    distinct objects retain independent arrays even when their models match.
+    distinct objects have independent arrays even when their models match.
     Entries may be None to preserve a rod's original authored operands.
     """
 
@@ -727,7 +727,7 @@ class GVSDesignParametersBatch:
         """
         if self.unique:
             if not hasattr(self, "_validation"):
-                self._validation = ParameterValidation(self.unique)
+                self._validation = GVSParameterValidation(self.unique)
             self._validation.validate()
 
     def refresh(self):
@@ -758,7 +758,7 @@ class GVSDesignParametersBatch:
         return self._forward_bundles
 
     def _ensure_forward(self):
-        """Allocate stable forward views in the same packed order as retained operands.
+        """Allocate stable forward views in the same packed order as recorded operands.
 
         Returns:
             None. Initializes persistent primal-only workspace and descriptors once.
@@ -800,11 +800,11 @@ class GVSDesignParametersBatch:
 
         Call inside a Tape when the same query needs both differentiable operands and
         an ordinary forward solve. Validation and the bulk forward copy run outside
-        recording; preparation uses native Warp adjoints and independent storage.
+        recording. Preparation uses native Warp adjoints and independent storage.
 
         Returns:
-            Pair (retained, forward) of prepared bundles in caller order. Retained
-            operands belong to this evaluation; forward operands keep stable addresses.
+            Pair (recorded, forward) of prepared bundles in caller order. Recorded
+            operands belong to this evaluation. Forward operands keep stable addresses.
 
         Raises:
             RuntimeError: If called during CUDA capture.
@@ -825,17 +825,19 @@ class GVSDesignParametersBatch:
             runtime.tape = tape
         groups = [
             p._packed_inputs(leaves)
-            for p, leaves in zip(self.unique, self._validation._arrays, strict=True)
+            for p, leaves in zip(
+                self.unique, self._validation.bindings.arrays, strict=True
+            )
         ]
-        retained = self._prepare(groups)
-        owner = next(bundle for bundle in retained if bundle is not None)._binding[1]
+        recorded = self._prepare(groups)
+        owner = next(bundle for bundle in recorded if bundle is not None)._binding[1]
         runtime.tape = None
         try:
             self._refresh_forward_inputs()
             wp.copy(self._forward_arena.values, owner)
         finally:
             runtime.tape = tape
-        return retained, self._forward_bundles
+        return recorded, self._forward_bundles
 
     def _bundles(self, rows):
         """Expose prepared native fields in caller order with shared ownership.
@@ -872,7 +874,7 @@ class GVSDesignParametersBatch:
         return self._prepare([p._packed_inputs() for p in self.unique])
 
     def _prepare(self, groups):
-        """Bind checked physical leaves and evaluate fresh retained operands.
+        """Bind checked physical leaves and evaluate fresh operands.
 
         Args:
             groups: Packed input bindings or None for each unique parameter object.

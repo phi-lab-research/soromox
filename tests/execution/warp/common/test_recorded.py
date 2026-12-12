@@ -1,7 +1,6 @@
-"""Packed descriptor gradients retain owners and reset shared array views correctly."""
+"""Packed descriptors keep arrays alive and reset shared array views correctly."""
 
 import gc
-import os
 import weakref
 
 import numpy as np
@@ -51,14 +50,14 @@ def _square(data: _Data, index: int):
 _kernel = make_recorded_kernel(_square, _Data)
 
 
-def test_packed_descriptor_lifetime_and_gradient_reset():
-    """Retain descriptor constants and reset gradients through overlapping views.
+def test_packed_descriptor_lifetime_and_gradient_reset(native_warp_device):
+    """Keep descriptor constants alive and reset gradients through overlapping views.
 
     Returns:
         result (None): Checks garbage-collection safety, repeated backward/zero and
             rerecording after reset.
     """
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    device = native_warp_device
     x = wp.array(
         [2.0, 3.0, 4.0, 5.0], dtype=wp.float64, device=device, requires_grad=True
     )
@@ -137,14 +136,16 @@ def _shifted_square(data: _NestedData, index: int):
 _nested_kernel = make_recorded_kernel(_shifted_square, _NestedData)
 
 
-def test_cached_layout_rebinds_nested_views_and_preserves_recordings():
+def test_cached_layout_rebinds_nested_views_and_preserves_recordings(
+    native_warp_device,
+):
     """Rebind overlapping inputs while retaining independent outputs and adjoints.
 
     Returns:
         result (None): Checks heterogeneous shapes, nested metadata, changing gradient
             pointers, constant lifetimes, and zero/reset across multiple recordings.
     """
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    device = native_warp_device
     arena = RecordedArena(5, device=device)
     placeholders = [wp.empty(n, dtype=wp.float64, device=device) for n in (2, 3)]
     scale = wp.array([3.0], dtype=wp.float64, device=device, requires_grad=True)
@@ -213,14 +214,14 @@ def test_cached_layout_rebinds_nested_views_and_preserves_recordings():
         assert not failed.gradients
 
 
-def test_recorded_graph_updates_inputs_and_cotangents():
+def test_recorded_graph_updates_inputs_and_cotangents(native_warp_device):
     """Replay native adjoints with changed values after releasing the source Tape.
 
     Returns:
         result (None): Checks output/gradient freshness, alias lifetime and graph reset
             behavior on CUDA; skips when only CPU execution was requested.
     """
-    device = wp.get_device(os.environ.get("GVS_AUTODIFF_DEVICE", "cpu"))
+    device = native_warp_device
     if not device.is_cuda:
         pytest.skip("Recorded CUDA graph replay")
     x = wp.array([2.0, 3.0], dtype=wp.float64, device=device, requires_grad=True)
@@ -292,13 +293,13 @@ def _squared_loss(values: wp.array[wp.float64], loss: wp.array[wp.float64]):
     wp.atomic_add(loss, 0, values[i] * values[i])
 
 
-def test_recorded_graph_initializes_accumulated_loss():
+def test_recorded_graph_initializes_accumulated_loss(native_warp_device):
     """Clear an atomic loss before every captured forward and backward execution.
 
     Returns:
         result (None): Checks scalar loss and input gradients after repeated CUDA replay.
     """
-    device = wp.get_device(os.environ.get("GVS_AUTODIFF_DEVICE", "cpu"))
+    device = native_warp_device
     if not device.is_cuda:
         pytest.skip("Recorded CUDA graph replay")
     x = wp.array([2.0, 3.0], dtype=wp.float64, device=device, requires_grad=True)
@@ -313,14 +314,16 @@ def test_recorded_graph_initializes_accumulated_loss():
         np.testing.assert_array_equal(x.grad.numpy(), 2.0 * np.asarray(values))
 
 
-def test_compiled_views_keep_metadata_and_gradient_bindings_independent():
+def test_compiled_views_keep_metadata_and_gradient_bindings_independent(
+    native_warp_device,
+):
     """Keep cached interfaces and overlapping adjoints independent across fresh bindings.
 
     Returns:
         result (None): Verifies native kernels, replacement gradient buffers, empty
             views and allocation lifetime without retaining owners in the layout.
     """
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    device = native_warp_device
     layout = RecordedViews([0, 1, 4], [(2,), (3,), (0, 2)], device=device)
     values = wp.array(
         [2.0, 3.0, 4.0, 5.0], dtype=wp.float64, device=device, requires_grad=True
@@ -374,7 +377,7 @@ def test_compiled_views_keep_metadata_and_gradient_bindings_independent():
 
 
 @pytest.mark.parametrize("retain", [False, True])
-def test_layout_preserves_runtime_retained_gradient_flags(retain):
+def test_layout_preserves_runtime_retained_gradient_flags(retain, native_warp_device):
     """Honor Warp's retained-gradient bit when binding external output arrays.
 
     Args:
@@ -383,7 +386,7 @@ def test_layout_preserves_runtime_retained_gradient_flags(retain):
     Returns:
         result (None): Checks primal, input adjoint and output gradient semantics.
     """
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    device = native_warp_device
     placeholder = wp.empty(1, dtype=wp.float64, device=device)
     output_placeholder = wp.empty_like(placeholder)
     data = _Data()
@@ -409,14 +412,14 @@ def test_layout_preserves_runtime_retained_gradient_flags(retain):
     np.testing.assert_array_equal(y.grad.numpy(), [1.0 if retain else 0.0])
 
 
-def test_layout_rebinds_shared_and_independent_inputs():
+def test_layout_rebinds_shared_and_independent_inputs(native_warp_device):
     """Refresh shared metadata after changing gradient buffers and parameter sharing.
 
     Returns:
         result (None): Checks native values, shared/independent adjoints, retained
             gradients and input-count validation across fresh bindings.
     """
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    device = native_warp_device
     arena = RecordedArena(4, device=device)
     frames, placeholders = [], []
     for _ in range(2):
@@ -458,7 +461,7 @@ def test_layout_rebinds_shared_and_independent_inputs():
 
 
 @pytest.mark.parametrize("compiled", [False, True])
-def test_replaced_view_gradient_is_reset(compiled):
+def test_replaced_view_gradient_is_reset(compiled, native_warp_device):
     """Reset a view's replacement adjoint without clearing unrelated parent storage.
 
     Args:
@@ -467,7 +470,7 @@ def test_replaced_view_gradient_is_reset(compiled):
     Returns:
         None. Checks native adjoints and reset ownership after view.grad replacement.
     """
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    device = native_warp_device
     source = wp.array(
         [2.0, 3.0, 4.0], dtype=wp.float64, device=device, requires_grad=True
     )
@@ -497,7 +500,9 @@ def test_replaced_view_gradient_is_reset(compiled):
 
 
 @pytest.mark.parametrize("outputs_retained", [False, True])
-def test_retained_references_preserve_captured_adjoint(outputs_retained):
+def test_retained_references_preserve_captured_adjoint(
+    outputs_retained, native_warp_device
+):
     """Bind retained operands after their owner's adjoint has been replaced.
 
     Args:
@@ -506,7 +511,7 @@ def test_retained_references_preserve_captured_adjoint(outputs_retained):
     Returns:
         None. Checks input aliases, independent adjoint lifetimes and Tape reset.
     """
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    device = native_warp_device
     owner = wp.array(
         [2.0, 3.0, 4.0], dtype=wp.float64, device=device, requires_grad=True
     )
@@ -540,7 +545,7 @@ def test_retained_references_preserve_captured_adjoint(outputs_retained):
 
 
 @pytest.mark.parametrize("gradients", [False, True])
-def test_layout_binds_input_owner_subviews(gradients):
+def test_layout_binds_input_owner_subviews(gradients, native_warp_device):
     """Patch heterogeneous overlapping input views relative to a shared owner.
 
     Args:
@@ -549,7 +554,7 @@ def test_layout_binds_input_owner_subviews(gradients):
     Returns:
         None. Checks nonzero offsets, native gradients and null adjoint pointers.
     """
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    device = native_warp_device
     arena = RecordedArena(5, device=device)
     placeholder = wp.empty(4, dtype=wp.float64, device=device)
     frames = []
@@ -577,7 +582,7 @@ def test_layout_binds_input_owner_subviews(gradients):
         np.testing.assert_array_equal(owner.grad.numpy(), 0.0)
 
 
-def test_grouped_native_gradients_reset_and_replacement():
+def test_grouped_native_gradients_reset_and_replacement(native_warp_device):
     """Reset heterogeneous native adjoints together without moving their storage.
 
     Returns:
@@ -586,7 +591,7 @@ def test_grouped_native_gradients_reset_and_replacement():
     """
     from soromox.execution.warp.common.recorded import RecordedGradientGroup
 
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    device = native_warp_device
     roots = [
         wp.array(
             np.arange(n, dtype=float) + 1,
@@ -645,7 +650,7 @@ def test_grouped_native_gradients_reset_and_replacement():
         RecordedGradientGroup([roots[2], overlap])
 
 
-def test_grouped_native_gradients_cuda_replay():
+def test_grouped_native_gradients_cuda_replay(native_warp_device):
     """Replay native derivatives and grouped clearing with fixed CUDA addresses.
 
     Returns:
@@ -653,7 +658,7 @@ def test_grouped_native_gradients_cuda_replay():
     """
     from soromox.execution.warp.common.recorded import RecordedGradientGroup
 
-    device = wp.get_device(os.environ.get("GVS_AUTODIFF_DEVICE", "cpu"))
+    device = native_warp_device
     if not device.is_cuda:
         pytest.skip("Grouped gradient CUDA replay")
     roots = [
@@ -688,7 +693,9 @@ def test_grouped_native_gradients_cuda_replay():
             np.testing.assert_array_equal(root.grad.numpy(), 6 * value)
 
 
-def test_grouped_gradients_with_native_kernels_and_independent_tapes():
+def test_grouped_gradients_with_native_kernels_and_independent_tapes(
+    native_warp_device,
+):
     """Keep overlapping groups local to each recording and native array ownership.
 
     Returns:
@@ -697,7 +704,7 @@ def test_grouped_gradients_with_native_kernels_and_independent_tapes():
     """
     from soromox.execution.warp.common.recorded import RecordedGradientGroup
 
-    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    device = native_warp_device
     roots = [
         wp.full(257, float(i + 1), dtype=wp.float64, device=device, requires_grad=True)
         for i in range(3)
