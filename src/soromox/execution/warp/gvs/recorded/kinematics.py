@@ -22,6 +22,8 @@ from ..kinematics import (
     _relative_pose_from_inverse_adjoint,
     _store_node_pose,
     gvs_samples_at,
+    material_sample_at,
+    segment_start_at,
 )
 from ..operands import GVSFloatingKinematicsOperands, GVSKinematicsOperands
 from ..strain_parameterization import GVSStrainData
@@ -319,10 +321,7 @@ def _prepare_kinematics(frame: _KinematicsData, index: int):
     for i in range(data.q.shape[1]):
         data.q[0, i] = frame.q[0, offset + i]
     for i in range(data.segment_starts.shape[0]):
-        value = wp.float64(0.0)
-        for j in range(i):
-            value += data.segment_lengths[j]
-        data.segment_starts[i] = value
+        data.segment_starts[i] = segment_start_at(data.segment_lengths, i)
     _poses(frame.base, frame.joints, frame.cells, frame.cell_count, frame.poses)
 
 
@@ -355,9 +354,8 @@ def _sample_kinematics(frame: _KinematicsData, index: int):
     """
     data = frame.sample
     segment = frame.segments[index]
-    data.s[0, index] = (
-        data.segment_starts[segment]
-        + frame.fractions[index] * data.segment_lengths[segment]
+    data.s[0, index] = material_sample_at(
+        data.segment_lengths, data.segment_starts, segment, frame.fractions[index]
     )
     _evaluate(data, index)
     if frame.floating:

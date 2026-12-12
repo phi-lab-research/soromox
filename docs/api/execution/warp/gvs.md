@@ -110,10 +110,12 @@ material energy buffers in its `zero=` argument because they accumulate point
 contributions. Ordinary forward execution uses no recorded workspace. JAX
 transformations of Warp-backed models retain the analytical/JAX reference route.
 
-After changing physical arrays, call `parameters.validate()` outside the Tape.
-Validation reads values back to the host. Forward integrations can prepare and
-copy updated operands once per parameter update, then reuse their existing
-buffers and captured graphs.
+After changing physical arrays, call `parameters.validate()` or `batch.validate()`
+outside the Tape. Physical-domain checks run on the device and return only compact
+error flags. For untaped integration, `batch.refresh()` validates and recomputes
+operands directly in persistent buffers. Their addresses remain stable when leaves
+are edited or replaced, so existing forward graphs see refreshed values. Use
+`batch.prepare()` inside the Tape for independently retained differentiable outputs.
 
 ## Packed chain dynamics
 

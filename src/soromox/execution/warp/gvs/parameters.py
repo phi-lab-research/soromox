@@ -14,16 +14,18 @@ from soromox.execution.warp.common.recorded import (
     recorded_placeholder,
 )
 
-from ._parameter_kernels import _KERNELS, _DesignData
+from ._parameter_kernels import _KERNELS, _copy_forward_lengths, _DesignData
+from ._parameter_validation import ParameterValidation
 
 
 @dataclass(frozen=True, slots=True)
 class PreparedGVSParameters:
-    """Read-only references to one recording's derived FP64 operands.
+    """References to derived FP64 physical operands.
 
-    The arrays remain mutable Warp storage; retain them and their input leaves
-    unchanged until backward completes. S is the segment count, Q the quadrature
-    count, and N the number of internal coordinates.
+    prepare() returns fresh retained storage; keep it and its input leaves unchanged
+    until backward completes. refresh() returns persistent untaped storage that the
+    next refresh overwrites. S is the segment count, Q the quadrature count, and N
+    the number of internal coordinates.
 
     Attributes:
         segment_lengths: Physical lengths (S,) [m]; aliases the input leaf.
@@ -293,10 +295,10 @@ class GVSDesignParameters:
         )
 
     def validate(self):
-        """Validate leaf array contracts and physical domains on the host.
+        """Validate leaf contracts and physical domains with one status readback.
 
-        Call outside a Tape after editing values. Reading device arrays synchronizes
-        the device and transfers their contents to the host.
+        Call outside a Tape after editing values. Validation runs on the device; reading
+        the compact status synchronizes once without transferring the leaves.
 
         Returns:
             result (None): Leaves all parameter arrays unchanged.
@@ -305,50 +307,9 @@ class GVSDesignParameters:
             ValueError: If a leaf changes shape, precision or device, contains nonfinite
                 values, or violates positive material/dimension and cavity constraints.
         """
-        for name in self.parameter_names:
-            value = getattr(self, name)
-            if (
-                value.shape != self._shapes[name]
-                or value.dtype != wp.float64
-                or value.device != self.device
-            ):
-                raise ValueError(f"{name} must preserve its FP64 shape and device")
-            host = value.numpy()
-            if not np.isfinite(host).all():
-                raise ValueError(f"{name} must be finite")
-            if name in (
-                "length",
-                "density",
-                "young_modulus",
-                "shear_modulus",
-            ) and np.any(host <= 0):
-                raise ValueError(f"{name} must be positive")
-            if name == "material_damping" and np.any(host < 0):
-                raise ValueError("material_damping must be nonnegative")
-        coeff = self.cross_section_coefficients.numpy()
-        starts, counts, geometries, hollows = self._profile_layout
-        for s in range(self.segments):
-            dims = []
-            for dim in range(3):
-                start, count = starts[s, dim], counts[s, dim]
-                if start >= 0:
-                    values = coeff[s, start : start + count]
-                    if np.any(values <= 0):
-                        raise ValueError(
-                            "Section dimensions and wall thickness must be positive"
-                        )
-                    dims.append(np.repeat(values, 2) if count == 1 else values)
-            if hollows[s]:
-                factor = 1 if geometries[s] == 0 else 2
-                if any(np.any(d <= factor * dims[-1]) for d in dims[:-1]):
-                    raise ValueError("Wall thickness must leave a positive cavity")
-            if self.shear_law.numpy()[s] and geometries[s] == 0:
-                nu = (
-                    self.young_modulus.numpy()[s] / (2 * self.shear_modulus.numpy()[s])
-                    - 1
-                )
-                if not -1 < nu < 0.5:
-                    raise ValueError("Cowper shear requires -1 < Poisson ratio < 0.5")
+        if not hasattr(self, "_validation"):
+            self._validation = ParameterValidation([self])
+        self._validation.validate()
 
     def prepare(self):
         """Prepare fresh physical operands with native Warp differentiation.
@@ -371,12 +332,13 @@ class GVSDesignParameters:
         """Build prototype physical bindings and derived workspace views.
 
         Args:
-            arena (RecordedArena): Prototype allocation with capacity for workspace_shapes.
-            leaves (dict[str, wp.array]): Distinct placeholders for replaceable physical leaves.
+            arena (RecordedArena | None): Prototype allocation with capacity for workspace_shapes;
+                None allocates persistent forward buffers without gradients.
+            leaves (dict[str, wp.array]): Physical leaves or distinct placeholders for their bindings.
 
         Returns:
             result (_DesignData): _DesignData descriptor referencing physical leaves, fixed
-                metadata and fresh arena views. Numerical preparation has not yet run.
+                metadata and writable workspace views. Numerical preparation has not yet run.
 
         Raises:
             ValueError: If the arena lacks sufficient capacity.
@@ -384,13 +346,36 @@ class GVSDesignParameters:
         data = _DesignData()
         for name in data._cls.vars:
             if name in self.workspace_shapes:
-                value = arena.empty(self.workspace_shapes[name])
+                value = (
+                    wp.empty(
+                        self.workspace_shapes[name],
+                        dtype=wp.float64,
+                        device=self.device,
+                    )
+                    if arena is None
+                    else arena.empty(self.workspace_shapes[name])
+                )
             elif name in leaves:
                 value = leaves[name]
             else:
                 value = getattr(self, name)
             setattr(data, name, value)
         return data
+
+
+_PREPARED_FIELDS = (
+    "length",
+    "z1",
+    "z2",
+    "masses",
+    "stiffness",
+    "damping_matrix",
+    "basis",
+    "physical",
+    "integration_weights",
+    "elastic_diag",
+    "damping_diag",
+)
 
 
 class GVSDesignParametersBatch:
@@ -455,20 +440,97 @@ class GVSDesignParametersBatch:
             frames,
             inputs,
             arena,
-            (
-                "length",
-                "z1",
-                "z2",
-                "masses",
-                "stiffness",
-                "damping_matrix",
-                "basis",
-                "physical",
-                "integration_weights",
-                "elastic_diag",
-                "damping_diag",
-            ),
+            _PREPARED_FIELDS,
         )
+
+    def validate(self):
+        """Validate unique physical objects in one launch and one status readback.
+
+        Returns:
+            None. Checks current values, including replaced arrays, without modifying leaves.
+
+        Raises:
+            ValueError: If any leaf violates its shape/device or physical-domain contract.
+        """
+        if self.unique:
+            if not hasattr(self, "_validation"):
+                self._validation = ParameterValidation(self.unique)
+            self._validation.validate()
+
+    def refresh(self):
+        """Validate and prepare persistent forward operands in shared launches.
+
+        Call outside a Tape/capture after changing physical values. Repeated calls
+        overwrite the same output buffers, including lengths when a leaf array is
+        replaced. Recorded derivatives must use prepare() and its independent storage.
+
+        Returns:
+            List of persistent PreparedGVSParameters bundles in input order, preserving
+            None entries and shared objects. All derived addresses remain stable.
+
+        Raises:
+            RuntimeError: If called inside a Tape or CUDA capture.
+            ValueError: If current physical leaves violate their contracts.
+        """
+        if not self.unique:
+            return [None] * len(self.parameters)
+        if wp._src.context.runtime.tape is not None or self.device.is_capturing:
+            raise RuntimeError(
+                "Refresh design parameters outside a Warp Tape and CUDA capture"
+            )
+        self.validate()
+        if not hasattr(self, "_forward_frames"):
+            self._forward_frames = []
+            for p in self.unique:
+                leaves = {name: getattr(p, name) for name in p.parameter_names}
+                leaves["length"] = wp.empty_like(p.length, requires_grad=False)
+                self._forward_frames.append(p._frame(None, leaves))
+            self._forward_descriptors = wp.array(
+                self._forward_frames, dtype=_DesignData, device=self.device
+            )
+            rows = [
+                tuple(getattr(frame, name) for name in _PREPARED_FIELDS)
+                for frame in self._forward_frames
+            ]
+            self._forward_bundles = self._bundles(rows)
+        changed = False
+        for p, frame in zip(self.unique, self._forward_frames, strict=True):
+            for name in p.parameter_names[1:]:
+                value = getattr(p, name)
+                if value is not getattr(frame, name):
+                    setattr(frame, name, value)
+                    changed = True
+        if changed:
+            self._forward_descriptors.assign(self._forward_frames)
+        wp.launch(
+            _copy_forward_lengths,
+            self._validation.work.size,
+            [
+                self._validation.descriptors,
+                self._forward_descriptors,
+                self._validation.work,
+            ],
+            device=self.device,
+        )
+        self.schedule.launch_descriptors(self._forward_descriptors)
+        return self._forward_bundles
+
+    def _bundles(self, rows):
+        """Expose prepared native fields in caller order with shared ownership.
+
+        Args:
+            rows: Arrays in _PREPARED_FIELDS order for each unique parameter object.
+
+        Returns:
+            Prepared bundles with repeated objects aliased and None entries preserved.
+        """
+        shared = {
+            id(p): PreparedGVSParameters(
+                *row, joint_stiffness=p.joint_stiffness, joint_damping=p.joint_damping
+            )
+            for p, row in zip(self.unique, rows, strict=True)
+        }
+        return [None if p is None else shared[id(p)] for p in self.parameters]
 
     def prepare(self):
         """Prepare heterogeneous physical operands in shared launches.
@@ -487,10 +549,4 @@ class GVSDesignParametersBatch:
         inputs = [getattr(p, name) for p in self.unique for name in p.parameter_names]
         descriptors, outputs = self.layout.bind(inputs)
         self.schedule.launch_descriptors(descriptors)
-        shared = {
-            id(p): PreparedGVSParameters(
-                *row, joint_stiffness=p.joint_stiffness, joint_damping=p.joint_damping
-            )
-            for p, row in zip(self.unique, outputs, strict=True)
-        }
-        return [None if p is None else shared[id(p)] for p in self.parameters]
+        return self._bundles(outputs)

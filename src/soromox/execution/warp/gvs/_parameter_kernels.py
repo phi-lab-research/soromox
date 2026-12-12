@@ -399,3 +399,23 @@ _KERNELS = tuple(
         _project_passive,
     )
 )
+
+
+@wp.kernel(enable_backward=False)
+def _copy_forward_lengths(
+    source: wp.array(dtype=_DesignData),
+    target: wp.array(dtype=_DesignData),
+    work: wp.array(dtype=wp.vec2i),
+):
+    """Copy current lengths into persistent forward storage across unique objects.
+
+    Args:
+        source: Validated current physical leaves.
+        target: Persistent preparation descriptors with stable length allocations.
+        work: Unique parameter-object and segment indices.
+
+    Returns:
+        None. Updates each persistent segment length without changing its address.
+    """
+    item = work[wp.tid()]
+    target[item[0]].length[item[1]] = source[item[0]].length[item[1]]

@@ -1542,6 +1542,44 @@ def packed_gvs_jacobian_samples_kernel(
     )
 
 
+@wp.func
+def segment_start_at(lengths: wp.array[wp.float64], index: int) -> wp.float64:
+    """Compute a physical segment boundary from preceding lengths.
+
+    Args:
+        lengths: Physical segment lengths [m].
+        index: Boundary index, including the terminal boundary.
+
+    Returns:
+        Arc length [m] of the boundary.
+    """
+    value = wp.float64(0.0)
+    for j in range(index):
+        value += lengths[j]
+    return value
+
+
+@wp.func
+def material_sample_at(
+    lengths: wp.array[wp.float64],
+    starts: wp.array[wp.float64],
+    segment: int,
+    fraction: wp.float64,
+) -> wp.float64:
+    """Map one fixed material coordinate to its current physical abscissa.
+
+    Args:
+        lengths: Physical segment lengths [m].
+        starts: Cumulative segment boundaries [m].
+        segment: Fixed segment identity.
+        fraction: Normalized material coordinate in that segment.
+
+    Returns:
+        Physical sample position [m].
+    """
+    return starts[segment] + fraction * lengths[segment]
+
+
 @wp.kernel(enable_backward=True)
 def segment_starts_kernel(lengths: wp.array[wp.float64], starts: wp.array[wp.float64]):
     """Compute retained cumulative physical segment boundaries.
@@ -1554,10 +1592,7 @@ def segment_starts_kernel(lengths: wp.array[wp.float64], starts: wp.array[wp.flo
         None. Writes each boundary using a linear prefix reduction.
     """
     index = wp.tid()
-    value = wp.float64(0.0)
-    for j in range(index):
-        value += lengths[j]
-    starts[index] = value
+    starts[index] = segment_start_at(lengths, index)
 
 
 @wp.kernel(enable_backward=True)
@@ -1582,7 +1617,7 @@ def material_samples_kernel(
     """
     i = wp.tid()
     s = segments[i]
-    samples[0, i] = starts[s] + fractions[i] * lengths[s]
+    samples[0, i] = material_sample_at(lengths, starts, s, fractions[i])
 
 
 @wp.func
