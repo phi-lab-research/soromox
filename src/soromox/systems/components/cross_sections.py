@@ -217,25 +217,21 @@ def section_inner_dimensions(
     outer_dimensions: Array,
     wall_thickness: Array,
 ) -> Array:
-    """Derive a uniform-wall circular or rectangular cavity.
+    """Derive a centred cavity from the outer dimensions and wall parameter.
 
     Args:
-        geometry: Circular or rectangular boundary family.
+        geometry: Circular, rectangular or elliptical boundary family.
         outer_dimensions: Outer dimensions in the last axis [m].
-        wall_thickness: Uniform wall at each section [m].
+        wall_thickness: Wall parameter at each section [m]. For ellipses,
+            subtract it from both semiaxes; the resulting elliptical cavity
+            approximates, but does not give, constant normal wall thickness.
 
     Returns:
         Inner dimensions with the same shape as the outer dimensions. Callers
         must validate positive wall thickness and positive resulting dimensions.
     """
-    if geometry not in (
-        CrossSectionGeometry.CIRCULAR,
-        CrossSectionGeometry.RECTANGULAR,
-    ):
-        raise ValueError(
-            "Uniform-wall cavities require circular or rectangular geometry."
-        )
-    factor = 1 if geometry == CrossSectionGeometry.CIRCULAR else 2
+    geometry = CrossSectionGeometry(geometry)
+    factor = 2 if geometry == CrossSectionGeometry.RECTANGULAR else 1
     return (
         jnp.asarray(outer_dimensions) - factor * jnp.asarray(wall_thickness)[..., None]
     )
@@ -252,8 +248,6 @@ def validate_section_profiles(
     geometry = CrossSectionGeometry(geometry)
     if not isinstance(hollow, bool):
         raise TypeError("hollow must be a boolean.")
-    if hollow and geometry == CrossSectionGeometry.ELLIPTICAL:
-        raise ValueError("Hollow links support circular or rectangular sections.")
     expected = (1 if geometry == CrossSectionGeometry.CIRCULAR else 2) + int(hollow)
     if len(profile_types) != expected or len(parameter_counts) != expected:
         raise ValueError(f"Cross section requires {expected} dimension/wall profiles.")

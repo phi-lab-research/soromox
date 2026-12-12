@@ -5,6 +5,7 @@ from enum import Enum
 from typing import NamedTuple
 
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from soromox.systems.params import _contains_tracer
@@ -53,8 +54,10 @@ class TransverseShearRodModel(Enum):
 
     ``UNIFORM`` uses the material area, $A_{s,y}=A_{s,z}=A$, and supports
     solid sections only. ``EFFECTIVE_AREA`` uses Cowper's expression for
-    circles and annuli, and Jourawski shear-energy matching for rectangles.
-    Elliptical sections use ``UNIFORM`` shear.
+    circles and annuli, and Jourawski shear-energy matching for rectangles
+    and ellipses. Elliptical solids give $9A/10$; elliptical cavities use
+    numerical quadrature of the same assumed stress energy. This elliptical
+    approximation does not converge to Cowper's law when the axes coincide.
 
     For circles, with $m=r/R$ and elastic Poisson ratio $\nu$,
 
@@ -119,7 +122,13 @@ class TorsionRodModel(Enum):
     cross-sectional walls.
 
     For ``SAINT_VENANT``, circular torsion is exact for solids and annuli,
-    $J=\pi(R^4-r^4)/2$. Solid ellipses use $J=\pi a^3b^3/(a^2+b^2)$.
+    $J=\pi(R^4-r^4)/2$. Ellipses use $J=4I_yI_z/(I_y+I_z)$, obtained by minimizing
+    $\int_A[(\omega_{,y}-z)^2+(\omega_{,z}+y)^2]\,dA$ over the
+    bilinear warping field $\omega=c yz$. This is exact for solids and
+    homothetic elliptical annuli. For other concentric elliptical cavities,
+    it is an upper-bound approximation to free-warping torsional rigidity,
+    not an exact Saint-Venant solution. A semiaxis offset generally produces
+    such a nonhomothetic cavity.
 
     References:
         Ridley-Ellis, D. J., Owen, J. S., & Davies, G. (2003). Torsional
@@ -189,17 +198,60 @@ def _rectangular_shear_areas(outer: Array, inner: Array | None) -> Array:
     return moment**2 / (central_energy + outer_energy)
 
 
+# Shared with the native Warp implementation. Angular changes of variables
+# remove the square-root endpoints on each side of the cavity boundary.
+_ellipse_nodes, _ellipse_weights = np.polynomial.legendre.leggauss(32)
+_ELLIPSE_SINES = tuple(np.sin((_ellipse_nodes + 1) * np.pi / 4))
+_ELLIPSE_COSINES = tuple(np.cos((_ellipse_nodes + 1) * np.pi / 4))
+_ELLIPSE_WEIGHTS = tuple(_ellipse_weights * np.pi / 4)
+
+
+def _elliptical_shear_areas(outer: Array, inner: Array | None) -> Array:
+    """Match Jourawski shear energy for concentric elliptical boundaries.
+
+    Args:
+        outer: Outer semiaxes along material y/z, shape ``(..., 2)`` [m].
+        inner: Cavity semiaxes in the same layout, or None for a solid.
+
+    Returns:
+        Effective shear areas along y/z [m²]. Fixed 32-point Gauss quadrature
+        integrates each half-section in two angular intervals. The assumed
+        shear is averaged over the material breadth; it is an engineering
+        approximation, independent of Poisson ratio. Solid ellipses give 9A/10.
+    """
+    depth, breadth = outer[..., None], outer[..., ::-1, None]
+    cavity = jnp.zeros_like(outer) if inner is None else inner
+    di, bi = cavity[..., None], cavity[..., ::-1, None]
+    sine, cosine, weights = map(
+        jnp.asarray, (_ELLIPSE_SINES, _ELLIPSE_COSINES, _ELLIPSE_WEIGHTS)
+    )
+    u = di * sine
+    root = jnp.sqrt(1 - (u / depth) ** 2)
+    width = 2 * (breadth * root - bi * cosine)
+    q = (2 / 3) * (breadth * depth**2 * root**3 - bi * di**2 * cosine**3)
+    central = q**2 / width * di * cosine
+    delta = (depth - di) * (depth + di)
+    u = jnp.sqrt(di**2 + delta * sine**2)
+    root = jnp.sqrt(delta) / depth * cosine
+    q = (2 / 3) * breadth * depth**2 * root**3
+    cap = q**2 / (2 * breadth * root) * delta * sine * cosine / u
+    energy = 2 * jnp.sum(weights * (central + cap), axis=-1)
+    moment = jnp.pi / 4 * (outer[..., ::-1] * outer**3 - cavity[..., ::-1] * cavity**3)
+    return moment**2 / energy
+
+
 @dataclass(frozen=True)
 class RodConstitutiveLaw:
     """Independent sectional assumptions for an isotropic rod.
 
     Attributes:
         transverse_shear: Uniform shear (solid sections only), or effective
-            areas from Cowper's circular formula and rectangular Jourawski
-            shear energy. Elliptical sections use uniform shear.
+            areas from Cowper's circular formula and Jourawski shear energy
+            for rectangles and ellipses.
         torsion: Polar area moment for solid sections, or free-warping
             Saint-Venant torsion using Marshall for rectangles and exact
             constants for circular/annular and solid elliptical sections.
+            Hollow ellipses use a bilinear-warping upper-bound approximation.
 
     Axial and bending stiffness always use EA, EIy and EIz. Rotational mass
     inertia always uses area moments, independently of these choices. The
@@ -240,13 +292,6 @@ class RodConstitutiveLaw:
         if hollow and self.transverse_shear == TransverseShearRodModel.UNIFORM:
             raise ValueError(
                 "UNIFORM transverse shear requires solid geometry; choose EFFECTIVE_AREA for hollow sections."
-            )
-        if (
-            self.transverse_shear == TransverseShearRodModel.EFFECTIVE_AREA
-            and geometry == CrossSectionGeometry.ELLIPTICAL
-        ):
-            raise ValueError(
-                "EFFECTIVE_AREA currently supports circular and rectangular sections."
             )
         if hollow and self.torsion == TorsionRodModel.POLAR_MOMENT:
             raise ValueError(
@@ -370,6 +415,10 @@ class RodConstitutiveLaw:
             return _rectangular_shear_areas(
                 outer, None if inner is None else jnp.asarray(inner)
             )
+        if geometry == CrossSectionGeometry.ELLIPTICAL:
+            return _elliptical_shear_areas(
+                outer, None if inner is None else jnp.asarray(inner)
+            )
         nu = jnp.asarray(poisson_ratio)
         self.validate_poisson_ratio(geometry, nu)
         ratio2 = (
@@ -450,8 +499,8 @@ class RodConstitutiveLaw:
         if geometry == CrossSectionGeometry.CIRCULAR:
             return section_properties(geometry, outer, inner)[0]
         if geometry == CrossSectionGeometry.ELLIPTICAL:
-            a, b = outer[..., 0], outer[..., 1]
-            return jnp.pi * a**3 * b**3 / (a**2 + b**2)
+            _, iy, iz, _ = section_properties(geometry, outer, inner)
+            return 4 * iy * iz / (iy + iz)
         thickness = (
             jnp.min(outer, axis=-1) / 2
             if inner is None

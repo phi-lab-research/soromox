@@ -48,7 +48,7 @@ def link_spec(kind, *, wall=0.002, tapered=False):
         "material_damping_coefficient": DAMPING,
         "reference_strain": [0, 0, 0, 1, 0, 0],
     }
-    if wall is not None and kind != "elliptical":
+    if wall is not None:
         kwargs["constitutive_law"] = RodConstitutiveLaw(
             transverse_shear=TransverseShearRodModel.EFFECTIVE_AREA,
             torsion=TorsionRodModel.SAINT_VENANT,
@@ -66,7 +66,12 @@ def link_spec(kind, *, wall=0.002, tapered=False):
             wall_thickness=wall,
             **kwargs,
         )
-    return LinkSpec.elliptical(semi_major=0.03, semi_minor=0.02, **kwargs)
+    return LinkSpec.elliptical(
+        semi_major=LinearProfile(0.03, 0.025) if tapered else 0.03,
+        semi_minor=LinearProfile(0.02, 0.015) if tapered else 0.02,
+        wall_thickness=wall,
+        **kwargs,
+    )
 
 
 def model(*links):
@@ -119,6 +124,33 @@ def numerical_rectangle_shear(outer, inner):
     return np.asarray(result).reshape(shape)
 
 
+def numerical_ellipse_shear(outer, inner):
+    """Independent adaptive integration in physical cut coordinates."""
+    result = []
+    for dims, cavity in zip(
+        np.reshape(outer, (-1, 2)), np.reshape(inner, (-1, 2)), strict=True
+    ):
+        areas = []
+        for axis in [0, 1]:
+            d, b = dims[axis], dims[1 - axis]
+            di, bi = cavity[axis], cavity[1 - axis]
+            moment = np.pi / 4 * (b * d**3 - bi * di**3)
+
+            def integrand(u, d=d, b=b, di=di, bi=bi):
+                root = np.sqrt(max(0, 1 - (u / d) ** 2))
+                inner_root = np.sqrt(max(0, 1 - (u / di) ** 2)) if di > 0 else 0.0
+                width = 2 * (b * root - bi * inner_root)
+                q = 2 / 3 * (b * d**2 * root**3 - bi * di**2 * inner_root**3)
+                return q**2 / width
+
+            energy = (
+                2 * quad(integrand, 0, d, points=[di], epsabs=1e-30, epsrel=1e-10)[0]
+            )
+            areas.append(moment**2 / energy)
+        result.append(areas)
+    return np.asarray(result).reshape(outer.shape)
+
+
 def expected_properties(kind, outer, wall):
     """Independent analytic area/moments, torsion and effective shear areas."""
     if kind == "circular":
@@ -135,6 +167,16 @@ def expected_properties(kind, outer, wall):
             * (1 + nu)
             * (1 + ratio2) ** 2
             / ((7 + 6 * nu) * (1 + ratio2) ** 2 + (20 + 12 * nu) * ratio2)
+        )
+    elif kind == "elliptical":
+        a, b = outer[..., 0], outer[..., 1]
+        ai, bi = a - wall, b - wall
+        area = np.pi * (a * b - ai * bi)
+        iy = np.pi / 4 * (a * b**3 - ai * bi**3)
+        iz = np.pi / 4 * (a**3 * b - ai**3 * bi)
+        torsion = 4 * iy * iz / (iy + iz)
+        shear_y, shear_z = np.moveaxis(
+            numerical_ellipse_shear(outer, np.stack((ai, bi), axis=-1)), -1, 0
         )
     else:
         height, width = outer[..., 0], outer[..., 1]
@@ -153,7 +195,7 @@ def expected_properties(kind, outer, wall):
     return area, iy, iz, torsion, shear_y, shear_z
 
 
-@pytest.mark.parametrize("kind", ["circular", "rectangular"])
+@pytest.mark.parametrize("kind", ["circular", "rectangular", "elliptical"])
 @pytest.mark.parametrize("tapered", [False, True])
 def test_hollow_geometry_drives_all_sectional_mechanics(kind, tapered):
     wall = LinearProfile(0.002, 0.001) if tapered else 0.002
@@ -163,7 +205,7 @@ def test_hollow_geometry_drives_all_sectional_mechanics(kind, tapered):
     sections = evaluate_cross_sections(robot, jnp.zeros(6), LENGTH * points)
     outer = np.stack([section.outer_dimensions for section in sections])
     thickness = 0.002 - 0.001 * points if tapered else np.full_like(points, 0.002)
-    factor = 1 if kind == "circular" else 2
+    factor = 2 if kind == "rectangular" else 1
     assert_allclose(
         np.stack([s.inner_dimensions for s in sections]),
         outer - factor * thickness[:, None],
@@ -197,7 +239,7 @@ def test_hollow_geometry_drives_all_sectional_mechanics(kind, tapered):
     )
 
 
-@pytest.mark.parametrize("kind", ["circular", "rectangular"])
+@pytest.mark.parametrize("kind", ["circular", "rectangular", "elliptical"])
 def test_wall_updates_match_reconstruction_and_are_differentiable(kind):
     robot = model(link_spec(kind))
     traces = []
@@ -233,6 +275,8 @@ def test_wall_updates_match_reconstruction_and_are_differentiable(kind):
     expected = DENSITY * (
         2 * np.pi * (0.03 - 0.002)
         if kind == "circular"
+        else np.pi * (0.03 + 0.02 - 2 * 0.002)
+        if kind == "elliptical"
         else 2 * (0.04 + 0.06 - 4 * 0.002)
     )
     assert_allclose(derivative, expected, rtol=1e-10)
@@ -252,12 +296,12 @@ def test_mixed_solid_hollow_families_use_one_geometry_query():
         False,
         True,
         True,
-        False,
+        True,
     ]
     assert [s.geometry for s in sections] == [0, 1, 0, 2]
 
 
-@pytest.mark.parametrize("kind", ["circular", "rectangular"])
+@pytest.mark.parametrize("kind", ["circular", "rectangular", "elliptical"])
 def test_axial_dynamics_use_material_area_after_wall_update(kind):
     robot = model(link_spec(kind))
     section = robot.params._pack(robot.structure).link.cross_section
@@ -270,7 +314,11 @@ def test_axial_dynamics_use_material_area_after_wall_update(kind):
     q = jnp.zeros(6)
     _, outer, _ = robot.cross_section_geometry(q, LENGTH / 2)
     area = expected_properties(kind, np.asarray(outer), 0.003)[0]
-    solid_area = np.pi * 0.03**2 if kind == "circular" else 0.04 * 0.06
+    solid_area = {
+        "circular": np.pi * 0.03**2,
+        "rectangular": 0.04 * 0.06,
+        "elliptical": np.pi * 0.03 * 0.02,
+    }[kind]
     mass, _, gravity = robot.dynamics_terms(q, q, backend="jax")
     solid_mass, _, solid_gravity = solid.dynamics_terms(q, q, backend="jax")
     # Uniform axial strain gives each material point velocity proportional to s.
@@ -287,6 +335,8 @@ def test_axial_dynamics_use_material_area_after_wall_update(kind):
         ("rectangular", 0.02),
         ("circular", -0.001),
         ("rectangular", 0.0),
+        ("elliptical", 0.02),
+        ("elliptical", -0.001),
     ],
 )
 def test_invalid_cavities_are_rejected_at_construction(kind, wall):
@@ -294,7 +344,9 @@ def test_invalid_cavities_are_rejected_at_construction(kind, wall):
         link_spec(kind, wall=wall)
 
 
-@pytest.mark.parametrize("kind,wall", [("circular", 0.025), ("rectangular", 0.016)])
+@pytest.mark.parametrize(
+    "kind,wall", [("circular", 0.025), ("rectangular", 0.016), ("elliptical", 0.016)]
+)
 def test_tapered_cavity_must_fit_at_tip_on_construction_and_update(kind, wall):
     with pytest.raises(ValueError, match="positive cavity"):
         link_spec(kind, wall=wall, tapered=True)

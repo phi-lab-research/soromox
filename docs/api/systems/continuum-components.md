@@ -79,9 +79,12 @@ tapered_rectangle = LinkSpec.rectangular(
 PCS currently accepts constant solid circular links. GVS accepts constant or
 linear circular, rectangular, and elliptical cross-sections. Add
 `wall_thickness=0.001` or `wall_thickness=LinearProfile(0.002, 0.001)` to
-`LinkSpec.circular(...)` or `LinkSpec.rectangular(...)` for a tube, together
-with an explicit [rod constitutive law](#rod-constitutive-laws). Elliptical
-sections are currently solid only.
+`LinkSpec.circular(...)`, `LinkSpec.rectangular(...)`, or
+`LinkSpec.elliptical(...)` for a tube, together with an explicit
+[rod constitutive law](#rod-constitutive-laws). For ellipses, the cavity has
+semiaxes `semi_major - wall_thickness` and `semi_minor - wall_thickness`.
+These concentric elliptical boundaries approximate constant normal thickness;
+the wall parameter is the offset at the axis intercepts.
 
 Wall thickness must be positive and leave an open cavity throughout the link.
 The same geometry supplies rendering, inertia, and material-derived stiffness
@@ -202,9 +205,18 @@ differ from \(J\).
 | Choice | Supported sections and behavior |
 |---|---|
 | `TransverseShearRodModel.UNIFORM` (default) | Solid sections; shear stiffness is \(GA\). |
-| `TransverseShearRodModel.EFFECTIVE_AREA` | Solid/hollow circles use material-dependent Cowper factors; solid/hollow rectangles use Jourawski shear-energy matching. |
+| `TransverseShearRodModel.EFFECTIVE_AREA` | Solid/hollow circles use material-dependent Cowper factors; solid/hollow rectangles and ellipses use Jourawski shear-energy matching. |
 | `TorsionRodModel.POLAR_MOMENT` (default) | Solid sections; torsional stiffness is \(G(I_y+I_z)\). |
-| `TorsionRodModel.SAINT_VENANT` | Marshall for solid/hollow rectangles; exact circular/annular and solid elliptical torsion. |
+| `TorsionRodModel.SAINT_VENANT` | Marshall for solid/hollow rectangles; exact circular/annular and solid elliptical torsion; bilinear-warping approximation for hollow ellipses. |
+
+For ellipses, effective shear integrates the assumed Jourawski energy over
+both elliptical boundaries; solid ellipses give \(9A/10\). This approximation
+uses the average stress over each material cut and is independent of Poisson
+ratio. Its circular limit differs from the Cowper model used by circular links.
+Elliptical torsion uses \(J=4I_yI_z/(I_y+I_z)\), minimizing the warping energy
+over \(\omega=c yz\). It is exact for solid ellipses and homothetic elliptical
+annuli. For the nonhomothetic cavity generally produced by a semiaxis offset,
+it is an upper-bound approximation to free-warping torsional rigidity.
 
 For solid circular and rectangular links, consider `EFFECTIVE_AREA` when
 transverse shear contributes appreciably to deformation, especially for short,

@@ -12,6 +12,7 @@ from systems.test_gvs_hollow_links import (
     LENGTH,
     link_spec,
     model,
+    numerical_ellipse_shear,
     numerical_rectangle_shear,
 )
 
@@ -121,7 +122,7 @@ def test_marshall_thin_wall_correction(fraction):
 def test_static_law_validation_and_hollow_rejection():
     with pytest.raises(TypeError, match="transverse_shear"):
         RodConstitutiveLaw(transverse_shear="effective_area")
-    for kind in ["circular", "rectangular"]:
+    for kind in ["circular", "rectangular", "elliptical"]:
         with pytest.raises(ValueError, match="UNIFORM"):
             replace(link_spec(kind), constitutive_law=RodConstitutiveLaw())
     with pytest.raises(ValueError, match="SAINT_VENANT"):
@@ -131,8 +132,6 @@ def test_static_law_validation_and_hollow_rejection():
                 transverse_shear=TransverseShearRodModel.EFFECTIVE_AREA
             ),
         )
-    with pytest.raises(ValueError, match="circular and rectangular"):
-        replace(link_spec("elliptical"), constitutive_law=EFFECTIVE)
     with pytest.raises(ValueError, match="UNIFORM"):
         GVSLinkStructure(
             cross_section_geometry=Geometry.CIRCULAR,
@@ -375,15 +374,9 @@ def test_material_operators_accept_valid_cowper_ratios_under_jit(wall, nu):
 def test_law_geometry_support_matrix_including_jit(geometry, hollow, shear, torsion):
     """All public model combinations obey the same restrictions at every layer."""
     law = RodConstitutiveLaw(transverse_shear=shear, torsion=torsion)
-    supported = (
-        not hollow
-        or (
-            shear == TransverseShearRodModel.EFFECTIVE_AREA
-            and torsion == TorsionRodModel.SAINT_VENANT
-        )
-    ) and (
-        geometry != Geometry.ELLIPTICAL
-        or (not hollow and shear == TransverseShearRodModel.UNIFORM)
+    supported = not hollow or (
+        shear == TransverseShearRodModel.EFFECTIVE_AREA
+        and torsion == TorsionRodModel.SAINT_VENANT
     )
     outer = jnp.array([0.03] if geometry == Geometry.CIRCULAR else [0.04, 0.06])
     inner = (
@@ -469,4 +462,35 @@ def test_shared_properties_reject_invalid_calibrated_shear(factors):
             Geometry.CIRCULAR,
             jnp.array([0.02]),
             shear_factors_override=jnp.array(factors),
+        )
+
+
+@pytest.mark.parametrize("ratio", [1.0, 1.052 / 0.679, 5.0, 20.0])
+@pytest.mark.parametrize("fraction", [1e-4, 0.01, 0.1, 0.9, 1 - 1e-7])
+def test_ellipse_shear_matches_independent_integration(ratio, fraction):
+    """Check angular quadrature against adaptive integration over physical cuts."""
+    outer = np.array([0.02 * ratio, 0.02])
+    inner = outer - 0.02 * fraction
+    actual = EFFECTIVE.shear_areas(Geometry.ELLIPTICAL, outer, inner)
+    expected = numerical_ellipse_shear(outer, inner)
+    assert_allclose(actual, expected, rtol=2e-6)
+    area = section_properties(Geometry.ELLIPTICAL, outer, inner)[3]
+    assert np.all((actual > 0) & (actual <= area))
+
+
+@pytest.mark.parametrize("ratio", [1.0, 2.0, 10.0])
+def test_ellipse_solid_and_homothetic_torsion_limits(ratio):
+    """Recover exact torsion for solid ellipses and similarly scaled cavities."""
+    a, b = 0.03 * ratio, 0.03
+    outer = jnp.array([a, b])
+    solid = np.pi * a**3 * b**3 / (a * a + b * b)
+    assert_allclose(EFFECTIVE.torsion_constant(Geometry.ELLIPTICAL, outer), solid)
+    assert_allclose(
+        EFFECTIVE.shear_areas(Geometry.ELLIPTICAL, outer), 0.9 * np.pi * a * b
+    )
+    for scale in [1e-7, 0.3, 0.99]:
+        assert_allclose(
+            EFFECTIVE.torsion_constant(Geometry.ELLIPTICAL, outer, scale * outer),
+            solid * (1 - scale**4),
+            rtol=1e-12,
         )

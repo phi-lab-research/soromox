@@ -688,14 +688,19 @@ class LinkSpec:
         damping: Array | None = None,
         material: IsotropicMaterial | SectionalLinearMaterial | None = None,
         constitutive_law: RodConstitutiveLaw = RodConstitutiveLaw(),
+        wall_thickness: float | LinearProfile | None = None,
     ) -> LinkSpec:
-        """Create a solid elliptical-link specification.
+        """Create a solid or hollow elliptical-link specification.
 
         Args:
             material: Physical isotropic or sectional material; exclusive with direct moduli and generalized matrices.
             length: Link length.
             semi_major: Constant semi-major axis or base-to-tip linear profile.
             semi_minor: Constant semi-minor axis or base-to-tip linear profile.
+            wall_thickness: Optional semiaxis offset, constant or linear along
+                the link. The cavity semiaxes are outer semiaxes minus this
+                value. This approximates constant normal thickness; both
+                inner semiaxes must remain positive. Omit for a solid section.
             density: Volumetric mass density.
             reference_strain: Reference strain vector for the link.
             young_modulus: Young's modulus used with ``shear_modulus`` to build
@@ -712,7 +717,7 @@ class LinkSpec:
             constitutive_law: Static shear and torsion assumptions. Defaults
                 select uniform shear and polar-moment torsion. Hollow links
                 require effective shear areas and Saint-Venant torsion, which
-                uses Marshall for rectangles.
+                uses a bilinear-warping approximation for hollow ellipses.
 
         Returns:
             An elliptical :class:`LinkSpec` ready for GVS construction.
@@ -738,4 +743,5 @@ class LinkSpec:
             damping=damping,
             constitutive_law=constitutive_law,
             material=material,
+            wall_thickness=wall_thickness,
         )

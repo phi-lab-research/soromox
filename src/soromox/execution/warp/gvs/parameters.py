@@ -64,8 +64,8 @@ class PreparedGVSParameters:
 class GVSDesignParameters:
     """Physical GVS parameters with native Warp gradients and reusable topology.
 
-    Supports constant/linear profiles for solid circles, rectangles and ellipses,
-    and hollow circles/rectangles with the model's supported shear/torsion law.
+    Supports constant/linear profiles for solid and hollow circles, rectangles
+    and ellipses with the model's supported shear/torsion law.
     Profile dimensions are radius, rectangle height/width, or ellipse semi-axes,
     followed by wall thickness for cavities. Material constants must be supplied
     because canonical projected matrices do not retain the original moduli. These
@@ -339,7 +339,7 @@ class GVSDesignParameters:
                         )
                     dims.append(np.repeat(values, 2) if count == 1 else values)
             if hollows[s]:
-                factor = 1 if geometries[s] == 0 else 2
+                factor = 2 if geometries[s] == 1 else 1
                 if any(np.any(d <= factor * dims[-1]) for d in dims[:-1]):
                     raise ValueError("Wall thickness must leave a positive cavity")
             if self.shear_law.numpy()[s] and geometries[s] == 0:

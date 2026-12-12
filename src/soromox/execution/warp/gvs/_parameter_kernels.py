@@ -193,8 +193,9 @@ def _sections(frame: _DesignData, index: int):
     if hollow[segment] != 0:
         ai = a - wp.float64(2.0) * t
         bi = b - wp.float64(2.0) * t
-        if geom == 0:
+        if geom != 1:
             ai = a - t
+            bi = b - t
     nu = young[segment] / (wp.float64(2.0) * shear_mod[segment]) - wp.float64(1.0)
     md, unit_young, unit_shear, unit_damping = rod_section_values(
         geom,

@@ -40,13 +40,8 @@ VALID = [
     for geometry, shear, torsion, hollow in CASES
     if (
         not hollow
-        or (
-            geometry != Geometry.ELLIPTICAL
-            and shear == Shear.EFFECTIVE_AREA
-            and torsion == Torsion.SAINT_VENANT
-        )
+        or (shear == Shear.EFFECTIVE_AREA and torsion == Torsion.SAINT_VENANT)
     )
-    and (geometry != Geometry.ELLIPTICAL or shear == Shear.UNIFORM)
 ]
 
 
@@ -453,3 +448,71 @@ def test_section_cuda_graph_reuses_runtime_inputs():
     expected = reference(Geometry.RECTANGULAR, law, True, outer * 1.2, inner * 1.2, nu)
     for actual, target in zip(outputs, expected, strict=True):
         np.testing.assert_allclose(actual.numpy(), target, rtol=2e-11, atol=1e-20)
+
+
+@pytest.mark.parametrize("tapered", [False, True])
+def test_hollow_ellipse_native_gvs_preparation_and_wall_gradients(tapered):
+    """Native GVS packing retains semiaxis offsets and differentiable mechanics."""
+    from systems.test_gvs_hollow_links import (
+        DAMPING,
+        MATERIAL,
+        SHEAR,
+        YOUNG,
+        link_spec,
+        model,
+    )
+
+    from soromox.execution.warp.gvs import GVSDesignParameters
+    from soromox.systems import LinearProfile
+
+    wall = LinearProfile(0.012, 0.008) if tapered else 0.012
+    robot = model(link_spec("elliptical", wall=wall, tapered=tapered))
+    design = GVSDesignParameters(
+        robot,
+        young_modulus=YOUNG,
+        shear_modulus=SHEAR,
+        material_damping=DAMPING,
+        device=device(),
+    )
+    coefficients = design.cross_section_coefficients.numpy().copy()
+    coefficients[0, -1] += 0.0003
+    design.cross_section_coefficients.assign(coefficients)
+    design.validate()
+    updated = robot.update_link_params(
+        cross_section_coefficients=jnp.asarray(coefficients)
+    ).with_isotropic_material(MATERIAL)
+    with wp.Tape() as tape:
+        prepared = design.prepare()
+    np.testing.assert_allclose(
+        prepared.stiffness.numpy(), updated.K, rtol=1e-10, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        prepared.damping.numpy(), updated.D_active, rtol=1e-10, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        prepared.weighted_masses.numpy(),
+        updated.weighted_inertias.reshape((-1, 6)),
+        rtol=1e-10,
+        atol=1e-14,
+    )
+    tape.backward(
+        grads={
+            prepared.stiffness: wp.ones_like(prepared.stiffness),
+            prepared.weighted_masses: wp.ones_like(prepared.weighted_masses),
+        }
+    )
+
+    def objective(coeff):
+        m = robot.update_link_params(
+            cross_section_coefficients=coeff
+        ).with_isotropic_material(MATERIAL)
+        return jnp.sum(m.K) + jnp.sum(m.weighted_inertias)
+
+    expected = jax.grad(objective)(jnp.asarray(coefficients))
+    np.testing.assert_allclose(
+        design.cross_section_coefficients.grad.numpy(), expected, rtol=1e-9, atol=1e-10
+    )
+    coefficients[0, -1] = 0.03
+    design.cross_section_coefficients.assign(coefficients)
+    with pytest.raises(ValueError, match="positive cavity"):
+        design.validate()
