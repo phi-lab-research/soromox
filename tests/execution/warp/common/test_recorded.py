@@ -206,6 +206,11 @@ def test_cached_layout_rebinds_nested_views_and_preserves_recordings():
         layout.bind([x[::2], x[1:]])
     with pytest.raises(ValueError):
         layout.bind([x[:2]])
+    # A later invalid input must not partially register earlier valid owners.
+    with wp.Tape() as failed:
+        with pytest.raises(ValueError, match="shape, strides, dtype and device"):
+            layout.bind([x[:2], x[:1]])
+        assert not failed.gradients
 
 
 def test_recorded_graph_updates_inputs_and_cotangents():

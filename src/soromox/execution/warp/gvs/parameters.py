@@ -58,20 +58,19 @@ class PreparedGVSParameters:
     joint_damping: wp.array
 
     @classmethod
-    def _recorded(cls, parameter, layout, owner, index):
+    def _recorded(cls, parameter, outputs, owner):
         """Retain prepared storage and defer Python views until an operand is used.
 
         Args:
             parameter: Physical input object supplying length and fixed joint matrices.
-            layout: Compiled preparation layout with its public output mapping.
+            outputs: Compiled mapping from public operand names to view templates.
             owner: Fresh primal/adjoint workspace for this recording.
-            index: Unique parameter object's row in the preparation batch.
 
         Returns:
             Prepared bundle with lazy workspace views and ordinary native input aliases.
         """
         result = object.__new__(cls)
-        object.__setattr__(result, "_binding", (layout, owner, owner.grad, index))
+        object.__setattr__(result, "_binding", (outputs, owner, owner.grad))
         object.__setattr__(result, "segment_lengths", parameter.length)
         object.__setattr__(result, "joint_stiffness", parameter.joint_stiffness)
         object.__setattr__(result, "joint_damping", parameter.joint_damping)
@@ -134,8 +133,7 @@ class PreparedGVSParameters:
         if cached is None:
             cached = {}
             object.__setattr__(self, "_references", cached)
-        layout, owner, gradient, instance = binding
-        outputs = layout.outputs[instance]
+        outputs, owner, gradient = binding
         result = []
         for name in names:
             if name not in self.__dataclass_fields__:
@@ -144,10 +142,10 @@ class PreparedGVSParameters:
             if value is None:
                 value = cached.get(name)
                 if value is None:
-                    kind, index = outputs[_PREPARED_OUTPUT_INDEX[name] - 1]
-                    if kind != "workspace":
-                        raise AttributeError(name)
-                    offset, metadata = layout.views.entries[index]
+                    try:
+                        offset, metadata = outputs[name]
+                    except KeyError:
+                        raise AttributeError(name) from None
                     value = RecordedArray(owner, gradient, offset, metadata)
                     cached[name] = value
             result.append(value)
@@ -420,8 +418,13 @@ class GVSDesignParameters:
             "tip_inertia",
         )
 
-    def _packed_inputs(self):
+    def _packed_inputs(self, validated=None):
         """Use one physical owner when every leaf still has its original view contract.
+
+        Args:
+            validated: Optional leaf tuple whose shape, precision and device were just
+                checked by this query's ParameterValidation. Adjoint, alias, stride
+                and retain-flag checks still run. None checks every contract here.
 
         Returns:
             Packed owner and any inactive inertia arrays, or None when a leaf, adjoint
@@ -429,15 +432,25 @@ class GVSDesignParameters:
         """
         if self._leaf_storage.grad is not self._packed_gradient:
             return None
-        for name, original, gradient, shape, strides, pointer in self._packed_leaves:
-            value = getattr(self, name)
+        for i, (name, original, gradient, shape, strides, pointer) in enumerate(
+            self._packed_leaves
+        ):
+            value = getattr(self, name) if validated is None else validated[i]
             if (
                 value is not original
                 or value.grad is not gradient
-                or value.shape != shape
                 or value.strides != strides
-                or value.dtype != wp.float64
-                or (value.device is not self.device and value.device != self.device)
+                or (
+                    validated is None
+                    and (
+                        value.shape != shape
+                        or value.dtype != wp.float64
+                        or (
+                            value.device is not self.device
+                            and value.device != self.device
+                        )
+                    )
+                )
                 or value.ptr != pointer
                 or value.retain_grad
             ):
@@ -534,10 +547,36 @@ _PREPARED_FIELDS = (
 )
 
 
-_PREPARED_OUTPUT_INDEX = {
-    field.name: i
-    for i, field in enumerate(fields(PreparedGVSParameters)[: len(_PREPARED_FIELDS)])
-}
+def _prepared_layout(frames, inputs, arena):
+    """Compile physical descriptors and direct named output bindings together.
+
+    Args:
+        frames: Prototype physical descriptors, one per unique parameter object.
+        inputs: Placeholder leaves or packed owners referenced by the descriptors.
+        arena: Prototype workspace owning all derived physical operands.
+
+    Returns:
+        Pair of the RecordedLayout and per-object dictionaries mapping public
+        operand names to immutable view templates and scalar offsets.
+
+    Raises:
+        ValueError: If a derived operand does not belong to the preparation workspace.
+    """
+    layout = RecordedLayout(frames, inputs, arena, _PREPARED_FIELDS[1:])
+    names = tuple(
+        field.name for field in fields(PreparedGVSParameters)[1 : len(_PREPARED_FIELDS)]
+    )
+    outputs = []
+    for row in layout.outputs:
+        bindings = {}
+        for name, (kind, index) in zip(names, row, strict=True):
+            if kind != "workspace":
+                raise ValueError(
+                    "Derived physical operands require preparation workspace"
+                )
+            bindings[name] = layout.views.entries[index]
+        outputs.append(bindings)
+    return layout, tuple(outputs)
 
 
 class GVSDesignParametersBatch:
@@ -598,7 +637,8 @@ class GVSDesignParametersBatch:
         """Compile independent physical inputs when packed leaf views are unavailable.
 
         Returns:
-            RecordedLayout accepting all named physical arrays, including replacements.
+            Compiled layout and named output templates accepting all physical arrays,
+            including replacements.
 
         Raises:
             ValueError: If an input changes its authored shape, precision or device.
@@ -619,13 +659,14 @@ class GVSDesignParametersBatch:
                     raise ValueError(f"{name} must preserve its FP64 shape and device")
             inputs.extend(leaves.values())
             frames.append(p._frame(arena, leaves))
-        return RecordedLayout(frames, inputs, arena, _PREPARED_FIELDS[1:])
+        return _prepared_layout(frames, inputs, arena)
 
     def _compile_packed(self):
         """Compile physical leaf views relative to one input owner per object.
 
         Returns:
-            RecordedLayout binding active physical families through their shared owner.
+            Compiled layout and named output templates binding physical families through
+            their shared owner.
             Inactive explicit inertia arrays remain separate checked inputs.
         """
         arena = self.schedule.arena()
@@ -642,7 +683,7 @@ class GVSDesignParametersBatch:
                 leaves[name] = recorded_placeholder(getattr(p, name))
                 inputs.append(leaves[name])
             frames.append(p._frame(arena, leaves))
-        return RecordedLayout(frames, inputs, arena, _PREPARED_FIELDS[1:])
+        return _prepared_layout(frames, inputs, arena)
 
     def validate(self):
         """Validate unique physical objects in one launch and one status readback.
@@ -751,7 +792,11 @@ class GVSDesignParametersBatch:
             self._ensure_forward()
         finally:
             runtime.tape = tape
-        retained = self.prepare()
+        groups = [
+            p._packed_inputs(leaves)
+            for p, leaves in zip(self.unique, self._validation._arrays, strict=True)
+        ]
+        retained = self._prepare(groups)
         owner = next(bundle for bundle in retained if bundle is not None)._binding[1]
         runtime.tape = None
         try:
@@ -792,7 +837,18 @@ class GVSDesignParametersBatch:
         """
         if not self.unique:
             return [None] * len(self.parameters)
-        groups = [p._packed_inputs() for p in self.unique]
+        return self._prepare([p._packed_inputs() for p in self.unique])
+
+    def _prepare(self, groups):
+        """Bind checked physical leaves and evaluate fresh retained operands.
+
+        Args:
+            groups: Packed input bindings or None for each unique parameter object.
+                None selects the general layout, preserving replaced leaves/adjoints.
+
+        Returns:
+            Prepared bundles in caller order with independent intermediate storage.
+        """
         owners = tuple(
             p._leaf_storage
             for p, group in zip(self.unique, groups, strict=True)
@@ -806,12 +862,12 @@ class GVSDesignParametersBatch:
         if all(group is not None for group in groups):
             if self.packed_layout is None:
                 self.packed_layout = self._compile_packed()
-            layout = self.packed_layout
+            layout, outputs = self.packed_layout
             inputs = [value for group in groups for value in group]
         else:
             if self.layout is None:
                 self.layout = self._compile_general()
-            layout = self.layout
+            layout, outputs = self.layout
             inputs = [
                 getattr(p, name) for p in self.unique for name in p.parameter_names
             ]
@@ -819,7 +875,7 @@ class GVSDesignParametersBatch:
         descriptors, _ = layout.bind(inputs, arena=arena, materialize_outputs=False)
         self.schedule.launch_descriptors(descriptors)
         shared = {
-            id(p): PreparedGVSParameters._recorded(p, layout, arena.values, i)
+            id(p): PreparedGVSParameters._recorded(p, outputs[i], arena.values)
             for i, p in enumerate(self.unique)
         }
         return [None if p is None else shared[id(p)] for p in self.parameters]
