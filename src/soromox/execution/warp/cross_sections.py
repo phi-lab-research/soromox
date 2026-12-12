@@ -10,6 +10,11 @@ from functools import cache
 
 import warp as wp
 
+from soromox.execution.warp.common.complex import (
+    complex_divide,
+    complex_multiply,
+    complex_power,
+)
 from soromox.systems.components.cross_sections import (
     ELLIPSE_COSINES,
     ELLIPSE_MODE_PAIRS,
@@ -50,70 +55,6 @@ _PI = wp.constant(wp.float64(3.141592653589793))
 
 
 @wp.func
-def _complex_multiply(a: wp.vec2d, b: wp.vec2d):
-    """Multiply two complex values represented as real/imaginary pairs.
-
-    Args:
-        a: First complex value as (real, imaginary).
-        b: Second complex value as (real, imaginary).
-
-    Returns:
-        The complex product as a two-component FP64 vector.
-    """
-    return wp.vec2d(a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0])
-
-
-@wp.func
-def _complex_divide(a: wp.vec2d, b: wp.vec2d):
-    """Divide two complex values represented as real/imaginary pairs.
-
-    Args:
-        a: Complex numerator as (real, imaginary).
-        b: Nonzero complex denominator as (real, imaginary).
-
-    Returns:
-        The complex quotient as a two-component FP64 vector.
-    """
-    return wp.vec2d(a[0] * b[0] + a[1] * b[1], a[1] * b[0] - a[0] * b[1]) / wp.dot(b, b)
-
-
-@wp.func
-def _complex_power(z: wp.vec2d, n: int):
-    """Raise a complex value to a nonnegative integer power.
-
-    Args:
-        z: Complex base as (real, imaginary).
-        n: Nonnegative integer exponent.
-
-    Returns:
-        The complex power as a two-component FP64 vector.
-    """
-    value = wp.vec2d(wp.float64(1.0), wp.float64(0.0))
-    for _k in range(n):
-        value = _complex_multiply(value, z)
-    return value
-
-
-@wp.func_grad(_complex_power)
-def _complex_power_grad(z: wp.vec2d, n: int, adj_value: wp.vec2d):
-    """Accumulate the reverse derivative of an integer complex power.
-
-    Args:
-        z: Complex base used in the forward evaluation.
-        n: Nonnegative integer exponent, treated as static.
-        adj_value: Incoming real/imaginary adjoint of the complex result.
-
-    Returns:
-        None. Accumulates the input derivative into wp.adjoint[z].
-    """
-    if n > 0:
-        d = wp.float64(n) * _complex_power(z, n - 1)
-        wp.adjoint[z] += wp.vec2d(
-            wp.dot(adj_value, d), -adj_value[0] * d[1] + adj_value[1] * d[0]
-        )
-
-
-@wp.func
 def _faber_data(z: wp.vec2d, ratio: wp.float64, n: int):
     """Evaluate a Faber polynomial and its analytic derivatives.
 
@@ -137,11 +78,11 @@ def _faber_data(z: wp.vec2d, ratio: wp.float64, n: int):
     dr0 = wp.vec2d(wp.float64(0.0))
     dr = wp.vec2d(wp.float64(0.0))
     for _k in range(2, n + 1):
-        pn = _complex_multiply(z, p) - ratio * p0
-        dn = p + _complex_multiply(z, d) - ratio * d0
-        ddn = wp.float64(2.0) * d + _complex_multiply(z, dd) - ratio * dd0
-        rn = _complex_multiply(z, r) - ratio * r0 - p0
-        drn = r + _complex_multiply(z, dr) - ratio * dr0 - d0
+        pn = complex_multiply(z, p) - ratio * p0
+        dn = p + complex_multiply(z, d) - ratio * d0
+        ddn = wp.float64(2.0) * d + complex_multiply(z, dd) - ratio * dd0
+        rn = complex_multiply(z, r) - ratio * r0 - p0
+        drn = r + complex_multiply(z, dr) - ratio * dr0 - d0
         p0, p = p, pn
         d0, d = d, dn
         dd0, dd = dd, ddn
@@ -299,12 +240,12 @@ def _ellipse_boundary_modes(
         root = wp.vec2d(inner[1] * _cosines[point], inner[0] * _sines[point])
         q = wp.vec2d(_cosines[point], -_sines[point])
     else:
-        w = wp.vec2d(wp.float64(1.0), wp.float64(0.0)) - _complex_divide(
-            wp.vec2d(focus2, wp.float64(0.0)), _complex_multiply(z, z)
+        w = wp.vec2d(wp.float64(1.0), wp.float64(0.0)) - complex_divide(
+            wp.vec2d(focus2, wp.float64(0.0)), complex_multiply(z, z)
         )
         sr = wp.sqrt((wp.length(w) + w[0]) / wp.float64(2.0))
-        root = _complex_multiply(z, wp.vec2d(sr, w[1] / (wp.float64(2.0) * sr)))
-        q = _complex_divide(wp.vec2d(inner[0] + inner[1], wp.float64(0.0)), z + root)
+        root = complex_multiply(z, wp.vec2d(sr, w[1] / (wp.float64(2.0) * sr)))
+        q = complex_divide(wp.vec2d(inner[0] + inner[1], wp.float64(0.0)), z + root)
     h = _Vector(wp.float64(0.0))
     dn = _Vector(wp.float64(0.0))
     for k in range(_PAIRS):
@@ -312,8 +253,8 @@ def _ellipse_boundary_modes(
         if torsion:
             n = 2 * k + 2
         poly = _faber(scale * z, ratio, scale, n)
-        inv = _complex_power(q, n)
-        deriv = -wp.float64(n) * _complex_divide(inv, root)
+        inv = complex_power(q, n)
+        deriv = -wp.float64(n) * complex_divide(inv, root)
         if torsion:
             h[k] = poly[1]
             dn[k] = poly[3] * nx + poly[2] * ny
