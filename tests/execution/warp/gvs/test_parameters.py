@@ -552,8 +552,28 @@ def test_combined_preparation_retains_tapes_and_forward_addresses(
             }
         )
         assert np.any(first.density.grad.numpy())
+        expected_length = first.length.grad.numpy().copy()
         recording.reset()
         np.testing.assert_array_equal(first.density.grad.numpy(), 0.0)
+    original_gradient = first.length.grad
+    first.length.grad = wp.zeros_like(first.length, requires_grad=False)
+    try:
+        with wp.Tape() as replacement:
+            retained, _ = batch.prepare_and_refresh()
+        replacement.backward(
+            grads={
+                retained[1].weighted_masses: wp.ones_like(
+                    retained[1].weighted_masses, requires_grad=False
+                )
+            }
+        )
+        assert_allclose(
+            first.length.grad.numpy(), expected_length, rtol=1e-12, atol=1e-14
+        )
+        replacement.reset()
+        np.testing.assert_array_equal(first.length.grad.numpy(), 0.0)
+    finally:
+        first.length.grad = original_gradient
     original = first.density
     try:
         first.density = wp.array(

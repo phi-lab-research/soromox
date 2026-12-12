@@ -7,6 +7,7 @@ management; this does not replace or customize any generated adjoint.
 
 import math
 from functools import cache
+from typing import NamedTuple
 
 import numpy as np
 import warp as wp
@@ -113,6 +114,18 @@ def recorded_view(values, offset, shape):
     return result
 
 
+class _ViewTemplate(NamedTuple):
+    """Share native initialization state and a compiled array contract.
+
+    Attributes:
+        array_state: Unexposed Warp array initialization dictionary, copied per view.
+        contract: Immutable shape, strides and precision shared by retained references.
+    """
+
+    array_state: dict
+    contract: tuple
+
+
 class RecordedViews:
     """Compile heterogeneous FP64 view metadata without retaining numerical storage.
 
@@ -151,7 +164,10 @@ class RecordedViews:
                 template = wp.array(
                     ptr=0, dtype=wp.float64, shape=shape, device=self.device
                 )
-                templates[shape] = template.__dict__.copy()
+                templates[shape] = _ViewTemplate(
+                    template.__dict__.copy(),
+                    (template.shape, template.strides, template.dtype),
+                )
             self.entries.append((int(offset), templates[shape]))
             self.size = max(self.size, int(offset) + math.prod(shape))
 
@@ -160,7 +176,7 @@ class RecordedViews:
         """Bind one validated template to an existing allocation without copying values.
 
         Args:
-            metadata (dict): Complete initial state of an unexposed non-owning Warp array.
+            metadata (_ViewTemplate): Shared native initialization state and array contract.
             owner (wp.array): Contiguous FP64 primal or gradient storage on the layout device.
             offset (int): Validated scalar offset into owner.
             gradient (wp.array | None): Matching adjoint owner to bind with the primal view.
@@ -172,7 +188,7 @@ class RecordedViews:
         # constructor field list. Never use an owning/user array as the template:
         # cached ctypes/interfaces, access flags and deleters must not be shared.
         result = object.__new__(wp.array)
-        result.__dict__ = metadata.copy()
+        result.__dict__ = metadata.array_state.copy()
         result.ptr = owner.ptr + offset * 8 if owner.ptr else 0
         result._ref = owner
         if gradient is not None:
@@ -209,7 +225,7 @@ class RecordedViews:
         # common construction path in Warp's public constructor.
         if values.pinned or (gradient is not None and gradient.pinned):
             return [
-                recorded_view(values, offset, metadata["shape"])
+                recorded_view(values, offset, metadata.contract[0])
                 for offset, metadata in self.entries
             ]
         if references:
@@ -248,7 +264,7 @@ class RecordedViews:
         offset, metadata = self.entries[index]
         gradient = values.grad
         if values.pinned or (gradient is not None and gradient.pinned):
-            return recorded_view(values, offset, metadata["shape"])
+            return recorded_view(values, offset, metadata.contract[0])
         return self._view(metadata, values, offset, gradient)
 
     def reference(self, values, index):
@@ -298,7 +314,7 @@ class RecordedArray:
             owner: Contiguous FP64 primal allocation retained by the recording.
             gradient: Corresponding adjoint allocation, or None; captured by reference.
             offset: Scalar offset into the primal and adjoint allocations.
-            metadata: Immutable native-array initialization template for this output.
+            metadata (_ViewTemplate): Shared native initialization state and array contract.
 
         Returns:
             None. Retains both allocations without allocating device memory or array wrappers.
@@ -309,7 +325,7 @@ class RecordedArray:
             offset,
             metadata,
         )
-        self.contract = (metadata["shape"], metadata["strides"], metadata["dtype"])
+        self.contract = metadata.contract
 
     def array(self):
         """Expose this binding as an independent native Warp array view.
@@ -875,8 +891,9 @@ class RecordedLayout:
                 order. Shared arrays or retained references may occupy multiple positions.
 
         Returns:
-            result (np.ndarray): Data pointers, current gradient pointers and native
-                retain flags, without retaining arrays beyond this binding.
+            Pair of native pointer/flag metadata and unique gradient-bearing owners.
+            Shared retained views contribute their allocation once; replaced adjoints
+            retain their original binding. No arrays survive beyond this evaluation.
 
         Raises:
             ValueError: If an array or input count violates the compiled contract.
@@ -885,6 +902,8 @@ class RecordedLayout:
         # wasted work, that transient object graph causes avoidable GC pressure.
         cache = {} if len(set(inputs)) != len(inputs) else None
         retain_flag = wp._src.types.ARRAY_FLAG_RETAIN_GRAD
+        owners = set()
+        recording = wp._src.context.runtime.tape is not None
 
         def entries():
             """Yield validated metadata, reusing inspection only for shared arrays.
@@ -911,6 +930,10 @@ class RecordedLayout:
                         )
                     offset = value.offset * 8
                     gradient = value.gradient
+                    if recording and gradient is not None:
+                        owners.add(
+                            value.owner if value.owner.grad is gradient else value
+                        )
                     item = (
                         value.owner.ptr + offset if value.owner.ptr else 0,
                         gradient.ptr + offset
@@ -933,6 +956,17 @@ class RecordedLayout:
                         "Recorded inputs must match the layout's shape, strides, dtype and device"
                     )
                 gradient = value.grad
+                if recording and gradient is not None:
+                    parent = value._ref
+                    parent_gradient = (
+                        parent.grad if isinstance(parent, wp.array) else None
+                    )
+                    if parent_gradient is not None and (
+                        gradient._ref is parent_gradient or gradient is parent_gradient
+                    ):
+                        owners.add(parent)
+                    else:
+                        owners.add(value)
                 item = (
                     value.ptr or 0,
                     (gradient.ptr or 0) if gradient is not None else 0,
@@ -943,10 +977,11 @@ class RecordedLayout:
                 yield item
 
         # Consume all entries so strict zip detects both short and long sequences.
-        return np.fromiter(
+        metadata = np.fromiter(
             entries(),
             dtype=[("data", np.uint64), ("grad", np.uint64), ("flags", np.uint16)],
         )
+        return metadata, owners
 
     def bind(
         self,
@@ -981,7 +1016,7 @@ class RecordedLayout:
             ValueError: If inputs, scalar overrides or shared workspace violate the layout contract.
         """
         inputs = tuple(inputs)
-        metadata = self._input_metadata(inputs)
+        metadata, owners = self._input_metadata(inputs)
         if arena is None:
             arena = RecordedArena(self.size, device=self.device)
         elif arena.values.size != self.size or arena.values.device != self.device:
@@ -1011,7 +1046,7 @@ class RecordedLayout:
         table.view(np.uint16).reshape(-1)[flag_slots] = metadata["flags"][sources]
         descriptors = _upload_descriptors(table, self.descriptor, self.device)
         descriptors._recorded_references = (self, inputs, arena.values)
-        _register_owners((*inputs, *self.gradient_constants, arena.values))
+        _register_owners((*owners, *self.gradient_constants, arena.values))
         if not materialize_outputs:
             return descriptors, []
         views = self.views.bind(arena.values, references=output_references)
