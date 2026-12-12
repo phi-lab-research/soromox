@@ -439,6 +439,7 @@ class DifferentiableGVSKinematicsBatch:
         Returns:
             RecordedLayout exposing final poses and inertial Jacobians per rod.
         """
+        placeholders = [recorded_placeholder(a) for a in inputs]
         for i, e in enumerate(self.evaluators):
             d = e.dynamics
             expected = (
@@ -448,7 +449,9 @@ class DifferentiableGVSKinematicsBatch:
                 d.shapes["ca"],
                 (d.segments,),
             )
-            for value, shape in zip(inputs[5 * i : 5 * i + 5], expected, strict=True):
+            for value, shape in zip(
+                placeholders[5 * i : 5 * i + 5], expected, strict=True
+            ):
                 if (
                     value.shape != shape
                     or value.dtype != wp.float64
@@ -457,7 +460,6 @@ class DifferentiableGVSKinematicsBatch:
                     raise ValueError(
                         "Kinematics inputs must match each rod's FP64 shapes and device"
                     )
-        placeholders = [recorded_placeholder(a) for a in inputs]
         arena = RecordedArena(self.size, device=self.device)
         frames = []
         for i, (e, shapes) in enumerate(zip(self.evaluators, self.shapes, strict=True)):
@@ -501,16 +503,19 @@ class DifferentiableGVSKinematicsBatch:
             frames, placeholders, arena, ("world_poses", "world_jacobians")
         )
 
-    def evaluate(self, q, histories, *, parameters=None):
+    def evaluate(self, q, histories, *, parameters=None, output_references=False):
         """Record sample values for all rods without grouping by model identity.
 
         Args:
             q: Per-rod generalized configuration arrays (1,Nq).
             histories: Per-rod (node Jacobian, joint adjoints, cell adjoints) histories.
             parameters: Prepared physical parameters per rod, or None for authored lengths.
+            output_references: Return retained buffer references for another packed stage;
+                False exposes ordinary Warp arrays.
 
         Returns:
             List of (poses,jacobians) arrays with each rod's sample and velocity dimensions.
+            With output_references, entries are retained bindings; array() exposes native arrays.
         """
         parameters = [None] * len(self.evaluators) if parameters is None else parameters
         inputs = []
@@ -521,7 +526,9 @@ class DifferentiableGVSKinematicsBatch:
             inputs.extend((qi, *history, lengths))
         if self.layout is None:
             self.layout = self._compile(inputs)
-        descriptors, outputs = self.layout.bind(inputs)
+        descriptors, outputs = self.layout.bind(
+            inputs, output_references=output_references
+        )
         self.prepare.launch(_PREPARE, descriptors)
         self.jacobian.launch(_COPY_JACOBIAN, descriptors)
         self.samples.launch(_SAMPLES, descriptors)

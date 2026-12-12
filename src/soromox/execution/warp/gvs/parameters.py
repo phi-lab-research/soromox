@@ -355,7 +355,8 @@ class GVSDesignParameters:
         self._shapes = {
             name: getattr(self, name).shape for name in self.parameter_names
         }
-        self.validate()
+        self._validation = None
+        ParameterValidation([self]).validate()
         self.workspace_shapes = {
             "mass_diag": (self.segments, self.points, 6),
             "elastic_diag": (self.segments, self.points, 6),
@@ -372,7 +373,7 @@ class GVSDesignParameters:
             "stiffness": (self.internal, self.internal),
             "damping_matrix": (self.internal, self.internal),
         }
-        self._batch = GVSDesignParametersBatch([self])
+        self._batch = None
 
     @property
     def parameter_names(self):
@@ -436,7 +437,7 @@ class GVSDesignParameters:
             ValueError: If a leaf changes shape, precision or device, contains nonfinite
                 values, or violates positive material/dimension and cavity constraints.
         """
-        if not hasattr(self, "_validation"):
+        if self._validation is None:
             self._validation = ParameterValidation([self])
         self._validation.validate()
 
@@ -455,6 +456,8 @@ class GVSDesignParameters:
                 integration_weights. Shapes follow the model's canonical operand
                 layouts.
         """
+        if self._batch is None:
+            self._batch = GVSDesignParametersBatch([self])
         return self._batch.prepare()[0]
 
     def _frame(self, arena, leaves):
@@ -562,6 +565,18 @@ class GVSDesignParametersBatch:
             device=self.device,
         )
 
+        self.layout = None
+        self.packed_layout = None
+
+    def _compile_general(self):
+        """Compile independent physical inputs when packed leaf views are unavailable.
+
+        Returns:
+            RecordedLayout accepting all named physical arrays, including replacements.
+
+        Raises:
+            ValueError: If an input changes its authored shape, precision or device.
+        """
         arena = self.schedule.arena()
         frames, inputs = [], []
         for p in self.unique:
@@ -569,15 +584,16 @@ class GVSDesignParametersBatch:
                 name: recorded_placeholder(getattr(p, name))
                 for name in p.parameter_names
             }
+            for name, value in leaves.items():
+                if (
+                    value.shape != p._shapes[name]
+                    or value.dtype != wp.float64
+                    or value.device != self.device
+                ):
+                    raise ValueError(f"{name} must preserve its FP64 shape and device")
             inputs.extend(leaves.values())
             frames.append(p._frame(arena, leaves))
-        self.layout = RecordedLayout(
-            frames,
-            inputs,
-            arena,
-            _PREPARED_FIELDS[1:],
-        )
-        self.packed_layout = None
+        return RecordedLayout(frames, inputs, arena, _PREPARED_FIELDS[1:])
 
     def _compile_packed(self):
         """Compile physical leaf views relative to one input owner per object.
@@ -712,6 +728,8 @@ class GVSDesignParametersBatch:
             layout = self.packed_layout
             inputs = [value for group in groups for value in group]
         else:
+            if self.layout is None:
+                self.layout = self._compile_general()
             layout = self.layout
             inputs = [
                 getattr(p, name) for p in self.unique for name in p.parameter_names

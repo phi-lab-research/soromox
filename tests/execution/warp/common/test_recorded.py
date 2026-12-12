@@ -491,8 +491,12 @@ def test_replaced_view_gradient_is_reset(compiled):
     np.testing.assert_array_equal(view.grad.numpy(), 0.0)
 
 
-def test_retained_references_preserve_captured_adjoint():
+@pytest.mark.parametrize("outputs_retained", [False, True])
+def test_retained_references_preserve_captured_adjoint(outputs_retained):
     """Bind retained operands after their owner's adjoint has been replaced.
+
+    Args:
+        outputs_retained: Pass results between packed stages as retained references.
 
     Returns:
         None. Checks input aliases, independent adjoint lifetimes and Tape reset.
@@ -513,9 +517,14 @@ def test_retained_references_preserve_captured_adjoint():
     frame.y = frame.terms.y = arena.empty((2,))
     layout = RecordedLayout([frame], [frame.x], arena, ("y", "x"))
     with wp.Tape() as tape:
-        descriptors, outputs = layout.bind([reference])
+        descriptors, outputs = layout.bind(
+            [reference], output_references=outputs_retained
+        )
         RecordedWork([2], device=device).launch(_nested_kernel, descriptors)
     output, alias = outputs[0]
+    if outputs_retained:
+        assert alias is reference
+        output, alias = output.array(), alias.array()
     assert isinstance(alias, wp.array)
     assert alias.grad.ptr == previous_gradient.ptr + 8
     tape.backward(grads={output: wp.ones_like(output, requires_grad=False)})
