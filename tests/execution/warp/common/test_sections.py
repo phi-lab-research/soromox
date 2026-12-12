@@ -238,6 +238,10 @@ def _assert_section_adjoints(geometry, law, hollow, outer, inner, nu):
         ([1.00000001, 1.0], [0.70000001, 0.7]),
         ([2.0, 1.0], [0.8, 0.7]),
         ([1.55, 1.0], [1e-5, 2e-5]),
+        ([1.55, 1.0], [1.5345, 0.9845]),
+        ([1.85, 1.0], [1.813, 0.963]),
+        ([5.1, 1.0], [2.04, 0.7]),
+        ([2.0, 1.0], [0.015, 0.6]),
     ],
 )
 def test_ellipse_independent_axis_adjoints(outer, inner):

@@ -6,7 +6,29 @@ reverse-mode differentiation, including integer powers with a custom adjoint.
 
 import warp as wp
 
-__all__ = ["complex_multiply", "complex_divide", "complex_power"]
+__all__ = [
+    "complex_multiply",
+    "complex_divide",
+    "complex_power",
+    "complex_derivative_pullback",
+]
+
+
+@wp.func
+def complex_derivative_pullback(derivative: wp.vec2d, adj_value: wp.vec2d) -> wp.vec2d:
+    """Apply the real transpose Jacobian of an analytic complex function.
+
+    Args:
+        derivative: Complex derivative as (real, imaginary).
+        adj_value: Incoming adjoints of the real and imaginary output components.
+
+    Returns:
+        Adjoints of the real and imaginary input components.
+    """
+    return wp.vec2d(
+        wp.dot(adj_value, derivative),
+        adj_value[1] * derivative[0] - adj_value[0] * derivative[1],
+    )
 
 
 @wp.func
@@ -49,8 +71,14 @@ def complex_power(z: wp.vec2d, n: int) -> wp.vec2d:
         The complex power as a two-component FP64 vector.
     """
     value = wp.vec2d(wp.float64(1.0), wp.float64(0.0))
-    for _k in range(n):
-        value = complex_multiply(value, z)
+    base = z
+    exponent = n
+    while exponent > 0:
+        if exponent % 2 == 1:
+            value = complex_multiply(value, base)
+        exponent = exponent // 2
+        if exponent > 0:
+            base = complex_multiply(base, base)
     return value
 
 

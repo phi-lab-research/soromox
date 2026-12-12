@@ -574,8 +574,9 @@ def test_elliptical_section_matches_independent_finite_elements(a, ai, bi, kx, k
     props = EFFECTIVE.cross_section_properties(
         Geometry.ELLIPTICAL, jnp.array([a, 1.0]), jnp.array([ai, bi]), poisson_ratio=0.3
     )
-    assert_allclose(props.shear_factors, [kx, ky], rtol=2e-6)
-    assert_allclose(props.torsion_constant, j, rtol=2e-6)
+    # Include the runtime approximation budget; analytical limit tests remain tight.
+    assert_allclose(props.shear_factors, [kx, ky], rtol=1e-3)
+    assert_allclose(props.torsion_constant, j, rtol=1e-3)
 
 
 @pytest.mark.parametrize("ratio", [1.0, 2.0, 10.0])

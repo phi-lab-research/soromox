@@ -10,19 +10,15 @@ from functools import cache
 
 import warp as wp
 
+from soromox.execution.warp import _ellipse_surrogate as ellipse_surrogate
 from soromox.execution.warp.common.complex import (
+    complex_derivative_pullback,
     complex_divide,
     complex_multiply,
-    complex_power,
 )
-from soromox.systems.components.cross_sections import (
-    ELLIPSE_COSINES,
-    ELLIPSE_MODE_PAIRS,
-    ELLIPSE_QUADRATURE,
-    ELLIPSE_SINES,
-    ELLIPSE_WEIGHTS,
-    CrossSectionGeometry,
-)
+from soromox.execution.warp.common.fixed_coefficients import linear_function
+from soromox.systems.components import _ellipse_reduction as ellipse_reduction
+from soromox.systems.components.cross_sections import CrossSectionGeometry
 from soromox.systems.components.rod_constitutive_laws import (
     RodConstitutiveLaw,
     TorsionRodModel,
@@ -40,275 +36,418 @@ __all__ = [
 Vec6d = wp.types.vector(length=6, dtype=wp.float64)
 
 
-_PAIRS = wp.constant(ELLIPSE_MODE_PAIRS)
-_SIZE = wp.constant(2 * ELLIPSE_MODE_PAIRS)
-_QUAD = wp.constant(ELLIPSE_QUADRATURE)
-_Vector = wp.types.vector(length=2 * ELLIPSE_MODE_PAIRS, dtype=wp.float64)
-_Matrix = wp.types.matrix(
-    shape=(2 * ELLIPSE_MODE_PAIRS, 2 * ELLIPSE_MODE_PAIRS), dtype=wp.float64
-)
-_QuadratureVector = wp.types.vector(length=ELLIPSE_QUADRATURE, dtype=wp.float64)
-_cosines = wp.constant(_QuadratureVector(*ELLIPSE_COSINES))
-_sines = wp.constant(_QuadratureVector(*ELLIPSE_SINES))
-_weights = wp.constant(_QuadratureVector(*ELLIPSE_WEIGHTS))
 _PI = wp.constant(wp.float64(3.141592653589793))
 
 
-@wp.func
-def _faber_data(z: wp.vec2d, ratio: wp.float64, n: int):
-    """Evaluate a Faber polynomial and its analytic derivatives.
+def _ellipse_warping_function(pairs: int, quadrature: int, bases):
+    """Construct a scalar warping integral in a fixed harmonic trial space.
 
     Args:
-        z: Scaled complex transverse coordinate as (real, imaginary).
-        ratio: Outer ellipse shape ratio (a-b)/(a+b).
-        n: Polynomial degree, at least one.
+        pairs: Number of regular and cavity harmonic modes before projection.
+        quadrature: Gauss nodes per boundary quadrant.
+        bases: Shear/torsion reduction matrices, or None for the unreduced small space.
 
     Returns:
-        Five complex pairs: polynomial value, first and second z derivatives, ratio
-        derivative, and mixed z/ratio derivative.
+        Differentiable Warp function of normalized outer/inner axes, Poisson ratio,
+        and a torsion selector. Its scalar result is a warping moment or energy.
     """
-    p0 = wp.vec2d(wp.float64(2.0), wp.float64(0.0))
-    p = z
-    d0 = wp.vec2d(wp.float64(0.0))
-    d = wp.vec2d(wp.float64(1.0), wp.float64(0.0))
-    dd0 = wp.vec2d(wp.float64(0.0))
-    dd = wp.vec2d(wp.float64(0.0))
-    r0 = wp.vec2d(wp.float64(0.0))
-    r = wp.vec2d(wp.float64(0.0))
-    dr0 = wp.vec2d(wp.float64(0.0))
-    dr = wp.vec2d(wp.float64(0.0))
-    for _k in range(2, n + 1):
-        pn = complex_multiply(z, p) - ratio * p0
-        dn = p + complex_multiply(z, d) - ratio * d0
-        ddn = wp.float64(2.0) * d + complex_multiply(z, dd) - ratio * dd0
-        rn = complex_multiply(z, r) - ratio * r0 - p0
-        drn = r + complex_multiply(z, dr) - ratio * dr0 - d0
-        p0, p = p, pn
-        d0, d = d, dn
-        dd0, dd = dd, ddn
-        r0, r = r, rn
-        dr0, dr = dr, drn
-    return p, d, dd, r, dr
+    size = 2 * pairs if bases is None else bases[0].shape[1]
+    Vector = wp.types.vector(length=size, dtype=wp.float64)
+    Matrix = wp.types.matrix(shape=(size, size), dtype=wp.float64)
+    ModeData = wp.types.matrix(shape=(pairs, 3), dtype=wp.float64)
+    QuadratureVector = wp.types.vector(length=quadrature, dtype=wp.float64)
+    data = ellipse_reduction.boundary_quadrature(quadrature)
+    cosines = wp.constant(QuadratureVector(*data[0]))
+    sines = wp.constant(QuadratureVector(*data[1]))
+    weights = wp.constant(QuadratureVector(*data[2]))
+    RawVector = wp.types.vector(length=2 * pairs, dtype=wp.float64)
+    if bases is not None:
+        shear_project = linear_function(bases[0])
+        torsion_project = linear_function(bases[1])
 
+    @wp.func
+    def polynomial(z: wp.vec2d, ratio: wp.float64, scale: wp.float64, torsion: bool):
+        """Evaluate all selected polynomials and derivatives in one recurrence.
 
-@wp.func
-def _faber(z: wp.vec2d, ratio: wp.float64, scale: wp.float64, n: int):
-    """Evaluate a Faber mode and its physical-coordinate derivative.
+        Args:
+            z: Scaled complex coordinate.
+            ratio: Outer ellipticity (a-b)/(a+b).
+            scale: Coordinate derivative scale 2/(a+b).
+            torsion: Select even degrees; otherwise select odd degrees.
 
-    Args:
-        z: Scaled complex transverse coordinate as (real, imaginary).
-        ratio: Outer ellipse shape ratio (a-b)/(a+b).
-        scale: Derivative conversion factor 2/(a+b) for the normalized section.
-        n: Polynomial degree, at least one.
+        Returns:
+            Rows of selected polynomial values and scaled derivative real/imaginary pairs.
+        """
+        result = ModeData(wp.float64(0.0))
+        previous = wp.vec2d(wp.float64(2.0), wp.float64(0.0))
+        current = z
+        dprevious = wp.vec2d(wp.float64(0.0))
+        derivative = wp.vec2d(wp.float64(1.0), wp.float64(0.0))
+        for degree in range(1, 2 * pairs + 1):
+            if degree > 1:
+                following = complex_multiply(z, current) - ratio * previous
+                dfollowing = (
+                    current + complex_multiply(z, derivative) - ratio * dprevious
+                )
+                previous, current = current, following
+                dprevious, derivative = derivative, dfollowing
+            if (degree % 2 == 0) == torsion:
+                row = (degree - 1) // 2
+                result[row, 0] = current[0]
+                if torsion:
+                    result[row, 0] = current[1]
+                result[row, 1] = scale * derivative[0]
+                result[row, 2] = scale * derivative[1]
+        return result
 
-    Returns:
-        FP64 vector (Re(P), Im(P), Re(scale*dP/dz), Im(scale*dP/dz)).
-    """
-    p, d, dd, r, dr = _faber_data(z, ratio, n)
-    return wp.vec4d(p[0], p[1], scale * d[0], scale * d[1])
+    @wp.func_grad(polynomial)
+    def polynomial_grad(
+        z: wp.vec2d,
+        ratio: wp.float64,
+        scale: wp.float64,
+        torsion: bool,
+        adj_result: ModeData,
+    ):
+        """Accumulate exact coordinate/shape adjoints with one derivative recurrence.
 
+        Args:
+            z: Scaled complex coordinate.
+            ratio: Outer ellipticity.
+            scale: Coordinate derivative scale.
+            torsion: Forward degree-parity selector.
+            adj_result: Incoming adjoints of polynomial/derivative rows.
 
-@wp.func_grad(_faber)
-def _faber_grad(
-    z: wp.vec2d, ratio: wp.float64, scale: wp.float64, n: int, adj_value: wp.vec4d
-):
-    """Accumulate analytic adjoints of a Faber mode and its derivative.
+        Returns:
+            None. Accumulates adjoints into z, ratio and scale.
+        """
+        p0 = wp.vec2d(wp.float64(2.0), wp.float64(0.0))
+        p = z
+        d0 = wp.vec2d(wp.float64(0.0))
+        d = wp.vec2d(wp.float64(1.0), wp.float64(0.0))
+        dd0, dd = wp.vec2d(wp.float64(0.0)), wp.vec2d(wp.float64(0.0))
+        r0, r = wp.vec2d(wp.float64(0.0)), wp.vec2d(wp.float64(0.0))
+        dr0, dr = wp.vec2d(wp.float64(0.0)), wp.vec2d(wp.float64(0.0))
+        for degree in range(1, 2 * pairs + 1):
+            if degree > 1:
+                pn = complex_multiply(z, p) - ratio * p0
+                dn = p + complex_multiply(z, d) - ratio * d0
+                ddn = wp.float64(2.0) * d + complex_multiply(z, dd) - ratio * dd0
+                rn = complex_multiply(z, r) - ratio * r0 - p0
+                drn = r + complex_multiply(z, dr) - ratio * dr0 - d0
+                p0, p = p, pn
+                d0, d = d, dn
+                dd0, dd = dd, ddn
+                r0, r = r, rn
+                dr0, dr = dr, drn
+            if (degree % 2 == 0) == torsion:
+                row = (degree - 1) // 2
+                ap = wp.vec2d(adj_result[row, 0], wp.float64(0.0))
+                if torsion:
+                    ap = wp.vec2d(wp.float64(0.0), adj_result[row, 0])
+                ad = wp.vec2d(adj_result[row, 1], adj_result[row, 2])
+                wp.adjoint[z] += complex_derivative_pullback(
+                    d, ap
+                ) + scale * complex_derivative_pullback(dd, ad)
+                wp.adjoint[ratio] += wp.dot(ap, r) + scale * wp.dot(ad, dr)
+                wp.adjoint[scale] += wp.dot(ad, d)
 
-    Args:
-        z: Scaled complex coordinate used in the forward evaluation.
-        ratio: Outer ellipse shape ratio (a-b)/(a+b).
-        scale: Coordinate-derivative conversion factor.
-        n: Polynomial degree, treated as static.
-        adj_value: Incoming four-component adjoint of the polynomial and scaled
-            derivative.
+    @wp.func
+    def inverse(q: wp.vec2d, root: wp.vec2d, torsion: bool):
+        """Evaluate all inverse modes by successive multiplication by q squared.
 
-    Returns:
-        None. Accumulates derivatives into wp.adjoint for z, ratio, and scale.
-    """
-    p, d, dd, r, dr = _faber_data(z, ratio, n)
-    ap = wp.vec2d(adj_value[0], adj_value[1])
-    ad = wp.vec2d(adj_value[2], adj_value[3])
-    wp.adjoint[z] += wp.vec2d(
-        wp.dot(ap, d) + scale * wp.dot(ad, dd),
-        -ap[0] * d[1] + ap[1] * d[0] + scale * (-ad[0] * dd[1] + ad[1] * dd[0]),
-    )
-    wp.adjoint[ratio] += wp.dot(ap, r) + scale * wp.dot(ad, dr)
-    wp.adjoint[scale] += wp.dot(ad, d)
+        Args:
+            q: Inner-ellipse conformal coordinate.
+            root: Complex coordinate derivative denominator.
+            torsion: Select even degrees; otherwise select odd degrees.
 
-
-@wp.func
-def _ellipse_solve(g: _Matrix, rhs: _Vector):
-    """Solve the equilibrated symmetric positive-definite section system.
-
-    Args:
-        g: Symmetric positive-definite matrix of size 2 * ELLIPSE_MODE_PAIRS.
-        rhs: Right-hand-side vector of the same size.
-
-    Returns:
-        Solution of g*x = rhs in the original scaling. The custom adjoint differentiates
-        the linear system.
-    """
-    scale = _Vector(wp.float64(0.0))
-    lower = _Matrix(wp.float64(0.0))
-    for i in range(_SIZE):
-        scale[i] = wp.sqrt(g[i, i])
-    for i in range(_SIZE):
-        for j in range(i + 1):
-            value = g[i, j] / (scale[i] * scale[j])
-            for k in range(j):
-                value -= lower[i, k] * lower[j, k]
-            if i == j:
-                lower[i, j] = wp.sqrt(value)
-            else:
-                lower[i, j] = value / lower[j, j]
-    forward = _Vector(wp.float64(0.0))
-    for i in range(_SIZE):
-        value = rhs[i] / scale[i]
-        for k in range(i):
-            value -= lower[i, k] * forward[k]
-        forward[i] = value / lower[i, i]
-    result = _Vector(wp.float64(0.0))
-    for reverse in range(_SIZE):
-        i = _SIZE - 1 - reverse
-        value = forward[i]
-        for k in range(i + 1, _SIZE):
-            value -= lower[k, i] * result[k]
-        result[i] = value / lower[i, i]
-    for i in range(_SIZE):
-        result[i] = result[i] / scale[i]
-    return result
-
-
-@wp.func_grad(_ellipse_solve)
-def _ellipse_solve_grad(g: _Matrix, rhs: _Vector, adj_result: _Vector):
-    """Accumulate adjoints by differentiating the section linear system.
-
-    Args:
-        g: Symmetric positive-definite matrix from the forward solve.
-        rhs: Right-hand-side vector from the forward solve.
-        adj_result: Incoming adjoint of the solution vector.
-
-    Returns:
-        None. Accumulates derivatives into wp.adjoint[g] and wp.adjoint[rhs].
-    """
-    x = _ellipse_solve(g, rhs)
-    y = _ellipse_solve(g, adj_result)
-    wp.adjoint[rhs] += y
-    wp.adjoint[g] -= wp.outer(y, x)
-
-
-@wp.func
-def _ellipse_boundary_modes(
-    outer: wp.vec2d,
-    inner: wp.vec2d,
-    boundary: wp.vec2d,
-    orientation: wp.float64,
-    point: int,
-    torsion: bool,
-    inner_boundary: bool,
-):
-    """Evaluate a complete harmonic mode vector at one boundary node.
-
-    Args:
-        outer: Normalized outer semiaxes in transverse-axis order.
-        inner: Positive, strictly nested normalized cavity semiaxes.
-        boundary: Semiaxes of the boundary being integrated.
-        orientation: Material-outward normal sign: +1 outside or -1 at the cavity.
-        point: Quadrature-node index in the first quadrant.
-        torsion: Whether to use imaginary even torsion modes instead of real odd flexure
-            modes.
-        inner_boundary: Whether the node lies on the cavity contour, where the conformal
-            map is known directly.
-
-    Returns:
-        Tuple (x, y, nx, ny, h, dn). The first four entries are normalized transverse
-        coordinates and normal components multiplied by ds/dtheta. The vectors h and dn
-        contain mode values and normal derivatives multiplied by ds/dtheta.
-    """
-    scale = wp.float64(2.0) / (outer[0] + outer[1])
-    ratio = (outer[0] - outer[1]) / (outer[0] + outer[1])
-    focus2 = inner[0] * inner[0] - inner[1] * inner[1]
-    x, y = boundary[0] * _cosines[point], boundary[1] * _sines[point]
-    nx, ny = (
-        orientation * boundary[1] * _cosines[point],
-        orientation * boundary[0] * _sines[point],
-    )
-    z = wp.vec2d(x, y)
-    root = wp.vec2d(wp.float64(0.0))
-    q = wp.vec2d(wp.float64(0.0))
-    if inner_boundary:
-        root = wp.vec2d(inner[1] * _cosines[point], inner[0] * _sines[point])
-        q = wp.vec2d(_cosines[point], -_sines[point])
-    else:
-        w = wp.vec2d(wp.float64(1.0), wp.float64(0.0)) - complex_divide(
-            wp.vec2d(focus2, wp.float64(0.0)), complex_multiply(z, z)
-        )
-        sr = wp.sqrt((wp.length(w) + w[0]) / wp.float64(2.0))
-        root = complex_multiply(z, wp.vec2d(sr, w[1] / (wp.float64(2.0) * sr)))
-        q = complex_divide(wp.vec2d(inner[0] + inner[1], wp.float64(0.0)), z + root)
-    h = _Vector(wp.float64(0.0))
-    dn = _Vector(wp.float64(0.0))
-    for k in range(_PAIRS):
-        n = 2 * k + 1
+        Returns:
+            Rows of selected inverse values and derivative real/imaginary pairs.
+        """
+        result = ModeData(wp.float64(0.0))
+        step = complex_multiply(q, q)
+        value = q
         if torsion:
-            n = 2 * k + 2
-        poly = _faber(scale * z, ratio, scale, n)
-        inv = complex_power(q, n)
-        deriv = -wp.float64(n) * complex_divide(inv, root)
-        if torsion:
-            h[k] = poly[1]
-            dn[k] = poly[3] * nx + poly[2] * ny
-            h[k + _PAIRS] = inv[1]
-            dn[k + _PAIRS] = deriv[1] * nx + deriv[0] * ny
-        else:
-            h[k] = poly[0]
-            dn[k] = poly[2] * nx - poly[3] * ny
-            h[k + _PAIRS] = inv[0]
-            dn[k + _PAIRS] = deriv[0] * nx - deriv[1] * ny
-    return x, y, nx, ny, h, dn
-
-
-@wp.func
-def _ellipse_boundary_integrals(outer: wp.vec2d, inner: wp.vec2d, torsion: bool):
-    """Integrate the normalized elliptical section system over both boundaries.
-
-    Args:
-        outer: Normalized outer semiaxes in transverse-axis order.
-        inner: Positive, strictly nested normalized cavity semiaxes.
-        torsion: Select torsional warping when true or flexural warping when false.
-
-    Returns:
-        Tuple (g, rhs0, rhsnu, moment): the symmetric mode matrix, constant and
-            Poisson-dependent load vectors, and shear-moment vector. For torsion, only g
-            and rhs0 are used. Quadrature weights account for all four quadrants.
-    """
-    g = _Matrix(wp.float64(0.0))
-    rhs0 = _Vector(wp.float64(0.0))
-    rhsnu = _Vector(wp.float64(0.0))
-    moment = _Vector(wp.float64(0.0))
-    for side in range(2):
-        boundary = outer
-        orientation = wp.float64(1.0)
-        if side == 1:
-            boundary = inner
-            orientation = wp.float64(-1.0)
-        for point in range(_QUAD):
-            x, y, nx, ny, h, dn = _ellipse_boundary_modes(
-                outer, inner, boundary, orientation, point, torsion, side == 1
-            )
-            weight = _weights[point]
-            g += weight * wp.outer(h, dn)
+            value = step
+        for k in range(pairs):
+            degree = 2 * k + 1
             if torsion:
-                rhs0 += weight * (y * nx - x * ny) * h
-            else:
-                rhs0 += weight * x * x * nx * h
-                rhsnu += (
-                    weight * ((x * x - y * y) * nx / wp.float64(2.0) + x * y * ny) * h
+                degree += 1
+            derivative = -wp.float64(degree) * complex_divide(value, root)
+            result[k, 0] = value[0]
+            if torsion:
+                result[k, 0] = value[1]
+            result[k, 1] = derivative[0]
+            result[k, 2] = derivative[1]
+            value = complex_multiply(value, step)
+        return result
+
+    @wp.func_grad(inverse)
+    def inverse_grad(q: wp.vec2d, root: wp.vec2d, torsion: bool, adj_result: ModeData):
+        """Accumulate exact derivatives of the inverse-mode recurrence.
+
+        Args:
+            q: Forward conformal coordinate.
+            root: Forward derivative denominator.
+            torsion: Forward degree-parity selector.
+            adj_result: Incoming adjoints of mode/derivative rows.
+
+        Returns:
+            None. Accumulates adjoints into q and root.
+        """
+        step = complex_multiply(q, q)
+        previous = wp.vec2d(wp.float64(1.0), wp.float64(0.0))
+        if torsion:
+            previous = q
+        for k in range(pairs):
+            degree = 2 * k + 1
+            if torsion:
+                degree += 1
+            value = complex_multiply(previous, q)
+            dv = wp.float64(degree) * previous
+            dq = -wp.float64(degree) * complex_divide(dv, root)
+            dr = wp.float64(degree) * complex_divide(
+                value, complex_multiply(root, root)
+            )
+            av = wp.vec2d(adj_result[k, 0], wp.float64(0.0))
+            if torsion:
+                av = wp.vec2d(wp.float64(0.0), adj_result[k, 0])
+            ad = wp.vec2d(adj_result[k, 1], adj_result[k, 2])
+            wp.adjoint[q] += complex_derivative_pullback(
+                dv, av
+            ) + complex_derivative_pullback(dq, ad)
+            wp.adjoint[root] += complex_derivative_pullback(dr, ad)
+            previous = complex_multiply(previous, step)
+
+    @wp.func
+    def modes(outer: wp.vec2d, inner: wp.vec2d, side: int, point: int, torsion: bool):
+        """Evaluate trial functions and normal derivatives at one boundary node.
+
+        Args:
+            outer: Normalized outer semiaxes.
+            inner: Normalized cavity semiaxes.
+            side: Zero for the outer contour, one for the cavity.
+            point: Quadrature-node index.
+            torsion: Select the torsional trial space.
+
+        Returns:
+            Coordinates, weighted normal components, trial values and normal derivatives.
+        """
+        boundary, orientation = outer, wp.float64(1.0)
+        if side == 1:
+            boundary, orientation = inner, wp.float64(-1.0)
+        x, y = boundary[0] * cosines[point], boundary[1] * sines[point]
+        nx, ny = (
+            orientation * boundary[1] * cosines[point],
+            orientation * boundary[0] * sines[point],
+        )
+        z = wp.vec2d(x, y)
+        scale = wp.float64(2.0) / (outer[0] + outer[1])
+        ratio = (outer[0] - outer[1]) / (outer[0] + outer[1])
+        root, q = wp.vec2d(wp.float64(0.0)), wp.vec2d(wp.float64(0.0))
+        if side == 1:
+            root = wp.vec2d(inner[1] * cosines[point], inner[0] * sines[point])
+            q = wp.vec2d(cosines[point], -sines[point])
+        else:
+            focus = inner[0] * inner[0] - inner[1] * inner[1]
+            w = wp.vec2d(wp.float64(1.0), wp.float64(0.0)) - complex_divide(
+                wp.vec2d(focus, wp.float64(0.0)), complex_multiply(z, z)
+            )
+            sr = wp.sqrt((wp.length(w) + w[0]) / wp.float64(2.0))
+            root = complex_multiply(z, wp.vec2d(sr, w[1] / (wp.float64(2.0) * sr)))
+            q = complex_divide(wp.vec2d(inner[0] + inner[1], wp.float64(0.0)), z + root)
+        poly, inv = (
+            polynomial(scale * z, ratio, scale, torsion),
+            inverse(q, root, torsion),
+        )
+        h, dn = RawVector(wp.float64(0.0)), RawVector(wp.float64(0.0))
+        for k in range(pairs):
+            hp, hi = poly[k, 0], inv[k, 0]
+            dp, di = poly[k, 1] * nx - poly[k, 2] * ny, inv[k, 1] * nx - inv[k, 2] * ny
+            if torsion:
+                dp, di = (
+                    poly[k, 2] * nx + poly[k, 1] * ny,
+                    inv[k, 2] * nx + inv[k, 1] * ny,
                 )
-                moment += weight * (
-                    x * x * nx / wp.float64(2.0) * h - x * x * x / wp.float64(6.0) * dn
-                )
-    return (g + wp.transpose(g)) / wp.float64(2.0), rhs0, rhsnu, moment
+            h[k] = hp
+            h[k + pairs] = hi
+            dn[k] = dp
+            dn[k + pairs] = di
+        if wp.static(bases is not None):
+            if torsion:
+                return x, y, nx, ny, torsion_project(h), torsion_project(dn)
+            return x, y, nx, ny, shear_project(h), shear_project(dn)
+        else:
+            return x, y, nx, ny, h, dn
+
+    @wp.func
+    def solve(g: Matrix, rhs: Vector):
+        """Solve the equilibrated positive-definite reduced section system.
+
+        Args:
+            g: Symmetric section energy matrix.
+            rhs: Section forcing vector.
+
+        Returns:
+            Coefficients in the original trial-space scaling.
+        """
+        diagonal, lower = Vector(wp.float64(0.0)), Matrix(wp.float64(0.0))
+        for i in range(size):
+            diagonal[i] = wp.sqrt(g[i, i])
+        for i in range(size):
+            for j in range(i + 1):
+                value = g[i, j] / (diagonal[i] * diagonal[j])
+                for k in range(j):
+                    value -= lower[i, k] * lower[j, k]
+                if i == j:
+                    lower[i, j] = wp.sqrt(value)
+                else:
+                    lower[i, j] = value / lower[j, j]
+        forward, result = Vector(wp.float64(0.0)), Vector(wp.float64(0.0))
+        for i in range(size):
+            value = rhs[i] / diagonal[i]
+            for k in range(i):
+                value -= lower[i, k] * forward[k]
+            forward[i] = value / lower[i, i]
+        for reverse in range(size):
+            i = size - 1 - reverse
+            value = forward[i]
+            for k in range(i + 1, size):
+                value -= lower[k, i] * result[k]
+            result[i] = value / lower[i, i]
+        for i in range(size):
+            result[i] = result[i] / diagonal[i]
+        return result
+
+    @wp.func_grad(solve)
+    def solve_grad(g: Matrix, rhs: Vector, adj_result: Vector):
+        """Differentiate the reduced linear system implicitly.
+
+        Args:
+            g: Forward energy matrix.
+            rhs: Forward forcing vector.
+            adj_result: Incoming coefficient adjoints.
+
+        Returns:
+            None. Accumulates matrix and forcing adjoints.
+        """
+        x, y = solve(g, rhs), solve(g, adj_result)
+        wp.adjoint[rhs] += y
+        wp.adjoint[g] -= wp.outer(y, x)
+
+    @wp.func
+    def assemble(outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64, torsion: bool):
+        """Assemble the boundary integrals for one shear or torsion problem.
+
+        Args:
+            outer: Normalized outer semiaxes.
+            inner: Normalized cavity semiaxes.
+            nu: Poisson ratio for shear; unused for torsion.
+            torsion: Select torsional energy instead of the shear warping moment.
+
+        Returns:
+            Symmetric energy matrix, load vector, and shear moment vector.
+        """
+        g = Matrix(wp.float64(0.0))
+        rhs, moment = Vector(wp.float64(0.0)), Vector(wp.float64(0.0))
+        for side in range(2):
+            for point in range(quadrature):
+                x, y, nx, ny, h, dn = modes(outer, inner, side, point, torsion)
+                weight = weights[point]
+                g += weight * wp.outer(h, dn)
+                if torsion:
+                    rhs += weight * (y * nx - x * ny) * h
+                else:
+                    rhs += (
+                        weight
+                        * (
+                            x * x * nx
+                            + nu * ((x * x - y * y) * nx / wp.float64(2.0) + x * y * ny)
+                        )
+                        * h
+                    )
+                    moment += weight * (
+                        x * x * nx / wp.float64(2.0) * h
+                        - x * x * x / wp.float64(6.0) * dn
+                    )
+        return (g + wp.transpose(g)) / wp.float64(2.0), rhs, moment
+
+    @wp.func
+    def integral(outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64, torsion: bool):
+        """Solve the assembled problem in a separate call for Warp loop replay.
+
+        Args:
+            outer: Normalized outer semiaxes.
+            inner: Normalized cavity semiaxes.
+            nu: Poisson ratio for shear.
+            torsion: Select torsional energy instead of the shear moment.
+
+        Returns:
+            Normalized warping energy or moment.
+        """
+        g, rhs, moment = assemble(outer, inner, nu, torsion)
+        coefficients = solve(g, rhs)
+        value = wp.dot(rhs, coefficients)
+        if not torsion:
+            value = wp.dot(moment, coefficients) - _PI / wp.float64(24.0) * (
+                wp.pow(outer[0], wp.float64(5.0)) * outer[1]
+                - wp.pow(inner[0], wp.float64(5.0)) * inner[1]
+            )
+        return value
+
+    return integral
+
+
+_fast_ellipse_integral = _ellipse_warping_function(
+    ellipse_reduction.FAST_MODE_PAIRS,
+    ellipse_reduction.FAST_QUADRATURE,
+    None,
+)
+_reduced_ellipse_integral = _ellipse_warping_function(
+    ellipse_reduction.MODE_PAIRS,
+    ellipse_reduction.QUADRATURE,
+    (ellipse_reduction.SHEAR_BASIS, ellipse_reduction.TORSION_BASIS),
+)
+
+
+@wp.func
+def _ellipse_ramp(x: wp.float64):
+    """Return a cubic transition with flat endpoint derivatives.
+
+    Args:
+        x: Unclamped interpolation coordinate.
+
+    Returns:
+        Smooth transition from zero to one on [0, 1].
+    """
+    y = wp.clamp(x, wp.float64(0.0), wp.float64(1.0))
+    return y * y * (wp.float64(3.0) - wp.float64(2.0) * y)
+
+
+@wp.func
+def _ellipse_fast_weight(outer: wp.vec2d, inner: wp.vec2d):
+    """Select the small space for nearly uniform thin elliptical walls.
+
+    Args:
+        outer: Outer semiaxes in consistent length units.
+        inner: Nested cavity semiaxes in the same axis order.
+
+    Returns:
+        Smooth weight in [0, 1] with flat endpoint derivatives.
+    """
+    aspect = wp.max(outer[0] / outer[1], outer[1] / outer[0])
+    cavity_aspect = wp.max(inner[0] / inner[1], inner[1] / inner[0])
+    alpha, beta = inner[0] / outer[0], inner[1] / outer[1]
+    contrast = (alpha - beta) / (wp.float64(2.0) - alpha - beta)
+    ellipticity = (outer[0] - outer[1]) / (outer[0] + outer[1])
+    mismatch = wp.abs(contrast - ellipticity)
+    weight = (
+        _ellipse_ramp((wp.float64(2.0) - aspect) / wp.float64(0.2))
+        * _ellipse_ramp((wp.float64(2.0) - cavity_aspect) / wp.float64(0.2))
+        * _ellipse_ramp((alpha - wp.float64(0.85)) / wp.float64(0.05))
+        * _ellipse_ramp((beta - wp.float64(0.85)) / wp.float64(0.05))
+        * _ellipse_ramp((wp.float64(0.05) - mismatch) / wp.float64(0.025))
+    )
+    return weight
 
 
 @wp.func
@@ -340,7 +479,9 @@ def solid_ellipse_shear_factor(a: wp.float64, b: wp.float64, nu: wp.float64):
 
 
 @wp.func
-def hollow_ellipse_shear_area(outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64):
+def _harmonic_ellipse_shear_area(
+    outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64, fast: bool
+):
     """Compute one Cowper effective shear area for a hollow ellipse.
 
     Args:
@@ -348,16 +489,18 @@ def hollow_ellipse_shear_area(outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64):
         inner: Positive, strictly nested cavity semiaxes in the same order, in metres.
         nu: Elastic Poisson ratio.
 
+        fast: Select the small trial space instead of the general reduced space.
+
     Returns:
         Effective shear area in square metres for the first transverse axis.
     """
     length = wp.sqrt(outer[0] * outer[1])
     o, i = outer / length, inner / length
-    g, r0, rnu, m = _ellipse_boundary_integrals(o, i, False)
-    c = _ellipse_solve(g, r0 + nu * rnu)
-    fw = wp.dot(m, c) - _PI / wp.float64(24.0) * (
-        wp.pow(o[0], wp.float64(5.0)) * o[1] - wp.pow(i[0], wp.float64(5.0)) * i[1]
-    )
+    fw = wp.float64(0.0)
+    if fast:
+        fw = _fast_ellipse_integral(o, i, nu, False)
+    else:
+        fw = _reduced_ellipse_integral(o, i, nu, False)
     area = _PI * (o[0] * o[1] - i[0] * i[1])
     ix = _PI / wp.float64(4.0) * (o[0] * o[0] * o[0] * o[1] - i[0] * i[0] * i[0] * i[1])
     iy = _PI / wp.float64(4.0) * (o[1] * o[1] * o[1] * o[0] - i[1] * i[1] * i[1] * i[0])
@@ -372,26 +515,31 @@ def hollow_ellipse_shear_area(outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64):
 
 
 @wp.func
-def hollow_ellipse_torsion(outer: wp.vec2d, inner: wp.vec2d):
+def _harmonic_ellipse_torsion(outer: wp.vec2d, inner: wp.vec2d, fast: bool):
     """Compute Saint-Venant torsion for a hollow ellipse.
 
     Args:
         outer: Outer semiaxes along material y/z, in metres.
         inner: Positive, strictly nested cavity semiaxes in the same order, in metres.
 
+        fast: Select the small trial space instead of the general reduced space.
+
     Returns:
         Scalar torsion constant in metres to the fourth power.
     """
     length = wp.sqrt(outer[0] * outer[1])
     o, i = outer / length, inner / length
-    g, r0, rnu, m = _ellipse_boundary_integrals(o, i, True)
-    c = _ellipse_solve(g, r0)
+    correction = wp.float64(0.0)
+    if fast:
+        correction = _fast_ellipse_integral(o, i, wp.float64(0.0), True)
+    else:
+        correction = _reduced_ellipse_integral(o, i, wp.float64(0.0), True)
     polar = (
         _PI
         / wp.float64(4.0)
         * (o[0] * o[1] * wp.dot(o, o) - i[0] * i[1] * wp.dot(i, i))
     )
-    return length * length * length * length * (polar - wp.dot(r0, c))
+    return length * length * length * length * (polar - correction)
 
 
 @wp.func
@@ -429,6 +577,85 @@ def _section_properties(geometry: int, outer: wp.vec2d, inner: wp.vec2d) -> wp.v
         iy = pi * (a * (b * b * b) - c * (d * d * d)) / wp.float64(4.0)
         iz = pi * ((a * a * a) * b - (c * c * c) * d) / wp.float64(4.0)
     return wp.vec4d(iy + iz, iy, iz, area)
+
+
+@wp.func
+def _harmonic_ellipse_properties(
+    outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64, fast: bool
+):
+    """Return shear areas and torsion from one harmonic trial space.
+
+    Args:
+        outer: Outer ellipse semiaxes in consistent length units.
+        inner: Nested cavity semiaxes in the same axis order and units.
+        nu: Poisson ratio for the Cowper shear reduction.
+        fast: Select the small harmonic trial space.
+
+    Returns:
+        Vector of two shear areas [length squared] and torsion [length to the fourth power].
+    """
+    return wp.vec3d(
+        _harmonic_ellipse_shear_area(outer, inner, nu, fast),
+        _harmonic_ellipse_shear_area(
+            wp.vec2d(outer[1], outer[0]), wp.vec2d(inner[1], inner[0]), nu, fast
+        ),
+        _harmonic_ellipse_torsion(outer, inner, fast),
+    )
+
+
+@wp.func
+def _blend_ellipse(a: wp.vec3d, b: wp.vec3d, weight: wp.float64):
+    """Blend reciprocal shear areas and torsional stiffness linearly.
+
+    Args:
+        a: First factor or property vector.
+        b: Second factor or property vector.
+        weight: Interpolation weight for the first property vector.
+
+    Returns:
+        Interpolated shear areas and torsion in the same units as the inputs.
+    """
+    other = wp.float64(1.0) - weight
+    return wp.vec3d(
+        wp.float64(1.0) / (weight / a[0] + other / b[0]),
+        wp.float64(1.0) / (weight / a[1] + other / b[1]),
+        weight * a[2] + other * b[2],
+    )
+
+
+@wp.func
+def hollow_ellipse_properties(outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64):
+    """Evaluate all three hollow-ellipse stiffness properties together.
+
+    Args:
+        outer: Outer ellipse semiaxes in consistent length units.
+        inner: Nested cavity semiaxes in the same axis order and units.
+        nu: Poisson ratio for the Cowper shear reduction.
+
+    Returns:
+        Vector of two effective shear areas and the torsion constant.
+    """
+    fast = _ellipse_fast_weight(outer, inner)
+    if fast == wp.float64(1.0):
+        return _harmonic_ellipse_properties(outer, inner, nu, True)
+    weight = ellipse_surrogate.weight(outer, inner)
+    general = wp.vec3d(wp.float64(0.0))
+    if weight > wp.float64(0.0):
+        v = ellipse_surrogate.values(outer, inner, nu)
+        scale = outer[0] * outer[1]
+        area = _PI * (scale - inner[0] * inner[1])
+        general = wp.vec3d(area * v[0], area * v[1], scale * scale * v[2])
+    if weight < wp.float64(1.0):
+        full = _harmonic_ellipse_properties(outer, inner, nu, False)
+        if weight == wp.float64(0.0):
+            general = full
+        else:
+            general = _blend_ellipse(general, full, weight)
+    if fast > wp.float64(0.0):
+        return _blend_ellipse(
+            _harmonic_ellipse_properties(outer, inner, nu, True), general, fast
+        )
+    return general
 
 
 @wp.func
@@ -532,8 +759,7 @@ def rod_section_values(
         )
     elif saint_venant and geometry_id == 2:
         torsion = wp.float64(4.0) * iy * iz / (iy + iz)
-        if hollow:
-            torsion = hollow_ellipse_torsion(outer, cavity)
+
     sy, sz = area, area
     if effective and geometry_id == 0:
         ratio2 = (cavity[0] / outer[0]) * (cavity[0] / outer[0])
@@ -555,10 +781,8 @@ def rod_section_values(
         sy = area * solid_ellipse_shear_factor(outer[0], outer[1], nu)
         sz = area * solid_ellipse_shear_factor(outer[1], outer[0], nu)
         if hollow:
-            sy = hollow_ellipse_shear_area(outer, cavity, nu)
-            sz = hollow_ellipse_shear_area(
-                wp.vec2d(outer[1], outer[0]), wp.vec2d(cavity[1], cavity[0]), nu
-            )
+            elastic = hollow_ellipse_properties(outer, cavity, nu)
+            sy, sz, torsion = elastic[0], elastic[1], elastic[2]
     zero = wp.float64(0.0)
     inertia = Vec6d(polar, iy, iz, area, area, area)
     young = Vec6d(zero, iy, iz, area, zero, zero)

@@ -31,6 +31,10 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
+- Accelerated hollow-ellipse section preparation in JAX and Warp with fixed
+  polynomial coefficients, smaller harmonic solves, and shared coefficient
+  storage ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
+
 - Fixed-basis JAX GPU forward dynamics is 7.1× faster than the PR base for
   32 segments; sigmoid forward dynamics takes about 3% longer than fixed Legendre
   at that size (FP64, 9 Gauss points, RTX 5090). See [PR #280](https://github.com/phi-lab-research/soromox/pull/280)

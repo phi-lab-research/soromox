@@ -247,10 +247,18 @@ and Poisson ratio, recover the circular model, and approach the solid result
 when both cavity axes shrink to zero. These choices differ from uniform shear,
 so opting in also changes solid-link stiffness. Circular torsion is exact at
 every wall thickness. Marshall approaches Bredt for thin walls. At the solid-square
-limit, its extension is about 3.74% above the exact solution. The elliptical harmonic solve
-has finite resolution, with reduced accuracy for highly eccentric, nearly
-touching cavities. Saint-Venant torsion assumes free warping and stable
-cross-sectional walls. See the
+limit, its extension is about 3.74% above the exact solution.
+
+The elliptical model approximates harmonic section solutions. Runtime evaluation
+uses fixed Chebyshev coefficients for outer aspect ratios up to 5 and independent
+cavity fractions from 0.01 to 0.99, and a four-mode solve for nearly uniform thin
+walls. Smooth transitions connect these to a 16-coordinate harmonic solve
+outside the interpolation domain. Analytical corrections preserve circular
+shear and homothetic torsion; vanishing cavities recover the solid formulas.
+The coefficient generators are in `tools/generate_ellipse_*.py`. The harmonic
+reference itself has finite resolution, with reduced accuracy for highly
+eccentric, nearly touching cavities. Saint-Venant torsion assumes free warping
+and stable cross-sectional walls. See the
 [transverse-shear][soromox.systems.components.TransverseShearRodModel] and
 [torsion][soromox.systems.components.TorsionRodModel]
 API references below for formulas, limits, and publications.
