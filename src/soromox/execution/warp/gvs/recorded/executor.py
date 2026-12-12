@@ -353,7 +353,7 @@ class DifferentiableGVSDynamicsBatch:
             physical = (
                 defaults
                 if p is None
-                else tuple(getattr(p, name) for name in self.parameter_names)
+                else tuple(p.binding(name) for name in self.parameter_names)
             )
             inputs.extend((qi, vi, *physical))
         descriptors, outputs = self.layout.bind(inputs)
@@ -579,7 +579,7 @@ class DifferentiableGVSThreadlikeBatch:
             physical = (
                 defaults
                 if p is None
-                else tuple(getattr(p, name) for name in self.parameter_names)
+                else tuple(p.binding(name) for name in self.parameter_names)
             )
             inputs.extend((qi, ui, *physical))
         descriptors, outputs = self.layout.bind(inputs)

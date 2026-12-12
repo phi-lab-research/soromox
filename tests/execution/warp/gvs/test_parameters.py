@@ -438,7 +438,12 @@ def test_prepared_views_are_lazy_and_retained(validation_parameters):
     with wp.Tape() as tape:
         first = parameter.prepare()
         assert "weighted_masses" not in first.__dict__
+        retained = first.binding("weighted_masses")
+        assert first.binding("weighted_masses") is retained
+        assert "weighted_masses" not in first.__dict__
         masses = first.weighted_masses
+        assert retained.array().ptr == masses.ptr
+        assert first.binding("weighted_masses") is masses
         assert first.weighted_masses is masses
         assert "link_basis" not in first.__dict__
         second = parameter.prepare()
@@ -454,3 +459,53 @@ def test_prepared_views_are_lazy_and_retained(validation_parameters):
         np.testing.assert_array_equal(value.grad.numpy(), 0.0)
     # Accessing a previously unused output remains valid after reset and a newer recording.
     assert_allclose(first.link_basis.numpy(), second.link_basis.numpy())
+
+
+def test_packed_preparation_falls_back_for_replaced_leaves(validation_parameters):
+    """Preserve shared physical gradients when a leaf or its adjoint is replaced.
+
+    Args:
+        validation_parameters: Heterogeneous physical objects with packed native leaves.
+
+    Returns:
+        None. Checks packed/general layout parity, shared accumulation and fresh reset.
+    """
+    first, second = validation_parameters
+    batch = GVSDesignParametersBatch([first, None, second, first])
+    original = first.density
+    gradient = original.grad
+    expected = None
+    try:
+        for mode in ("packed", "gradient", "leaf", "restored"):
+            if mode == "gradient":
+                original.grad = wp.zeros_like(original, requires_grad=False)
+            elif mode == "leaf":
+                first.density = wp.clone(original, requires_grad=True)
+            elif mode == "restored":
+                first.density = original
+                original.grad = gradient
+            with wp.Tape() as tape:
+                prepared = batch.prepare()
+            assert prepared[0] is prepared[3] and prepared[1] is None
+            seeds = {
+                p.weighted_masses: wp.ones_like(p.weighted_masses, requires_grad=False)
+                for p in (prepared[0], prepared[2])
+            }
+            tape.backward(grads=seeds)
+            actual = [
+                getattr(p, name).grad.numpy().copy()
+                for p in (first, second)
+                for name in p.parameter_names[:6]
+            ]
+            if expected is None:
+                expected = actual
+            else:
+                for left, right in zip(actual, expected, strict=True):
+                    assert_allclose(left, right, rtol=1e-12, atol=1e-14)
+            tape.reset()
+            for p in (first, second):
+                for name in p.parameter_names[:6]:
+                    np.testing.assert_array_equal(getattr(p, name).grad.numpy(), 0.0)
+    finally:
+        first.density = original
+        original.grad = gradient

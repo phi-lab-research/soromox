@@ -489,3 +489,75 @@ def test_replaced_view_gradient_is_reset(compiled):
     np.testing.assert_array_equal(source.grad.numpy(), 0.0)
     tape.reset()
     np.testing.assert_array_equal(view.grad.numpy(), 0.0)
+
+
+def test_retained_references_preserve_captured_adjoint():
+    """Bind retained operands after their owner's adjoint has been replaced.
+
+    Returns:
+        None. Checks input aliases, independent adjoint lifetimes and Tape reset.
+    """
+    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    owner = wp.array(
+        [2.0, 3.0, 4.0], dtype=wp.float64, device=device, requires_grad=True
+    )
+    views = RecordedViews([1], [(2,)], device=device)
+    reference = views.reference(owner, 0)
+    previous_gradient = owner.grad
+    owner.grad = wp.zeros_like(owner, requires_grad=False)
+    arena = RecordedArena(2, device=device)
+    frame = _NestedData()
+    frame.x = reference.array()
+    frame.terms.x = frame.x
+    frame.terms.scale = wp.array([3.0], dtype=wp.float64, device=device)
+    frame.y = frame.terms.y = arena.empty((2,))
+    layout = RecordedLayout([frame], [frame.x], arena, ("y", "x"))
+    with wp.Tape() as tape:
+        descriptors, outputs = layout.bind([reference])
+        RecordedWork([2], device=device).launch(_nested_kernel, descriptors)
+    output, alias = outputs[0]
+    assert isinstance(alias, wp.array)
+    assert alias.grad.ptr == previous_gradient.ptr + 8
+    tape.backward(grads={output: wp.ones_like(output, requires_grad=False)})
+    np.testing.assert_array_equal(previous_gradient.numpy(), [0.0, 18.0, 24.0])
+    np.testing.assert_array_equal(owner.grad.numpy(), 0.0)
+    tape.reset()
+    np.testing.assert_array_equal(previous_gradient.numpy(), 0.0)
+
+
+@pytest.mark.parametrize("gradients", [False, True])
+def test_layout_binds_input_owner_subviews(gradients):
+    """Patch heterogeneous overlapping input views relative to a shared owner.
+
+    Args:
+        gradients: Whether the runtime owner has an adjoint allocation.
+
+    Returns:
+        None. Checks nonzero offsets, native gradients and null adjoint pointers.
+    """
+    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    arena = RecordedArena(5, device=device)
+    placeholder = wp.empty(4, dtype=wp.float64, device=device)
+    frames = []
+    for view in (placeholder[1:3], placeholder[1:]):
+        frame = _Data()
+        frame.x = view
+        frame.y = arena.empty(view.shape)
+        frame.scale = wp.array([3.0], dtype=wp.float64, device=device)
+        frames.append(frame)
+    layout = RecordedLayout(frames, [placeholder], arena, ("y",))
+    owner = wp.array(
+        [2.0, 3.0, 4.0, 5.0], dtype=wp.float64, device=device, requires_grad=gradients
+    )
+    with wp.Tape() as tape:
+        descriptors, outputs = layout.bind([owner])
+        RecordedWork([2, 3], device=device).launch(_kernel, descriptors)
+    np.testing.assert_array_equal(outputs[0][0].numpy(), [27.0, 48.0])
+    np.testing.assert_array_equal(outputs[1][0].numpy(), [27.0, 48.0, 75.0])
+    tape.backward(
+        grads={row[0]: wp.ones_like(row[0], requires_grad=False) for row in outputs}
+    )
+    if gradients:
+        np.testing.assert_array_equal(owner.grad.numpy(), [0.0, 36.0, 48.0, 30.0])
+        tape.reset()
+        np.testing.assert_array_equal(owner.grad.numpy(), 0.0)
