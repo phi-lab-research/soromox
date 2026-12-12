@@ -243,10 +243,15 @@ def test_full_inertia_inputs():
         material_damping=0.02,
         device=os.environ.get("GVS_AUTODIFF_DEVICE", "cpu"),
     )
+    batch = GVSDesignParametersBatch([parameters])
     with wp.Tape() as tape:
-        prepared = parameters.prepare()
+        retained, forward = batch.prepare_and_refresh()
+        prepared = retained[0]
     expected = np.asarray(model.weighted_inertias).reshape(-1, 36)
     assert_allclose(prepared.weighted_masses.numpy(), expected, rtol=1e-12, atol=1e-14)
+    assert_allclose(
+        forward[0].weighted_masses.numpy(), expected, rtol=1e-12, atol=1e-14
+    )
     seed = np.random.default_rng(74).normal(size=expected.shape)
     tape.backward(
         grads={
@@ -511,3 +516,71 @@ def test_packed_preparation_falls_back_for_replaced_leaves(validation_parameters
     finally:
         first.density = original
         original.grad = gradient
+
+
+def test_combined_preparation_retains_tapes_and_forward_addresses(
+    validation_parameters,
+):
+    """Publish recorded physical values without overwriting prior Tape intermediates.
+
+    Args:
+        validation_parameters: Independent heterogeneous physical objects.
+
+    Returns:
+        None. Checks shared/None entries, repeated recordings, replaced leaves,
+        stable forward storage and restoration of the active Tape after validation failure.
+    """
+    first, second = validation_parameters
+    batch = GVSDesignParametersBatch([None, first, second, first])
+    forward = batch.refresh()
+    addresses = {name: value.ptr for name, value in forward[1].as_operands().items()}
+    with wp.Tape() as tape:
+        retained, updated = batch.prepare_and_refresh()
+    assert retained[0] is None and retained[1] is retained[3]
+    assert updated is forward
+    snapshot = retained[1].weighted_masses.numpy().copy()
+    with wp.Tape() as other:
+        later, _ = batch.prepare_and_refresh()
+    assert retained[1].weighted_masses.ptr != later[1].weighted_masses.ptr
+    np.testing.assert_array_equal(retained[1].weighted_masses.numpy(), snapshot)
+    for bundle, recording in ((retained[1], tape), (later[1], other)):
+        recording.backward(
+            grads={
+                bundle.weighted_masses: wp.ones_like(
+                    bundle.weighted_masses, requires_grad=False
+                )
+            }
+        )
+        assert np.any(first.density.grad.numpy())
+        recording.reset()
+        np.testing.assert_array_equal(first.density.grad.numpy(), 0.0)
+    original = first.density
+    try:
+        first.density = wp.array(
+            1.05 * original.numpy(),
+            dtype=wp.float64,
+            device=first.device,
+            requires_grad=True,
+        )
+        with wp.Tape() as tape:
+            retained, updated = batch.prepare_and_refresh()
+        assert {
+            name: value.ptr for name, value in updated[1].as_operands().items()
+        } == addresses
+        for i in (1, 2):
+            for name, value in retained[i].as_operands().items():
+                assert_allclose(
+                    value.numpy(),
+                    getattr(updated[i], name).numpy(),
+                    rtol=1e-12,
+                    atol=1e-14,
+                )
+        tape.reset()
+        first.density.fill_(float("nan"))
+        with wp.Tape() as failed:
+            with pytest.raises(ValueError, match="density must be finite"):
+                batch.prepare_and_refresh()
+            assert wp._src.context.runtime.tape is failed
+    finally:
+        first.density = original
+    assert GVSDesignParametersBatch([None]).prepare_and_refresh() == ([None], [None])

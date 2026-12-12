@@ -570,3 +570,154 @@ def test_layout_binds_input_owner_subviews(gradients):
         np.testing.assert_array_equal(owner.grad.numpy(), [0.0, 36.0, 48.0, 30.0])
         tape.reset()
         np.testing.assert_array_equal(owner.grad.numpy(), 0.0)
+
+
+def test_grouped_native_gradients_reset_and_replacement():
+    """Reset heterogeneous native adjoints together without moving their storage.
+
+    Returns:
+        None. Checks repeated backward/zero/reset, overlapping-group rejection,
+        replacement adjoints and preservation of an older gradient allocation.
+    """
+    from soromox.execution.warp.common.recorded import RecordedGradientGroup
+
+    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    roots = [
+        wp.array(
+            np.arange(n, dtype=float) + 1,
+            dtype=wp.float64,
+            device=device,
+            requires_grad=True,
+        )
+        for n in (0, 2, 37, 263)
+    ]
+    addresses = [value.grad.ptr for value in roots]
+    group = RecordedGradientGroup(roots)
+    arena = RecordedArena(sum(value.size for value in roots), device=device)
+    frames = []
+    for root in roots:
+        frame = _Data()
+        frame.x = root
+        frame.y = arena.empty(root.shape)
+        frame.scale = wp.array([3.0], dtype=wp.float64, device=device)
+        frames.append(frame)
+    layout = RecordedLayout(frames, roots, arena, ("y",))
+    work = RecordedWork([root.size for root in roots], device=device)
+    with wp.Tape() as tape:
+        group.register()
+        descriptors, outputs = layout.bind(roots)
+        work.launch(_kernel, descriptors)
+    assert [value.grad.ptr for value in roots] == addresses
+    assert group.values in tape.gradients
+    seeds = {row[0]: wp.ones_like(row[0], requires_grad=False) for row in outputs}
+    for _ in range(2):
+        tape.backward(grads=seeds)
+        for root in roots:
+            np.testing.assert_array_equal(root.grad.numpy(), 6 * root.numpy())
+        tape.zero()
+        for root in roots:
+            np.testing.assert_array_equal(root.grad.numpy(), 0.0)
+    tape.reset()
+    previous = roots[1].grad
+    previous.fill_(7.0)
+    roots[1].grad = wp.zeros_like(roots[1], requires_grad=False)
+    with pytest.raises(ValueError, match="replacing"):
+        group.register()
+    replacement = RecordedGradientGroup(roots)
+    with wp.Tape() as other:
+        replacement.register()
+        descriptors, outputs = layout.bind(roots)
+        work.launch(_kernel, descriptors)
+    other.backward(
+        grads={row[0]: wp.ones_like(row[0], requires_grad=False) for row in outputs}
+    )
+    other.reset()
+    np.testing.assert_array_equal(previous.numpy(), 7.0)
+    for root in roots:
+        np.testing.assert_array_equal(root.grad.numpy(), 0.0)
+    overlap = roots[2][:2]
+    with pytest.raises(ValueError, match="overlap"):
+        RecordedGradientGroup([roots[2], overlap])
+
+
+def test_grouped_native_gradients_cuda_replay():
+    """Replay native derivatives and grouped clearing with fixed CUDA addresses.
+
+    Returns:
+        None. Checks changed inputs and repeated replay; skips on CPU.
+    """
+    from soromox.execution.warp.common.recorded import RecordedGradientGroup
+
+    device = wp.get_device(os.environ.get("GVS_AUTODIFF_DEVICE", "cpu"))
+    if not device.is_cuda:
+        pytest.skip("Grouped gradient CUDA replay")
+    roots = [
+        wp.full(n, 2.0, dtype=wp.float64, device=device, requires_grad=True)
+        for n in (3, 129, 257)
+    ]
+    group = RecordedGradientGroup(roots)
+    arena = RecordedArena(sum(root.size for root in roots), device=device)
+    frames = []
+    for root in roots:
+        frame = _Data()
+        frame.x, frame.y = root, arena.empty(root.shape)
+        frame.scale = wp.array([3.0], dtype=wp.float64, device=device)
+        frames.append(frame)
+    layout = RecordedLayout(frames, roots, arena, ("y",))
+    with wp.Tape() as tape:
+        group.register()
+        descriptors, outputs = layout.bind(roots)
+        RecordedWork([root.size for root in roots], device=device).launch(
+            _kernel, descriptors
+        )
+    graph = RecordedGraph(
+        tape,
+        grads={row[0]: wp.ones_like(row[0], requires_grad=False) for row in outputs},
+    )
+    tape.reset()
+    for value in (4.0, 7.0):
+        for root in roots:
+            root.fill_(value)
+        graph.launch()
+        for root in roots:
+            np.testing.assert_array_equal(root.grad.numpy(), 6 * value)
+
+
+def test_grouped_gradients_with_native_kernels_and_independent_tapes():
+    """Keep overlapping groups local to each recording and native array ownership.
+
+    Returns:
+        None. Checks native kernel accumulation, independent reset scopes, and reset
+        of an older recording after a primal receives a replacement gradient buffer.
+    """
+    from soromox.execution.warp.common.recorded import RecordedGradientGroup
+
+    device = os.environ.get("GVS_AUTODIFF_DEVICE", "cpu")
+    roots = [
+        wp.full(257, float(i + 1), dtype=wp.float64, device=device, requires_grad=True)
+        for i in range(3)
+    ]
+    losses = [
+        wp.zeros(1, dtype=wp.float64, device=device, requires_grad=True)
+        for _ in range(2)
+    ]
+    groups = [RecordedGradientGroup(roots[:2]), RecordedGradientGroup(roots[1:])]
+    tapes = [wp.Tape(), wp.Tape()]
+    for i, (group, tape, loss) in enumerate(zip(groups, tapes, losses, strict=True)):
+        with tape:
+            group.register()
+            for root in roots[i : i + 2]:
+                wp.launch(_squared_loss, root.size, [root, loss], device=device)
+        tape.backward(loss)
+    np.testing.assert_array_equal(roots[0].grad.numpy(), 2.0)
+    np.testing.assert_array_equal(roots[1].grad.numpy(), 8.0)
+    np.testing.assert_array_equal(roots[2].grad.numpy(), 6.0)
+    tapes[0].reset()
+    np.testing.assert_array_equal(roots[0].grad.numpy(), 0.0)
+    np.testing.assert_array_equal(roots[1].grad.numpy(), 0.0)
+    np.testing.assert_array_equal(roots[2].grad.numpy(), 6.0)
+    previous = roots[2].grad
+    roots[2].grad = wp.full(257, 9.0, dtype=wp.float64, device=device)
+    tapes[1].reset()
+    np.testing.assert_array_equal(previous.numpy(), 0.0)
+    np.testing.assert_array_equal(roots[2].grad.numpy(), 9.0)

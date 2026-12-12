@@ -353,11 +353,7 @@ class DifferentiableGVSDynamicsBatch:
         parameters = [None] * len(self.evaluators) if parameters is None else parameters
         inputs = []
         for qi, vi, p, defaults in zip(q, v, parameters, self.defaults, strict=True):
-            physical = (
-                defaults
-                if p is None
-                else tuple(p.binding(name) for name in self.parameter_names)
-            )
+            physical = defaults if p is None else p.bindings(self.parameter_names)
             inputs.extend((qi, vi, *physical))
         descriptors, outputs = self.layout.bind(
             inputs, output_references=output_references
@@ -581,11 +577,7 @@ class DifferentiableGVSThreadlikeBatch:
         parameters = [None] * len(self.evaluators) if parameters is None else parameters
         inputs = []
         for qi, ui, p, defaults in zip(q, u, parameters, self.defaults, strict=True):
-            physical = (
-                defaults
-                if p is None
-                else tuple(p.binding(name) for name in self.parameter_names)
-            )
+            physical = defaults if p is None else p.bindings(self.parameter_names)
             inputs.extend((qi, ui, *physical))
         descriptors, outputs = self.layout.bind(inputs)
         self.schedule.launch_descriptors(descriptors)
