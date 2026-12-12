@@ -165,6 +165,25 @@ prepared matrices and preserves derivatives with respect to the new design.
 When differentiating a rollout with respect to geometry or material, call
 `with_params(...)` inside the differentiated function before the time loop.
 
+For repeated design changes, create a compiled updater once per model and
+reuse it with valid parameters of the same layout.
+
+```python
+update = robot.make_parameter_updater()
+updated = update(new_params)
+```
+
+On a CPU with at least two available cores, GVS splits the sectional calculation
+for a tapered hollow ellipse at 4,096 or more Gauss points. Two threads process
+contiguous halves on the same JAX device. The updater reuses the node groups
+across designs. Construction and direct calls to `with_params` also use this
+split. Dense sectional laws use the ordinary evaluation.
+
+Call the updater directly to use CPU parallelism. An enclosing JAX transformation
+such as `jit` or `grad` uses the fully traced calculation. As with a compiled
+`with_params` call, the updater skips eager checks of parameter values. Use
+`robot.with_params(new_params)` for validation.
+
 Update physical properties through `params.segments[i].link.material` and call
 `with_params(...)`. `SectionalLinearMaterial` accepts dense sectional stiffness
 and damping. Fixed-basis links can instead own constant generalized

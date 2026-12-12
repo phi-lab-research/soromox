@@ -1,4 +1,5 @@
 import math
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, Self
 
@@ -58,7 +59,11 @@ from soromox.systems.gvs import (
 from soromox.systems.gvs import _dynamics as _gvs_dynamics
 from soromox.systems.gvs import _kinematics as general_kinematics
 from soromox.systems.gvs._assembly import assign_gvs_runtime_arrays
-from soromox.systems.gvs._material import prepare_sectional_operators
+from soromox.systems.gvs._material import (
+    parallel_sections,
+    prepare_sectional_operators,
+    section_groups,
+)
 from soromox.systems.gvs._runtime import SegmentRuntimeData
 from soromox.systems.gvs._warp_strain import (
     strain_operands,
@@ -1011,8 +1016,12 @@ class GVS(SoftRobot):
         young_operator, shear_operator, damping_operator = _prepare_material_operators(
             packed, self.structure
         )
+        groups = section_groups(self.structure, self.integration_points)
         elastic, viscous = prepare_sectional_operators(
-            self.params, self.structure, self.integration_points[:, 1:-1]
+            self.params,
+            self.structure,
+            self.integration_points[:, 1:-1],
+            parallel_sections(self.params, self.structure, groups),
         )
         object.__setattr__(self, "sectional_elastic", elastic)
         object.__setattr__(self, "sectional_viscous", viscous)
@@ -1241,6 +1250,36 @@ class GVS(SoftRobot):
             ValueError: If a parameter shape or value is invalid or changes the
                 model's static padded layout.
         """
+        return self._refresh_params(params, None)
+
+    def make_parameter_updater(self) -> Callable[[GVSParams], "GVS"]:
+        """Build a reusable compiled update for repeated designs of this model.
+
+        Use with valid parameters of the same layout. As in a JIT of
+        ``with_params``, eager value checks are skipped. Under JAX transforms
+        the entire update stays inside the trace.
+
+        Returns:
+            A callable taking a complete GVSParams and returning a new GVS.
+        """
+        groups = section_groups(self.structure, self.integration_points)
+        if not groups:
+            return eqx.filter_jit(lambda params: self.with_params(params))
+
+        @eqx.filter_jit
+        def refresh(params, chunks):
+            return self._refresh_params(params, chunks)
+
+        def update(params):
+            if not isinstance(params, GVSParams):
+                raise TypeError("params must be a GVSParams instance.")
+            chunks = parallel_sections(params, self.structure, groups)
+            return refresh(params, chunks)
+
+        return update
+
+    def _refresh_params(self, params, chunks):
+        """Validate and refresh the model, reusing any prepared sectional data."""
         if not isinstance(params, GVSParams):
             raise TypeError("params must be a GVSParams instance.")
         params.validate_for_update_against_structure(self.structure)
@@ -1255,10 +1294,13 @@ class GVS(SoftRobot):
         # Keep eager material validation here. Fuse the numerical refresh
         # and reuse its executable across designs with the same layout.
         operators = _prepare_material_operators(packed, self.structure)
-        return self._with_prepared_params(params, packed, operators)
+        if chunks is None and not _contains_tracer(params):
+            groups = section_groups(self.structure, self.integration_points)
+            chunks = parallel_sections(params, self.structure, groups)
+        return self._with_prepared_params(params, packed, operators, chunks)
 
     @eqx.filter_jit
-    def _with_prepared_params(self, params, packed, operators):
+    def _with_prepared_params(self, params, packed, operators, chunks):
         """Refresh dynamic model arrays after parameter validation."""
         young_operator, shear_operator, damping_operator = operators
         link_arrays = self._link_parameter_arrays(packed.link)
@@ -1355,7 +1397,7 @@ class GVS(SoftRobot):
                 shear_operator,
                 damping_operator,
                 *prepare_sectional_operators(
-                    params, self.structure, self.integration_points[:, 1:-1]
+                    params, self.structure, self.integration_points[:, 1:-1], chunks
                 ),
                 K_full,
                 updated_self.active_dof_map.T @ K_full @ updated_self.active_dof_map,

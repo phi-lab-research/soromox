@@ -719,3 +719,82 @@ def test_material_quadrature_tracks_geometry_and_material_gradients():
         finite = (force(x + h * direction) - force(x - h * direction)) / (2 * h)
         assert abs(finite) > 1e-7
         assert_allclose(derivative[i], finite, rtol=1e-6, atol=1e-10)
+
+
+def test_parallel_section_update_preserves_mixed_orders_and_gradients(monkeypatch):
+    """Exercise both CPU halves, a partial spline block, and a short solid link."""
+    from soromox.systems.gvs import _material
+
+    with jax.default_device(jax.devices("cpu")[0]):
+        robot = GVS.from_segments(
+            [
+                GVSSegment(
+                    joint=JointSpec.fixed(),
+                    link=link_spec(kind, tapered=True, wall=wall),
+                    strain_parameterization=SigmoidStrainParameterization(
+                        components=("sigma_y",)
+                    ),
+                    num_gauss_points=n,
+                )
+                for kind, wall, n in (
+                    ("circular", None, 7),
+                    ("elliptical", 0.002, 4097),
+                )
+            ],
+            backend="jax",
+        )
+        short, long = robot.params.segments
+        link = long.link
+
+        def design(scale):
+            coefficients = link.cross_section_coefficients.at[-1].multiply(scale)
+            material = link.material.replace(
+                young_modulus=link.material.young_modulus * scale
+            )
+            changed = link.replace(
+                cross_section_coefficients=coefficients, material=material
+            )
+            return robot.params.replace(segments=(short, long.replace(link=changed)))
+
+        monkeypatch.setattr(_material, "_cpu_count", lambda: 1)
+        assert not _material.section_groups(robot.structure, robot.integration_points)
+        monkeypatch.setattr(_material, "_cpu_count", lambda: 2)
+        groups = _material.section_groups(robot.structure, robot.integration_points)
+        assert set(groups) == {1}
+        assert len(groups[1]) == 2
+        reference = eqx.filter_jit(lambda p: robot.with_params(p))
+        update = robot.make_parameter_updater()
+        submitted = []
+        submit = _material._section_pool.submit
+
+        def record(*args):
+            submitted.append(True)
+            return submit(*args)
+
+        monkeypatch.setattr(_material._section_pool, "submit", record)
+        for scale in (1.01, 0.99):
+            params = design(scale)
+            actual = update(params)
+            expected = reference(params)
+            for a, b in zip(
+                jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+            ):
+                assert_allclose(a, b, rtol=2e-12, atol=1e-13)
+            assert_allclose(actual.sectional_elastic[0, 7:], 0.0)
+        eager = robot.with_params(params)
+        assert_allclose(eager.sectional_elastic, actual.sectional_elastic, rtol=2e-12)
+        assert len(submitted) == 3
+
+        def objective(scale):
+            return jnp.sum(update(design(scale)).sectional_elastic[1, :, 4, 0])
+
+        h = 1e-5
+        finite = (objective(1.0 + h) - objective(1.0 - h)) / (2 * h)
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("A traced update dispatched work to a CPU thread")
+
+        monkeypatch.setattr(_material._section_pool, "submit", forbidden)
+        derivative = jax.jit(jax.grad(objective))(1.0)
+        assert abs(finite) > 1.0
+        assert_allclose(derivative, finite, rtol=2e-7)

@@ -29,7 +29,9 @@ Describe the delta from the last release, not intermediate development changes.
   cross section in JAX and Warp. Parameter updates refresh these matrices.
   GVS stores isotropic material and geometric inertia diagonals compactly.
   Tapered hollow ellipses can share cubic spline coefficients across nearby
-  points on CPU. Native Warp reuses basis samples independent of length.
+  points on CPU. GVS splits long tapered hollow ellipse profiles between
+  two CPU threads and offers `make_parameter_updater()` for repeated designs.
+  Native Warp reuses basis samples independent of length.
   Gauss nodes and weights are precomputed per order before interval scaling.
 - Effective shear for solid ellipses now uses aspect- and Poisson-dependent
   Cowper factors, consistent with the circular and shrinking-cavity limits
