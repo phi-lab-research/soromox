@@ -9,14 +9,16 @@ import numpy as np
 import warp as wp
 
 from soromox.execution.warp.common.recorded import (
+    RecordedArena,
     RecordedArray,
+    RecordedGradientGroup,
     RecordedLayout,
     RecordedSchedule,
     recorded_placeholder,
     recorded_view,
 )
 
-from ._parameter_kernels import _KERNELS, _copy_forward_lengths, _DesignData
+from ._parameter_kernels import _KERNELS, _DesignData, _refresh_forward_inputs
 from ._parameter_validation import ParameterValidation
 
 
@@ -106,28 +108,50 @@ class PreparedGVSParameters:
         Raises:
             AttributeError: If name is not a prepared operand.
         """
-        if name not in self.__dataclass_fields__:
-            raise AttributeError(name)
-        existing = self.__dict__.get(name)
-        if existing is not None:
-            return existing
-        binding = self.__dict__.get("_binding")
-        if binding is None or name not in _PREPARED_OUTPUT_INDEX:
-            raise AttributeError(name)
-        cached = self.__dict__.get("_references")
+        return self.bindings((name,))[0]
+
+    def bindings(self, names):
+        """Resolve several physical operands while sharing retained-layout lookup.
+
+        Args:
+            names: Prepared operand names in the order required by a packed stage.
+
+        Returns:
+            Tuple of native arrays or retained references. Accessed public arrays take
+            precedence, preserving changes to their gradient buffers and retain flags.
+
+        Raises:
+            AttributeError: If a name is not a prepared operand.
+        """
+        values = self.__dict__
+        binding = values.get("_binding")
+        if binding is None:
+            for name in names:
+                if name not in self.__dataclass_fields__:
+                    raise AttributeError(name)
+            return tuple(getattr(self, name) for name in names)
+        cached = values.get("_references")
         if cached is None:
             cached = {}
             object.__setattr__(self, "_references", cached)
-        if name not in cached:
-            layout, owner, gradient, instance = binding
-            kind, index = layout.outputs[instance][_PREPARED_OUTPUT_INDEX[name] - 1]
-            if kind != "workspace":
+        layout, owner, gradient, instance = binding
+        outputs = layout.outputs[instance]
+        result = []
+        for name in names:
+            if name not in self.__dataclass_fields__:
                 raise AttributeError(name)
-            # The preparation layout has already validated this fresh workspace.
-            # Capture its original adjoint without checking the same owner per operand.
-            offset, metadata = layout.views.entries[index]
-            cached[name] = RecordedArray(owner, gradient, offset, metadata)
-        return cached[name]
+            value = values.get(name)
+            if value is None:
+                value = cached.get(name)
+                if value is None:
+                    kind, index = outputs[_PREPARED_OUTPUT_INDEX[name] - 1]
+                    if kind != "workspace":
+                        raise AttributeError(name)
+                    offset, metadata = layout.views.entries[index]
+                    value = RecordedArray(owner, gradient, offset, metadata)
+                    cached[name] = value
+            result.append(value)
+        return tuple(result)
 
     def as_operands(self) -> dict[str, wp.array]:
         """Expose arrays by canonical operand names for persistent executors.
@@ -413,7 +437,7 @@ class GVSDesignParameters:
                 or value.shape != shape
                 or value.strides != strides
                 or value.dtype != wp.float64
-                or value.device != self.device
+                or (value.device is not self.device and value.device != self.device)
                 or value.ptr != pointer
                 or value.retain_grad
             ):
@@ -567,6 +591,8 @@ class GVSDesignParametersBatch:
 
         self.layout = None
         self.packed_layout = None
+        self._gradient_group = None
+        self._gradient_owners = ()
 
     def _compile_general(self):
         """Compile independent physical inputs when packed leaf views are unavailable.
@@ -654,41 +680,86 @@ class GVSDesignParametersBatch:
                 "Refresh design parameters outside a Warp Tape and CUDA capture"
             )
         self.validate()
-        if not hasattr(self, "_forward_frames"):
-            self._forward_frames = []
-            for p in self.unique:
-                leaves = {name: getattr(p, name) for name in p.parameter_names}
-                leaves["length"] = wp.empty_like(p.length, requires_grad=False)
-                self._forward_frames.append(p._frame(None, leaves))
-            self._forward_descriptors = wp.array(
-                self._forward_frames, dtype=_DesignData, device=self.device
-            )
-            rows = [
-                tuple(getattr(frame, name) for name in _PREPARED_FIELDS)
-                for frame in self._forward_frames
-            ]
-            self._forward_bundles = self._bundles(rows)
-        changed = False
-        for p, frame in zip(self.unique, self._forward_frames, strict=True):
-            for name in p.parameter_names[1:]:
-                value = getattr(p, name)
-                if value is not getattr(frame, name):
-                    setattr(frame, name, value)
-                    changed = True
-        if changed:
-            self._forward_descriptors.assign(self._forward_frames)
-        wp.launch(
-            _copy_forward_lengths,
-            self._validation.work.size,
-            [
-                self._validation.descriptors,
-                self._forward_descriptors,
-                self._validation.work,
-            ],
-            device=self.device,
-        )
+        self._ensure_forward()
+        self._refresh_forward_inputs()
         self.schedule.launch_descriptors(self._forward_descriptors)
         return self._forward_bundles
+
+    def _ensure_forward(self):
+        """Allocate stable forward views in the same packed order as retained operands.
+
+        Returns:
+            None. Initializes persistent primal-only workspace and descriptors once.
+        """
+        if hasattr(self, "_forward_frames"):
+            return
+        self._forward_arena = RecordedArena(
+            self.schedule.size, device=self.device, requires_grad=False
+        )
+        self._forward_frames = []
+        for p in self.unique:
+            leaves = {name: getattr(p, name) for name in p.parameter_names}
+            leaves["length"] = wp.empty_like(p.length, requires_grad=False)
+            self._forward_frames.append(p._frame(self._forward_arena, leaves))
+        self._forward_descriptors = wp.array(
+            self._forward_frames, dtype=_DesignData, device=self.device
+        )
+        rows = [
+            tuple(getattr(frame, name) for name in _PREPARED_FIELDS)
+            for frame in self._forward_frames
+        ]
+        self._forward_bundles = self._bundles(rows)
+
+    def _refresh_forward_inputs(self):
+        """Bind the latest validated leaves without per-array host descriptor updates.
+
+        Returns:
+            None. Updates input metadata and persistent lengths in one untaped launch.
+        """
+        wp.launch(
+            _refresh_forward_inputs,
+            len(self.unique),
+            [self._validation.descriptors, self._forward_descriptors],
+            device=self.device,
+        )
+
+    def prepare_and_refresh(self):
+        """Record physical preparation once and publish its values to forward buffers.
+
+        Call inside a Tape when the same query needs both differentiable operands and
+        an ordinary forward solve. Validation and the bulk forward copy run outside
+        recording; preparation uses native Warp adjoints and independent storage.
+
+        Returns:
+            Pair (retained, forward) of prepared bundles in caller order. Retained
+            operands belong to this evaluation; forward operands keep stable addresses.
+
+        Raises:
+            RuntimeError: If called during CUDA capture.
+            ValueError: If current physical leaves violate their contracts or domains.
+        """
+        if not self.unique:
+            empty = [None] * len(self.parameters)
+            return empty, list(empty)
+        if self.device.is_capturing:
+            raise RuntimeError("Refresh design parameters outside CUDA capture")
+        runtime = wp._src.context.runtime
+        tape = runtime.tape
+        runtime.tape = None
+        try:
+            self.validate()
+            self._ensure_forward()
+        finally:
+            runtime.tape = tape
+        retained = self.prepare()
+        owner = next(bundle for bundle in retained if bundle is not None)._binding[1]
+        runtime.tape = None
+        try:
+            self._refresh_forward_inputs()
+            wp.copy(self._forward_arena.values, owner)
+        finally:
+            runtime.tape = tape
+        return retained, self._forward_bundles
 
     def _bundles(self, rows):
         """Expose prepared native fields in caller order with shared ownership.
@@ -722,6 +793,16 @@ class GVSDesignParametersBatch:
         if not self.unique:
             return [None] * len(self.parameters)
         groups = [p._packed_inputs() for p in self.unique]
+        owners = tuple(
+            p._leaf_storage
+            for p, group in zip(self.unique, groups, strict=True)
+            if group is not None
+        )
+        if len(owners) > 1:
+            if owners != self._gradient_owners:
+                self._gradient_group = RecordedGradientGroup(owners)
+                self._gradient_owners = owners
+            self._gradient_group.register()
         if all(group is not None for group in groups):
             if self.packed_layout is None:
                 self.packed_layout = self._compile_packed()

@@ -1,5 +1,7 @@
 """Batched physical-domain checks with one device-to-host status transfer."""
 
+from operator import attrgetter
+
 import numpy as np
 import warp as wp
 
@@ -101,6 +103,9 @@ def _validate(
     status[i] = result
 
 
+_array_contract = attrgetter("shape", "dtype", "device")
+
+
 class ParameterValidation:
     """Reuse descriptors while checking current physical values on their device."""
 
@@ -116,6 +121,13 @@ class ParameterValidation:
         self.parameters = tuple(parameters)
         self.device = self.parameters[0].device
         self.frames = []
+        self.names = self.parameters[0].parameter_names
+        self._leaves = attrgetter(*self.names)
+        self._arrays = [self._leaves(p) for p in self.parameters]
+        self._contracts = [
+            tuple((p._shapes[name], wp.float64, self.device) for name in self.names)
+            for p in self.parameters
+        ]
         work = []
         for i, p in enumerate(self.parameters):
             frame = _DesignData()
@@ -144,20 +156,27 @@ class ParameterValidation:
             ValueError: If a leaf changes its contract or violates a physical domain.
         """
         updates = []
-        for p, frame in zip(self.parameters, self.frames, strict=True):
-            for name in p.parameter_names:
-                value = getattr(p, name)
-                if (
-                    value.shape != p._shapes[name]
-                    or value.dtype != wp.float64
-                    or value.device != self.device
+        for i, p in enumerate(self.parameters):
+            values = self._leaves(p)
+            contracts = tuple(map(_array_contract, values))
+            if contracts != self._contracts[i]:
+                for name, actual, expected in zip(
+                    self.names, contracts, self._contracts[i], strict=True
                 ):
-                    raise ValueError(f"{name} must preserve its FP64 shape and device")
-                if value is not getattr(frame, name):
-                    updates.append((frame, name, value))
+                    if actual != expected:
+                        raise ValueError(
+                            f"{name} must preserve its FP64 shape and device"
+                        )
+            if values != self._arrays[i]:
+                updates.append((i, values))
         if updates:
-            for frame, name, value in updates:
-                setattr(frame, name, value)
+            for i, values in updates:
+                for name, value, previous in zip(
+                    self.names, values, self._arrays[i], strict=True
+                ):
+                    if value is not previous:
+                        setattr(self.frames[i], name, value)
+                self._arrays[i] = values
             self.descriptors.assign(self.frames)
         wp.launch(
             _validate,

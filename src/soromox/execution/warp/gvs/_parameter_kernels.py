@@ -402,20 +402,28 @@ _KERNELS = tuple(
 
 
 @wp.kernel(enable_backward=False)
-def _copy_forward_lengths(
+def _refresh_forward_inputs(
     source: wp.array(dtype=_DesignData),
     target: wp.array(dtype=_DesignData),
-    work: wp.array(dtype=wp.vec2i),
 ):
-    """Copy current lengths into persistent forward storage across unique objects.
+    """Refresh physical input bindings and stable lengths for each unique object.
 
     Args:
-        source: Validated current physical leaves.
-        target: Persistent preparation descriptors with stable length allocations.
-        work: Unique parameter-object and segment indices.
+        source: Validated current physical leaves, including replacement arrays.
+        target: Persistent preparation descriptors with stable output allocations.
 
     Returns:
-        None. Updates each persistent segment length without changing its address.
+        None. Copies lengths in place and updates input descriptors on the device.
     """
-    item = work[wp.tid()]
-    target[item[0]].length[item[1]] = source[item[0]].length[item[1]]
+    i = wp.tid()
+    src, dst = source[i], target[i]
+    for s in range(src.length.shape[0]):
+        dst.length[s] = src.length[s]
+    dst.density = src.density
+    dst.cross_section_coefficients = src.cross_section_coefficients
+    dst.young_modulus = src.young_modulus
+    dst.shear_modulus = src.shear_modulus
+    dst.material_damping = src.material_damping
+    dst.sectional_inertia = src.sectional_inertia
+    dst.tip_inertia = src.tip_inertia
+    target[i] = dst

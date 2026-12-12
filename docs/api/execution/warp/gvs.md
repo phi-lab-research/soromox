@@ -99,8 +99,9 @@ physical leaves: length, density, section-profile coefficients, Young's/shear
 moduli and damping, plus explicit sectional/tip inertia where applicable.
 Repeated parameter objects sum gradients across their rods; distinct objects
 retain independent gradients. Each object's physical leaves share one allocation
-with disjoint views, so native Tape reset clears their adjoints together. Prepared
-workspace views are created when accessed and remain owned by their recording. Record `prepare()` inside the Tape and pass its result as
+with disjoint views; batched Tape reset clears independent adjoint allocations
+in one launch. Prepared workspace views are created when accessed and remain owned
+by their recording. Record `prepare()` inside the Tape and pass its result as
 `parameters=` to the evaluator. Sectional outputs `elastic_diag` and
 `viscous_diag` support configuration-dependent material projection; constant
 projected matrices apply only to affine strain parameterizations. Direct dense
@@ -118,6 +119,10 @@ error flags. For untaped integration, `batch.refresh()` validates and recomputes
 operands directly in persistent buffers. Their addresses remain stable when leaves
 are edited or replaced, so existing forward graphs see refreshed values. Use
 `batch.prepare()` inside the Tape for independently retained differentiable outputs.
+When a recorded query also needs refreshed forward operands, use
+`retained, forward = batch.prepare_and_refresh()` inside the Tape. It validates
+the leaves, prepares them once, and copies the derived values into the stable
+forward buffers.
 
 ## Packed chain dynamics
 

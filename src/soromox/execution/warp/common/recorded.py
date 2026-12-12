@@ -13,20 +13,21 @@ import warp as wp
 
 
 class RecordedArena:
-    """Allocate one primal/adjoint buffer and expose disjoint shaped views."""
+    """Allocate packed primal storage with optional adjoints and disjoint shaped views."""
 
-    def __init__(self, size, *, device):
-        """Allocate retained FP64 workspace and its zero-initialized gradient buffer.
+    def __init__(self, size, *, device, requires_grad=True):
+        """Allocate retained FP64 workspace and an optional zero-initialized gradient buffer.
 
         Args:
             size (int): Total number of scalar entries reserved for this evaluation.
             device (str | wp.Device): Warp device or device alias owning the allocation.
+            requires_grad (bool): Allocate an adjoint buffer; False creates primal-only storage.
 
         Returns:
             result (None): Initializes the allocation and its next-free offset.
         """
         self.values = wp.empty(
-            size, dtype=wp.float64, device=device, requires_grad=True
+            size, dtype=wp.float64, device=device, requires_grad=requires_grad
         )
         self.offset = 0
 
@@ -37,8 +38,8 @@ class RecordedArena:
             shape (tuple[int, ...]): Contiguous output dimensions; their product consumes arena entries.
 
         Returns:
-            result (wp.array): FP64 Warp array view with a matching gradient view and an owner
-                reference. Primal entries are uninitialized.
+            result (wp.array): FP64 Warp array view retaining its owner and optional matching
+                gradient view. Primal entries are uninitialized.
 
         Raises:
             ValueError: If the requested view exceeds the remaining allocation.
@@ -60,7 +61,7 @@ class RecordedArena:
             shape (tuple[int, ...]): Contiguous dimensions of the requested region.
 
         Returns:
-            result (wp.array): Primal view with a matching gradient view and owning references.
+            result (wp.array): Primal view with optional matching gradients and owning references.
 
         Raises:
             ValueError: If the requested region falls outside the allocation.
@@ -382,6 +383,121 @@ def _descriptor_dtype(descriptor):
     return np.dtype(descriptor.numpy_dtype())
 
 
+@wp.kernel(enable_backward=False)
+def _zero_gradient_buckets(values: wp.fabricarray(dtype=wp.float64)):
+    """Clear one FP64 element across independent native adjoint allocations.
+
+    Args:
+        values: Bucketed view of nonoverlapping retained gradient buffers.
+
+    Returns:
+        None. Clears every logical element without recording a derivative operation.
+    """
+    values[wp.tid()] = wp.float64(0.0)
+
+
+class _GradientBuckets(wp.fabricarray):
+    """Native bucketed view with explicit full-range Warp gradient clearing."""
+
+    def zero_(self):
+        """Clear all buckets using their total logical element count.
+
+        Returns:
+            None. Enqueues one untaped Warp kernel on the view's current device stream.
+        """
+        if self.size:
+            wp.launch(
+                _zero_gradient_buckets,
+                self.size,
+                [self],
+                device=self.device,
+                record_tape=False,
+            )
+
+
+class RecordedGradientGroup:
+    """Clear independent native gradient allocations through one Warp bucketed view.
+
+    Native adjoints continue to write the original arrays. The bucketed view only
+    combines Tape zero/reset bookkeeping; it never changes a gradient's address.
+    """
+
+    def __init__(self, owners):
+        """Retain a fixed group of distinct, contiguous FP64 adjoint buffers.
+
+        Args:
+            owners: Nonempty independent primal owners with gradients on one device.
+
+        Returns:
+            None. Builds a native Warp fabricarray view over the original adjoint storage.
+
+        Raises:
+            ValueError: If gradients are missing, overlap, or differ in device/precision.
+        """
+        self.owners = tuple(dict.fromkeys(owners))
+        if not self.owners:
+            raise ValueError("Provide gradient owners")
+        self.gradients = tuple(owner.grad for owner in self.owners)
+        device = self.owners[0].device
+        if any(
+            g is None
+            or g.dtype != wp.float64
+            or not g.is_contiguous
+            or g.device != device
+            for g in self.gradients
+        ):
+            raise ValueError(
+                "Gradient groups require contiguous FP64 adjoints on one device"
+            )
+        intervals = sorted(
+            (g.ptr, g.ptr + g.size * 8) for g in self.gradients if g.size
+        )
+        if any(left[1] > right[0] for left, right in zip(intervals, intervals[1:])):
+            raise ValueError("Grouped adjoint allocations must not overlap")
+        self.values = _GradientBuckets(
+            {
+                "version": 1,
+                "device": str(device),
+                "attribs": {
+                    "gradients": {
+                        "type": (True, "f8", 1, 0, ""),
+                        "access": 2,
+                        "pointers": [g.ptr for g in self.gradients if g.size],
+                        "counts": [g.size for g in self.gradients if g.size],
+                    }
+                },
+            },
+            attrib="gradients",
+        )
+        self.values._recorded_references = (self.owners, self.gradients)
+
+    def register(self):
+        """Register this native view with the active Tape's gradient reset operation.
+
+        Returns:
+            None. Zero/reset clears each captured gradient in one native Warp operation.
+            Other gradients retain their usual ownership registration.
+
+        Raises:
+            ValueError: If an owner now refers to a different adjoint allocation.
+        """
+        if any(
+            owner.grad is not gradient
+            for owner, gradient in zip(self.owners, self.gradients, strict=True)
+        ):
+            raise ValueError(
+                "Rebuild the gradient group after replacing an owner's adjoint"
+            )
+        tape = wp._src.context.runtime.tape
+        if tape is not None and self.values not in tape.gradients:
+            tape.gradients[self.values] = self.values
+            grouped = getattr(tape, "_recorded_grouped_gradients", None)
+            if grouped is None:
+                grouped = {}
+                tape._recorded_grouped_gradients = grouped
+            grouped.update(zip(self.owners, self.gradients, strict=True))
+
+
 def _register_owners(arrays):
     """Register retained owners with the active Tape for native gradient reset.
 
@@ -395,6 +511,7 @@ def _register_owners(arrays):
     tape = wp._src.context.runtime.tape
     if tape is not None:
         seen = set()
+        grouped = getattr(tape, "_recorded_grouped_gradients", None)
         for value in arrays:
             if isinstance(value, RecordedArray):
                 value = (
@@ -418,6 +535,8 @@ def _register_owners(arrays):
                 ):
                     value, gradient = parent, parent_gradient
                     continue
+                if grouped and grouped.get(value) is gradient:
+                    break
                 if value not in tape.gradients:
                     tape.get_adjoint(value)
                 break
@@ -783,7 +902,10 @@ class RecordedLayout:
                     yield cached[1]
                     continue
                 if isinstance(value, RecordedArray):
-                    if value.contract != contract or value.owner.device != self.device:
+                    if value.contract != contract or (
+                        value.owner.device is not self.device
+                        and value.owner.device != self.device
+                    ):
                         raise ValueError(
                             "Recorded inputs must match the layout's shape, strides, dtype and device"
                         )
@@ -805,7 +927,7 @@ class RecordedLayout:
                     value.shape != shape
                     or value.strides != strides
                     or value.dtype != dtype
-                    or value.device != self.device
+                    or (value.device is not self.device and value.device != self.device)
                 ):
                     raise ValueError(
                         "Recorded inputs must match the layout's shape, strides, dtype and device"
