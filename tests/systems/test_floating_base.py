@@ -657,8 +657,8 @@ def test_floating_pcs_warp_dynamics_matches_jax_on_cuda(
         "WARP_CACHE_PATH", str(tmp_path / f"floating-dynamics-{factory.__name__}")
     )
     wp = pytest.importorskip("warp")
-    if not wp.is_cuda_available():
-        pytest.skip("Floating PCS Warp dynamics require CUDA.")
+    if jax.default_backend() != "gpu" or not wp.is_cuda_available():
+        pytest.skip("Floating PCS dynamics require CUDA in both JAX and Warp.")
 
     robot = factory()
     base_pose = (

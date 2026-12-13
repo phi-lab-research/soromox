@@ -274,25 +274,18 @@ class Helicoidal(GVS):
         inertia_updates = (
             self._helix_inertia_updates(helix_inputs) if helix_inputs else {}
         )
+        link_stiffness = [segment.link.stiffness for segment in self.params.segments]
+        link_damping = [segment.link.damping for segment in self.params.segments]
+        for i in laws:
+            # Rigid segments have no columns. Their empty index must still be integral.
+            field = self.params.segments[i].strain_parameterization
+            columns = jnp.asarray(field.column_order, dtype=jnp.int32)
+            indices = jnp.ix_(columns, columns)
+            link_stiffness[i] = stiffness[i][indices]
+            link_damping[i] = damping[i][indices]
         return self.update_link_params(
-            stiffness=tuple(
-                stiffness[i][
-                    jnp.array(segment.strain_parameterization.column_order)[:, None],
-                    jnp.array(segment.strain_parameterization.column_order)[None, :],
-                ]
-                if i in laws
-                else segment.link.stiffness
-                for i, segment in enumerate(self.params.segments)
-            ),
-            damping=tuple(
-                damping[i][
-                    jnp.array(segment.strain_parameterization.column_order)[:, None],
-                    jnp.array(segment.strain_parameterization.column_order)[None, :],
-                ]
-                if i in laws
-                else segment.link.damping
-                for i, segment in enumerate(self.params.segments)
-            ),
+            stiffness=tuple(link_stiffness),
+            damping=tuple(link_damping),
             **inertia_updates,
         )
 

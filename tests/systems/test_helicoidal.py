@@ -412,8 +412,10 @@ def test_validation():
         model.with_constitutive_params({1: law()})
     with pytest.raises(ValueError, match="positive semidefinite"):
         model.update_link_params(tip_inertia=-jnp.eye(6)[None])
-    with pytest.raises(ValueError, match="shape"):
+    with pytest.raises(ValueError, match="one value per segment"):
         model.update_link_params(sectional_inertia=jnp.zeros((2, 6, 6)))
+    with pytest.raises(ValueError, match="sectional_inertia must have shape"):
+        model.update_link_params(sectional_inertia=jnp.zeros((1, 5, 5)))
 
 
 def test_endpoint_inputs_and_compliance_conversion_agree():

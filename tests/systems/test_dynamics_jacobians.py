@@ -471,8 +471,14 @@ def test_inverse_mixed_parameter_state_and_acceleration_directions(family, monke
     inputs = (jnp.array(1.0), q, qd, qdd)
     tangents = tuple(jnp.full_like(x, 0.02) for x in inputs)
 
+    density = (
+        jnp.stack([segment.link.density for segment in model.params.segments])
+        if family == "gvs"
+        else model.params.link.density
+    )
+
     def inverse(scale, q, qd, qdd):
-        updated = model.update_link_params(density=scale * model.params.link.density)
+        updated = model.update_link_params(density=scale * density)
         return updated.inverse_dynamics(q, qd, qdd)
 
     evaluate = jax.jit(lambda *x: jax.jvp(inverse, x, tangents))
