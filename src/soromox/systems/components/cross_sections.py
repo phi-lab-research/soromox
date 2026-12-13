@@ -579,6 +579,10 @@ def hollow_ellipse_properties(outer: Array, inner: Array, nu: Array) -> Array:
         (factors * area[:, None], (torsion * scale**2)[:, None]), axis=1
     )
 
+    # Recompute the correction during reverse mode. Otherwise the mapped
+    # branch reserves the harmonic solver's intermediates for every section,
+    # even when all sections use the spline.
+    @jax.checkpoint
     def correct(args):
         """Apply the harmonic correction only where the spline loses support.
 
