@@ -301,31 +301,81 @@ def test_single_gvs_graph(make_gvs_model, native_warp_device):
             assert_allclose(actual, q.grad.numpy(), atol=1e-10)
 
 
+@pytest.mark.parametrize("floating", [False, True])
 @pytest.mark.parametrize("factory", ["make_planar_pcs_model", "make_pcs_model"])
-def test_pcs_full_inertia(request, factory, native_warp_device):
-    """Exercise the final quadrature point and full inertia storage on both devices.
+def test_pcs_full_inertia(request, factory, floating, native_warp_device):
+    """Check full tip inertia with coupled coordinates and reusable outputs.
 
     Args:
         request: Fixture resolver.
         factory: Planar or spatial model factory name.
+        floating: Include the base pose and twist.
         native_warp_device: CPU or CUDA target.
 
     Returns:
-        None. Checks inertia and both force terms with nonzero tip inertia.
+        None. Checks both bent and straight rods against JAX.
     """
     model = request.getfixturevalue(factory)("jax")
+    if floating:
+        model = type(model)(model.params, floating_base=True)
     d = 3 if model.is_planar else 6
-    model = model.update_link_params(
-        tip_inertia=0.001 * jnp.tile(jnp.eye(d), (2, 1, 1))
-    )
+    tip = jnp.eye(d).at[0, -1].set(0.1).at[-1, 0].set(0.1)
+    if not model.is_planar:
+        # The spatial center-of-mass coupling block is skew-symmetric.
+        tip = tip.at[2, 3].set(-0.1).at[3, 2].set(-0.1)
+    model = model.update_link_params(tip_inertia=0.001 * jnp.tile(tip, (2, 1, 1)))
     dyn = WarpEvaluator(model, device=native_warp_device).prepare_dynamics_terms()
     terms = dyn.allocate_outputs()
-    q, qd = (np.linspace(-0.1, x, model.num_coordinates) for x in (0.2, 0.45))
+    q = np.linspace(-0.1, 0.2, model.num_coordinates)
+    if floating and not model.is_planar:
+        q[:4] /= np.linalg.norm(q[:4])
+    qd = np.linspace(-0.1, 0.45, model.num_velocities)
+    straight = q.copy()
+    straight[-model.num_internal_dofs :] = 0.0
+    for state in (q, straight):
+        dyn.launch(
+            *(
+                wp.array(a[None], dtype=wp.float64, device=native_warp_device)
+                for a in (state, qd)
+            ),
+            outputs=terms,
+        )
+        reference = model.dynamics_terms(
+            jnp.asarray(state), jnp.asarray(qd), backend="jax"
+        )
+        for actual, expected in zip(
+            (terms.inertia, terms.bias, terms.gravity), reference, strict=True
+        ):
+            assert_allclose(actual.numpy()[0], expected, rtol=2e-8, atol=2e-9)
+
+
+@pytest.mark.parametrize("factory", ["make_planar_pcs_model", "make_pcs_model"])
+def test_pcs_passive_segment(request, factory):
+    """Verify that the fused sweep transports columns through an inactive segment.
+
+    Args:
+        request: Fixture resolver.
+        factory: Planar or spatial model factory name.
+
+    Returns:
+        None. Checks the generalized dynamics of a passive final segment.
+    """
+    from soromox.systems import PCSStructure, PlanarPCSStructure
+
+    original = request.getfixturevalue(factory)("jax")
+    structure = PlanarPCSStructure if original.is_planar else PCSStructure
+    d = 3 if original.is_planar else 6
+    model = type(original)(
+        original.params,
+        structure=structure(strain_selector=[True] * d + [False] * d),
+    )
+    dyn = WarpEvaluator(model, device="cpu").prepare_dynamics_terms()
+    terms = dyn.allocate_outputs()
+    q = np.linspace(0.01, 0.24, d)
+    qd = np.linspace(-0.12, 0.17, d)
     dyn.launch(
-        *(
-            wp.array(a[None], dtype=wp.float64, device=native_warp_device)
-            for a in (q, qd)
-        ),
+        wp.array(q[None], dtype=wp.float64, device="cpu"),
+        wp.array(qd[None], dtype=wp.float64, device="cpu"),
         outputs=terms,
     )
     reference = model.dynamics_terms(jnp.asarray(q), jnp.asarray(qd), backend="jax")

@@ -36,6 +36,27 @@ def workspace(shapes, device):
     )
 
 
+def chain_workspace(shapes, device, *, jacobians_only=False):
+    """Allocate the internal chain buffers in launcher order.
+
+    Args:
+        shapes: Dynamics pipeline dimensions for the prepared batch.
+        device: Target Warp device.
+        jacobians_only: Allocate just the two Jacobian buffers when the
+            chain keeps velocity, acceleration and gravity in registers.
+
+    Returns:
+        Tuple of scratch arrays excluding the three caller-owned outputs.
+    """
+    scratch = shapes.chain_outputs()
+    if jacobians_only:
+        scratch = {key: scratch[key] for key in ("jacobian_first", "jacobian_second")}
+    else:
+        for key in ("inertia", "coriolis_qd", "gravity_force"):
+            del scratch[key]
+    return workspace(scratch, device)
+
+
 def compose(launch, shapes, operation, planar, block_dim, device):
     """Add floating base composition to a relative kinematics launch.
 

@@ -2,7 +2,7 @@
 
 import warp as wp
 
-from ..common.native import array, compose, workspace
+from ..common.native import array, chain_workspace, compose, workspace
 from . import (
     launch_planar_floating_persistent_chain,
     launch_planar_forward_kinematics,
@@ -28,7 +28,7 @@ from .operands import (
     PCSOperands,
     PCSPipelineShapes,
 )
-from .serial import serial_chain
+from .serial import planar_serial_chain, spatial_serial_chain
 
 
 def _constants(op, device):
@@ -51,7 +51,7 @@ def _constants(op, device):
 
 
 def dynamics(model, batch_size, device):
-    """Prepare local operators and the persistent PCS chain.
+    """Prepare the fused serial or cooperative PCS dynamics sweep.
 
     Args:
         model: Planar or spatial PCS model.
@@ -66,6 +66,47 @@ def dynamics(model, batch_size, device):
     shapes = (
         PCSFloatingPipelineShapes if floating else PCSPipelineShapes
     ).from_operands(op, batch_size=batch_size)
+    strain, eps = _constants(op, device)
+    points = array(op.local_points, device)
+    ends = array(op.active_dof_ends, device)
+    masses = op.weighted_inertias
+    physical = (
+        array(masses.reshape(-1, masses.shape[-1]), device),
+        array(op.gravity_world if floating else op.gravity_base, device),
+    )
+    nq, nv = (3, 3) if op.is_planar else (7, 6)
+    if device.is_cpu:
+        kernel = planar_serial_chain if op.is_planar else spatial_serial_chain
+        args = (
+            *strain,
+            points,
+            ends,
+            *physical,
+            eps[0] if eps else None,
+            nv if floating else 0,
+            *chain_workspace(shapes, device, jacobians_only=True),
+        )
+
+        def fused(joint_q, joint_qd, outputs):
+            """Evaluate operators in the chain without storing the quadrature grid.
+
+            Args:
+                joint_q: Full configurations.
+                joint_qd: Generalized velocities.
+                outputs: Inertia, velocity bias and gravity buffers.
+
+            Returns:
+                None. Writes the three supplied buffers.
+            """
+            wp.launch(
+                kernel,
+                batch_size,
+                inputs=[joint_q, joint_qd, *args],
+                outputs=list(outputs),
+            )
+
+        return fused
+
     if op.is_planar:
         local = launch_planar_local_operators
         chain = (
@@ -80,32 +121,16 @@ def dynamics(model, batch_size, device):
             if floating
             else launch_spatial_persistent_chain
         )
-    strain, eps = _constants(op, device)
     operators = workspace(shapes.operator_outputs(), device)
-    local_args = (*strain, array(op.local_points, device), *eps, *operators)
-    prefix = (*operators, *strain[:2], array(op.active_dof_ends, device))
-    masses = op.weighted_inertias
-    scratch = shapes.chain_outputs()
-    for key in ("inertia", "coriolis_qd", "gravity_force"):
-        del scratch[key]
-    nq, nv = (3, 3) if op.is_planar else (7, 6)
-    physical = (
-        array(masses.reshape(-1, masses.shape[-1]), device),
-        array(op.gravity_world if floating else op.gravity_base, device),
+    local_args = (*strain, points, *eps, *operators)
+    prefix = (*operators, *strain[:2], ends)
+    suffix = (
+        array(op.inertia_upper_rows, device),
+        array(op.inertia_upper_columns, device),
+        *physical,
+        op.block_dim,
+        *chain_workspace(shapes, device),
     )
-    if device.is_cpu:
-        serial_args = (*prefix, *physical, nv if floating else 0)
-        jacobians = workspace(
-            {k: scratch[k] for k in ("jacobian_first", "jacobian_second")}, device
-        )
-    else:
-        suffix = (
-            array(op.inertia_upper_rows, device),
-            array(op.inertia_upper_columns, device),
-            *physical,
-            op.block_dim,
-            *workspace(scratch, device),
-        )
 
     def launch(joint_q, joint_qd, outputs):
         """Run local operators followed by the chain sweep.
@@ -120,18 +145,9 @@ def dynamics(model, batch_size, device):
         """
         if floating:
             local(joint_q[:, nq:], joint_qd[:, nv:], *local_args)
-        else:
-            local(joint_q, joint_qd, *local_args)
-        if device.is_cpu:
-            wp.launch(
-                serial_chain,
-                batch_size,
-                inputs=[*serial_args, joint_q, joint_qd, *jacobians],
-                outputs=list(outputs),
-            )
-        elif floating:
             chain(*prefix, joint_q[:, :nq], joint_qd, *suffix, *outputs)
         else:
+            local(joint_q, joint_qd, *local_args)
             chain(*prefix, joint_qd, *suffix, *outputs)
 
     return launch

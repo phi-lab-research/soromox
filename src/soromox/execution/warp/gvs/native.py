@@ -2,7 +2,7 @@
 
 import warp as wp
 
-from ..common.native import array, compose, workspace
+from ..common.native import array, chain_workspace, compose, workspace
 from ..config import gvs_block_dim
 from . import (
     launch_homogeneous_cell_terms,
@@ -226,9 +226,6 @@ def dynamics(model, batch_size, device):
     shapes = (
         GVSFloatingPipelineShapes if floating else GVSPipelineShapes
     ).from_operands(op, batch_size=batch_size)
-    scratch = shapes.chain_outputs()
-    for key in ("inertia", "coriolis_qd", "gravity_force"):
-        del scratch[key]
     masses = op.weighted_inertias
     args = (
         local.inverse,
@@ -239,7 +236,7 @@ def dynamics(model, batch_size, device):
         local.count,
         array([op.block_dim], device),
         op.block_dim,
-        *workspace(scratch, device),
+        *chain_workspace(shapes, device),
     )
 
     def launch(joint_q, joint_qd, outputs):
