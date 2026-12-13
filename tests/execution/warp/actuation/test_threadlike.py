@@ -716,12 +716,15 @@ def test_collapsed_tangents_emit_exact_zeros(
         planar=family == "planar_pcs", start=0, end=1, offset=0.01, slope=0.0
     )
     model = _rebuild_with_actuators(base, ThreadlikeActuator.tendons(route))
-    model = model.update_link_params(
-        reference_strain=tuple(
+    reference_strain = (
+        tuple(
             jnp.zeros_like(segment.link.reference_strain)
             for segment in model.params.segments
         )
+        if family == "gvs"
+        else jnp.zeros_like(model.params.link.reference_strain)
     )
+    model = model.update_link_params(reference_strain=reference_strain)
     q = jnp.zeros((2, model.num_internal_dofs), dtype=jnp.float64)
     key = "gvs" if family == "gvs" else "pcs"
     operands = (
