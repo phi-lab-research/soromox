@@ -4,7 +4,7 @@ import numpy as np
 import warp as wp
 
 from ..common._parameter_validation import ParameterBindings, scalar_status
-from ._parameter_kernels import _DesignData
+from ._parameter_kernels import _DesignData, _section_values_at
 
 
 @wp.kernel(enable_backward=False)
@@ -45,7 +45,7 @@ def _validate(
                 result = result | (1 << 7)
     # Constant and linear profiles attain their extrema at the endpoints.
     for endpoint in range(2):
-        for dim in range(3):
+        for dim in range(4):
             if d.profile_starts[s, dim] >= 0:
                 coefficient = d.profile_starts[s, dim] + wp.min(
                     endpoint, d.profile_counts[s, dim] - 1
@@ -53,13 +53,26 @@ def _validate(
                 value = d.cross_section_coefficients[s, coefficient]
                 if value <= wp.float64(0.0):
                     result = result | (1 << 16)
-        if d.hollow[s] != 0:
+        if d.hollow[s] == 2:
+            for dim in range(2):
+                outer_index = d.profile_starts[s, dim] + wp.min(
+                    endpoint, d.profile_counts[s, dim] - 1
+                )
+                inner_index = d.profile_starts[s, dim + 2] + wp.min(
+                    endpoint, d.profile_counts[s, dim + 2] - 1
+                )
+                if (
+                    d.cross_section_coefficients[s, inner_index]
+                    >= d.cross_section_coefficients[s, outer_index]
+                ):
+                    result = result | (1 << 19)
+        elif d.hollow[s] != 0:
             wall_index = d.profile_starts[s, 2] + wp.min(
                 endpoint, d.profile_counts[s, 2] - 1
             )
             wall = d.cross_section_coefficients[s, wall_index]
             factor = wp.float64(2.0)
-            if d.geometry[s] == 0:
+            if d.geometry[s] != 1:
                 factor = wp.float64(1.0)
             for dim in range(2):
                 if d.profile_starts[s, dim] >= 0:
@@ -71,14 +84,29 @@ def _validate(
                         result = result | (1 << 17)
     if (
         d.shear_law[s] != 0
-        and d.geometry[s] == 0
+        and d.geometry[s] != 1
         and d.shear_modulus[s] > wp.float64(0.0)
     ):
         nu = d.young_modulus[s] / (wp.float64(2.0) * d.shear_modulus[s]) - wp.float64(
             1.0
         )
-        if not (nu > wp.float64(-1.0) and nu < wp.float64(0.5)):
+        if not (nu > wp.float64(-1.0) and nu <= wp.float64(0.5)):
             result = result | (1 << 18)
+    # Elliptical shear and torsion can become nonpositive even for valid axes.
+    if result == 0 and d.geometry[s] == 2:
+        for point in range(d.normalized_points.shape[1] + 2):
+            x = wp.float64(0.0)
+            if point == 1:
+                x = wp.float64(1.0)
+            elif point >= 2:
+                x = d.normalized_points[s, point - 2]
+            mass, young, shear, damping = _section_values_at(d, s, x)
+            for axis in range(3):
+                value = shear[0]
+                if axis > 0:
+                    value = shear[axis + 3]
+                if not wp.isfinite(value) or value <= wp.float64(0.0):
+                    result = result | (1 << 20)
     status[i] = result
 
 
@@ -113,6 +141,8 @@ class GVSParameterValidation:
                 "geometry",
                 "hollow",
                 "shear_law",
+                "torsion_law",
+                "normalized_points",
             ):
                 setattr(frame, name, getattr(p, name))
             self.frames.append(frame)
@@ -149,4 +179,12 @@ class GVSParameterValidation:
         if failures & (1 << 17):
             raise ValueError("Wall thickness must leave a positive cavity")
         if failures & (1 << 18):
-            raise ValueError("Cowper shear requires -1 < Poisson ratio < 0.5")
+            raise ValueError("Cowper shear requires -1 < Poisson ratio <= 0.5")
+        if failures & (1 << 19):
+            raise ValueError(
+                "Inner semiaxes must lie strictly inside the outer boundary"
+            )
+        if failures & (1 << 20):
+            raise ValueError(
+                "Elliptical shear areas and torsion must be finite and positive"
+            )

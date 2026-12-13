@@ -25,7 +25,7 @@ def _profile(
         counts: Coefficient counts per segment/dimension: one constant or two
             endpoints.
         segment: Segment whose section profile is evaluated.
-        dimension: Dimension slot: first/second outer dimension or wall thickness.
+        dimension: Outer dimension, wall thickness or inner semiaxis slot.
         x: Normalized position along the segment in [0, 1].
 
     Returns:
@@ -157,16 +157,16 @@ class _DesignData:
 
 
 @wp.func
-def _sections(frame: _DesignData, index: int):
-    """Evaluate physical section and constitutive diagonals at one point.
+def _section_values_at(frame: _DesignData, segment: int, x: wp.float64):
+    """Evaluate the section law for preparation and physical validation.
 
     Args:
-        frame: One rod's physical inputs, fixed topology and retained derived
-            arrays.
-        index: Flattened (segment, interior quadrature point) index.
+        frame: Physical inputs and section metadata for one rod.
+        segment: Segment containing the sample.
+        x: Fraction of the segment length measured from its base.
 
     Returns:
-        result (None): Writes mass_diag, elastic_diag and damping_diag at that point.
+        Inertia and unit Young, shear and viscosity diagonals at the sample.
     """
     coeff = frame.cross_section_coefficients
     starts = frame.profile_starts
@@ -175,15 +175,8 @@ def _sections(frame: _DesignData, index: int):
     hollow = frame.hollow
     shear = frame.shear_law
     torsion = frame.torsion_law
-    points = frame.normalized_points
     young = frame.young_modulus
     shear_mod = frame.shear_modulus
-    damping = frame.material_damping
-    mass_diag = frame.mass_diag
-    elastic_diag = frame.elastic_diag
-    damping_diag = frame.damping_diag
-    segment, point = index // points.shape[1], index % points.shape[1]
-    x = points[segment, point]
     a = _profile(coeff, starts, counts, segment, 0, x)
     b = _profile(coeff, starts, counts, segment, 1, x)
     t = _profile(coeff, starts, counts, segment, 2, x)
@@ -200,7 +193,7 @@ def _sections(frame: _DesignData, index: int):
             ai = a - t
             bi = b - t
     nu = young[segment] / (wp.float64(2.0) * shear_mod[segment]) - wp.float64(1.0)
-    md, unit_young, unit_shear, unit_damping = rod_section_values(
+    return rod_section_values(
         geom,
         shear[segment] != 0,
         torsion[segment] != 0,
@@ -209,6 +202,30 @@ def _sections(frame: _DesignData, index: int):
         wp.vec2d(ai, bi),
         nu,
     )
+
+
+@wp.func
+def _sections(frame: _DesignData, index: int):
+    """Evaluate physical section and constitutive diagonals at one point.
+
+    Args:
+        frame: One rod's physical inputs, fixed topology and retained derived
+            arrays.
+        index: Flattened (segment, interior quadrature point) index.
+
+    Returns:
+        result (None): Writes mass_diag, elastic_diag and damping_diag at that point.
+    """
+    points = frame.normalized_points
+    young = frame.young_modulus
+    shear_mod = frame.shear_modulus
+    damping = frame.material_damping
+    mass_diag = frame.mass_diag
+    elastic_diag = frame.elastic_diag
+    damping_diag = frame.damping_diag
+    segment, point = index // points.shape[1], index % points.shape[1]
+    x = points[segment, point]
+    md, unit_young, unit_shear, unit_damping = _section_values_at(frame, segment, x)
     kd = young[segment] * unit_young + shear_mod[segment] * unit_shear
     dd = damping[segment] * unit_damping
     for row in range(6):

@@ -17,8 +17,6 @@ from soromox.execution.warp.common.recorded import (
     recorded_placeholder,
     recorded_view,
 )
-from soromox.execution.warp.cross_sections import rod_section_kernel
-from soromox.systems.components.cross_sections import CrossSectionGeometry
 
 from ._parameter_kernels import _KERNELS, _DesignData, _refresh_forward_inputs
 from ._parameter_validation import GVSParameterValidation
@@ -28,13 +26,13 @@ from ._parameter_validation import GVSParameterValidation
 class PreparedGVSParameters:
     """References to derived FP64 physical operands.
 
-    prepare() returns fresh storage. Keep it and its input leaves unchanged
-    until backward completes. refresh() returns persistent untaped storage that the
-    next refresh overwrites. S is the segment count, Q the quadrature count, and N
-    the number of internal coordinates.
+    prepare() retains fresh derived values and shares any constant bases.
+    Preserve these arrays and inputs until backward completes. refresh()
+    returns persistent buffers overwritten by the next refresh. S is the segment
+    count, Q the quadrature count, and N the number of internal coordinates.
 
     Attributes:
-        segment_lengths: Physical lengths (S,) [m]; aliases the input leaf.
+        segment_lengths: Physical lengths (S,) [m]. Recorded bundles alias the length input.
         link_basis_z1_values: Length-scaled sparse basis samples at first cell nodes.
         link_basis_z2_values: Length-scaled sparse basis samples at second cell nodes.
         weighted_masses: Integrated sectional inertia, (mass points, 6 or 36).
@@ -43,6 +41,10 @@ class PreparedGVSParameters:
         link_basis: Dense quadrature strain bases in the model's canonical layout.
         physical_points: Arc-length positions (S, Q) [m].
         integration_weights: Physical quadrature weights (S, Q) [m].
+        elastic_diag: Sectional stiffness diagonals at the quadrature points.
+        viscous_diag: Sectional damping diagonals at the quadrature points.
+        joint_stiffness: Joint stiffness in internal coordinates.
+        joint_damping: Joint damping in internal coordinates.
     """
 
     segment_lengths: wp.array
@@ -76,6 +78,10 @@ class PreparedGVSParameters:
         object.__setattr__(result, "segment_lengths", parameter.length)
         object.__setattr__(result, "joint_stiffness", parameter.joint_stiffness)
         object.__setattr__(result, "joint_damping", parameter.joint_damping)
+        if not parameter._scale_basis:
+            object.__setattr__(result, "link_basis_z1_values", parameter.raw_z1)
+            object.__setattr__(result, "link_basis_z2_values", parameter.raw_z2)
+            object.__setattr__(result, "link_basis", parameter.raw_basis)
         return result
 
     def __getattr__(self, name):
@@ -169,10 +175,10 @@ class GVSDesignParameters:
     Supports constant/linear profiles for solid and hollow circles, rectangles
     and ellipses with the model's supported shear/torsion law.
     Profile dimensions are radius, rectangle height/width, or ellipse semi-axes,
-    followed by wall thickness for cavities. Material constants must be supplied
-    because the projected matrices alone cannot determine the original moduli. These
-    constants replace the link constitutive response; authored joint matrices stay
-    fixed. S is the segment count and Q the padded interior quadrature count.
+    followed by wall thickness or the inner semiaxes of a hollow ellipse.
+    Supply material constants explicitly because the projected matrices do not
+    determine the original moduli. The joint matrices stay fixed. S is the
+    segment count and Q the padded interior quadrature count.
 
     Attributes:
         model: Canonical GVS model supplying fixed topology, basis, quadrature and
@@ -203,8 +209,7 @@ class GVSDesignParameters:
 
         Args:
             model (GVS): Canonical GVS model defining topology, profile layout, basis
-                and
-                quadrature.
+                and quadrature.
             young_modulus (float | array_like): Young's modulus [Pa], positive scalar or one value per
                 segment.
             shear_modulus (float | array_like): Shear modulus [Pa], positive scalar or one value per segment.
@@ -214,12 +219,12 @@ class GVSDesignParameters:
 
         Returns:
             result (None): Copies physical leaves into gradient-enabled FP64 arrays and
-                validates
-                them.
+                validates them.
 
         Raises:
-            ValueError: If profiles, material values or physical geometry violate the
+            ValueError: If material values or physical geometry violate the
                 preparation contract.
+            NotImplementedError: If a section profile is neither constant nor linear.
         """
         self.model = model
         packed = model.params._pack(model.structure)
@@ -287,9 +292,6 @@ class GVSDesignParameters:
                             values[s, :, j] *= np.asarray(model.segment_lengths)[s]
             raw.append(array(values.reshape(self.segments * self.cells, -1)))
         self.raw_z1, self.raw_z2 = raw
-        self._section_laws = tuple(
-            s.link.constitutive_law for s in model.structure.segments
-        )
         starts = np.full((self.segments, 4), -1, dtype=np.int32)
         counts = np.zeros_like(starts)
         geometries, hollows, shears, torsions = [], [], [], []
@@ -396,7 +398,7 @@ class GVSDesignParameters:
             name: getattr(self, name).shape for name in self.parameter_names
         }
         self._validation = None
-        GVSParameterValidation([self]).validate()
+        self.validate()
         self.workspace_shapes = {
             "mass_diag": (self.segments, self.points, 6),
             "elastic_diag": (self.segments, self.points, 6),
@@ -530,8 +532,8 @@ class GVSDesignParameters:
         """Build prototype physical bindings and derived workspace views.
 
         Args:
-            arena (RecordedArena | None): Prototype allocation with capacity for workspace_shapes;
-                None allocates persistent forward buffers without gradients.
+            arena (RecordedArena): Workspace for the current recording or persistent
+                forward buffers, sized for the design-dependent outputs.
             leaves (dict[str, wp.array]): Physical leaves or distinct placeholders for their bindings.
 
         Returns:
@@ -544,15 +546,7 @@ class GVSDesignParameters:
         data = _DesignData()
         for name in data._cls.vars:
             if name in self.workspace_shapes:
-                value = (
-                    wp.empty(
-                        self.workspace_shapes[name],
-                        dtype=wp.float64,
-                        device=self.device,
-                    )
-                    if arena is None
-                    else arena.empty(self.workspace_shapes[name])
-                )
+                value = arena.empty(self.workspace_shapes[name])
             elif name in ("z1", "z2", "basis"):
                 value = getattr(self, "raw_" + name)
             elif name in leaves:
@@ -601,6 +595,12 @@ def _prepared_layout(frames, inputs, arena):
     for row in layout.outputs:
         bindings = {}
         for name, (kind, index) in zip(names, row, strict=True):
+            if kind == "input" and name in (
+                "link_basis_z1_values",
+                "link_basis_z2_values",
+                "link_basis",
+            ):
+                continue
             if kind != "workspace":
                 raise ValueError(
                     "Derived physical operands require preparation workspace"
@@ -660,6 +660,13 @@ class GVSDesignParametersBatch:
             device=self.device,
         )
 
+        # Expose unscaled bases as input aliases in both binding layouts.
+        self._constant_bases = tuple(
+            basis
+            for p in self.unique
+            if not p._scale_basis
+            for basis in (p.raw_z1, p.raw_z2, p.raw_basis)
+        )
         self.layout = None
         self.packed_layout = None
         self._gradient_group = None
@@ -679,7 +686,8 @@ class GVSDesignParametersBatch:
         frames, inputs = [], []
         for p in self.unique:
             leaves = {
-                name: recorded_placeholder(getattr(p, name)) for name in p._input_names
+                name: recorded_placeholder(getattr(p, name))
+                for name in p.parameter_names
             }
             for name, value in leaves.items():
                 if (
@@ -690,6 +698,7 @@ class GVSDesignParametersBatch:
                     raise ValueError(f"{name} must preserve its FP64 shape and device")
             inputs.extend(leaves.values())
             frames.append(p._frame(arena, leaves))
+        inputs.extend(self._constant_bases)
         return _prepared_layout(frames, inputs, arena)
 
     def _compile_packed(self):
@@ -714,6 +723,7 @@ class GVSDesignParametersBatch:
                 leaves[name] = recorded_placeholder(getattr(p, name))
                 inputs.append(leaves[name])
             frames.append(p._frame(arena, leaves))
+        inputs.extend(self._constant_bases)
         return _prepared_layout(frames, inputs, arena)
 
     def validate(self):
@@ -906,6 +916,7 @@ class GVSDesignParametersBatch:
                 getattr(p, name) for p in self.unique for name in p.parameter_names
             ]
         arena = self.schedule.arena()
+        inputs.extend(self._constant_bases)
         descriptors, _ = layout.bind(inputs, arena=arena, materialize_outputs=False)
         self.schedule.launch_descriptors(descriptors)
         shared = {
