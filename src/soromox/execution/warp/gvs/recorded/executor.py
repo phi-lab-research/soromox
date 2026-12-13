@@ -79,6 +79,10 @@ class DifferentiableGVSDynamics:
             self.arrays[name] = wp.array(value, dtype=dtype, device=self.device)
         mass = np.asarray(operands.weighted_inertias)
         self.points = mass.shape[1]
+        # Full spatial inertia requires both triangles for parameter gradients.
+        n = self.velocities
+        mass_entries = n * n if mass.shape[-1] == 36 else n * (n + 1) // 2
+        self.projection_count = mass_entries + 2 * n
         self.masses = wp.array(
             mass.reshape((-1, mass.shape[-1])), dtype=wp.float64, device=self.device
         )
@@ -128,9 +132,7 @@ class DifferentiableGVSDynamics:
             "weighted_jac": (self.masses.shape[0], 6, self.velocities),
             "bias_wrench": (self.masses.shape[0], 6),
             "gravity_wrench": (self.masses.shape[0], 6),
-            "mass_parts": (self.masses.shape[0], self.velocities, self.velocities),
-            "coriolis_parts": (self.masses.shape[0], self.velocities),
-            "gravity_parts": (self.masses.shape[0], self.velocities),
+            "composite_wrenches": (nodes - 1, 6, self.velocities + 2),
         }
         if self.floating:
             self.shapes.update(qi=(1, self.internal), vi=(1, self.internal))
@@ -241,9 +243,7 @@ class DifferentiableGVSDynamics:
             "weighted_jac",
             "bias_wrench",
             "gravity_wrench",
-            "mass_parts",
-            "coriolis_parts",
-            "gravity_parts",
+            "composite_wrenches",
         ):
             setattr(data, name, buffers[name])
         return data
@@ -288,8 +288,8 @@ class DifferentiableGVSDynamicsBatch:
                 e.velocities,
                 1,
                 e.masses.shape[0] * e.velocities,
-                e.masses.shape[0] * e.velocities**2,
-                e.velocities**2,
+                e.velocities + 2,
+                e.projection_count,
             )
             for e in self.evaluators
         ]

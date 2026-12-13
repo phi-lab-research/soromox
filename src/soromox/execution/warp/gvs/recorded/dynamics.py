@@ -1,3 +1,4 @@
+# ruff: noqa: UP018
 """Warp-autodifferentiable GVS dynamics with preserved node histories.
 
 This optional path trades workspace and launches for a valid reverse pass.
@@ -6,7 +7,8 @@ so normal execution does not compile the allocating differentiation schedule.
 
 Dynamic loops use Warp's range replay, with nonlinear computations outside
 loop-carried temporaries. Cell and joint kernels call shared local-term functions.
-Every chain node owns distinct entries for the reverse traversal.
+The tip-to-base sweep stores a separate composite wrench at each node so
+backward replay can read both the child wrench and the local inertia action.
 Only model construction converts host arrays; evaluation launches Warp kernels.
 """
 
@@ -29,6 +31,7 @@ from soromox.execution.warp.common.se3 import (
 )
 from soromox.execution.warp.common.spatial import (
     _column_vector,
+    _force_action,
     _load_spatial_vector,
     _motion_action,
     _store_spatial_vector,
@@ -37,6 +40,7 @@ from soromox.execution.warp.common.spatial import (
     transport_joint_motion,
 )
 from soromox.execution.warp.common.spatial_inertia import spatial_mass_action
+from soromox.execution.warp.gvs._dynamics import _projection_indices
 from soromox.execution.warp.gvs.cell import (
     GVSCellTermsData,
     _prepare_affine_cell,
@@ -174,7 +178,7 @@ class _RecordedDynamicsData:
         q: Input configuration (1, Nq).
         v: Input generalized velocity (1, Nv).
         floating: Whether q/v include spatial floating-base coordinates/velocities.
-        points: Number of padded interior quadrature points per segment.
+        points: Number of padded mass points per segment, including any tip.
         root_gravity: Six-vector gravity in the world frame for floating bases,
             otherwise the fixed base frame.
         link_mapping: Padded segment-local to global internal-coordinate map.
@@ -193,9 +197,9 @@ class _RecordedDynamicsData:
         weighted_jac: Retained inertia actions on Jacobian columns (items, 6, Nv).
         bias_wrench: Retained velocity-bias wrenches (items, 6).
         gravity_wrench: Retained weighted gravity vectors (items, 6).
-        mass_parts: Writable per-inertia-item contributions (items, Nv, Nv).
-        coriolis_parts: Writable velocity-bias contributions (items, Nv).
-        gravity_parts: Writable generalized-gravity contributions (items, Nv).
+        composite_wrenches: Subtree wrenches in each node's parent frame
+            (nodes excluding the root, 6, Nv + 2). The final columns hold
+            the velocity bias and signed gravity wrenches.
         inertia: Output inertia matrix (1, Nv, Nv).
         coriolis: Output Coriolis-times-velocity (1, Nv).
         gravity_force: Output generalized gravity term (1, Nv).
@@ -219,9 +223,7 @@ class _RecordedDynamicsData:
     weighted_jac: wp.array3d[wp.float64]
     bias_wrench: wp.array2d[wp.float64]
     gravity_wrench: wp.array2d[wp.float64]
-    mass_parts: wp.array3d[wp.float64]
-    coriolis_parts: wp.array2d[wp.float64]
-    gravity_parts: wp.array2d[wp.float64]
+    composite_wrenches: wp.array3d[wp.float64]
     inertia: wp.array3d[wp.float64]
     coriolis: wp.array2d[wp.float64]
     gravity_force: wp.array2d[wp.float64]
@@ -453,64 +455,125 @@ def _mass_action(frame: _RecordedDynamicsData, index: int):
 
 
 @wp.func
-def _project(frame: _RecordedDynamicsData, index: int):
-    """Project retained spatial inertia actions onto generalized coordinates.
+def _local_wrench(frame: _RecordedDynamicsData, item: int, column: int) -> Vec6d:
+    """Load one local inertia action, bias wrench or signed gravity wrench.
 
     Args:
-        frame: One rod's node Jacobians, weighted columns and retained outputs.
-        index: Flattened (inertia item, velocity row, velocity column) index.
+        frame: Retained dynamics data for one rod.
+        item: Mass point index across all segments.
+        column: Velocity column or one of the final two force columns.
 
     Returns:
-        result (None): Writes mass_parts; column zero also writes coriolis_parts
-            and gravity_parts using the shared body wrenches.
+        Wrench expressed in the mass point's body frame.
     """
     n = frame.v.shape[1]
-    item, i, j = index // (n * n), (index // n) % n, index % n
-    node = (
-        (item // frame.points) * (frame.cell.num_cells[0] + 1) + item % frame.points + 2
-    )
-    mass = wp.float64(0.0)
-    c = wp.float64(0.0)
-    grav = wp.float64(0.0)
-    for r in range(6):
-        column = frame.jac[node, r, i]
-        mass += column * frame.weighted_jac[item, r, j]
-        if j == 0:
-            c += column * frame.bias_wrench[item, r]
-            grav -= column * frame.gravity_wrench[item, r]
-    frame.mass_parts[item, i, j] = mass
-    if j == 0:
-        frame.coriolis_parts[item, i] = c
-        frame.gravity_parts[item, i] = grav
+    wrench = Vec6d()
+    for k in range(6):
+        if column < n:
+            wrench[k] = frame.weighted_jac[item, k, column]
+        elif column == n:
+            wrench[k] = frame.bias_wrench[item, k]
+        else:
+            wrench[k] = -frame.gravity_wrench[item, k]
+    return wrench
 
 
 @wp.func
-def _reduce(frame: _RecordedDynamicsData, index: int):
-    """Sum retained inertia contributions into the final dynamics terms.
+def _accumulate_wrenches(frame: _RecordedDynamicsData, column: int):
+    """Sweep one column from the tip to the base, retaining every node.
 
     Args:
-        frame: One rod's input views, immutable model data and retained output
-            workspace.
-        index: Flattened (velocity row, velocity column) index.
+        frame: Local inertia actions, node transforms and retained wrench history.
+        column: Velocity column or one of the final two force columns.
 
     Returns:
-        result (None): Writes inertia; column zero also writes coriolis and gravity_force.
+        None. Each node writes its composite wrench in its parent frame.
     """
-    m, c, g = frame.mass_parts, frame.coriolis_parts, frame.gravity_parts
-    inertia, coriolis, gravity = frame.inertia, frame.coriolis, frame.gravity_force
-    i, j = index // frame.v.shape[1], index % frame.v.shape[1]
-    total = wp.float64(0.0)
-    ct = wp.float64(0.0)
-    gt = wp.float64(0.0)
-    for point in range(m.shape[0]):
-        total += m[point, i, j]
-        if j == 0:
-            ct += c[point, i]
-            gt += g[point, i]
-    inertia[0, i, j] = total
-    if j == 0:
-        coriolis[0, i] = ct
-        gravity[0, i] = gt
+    cells = frame.cell.num_cells[0]
+    history = frame.composite_wrenches
+    nodes = history.shape[0]
+    # Read the child from its own slot. Warp replays this loop during backward.
+    for reverse in range(nodes):
+        node = nodes - 1 - reverse
+        segment = node // (cells + 1)
+        cell = node % (cells + 1) - 1
+        wrench = Vec6d()
+        if reverse > 0:
+            for k in range(6):
+                wrench[k] = history[node + 1, k, column]
+        if cell >= 0 and cell < frame.points:
+            wrench += _local_wrench(frame, segment * frame.points + cell, column)
+        parent = Vec6d()
+        if cell < 0:
+            parent = _force_action(frame.joint.adjoint, segment * 6, wrench)
+        else:
+            parent = _force_action(
+                frame.cell.adjoint, (segment * cells + cell) * 6, wrench
+            )
+        for k in range(6):
+            history[node, k, column] = parent[k]
+
+
+@wp.func
+def _project(frame: _RecordedDynamicsData, index: int):
+    """Project composite wrenches onto the root, joint and cell tangents.
+
+    Args:
+        frame: One rod's retained wrenches, tangent maps and outputs.
+        index: Flat index of a mass entry or generalized force component.
+
+    Returns:
+        None. Writes one output and its symmetric counterpart where applicable.
+    """
+    n = frame.v.shape[1]
+    # Full sectional and tip inertias have independently differentiable entries.
+    # Mirroring their outputs would lose derivatives off the diagonal.
+    full = frame.masses.shape[1] == 36
+    row = int(0)
+    column = int(0)
+    if full:
+        row, column = index % n, index // n
+    else:
+        row, column = _projection_indices(n, index)
+    offset = 6 if frame.floating else 0
+    cells = frame.cell.num_cells[0]
+    history = frame.composite_wrenches
+    value = wp.float64(0.0)
+    if row < offset:
+        for k in range(6):
+            value += frame.jac[0, k, row] * history[0, k, column]
+    else:
+        internal = row - offset
+        for segment in range(frame.link_mapping.shape[0]):
+            first = segment * (cells + 1)
+            joint = frame.joint_nodes.mapping[segment, internal]
+            if joint >= 0:
+                for k in range(6):
+                    value += (
+                        frame.joint.tangent_local[segment * 6 + k, joint]
+                        * history[first, k, column]
+                    )
+            local = frame.cell_nodes.mapping[segment, internal]
+            if local >= 0:
+                for reverse in range(cells):
+                    cell = cells - reverse - 1
+                    for k in range(6):
+                        value += (
+                            frame.cell.tangent_local[
+                                (segment * cells + cell) * 6 + k, local
+                            ]
+                            * history[first + 1 + cell, k, column]
+                        )
+    # Keep these stores here. Replaying a separate writer during backward
+    # can overwrite the primal outputs with the replayed loop accumulator.
+    if column < n:
+        frame.inertia[0, row, column] = value
+        if row != column and not full:
+            frame.inertia[0, column, row] = value
+    elif column == n:
+        frame.coriolis[0, row] = value
+    else:
+        frame.gravity_force[0, row] = value
 
 
 _STAGES = (
@@ -522,8 +585,8 @@ _STAGES = (
     _transport_chain,
     _transport_motion,
     _mass_action,
+    _accumulate_wrenches,
     _project,
-    _reduce,
 )
 _KERNELS = tuple(
     make_recorded_kernel(function, _RecordedDynamicsData) for function in _STAGES

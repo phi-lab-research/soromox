@@ -65,6 +65,12 @@ with wp.Tape() as tape:
     energy, elastic_force, damping = material.evaluate(q_wp)
 ```
 
+On CPU and CUDA, recorded dynamics propagate motion from the base to the tip,
+then accumulate wrenches from the tip back to the base. Each evaluation retains
+the composite wrench at every joint and cell for the backward pass. For full
+sectional or tip inertias, the evaluator computes both triangles of the mass
+matrix so each inertia entry has its own derivative.
+
 For floating bases, use `GVSFloatingOperands` and `floating=True` for dynamics.
 Pass only internal coordinates to the material evaluator. Reuse the evaluators
 across iterations. Keep inputs unchanged until backward finishes, then call

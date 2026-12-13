@@ -95,6 +95,7 @@ def test_dynamics_native_gradients(make_gvs_model, floating, full, native_gvs_de
     expected = model.dynamics_terms(jnp.asarray(q), jnp.asarray(v), backend="jax")
     for actual, reference in zip(outputs, expected, strict=True):
         assert_allclose(actual.numpy()[0], reference, rtol=2e-8, atol=2e-10)
+    primal = [a.numpy().copy() for a in outputs]
     _check_gradients(
         tape,
         outputs,
@@ -104,9 +105,54 @@ def test_dynamics_native_gradients(make_gvs_model, floating, full, native_gvs_de
         rtol=2e-5,
         atol=2e-8,
     )
+    for value, output in zip(primal, outputs, strict=True):
+        np.testing.assert_array_equal(output.numpy(), value)
     if floating:
         # Scaling the quaternion leaves the base orientation unchanged.
         assert_allclose(inputs[0].grad.numpy()[0, :4] @ q[:4], 0.0, atol=1e-10)
+
+
+def test_full_inertia_projection_gradients(make_gvs_model, native_gvs_device):
+    """Check independent sectional and tip inertia derivatives with a nonsymmetric seed."""
+    model = make_gvs_model("jax", floating_base=True)
+    model = model.update_link_params(
+        sectional_inertia=model.inner_mass_matrices,
+        tip_inertia=jnp.tile(jnp.eye(6) * 0.01, (model.num_segments, 1, 1)),
+    )
+    device = native_gvs_device
+    design = GVSDesignParameters(
+        model, device=device, young_modulus=2.5e5, shear_modulus=9e4
+    )
+    evaluator = DifferentiableGVSDynamics(
+        GVSFloatingOperands.from_model(model, block_dim=1), device=device, floating=True
+    )
+    batch = DifferentiableGVSDynamicsBatch([evaluator], retain_kinematics=True)
+    rng = np.random.default_rng(71)
+    q = rng.uniform(-0.1, 0.1, (1, model.num_coordinates))
+    q[0, :4] = [0.1, 0.2, -0.1, 1.0]
+    q = wp.array(q, dtype=wp.float64, device=device)
+    v = wp.zeros((1, model.num_velocities), dtype=wp.float64, device=device)
+    with wp.Tape() as tape:
+        prepared = design.prepare()
+        inertia, _, _, jac, _, _ = batch.evaluate([q], [v], parameters=[prepared])[0]
+    seed = rng.normal(size=inertia.shape)
+    tape.backward(grads={inertia: wp.array(seed, dtype=wp.float64, device=device)})
+
+    # Each mass point contributes J.T @ I @ J. Drop the root and each joint
+    # from the node history to recover the quadrature points and segment tips.
+    nodes = jac.numpy()[1:].reshape(model.num_segments, -1, 6, model.num_velocities)
+    J = nodes[:, 1:]
+    expected = J @ seed[0] @ J.swapaxes(-1, -2)
+    weights = prepared.integration_weights.numpy()
+    assert_allclose(
+        design.sectional_inertia.grad.numpy(),
+        expected[:, :-1] * weights[..., None, None],
+        rtol=1e-9,
+        atol=1e-11,
+    )
+    assert_allclose(
+        design.tip_inertia.grad.numpy(), expected[:, -1], rtol=1e-9, atol=1e-11
+    )
 
 
 @pytest.mark.parametrize("floating", [False, True])
