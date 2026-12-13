@@ -5,11 +5,11 @@ import math
 import numpy as np
 import warp as wp
 
+from ...common.buffers import material_points
 from ...common.floating_kinematics import (
     _compose_spatial_jacobians_at,
     _compose_spatial_poses_at,
 )
-from ...common.native import material_points
 from ...common.recorded import (
     RecordedArena,
     RecordedLayout,

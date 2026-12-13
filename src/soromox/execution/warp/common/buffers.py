@@ -1,9 +1,7 @@
-"""Storage and base composition for native forward launches."""
+"""Model arrays and reusable workspace buffers for Warp evaluators."""
 
 import numpy as np
 import warp as wp
-
-from . import floating_kinematics as floating
 
 
 def array(value, device):
@@ -94,56 +92,3 @@ def chain_workspace(shapes, device, *, jacobians_only=False):
         for key in ("inertia", "coriolis_qd", "gravity_force"):
             del scratch[key]
     return workspace(scratch, device)
-
-
-def compose(launch, shapes, operation, planar, block_dim, device):
-    """Add floating base composition to a relative kinematics launch.
-
-    Args:
-        launch: Relative pose or combined pose and Jacobian evaluator.
-        shapes: Relative kinematics buffer dimensions.
-        operation: Requested world outputs.
-        planar: Whether to compose planar poses.
-        block_dim: Spatial kernel block size.
-        device: Target Warp device.
-
-    Returns:
-        Callable accepting full coordinates, distances and world outputs.
-    """
-    functions = (
-        (
-            floating.launch_planar_floating_pose_composition,
-            floating.launch_planar_floating_jacobian_composition,
-            floating.launch_planar_floating_kinematics_composition,
-        )
-        if planar
-        else (
-            floating.launch_homogeneous_spatial_floating_pose_composition,
-            floating.launch_homogeneous_spatial_floating_jacobian_composition,
-            floating.launch_homogeneous_spatial_floating_kinematics_composition,
-        )
-    )
-    transform = functions[("pose", "jacobian", "both").index(operation)]
-    relative = (wp.empty(shapes.pose_output(), dtype=wp.float64, device=device),)
-    if operation != "pose":
-        relative += (
-            wp.empty(shapes.jacobian_output(), dtype=wp.float64, device=device),
-        )
-    extra = () if planar or operation == "pose" else (block_dim,)
-    prefix = 3 if planar else 7
-
-    def evaluate(joint_q, s, outputs):
-        """Compose internal kinematics with the base pose.
-
-        Args:
-            joint_q: Full configurations.
-            s: Sample distances in meters.
-            outputs: Selected world quantities.
-
-        Returns:
-            None. Writes world quantities into outputs.
-        """
-        launch(joint_q[:, prefix:], s, relative)
-        transform(joint_q[:, :prefix], *relative, *extra, *outputs)
-
-    return evaluate

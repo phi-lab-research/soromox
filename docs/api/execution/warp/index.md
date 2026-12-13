@@ -36,9 +36,14 @@ For rods that share a model, set `batch_size` to the number of rows in each
 input array. For different models, use `WarpEvaluator.from_models(models)`
 with one array per rod in model order. Group PCS and GVS models separately.
 
-See the [GVS guide](gvs.md#native-recorded-differentiation) for gradients
-with `wp.Tape`. The [PCS](pcs.md) and [GVS](gvs.md) references also document
-direct kernel launches.
+## Differentiate an evaluation
+
+Use [JAX transformations](../../../user-guide/differentiation.md) on the
+system methods for derivatives of PlanarPCS, PCS and GVS dynamics and
+kinematics. For [GVS](gvs.md#native-recorded-differentiation), you can also
+record dynamics and sample fixed material points inside a `wp.Tape`.
+The [PCS](pcs.md) Warp kernels provide explicit kinematic Jacobian products.
+Check `supports_recording` on the prepared operation before recording it.
 
 ## API reference
 

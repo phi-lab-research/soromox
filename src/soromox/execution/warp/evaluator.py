@@ -12,7 +12,7 @@ import warp as wp
 from numpy.typing import ArrayLike
 
 from ..types import KinematicsOperation
-from .common.native import array, material_points
+from .common.buffers import array, material_points
 from .common.recorded import RecordedViews
 
 if TYPE_CHECKING:
@@ -175,12 +175,12 @@ class WarpEvaluator:
                 raise NotImplementedError(
                     "GVS strain requires a native Warp implementation"
                 )
-            from .gvs import native
+            from .gvs import prepared_launches
         elif hasattr(model, "active_strain_indices"):
-            from .pcs import native
+            from .pcs import prepared_launches
         else:
             raise TypeError("Expected PlanarPCS, PCS or GVS")
-        self._native = native
+        self._launches = prepared_launches
         self.model = model
         self.device = wp.get_device(device)
         self.batch_size = batch_size
@@ -210,7 +210,7 @@ class WarpEvaluator:
             if id(model) not in rods:
                 rods[id(model)] = cls(model, device=group.device)
         group._rods = tuple(rods[id(model)] for model in models)
-        if any(r._native is not group._native for r in group._rods):
+        if any(r._launches is not group._launches for r in group._rods):
             raise ValueError("Group PCS and GVS models separately")
         group.batch_size = len(models)
         return group
@@ -236,7 +236,7 @@ class WarpEvaluator:
         if self._rods:
             return tuple(r._recorders[0] for r in self._rods)
         recorder = DifferentiableGVSDynamics(
-            self._native.operands(self.model, self.device),
+            self._launches.operands(self.model, self.device),
             device=self.device,
             floating=self.model.floating_base,
         )
@@ -298,7 +298,7 @@ class DynamicsEvaluator:
         self._q = (n, model.num_coordinates)
         self._v = (n, model.num_velocities)
         self._matrix = (*self._v, model.num_velocities)
-        self._launch = owner._native.dynamics(model, n, owner.device)
+        self._launch = owner._launches.dynamics(model, n, owner.device)
 
     @cached_property
     def _input_views(self):
@@ -497,7 +497,7 @@ class KinematicsEvaluator:
         self._samples = (n, count)
         self._poses = (n, count, 3) if planar else (n, count, 4, 4)
         self._jac = (n, count, 3 if planar else 6, model.num_velocities)
-        self._launch = owner._native.kinematics(model, n, device, count, operation)
+        self._launch = owner._launches.kinematics(model, n, device, count, operation)
 
     def allocate_outputs(self) -> Kinematics | list[Kinematics]:
         """Allocate only the requested public sample arrays.

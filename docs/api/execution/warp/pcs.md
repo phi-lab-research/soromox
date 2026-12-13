@@ -1,8 +1,10 @@
 # PCS Warp Integration API
 
 Use the [Warp evaluator](index.md) for planar or spatial PCS dynamics and
-kinematics with native Warp arrays. For directional derivatives, use the
-Jacobian products documented below.
+kinematics with native Warp arrays. For dynamics gradients, apply
+[JAX transformations](../../../user-guide/differentiation.md) to the system
+methods. The Jacobian products below provide kinematic derivatives directly
+on Warp arrays.
 
 ## Linear threadlike actuation
 
