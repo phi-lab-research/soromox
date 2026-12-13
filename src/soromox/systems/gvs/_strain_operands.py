@@ -1,8 +1,8 @@
-"""Translate GVS strain parameterizations to kernel-independent Warp operands."""
+"""Translate GVS strain parameterizations to native execution operands."""
 
 import jax.numpy as jnp
 
-from soromox.execution.warp.gvs.operands import GVSStrainOperands
+from soromox.execution.types import GVSStrainOperands
 from soromox.systems.gvs.strain_parameterization import (
     FixedBasisStrainParameterization,
     GaussianPulseStrainParameterization,

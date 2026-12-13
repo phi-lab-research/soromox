@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+import equinox as eqx
 from jax import Array
 
 ExecutionBackend = Literal["auto", "jax", "warp"]
@@ -15,6 +16,34 @@ DynamicsActuationTerms = tuple[Array, Array, Array, Array]
 KinematicsOperation = Literal["pose", "jacobian", "both"]
 KinematicsResult = Array | tuple[Array, Array]
 ActuationOperation = Literal["matrix", "force"]
+
+
+class GVSStrainOperands(eqx.Module):
+    """Describe strain fields in the model's execution order.
+
+    Terms have kind 0 (padding), 1 (linear), 2 (sigmoid), or 3 (Gaussian).
+    Numeric weights map each scalar term to all six strain components. The
+    representation permits coupled components without a sparse-row assumption.
+    """
+
+    kinds: Array
+    coordinates: Array
+    basis: Array
+    weights: Array
+    starts: Array
+    angular_scaling: bool = eqx.field(static=True)
+
+    @classmethod
+    def from_model(cls, model):
+        """Obtain the model's kernel-independent strain descriptors.
+
+        Args:
+            model: GVS operand source implementing strain serialization.
+
+        Returns:
+            Padded native strain descriptors in execution coordinate order.
+        """
+        return model._warp_strain_operands()
 
 
 class DynamicsModel(Protocol):
@@ -381,6 +410,7 @@ __all__ = [
     "DynamicsTerms",
     "ExecutionBackend",
     "ForwardDynamicsModel",
+    "GVSStrainOperands",
     "KinematicsCapabilities",
     "KinematicsEvaluator",
     "KinematicsModel",

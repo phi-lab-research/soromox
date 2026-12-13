@@ -65,7 +65,7 @@ from soromox.systems.gvs._material import (
     section_groups,
 )
 from soromox.systems.gvs._runtime import SegmentRuntimeData
-from soromox.systems.gvs._warp_strain import (
+from soromox.systems.gvs._strain_operands import (
     strain_operands,
     supports_strain_parameterization,
 )

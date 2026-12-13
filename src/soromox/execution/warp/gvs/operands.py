@@ -9,33 +9,7 @@ import equinox as eqx
 import jax.numpy as jnp
 from jax import Array
 
-
-class GVSStrainOperands(eqx.Module):
-    """Device field descriptors; local coordinates use the model's execution order.
-
-    Terms have kind 0 (padding), 1 (linear), 2 (sigmoid), or 3 (Gaussian).
-    Numeric weights map each scalar term to all six strain components. The
-    representation permits coupled components without a sparse-row assumption.
-    """
-
-    kinds: Array
-    coordinates: Array
-    basis: Array
-    weights: Array
-    starts: Array
-    angular_scaling: bool = eqx.field(static=True)
-
-    @classmethod
-    def from_model(cls, model):
-        """Obtain the model's kernel-independent strain descriptors.
-
-        Args:
-            model: GVS operand source implementing strain serialization.
-
-        Returns:
-            Padded native strain descriptors in execution coordinate order.
-        """
-        return model._warp_strain_operands()
+from soromox.execution.types import GVSStrainOperands
 
 
 class GVSOperandSource(Protocol):
