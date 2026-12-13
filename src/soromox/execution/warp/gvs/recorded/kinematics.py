@@ -1,4 +1,4 @@
-"""Record contact kinematics from the node states computed by GVS dynamics."""
+"""Evaluate material point kinematics from the node states saved by GVS dynamics."""
 
 import math
 
@@ -142,7 +142,17 @@ def _advance_node_pose(
     adjoint: wp.array2d[wp.float64],
     base_row: int,
 ):
-    """Write the next pose and keep its parent available for the backward pass."""
+    """Write the next pose and keep its parent available for the backward pass.
+
+    Args:
+        node_pose: Stacked homogeneous transforms, including the root pose.
+        node_item: Destination node immediately after its parent.
+        adjoint: Stacked inverse motion adjoints for joints or cells.
+        base_row: First row of the relative transform in the adjoint array.
+
+    Returns:
+        None. Stores the child transform in its own four rows.
+    """
     parent = _load_node_pose(node_pose, node_item - 1)
     relative = _relative_pose_from_inverse_adjoint(adjoint, base_row)
     _store_node_pose(node_pose, node_item, parent * relative)
@@ -183,7 +193,15 @@ class _KinematicsData:
 
 @wp.func
 def _prepare_kinematics(frame: _KinematicsData, index: int):
-    """Compute internal coordinates, segment boundaries and node poses once per rod."""
+    """Compute internal coordinates, segment boundaries and node poses once per rod.
+
+    Args:
+        frame: Inputs and retained intermediate arrays for one rod.
+        index: Unused work index for the single preparation task per rod.
+
+    Returns:
+        None. Fills the internal coordinate, segment start and pose arrays.
+    """
     data = frame.samples
     offset = 7 if frame.floating_base else 0
     for i in range(data.q.shape[1]):
@@ -210,7 +228,15 @@ def _prepare_kinematics(frame: _KinematicsData, index: int):
 
 @wp.func
 def _copy_kinematics_jacobian(frame: _KinematicsData, index: int):
-    """Copy one internal Jacobian entry, skipping the root and base velocities."""
+    """Copy one internal Jacobian entry, skipping the root and base velocities.
+
+    Args:
+        frame: Inputs and retained intermediate arrays for one rod.
+        index: Flattened row and column in the internal Jacobian.
+
+    Returns:
+        None. Writes one entry in the sample evaluator's internal Jacobian.
+    """
     node_jacobian = frame.samples.node_jacobian
     num_dofs = node_jacobian.shape[1]
     row, column = index // num_dofs, index % num_dofs
@@ -222,7 +248,15 @@ def _copy_kinematics_jacobian(frame: _KinematicsData, index: int):
 
 @wp.func
 def _sample_kinematics(frame: _KinematicsData, sample: int):
-    """Evaluate a material sample and express its pose and Jacobian in the world frame."""
+    """Evaluate a material sample and express its pose and Jacobian in the world frame.
+
+    Args:
+        frame: Inputs and retained intermediate arrays for one rod.
+        sample: Index into the rod's material sample coordinates.
+
+    Returns:
+        None. Stores the sample pose and inertial Jacobian in world coordinates.
+    """
     data = frame.samples
     data.s[0, sample] = material_sample_at(
         data.segment_lengths,

@@ -1726,6 +1726,9 @@ def _gvs_samples_at(data: GVSSamplesData, environment: int, sample: int):
         data: Model, node states and output arrays for the selected batch.
         environment: Configuration row. Packed descriptors use row zero.
         sample: Sample index within that row.
+
+    Returns:
+        None. Writes the sample pose and inertial Jacobian to the output arrays.
     """
     num_segments = data.segment_lengths.shape[0]
     num_cells = data.num_cells_array[0]

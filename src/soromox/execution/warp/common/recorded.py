@@ -991,14 +991,14 @@ class RecordedLayout:
         Args:
             inputs (Sequence[wp.array | RecordedArray]): Runtime arrays or buffer references in placeholder order, with matching
                 shapes, strides, precision and device. Gradient pointers may differ.
-            output_references (bool): Return references to workspace outputs for use
-                by subsequent packed stages.
             scalars (dict[str, object] | None): Runtime values for top-level scalar fields,
                 broadcast to every instance; e.g. a non-differentiable integration interval.
             arena (RecordedArena | None): Fresh workspace shared with another layout from the
                 same prototype arena; None allocates independent storage for this binding.
             materialize_outputs (bool): Create all requested Python output views. False returns
                 an empty output list so a caller with an explicit arena can expose views lazily.
+            output_references (bool): Return references to workspace outputs for use
+                by subsequent packed stages.
 
         Returns:
             result (tuple[wp.array, list[tuple[wp.array | RecordedArray, ...]]]): Uploaded

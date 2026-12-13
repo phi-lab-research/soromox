@@ -14,6 +14,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
+- Warp can differentiate GVS poses and Jacobians at material points using
+  the same recording as the dynamics evaluation
+  ([PR #274](https://github.com/phi-lab-research/soromox/pull/274)).
 - GVS supports hollow elliptical links in JAX and Warp. Specify
   `wall_thickness` or `inner_semiaxes`. Solid ellipses also support
   effective shear areas ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).

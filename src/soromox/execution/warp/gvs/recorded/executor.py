@@ -264,7 +264,7 @@ class DifferentiableGVSDynamicsBatch:
             evaluators (Sequence[DifferentiableGVSDynamics]): Nonempty sequence of single-rod evaluators on one Warp device;
                 sizes and base types may differ.
             retain_kinematics (bool): Return node Jacobians and inverse adjoints
-                for contact kinematics.
+                for evaluating poses and Jacobians at material points.
 
         Returns:
             result (None): Stores evaluator order, per-stage work maps and total workspace size.

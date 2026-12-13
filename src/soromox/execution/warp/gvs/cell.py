@@ -501,7 +501,17 @@ class GVSCellTermsData:
 def _write_cell_adjoint_column(
     data: GVSCellTermsData, item: int, column: int, state: CellKinematics
 ):
-    """Write one column of the inverse motion adjoint for a cell."""
+    """Write one column of the inverse motion adjoint for a cell.
+
+    Args:
+        data: Cell inputs, operator arrays and velocity buffers.
+        item: Flattened environment, segment and cell index.
+        column: Column of the local operator to evaluate.
+        state: Kinematic quantities evaluated at the cell's two Magnus nodes.
+
+    Returns:
+        None. Updates the selected column in the stacked adjoint array.
+    """
     # Warp reserves the name 'adjoint' in generated reverse code.
     adjoint_array = data.adjoint
     for row in range(SPATIAL_DIM):
@@ -514,7 +524,18 @@ def _write_cell_adjoint_column(
 def _write_cell_motion(
     data: GVSCellTermsData, item: int, link: Vec6d, step: Vec6d, derivative: Vec6d
 ):
-    """Store the link velocity, step velocity and tangent derivative for one cell."""
+    """Store the link velocity, step velocity and tangent derivative for one cell.
+
+    Args:
+        data: Cell inputs, operator arrays and velocity buffers.
+        item: Flattened environment, segment and cell index.
+        link: Spatial velocity of the link.
+        step: Velocity contributed by the cell increment.
+        derivative: Time derivative of the tangent map applied to the velocity.
+
+    Returns:
+        None. Writes all six components of each motion term.
+    """
     for row in range(SPATIAL_DIM):
         data.link_velocity[item * SPATIAL_DIM + row, 0] = link[row]
         data.step_velocity[item * SPATIAL_DIM + row, 0] = step[row]
@@ -523,7 +544,15 @@ def _write_cell_motion(
 
 @wp.func
 def _prepare_affine_cell(data: GVSCellTermsData, item: int):
-    """Evaluate the fixed basis at a cell using the selected world's coordinates."""
+    """Evaluate the fixed basis at a cell using the selected world's coordinates.
+
+    Args:
+        data: Cell inputs, operator arrays and velocity buffers.
+        item: Flattened environment, segment and cell index.
+
+    Returns:
+        Cell and segment indices and the evaluated cell kinematics.
+    """
     coordinate = item // data.num_cells[0]
     segment = coordinate % data.segment_lengths.shape[0]
     cell = item % (data.segment_lengths.shape[0] * data.num_cells[0])
@@ -554,7 +583,19 @@ def _write_affine_cell_column(
     segment: int,
     state: CellKinematics,
 ):
-    """Write a fixed basis column. The first column also computes the cell motion."""
+    """Write a fixed basis column. The first column also computes the cell motion.
+
+    Args:
+        data: Cell inputs, operator arrays and velocity buffers.
+        item: Flattened environment, segment and cell index.
+        column: Column of the local operator to evaluate.
+        cell: Cell index within the rod's flattened basis samples.
+        segment: Segment containing this cell.
+        state: Kinematic quantities evaluated at the cell's two Magnus nodes.
+
+    Returns:
+        None. Writes the applicable operator columns and, for column zero, motion terms.
+    """
     if column < SPATIAL_DIM:
         _write_cell_adjoint_column(data, item, column, state)
     if column < data.q_link.shape[1]:
@@ -577,6 +618,9 @@ def cell_terms_at(data: GVSCellTermsData, item: int, lane: int, lanes: int):
         item: Flattened environment, segment and cell index.
         lane: First column assigned to the thread.
         lanes: Number of threads working on this cell.
+
+    Returns:
+        None. Populates the cell adjoint, tangent and velocity buffers.
     """
     cell, segment, state = _prepare_affine_cell(data, item)
     for column in range(lane, wp.max(SPATIAL_DIM, data.q_link.shape[1]), lanes):

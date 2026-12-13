@@ -2,9 +2,8 @@
 
 !!! warning "Integration API"
     SoRoMoX users should call the public `GVS` kinematics and dynamics methods.
-    The symbols on this page are intended for packages that reuse the GVS
-    kinematics, dynamics, or actuation pipelines with preallocated Warp
-    buffers.
+    Use this API to integrate GVS with a Warp simulation that manages its
+    own buffers or records gradients with `wp.Tape`.
 
 ## Batch layouts and naming
 
@@ -49,52 +48,75 @@ kernels. Directional launchers accept it as `strain_parameterization=`.
 
 ## Native recorded differentiation
 
+For ordinary forward evaluation, use the public `GVS` methods with
+`backend="warp"`. For gradients inside a Warp simulation, call the recorded
+evaluators inside `wp.Tape`. They use the same forward operators and keep the
+intermediate values needed for differentiation. Reuse the evaluators across
+steps and keep inputs unchanged until the backward pass finishes.
+
+For a fixed base, use FP64 Warp arrays `q_wp` and `qd_wp` with one row and
+`requires_grad=True`. Place the evaluators on the same device as the inputs.
+
 ```python
 import warp as wp
 
 from soromox.execution.warp.gvs import (
-    GVSOperands, DifferentiableGVSDynamics,
-    GVSMaterialOperands, DifferentiableGVSMaterial,
+    DifferentiableGVSDynamics,
+    DifferentiableGVSMaterial,
+    GVSMaterialOperands,
+    GVSOperands,
 )
 
-# Use FP64 Warp arrays with gradients for q_wp and qd_wp.
-dynamics = DifferentiableGVSDynamics(GVSOperands.from_model(robot, block_dim=1))
-material = DifferentiableGVSMaterial(GVSMaterialOperands.from_model(robot))
+dynamics = DifferentiableGVSDynamics(
+    GVSOperands.from_model(robot, block_dim=1), device=q_wp.device
+)
+material = DifferentiableGVSMaterial(
+    GVSMaterialOperands.from_model(robot), device=q_wp.device
+)
 with wp.Tape() as tape:
     inertia, bias, gravity = dynamics.evaluate(q_wp, qd_wp)
     energy, elastic_force, damping = material.evaluate(q_wp)
 ```
 
-On CPU and CUDA, recorded dynamics propagate motion from the base to the tip,
-then accumulate wrenches from the tip back to the base. Each evaluation retains
-the composite wrench at every joint and cell for the backward pass. For full
-sectional or tip inertias, the evaluator computes both triangles of the mass
-matrix so each inertia entry has its own derivative.
+For a floating base, use `GVSFloatingOperands` and pass `floating=True` to
+the dynamics evaluator. Pass only internal coordinates to the material evaluator.
 
-For floating bases, use `GVSFloatingOperands` and `floating=True` for dynamics.
-Pass only internal coordinates to the material evaluator. Reuse the evaluators
-across iterations. Keep inputs unchanged until backward finishes, then call
-`tape.reset()` and create a new Tape for the next iteration.
+**Sample poses and Jacobians.** To differentiate points along the same rod,
+retain the dynamics history and pass it to the kinematics evaluator. Specify
+`samples` in meters along the original rod. Each point stays at the same
+fraction of its segment as lengths change.
 
-For contact samples, set `retain_kinematics=True` on
-`DifferentiableGVSDynamicsBatch`. Pass each rod's `result[3:]` as the history
-to `DifferentiableGVSKinematics.evaluate`. Samples stay at the same fraction
-of their segment as its length changes. Use `DifferentiableGVSKinematicsBatch`
-for rods with different models or sample counts.
+```python
+from soromox.execution.warp.gvs import (
+    DifferentiableGVSDynamicsBatch,
+    DifferentiableGVSKinematics,
+)
 
-Use `GVSDesignParameters` or `GVSDesignParametersBatch` for gradients of geometry,
-material properties and inertia. Rods that share a parameter object sum their
-gradients. After edits, call `validate()` outside the Tape. Inside the Tape,
-pass the result of `prepare()` as `parameters=` to each evaluator. For ordinary
-forward steps, `batch.refresh()` updates the existing buffers. Use
-`recorded, forward = batch.prepare_and_refresh()` inside the Tape when both
-sets of operands are needed.
+batch = DifferentiableGVSDynamicsBatch([dynamics], retain_kinematics=True)
+kinematics = DifferentiableGVSKinematics(robot, samples, dynamics)
+with wp.Tape() as tape:
+    result = batch.evaluate([q_wp], [qd_wp])[0]
+    poses, jacobians = kinematics.evaluate(q_wp, result[3:])
+```
 
-For many outputs, reuse `seeds = RecordedSeeds(cotangents)` and call
-`seeds.backward(tape, outputs)`. Update the cotangents in place.
-For CUDA replay with `RecordedGraph`, update inputs in place and include
-accumulated material energy buffers in `zero=`. Both helpers live in
-`soromox.execution.warp.common.recorded`.
+Use `DifferentiableGVSKinematicsBatch` for rods with different models or
+sample counts. When differentiating segment lengths, pass the same prepared
+parameters to both evaluators.
+
+**Physical parameters.** For gradients of geometry, inertia or isotropic material
+properties, use `GVSDesignParameters` or `GVSDesignParametersBatch`. After edits,
+call `validate()` outside the tape and `prepare()` inside it. Pass the prepared values
+as `parameters=` to the evaluators. Rods sharing a parameter object sum their
+gradients. For coupled sectional laws, use `GVSMaterialOperands.from_model(robot)`.
+
+For repeated forward steps, call `refresh()` on the parameter batch outside
+the tape to update existing buffers. If a step needs both forward and recorded
+values, call `prepare_and_refresh()` inside the tape to get both in one pass.
+
+**Repeated gradients.** Use `RecordedSeeds` from
+`soromox.execution.warp.common.recorded` to reuse output seeds across tapes.
+For CUDA graph replay, use `RecordedGraph` from the same module. Update inputs
+in place and include accumulated energy buffers in `zero=`.
 
 ## Packed chain dynamics
 

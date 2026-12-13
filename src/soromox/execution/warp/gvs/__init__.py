@@ -1,20 +1,13 @@
 """Public Warp-native GVS kinematics and dynamics building blocks.
 
-The allocation-free kernels and launch functions in this module operate entirely on
-``warp.array`` objects. They do not require JAX and do not allocate output
-buffers, making them suitable for external CUDA-graph-capturable integrators
-such as a Newton solver. Callers own the buffers and must preserve the shapes,
-dtypes, coordinate maps, and launch ordering described by each function.
+Use the public GVS methods for ordinary model queries. Integrators can
+supply preallocated Warp arrays to the kernels and launch functions here.
+Callers own those buffers and specify the launch order.
 
-``DifferentiableGVSDynamics`` and ``DifferentiableGVSThreadlike`` are optional
-allocating evaluators for ``wp.Tape``. They retain fresh intermediate values for
-native Warp reverse-mode differentiation; they are not capture-ready launchers.
-
-Soromox system users should normally call :meth:`GVS.dynamics_terms
-<soromox.systems.GVS.dynamics_terms>` or :meth:`GVS.forward_dynamics
-<soromox.systems.GVS.forward_dynamics>` instead. The lower-level API is intended
-for integration packages that need to compose the kinematics and dynamics
-pipelines inside a larger Warp-native simulation loop.
+For native Warp gradients, call ``DifferentiableGVSDynamics`` and related
+evaluators inside a ``wp.Tape``. They share the forward operators and retain a separate
+history for each call. ``DifferentiableGVSKinematics`` reads the history from
+``DifferentiableGVSDynamicsBatch`` to sample poses and inertial Jacobians.
 """
 
 from __future__ import annotations

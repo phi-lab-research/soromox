@@ -169,6 +169,9 @@ def joint_terms_at(data: JointTermsData, work_item: int):
     Args:
         data: Joint state, basis, coordinate map and output arrays.
         work_item: Flattened environment and segment index.
+
+    Returns:
+        None. Fills the inverse adjoint, joint tangent and motion buffers.
     """
     # Warp reserves 'adjoint' in generated reverse code.
     adjoint_array = data.adjoint

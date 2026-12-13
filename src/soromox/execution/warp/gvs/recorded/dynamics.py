@@ -294,7 +294,15 @@ def recorded_joint_terms(frame: _RecordedDynamicsData, index: int):
 
 @wp.func
 def recorded_cell_terms(frame: _RecordedDynamicsData, index: int):
-    """Distribute columns over CUDA threads or evaluate a nonlinear cell column."""
+    """Distribute columns over CUDA threads or evaluate a nonlinear cell column.
+
+    Args:
+        frame: Inputs and retained intermediate arrays for one rod.
+        index: Flattened cell and operator column index.
+
+    Returns:
+        None. Stores the selected column and its associated motion terms.
+    """
     data = frame.cell
     columns = wp.max(6, data.q_link.shape[1])
     item, column = index // columns, index % columns
@@ -307,7 +315,16 @@ def recorded_cell_terms(frame: _RecordedDynamicsData, index: int):
 
 @wp.func(module="unique")
 def _cpu_cell_terms(frame: _RecordedDynamicsData, index: int):
-    """Reuse the fixed basis operators across all columns on CPU."""
+    """Reuse the fixed basis operators across all columns on CPU.
+
+    Args:
+        frame: Inputs and retained intermediate arrays for one rod.
+        index: Cell index for affine strain or flattened cell and column index for
+            nonlinear strain.
+
+    Returns:
+        None. Writes one affine cell or one nonlinear operator column.
+    """
     if frame.cell.strain.kinds.shape[0] > 0:
         recorded_cell_terms(frame, index)
     else:

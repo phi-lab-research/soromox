@@ -39,6 +39,9 @@ class ParameterBindings:
             names: Field names in descriptor order.
             shapes: One mapping of field names to expected shapes per object.
             device: Expected Warp device.
+
+        Returns:
+            None. Caches the original arrays and their expected contracts.
         """
         self.parameters = parameters
         self.names = names
@@ -57,6 +60,9 @@ class ParameterBindings:
         Args:
             frames: Host descriptors in parameter order.
             descriptors: Device array of the same descriptors.
+
+        Returns:
+            None. Rebinds descriptors whose input arrays were replaced.
 
         Raises:
             ValueError: If a field changes shape, precision or device.

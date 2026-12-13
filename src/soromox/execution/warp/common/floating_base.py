@@ -16,13 +16,29 @@ wp.set_module_options({"enable_backward": False})
 
 @wp.func
 def _root_rotation(base_pose: wp.array2d[wp.float64], environment: int) -> wp.mat33d:
-    """Map world vectors into the floating base frame."""
+    """Map world vectors into the floating base frame.
+
+    Args:
+        base_pose: Batched poses with a scalar-last quaternion followed by translation.
+        environment: Index of the rod in the batch.
+
+    Returns:
+        World to base rotation for the selected pose.
+    """
     return wp.transpose(_quaternion_rotation_matrix(base_pose, environment))
 
 
 @wp.func
 def _root_jacobian_column(rotation: wp.mat33d, column: int) -> Vec6d:
-    """Return a column of the angular and linear velocity map diag(R.T, R.T)."""
+    """Return a column of the angular and linear velocity map diag(R.T, R.T).
+
+    Args:
+        rotation: Rotation mapping world vectors into the base frame.
+        column: Generalized velocity index, with base velocities first.
+
+    Returns:
+        Six entries of the base velocity map, zero for an internal coordinate.
+    """
     result = Vec6d()
     if column < 3:
         for row in range(3):
@@ -35,7 +51,16 @@ def _root_jacobian_column(rotation: wp.mat33d, column: int) -> Vec6d:
 
 @wp.func
 def _root_motion(rotation: wp.mat33d, qd: wp.array2d[wp.float64], environment: int):
-    """Return the body velocity and the bias from the rotating base frame."""
+    """Return the body velocity and the bias from the rotating base frame.
+
+    Args:
+        rotation: Rotation mapping world vectors into the base frame.
+        qd: Generalized velocities with world angular and linear velocities first.
+        environment: Index of the rod in the batch.
+
+    Returns:
+        Body velocity and bias acceleration in angular then linear order.
+    """
     omega = rotation * wp.vec3d(
         qd[environment, 0], qd[environment, 1], qd[environment, 2]
     )
@@ -50,7 +75,15 @@ def _root_motion(rotation: wp.mat33d, qd: wp.array2d[wp.float64], environment: i
 
 @wp.func
 def _root_gravity(rotation: wp.mat33d, gravity: wp.array[wp.float64]) -> Vec6d:
-    """Express both parts of the spatial gravity vector in the base frame."""
+    """Express both parts of the spatial gravity vector in the base frame.
+
+    Args:
+        rotation: Rotation mapping world vectors into the base frame.
+        gravity: Spatial gravity vector in world coordinates, angular components first.
+
+    Returns:
+        Six gravity components expressed in the base frame.
+    """
     angular = rotation * wp.vec3d(gravity[0], gravity[1], gravity[2])
     linear = rotation * wp.vec3d(gravity[3], gravity[4], gravity[5])
     return Vec6d(angular[0], angular[1], angular[2], linear[0], linear[1], linear[2])
