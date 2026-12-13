@@ -9,6 +9,7 @@ from ...common.floating_kinematics import (
     _compose_spatial_jacobians_at,
     _compose_spatial_poses_at,
 )
+from ...common.native import material_points
 from ...common.recorded import (
     RecordedArena,
     RecordedLayout,
@@ -28,7 +29,6 @@ from ..kinematics import (
 )
 from ..operands import GVSFloatingKinematicsOperands, GVSKinematicsOperands
 from ..strain_parameterization import GVSStrainData
-from .dense import DenseOutputs
 
 __all__ = ["DifferentiableGVSKinematics", "DifferentiableGVSKinematicsBatch"]
 
@@ -60,15 +60,7 @@ class DifferentiableGVSKinematics:
         )
         lengths = np.asarray(model.segment_lengths)
         starts = np.concatenate(([0.0], np.cumsum(lengths)))
-        samples = np.asarray(samples, dtype=np.float64)
-        if (
-            samples.ndim != 1
-            or not len(samples)
-            or not np.all(np.isfinite(samples))
-            or np.any(samples < 0)
-            or np.any(samples > starts[-1])
-        ):
-            raise ValueError("Samples must be finite and inside the original rod")
+        samples = material_points(samples, starts[-1])
         segments = np.clip(
             np.searchsorted(starts, samples, side="left") - 1, 0, len(lengths) - 1
         )
@@ -285,11 +277,12 @@ class DifferentiableGVSKinematicsBatch:
     workspace for the backward pass.
     """
 
-    def __init__(self, evaluators, *, _dense=False):
+    _dense = False
+
+    def __init__(self, evaluators):
         """Cache workspace shapes and compact per-stage work maps.
 
         Args:
-            _dense: Internal homogeneous layout for WarpEvaluator.
             evaluators: Nonempty ordered DifferentiableGVSKinematics instances on one device.
 
         Returns:
@@ -334,7 +327,6 @@ class DifferentiableGVSKinematicsBatch:
             [evaluator.num_samples for evaluator in self.evaluators], device=self.device
         )
         self.layout = None
-        self._dense = _dense
 
     def _compile(self, inputs):
         """Compile nested descriptor bindings once for the heterogeneous input shapes.
@@ -369,16 +361,20 @@ class DifferentiableGVSKinematicsBatch:
         arena = RecordedArena(self.size, device=self.device)
         frames = []
         outputs = ("world_poses", "world_jacobians")
+        dense_fields = ()
         if self._dense:
-            names = (
+            # Fixed bases write directly to the relative sample buffers.
+            dense_fields = (
                 outputs
                 if self.evaluators[0].floating_base
                 else ("relative_poses", "relative_jacobians")
             )
-            self._results = DenseOutputs(arena, self.shapes[0], names, self.evaluators)
             outputs = ()
-        for i, (evaluator, shapes) in enumerate(
-            zip(self.evaluators, self.shapes, strict=True)
+        rows, self._output_views = arena.allocate_rows(
+            self.shapes, dense_fields=dense_fields
+        )
+        for i, (evaluator, shapes, buffers) in enumerate(
+            zip(self.evaluators, self.shapes, rows, strict=True)
         ):
             frame = _KinematicsData()
             (
@@ -388,10 +384,6 @@ class DifferentiableGVSKinematicsBatch:
                 frame.cell_adjoint,
                 lengths,
             ) = placeholders[5 * i : 5 * i + 5]
-            buffers = self._results.rows[i] if self._dense else {}
-            for name, shape in shapes.items():
-                if name not in buffers:
-                    buffers[name] = arena.empty(shape)
             data = GVSSamplesData()
             data.strain = evaluator.sample_strain
             for name in GVSSamplesData.vars:
@@ -428,8 +420,6 @@ class DifferentiableGVSKinematicsBatch:
                 else data.jacobians
             )
             frames.append(frame)
-        if self._dense:
-            self._results.rows.clear()
         return RecordedLayout(frames, placeholders, arena, outputs)
 
     def evaluate(self, q, histories, *, parameters=None, output_references=False):
@@ -460,7 +450,7 @@ class DifferentiableGVSKinematicsBatch:
         if self.layout is None:
             self.layout = self._compile(inputs)
         if self._dense:
-            descriptors, outputs, _ = self._results.bind(self.layout, inputs)
+            descriptors, outputs, _ = self.layout.bind_dense(inputs, self._output_views)
         else:
             descriptors, outputs = self.layout.bind(
                 inputs, output_references=output_references
@@ -469,3 +459,9 @@ class DifferentiableGVSKinematicsBatch:
         self.jacobian.launch(_COPY_JACOBIAN, descriptors)
         self.samples.launch(_SAMPLES, descriptors)
         return outputs
+
+
+class _DenseKinematicsBatch(DifferentiableGVSKinematicsBatch):
+    """Return batched pose and Jacobian arrays for WarpEvaluator."""
+
+    _dense = True

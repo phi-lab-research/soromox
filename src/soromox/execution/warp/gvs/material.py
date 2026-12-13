@@ -39,15 +39,13 @@ class GVSMaterialOperands(eqx.Module):
 
     @classmethod
     def from_model(cls, model):
-        """Evaluate from model.
+        """Build the quadrature data and constant material operators for a rod.
 
         Args:
-            model: GVS model with resolved layout, physical parameters, and prepared
-                arrays.
+            model (GVS): Model with resolved strain and material parameters.
 
         Returns:
-            Material operands with physical quadrature operators and constant joint/link
-            matrices.
+            result (GVSMaterialOperands): Sectional operators and joint and link matrices.
         """
         points = model.integration_points[:, 1:-1]
         k = jnp.zeros((model.num_internal_dofs, model.num_internal_dofs))
@@ -429,18 +427,17 @@ def _execute_material_response_vmap(
 
 
 class DifferentiableGVSMaterial:
-    """Tape-compatible material integration; each evaluation owns fresh outputs."""
+    """Integrate the material response on a Warp tape."""
 
     def __init__(self, operands, *, device="cpu"):
-        """Construct the component from its physical and structural inputs.
+        """Copy material and strain data to the selected Warp device.
 
         Args:
-            operands: Kernel-independent arrays and layout metadata for native
-                execution.
-            device: Warp device on which buffers and kernels are created.
+            operands (GVSMaterialOperands): Quadrature data and material operators.
+            device (wp.DeviceLike): Warp device or alias.
 
         Returns:
-            None. Initializes the instance and validates its static layout.
+            result (None): The evaluator owns the device arrays.
         """
         self.device = wp.get_device(device)
         self.field = native_strain_data(
@@ -472,16 +469,17 @@ class DifferentiableGVSMaterial:
         }
 
     def evaluate(self, q, *, parameters=None):
-        """Evaluate evaluate.
+        """Compute energy, elastic force and damping for each rod.
 
         Args:
-            q: Configuration coordinates in the ordering expected by this operation.
-            parameters: Optional prepared native parameters replacing those captured at
-                construction.
+            q (wp.array): Internal coordinates of shape (E, N) in FP64.
+                Exclude the floating base coordinates.
+            parameters (PreparedGVSParameters | None): Optional physical parameters
+                for this evaluation.
 
         Returns:
-            Native energy, elastic-force, and damping output arrays; storage is reused
-            on later calls.
+            result (tuple[wp.array, wp.array, wp.array]): Fresh arrays for energy (E,),
+                elastic force (E, N) and damping (E, N, N).
         """
         if (
             q.dtype != wp.float64

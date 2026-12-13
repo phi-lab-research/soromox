@@ -21,6 +21,47 @@ def array(value, device):
     return wp.array(np.ascontiguousarray(values), dtype=dtype, device=device)
 
 
+def material_points(points, length):
+    """Validate reference distances and copy them for later recordings.
+
+    Args:
+        points: One-dimensional sequence of distances in meters.
+        length: Total reference length in meters.
+
+    Returns:
+        An independent FP64 vector with both endpoints included in the domain.
+
+    Raises:
+        ValueError: If the vector is empty or a distance is invalid.
+    """
+    values = np.array(points, dtype=np.float64)
+    if (
+        values.ndim != 1
+        or not values.size
+        or not np.isfinite(values).all()
+        or np.any(values < 0)
+        or np.any(values > length)
+    ):
+        raise ValueError("Material points must be finite and inside the reference rod")
+    return values
+
+
+def named_workspace(shapes, device):
+    """Allocate a named set of FP64 scratch arrays in launcher order.
+
+    Args:
+        shapes: Ordered mapping from buffer names to dimensions.
+        device: Target Warp device.
+
+    Returns:
+        A mapping from each name to its allocated array.
+    """
+    return {
+        name: wp.empty(shape, dtype=wp.float64, device=device)
+        for name, shape in shapes.items()
+    }
+
+
 def workspace(shapes, device):
     """Allocate forward scratch buffers in launcher argument order.
 
@@ -31,9 +72,7 @@ def workspace(shapes, device):
     Returns:
         Tuple of FP64 Warp arrays.
     """
-    return tuple(
-        wp.empty(shape, dtype=wp.float64, device=device) for shape in shapes.values()
-    )
+    return tuple(named_workspace(shapes, device).values())
 
 
 def chain_workspace(shapes, device, *, jacobians_only=False):

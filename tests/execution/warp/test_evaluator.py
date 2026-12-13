@@ -189,7 +189,7 @@ def test_dense_gvs_recording(make_gvs_model, native_warp_device, strain):
         assert_allclose(got, x.grad.numpy(), rtol=2e-8, atol=2e-9)
 
 
-def test_retained_results(make_gvs_model, native_warp_device):
+def test_recording_history(make_gvs_model, native_warp_device):
     """Use two independent histories and reject stale or incompatible results.
 
     Args:
@@ -225,9 +225,11 @@ def test_retained_results(make_gvs_model, native_warp_device):
     with wp.Tape() as tape:
         first = dyn.record(q, v, retain_kinematics=True)
         second = dyn.record(other, v, retain_kinematics=True)
-        with pytest.raises(ValueError, match="retained"):
+        with pytest.raises(ValueError, match="one dynamics result"):
+            kin.record_from(first[0])
+        with pytest.raises(ValueError, match="model order"):
             kin.record_from([first[0], second[1]])
-        with pytest.raises(ValueError, match="retained"):
+        with pytest.raises(ValueError, match="model order"):
             kin.record_from(first[::-1])
         samples = kin.record_from(first)
         later = kin.record_from(second)
@@ -256,7 +258,7 @@ def test_single_gvs_graph(make_gvs_model, native_warp_device):
     model = make_gvs_model("jax")
     rod = WarpEvaluator(model, device=device)
     dyn = rod.prepare_dynamics_terms()
-    kin = rod.prepare_kinematics(material_points=[0.17], outputs="pose")
+    kin = rod.prepare_kinematics(material_points=[float(model.length)], outputs="pose")
     q = wp.full(
         (1, model.num_coordinates),
         0.02,
@@ -267,12 +269,17 @@ def test_single_gvs_graph(make_gvs_model, native_warp_device):
     qd = wp.zeros_like(q)
     with wp.Tape() as tape:
         missing = dyn.record(q, qd)
-        with pytest.raises(ValueError, match="retained"):
+        with pytest.raises(ValueError, match="retain_kinematics"):
             kin.record_from(missing)
         old = dyn.record(q, qd, retain_kinematics=True)
+        other = WarpEvaluator(model, device=device).prepare_kinematics(
+            material_points=[0.0], outputs="pose"
+        )
+        with pytest.raises(ValueError, match="this evaluator"):
+            other.record_from(old)
     tape.reset()
     with tape:
-        with pytest.raises(ValueError, match="retained"):
+        with pytest.raises(ValueError, match="tape"):
             kin.record_from(old)
         terms = dyn.record(q, qd, retain_kinematics=True)
         poses = kin.record_from(terms).poses

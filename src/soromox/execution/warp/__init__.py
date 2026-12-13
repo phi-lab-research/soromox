@@ -1,17 +1,9 @@
-"""Warp-native building blocks for accelerated system execution.
+"""Native Warp operations for SoRoMoX simulations.
 
-The family subpackages separate reusable mechanics kernels from Soromox's
-JAX-facing dispatch machinery. The :mod:`.gvs` and :mod:`.pcs` packages expose
-runtime operands, workspace-shape contracts, raw kernels, and direct launch
-functions that external Warp-native integrators can use with preallocated
-buffers. Public kernel symbols are loaded lazily and require the optional
-``warp-lang`` package only when requested.
-
-Use WarpEvaluator to prepare forward launches for PCS and GVS or to record
-GVS dynamics and sample kinematics on a native Warp tape.
-
-Loader and JAX transformation modules are implementation details and are not
-part of the stable integration API.
+Use ``WarpEvaluator`` to prepare dynamics and kinematics on Warp arrays.
+The ``pcs`` and ``gvs`` modules also expose kernels, launch functions and
+workspace shapes for custom schedules. Importing these operations requires
+the optional ``warp-lang`` package.
 """
 
 __all__ = ["DynamicsTerms", "Kinematics", "WarpEvaluator"]

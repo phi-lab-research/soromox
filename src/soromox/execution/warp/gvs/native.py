@@ -2,7 +2,7 @@
 
 import warp as wp
 
-from ..common.native import array, chain_workspace, compose, workspace
+from ..common.native import array, chain_workspace, compose, named_workspace, workspace
 from ..config import gvs_block_dim
 from . import (
     launch_homogeneous_cell_terms,
@@ -121,16 +121,16 @@ class _LocalTerms:
             if device.is_cuda
             else launch_homogeneous_joint_terms
         )
-        joint = workspace(shapes.joint_outputs(), device)
+        joint = named_workspace(shapes.joint_outputs(), device)
         self.joint_args = (
             array(op.joint_basis.reshape(-1, op.max_dof), device),
             array(op.joint_reference, device),
             array(op.joint_local_to_global, device),
-            *joint,
+            *joint.values(),
         )
-        self.local = joint[2]
-        self.active = wp.empty(
-            (self.local.shape[0], dofs), dtype=wp.float64, device=device
+        self.local_tangent = joint["tangent_local"]
+        self.active_tangent = wp.empty(
+            (self.local_tangent.shape[0], dofs), dtype=wp.float64, device=device
         )
         self.count = array([op.num_cells], device)
         self.rows = array(op.link_basis_rows, device)
@@ -139,7 +139,7 @@ class _LocalTerms:
             array(op.link_reference_z2.reshape(-1, 6), device),
             array(op.segment_lengths, device),
         )
-        cell = workspace(shapes.cell_outputs(), device)
+        cell = named_workspace(shapes.cell_outputs(), device)
         widths = array(op.cell_widths.reshape(-1), device)
         self.strain = None
         if op.strain_parameterization is None:
@@ -152,7 +152,7 @@ class _LocalTerms:
                 widths,
                 self.count,
                 array([0], device),
-                *cell,
+                *cell.values(),
             )
         else:
             self.cell = launch_parameterized_cell_terms
@@ -177,11 +177,17 @@ class _LocalTerms:
                 field.angular_scaling,
                 *self.geometry,
                 widths,
-                *cell,
+                *cell.values(),
                 projection,
                 derivatives,
             )
-        self.terms = (*joint[:2], self.active, *joint[3:], *cell)
+        # The chain uses the expanded tangent. The joint kernel writes the
+        # local tangent into the buffers already bound in joint_args.
+        joint["tangent_local"] = self.active_tangent
+        self.terms = (*joint.values(), *cell.values())
+        self.joint_adjoint = joint["adjoint"]
+        self.cell_adjoint = cell["adjoint"]
+        self.cell_tangent = cell["tangent_local"]
 
     def launch(self, joint_q, joint_qd):
         """Evaluate local operators for the prepared chain or sampler.
@@ -196,9 +202,9 @@ class _LocalTerms:
         self.joint(joint_q, joint_qd, *self.joint_args)
         wp.launch(
             _expand,
-            self.active.shape,
-            inputs=[self.local, self.columns],
-            outputs=[self.active],
+            self.active_tangent.shape,
+            inputs=[self.local_tangent, self.columns],
+            outputs=[self.active_tangent],
         )
         wp.launch(
             _gather,
@@ -287,7 +293,6 @@ def kinematics(model, batch_size, device, count, operation):
     shapes = GVSKinematicsShapes.from_operands(
         op, batch_size=batch_size, num_samples=count
     )
-    joint, tangent, cell, columns = (local.terms[i] for i in (0, 2, 5, 6))
     args = (
         local.rows,
         *local.geometry,
@@ -307,8 +312,8 @@ def kinematics(model, batch_size, device, count, operation):
     if operation == "pose" and field is None:
         sample = launch_homogeneous_gvs_forward_kinematics
         args = (
-            joint,
-            cell,
+            local.joint_adjoint,
+            local.cell_adjoint,
             base,
             local.mapping,
             *args,
@@ -316,10 +321,10 @@ def kinematics(model, batch_size, device, count, operation):
         )
     else:
         args = (
-            joint,
-            tangent,
-            cell,
-            columns,
+            local.joint_adjoint,
+            local.active_tangent,
+            local.cell_adjoint,
+            local.cell_tangent,
             base,
             local.mapping,
             local.inverse,

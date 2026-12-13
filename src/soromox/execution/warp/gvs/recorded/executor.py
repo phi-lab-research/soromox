@@ -16,7 +16,6 @@ from soromox.execution.warp.gvs.strain_parameterization import native_strain_dat
 
 from .actuation import _KERNELS as _ACTUATION_KERNELS
 from .actuation import _RecordedThreadlikeData
-from .dense import DenseOutputs
 from .dynamics import _CPU_KERNELS as _CPU_DYNAMICS_KERNELS
 from .dynamics import _KERNELS as _DYNAMICS_KERNELS
 from .dynamics import _NodeTerms, _RecordedDynamicsData
@@ -163,25 +162,19 @@ class DifferentiableGVSDynamics:
         """
         return self._batch.evaluate([q], [v], parameters=[parameters])[0]
 
-    def _frame(self, q, v, operands, arena, outputs=None):
-        """Build one prototype descriptor for a cached heterogeneous layout.
+    def _frame(self, q, v, operands, buffers):
+        """Build the prototype descriptor for one rod.
 
         Args:
-            q (wp.array): Placeholder configuration with shape (1, Nq).
-            v (wp.array): Placeholder velocity with shape (1, Nv).
-            operands (dict[str, wp.array]): Fixed operands with replaceable physical arrays.
-            arena (RecordedArena): Prototype storage for every retained intermediate.
-            outputs: Optional preallocated dense output rows.
+            q: Configuration placeholder with shape `(1, Nq)`.
+            v: Velocity placeholder with shape `(1, Nv)`.
+            operands: Model constants and physical parameter placeholders.
+            buffers: Named workspace and output views for this rod.
 
         Returns:
-            result (_RecordedDynamicsData): Descriptor used to compile pointer bindings;
-                numerical stages have not run.
+            Dynamics descriptor for the batch layout.
         """
         a = operands
-        buffers = {} if outputs is None else outputs
-        for name, shape in self.shapes.items():
-            if name not in buffers:
-                buffers[name] = arena.empty(shape)
         data = _RecordedDynamicsData()
         data.q, data.v, data.floating, data.points = q, v, self.floating, self.points
         data.root_gravity, data.link_mapping = self.gravity, a["link_local_to_global"]
@@ -258,17 +251,18 @@ class DifferentiableGVSDynamicsBatch:
     """Record heterogeneous rods together, with shared or independent physical parameters.
 
     Construct from single-model evaluators outside the Tape. Inputs and returned
-    triples contain one native array view per rod by default; shapes and base types may differ.
+    triples contain one native array view per rod. Shapes and base types may differ.
     Every call owns one packed workspace, preserving all nodes until backward.
     """
 
-    def __init__(self, evaluators, *, retain_kinematics=False, _dense=False):
+    _dense = False
+
+    def __init__(self, evaluators, *, retain_kinematics=False):
         """Cache a packed schedule for heterogeneous dynamics evaluators.
 
         Args:
-            evaluators (Sequence[DifferentiableGVSDynamics]): Nonempty sequence of single-rod evaluators on one Warp device;
-                sizes and base types may differ.
-            _dense: Internal homogeneous layout for WarpEvaluator.
+            evaluators (Sequence[DifferentiableGVSDynamics]): Single-rod evaluators on
+                one Warp device. Sizes and base types may differ.
             retain_kinematics (bool): Return node Jacobians and inverse adjoints
                 for evaluating poses and Jacobians at material points.
 
@@ -320,13 +314,13 @@ class DifferentiableGVSDynamicsBatch:
         arena = self.schedule.arena()
         inputs, frames = [], []
         outputs = ("inertia", "coriolis", "gravity_force")
-        self._dense = None
-        if _dense:
-            self._dense = DenseOutputs(
-                arena, self.evaluators[0].shapes, outputs, self.evaluators
-            )
-            outputs = ()
-        for e, defaults in zip(self.evaluators, self.defaults, strict=True):
+        rows, self._output_views = arena.allocate_rows(
+            [e.shapes for e in self.evaluators],
+            dense_fields=outputs if self._dense else (),
+        )
+        for e, defaults, buffers in zip(
+            self.evaluators, self.defaults, rows, strict=True
+        ):
             q = wp.empty(
                 (1, e.internal + (7 if e.floating else 0)),
                 dtype=wp.float64,
@@ -339,10 +333,9 @@ class DifferentiableGVSDynamicsBatch:
                 **e.arrays,
                 **dict(zip(self.parameter_names, physical, strict=True)),
             }
-            row = self._dense.rows[len(frames)] if _dense else None
-            frames.append(e._frame(q, v, operands, arena, row))
-        if _dense:
-            self._dense.rows.clear()
+            frames.append(e._frame(q, v, operands, buffers))
+        if self._dense:
+            outputs = ()
         if retain_kinematics:
             outputs += ("jac", "joint.adjoint", "cell.adjoint")
         self.layout = RecordedLayout(frames, inputs, arena, outputs)
@@ -375,15 +368,23 @@ class DifferentiableGVSDynamicsBatch:
         for qi, vi, p, defaults in zip(q, v, parameters, self.defaults, strict=True):
             physical = defaults if p is None else p.bindings(self.parameter_names)
             inputs.extend((qi, vi, *physical))
-        if self._dense is not None:
-            descriptors, terms, histories = self._dense.bind(self.layout, inputs)
-            self.schedule.launch_descriptors(descriptors)
-            return terms, histories
-        descriptors, outputs = self.layout.bind(
-            inputs, output_references=output_references
-        )
+        if self._dense:
+            descriptors, terms, histories = self.layout.bind_dense(
+                inputs, self._output_views
+            )
+            outputs = terms, histories
+        else:
+            descriptors, outputs = self.layout.bind(
+                inputs, output_references=output_references
+            )
         self.schedule.launch_descriptors(descriptors)
         return outputs
+
+
+class _DenseDynamicsBatch(DifferentiableGVSDynamicsBatch):
+    """Return batched dynamics arrays and optional per-rod history for WarpEvaluator."""
+
+    _dense = True
 
 
 class DifferentiableGVSThreadlike:

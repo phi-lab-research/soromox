@@ -53,6 +53,38 @@ class RecordedArena:
         self.offset = end
         return result
 
+    def allocate_rows(self, shapes, *, dense_fields=()):
+        """Reserve named buffers for each row of a recorded batch.
+
+        Args:
+            shapes: Ordered mappings of field names to per-row shapes.
+            dense_fields: Fields to store contiguously across rows. Each
+                must have the same shape with a leading dimension of one.
+
+        Returns:
+            A buffer mapping per row and the dense view layout, if requested.
+        """
+        rows = [{} for _ in shapes]
+        offsets, dimensions = [], []
+        for name in dense_fields:
+            shape = shapes[0][name]
+            if shape[0] != 1 or any(row[name] != shape for row in shapes):
+                raise ValueError("Dense fields require identical one-row shapes")
+            offsets.append(self.offset)
+            dimensions.append((len(rows), *shape[1:]))
+            for row in rows:
+                row[name] = self.empty(shape)
+        for row, fields in zip(rows, shapes, strict=True):
+            for name, shape in fields.items():
+                if name not in row:
+                    row[name] = self.empty(shape)
+        views = (
+            RecordedViews(offsets, dimensions, device=self.values.device)
+            if dense_fields
+            else None
+        )
+        return rows, views
+
     def view(self, offset, shape):
         """Return a view of an existing region in the workspace.
 
@@ -976,6 +1008,25 @@ class RecordedLayout:
             dtype=[("data", np.uint64), ("grad", np.uint64), ("flags", np.uint16)],
         )
         return metadata, owners
+
+    def bind_dense(self, inputs, views):
+        """Expose dense arrays and per-row history from the same allocation.
+
+        Args:
+            inputs: Runtime arrays in descriptor order.
+            views: Dense output layout from `RecordedArena.allocate_rows`.
+
+        Returns:
+            Device descriptors, batched outputs and per-row history references.
+        """
+        arena = RecordedArena(self.size, device=self.device)
+        descriptors, history = self.bind(
+            inputs,
+            arena=arena,
+            materialize_outputs=bool(self.outputs[0]),
+            output_references=True,
+        )
+        return descriptors, views.bind(arena.values), history
 
     def bind(
         self,

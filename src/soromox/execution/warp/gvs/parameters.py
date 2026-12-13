@@ -26,7 +26,7 @@ from ._parameter_validation import GVSParameterValidation
 class PreparedGVSParameters:
     """References to derived FP64 physical operands.
 
-    prepare() retains fresh derived values and shares any constant bases.
+    prepare() computes fresh derived values and shares constant bases.
     Preserve these arrays and inputs until backward completes. refresh()
     returns persistent buffers overwritten by the next refresh. S is the segment
     count, Q the quadrature count, and N the number of internal coordinates.
@@ -494,8 +494,8 @@ class GVSDesignParameters:
     def validate(self):
         """Validate leaf contracts and physical domains with one status readback.
 
-        Call outside a Tape after editing values. Validation runs on the device; reading
-        the compact status synchronizes once without transferring the leaves.
+        Call this outside the tape after editing values. Reading the validation
+        result synchronizes once without transferring the parameter arrays.
 
         Returns:
             result (None): Leaves all parameter arrays unchanged.
@@ -518,11 +518,7 @@ class GVSDesignParameters:
         backward completes.
 
         Returns:
-            result (PreparedGVSParameters): Bundle of FP64 Warp arrays: segment_lengths;
-                link_basis_z1_values and link_basis_z2_values; weighted_masses;
-                stiffness and damping; link_basis; physical_points; and
-                integration_weights. Shapes follow the model's canonical operand
-                layouts.
+            result (PreparedGVSParameters): Physical operands for this evaluation.
         """
         if self._batch is None:
             self._batch = GVSDesignParametersBatch([self])
@@ -730,7 +726,7 @@ class GVSDesignParametersBatch:
         """Validate unique physical objects in one launch and one status readback.
 
         Returns:
-            None. Checks current values, including replaced arrays, without modifying leaves.
+            result (None): Validation leaves the parameter arrays unchanged.
 
         Raises:
             ValueError: If any leaf violates its shape/device or physical-domain contract.
@@ -748,8 +744,8 @@ class GVSDesignParametersBatch:
         replaced. Recorded derivatives must use prepare() and its independent storage.
 
         Returns:
-            List of persistent PreparedGVSParameters bundles in input order, preserving
-            None entries and shared objects. All derived addresses remain stable.
+            result (list[PreparedGVSParameters | None]): Persistent bundles in input order.
+                Shared objects and None entries keep their positions.
 
         Raises:
             RuntimeError: If called inside a Tape or CUDA capture.
@@ -813,8 +809,9 @@ class GVSDesignParametersBatch:
         recording. Preparation uses native Warp adjoints and independent storage.
 
         Returns:
-            Pair (recorded, forward) of prepared bundles in caller order. Recorded
-            operands belong to this evaluation. Forward operands keep stable addresses.
+            recorded (list[PreparedGVSParameters | None]): Bundles for this recording.
+            forward (list[PreparedGVSParameters | None]): Reusable forward bundles
+                in the same order.
 
         Raises:
             RuntimeError: If called during CUDA capture.

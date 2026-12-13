@@ -1055,7 +1055,7 @@ def launch_homogeneous_gvs_threadlike_actuation_matrix(
         output: Caller-owned actuation matrix ``(E, D, A)``.
 
     Returns:
-        None. Both launches are enqueued without synchronization.
+        result (None): Both launches run on the current Warp stream.
 
     Notes:
         The launcher allocates no arrays and performs no JAX call or data
@@ -1145,11 +1145,11 @@ def launch_homogeneous_gvs_threadlike_actuation_force(
         output: Caller-owned generalized force ``(E, D)``.
 
     Returns:
-        None. Both launches are enqueued without synchronization.
+        result (None): Both launches run on the current Warp stream.
 
     Notes:
-        CUDA execution reduces path-point contributions cooperatively; Warp CPU
-        execution uses the scalar fallback. Neither path allocates arrays,
+        CUDA execution reduces path-point contributions cooperatively. The CPU
+        kernel processes each coordinate separately. Neither path allocates arrays,
         invokes JAX, synchronizes, or transfers data.
     """
     _launch_strain_preparation(
