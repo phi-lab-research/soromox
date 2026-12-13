@@ -28,7 +28,14 @@ ModelFactory = Callable[..., Any]
 
 
 def _spatial_link(length: float) -> LinkSpec:
-    """Create a damped circular link for spatial equivalence tests."""
+    """Create a damped circular link for spatial equivalence tests.
+
+    Args:
+        length: Link length in meters.
+
+    Returns:
+        Damped spatial link with a circular cross section.
+    """
 
     return LinkSpec.circular(
         length=length,
@@ -42,7 +49,14 @@ def _spatial_link(length: float) -> LinkSpec:
 
 
 def _planar_link(length: float) -> LinkSpec:
-    """Create a damped circular link for planar equivalence tests."""
+    """Create a damped circular link for planar equivalence tests.
+
+    Args:
+        length: Link length in meters.
+
+    Returns:
+        Damped planar link with a circular cross section.
+    """
 
     return LinkSpec.circular(
         length=length,
@@ -57,7 +71,11 @@ def _planar_link(length: float) -> LinkSpec:
 
 @pytest.fixture
 def make_gvs_model() -> ModelFactory:
-    """Return a factory for shape-generic, general-joint GVS models."""
+    """Return a factory for shape-generic, general-joint GVS models.
+
+    Returns:
+        Callable that constructs fixed or floating GVS models.
+    """
 
     segments = (
         GVSSegment(
@@ -92,7 +110,19 @@ def make_gvs_model() -> ModelFactory:
         strain: str = "linear",
         actuators=None,
     ) -> GVS:
-        """Build a GVS model with identical parameters for one backend."""
+        """Build a GVS model with identical parameters for one backend.
+
+        Args:
+            backend: Execution backend for the returned model.
+            floating_base: Whether the rod has a free spatial base.
+            reverse_components: Whether to reverse the component and order lists in each
+                basis.
+            strain: Strain parameterization used to build the model.
+            actuators: Actuator groups to attach to the model.
+
+        Returns:
+            GVS rod with the requested basis, base and actuators.
+        """
 
         model_segments = segments
         if reverse_components:
@@ -167,7 +197,11 @@ def make_gvs_model() -> ModelFactory:
 
 @pytest.fixture
 def make_pcs_model() -> ModelFactory:
-    """Return a factory for spatial PCS models."""
+    """Return a factory for spatial PCS models.
+
+    Returns:
+        Callable that constructs spatial PCS models.
+    """
 
     links = (_spatial_link(0.12), _spatial_link(0.09))
     selector = jnp.tile(
@@ -176,7 +210,15 @@ def make_pcs_model() -> ModelFactory:
     )
 
     def make(backend: ExecutionBackend, *, num_gauss_points: int = 5) -> PCS:
-        """Build a spatial PCS model with identical parameters for one backend."""
+        """Build a spatial PCS model with identical parameters for one backend.
+
+        Args:
+            backend: Execution backend for the returned model.
+            num_gauss_points: Quadrature points per segment.
+
+        Returns:
+            Spatial PCS model with the requested quadrature.
+        """
 
         return PCS.from_links(
             links,
@@ -198,7 +240,11 @@ def make_pcs_model() -> ModelFactory:
 
 @pytest.fixture
 def make_planar_pcs_model() -> ModelFactory:
-    """Return a factory for planar PCS models."""
+    """Return a factory for planar PCS models.
+
+    Returns:
+        Callable that constructs planar PCS models.
+    """
 
     links = (_planar_link(0.12), _planar_link(0.09))
     selector = jnp.tile(
@@ -207,7 +253,15 @@ def make_planar_pcs_model() -> ModelFactory:
     )
 
     def make(backend: ExecutionBackend, *, num_gauss_points: int = 5) -> PlanarPCS:
-        """Build a planar PCS model with identical parameters for one backend."""
+        """Build a planar PCS model with identical parameters for one backend.
+
+        Args:
+            backend: Execution backend for the returned model.
+            num_gauss_points: Quadrature points per segment.
+
+        Returns:
+            Planar PCS model with the requested quadrature.
+        """
 
         return PlanarPCS.from_links(
             links,
@@ -226,10 +280,21 @@ def make_planar_pcs_model() -> ModelFactory:
 
 @pytest.fixture
 def state_batch() -> Callable[[Any], tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]]:
-    """Return deterministic nonzero configurations, velocities, and states."""
+    """Return deterministic nonzero configurations, velocities, and states.
+
+    Returns:
+        Callable that builds a pair of nonzero states for a model.
+    """
 
     def make(model: Any) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-        """Construct two independent environments for ``model``."""
+        """Construct two independent environments for ``model``.
+
+        Args:
+            model: Model supplying geometry, dimensions and physical parameters.
+
+        Returns:
+            Arrays of configurations, velocities and concatenated states.
+        """
 
         q = jnp.stack(
             (
@@ -245,7 +310,14 @@ def state_batch() -> Callable[[Any], tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray
 
 @pytest.fixture(scope="module", params=["cpu", "cuda:0"])
 def native_warp_device(request):
-    """Exercise native Warp arrays on each available device."""
+    """Exercise native Warp arrays on each available device.
+
+    Args:
+        request: Pytest fixture request containing the device alias.
+
+    Returns:
+        The requested Warp device when available.
+    """
     wp = pytest.importorskip("warp")
     if request.param.startswith("cuda") and not wp.is_cuda_available():
         pytest.skip("Native Warp CUDA validation requires a CUDA device.")
@@ -254,7 +326,14 @@ def native_warp_device(request):
 
 @pytest.fixture
 def native_gvs_device(native_warp_device):
-    """Restore the default device and clear compiled GVS references after each case."""
+    """Restore the default device and clear compiled GVS references after each case.
+
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
+
+    Yields:
+        The active device for the duration of the test.
+    """
     wp = pytest.importorskip("warp")
     try:
         with wp.ScopedDevice(native_warp_device):

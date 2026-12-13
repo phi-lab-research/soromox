@@ -40,7 +40,15 @@ from soromox.systems import (
 
 
 def _link(*, planar: bool, length: float) -> LinkSpec:
-    """Create one deterministic circular continuum link."""
+    """Create one deterministic circular continuum link.
+
+    Args:
+        planar: Whether to use the planar reference strain.
+        length: Link length in meters.
+
+    Returns:
+        Circular link with the reference strain for the selected dimension.
+    """
 
     reference_strain = [0.0, 1.0, 0.0] if planar else [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     return LinkSpec.circular(
@@ -55,7 +63,16 @@ def _link(*, planar: bool, length: float) -> LinkSpec:
 
 
 def _routing(num_segments: int, num_paths: int, *, planar: bool) -> ThreadlikeRouting:
-    """Create deterministic, non-identical linear routes over all segments."""
+    """Create deterministic, non-identical linear routes over all segments.
+
+    Args:
+        num_segments: Number of links in the chain.
+        num_paths: Number of independent actuator routes.
+        planar: Whether offsets and slopes must stay in the plane.
+
+    Returns:
+        Linear routes with distinct offsets and slopes.
+    """
 
     angles = 2.0 * jnp.pi * (jnp.arange(num_paths) + 0.25) / max(num_paths, 1)
     zeros = jnp.zeros_like(angles)
@@ -90,7 +107,17 @@ def _build_system(
     *,
     num_gauss_points: int = 5,
 ):
-    """Construct a small fully actuated continuum model for executor tests."""
+    """Construct a small fully actuated continuum model for executor tests.
+
+    Args:
+        family: Model family to construct for the comparison.
+        num_segments: Number of links in the chain.
+        num_paths: Number of independent actuator routes.
+        num_gauss_points: Quadrature points per segment.
+
+    Returns:
+        A rod with the specified segments and threadlike actuator paths.
+    """
 
     planar = family == "planar_pcs"
     actuator = ThreadlikeActuator.tendons(
@@ -145,7 +172,15 @@ def _build_system(
 def test_floating_gvs_fused_dynamics_and_threadlike_force_matches_jax(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    """Fuse augmented GVS dynamics with an exact-zero actuator base prefix."""
+    """Fuse augmented GVS dynamics with an exact-zero actuator base prefix.
+
+    Args:
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+        tmp_path: Temporary directory for the isolated Warp kernel cache.
+
+    Returns:
+        None.
+    """
     pytest.importorskip("warp")
     monkeypatch.setenv("WARP_CACHE_PATH", str(tmp_path / "floating-gvs-fused"))
     fixed = _build_system("gvs", 2, 4)
@@ -186,7 +221,15 @@ def test_floating_gvs_fused_dynamics_and_threadlike_force_matches_jax(
 
 
 def _rebuild_with_actuators(model, actuators):
-    """Reconstruct one benchmark model with an alternate static layout."""
+    """Reconstruct one benchmark model with an alternate static layout.
+
+    Args:
+        model: Model supplying geometry, dimensions and physical parameters.
+        actuators: Actuator groups to attach to the model.
+
+    Returns:
+        A model with the same parameters and the new actuator groups.
+    """
 
     if isinstance(model, PlanarPCS):
         structure = PlanarPCSStructure(
@@ -212,6 +255,18 @@ def _rebuild_with_actuators(model, actuators):
 def _one_path_routing(
     *, planar: bool, start: int, end: int, offset: float, slope: float
 ) -> ThreadlikeRouting:
+    """Construct a linear route over a contiguous range of segments.
+
+    Args:
+        planar: Whether to restrict strain and routing to the plane.
+        start: First segment crossed by the route.
+        end: Last segment crossed by the route, inclusive.
+        offset: Transverse displacement at the start of the path in meters.
+        slope: Change in transverse displacement per unit length.
+
+    Returns:
+        One linear path spanning the requested segments.
+    """
     return ThreadlikeRouting.linear(
         intercept=jnp.array([0.0, offset, 0.0 if planar else -0.5 * offset]),
         slope=jnp.array([0.0, slope, 0.0 if planar else 0.25 * slope]),
@@ -221,6 +276,15 @@ def _one_path_routing(
 
 
 def _build_with_quadrature(family: str, count: int):
+    """Build a model for checking runtime quadrature sizes.
+
+    Args:
+        family: Model family to construct for the comparison.
+        count: Number of quadrature points requested per segment.
+
+    Returns:
+        A rod with one tendon and the requested quadrature resolution.
+    """
     route = _one_path_routing(
         planar=family == "planar_pcs", start=0, end=1, offset=0.01, slope=0.012
     )
@@ -259,7 +323,14 @@ def _build_with_quadrature(family: str, count: int):
 
 
 def _build_joint_gvs(num_paths: int = 4) -> GVS:
-    """Construct a GVS model containing joint-only active coordinates."""
+    """Construct a GVS model containing joint-only active coordinates.
+
+    Args:
+        num_paths: Number of independent actuator routes.
+
+    Returns:
+        GVS chain with joint and distributed strain coordinates.
+    """
 
     segments = [
         GVSSegment(
@@ -294,7 +365,16 @@ def _build_joint_gvs(num_paths: int = 4) -> GVS:
 def test_low_level_threadlike_executors_match_jax_on_cpu_and_cuda(
     family: str, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    """Match matrices, fused forces, column order, and ``A @ u``."""
+    """Match matrices, fused forces, column order, and ``A @ u``.
+
+    Args:
+        family: Model family to construct for the comparison.
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+        tmp_path: Temporary directory for the isolated Warp kernel cache.
+
+    Returns:
+        None.
+    """
 
     pytest.importorskip("warp")
     monkeypatch.setenv("WARP_CACHE_PATH", str(tmp_path / f"{family}-threadlike"))
@@ -340,7 +420,17 @@ def test_caller_owned_launchers_match_jax(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
-    """Fill caller-owned buffers through the raw Warp launcher contracts."""
+    """Fill caller-owned buffers through the raw Warp launcher contracts.
+
+    Args:
+        family: Model family to construct for the comparison.
+        device: Warp device selected for the comparison.
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+        tmp_path: Temporary directory for the isolated Warp kernel cache.
+
+    Returns:
+        None.
+    """
 
     cache_path = tmp_path / f"{family}-{device.replace(':', '-')}-raw-launch"
     monkeypatch.setenv("WARP_CACHE_PATH", str(cache_path))
@@ -362,6 +452,15 @@ def test_caller_owned_launchers_match_jax(
     )
 
     def warp_array(value, dtype):
+        """Transfer test data to the launch device.
+
+        Args:
+            value: Values to copy to the selected device.
+            dtype: Warp scalar type for the resulting array.
+
+        Returns:
+            A Warp array with the requested dtype on the test device.
+        """
         return wp.array(np.asarray(value), dtype=dtype, device=device)
 
     with wp.ScopedDevice(device):
@@ -488,7 +587,15 @@ def test_caller_owned_launchers_match_jax(
 def test_gvs_joint_only_coordinates_are_written_as_zeros(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    """Leave no stale values in coordinates owned by rigid joints."""
+    """Leave no stale values in coordinates owned by rigid joints.
+
+    Args:
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+        tmp_path: Temporary directory for the isolated Warp kernel cache.
+
+    Returns:
+        None.
+    """
 
     pytest.importorskip("warp")
     monkeypatch.setenv("WARP_CACHE_PATH", str(tmp_path / "gvs-joint-coordinates"))
@@ -529,7 +636,16 @@ def test_gvs_joint_only_coordinates_are_written_as_zeros(
 def test_ordered_groups_modalities_and_segment_spans(
     family: str, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    """Preserve ordered columns, modality scales, and inactive link spans."""
+    """Preserve ordered columns, modality scales, and inactive link spans.
+
+    Args:
+        family: Model family to construct for the comparison.
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+        tmp_path: Temporary directory for the isolated Warp kernel cache.
+
+    Returns:
+        None.
+    """
 
     pytest.importorskip("warp")
     monkeypatch.setenv("WARP_CACHE_PATH", str(tmp_path / f"{family}-groups"))
@@ -582,7 +698,16 @@ def test_ordered_groups_modalities_and_segment_spans(
 def test_collapsed_tangents_emit_exact_zeros(
     family: str, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    """Match JAX safe normalization when routed tangents collapse."""
+    """Match JAX safe normalization when routed tangents collapse.
+
+    Args:
+        family: Model family to construct for the comparison.
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+        tmp_path: Temporary directory for the isolated Warp kernel cache.
+
+    Returns:
+        None.
+    """
 
     pytest.importorskip("warp")
     monkeypatch.setenv("WARP_CACHE_PATH", str(tmp_path / f"{family}-collapsed"))
@@ -617,7 +742,17 @@ def test_runtime_quadrature_counts_match_jax(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
-    """Keep kernel source shape-generic across supported quadrature counts."""
+    """Keep kernel source shape-generic across supported quadrature counts.
+
+    Args:
+        family: Model family to construct for the comparison.
+        quadrature: Quadrature count to exercise at runtime.
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+        tmp_path: Temporary directory for the isolated Warp kernel cache.
+
+    Returns:
+        None.
+    """
 
     if family == "gvs" and quadrature < 5:
         pytest.skip("GVS requires at least five Gauss points.")
@@ -650,7 +785,14 @@ def test_runtime_quadrature_counts_match_jax(
 
 @pytest.mark.parametrize("family", ["planar_pcs", "pcs", "gvs"])
 def test_threadlike_operand_and_shape_contracts(family: str) -> None:
-    """Expose body quadrature, routing, maps, scales, and output shapes."""
+    """Expose body quadrature, routing, maps, scales, and output shapes.
+
+    Args:
+        family: Model family to construct for the comparison.
+
+    Returns:
+        None.
+    """
 
     model = _build_system(family, 2, 4)
     if family == "gvs":
@@ -689,6 +831,16 @@ def test_threadlike_operand_and_shape_contracts(family: str) -> None:
     [(True, TypeError), (1.5, TypeError), (0, ValueError), (-1, ValueError)],
 )
 def test_threadlike_shapes_reject_invalid_batches(factory, batch_size, error) -> None:
+    """Reject invalid batch sizes before allocating actuator workspace.
+
+    Args:
+        factory: Shape builder for the selected actuator family.
+        batch_size: Number of configurations requested from the layout.
+        error: Expected exception type for the invalid batch size.
+
+    Returns:
+        None.
+    """
     model = _build_system("gvs" if factory is GVSThreadlikeShapes else "pcs", 2, 4)
     operands = (
         GVSThreadlikeOperands.from_model(model)
@@ -701,7 +853,14 @@ def test_threadlike_shapes_reject_invalid_batches(factory, batch_size, error) ->
 
 @pytest.mark.parametrize("family", ["planar_pcs", "pcs", "gvs"])
 def test_public_gate_uses_only_benchmark_qualified_warp_paths(family: str) -> None:
-    """Enable PCS matrices while retaining JAX for the five failed gates."""
+    """Enable PCS matrices while retaining JAX for the five failed gates.
+
+    Args:
+        family: Model family to construct for the comparison.
+
+    Returns:
+        None.
+    """
 
     model = _build_system(family, 2, 4)
     q = jnp.linspace(-0.02, 0.03, model.num_internal_dofs)
@@ -728,7 +887,11 @@ def test_public_gate_uses_only_benchmark_qualified_warp_paths(family: str) -> No
 
 
 def test_warp_gate_rejects_unimplemented_active_friction() -> None:
-    """Keep frictional matrices and forces on the differentiable JAX path."""
+    """Keep frictional matrices and forces on the differentiable JAX path.
+
+    Returns:
+        None.
+    """
 
     base = _build_system("pcs", 2, 4)
     actuator = ThreadlikeActuator.tendons(
@@ -750,12 +913,28 @@ def test_warp_gate_rejects_unimplemented_active_friction() -> None:
 def test_pcs_explicit_warp_matrix_uses_warp_on_cpu(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Execute the CPU-capable PCS matrix instead of silently using JAX."""
+    """Execute the CPU-capable PCS matrix instead of silently using JAX.
+
+    Args:
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+
+    Returns:
+        None.
+    """
 
     model = _build_system("pcs", 2, 4)
     q = jnp.linspace(-0.02, 0.03, model.num_internal_dofs)
 
     def fake_evaluator(model_, q_):
+        """Mark dispatch to the requested evaluator with a constant result.
+
+        Args:
+            model_: Model defining the output dimensions.
+            q_: Generalized coordinates supplied by the caller.
+
+        Returns:
+            A constant actuation matrix with the model's dimensions.
+        """
         return jnp.full(
             (model_.num_internal_dofs, model_.num_actuators), 7.0, dtype=q_.dtype
         )
@@ -775,13 +954,29 @@ def test_pcs_explicit_warp_matrix_uses_warp_on_cpu(
 def test_warp_actuation_vmap_consolidates_one_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Map environments into one canonical PCS executor invocation."""
+    """Map environments into one canonical PCS executor invocation.
+
+    Args:
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+
+    Returns:
+        None.
+    """
 
     model = _build_system("pcs", 2, 4)
     q = jnp.zeros((5, model.num_internal_dofs), dtype=jnp.float64)
     calls: list[tuple[int, ...]] = []
 
     def fake_batch(model_, q_):
+        """Record batch dimensions at the native dispatch boundary.
+
+        Args:
+            model_: Model defining the output dimensions.
+            q_: Generalized coordinates supplied by the caller.
+
+        Returns:
+            A zero array with one output per configuration.
+        """
         calls.append(q_.shape)
         return jnp.zeros(
             (q_.shape[0], model_.num_internal_dofs, model_.num_actuators),
@@ -798,7 +993,14 @@ def test_warp_actuation_vmap_consolidates_one_batch(
 def test_warp_force_vmap_consolidates_shared_and_mapped_inputs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Broadcast shared configurations or controls into one fused launch."""
+    """Broadcast shared configurations or controls into one fused launch.
+
+    Args:
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+
+    Returns:
+        None.
+    """
 
     model = _build_system("pcs", 2, 4)
     q = jnp.zeros((5, model.num_internal_dofs), dtype=jnp.float64)
@@ -807,6 +1009,16 @@ def test_warp_force_vmap_consolidates_shared_and_mapped_inputs(
     calls: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
 
     def fake_batch(model_, q_, controls_):
+        """Record batch dimensions at the native dispatch boundary.
+
+        Args:
+            model_: Model defining the output dimensions.
+            q_: Generalized coordinates supplied by the caller.
+            controls_: Batched inputs to the actuators.
+
+        Returns:
+            A zero array with one output per configuration.
+        """
         calls.append((q_.shape, controls_.shape))
         return jnp.zeros((q_.shape[0], model_.num_internal_dofs), dtype=q_.dtype)
 
@@ -834,7 +1046,14 @@ def test_warp_force_vmap_consolidates_shared_and_mapped_inputs(
 
 @pytest.mark.parametrize("family", ["planar_pcs", "pcs", "gvs"])
 def test_public_actuation_autodiff_uses_jax(family: str) -> None:
-    """Preserve JVP, forward/reverse Jacobians, and control gradients."""
+    """Preserve JVP, forward/reverse Jacobians, and control gradients.
+
+    Args:
+        family: Model family to construct for the comparison.
+
+    Returns:
+        None.
+    """
 
     model = _build_system(family, 2, 4)
     q = jnp.linspace(-0.02, 0.03, model.num_internal_dofs)
@@ -842,6 +1061,14 @@ def test_public_actuation_autodiff_uses_jax(family: str) -> None:
     direction = jnp.linspace(0.1, -0.2, model.num_internal_dofs)
 
     def matrix(q_):
+        """Evaluate the public actuation matrix with JAX.
+
+        Args:
+            q_: Generalized coordinates supplied by the caller.
+
+        Returns:
+            The JAX actuation matrix at the given configuration.
+        """
         return model.actuation_matrix(q_, backend="jax")
 
     public_jvp = jax.jvp(matrix, (q,), (direction,))[1]
@@ -861,6 +1088,11 @@ def test_public_actuation_autodiff_uses_jax(family: str) -> None:
 
 
 def test_actuation_batch_validation_rejects_empty_and_non_fp64() -> None:
+    """Reject empty batches and inputs that lack double precision.
+
+    Returns:
+        None.
+    """
     with pytest.raises(ValueError, match="non-empty batch"):
         loader._validate_actuation_batch(
             jnp.zeros((0, 2), dtype=jnp.float64), None, "test"
@@ -889,6 +1121,7 @@ def test_gvs_threadlike_gradients(
         floating (bool): Whether configuration includes a spatial floating base.
         heterogeneous (bool): Whether to use different joint and padded link coordinate
             layouts.
+        native_gvs_device: Warp device active for this GVS evaluation.
 
     Returns:
         result (None): Asserts native configuration and command gradients against finite
@@ -952,7 +1185,16 @@ def test_gvs_threadlike_gradients(
 def test_gvs_field_actuation_and_native_gradients(
     make_gvs_model, strain, native_gvs_device
 ):
-    """Routed force projection uses true strain Jacobians for every GVS field."""
+    """Routed force projection uses true strain Jacobians for every GVS field.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        strain: Strain parameterization used to build the model.
+        native_gvs_device: Warp device active for this GVS evaluation.
+
+    Returns:
+        None.
+    """
     wp = pytest.importorskip("warp")
     from soromox.execution.warp.gvs import DifferentiableGVSThreadlike
     from soromox.execution.warp.gvs.actuation.executor import (
@@ -1006,7 +1248,15 @@ def test_gvs_field_actuation_and_native_gradients(
 
 
 def test_gvs_field_actuation_physical_gradient(make_gvs_model, native_gvs_device):
-    """Native routing differentiates length scaling and moving quadrature points."""
+    """Native routing differentiates length scaling and moving quadrature points.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        native_gvs_device: Warp device active for this GVS evaluation.
+
+    Returns:
+        None.
+    """
     wp = pytest.importorskip("warp")
     from soromox.execution.warp.gvs import (
         DifferentiableGVSThreadlike,
@@ -1036,6 +1286,14 @@ def test_gvs_field_actuation_physical_gradient(make_gvs_model, native_gvs_device
     direction = np.array([0.3, -0.2])
 
     def evaluate(delta):
+        """Perturb the segment lengths and sum the actuator forces.
+
+        Args:
+            delta: Signed step along the test direction.
+
+        Returns:
+            Sum of the generalized actuator forces at the perturbed lengths.
+        """
         design.length.assign(initial + delta * direction)
         return runner.evaluate(q, u, parameters=design.prepare()).numpy().sum()
 

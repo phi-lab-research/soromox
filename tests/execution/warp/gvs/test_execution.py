@@ -38,7 +38,15 @@ from .._kinematics_equivalence import (
 def test_diagonal_and_full_gvs_inertia_layouts_agree(
     make_gvs_model: Callable[..., Any], floating_base: bool
 ) -> None:
-    """Keep both compiled layouts and updated masses correct for either base."""
+    """Keep both compiled layouts and updated masses correct for either base.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        floating_base: Whether the rod has a free spatial base.
+
+    Returns:
+        None.
+    """
 
     pytest.importorskip("warp")
     if jax.default_backend() != "gpu":
@@ -75,6 +83,14 @@ def test_diagonal_and_full_gvs_inertia_layouts_agree(
 
     @eqx.filter_jit
     def evaluate(model):
+        """Evaluate the current model while counting compilation traces.
+
+        Args:
+            model: Model supplying geometry, dimensions and physical parameters.
+
+        Returns:
+            Inertia, bias and gravity for the fixed input batch.
+        """
         traces.append(True)
         return model.dynamics_terms(q, v)
 
@@ -90,7 +106,11 @@ def test_diagonal_and_full_gvs_inertia_layouts_agree(
 
 
 def _all_basis_family_model() -> GVS:
-    """Build a high-order padded GVS chain containing every basis family."""
+    """Build a high-order padded GVS chain containing every basis family.
+
+    Returns:
+        GVS chain with six distinct basis families and padded coordinates.
+    """
 
     basis_types = (
         "monomial",
@@ -130,7 +150,14 @@ def _all_basis_family_model() -> GVS:
 def test_gvs_operands_are_views_over_precomputed_model_data(
     make_gvs_model: Callable[[str], Any],
 ) -> None:
-    """Keep preprocessing in the model and the executor contract minimal."""
+    """Keep preprocessing in the model and the executor contract minimal.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+
+    Returns:
+        None.
+    """
 
     model = make_gvs_model("jax")
     operands = GVSOperands.from_model(model, block_dim=128)
@@ -148,7 +175,14 @@ def test_gvs_operands_are_views_over_precomputed_model_data(
 def test_gvs_pipeline_shapes_cover_public_workspace_and_outputs(
     make_gvs_model: Callable[[str], Any],
 ) -> None:
-    """Provide external Warp solvers one allocation contract for fixed topology."""
+    """Provide external Warp solvers one allocation contract for fixed topology.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+
+    Returns:
+        None.
+    """
 
     model = make_gvs_model("jax")
     operands = GVSOperands.from_model(model, block_dim=128)
@@ -177,7 +211,16 @@ def test_gvs_pipeline_shapes_require_positive_integer_batch(
     batch_size: Any,
     error_type: type[Exception],
 ) -> None:
-    """Reject allocation contracts that cannot represent an environment batch."""
+    """Reject allocation contracts that cannot represent an environment batch.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        batch_size: Number of configurations requested from the layout.
+        error_type: Expected exception type for the invalid batch size.
+
+    Returns:
+        None.
+    """
 
     model = make_gvs_model("jax")
     operands = GVSOperands.from_model(model, block_dim=128)
@@ -188,7 +231,14 @@ def test_gvs_pipeline_shapes_require_positive_integer_batch(
 def test_gvs_kinematics_shapes_cover_reduced_and_fused_paths(
     make_gvs_model: Callable[[str], Any],
 ) -> None:
-    """Describe caller-owned GVS kinematics workspaces and outputs."""
+    """Describe caller-owned GVS kinematics workspaces and outputs.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+
+    Returns:
+        None.
+    """
 
     model = make_gvs_model("jax")
     operands = GVSKinematicsOperands.from_model(model, block_dim=1)
@@ -220,7 +270,16 @@ def test_gvs_public_kinematics_match_jax_on_cpu_and_gpu(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
 ) -> None:
-    """Match GVS kinematics for every public vectorization form."""
+    """Match GVS kinematics for every public vectorization form.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+        tmp_path: Temporary directory for the isolated Warp kernel cache.
+
+    Returns:
+        None.
+    """
 
     pytest.importorskip("warp")
     monkeypatch.setenv("WARP_CACHE_PATH", str(tmp_path / "gvs-kinematics-cache"))
@@ -236,7 +295,16 @@ def test_gvs_backend_params_override_reaches_warp_launches(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
 ) -> None:
-    """Use an explicit block size in dynamics and Jacobian recurrences."""
+    """Use an explicit block size in dynamics and Jacobian recurrences.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+        tmp_path: Temporary directory for the isolated Warp kernel cache.
+
+    Returns:
+        None.
+    """
 
     pytest.importorskip("warp")
     monkeypatch.setenv("WARP_CACHE_PATH", str(tmp_path / "gvs-block-override"))
@@ -270,7 +338,15 @@ def test_gvs_warp_kinematics_supports_every_basis_family_and_high_order(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
 ) -> None:
-    """Match high-order basis evaluators with heterogeneous quadrature counts."""
+    """Match high-order basis evaluators with heterogeneous quadrature counts.
+
+    Args:
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+        tmp_path: Temporary directory for the isolated Warp kernel cache.
+
+    Returns:
+        None.
+    """
 
     pytest.importorskip("warp")
     monkeypatch.setenv(
@@ -308,7 +384,17 @@ def test_gvs_public_dynamics_apis_match_jax_on_gpu(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
 ) -> None:
-    """Match GVS terms and forward dynamics for every public input form."""
+    """Match GVS terms and forward dynamics for every public input form.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        state_batch: Fixture that generates configurations, velocities and packed states.
+        monkeypatch: Fixture that temporarily overrides backend settings or dispatch.
+        tmp_path: Temporary directory for the isolated Warp kernel cache.
+
+    Returns:
+        None.
+    """
 
     if jax.default_backend() != "gpu":
         pytest.skip("GVS Warp equivalence requires a JAX GPU backend.")
@@ -322,13 +408,25 @@ def test_gvs_public_dynamics_apis_match_jax_on_gpu(
 
 
 def test_recursive_native_history_allocation_contract():
-    """Reject legacy ping-pong allocations before a native launch can overrun."""
+    """Reject legacy ping-pong allocations before a native launch can overrun.
+
+    Returns:
+        None.
+    """
     pytest.importorskip("warp")
     from types import SimpleNamespace
 
     from soromox.execution.warp.gvs._dynamics import validate_history_shapes
 
     def array(*shape):
+        """Represent a buffer by its shape for validation.
+
+        Args:
+            shape: Dimensions reported by the synthetic array.
+
+        Returns:
+            A stand-in exposing only the shape attribute.
+        """
         return SimpleNamespace(shape=shape)
 
     # Two environments, three segments, eight cells per segment, 24 DOFs.
@@ -361,7 +459,18 @@ def test_recursive_native_history_allocation_contract():
 def test_recursive_columns_stride_and_symmetric_projection(
     floating_base, full, block_dim, batch, basis_order
 ):
-    """Cover striding, force layout, and parallel mass/force projection."""
+    """Cover striding, force layout, and parallel mass/force projection.
+
+    Args:
+        floating_base: Whether the rod has a free spatial base.
+        full: Whether to supply full sectional inertia matrices.
+        block_dim: Number of threads per CUDA block.
+        batch: Number of rods evaluated together.
+        basis_order: Polynomial order of the strain basis.
+
+    Returns:
+        None.
+    """
     if jax.default_backend() != "gpu":
         pytest.skip("Column striding requires a cooperative GPU launch.")
     pytest.importorskip("warp")
@@ -437,257 +546,17 @@ def test_recursive_columns_stride_and_symmetric_projection(
         assert jnp.array_equal(actual[0], jnp.swapaxes(actual[0], -1, -2))
 
 
-@pytest.mark.parametrize(
-    "strain,full",
-    [
-        ("linear", False),
-        ("sigmoid", False),
-        ("gaussian", False),
-        ("mixed", False),
-        ("mixed", True),
-    ],
-)
-@pytest.mark.parametrize("floating", [False, True])
-def test_native_strain_dynamics_and_recorded_gradients(
-    make_gvs_model, strain, floating, full, native_gvs_device
-):
-    """Shared native dynamics cover fields, floating bases and retained evaluations."""
-    wp = pytest.importorskip("warp")
-    import numpy as np
-
-    from soromox.execution.warp.gvs import (
-        DifferentiableGVSDynamics,
-        GVSFloatingOperands,
-    )
-    from soromox.execution.warp.gvs.executor import execute_dynamics_terms
-
-    model = make_gvs_model("jax", floating_base=floating, strain=strain)
-    if full:
-        model = model.update_link_params(
-            sectional_inertia=model.inner_mass_matrices[:, 0]
-        )
-    q = jnp.linspace(-0.12, 0.31, model.num_coordinates)
-    if floating:
-        q = model.normalize_configuration(
-            q.at[:7].set(jnp.array([1.0, 0.02, -0.03, 0.04, 0.1, 0.2, 0.3]))
-        )
-    qd = jnp.linspace(0.08, -0.06, model.num_velocities)
-    operands = (GVSFloatingOperands if floating else GVSOperands).from_model(
-        model, block_dim=1
-    )
-    expected = model.dynamics_terms(q, qd, backend="jax")
-    actual = execute_dynamics_terms(operands, q[None], qd[None])
-    for a, e in zip(actual, expected, strict=True):
-        assert_allclose(a[0], e, rtol=3e-8, atol=3e-9)
-    runner = DifferentiableGVSDynamics(
-        operands, floating=floating, device=native_gvs_device
-    )
-    qw = wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True)
-    vw = wp.array(np.asarray(qd)[None], dtype=wp.float64, requires_grad=True)
-    with wp.Tape() as tape:
-        result = runner.evaluate(qw, vw)
-        runner.evaluate(
-            qw, vw
-        )  # A second evaluation must not overwrite retained state.
-    for a, e in zip(result, expected, strict=True):
-        assert_allclose(a.numpy()[0], e, rtol=3e-8, atol=3e-9)
-    rng = np.random.default_rng(917)
-    seeds = [rng.normal(size=a.shape) for a in result]
-    assert all(a.device == native_gvs_device for a in result)
-    tape.backward(
-        grads={
-            a: wp.array(seed, dtype=wp.float64, device=native_gvs_device)
-            for a, seed in zip(result, seeds, strict=True)
-        }
-    )
-
-    def objective(x, v):
-        return sum(
-            jnp.vdot(a, seed[0])
-            for a, seed in zip(
-                model.dynamics_terms(x, v, backend="jax"), seeds, strict=True
-            )
-        )
-
-    dq, dv = jax.grad(objective, argnums=(0, 1))(q, qd)
-    assert_allclose(qw.grad.numpy()[0], dq, rtol=3e-7, atol=3e-8)
-    assert_allclose(vw.grad.numpy()[0], dv, rtol=3e-7, atol=3e-8)
-    direction_q = rng.normal(size=q.shape)
-    direction_v = rng.normal(size=qd.shape)
-    derivative = dq @ direction_q + dv @ direction_v
-    for h in (2e-5, 1e-5):
-        finite = (
-            objective(q + h * direction_q, qd + h * direction_v)
-            - objective(q - h * direction_q, qd - h * direction_v)
-        ) / (2 * h)
-        assert_allclose(derivative, finite, rtol=2e-5, atol=2e-7)
-
-
-@pytest.mark.parametrize("strain", ["sigmoid", "gaussian", "mixed"])
-def test_native_sectional_material(make_gvs_model, strain, native_gvs_device):
-    """Energy, elastic force, damping and their adjoints use the same sampler."""
-    wp = pytest.importorskip("warp")
-    import numpy as np
-
-    from soromox.execution.warp.gvs.material import (
-        DifferentiableGVSMaterial,
-        GVSMaterialOperands,
-        execute_material_response,
-    )
-    from soromox.systems.gvs._constitutive import material_response
-
-    model = make_gvs_model("jax", strain=strain)
-    q = jnp.linspace(-0.2, 0.4, model.num_coordinates)
-    operands = GVSMaterialOperands.from_model(model)
-    assert operands.elastic is model.sectional_elastic
-    assert operands.viscous is model.sectional_viscous
-    actual = execute_material_response(operands, q[None])
-    expected = [
-        material_response(model, q, kind=k) for k in ("energy", "force", "damping")
-    ]
-    for a, e in zip(actual, expected, strict=True):
-        assert_allclose(a[0], e, rtol=2e-10, atol=1e-10)
-    runner = DifferentiableGVSMaterial(operands, device=native_gvs_device)
-    qw = wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True)
-    with wp.Tape() as tape:
-        result = runner.evaluate(qw)
-    tape.backward(grads={a: wp.ones_like(a) for a in result})
-    expected_grad = jax.grad(
-        lambda x: sum(
-            jnp.sum(material_response(model, x, kind=k))
-            for k in ("energy", "force", "damping")
-        )
-    )(q)
-    assert_allclose(qw.grad.numpy()[0], expected_grad, rtol=2e-9, atol=1e-9)
-
-
-def test_recorded_gvs_physical_parameters_and_heterogeneous_fields(
-    make_gvs_model, native_gvs_device
-):
-    """Packed fields share physical leaves and retain native parameter adjoints."""
-    wp = pytest.importorskip("warp")
-    import numpy as np
-
-    from soromox.execution.warp.gvs import (
-        DifferentiableGVSDynamics,
-        DifferentiableGVSDynamicsBatch,
-        DifferentiableGVSMaterial,
-        GVSDesignParameters,
-        GVSDesignParametersBatch,
-        GVSMaterialOperands,
-    )
-
-    models = [
-        make_gvs_model("jax", strain=kind)
-        for kind in ("linear", "sigmoid", "gaussian", "mixed")
-    ]
-    designs = [
-        GVSDesignParameters(
-            m,
-            young_modulus=2.5e5,
-            shear_modulus=9.0e4,
-            material_damping=0.02,
-            device=native_gvs_device,
-        )
-        for m in models
-    ]
-    prepare = GVSDesignParametersBatch(designs)
-    runners = [
-        DifferentiableGVSDynamics(
-            GVSOperands.from_model(m, block_dim=1), device=native_gvs_device
-        )
-        for m in models
-    ]
-    batch = DifferentiableGVSDynamicsBatch(runners)
-    materials = [
-        DifferentiableGVSMaterial(
-            GVSMaterialOperands.from_model(m), device=native_gvs_device
-        )
-        for m in models
-    ]
-    qs = [jnp.linspace(-0.12, 0.31, m.num_coordinates) for m in models]
-    vs = [jnp.linspace(0.08, -0.06, m.num_velocities) for m in models]
-    qw = [
-        wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True) for q in qs
-    ]
-    vw = [
-        wp.array(np.asarray(v)[None], dtype=wp.float64, requires_grad=True) for v in vs
-    ]
-    with wp.Tape() as tape:
-        physical = prepare.prepare()
-        results = batch.evaluate(qw, vw, parameters=physical)
-        responses = [
-            m.evaluate(q, parameters=p)
-            for m, q, p in zip(materials, qw, physical, strict=True)
-        ]
-    for model, q, v, result in zip(models, qs, vs, results, strict=True):
-        for actual, expected in zip(result, model.dynamics_terms(q, v), strict=True):
-            assert_allclose(actual.numpy()[0], expected, rtol=3e-8, atol=3e-9)
-    from soromox.systems.gvs._constitutive import material_response
-
-    for model, q, result in zip(models, qs, responses, strict=True):
-        for actual, kind in zip(result, ("energy", "force", "damping"), strict=True):
-            assert_allclose(
-                actual.numpy()[0],
-                material_response(model, q, kind=kind),
-                rtol=3e-8,
-                atol=3e-9,
-            )
-    all_outputs = [a for row in (*results, *responses) for a in row]
-    rng = np.random.default_rng(291)
-    seeds = [rng.normal(size=a.shape) for a in all_outputs]
-    assert all(a.device == native_gvs_device for a in all_outputs)
-    tape.backward(
-        grads={
-            a: wp.array(seed, dtype=wp.float64, device=native_gvs_device)
-            for a, seed in zip(all_outputs, seeds, strict=True)
-        }
-    )
-    for design in designs:
-        for name in (
-            "length",
-            "density",
-            "cross_section_coefficients",
-            "young_modulus",
-            "shear_modulus",
-            "material_damping",
-        ):
-            leaf = getattr(design, name)
-            initial = leaf.numpy().copy()
-            derivative = leaf.grad.numpy().copy()
-            direction = rng.normal(size=initial.shape) * np.maximum(
-                np.abs(initial), 0.01
-            )
-
-            def objective(delta, leaf=leaf, initial=initial, direction=direction):
-                leaf.assign(initial + delta * direction)
-                p = prepare.prepare()
-                dynamics = batch.evaluate(qw, vw, parameters=p)
-                material = [
-                    m.evaluate(q, parameters=pi)
-                    for m, q, pi in zip(materials, qw, p, strict=True)
-                ]
-                outputs = [a for row in (*dynamics, *material) for a in row]
-                return sum(
-                    float(np.vdot(a.numpy(), seed))
-                    for a, seed in zip(outputs, seeds, strict=True)
-                )
-
-            for h in (2e-4, 1e-4):
-                finite = (objective(h) - objective(-h)) / (2 * h)
-                leaf.assign(initial)
-                assert_allclose(
-                    np.vdot(derivative, direction),
-                    finite,
-                    rtol=3e-6,
-                    atol=2e-6,
-                    err_msg=name,
-                )
-
-
 @pytest.mark.parametrize("strain", ["sigmoid", "gaussian", "mixed"])
 def test_warp_field_public_routing_and_jax_transformations(make_gvs_model, strain):
-    """The public backend uses native primals and retains JAX derivative routing."""
+    """The public backend uses native primals and retains JAX derivative routing.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        strain: Strain parameterization used to build the model.
+
+    Returns:
+        None.
+    """
     pytest.importorskip("warp")
     from soromox import custom_jvp_mode
 
@@ -738,50 +607,15 @@ def test_warp_field_public_routing_and_jax_transformations(make_gvs_model, strai
     )
 
 
-@pytest.mark.parametrize("strain", ["sigmoid", "mixed"])
-def test_recorded_gvs_cuda_graph_updates_state_and_fields(make_gvs_model, strain):
-    """Replay reads updated numeric leaves at stable device addresses."""
-    wp = pytest.importorskip("warp")
-    if not wp.is_cuda_available():
-        pytest.skip("CUDA graph replay requires a CUDA device.")
-    import numpy as np
-
-    from soromox.execution.warp.common.recorded import RecordedGraph
-    from soromox.execution.warp.gvs import DifferentiableGVSDynamics
-
-    model = make_gvs_model("jax", strain=strain)
-    runner = DifferentiableGVSDynamics(
-        GVSOperands.from_model(model, block_dim=1), device="cuda:0"
-    )
-    q = np.linspace(-0.12, 0.31, model.num_coordinates)[None]
-    v = 0.1 * q
-    qw, vw = [
-        wp.array(a, dtype=wp.float64, device="cuda:0", requires_grad=True)
-        for a in (q, v)
-    ]
-    with wp.Tape() as tape:
-        outputs = runner.evaluate(qw, vw)
-    graph = RecordedGraph(tape, grads={a: wp.ones_like(a) for a in outputs})
-    for scale in (1.0, 0.8, 1.1):
-        qw.assign(scale * q)
-        # Retain the dense mixing pattern while changing numeric field weights.
-        runner.strain.weights.assign(
-            scale * np.asarray(runner.operands.strain_parameterization.weights)
-        )
-        graph.launch()
-        actual_values = [a.numpy().copy() for a in outputs]
-        actual_gradient = qw.grad.numpy().copy()
-        tape.zero()
-        with wp.Tape() as fresh:
-            reference = runner.evaluate(qw, vw)
-        fresh.backward(grads={a: wp.ones_like(a) for a in reference})
-        for a, b in zip(actual_values, reference, strict=True):
-            assert_allclose(a, b.numpy(), rtol=3e-8, atol=3e-9)
-        assert_allclose(actual_gradient, qw.grad.numpy(), rtol=3e-7, atol=3e-8)
-
-
 def test_dense_native_strain_columns_match_pose_differences(make_gvs_model):
-    """One coordinate may change several strain components in a native adapter."""
+    """One coordinate may change several strain components in a native adapter.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+
+    Returns:
+        None.
+    """
     pytest.importorskip("warp")
     from soromox.execution.warp.gvs.kinematics_executor import execute_kinematics
 
@@ -828,7 +662,18 @@ def test_dense_native_strain_columns_match_pose_differences(make_gvs_model):
 def test_cell_preparation_replays_current_state(
     make_gvs_model, strain, batch_size, device_alias, schedule
 ):
-    """Share prepared cells across columns, including padding and partial blocks."""
+    """Share prepared cells across columns, including padding and partial blocks.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        strain: Strain parameterization used to build the model.
+        batch_size: Number of configurations requested from the layout.
+        device_alias: Name of the Warp device used to launch the kernels.
+        schedule: Cell evaluation schedule under test.
+
+    Returns:
+        None.
+    """
     wp = pytest.importorskip("warp")
     if device_alias.startswith("cuda") and not wp.is_cuda_available():
         pytest.skip("Cooperative cell preparation requires CUDA.")
@@ -868,6 +713,15 @@ def test_cell_preparation_replays_current_state(
         assert cells % 4 != 0
 
     def array(value, dtype=wp.float64):
+        """Upload the test values to the selected device.
+
+        Args:
+            value: Values to copy to the selected device.
+            dtype: Warp scalar type for the resulting array.
+
+        Returns:
+            Warp array with the requested scalar type.
+        """
         return wp.array(np.asarray(value), dtype=dtype, device=device_alias)
 
     data = GVSCellTermsData()
@@ -898,6 +752,11 @@ def test_cell_preparation_replays_current_state(
     )
 
     def launch():
+        """Launch the selected cell preparation and projection kernels.
+
+        Returns:
+            None. Fills cell operator and velocity buffers with the selected schedule.
+        """
         if device_alias == "cpu":
             if schedule == "cached":
                 wp.launch(
@@ -984,59 +843,3 @@ def test_cell_preparation_replays_current_state(
         if velocity_scale == 0.0:
             for name in ("link_velocity", "step_velocity", "tangent_velocity_dot"):
                 assert_allclose(actual[name], 0.0, atol=0.0)
-
-
-def test_design_reuses_length_independent_basis(make_gvs_model, native_gvs_device):
-    """Batch fixed and moving fields and change their lengths on a second update."""
-    import numpy as np
-
-    from soromox.execution.warp.gvs import GVSDesignParameters, GVSDesignParametersBatch
-    from soromox.systems import SigmoidStrainParameterization
-
-    moving = GVS.from_segments(
-        [
-            GVSSegment(
-                link=LinkSpec.circular(
-                    length=0.1,
-                    radius=0.02,
-                    density=1000.0,
-                    young_modulus=2.5e5,
-                    shear_modulus=9e4,
-                    reference_strain=[0, 0, 0, 1, 0, 0],
-                ),
-                joint=JointSpec.fixed(),
-                strain_parameterization=SigmoidStrainParameterization(
-                    components=("sigma_y",)
-                ),
-                num_gauss_points=7,
-            )
-        ],
-        scale_rotational_basis_by_length=True,
-        backend="jax",
-    )
-    designs = [
-        GVSDesignParameters(
-            model, young_modulus=2.5e5, shear_modulus=9e4, device=native_gvs_device
-        )
-        for model in (moving, make_gvs_model("jax"))
-    ]
-    batch = GVSDesignParametersBatch(designs)
-    first, fixed = batch.prepare()
-    assert first.link_basis is designs[0].raw_basis
-    assert first.link_basis_z1_values is designs[0].raw_z1
-    assert first.link_basis_z2_values is designs[0].raw_z2
-    for design in designs:
-        design.length.assign(2 * design.length.numpy())
-    again, scaled = batch.prepare()
-    assert again.link_basis is first.link_basis
-    assert_allclose(
-        again.integration_weights.numpy(), 2 * first.integration_weights.numpy()
-    )
-    assert_allclose(again.stiffness.numpy(), np.zeros((3, 3)))
-    assert np.any(fixed.link_basis.numpy()[:, :, :3] != 0)
-    assert_allclose(
-        scaled.link_basis.numpy()[:, :, :3], fixed.link_basis.numpy()[:, :, :3] / 2
-    )
-    assert_allclose(
-        scaled.link_basis.numpy()[:, :, 3:], fixed.link_basis.numpy()[:, :, 3:]
-    )

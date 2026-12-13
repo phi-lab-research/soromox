@@ -1,4 +1,4 @@
-"""Compare native GVS dynamics and kinematics gradients with finite differences."""
+"""Check recorded GVS dynamics, kinematics and material gradients against JAX and finite differences."""
 
 import jax
 import jax.numpy as jnp
@@ -19,7 +19,20 @@ from soromox.execution.warp.gvs import (
 
 
 def _check_gradients(tape, outputs, variables, evaluate, rng, *, rtol, atol):
-    """Compare a seeded Warp backward pass with centered directional differences."""
+    """Compare a seeded Warp backward pass with centered directional differences.
+
+    Args:
+        tape: Warp tape holding the evaluation to differentiate.
+        outputs: Recorded arrays to seed in the reverse pass.
+        variables: Inputs to perturb independently along random directions.
+        evaluate: Callable that recomputes the outputs using the current inputs.
+        rng: Generator for the seeds and perturbation directions.
+        rtol: Relative tolerance for directional derivatives.
+        atol: Absolute tolerance near zero derivatives.
+
+    Returns:
+        None. Checks each seeded directional derivative against a centered difference.
+    """
     seeds = [rng.normal(size=output.shape) for output in outputs]
     tape.backward(
         grads={
@@ -57,6 +70,7 @@ def test_dynamics_native_gradients(make_gvs_model, floating, full, native_gvs_de
         make_gvs_model (Callable): Fixture constructing a general-joint GVS model.
         floating (bool): Whether to include a spatial floating base.
         full (bool): Whether to use full rather than diagonal sectional inertia.
+        native_gvs_device: Warp device active for this GVS evaluation.
 
     Returns:
         result (None): Asserts JAX value parity and directional finite-difference gradients.
@@ -113,7 +127,15 @@ def test_dynamics_native_gradients(make_gvs_model, floating, full, native_gvs_de
 
 
 def test_full_inertia_projection_gradients(make_gvs_model, native_gvs_device):
-    """Check independent sectional and tip inertia derivatives with a nonsymmetric seed."""
+    """Check independent sectional and tip inertia derivatives with a nonsymmetric seed.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        native_gvs_device: Warp device active for this GVS evaluation.
+
+    Returns:
+        None.
+    """
     model = make_gvs_model("jax", floating_base=True)
     model = model.update_link_params(
         sectional_inertia=model.inner_mass_matrices,
@@ -166,6 +188,7 @@ def test_recorded_samples(make_gvs_model, floating, strain, rest, native_gvs_dev
         floating: Whether the model includes a spatial floating base.
         strain: Linear basis or nonlinear native strain field.
         rest: Whether to evaluate zero internal deformation.
+        native_gvs_device: Warp device active for this GVS evaluation.
 
     Returns:
         None. Asserts JAX value parity and centered finite-difference gradients.
@@ -232,6 +255,7 @@ def test_heterogeneous_recorded_samples(make_gvs_model, shared, native_gvs_devic
     Args:
         make_gvs_model: Factory for general-joint models with native strain fields.
         shared: Reuse physical leaves for repeated instances of each model.
+        native_gvs_device: Warp device active for this GVS evaluation.
 
     Returns:
         None. Verifies sample values, heterogeneous layouts, and state/length VJPs.
@@ -315,3 +339,195 @@ def test_heterogeneous_recorded_samples(make_gvs_model, shared, native_gvs_devic
         rtol=4e-5,
         atol=5e-7,
     )
+
+
+@pytest.mark.parametrize(
+    "strain,full",
+    [
+        ("linear", False),
+        ("sigmoid", False),
+        ("gaussian", False),
+        ("mixed", False),
+        ("mixed", True),
+    ],
+)
+@pytest.mark.parametrize("floating", [False, True])
+def test_native_strain_dynamics_and_recorded_gradients(
+    make_gvs_model, strain, floating, full, native_gvs_device
+):
+    """Shared native dynamics cover fields, floating bases and retained evaluations.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        strain: Strain parameterization used to build the model.
+        floating: Whether to include the six base velocities.
+        full: Whether to supply full sectional inertia matrices.
+        native_gvs_device: Warp device active for this GVS evaluation.
+
+    Returns:
+        None.
+    """
+
+    from soromox.execution.warp.gvs.executor import execute_dynamics_terms
+
+    model = make_gvs_model("jax", floating_base=floating, strain=strain)
+    if full:
+        model = model.update_link_params(
+            sectional_inertia=model.inner_mass_matrices[:, 0]
+        )
+    q = jnp.linspace(-0.12, 0.31, model.num_coordinates)
+    if floating:
+        q = model.normalize_configuration(
+            q.at[:7].set(jnp.array([1.0, 0.02, -0.03, 0.04, 0.1, 0.2, 0.3]))
+        )
+    qd = jnp.linspace(0.08, -0.06, model.num_velocities)
+    operands = (GVSFloatingOperands if floating else GVSOperands).from_model(
+        model, block_dim=1
+    )
+    expected = model.dynamics_terms(q, qd, backend="jax")
+    actual = execute_dynamics_terms(operands, q[None], qd[None])
+    for a, e in zip(actual, expected, strict=True):
+        assert_allclose(a[0], e, rtol=3e-8, atol=3e-9)
+    runner = DifferentiableGVSDynamics(
+        operands, floating=floating, device=native_gvs_device
+    )
+    qw = wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True)
+    vw = wp.array(np.asarray(qd)[None], dtype=wp.float64, requires_grad=True)
+    with wp.Tape() as tape:
+        result = runner.evaluate(qw, vw)
+        runner.evaluate(
+            qw, vw
+        )  # A second evaluation must not overwrite retained state.
+    for a, e in zip(result, expected, strict=True):
+        assert_allclose(a.numpy()[0], e, rtol=3e-8, atol=3e-9)
+    rng = np.random.default_rng(917)
+    seeds = [rng.normal(size=a.shape) for a in result]
+    assert all(a.device == native_gvs_device for a in result)
+    tape.backward(
+        grads={
+            a: wp.array(seed, dtype=wp.float64, device=native_gvs_device)
+            for a, seed in zip(result, seeds, strict=True)
+        }
+    )
+
+    def objective(x, v):
+        """Contract the JAX dynamics terms with the recorded output seeds.
+
+        Args:
+            x: Generalized configuration at which to evaluate the loss.
+            v: Generalized velocity at which to evaluate the loss.
+
+        Returns:
+            Scalar loss for the configuration and velocity gradients.
+        """
+        return sum(
+            jnp.vdot(a, seed[0])
+            for a, seed in zip(
+                model.dynamics_terms(x, v, backend="jax"), seeds, strict=True
+            )
+        )
+
+    dq, dv = jax.grad(objective, argnums=(0, 1))(q, qd)
+    assert_allclose(qw.grad.numpy()[0], dq, rtol=3e-7, atol=3e-8)
+    assert_allclose(vw.grad.numpy()[0], dv, rtol=3e-7, atol=3e-8)
+    direction_q = rng.normal(size=q.shape)
+    direction_v = rng.normal(size=qd.shape)
+    derivative = dq @ direction_q + dv @ direction_v
+    for h in (2e-5, 1e-5):
+        finite = (
+            objective(q + h * direction_q, qd + h * direction_v)
+            - objective(q - h * direction_q, qd - h * direction_v)
+        ) / (2 * h)
+        assert_allclose(derivative, finite, rtol=2e-5, atol=2e-7)
+
+
+@pytest.mark.parametrize("strain", ["sigmoid", "gaussian", "mixed"])
+def test_native_sectional_material(make_gvs_model, strain, native_gvs_device):
+    """Energy, elastic force, damping and their adjoints use the same sampler.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        strain: Strain parameterization used to build the model.
+        native_gvs_device: Warp device active for this GVS evaluation.
+
+    Returns:
+        None.
+    """
+
+    from soromox.execution.warp.gvs.material import (
+        DifferentiableGVSMaterial,
+        GVSMaterialOperands,
+        execute_material_response,
+    )
+    from soromox.systems.gvs._constitutive import material_response
+
+    model = make_gvs_model("jax", strain=strain)
+    q = jnp.linspace(-0.2, 0.4, model.num_coordinates)
+    operands = GVSMaterialOperands.from_model(model)
+    assert operands.elastic is model.sectional_elastic
+    assert operands.viscous is model.sectional_viscous
+    actual = execute_material_response(operands, q[None])
+    expected = [
+        material_response(model, q, kind=k) for k in ("energy", "force", "damping")
+    ]
+    for a, e in zip(actual, expected, strict=True):
+        assert_allclose(a[0], e, rtol=2e-10, atol=1e-10)
+    runner = DifferentiableGVSMaterial(operands, device=native_gvs_device)
+    qw = wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True)
+    with wp.Tape() as tape:
+        result = runner.evaluate(qw)
+    tape.backward(grads={a: wp.ones_like(a) for a in result})
+    expected_grad = jax.grad(
+        lambda x: sum(
+            jnp.sum(material_response(model, x, kind=k))
+            for k in ("energy", "force", "damping")
+        )
+    )(q)
+    assert_allclose(qw.grad.numpy()[0], expected_grad, rtol=2e-9, atol=1e-9)
+
+
+@pytest.mark.parametrize("strain", ["sigmoid", "mixed"])
+def test_recorded_gvs_cuda_graph_updates_state_and_fields(make_gvs_model, strain):
+    """Replay reads updated numeric leaves at stable device addresses.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        strain: Strain parameterization used to build the model.
+
+    Returns:
+        None.
+    """
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA graph replay requires a CUDA device.")
+
+    from soromox.execution.warp.common.recorded import RecordedGraph
+
+    model = make_gvs_model("jax", strain=strain)
+    runner = DifferentiableGVSDynamics(
+        GVSOperands.from_model(model, block_dim=1), device="cuda:0"
+    )
+    q = np.linspace(-0.12, 0.31, model.num_coordinates)[None]
+    v = 0.1 * q
+    qw, vw = [
+        wp.array(a, dtype=wp.float64, device="cuda:0", requires_grad=True)
+        for a in (q, v)
+    ]
+    with wp.Tape() as tape:
+        outputs = runner.evaluate(qw, vw)
+    graph = RecordedGraph(tape, grads={a: wp.ones_like(a) for a in outputs})
+    for scale in (1.0, 0.8, 1.1):
+        qw.assign(scale * q)
+        # Retain the dense mixing pattern while changing numeric field weights.
+        runner.strain.weights.assign(
+            scale * np.asarray(runner.operands.strain_parameterization.weights)
+        )
+        graph.launch()
+        actual_values = [a.numpy().copy() for a in outputs]
+        actual_gradient = qw.grad.numpy().copy()
+        tape.zero()
+        with wp.Tape() as fresh:
+            reference = runner.evaluate(qw, vw)
+        fresh.backward(grads={a: wp.ones_like(a) for a in reference})
+        for a, b in zip(actual_values, reference, strict=True):
+            assert_allclose(a, b.numpy(), rtol=3e-8, atol=3e-9)
+        assert_allclose(actual_gradient, qw.grad.numpy(), rtol=3e-7, atol=3e-8)

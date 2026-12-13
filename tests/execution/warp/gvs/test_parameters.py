@@ -144,6 +144,7 @@ def reference(model, values):
         "rectangular_effective",
         "rectangular_hollow",
         "elliptical",
+        "elliptical_hollow",
     ],
 )
 @pytest.mark.parametrize("scale", [False, True])
@@ -153,6 +154,7 @@ def test_physical_parameter_gradients(geometry, scale, native_warp_device):
     Args:
         geometry (str): Parametrized cross-section and constitutive-law case.
         scale (bool): Whether rotational basis scaling is enabled.
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
         result (None): Checks values and directional derivatives for all six
@@ -182,6 +184,7 @@ def test_physical_parameter_gradients(geometry, scale, native_warp_device):
                 seed, dtype=wp.float64, device=parameters.device
             )
             for k, seed in zip(keys, seeds, strict=True)
+            if k != "link_basis_z1_values" or scale
         }
     )
     for name in names:
@@ -221,6 +224,9 @@ def test_invalid_physical_dimensions_are_rejected():
 
 def test_full_inertia_inputs(native_warp_device):
     """Check explicit sectional and tip-inertia preparation and gradients.
+
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
         result (None): Checks weighted inertia values and finite differences for inertia,
@@ -278,6 +284,9 @@ def test_full_inertia_inputs(native_warp_device):
 @pytest.fixture(scope="module")
 def validation_parameters(native_warp_device):
     """Build heterogeneous physical inputs for batched validation and refresh checks.
+
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
         Pair of independent circular and rectangular hollow parameter objects.
@@ -353,6 +362,8 @@ def test_batched_validation_checks_current_leaves(validation_parameters):
         variable.assign(original)
     original = first.young_modulus.numpy().copy()
     first.young_modulus.assign(3.0 * first.shear_modulus.numpy())
+    batch.validate()  # The incompressible limit is valid.
+    first.young_modulus.assign(3.01 * first.shear_modulus.numpy())
     with pytest.raises(ValueError, match="Poisson"):
         batch.validate()
     first.young_modulus.assign(original)
@@ -602,3 +613,221 @@ def test_combined_preparation_preserves_tapes_and_forward_addresses(
     finally:
         first.density = original
     assert GVSDesignParametersBatch([None]).prepare_and_refresh() == ([None], [None])
+
+
+def test_recorded_gvs_physical_parameters_and_heterogeneous_fields(
+    make_gvs_model, native_gvs_device
+):
+    """Packed fields share physical leaves and retain native parameter adjoints.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        native_gvs_device: Warp device active for this GVS evaluation.
+
+    Returns:
+        None.
+    """
+
+    from soromox.execution.warp.gvs import (
+        DifferentiableGVSDynamics,
+        DifferentiableGVSDynamicsBatch,
+        DifferentiableGVSMaterial,
+        GVSMaterialOperands,
+        GVSOperands,
+    )
+
+    models = [
+        make_gvs_model("jax", strain=kind)
+        for kind in ("linear", "sigmoid", "gaussian", "mixed")
+    ]
+    designs = [
+        GVSDesignParameters(
+            m,
+            young_modulus=2.5e5,
+            shear_modulus=9.0e4,
+            material_damping=0.02,
+            device=native_gvs_device,
+        )
+        for m in models
+    ]
+    prepare = GVSDesignParametersBatch(designs)
+    runners = [
+        DifferentiableGVSDynamics(
+            GVSOperands.from_model(m, block_dim=1), device=native_gvs_device
+        )
+        for m in models
+    ]
+    batch = DifferentiableGVSDynamicsBatch(runners)
+    materials = [
+        DifferentiableGVSMaterial(
+            GVSMaterialOperands.from_model(m), device=native_gvs_device
+        )
+        for m in models
+    ]
+    qs = [jnp.linspace(-0.12, 0.31, m.num_coordinates) for m in models]
+    vs = [jnp.linspace(0.08, -0.06, m.num_velocities) for m in models]
+    qw = [
+        wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True) for q in qs
+    ]
+    vw = [
+        wp.array(np.asarray(v)[None], dtype=wp.float64, requires_grad=True) for v in vs
+    ]
+    with wp.Tape() as tape:
+        physical = prepare.prepare()
+        results = batch.evaluate(qw, vw, parameters=physical)
+        responses = [
+            m.evaluate(q, parameters=p)
+            for m, q, p in zip(materials, qw, physical, strict=True)
+        ]
+    for model, q, v, result in zip(models, qs, vs, results, strict=True):
+        for actual, expected in zip(result, model.dynamics_terms(q, v), strict=True):
+            assert_allclose(actual.numpy()[0], expected, rtol=3e-8, atol=3e-9)
+    from soromox.systems.gvs._constitutive import material_response
+
+    for model, q, result in zip(models, qs, responses, strict=True):
+        for actual, kind in zip(result, ("energy", "force", "damping"), strict=True):
+            assert_allclose(
+                actual.numpy()[0],
+                material_response(model, q, kind=kind),
+                rtol=3e-8,
+                atol=3e-9,
+            )
+    all_outputs = [a for row in (*results, *responses) for a in row]
+    rng = np.random.default_rng(291)
+    seeds = [rng.normal(size=a.shape) for a in all_outputs]
+    assert all(a.device == native_gvs_device for a in all_outputs)
+    tape.backward(
+        grads={
+            a: wp.array(seed, dtype=wp.float64, device=native_gvs_device)
+            for a, seed in zip(all_outputs, seeds, strict=True)
+        }
+    )
+    for design in designs:
+        for name in (
+            "length",
+            "density",
+            "cross_section_coefficients",
+            "young_modulus",
+            "shear_modulus",
+            "material_damping",
+        ):
+            leaf = getattr(design, name)
+            initial = leaf.numpy().copy()
+            derivative = leaf.grad.numpy().copy()
+            direction = rng.normal(size=initial.shape) * np.maximum(
+                np.abs(initial), 0.01
+            )
+
+            def objective(delta, leaf=leaf, initial=initial, direction=direction):
+                """Recompute dynamics and material terms after a parameter perturbation.
+
+                Args:
+                    delta: Signed step along the test direction.
+                    leaf: Physical parameter array being perturbed.
+                    initial: Unperturbed values of the physical parameter.
+                    direction: Perturbation direction in parameter space.
+
+                Returns:
+                    Seeded scalar loss for the directional derivative.
+                """
+                leaf.assign(initial + delta * direction)
+                p = prepare.prepare()
+                dynamics = batch.evaluate(qw, vw, parameters=p)
+                material = [
+                    m.evaluate(q, parameters=pi)
+                    for m, q, pi in zip(materials, qw, p, strict=True)
+                ]
+                outputs = [a for row in (*dynamics, *material) for a in row]
+                return sum(
+                    float(np.vdot(a.numpy(), seed))
+                    for a, seed in zip(outputs, seeds, strict=True)
+                )
+
+            for h in (2e-4, 1e-4):
+                finite = (objective(h) - objective(-h)) / (2 * h)
+                leaf.assign(initial)
+                assert_allclose(
+                    np.vdot(derivative, direction),
+                    finite,
+                    rtol=3e-6,
+                    atol=2e-6,
+                    err_msg=name,
+                )
+
+
+def test_design_reuses_length_independent_basis(make_gvs_model, native_gvs_device):
+    """Batch fixed and moving fields and change their lengths on a second update.
+
+    Args:
+        make_gvs_model: Factory for the GVS model and its backend configuration.
+        native_gvs_device: Warp device active for this GVS evaluation.
+
+    Returns:
+        None.
+    """
+
+    from soromox.systems import SigmoidStrainParameterization
+
+    moving = GVS.from_segments(
+        [
+            GVSSegment(
+                link=LinkSpec.circular(
+                    length=0.1,
+                    radius=0.02,
+                    density=1000.0,
+                    young_modulus=2.5e5,
+                    shear_modulus=9e4,
+                    reference_strain=[0, 0, 0, 1, 0, 0],
+                ),
+                joint=JointSpec.fixed(),
+                strain_parameterization=SigmoidStrainParameterization(
+                    components=("sigma_y",)
+                ),
+                num_gauss_points=7,
+            )
+        ],
+        scale_rotational_basis_by_length=True,
+        backend="jax",
+    )
+    designs = [
+        GVSDesignParameters(
+            model, young_modulus=2.5e5, shear_modulus=9e4, device=native_gvs_device
+        )
+        for model in (moving, make_gvs_model("jax"))
+    ]
+    batch = GVSDesignParametersBatch(designs)
+    first, fixed = batch.prepare()
+    assert first.link_basis is designs[0].raw_basis
+    assert first.link_basis_z1_values is designs[0].raw_z1
+    assert first.link_basis_z2_values is designs[0].raw_z2
+    for design in designs:
+        design.length.assign(2 * design.length.numpy())
+    again, scaled = batch.prepare()
+    assert again.link_basis is first.link_basis
+    assert_allclose(
+        again.integration_weights.numpy(), 2 * first.integration_weights.numpy()
+    )
+    assert_allclose(again.stiffness.numpy(), np.zeros((3, 3)))
+    assert np.any(fixed.link_basis.numpy()[:, :, :3] != 0)
+    assert_allclose(
+        scaled.link_basis.numpy()[:, :, :3], fixed.link_basis.numpy()[:, :, :3] / 2
+    )
+    assert_allclose(
+        scaled.link_basis.numpy()[:, :, 3:], fixed.link_basis.numpy()[:, :, 3:]
+    )
+    # Replacing a leaf switches to the general bindings. A combined update
+    # must still share the constant bases and refresh the scaled bases.
+    designs[0].length = wp.clone(designs[0].length, requires_grad=True)
+    with wp.Tape() as tape:
+        recorded, forward = batch.prepare_and_refresh()
+    for bundles in (recorded, forward):
+        assert bundles[0].link_basis is designs[0].raw_basis
+        assert bundles[0].link_basis_z1_values is designs[0].raw_z1
+        assert bundles[0].link_basis_z2_values is designs[0].raw_z2
+        assert_allclose(bundles[1].link_basis.numpy(), scaled.link_basis.numpy())
+    weights = recorded[0].integration_weights
+    tape.backward(grads={weights: wp.ones_like(weights)})
+    assert_allclose(
+        designs[0].length.grad.numpy(),
+        designs[0].normalized_weights.numpy().sum(axis=1),
+    )

@@ -1,4 +1,4 @@
-"""Packed descriptors keep arrays alive and reset shared array views correctly."""
+"""Warp recordings, array ownership, gradient seeding and CUDA graph replay."""
 
 import gc
 import weakref
@@ -11,6 +11,7 @@ from soromox.execution.warp.common.recorded import (
     RecordedArena,
     RecordedGraph,
     RecordedLayout,
+    RecordedSeeds,
     RecordedViews,
     RecordedWork,
     make_recorded_kernel,
@@ -52,6 +53,9 @@ _kernel = make_recorded_kernel(_square, _Data)
 
 def test_packed_descriptor_lifetime_and_gradient_reset(native_warp_device):
     """Keep descriptor constants alive and reset gradients through overlapping views.
+
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
         result (None): Checks garbage-collection safety, repeated backward/zero and
@@ -141,6 +145,9 @@ def test_cached_layout_rebinds_nested_views_and_preserves_recordings(
 ):
     """Rebind overlapping inputs while retaining independent outputs and adjoints.
 
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
+
     Returns:
         result (None): Checks heterogeneous shapes, nested metadata, changing gradient
             pointers, constant lifetimes, and zero/reset across multiple recordings.
@@ -216,6 +223,9 @@ def test_cached_layout_rebinds_nested_views_and_preserves_recordings(
 
 def test_recorded_graph_updates_inputs_and_cotangents(native_warp_device):
     """Replay native adjoints with changed values after releasing the source Tape.
+
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
         result (None): Checks output/gradient freshness, alias lifetime and graph reset
@@ -296,6 +306,9 @@ def _squared_loss(values: wp.array[wp.float64], loss: wp.array[wp.float64]):
 def test_recorded_graph_initializes_accumulated_loss(native_warp_device):
     """Clear an atomic loss before every captured forward and backward execution.
 
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
+
     Returns:
         result (None): Checks scalar loss and input gradients after repeated CUDA replay.
     """
@@ -318,6 +331,9 @@ def test_compiled_views_keep_metadata_and_gradient_bindings_independent(
     native_warp_device,
 ):
     """Keep cached interfaces and overlapping adjoints independent across fresh bindings.
+
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
         result (None): Verifies native kernels, replacement gradient buffers, empty
@@ -382,6 +398,7 @@ def test_layout_preserves_runtime_retained_gradient_flags(retain, native_warp_de
 
     Args:
         retain (bool): Whether the seeded output gradient survives native backward.
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
         result (None): Checks primal, input adjoint and output gradient semantics.
@@ -414,6 +431,9 @@ def test_layout_preserves_runtime_retained_gradient_flags(retain, native_warp_de
 
 def test_layout_rebinds_shared_and_independent_inputs(native_warp_device):
     """Refresh shared metadata after changing gradient buffers and parameter sharing.
+
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
         result (None): Checks native values, shared/independent adjoints, retained
@@ -466,6 +486,7 @@ def test_replaced_view_gradient_is_reset(compiled, native_warp_device):
 
     Args:
         compiled: Use a cached layout rather than direct descriptor serialization.
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
         None. Checks native adjoints and reset ownership after view.grad replacement.
@@ -507,6 +528,7 @@ def test_retained_references_preserve_captured_adjoint(
 
     Args:
         outputs_retained: Pass results between packed stages as retained references.
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
         None. Checks input aliases, independent adjoint lifetimes and Tape reset.
@@ -550,6 +572,7 @@ def test_layout_binds_input_owner_subviews(gradients, native_warp_device):
 
     Args:
         gradients: Whether the runtime owner has an adjoint allocation.
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
         None. Checks nonzero offsets, native gradients and null adjoint pointers.
@@ -584,6 +607,9 @@ def test_layout_binds_input_owner_subviews(gradients, native_warp_device):
 
 def test_grouped_native_gradients_reset_and_replacement(native_warp_device):
     """Reset heterogeneous native adjoints together without moving their storage.
+
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
         None. Checks repeated backward/zero/reset, overlapping-group rejection,
@@ -653,6 +679,9 @@ def test_grouped_native_gradients_reset_and_replacement(native_warp_device):
 def test_grouped_native_gradients_cuda_replay(native_warp_device):
     """Replay native derivatives and grouped clearing with fixed CUDA addresses.
 
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
+
     Returns:
         None. Checks changed inputs and repeated replay; skips on CPU.
     """
@@ -698,6 +727,9 @@ def test_grouped_gradients_with_native_kernels_and_independent_tapes(
 ):
     """Keep overlapping groups local to each recording and native array ownership.
 
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
+
     Returns:
         None. Checks native kernel accumulation, independent reset scopes, and reset
         of an older recording after a primal receives a replacement gradient buffer.
@@ -733,3 +765,147 @@ def test_grouped_gradients_with_native_kernels_and_independent_tapes(
     tapes[1].reset()
     np.testing.assert_array_equal(previous.numpy(), 0.0)
     np.testing.assert_array_equal(roots[2].grad.numpy(), 9.0)
+
+
+@wp.kernel
+def _scaled_square(
+    x: wp.array[wp.float64], scale: wp.array[wp.float64], y: wp.array[wp.float64]
+):
+    """Write squares with a shared differentiable scale.
+
+    Args:
+        x: Input vector for one heterogeneous instance.
+        scale: Shared scalar parameter.
+        y: Output vector for this instance.
+
+    Returns:
+        result (None): Writes scaled squares for native-adjoint checks.
+    """
+    i = wp.tid()
+    y[i] = scale[0] * x[i] * x[i]
+
+
+def test_seeds_rebind_fresh_heterogeneous_outputs_and_replay(native_warp_device):
+    """Compare packed seeds, ordinary backward and graph replay on fresh storage.
+
+    Args:
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
+
+    Returns:
+        result (None): Checks differing shapes, an input/output alias, shared parameter
+            gradients, changed seed values, owner reset and independent recordings.
+    """
+    device = native_warp_device
+    variables = [
+        wp.array(
+            np.arange(n) + 1.0, dtype=wp.float64, device=device, requires_grad=True
+        )
+        for n in (2, 5, 3, 7, 4, 1, 8, 9)
+    ]
+    scale = wp.array([3.0], dtype=wp.float64, device=device, requires_grad=True)
+    cotangents = [
+        wp.ones(shape, dtype=wp.float64, device=device)
+        for shape in ((2,), (1, 5), (3,), (7,), (4,), (1,), (8,), (9,), (2,), (0, 2))
+    ]
+    plan = RecordedSeeds(cotangents)
+    retained = []
+    for iteration in range(2):
+        cotangents[1].fill_(2.0 + iteration)
+        outputs = [wp.empty_like(x, requires_grad=True) for x in variables]
+        with wp.Tape() as tape:
+            for x, y in zip(variables, outputs, strict=True):
+                wp.launch(
+                    _scaled_square,
+                    x.size,
+                    inputs=[x, scale],
+                    outputs=[y],
+                    device=device,
+                )
+        outputs[1] = outputs[1].reshape((1, 5))
+        outputs.extend(
+            (
+                variables[0],
+                wp.empty((0, 2), dtype=wp.float64, device=device, requires_grad=True),
+            )
+        )
+        grads = dict(zip(outputs, cotangents, strict=True))
+        tape.backward(grads=grads)
+        expected = [x.grad.numpy().copy() for x in (*variables, scale)]
+        tape.zero()
+        assert plan._bind(tuple(outputs)) is not None
+        launch_count = len(tape.launches)
+        plan.backward(tape, outputs)
+        assert len(tape.launches) == launch_count
+        for x, gradient in zip((*variables, scale), expected, strict=True):
+            np.testing.assert_allclose(x.grad.numpy(), gradient)
+        retained.append((tape, outputs))
+        if device.is_cuda:
+            graph = RecordedGraph(tape, grads=grads)
+            assert graph.seed_descriptors is not None
+            tape.reset()
+            cotangents[0].fill_(4.0)
+            graph.launch()
+            first = variables[0].numpy()
+            np.testing.assert_allclose(variables[0].grad.numpy(), 24.0 * first + 1.0)
+            np.testing.assert_allclose(
+                scale.grad.numpy(),
+                [
+                    4.0 * np.sum(first**2)
+                    + (2.0 + iteration) * np.sum(variables[1].numpy() ** 2)
+                    + sum(np.sum(x.numpy() ** 2) for x in variables[2:])
+                ],
+            )
+            cotangents[0].fill_(1.0)
+        tape.reset()
+    assert retained[0][1][0].ptr != retained[1][1][0].ptr
+    with pytest.raises(ValueError, match="one cotangent"):
+        plan.backward(wp.Tape(), [])
+    with wp.Tape(), pytest.raises(ValueError, match="outside an active Tape"):
+        plan.backward(wp.Tape(), retained[-1][1])
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["destinations", "source_dependency", "missing", "strided", "float32", "duplicate"],
+)
+def test_seed_fallback_preserves_warp_assignment_order(case, native_warp_device):
+    """Preserve native assignment semantics when parallel copying is unsafe.
+
+    Args:
+        case: Overlap, missing buffer, unsupported storage, or duplicate-output case.
+        native_warp_device: Warp device selected by the CPU or CUDA fixture.
+
+    Returns:
+        result (None): Checks gradients and source dependencies against ordinary backward.
+    """
+    device = native_warp_device
+    dtype = wp.float32 if case == "float32" else wp.float64
+    owner = wp.zeros(6, dtype=dtype, device=device, requires_grad=True)
+    outputs = [owner[:3], owner[3:]]
+    seeds = [wp.full(3, value, dtype=dtype, device=device) for value in (2.0, 5.0)]
+    if case == "destinations":
+        outputs[1] = owner[2:5]
+    elif case == "source_dependency":
+        seeds[1] = outputs[0].grad
+    elif case == "missing":
+        outputs[0] = wp.zeros(3, dtype=dtype, device=device)
+    elif case == "strided":
+        outputs = [owner[::2], owner[1::2]]
+    elif case == "duplicate":
+        outputs[1] = outputs[0]
+    for _ in range(6):
+        outputs.append(wp.zeros(1, dtype=dtype, device=device, requires_grad=True))
+        seeds.append(wp.ones(1, dtype=dtype, device=device))
+    plan = RecordedSeeds(seeds)
+    assert plan._bind(tuple(outputs)) is None
+    tape = wp.Tape()
+    tape.backward(grads=dict(zip(outputs, seeds, strict=True)))
+    expected = [output.grad.numpy().copy() for output in outputs]
+    owner.grad.zero_()
+    if case == "missing":
+        outputs[0].grad = None
+    plan.backward(tape, outputs)
+    for output, gradient in zip(outputs, expected, strict=True):
+        np.testing.assert_array_equal(output.grad.numpy(), gradient)
+    if case == "missing":
+        assert outputs[0].grad is seeds[0]

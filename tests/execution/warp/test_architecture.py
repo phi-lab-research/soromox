@@ -11,7 +11,11 @@ import pytest
 
 
 def test_gvs_public_names_are_discoverable_without_loading_warp() -> None:
-    """Advertise stable symbols while preserving the optional dependency."""
+    """Advertise stable symbols while preserving the optional dependency.
+
+    Returns:
+        None.
+    """
 
     from soromox.execution.warp import gvs
 
@@ -115,7 +119,11 @@ def test_gvs_public_names_are_discoverable_without_loading_warp() -> None:
 
 
 def test_public_gvs_launch_functions_have_documented_warp_contracts() -> None:
-    """Expose direct preallocated-buffer launchers for external integrators."""
+    """Expose direct preallocated-buffer launchers for external integrators.
+
+    Returns:
+        None.
+    """
 
     pytest.importorskip("warp")
     from soromox.execution.warp.gvs import (
@@ -256,7 +264,11 @@ def test_public_gvs_launch_functions_have_documented_warp_contracts() -> None:
 
 
 def test_gvs_operand_contract_does_not_eagerly_load_kernel_modules() -> None:
-    """Let orchestration inspect model operands without importing Warp kernels."""
+    """Let orchestration inspect model operands without importing Warp kernels.
+
+    Returns:
+        None.
+    """
 
     environment = os.environ.copy()
     environment["JAX_PLATFORMS"] = "cpu"
@@ -285,7 +297,11 @@ def test_gvs_operand_contract_does_not_eagerly_load_kernel_modules() -> None:
 
 
 def test_pcs_public_names_are_discoverable_without_loading_kernels() -> None:
-    """Advertise stable planar and spatial PCS integration symbols lazily."""
+    """Advertise stable planar and spatial PCS integration symbols lazily.
+
+    Returns:
+        None.
+    """
 
     from soromox.execution.warp import pcs
 
@@ -371,7 +387,11 @@ def test_pcs_public_names_are_discoverable_without_loading_kernels() -> None:
 
 
 def test_public_pcs_launch_functions_have_documented_warp_contracts() -> None:
-    """Expose preallocated-buffer launchers for both PCS dimensions."""
+    """Expose preallocated-buffer launchers for both PCS dimensions.
+
+    Returns:
+        None.
+    """
 
     pytest.importorskip("warp")
     from soromox.execution.warp.pcs import (
@@ -583,7 +603,11 @@ def test_public_pcs_launch_functions_have_documented_warp_contracts() -> None:
 
 
 def test_pcs_operand_contract_does_not_eagerly_load_kernel_modules() -> None:
-    """Inspect PCS operands without importing optional dimension kernels."""
+    """Inspect PCS operands without importing optional dimension kernels.
+
+    Returns:
+        None.
+    """
 
     environment = os.environ.copy()
     environment["JAX_PLATFORMS"] = "cpu"
