@@ -384,56 +384,62 @@ def momentum_wrench(velocity: Vec6d, momentum: Vec6d) -> Vec6d:
 
 
 @wp.func
-def transport_joint_bias(
+def transport_joint_motion(
     adjoint: wp.array2d[wp.float64],
     adjoint_dot: wp.array2d[wp.float64],
     base: int,
-    bias: Vec6d,
-    tangent_dot: Vec6d,
     velocity: Vec6d,
-) -> Vec6d:
-    """Transport convective acceleration through a joint.
+    bias: Vec6d,
+    relative_velocity: Vec6d,
+    tangent_dot: Vec6d,
+):
+    """Propagate body velocity and convective acceleration through a joint.
 
     Args:
-        adjoint: Stacked 6-by-6 motion adjoints.
-        adjoint_dot: Stacked time derivatives of the motion adjoints.
-        base: First row of the selected 6-by-6 block.
-        bias: Parent body convective-acceleration six-vector.
-        tangent_dot: Relative tangent-derivative action on generalized velocity.
-        velocity: Parent body spatial velocity in angular-linear order.
+        adjoint: Stacked inverse motion adjoints.
+        adjoint_dot: Time derivatives of the inverse motion adjoints.
+        base: First row of the joint operator.
+        velocity: Parent spatial velocity.
+        bias: Parent convective acceleration.
+        relative_velocity: Relative joint velocity in the parent frame.
+        tangent_dot: Joint tangent derivative applied to the generalized velocity.
 
     Returns:
-        result (Vec6d): Child body convective-acceleration six-vector including the adjoint-
-            rate term.
+        Child spatial velocity and convective acceleration.
     """
-    return _motion_action(adjoint, base, bias + tangent_dot) + _motion_action(
+    child_velocity = _motion_action(adjoint, base, velocity + relative_velocity)
+    child_bias = _motion_action(adjoint, base, bias + tangent_dot) + _motion_action(
         adjoint_dot, base, velocity
     )
+    return child_velocity, child_bias
 
 
 @wp.func
-def transport_cell_bias(
+def transport_cell_motion(
     adjoint: wp.array2d[wp.float64],
     base: int,
+    velocity: Vec6d,
     bias: Vec6d,
     tangent_dot: Vec6d,
     step_velocity: Vec6d,
-    transported_velocity: Vec6d,
-) -> Vec6d:
-    """Transport convective acceleration through a Magnus cell.
+):
+    """Propagate body velocity and convective acceleration through a Magnus cell.
 
     Args:
-        adjoint: Stacked 6-by-6 motion adjoints.
-        base: First row of the selected 6-by-6 block.
-        bias: Parent body convective-acceleration six-vector.
-        tangent_dot: Relative tangent-derivative action on generalized velocity.
-        step_velocity: Cell step velocity expressed in the child frame.
-        transported_velocity: Parent velocity transported into the child frame.
+        adjoint: Stacked inverse motion adjoints.
+        base: First row of the cell operator.
+        velocity: Parent spatial velocity.
+        bias: Parent convective acceleration.
+        tangent_dot: Cell tangent derivative applied to the generalized velocity.
+        step_velocity: Velocity of the Magnus step in the child frame.
 
     Returns:
-        result (Vec6d): Child body convective-acceleration six-vector including the moving-
-            frame correction.
+        Child spatial velocity and convective acceleration.
     """
-    return _motion_action(adjoint, base, bias + tangent_dot) - _ad_action(
-        step_velocity, transported_velocity
+    transported = _motion_action(adjoint, base, velocity)
+    # The cell evaluator already applied the inverse adjoint to the link velocity.
+    child_velocity = transported + step_velocity
+    child_bias = _motion_action(adjoint, base, bias + tangent_dot) - _ad_action(
+        step_velocity, transported
     )
+    return child_velocity, child_bias

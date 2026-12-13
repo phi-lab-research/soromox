@@ -7,9 +7,53 @@ import warp as wp
 
 from soromox.execution.warp.common.rotations import (
     _quaternion_rotation_transpose_entry,
+    _quaternion_rotation_matrix,
 )
+from soromox.execution.warp.common.se3 import Vec6d
 
 wp.set_module_options({"enable_backward": False})
+
+
+@wp.func
+def _root_rotation(base_pose: wp.array2d[wp.float64], environment: int) -> wp.mat33d:
+    """Map world vectors into the floating base frame."""
+    return wp.transpose(_quaternion_rotation_matrix(base_pose, environment))
+
+
+@wp.func
+def _root_jacobian_column(rotation: wp.mat33d, column: int) -> Vec6d:
+    """Return a column of the angular and linear velocity map diag(R.T, R.T)."""
+    result = Vec6d()
+    if column < 3:
+        for row in range(3):
+            result[row] = rotation[row, column]
+    elif column < 6:
+        for row in range(3):
+            result[row + 3] = rotation[row, column - 3]
+    return result
+
+
+@wp.func
+def _root_motion(rotation: wp.mat33d, qd: wp.array2d[wp.float64], environment: int):
+    """Return the body velocity and the bias from the rotating base frame."""
+    omega = rotation * wp.vec3d(
+        qd[environment, 0], qd[environment, 1], qd[environment, 2]
+    )
+    linear = rotation * wp.vec3d(
+        qd[environment, 3], qd[environment, 4], qd[environment, 5]
+    )
+    bias = -wp.cross(omega, linear)
+    velocity = Vec6d(omega[0], omega[1], omega[2], linear[0], linear[1], linear[2])
+    zero = wp.float64(0.0)
+    return velocity, Vec6d(zero, zero, zero, bias[0], bias[1], bias[2])
+
+
+@wp.func
+def _root_gravity(rotation: wp.mat33d, gravity: wp.array[wp.float64]) -> Vec6d:
+    """Express both parts of the spatial gravity vector in the base frame."""
+    angular = rotation * wp.vec3d(gravity[0], gravity[1], gravity[2])
+    linear = rotation * wp.vec3d(gravity[3], gravity[4], gravity[5])
+    return Vec6d(angular[0], angular[1], angular[2], linear[0], linear[1], linear[2])
 
 
 @wp.func

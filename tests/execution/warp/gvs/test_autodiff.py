@@ -76,6 +76,9 @@ def test_dynamics_native_gradients(make_gvs_model, floating, full, native_gvs_de
     if floating:
         q[:4] = [0.1, -0.2, 0.05, 1.0]
         q[:4] /= np.linalg.norm(q[:4])
+        if full:
+            # Exercise normalization and its derivative away from unit length.
+            q[:4] *= 1.7
     v = rng.uniform(-0.1, 0.1, model.num_velocities)
     inputs = [
         wp.array(x[None], dtype=wp.float64, device=device, requires_grad=True)
@@ -101,6 +104,9 @@ def test_dynamics_native_gradients(make_gvs_model, floating, full, native_gvs_de
         rtol=2e-5,
         atol=2e-8,
     )
+    if floating:
+        # Scaling the quaternion leaves the base orientation unchanged.
+        assert_allclose(inputs[0].grad.numpy()[0, :4] @ q[:4], 0.0, atol=1e-10)
 
 
 @pytest.mark.parametrize("floating", [False, True])

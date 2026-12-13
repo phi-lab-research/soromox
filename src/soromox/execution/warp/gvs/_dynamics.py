@@ -11,15 +11,21 @@ Structural dimensions remain runtime inputs, including packed world batches.
 
 import warp as wp
 
-from soromox.execution.warp.common.floating_base import _spatial_root_jacobian_entry
+from soromox.execution.warp.common.floating_base import (
+    _root_gravity,
+    _root_jacobian_column,
+    _root_motion,
+    _root_rotation,
+    _spatial_root_jacobian_entry,
+)
 from soromox.execution.warp.common.se3 import Vec6d
 from soromox.execution.warp.common.spatial import (
     _column_vector,
     _force_action,
     _motion_action,
     momentum_wrench,
-    transport_cell_bias,
-    transport_joint_bias,
+    transport_cell_motion,
+    transport_joint_motion,
 )
 from soromox.execution.warp.common.spatial_inertia import make_mass_action
 
@@ -137,7 +143,8 @@ def make_chain_sweep(
             joint_velocity: Joint relative spatial velocities, six rows per joint.
             cell_adjoint: Stacked cell inverse adjoints, six rows per cell and world.
             cell_tangent_local: Cell tangent columns in padded local coordinates.
-            cell_link_velocity: Cell tangent actions on local link velocities.
+            cell_link_velocity: Link velocities supplied by the chain interface. Their
+                transformed values are available in cell_step_velocity.
             cell_step_velocity: Relative body velocities of the Magnus steps.
             cell_tangent_velocity_dot: Cell tangent-derivative actions on link velocities.
             num_cells_array: One-entry array containing the number of cells per segment.
@@ -208,37 +215,21 @@ def make_chain_sweep(
                     else:
                         gravity_force[environment, row] = wp.float64(0.0)
             if floating:
-                for row in range(6):
-                    if column < 6:
-                        motion[row] = _spatial_root_jacobian_entry(
-                            base_pose, environment, row, column
-                        )
-                    elif column == n:
-                        for k in range(6):
-                            velocity[row] += (
-                                _spatial_root_jacobian_entry(
-                                    base_pose, environment, row, k
-                                )
-                                * qd[environment, k]
-                            )
-                    elif column == n + 1:
-                        for k in range(6):
-                            motion[row] += (
-                                _spatial_root_jacobian_entry(
-                                    base_pose, environment, row, k
-                                )
-                                * gravity_base[k]
-                            )
-                if column == n:
-                    omega = wp.vec3d(velocity[0], velocity[1], velocity[2])
-                    linear = wp.vec3d(velocity[3], velocity[4], velocity[5])
-                    root_bias = -wp.cross(omega, linear)
-                    for k in range(3):
-                        motion[k + 3] = root_bias[k]
-            else:
-                if column == n + 1:
-                    for k in range(6):
-                        motion[k] = gravity_base[k]
+                if column < 6:
+                    motion = _root_jacobian_column(
+                        _root_rotation(base_pose, environment), column
+                    )
+                elif column == n:
+                    velocity, motion = _root_motion(
+                        _root_rotation(base_pose, environment), qd, environment
+                    )
+                elif column == n + 1:
+                    motion = _root_gravity(
+                        _root_rotation(base_pose, environment), gravity_base
+                    )
+            elif column == n + 1:
+                for k in range(6):
+                    motion[k] = gravity_base[k]
 
             node = int(0)
             while node < nodes:
@@ -287,35 +278,23 @@ def make_chain_sweep(
                                 )
                     elif column == n:
                         if cell < 0:
-                            motion = transport_joint_bias(
+                            velocity, motion = transport_joint_motion(
                                 joint_adjoint,
                                 joint_adjoint_dot,
                                 joint_row,
-                                motion,
-                                _column_vector(joint_tangent_dot_qd, joint_row, 0),
                                 velocity,
-                            )
-                            velocity = _motion_action(
-                                joint_adjoint,
-                                joint_row,
-                                velocity + _column_vector(joint_velocity, joint_row, 0),
+                                motion,
+                                _column_vector(joint_velocity, joint_row, 0),
+                                _column_vector(joint_tangent_dot_qd, joint_row, 0),
                             )
                         else:
-                            transported = _motion_action(
-                                cell_adjoint, cell_row, velocity
-                            )
-                            motion = transport_cell_bias(
+                            velocity, motion = transport_cell_motion(
                                 cell_adjoint,
                                 cell_row,
+                                velocity,
                                 motion,
                                 _column_vector(cell_tangent_velocity_dot, cell_row, 0),
                                 _column_vector(cell_step_velocity, cell_row, 0),
-                                transported,
-                            )
-                            velocity = transported + _motion_action(
-                                cell_adjoint,
-                                cell_row,
-                                _column_vector(cell_link_velocity, cell_row, 0),
                             )
                     else:
                         if cell < 0:

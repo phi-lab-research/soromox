@@ -16,6 +16,7 @@ from soromox.execution.warp.gvs.strain_parameterization import native_strain_dat
 
 from .actuation import _KERNELS as _ACTUATION_KERNELS
 from .actuation import _RecordedThreadlikeData
+from .dynamics import _CPU_KERNELS as _CPU_DYNAMICS_KERNELS
 from .dynamics import _KERNELS as _DYNAMICS_KERNELS
 from .dynamics import _NodeTerms, _RecordedDynamicsData
 
@@ -90,6 +91,12 @@ class DifferentiableGVSDynamics:
 
         self.strain = native_strain_data(
             operands.strain_parameterization, device=self.device, requires_grad=True
+        )
+        # On CPU one thread can reuse the fixed basis operators across all columns.
+        self.cell_lanes = (
+            1
+            if self.device.is_cpu and operands.strain_parameterization is None
+            else max(6, self.local)
         )
         self.cell_count = wp.array([self.cells], dtype=wp.int32, device=self.device)
         self.order_zero = wp.zeros(1, dtype=wp.int32, device=self.device)
@@ -213,16 +220,13 @@ class DifferentiableGVSDynamics:
                 local.tangent_local,
                 mapping,
             )
-            terms.adjoint_dot, terms.step_velocity = (
-                joint.adjoint_dot,
-                cell.step_velocity,
-            )
+            terms.adjoint_dot = joint.adjoint_dot
         joint_nodes.relative_velocity, joint_nodes.tangent_dot = (
             joint.joint_velocity,
             joint.tangent_dot_qd,
         )
         cell_nodes.relative_velocity, cell_nodes.tangent_dot = (
-            cell.link_velocity,
+            cell.step_velocity,
             cell.tangent_velocity_dot,
         )
         data.joint_nodes, data.cell_nodes = joint_nodes, cell_nodes
@@ -279,7 +283,7 @@ class DifferentiableGVSDynamicsBatch:
                 e.internal if e.floating else 0,
                 e.segments * e.local,
                 e.segments,
-                e.segments * e.cells * max(6, e.local),
+                e.segments * e.cells * e.cell_lanes,
                 1,
                 e.velocities,
                 1,
@@ -291,7 +295,7 @@ class DifferentiableGVSDynamicsBatch:
         ]
         self.schedule = RecordedSchedule(
             _RecordedDynamicsData,
-            _DYNAMICS_KERNELS,
+            _CPU_DYNAMICS_KERNELS if self.device.is_cpu else _DYNAMICS_KERNELS,
             counts,
             [e.shapes.values() for e in self.evaluators],
             device=self.device,

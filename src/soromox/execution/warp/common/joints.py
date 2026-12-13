@@ -1,9 +1,9 @@
 # ruff: noqa: I001, UP018
-"""Shape-generic forward-only spatial-joint kernels.
+"""Spatial joint operators for forward and recorded dynamics.
 
 The joint basis already encodes the concrete joint type. This module
 therefore evaluates every supported joint through the same runtime-sized
-SE(3) path instead of generating a kernel for each joint type or model shape.
+SE(3) path.
 """
 
 from __future__ import annotations
@@ -127,85 +127,6 @@ def _joint_basis_column(
     )
 
 
-@wp.func
-def joint_terms_at(
-    work_item: int,
-    q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
-    basis: wp.array2d[wp.float64],
-    reference: wp.array2d[wp.float64],
-    local_to_global: wp.array2d[wp.int32],
-    adjoint: wp.array2d[wp.float64],
-    adjoint_dot: wp.array2d[wp.float64],
-    tangent_local: wp.array2d[wp.float64],
-    tangent_dot_qd: wp.array2d[wp.float64],
-    joint_velocity: wp.array2d[wp.float64],
-):
-    """Evaluate one joint per ``(environment, segment)`` work item.
-
-    Explicit indices address the supplied array views. Homogeneous wrappers pass the
-    full batch; packed wrappers pass one world's views and local indices.
-
-    Args:
-        work_item: Flattened environment-segment index in the supplied arrays.
-        q: Batched active generalized coordinates.
-        qd: Batched active generalized velocities.
-        basis: Flattened padded joint bases.
-        reference: Reference joint strains.
-        local_to_global: Padded local-to-active coordinate map.
-        adjoint: Caller-owned inverse-adjoint output.
-        adjoint_dot: Caller-owned inverse-adjoint derivative output.
-        tangent_local: Caller-owned local-tangent output.
-        tangent_dot_qd: Caller-owned tangent-derivative action output.
-        joint_velocity: Caller-owned joint-velocity output.
-
-    Returns:
-        None. All results are written to the caller-owned output arrays.
-    """
-    num_segments = reference.shape[0]
-    environment = work_item // num_segments
-    segment = work_item - environment * num_segments
-    output_base_row = work_item * SPATIAL_DIM
-    xi = _joint_strain(basis, reference, q, local_to_global, environment, segment)
-    xid = _joint_strain_rate(basis, qd, local_to_global, environment, segment)
-    angle_sq = xi[0] * xi[0] + xi[1] * xi[1] + xi[2] * xi[2]
-    coefficients = _left_coefficients(angle_sq)
-    coefficient_derivatives = _left_coefficient_x_derivatives(angle_sq)
-    angle_sq_dot = wp.float64(2.0) * (xi[0] * xid[0] + xi[1] * xid[1] + xi[2] * xid[2])
-    omega = wp.vec3d(xi[0], xi[1], xi[2])
-    linear = wp.vec3d(xi[3], xi[4], xi[5])
-    exponential_coefficients = _forward_coefficients(angle_sq)
-    translation = _translation(omega, linear, exponential_coefficients)
-    velocity = _left_action(xi, xid, coefficients)
-    eta = _adjoint_inverse_action(
-        omega, translation, angle_sq, exponential_coefficients, velocity
-    )
-    derivative_velocity = _left_total_derivative_action(
-        xi, xid, xid, Vec6d(), coefficients, coefficient_derivatives * angle_sq_dot
-    )
-    for row in range(SPATIAL_DIM):
-        tangent_dot_qd[output_base_row + row, 0] = derivative_velocity[row]
-        joint_velocity[output_base_row + row, 0] = velocity[row]
-        for column in range(SPATIAL_DIM):
-            adjoint_value = _adjoint_inverse_entry(
-                omega, translation, angle_sq, exponential_coefficients, row, column
-            )
-            adjoint[output_base_row + row, column] = adjoint_value
-    for column in range(SPATIAL_DIM):
-        adjoint_column = Vec6d()
-        for row in range(SPATIAL_DIM):
-            adjoint_column[row] = adjoint[output_base_row + row, column]
-        derivative_column = -_ad_action(eta, adjoint_column)
-        for row in range(SPATIAL_DIM):
-            adjoint_dot[output_base_row + row, column] = derivative_column[row]
-    for local_column in range(local_to_global.shape[1]):
-        tangent = _left_action(
-            xi, _joint_basis_column(basis, segment, local_column), coefficients
-        )
-        for row in range(SPATIAL_DIM):
-            tangent_local[output_base_row + row, local_column] = tangent[row]
-
-
 @wp.struct
 class JointTermsData:
     """Joint state, bases and Lie-operator buffers for a compatible batch.
@@ -241,6 +162,64 @@ class JointTermsData:
     joint_velocity: wp.array2d[wp.float64]
 
 
+@wp.func
+def joint_terms_at(data: JointTermsData, work_item: int):
+    """Write joint operators for one segment in the supplied batch.
+
+    Args:
+        data: Joint state, basis, coordinate map and output arrays.
+        work_item: Flattened environment and segment index.
+    """
+    # Warp reserves 'adjoint' in generated reverse code.
+    adjoint_array = data.adjoint
+    num_segments = data.reference.shape[0]
+    environment = work_item // num_segments
+    segment = work_item - environment * num_segments
+    output_base_row = work_item * SPATIAL_DIM
+    xi = _joint_strain(
+        data.basis, data.reference, data.q, data.local_to_global, environment, segment
+    )
+    xid = _joint_strain_rate(
+        data.basis, data.qd, data.local_to_global, environment, segment
+    )
+    angle_sq = xi[0] * xi[0] + xi[1] * xi[1] + xi[2] * xi[2]
+    coefficients = _left_coefficients(angle_sq)
+    coefficient_derivatives = _left_coefficient_x_derivatives(angle_sq)
+    angle_sq_dot = wp.float64(2.0) * (xi[0] * xid[0] + xi[1] * xid[1] + xi[2] * xid[2])
+    omega = wp.vec3d(xi[0], xi[1], xi[2])
+    linear = wp.vec3d(xi[3], xi[4], xi[5])
+    exponential_coefficients = _forward_coefficients(angle_sq)
+    translation = _translation(omega, linear, exponential_coefficients)
+    velocity = _left_action(xi, xid, coefficients)
+    eta = _adjoint_inverse_action(
+        omega, translation, angle_sq, exponential_coefficients, velocity
+    )
+    derivative_velocity = _left_total_derivative_action(
+        xi, xid, xid, Vec6d(), coefficients, coefficient_derivatives * angle_sq_dot
+    )
+    for row in range(SPATIAL_DIM):
+        data.tangent_dot_qd[output_base_row + row, 0] = derivative_velocity[row]
+        data.joint_velocity[output_base_row + row, 0] = velocity[row]
+        for column in range(SPATIAL_DIM):
+            adjoint_value = _adjoint_inverse_entry(
+                omega, translation, angle_sq, exponential_coefficients, row, column
+            )
+            adjoint_array[output_base_row + row, column] = adjoint_value
+    for column in range(SPATIAL_DIM):
+        adjoint_column = Vec6d()
+        for row in range(SPATIAL_DIM):
+            adjoint_column[row] = adjoint_array[output_base_row + row, column]
+        derivative_column = -_ad_action(eta, adjoint_column)
+        for row in range(SPATIAL_DIM):
+            data.adjoint_dot[output_base_row + row, column] = derivative_column[row]
+    for local_column in range(data.local_to_global.shape[1]):
+        tangent = _left_action(
+            xi, _joint_basis_column(data.basis, segment, local_column), coefficients
+        )
+        for row in range(SPATIAL_DIM):
+            data.tangent_local[output_base_row + row, local_column] = tangent[row]
+
+
 @wp.kernel(enable_backward=False)
 def homogeneous_joint_terms_kernel(data: JointTermsData):
     """Evaluate joint operators for a homogeneous batch.
@@ -264,19 +243,7 @@ def homogeneous_joint_terms_kernel(data: JointTermsData):
         None. All results are written to the caller-owned output arrays.
     """
     work_item = wp.tid()
-    joint_terms_at(
-        work_item,
-        data.q,
-        data.qd,
-        data.basis,
-        data.reference,
-        data.local_to_global,
-        data.adjoint,
-        data.adjoint_dot,
-        data.tangent_local,
-        data.tangent_dot_qd,
-        data.joint_velocity,
-    )
+    joint_terms_at(data, work_item)
 
 
 @wp.kernel(enable_backward=False)
@@ -303,19 +270,7 @@ def packed_joint_terms_kernel(
     item = wp.tid()
     entry = work_items[item]
     data = world_data[entry[0]]
-    joint_terms_at(
-        entry[1],
-        data.q,
-        data.qd,
-        data.basis,
-        data.reference,
-        data.local_to_global,
-        data.adjoint,
-        data.adjoint_dot,
-        data.tangent_local,
-        data.tangent_dot_qd,
-        data.joint_velocity,
-    )
+    joint_terms_at(data, entry[1])
 
 
 def launch_homogeneous_joint_terms(

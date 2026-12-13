@@ -14,27 +14,34 @@ from __future__ import annotations
 
 import warp as wp
 
+from soromox.execution.warp.common.floating_base import (
+    _root_gravity,
+    _root_jacobian_column,
+    _root_motion,
+    _root_rotation,
+)
 from soromox.execution.warp.common.joints import JointTermsData, joint_terms_at
 from soromox.execution.warp.common.recorded import (
     make_recorded_kernel,
 )
-from soromox.execution.warp.common.rotations import _quaternion_rotation_matrix
 from soromox.execution.warp.common.se3 import (
     Vec6d,
 )
 from soromox.execution.warp.common.spatial import (
+    _column_vector,
+    _load_spatial_vector,
     _motion_action,
+    _store_spatial_vector,
     momentum_wrench,
-    transport_cell_bias,
-    transport_joint_bias,
+    transport_cell_motion,
+    transport_joint_motion,
 )
 from soromox.execution.warp.common.spatial_inertia import spatial_mass_action
 from soromox.execution.warp.gvs.cell import (
     GVSCellTermsData,
-    cell_adjoint_entry,
-    cell_tangent_column,
-    cell_velocity_terms,
-    evaluate_cell_kinematics,
+    _prepare_affine_cell,
+    _write_affine_cell_column,
+    cell_terms_at,
     parameterized_cell_column,
 )
 
@@ -48,8 +55,8 @@ class _NodeTerms:
         adjoint_dot: Stacked joint adjoint time derivatives; unused for cells.
         tangent: Relative tangent columns (items * 6, local coordinates).
         tangent_dot: Relative tangent-derivative action on velocity (items * 6, 1).
-        relative_velocity: Relative spatial velocities (items * 6, 1).
-        step_velocity: Cell step velocities (items * 6, 1); unused for joints.
+        relative_velocity: Joint velocity in the parent frame or cell step
+            velocity in the child frame (items * 6, 1).
         mapping: Global internal to local coordinate map, indexed by segment;
             negative entries indicate absent coordinates.
     """
@@ -59,7 +66,6 @@ class _NodeTerms:
     tangent: wp.array2d[wp.float64]
     mapping: wp.array2d[wp.int32]
     relative_velocity: wp.array2d[wp.float64]
-    step_velocity: wp.array2d[wp.float64]
     tangent_dot: wp.array2d[wp.float64]
 
 
@@ -87,44 +93,37 @@ def _transport_state(
     Returns:
         result (None): Writes row node of bias, vel and g using the preceding node.
     """
-    previous_bias, previous_velocity, previous_gravity = Vec6d(), Vec6d(), Vec6d()
-    relative_velocity, derivative, step_velocity = Vec6d(), Vec6d(), Vec6d()
-    for k in range(6):
-        previous_bias[k] = bias[node - 1, k]
-        previous_velocity[k] = vel[node - 1, k]
-        previous_gravity[k] = g[node - 1, k]
-        relative_velocity[k] = terms.relative_velocity[item * 6 + k, 0]
-        derivative[k] = terms.tangent_dot[item * 6 + k, 0]
-        if not joint:
-            step_velocity[k] = terms.step_velocity[item * 6 + k, 0]
-    next_velocity = _motion_action(
-        terms.adjoint, item * 6, previous_velocity + relative_velocity
-    )
-    next_bias = Vec6d()
+    base = item * 6
+    previous_bias = _load_spatial_vector(bias, node - 1)
+    previous_velocity = _load_spatial_vector(vel, node - 1)
+    previous_gravity = _load_spatial_vector(g, node - 1)
+    relative_velocity = _column_vector(terms.relative_velocity, base, 0)
+    derivative = _column_vector(terms.tangent_dot, base, 0)
+    next_velocity, next_bias = Vec6d(), Vec6d()
     if joint:
-        next_bias = transport_joint_bias(
+        next_velocity, next_bias = transport_joint_motion(
             terms.adjoint,
             terms.adjoint_dot,
-            item * 6,
-            previous_bias,
-            derivative,
+            base,
             previous_velocity,
+            previous_bias,
+            relative_velocity,
+            derivative,
         )
     else:
-        transported = _motion_action(terms.adjoint, item * 6, previous_velocity)
-        next_bias = transport_cell_bias(
+        next_velocity, next_bias = transport_cell_motion(
             terms.adjoint,
-            item * 6,
+            base,
+            previous_velocity,
             previous_bias,
             derivative,
-            step_velocity,
-            transported,
+            relative_velocity,
         )
-    next_gravity = _motion_action(terms.adjoint, item * 6, previous_gravity)
-    for row in range(6):
-        bias[node, row] = next_bias[row]
-        vel[node, row] = next_velocity[row]
-        g[node, row] = next_gravity[row]
+    _store_spatial_vector(bias, node, next_bias)
+    _store_spatial_vector(vel, node, next_velocity)
+    _store_spatial_vector(
+        g, node, _motion_action(terms.adjoint, base, previous_gravity)
+    )
 
 
 @wp.func
@@ -277,7 +276,7 @@ def _gather(frame: _RecordedDynamicsData, index: int):
 
 @wp.func
 def recorded_joint_terms(frame: _RecordedDynamicsData, index: int):
-    """Evaluate and retain the shared joint kinematics for one segment.
+    """Evaluate the joint operators for one segment.
 
     Args:
         frame: One rod's input views, immutable model data and retained output
@@ -288,83 +287,29 @@ def recorded_joint_terms(frame: _RecordedDynamicsData, index: int):
         result (None): Writes joint adjoint, adjoint derivative, local tangent and velocity
             terms.
     """
-    data = frame.joint
-    joint_terms_at(
-        index,
-        data.q,
-        data.qd,
-        data.basis,
-        data.reference,
-        data.local_to_global,
-        data.adjoint,
-        data.adjoint_dot,
-        data.tangent_local,
-        data.tangent_dot_qd,
-        data.joint_velocity,
-    )
+    joint_terms_at(frame.joint, index)
 
 
 @wp.func
 def recorded_cell_terms(frame: _RecordedDynamicsData, index: int):
-    """Evaluate complete spatial columns for one retained Magnus cell.
-
-    Args:
-        frame: One rod's input views, immutable model data and retained output
-            workspace.
-        index: Flattened (cell, column) index; each cell has max(6, local
-            coordinates) columns.
-
-    Returns:
-        result (None): Writes cell adjoint and tangent columns; column zero also writes
-            velocity terms.
-    """
+    """Distribute columns over CUDA threads or evaluate a nonlinear cell column."""
     data = frame.cell
     columns = wp.max(6, data.q_link.shape[1])
     item, column = index // columns, index % columns
     if data.strain.kinds.shape[0] > 0:
         parameterized_cell_column(data, item, column)
     else:
-        segment = item // data.num_cells[0]
-        state = evaluate_cell_kinematics(
-            data.q_link,
-            data.qd_link,
-            data.basis_z1,
-            data.basis_z2,
-            data.basis_rows,
-            data.reference_z1,
-            data.reference_z2,
-            data.segment_lengths,
-            data.cell_widths,
-            data.order_zero,
-            item,
-            segment,
-            segment,
-        )
-        if column < 6:
-            # Warp reserves the name 'adjoint' in generated reverse code.
-            adjoint_array = data.adjoint
-            for row in range(6):
-                adjoint_array[item * 6 + row, column] = cell_adjoint_entry(
-                    state, row, column
-                )
-        if column < data.q_link.shape[1]:
-            tangent = cell_tangent_column(
-                state,
-                data.basis_z1,
-                data.basis_z2,
-                data.basis_rows,
-                item,
-                segment,
-                column,
-            )
-            for row in range(6):
-                data.tangent_local[item * 6 + row, column] = tangent[row]
-        if column == 0:
-            link, step, derivative = cell_velocity_terms(state)
-            for row in range(6):
-                data.link_velocity[item * 6 + row, 0] = link[row]
-                data.step_velocity[item * 6 + row, 0] = step[row]
-                data.tangent_velocity_dot[item * 6 + row, 0] = derivative[row]
+        cell, segment, state = _prepare_affine_cell(data, item)
+        _write_affine_cell_column(data, item, column, cell, segment, state)
+
+
+@wp.func(module="unique")
+def _cpu_cell_terms(frame: _RecordedDynamicsData, index: int):
+    """Reuse the fixed basis operators across all columns on CPU."""
+    if frame.cell.strain.kinds.shape[0] > 0:
+        recorded_cell_terms(frame, index)
+    else:
+        cell_terms_at(frame.cell, index, 0, 1)
 
 
 @wp.func
@@ -380,35 +325,24 @@ def _root(frame: _RecordedDynamicsData, index: int):
             world-frame velocities and gravity and include the rotating-frame bias.
     """
     rotation = wp.mat33d()
-    omega = wp.vec3d()
-    linear = wp.vec3d()
-    angular_gravity = wp.vec3d(
-        frame.root_gravity[0], frame.root_gravity[1], frame.root_gravity[2]
-    )
-    linear_gravity = wp.vec3d(
-        frame.root_gravity[3], frame.root_gravity[4], frame.root_gravity[5]
-    )
+    velocity = Vec6d()
+    bias = Vec6d()
+    gravity = Vec6d()
     if frame.floating:
-        rotation = wp.transpose(_quaternion_rotation_matrix(frame.q, 0))
-        omega = rotation * wp.vec3d(frame.v[0, 0], frame.v[0, 1], frame.v[0, 2])
-        linear = rotation * wp.vec3d(frame.v[0, 3], frame.v[0, 4], frame.v[0, 5])
-        angular_gravity = rotation * angular_gravity
-        linear_gravity = rotation * linear_gravity
-    bias = -wp.cross(omega, linear)
+        rotation = _root_rotation(frame.q, 0)
+        velocity, bias = _root_motion(rotation, frame.v, 0)
+        gravity = _root_gravity(rotation, frame.root_gravity)
+    else:
+        for row in range(6):
+            gravity[row] = frame.root_gravity[row]
+    for column in range(frame.v.shape[1]):
+        values = _root_jacobian_column(rotation, column)
+        for row in range(6):
+            frame.jac[0, row, column] = values[row]
     for row in range(6):
-        for col in range(frame.v.shape[1]):
-            entry = wp.float64(0.0)
-            if frame.floating and col < 6 and row // 3 == col // 3:
-                entry = rotation[row % 3, col % 3]
-            frame.jac[0, row, col] = entry
-        if row < 3:
-            frame.velocity[0, row] = omega[row]
-            frame.gravity[0, row] = angular_gravity[row]
-            frame.bias[0, row] = wp.float64(0.0)
-        else:
-            frame.velocity[0, row] = linear[row - 3]
-            frame.gravity[0, row] = linear_gravity[row - 3]
-            frame.bias[0, row] = bias[row - 3]
+        frame.velocity[0, row] = velocity[row]
+        frame.gravity[0, row] = gravity[row]
+        frame.bias[0, row] = bias[row]
 
 
 @wp.func
@@ -593,4 +527,10 @@ _STAGES = (
 )
 _KERNELS = tuple(
     make_recorded_kernel(function, _RecordedDynamicsData) for function in _STAGES
+)
+_CPU_KERNELS = tuple(
+    make_recorded_kernel(_cpu_cell_terms, _RecordedDynamicsData)
+    if stage is recorded_cell_terms
+    else kernel
+    for stage, kernel in zip(_STAGES, _KERNELS, strict=True)
 )

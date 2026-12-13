@@ -449,107 +449,6 @@ def cell_velocity_terms(state: CellKinematics):
     return cell_velocity_from_bias(state, magnus_basis_dot_qd)
 
 
-@wp.func
-def cell_terms_at(
-    work_item: int,
-    lane: int,
-    lanes: int,
-    q_link: wp.array2d[wp.float64],
-    qd_link: wp.array2d[wp.float64],
-    basis_z1: wp.array2d[wp.float64],
-    basis_z2: wp.array2d[wp.float64],
-    basis_rows: wp.array2d[wp.int32],
-    reference_z1: wp.array2d[wp.float64],
-    reference_z2: wp.array2d[wp.float64],
-    segment_lengths: wp.array[wp.float64],
-    cell_widths: wp.array[wp.float64],
-    num_cells: wp.array[wp.int32],
-    order_zero: wp.array[wp.int32],
-    adjoint: wp.array2d[wp.float64],
-    tangent_local: wp.array2d[wp.float64],
-    link_velocity: wp.array2d[wp.float64],
-    step_velocity: wp.array2d[wp.float64],
-    tangent_velocity_dot: wp.array2d[wp.float64],
-):
-    """Compute general cell-local Lie data for one batched cell work item.
-
-    Explicit indices address the supplied array views. Homogeneous wrappers pass the
-    full batch; packed wrappers pass one world's views and local indices.
-
-    Args:
-        work_item: Flattened environment-segment-cell index in the supplied arrays.
-        lane: Thread index within the cooperative work item.
-        lanes: Number of threads sharing this cell; one on CPU or two on CUDA.
-        q_link: Batched padded segment-local coordinates.
-        qd_link: Batched padded segment-local velocities.
-        basis_z1: Sparse basis values at the first Magnus node.
-        basis_z2: Sparse basis values at the second Magnus node.
-        basis_rows: Spatial row occupied by each sparse basis column.
-        reference_z1: Reference strains at first Magnus nodes.
-        reference_z2: Reference strains at second Magnus nodes.
-        segment_lengths: Physical segment lengths.
-        cell_widths: Normalized integration-cell widths.
-        num_cells: One-entry array containing cells per segment.
-        order_zero: One-entry flag selecting the constant-strain shortcut.
-        adjoint: Caller-owned flattened cell-adjoint output.
-        tangent_local: Caller-owned flattened local-tangent output.
-        link_velocity: Caller-owned flattened link-velocity output.
-        step_velocity: Caller-owned flattened step-velocity output.
-        tangent_velocity_dot: Caller-owned tangent-derivative action output.
-
-    Returns:
-        None. All results are written to the caller-owned output arrays.
-    """
-    cells_per_segment = num_cells[0]
-    cells_per_environment = segment_lengths.shape[0] * cells_per_segment
-    environment = work_item // cells_per_environment
-    environment_cell = work_item - environment * cells_per_environment
-    segment = environment_cell // cells_per_segment
-    cell = environment_cell - segment * cells_per_segment
-    cell_item = segment * cells_per_segment + cell
-    coordinate_item = environment * segment_lengths.shape[0] + segment
-    output_base_row = work_item * SPATIAL_DIM
-    state = evaluate_cell_kinematics(
-        q_link,
-        qd_link,
-        basis_z1,
-        basis_z2,
-        basis_rows,
-        reference_z1,
-        reference_z2,
-        segment_lengths,
-        cell_widths,
-        order_zero,
-        cell_item,
-        segment,
-        coordinate_item,
-    )
-    element = lane
-    while element < SPATIAL_DIM * SPATIAL_DIM:
-        row = element // SPATIAL_DIM
-        column = element % SPATIAL_DIM
-        adjoint[output_base_row + row, column] = cell_adjoint_entry(state, row, column)
-        element += lanes
-    local_column = lane
-    while local_column < q_link.shape[1]:
-        tangent = cell_tangent_column(
-            state, basis_z1, basis_z2, basis_rows, cell_item, segment, local_column
-        )
-        row = int(0)
-        while row < SPATIAL_DIM:
-            tangent_local[output_base_row + row, local_column] = tangent[row]
-            row += 1
-        local_column += lanes
-    if lane == 0:
-        link, step, derivative = cell_velocity_terms(state)
-        row = int(0)
-        while row < SPATIAL_DIM:
-            link_velocity[output_base_row + row, 0] = link[row]
-            step_velocity[output_base_row + row, 0] = step[row]
-            tangent_velocity_dot[output_base_row + row, 0] = derivative[row]
-            row += 1
-
-
 @wp.struct
 class GVSCellTermsData:
     """GVS link state, strain bases and cell Lie-operator buffers for a compatible batch.
@@ -596,6 +495,92 @@ class GVSCellTermsData:
     link_velocity: wp.array2d[wp.float64]
     step_velocity: wp.array2d[wp.float64]
     tangent_velocity_dot: wp.array2d[wp.float64]
+
+
+@wp.func
+def _write_cell_adjoint_column(
+    data: GVSCellTermsData, item: int, column: int, state: CellKinematics
+):
+    """Write one column of the inverse motion adjoint for a cell."""
+    # Warp reserves the name 'adjoint' in generated reverse code.
+    adjoint_array = data.adjoint
+    for row in range(SPATIAL_DIM):
+        adjoint_array[item * SPATIAL_DIM + row, column] = cell_adjoint_entry(
+            state, row, column
+        )
+
+
+@wp.func
+def _write_cell_motion(
+    data: GVSCellTermsData, item: int, link: Vec6d, step: Vec6d, derivative: Vec6d
+):
+    """Store the link velocity, step velocity and tangent derivative for one cell."""
+    for row in range(SPATIAL_DIM):
+        data.link_velocity[item * SPATIAL_DIM + row, 0] = link[row]
+        data.step_velocity[item * SPATIAL_DIM + row, 0] = step[row]
+        data.tangent_velocity_dot[item * SPATIAL_DIM + row, 0] = derivative[row]
+
+
+@wp.func
+def _prepare_affine_cell(data: GVSCellTermsData, item: int):
+    """Evaluate the fixed basis at a cell using the selected world's coordinates."""
+    coordinate = item // data.num_cells[0]
+    segment = coordinate % data.segment_lengths.shape[0]
+    cell = item % (data.segment_lengths.shape[0] * data.num_cells[0])
+    state = evaluate_cell_kinematics(
+        data.q_link,
+        data.qd_link,
+        data.basis_z1,
+        data.basis_z2,
+        data.basis_rows,
+        data.reference_z1,
+        data.reference_z2,
+        data.segment_lengths,
+        data.cell_widths,
+        data.order_zero,
+        cell,
+        segment,
+        coordinate,
+    )
+    return cell, segment, state
+
+
+@wp.func
+def _write_affine_cell_column(
+    data: GVSCellTermsData,
+    item: int,
+    column: int,
+    cell: int,
+    segment: int,
+    state: CellKinematics,
+):
+    """Write a fixed basis column. The first column also computes the cell motion."""
+    if column < SPATIAL_DIM:
+        _write_cell_adjoint_column(data, item, column, state)
+    if column < data.q_link.shape[1]:
+        tangent = cell_tangent_column(
+            state, data.basis_z1, data.basis_z2, data.basis_rows, cell, segment, column
+        )
+        for row in range(SPATIAL_DIM):
+            data.tangent_local[item * SPATIAL_DIM + row, column] = tangent[row]
+    if column == 0:
+        link, step, derivative = cell_velocity_terms(state)
+        _write_cell_motion(data, item, link, step, derivative)
+
+
+@wp.func
+def cell_terms_at(data: GVSCellTermsData, item: int, lane: int, lanes: int):
+    """Compute fixed basis operators once per thread and distribute the columns.
+
+    Args:
+        data: Cell inputs and output arrays.
+        item: Flattened environment, segment and cell index.
+        lane: First column assigned to the thread.
+        lanes: Number of threads working on this cell.
+    """
+    cell, segment, state = _prepare_affine_cell(data, item)
+    for column in range(lane, wp.max(SPATIAL_DIM, data.q_link.shape[1]), lanes):
+        _write_affine_cell_column(data, item, column, cell, segment, state)
 
 
 @wp.func
@@ -788,10 +773,7 @@ def _write_parameterized_cell_motion(
         + _ad_action(first[0], second[2])
     )
     link, step, derivative = cell_velocity_from_bias(state, bias)
-    for row in range(6):
-        data.link_velocity[item * 6 + row, 0] = link[row]
-        data.step_velocity[item * 6 + row, 0] = step[row]
-        data.tangent_velocity_dot[item * 6 + row, 0] = derivative[row]
+    _write_cell_motion(data, item, link, step, derivative)
 
 
 @wp.func
@@ -828,11 +810,7 @@ def _write_parameterized_cell_column(
         None. Writes the results into the caller-owned native output arrays.
     """
     if column < 6:
-        adjoint_array = data.adjoint
-        for row in range(6):
-            adjoint_array[item * 6 + row, column] = cell_adjoint_entry(
-                state, row, column
-            )
+        _write_cell_adjoint_column(data, item, column, state)
     if column < data.q_link.shape[1]:
         tangent = _parameterized_cell_tangent(
             data,
@@ -909,27 +887,7 @@ def homogeneous_cell_terms_kernel(data: GVSCellTermsData):
         None. All results are written to the caller-owned output arrays.
     """
     work_item = wp.tid()
-    cell_terms_at(
-        work_item,
-        0,
-        1,
-        data.q_link,
-        data.qd_link,
-        data.basis_z1,
-        data.basis_z2,
-        data.basis_rows,
-        data.reference_z1,
-        data.reference_z2,
-        data.segment_lengths,
-        data.cell_widths,
-        data.num_cells,
-        data.order_zero,
-        data.adjoint,
-        data.tangent_local,
-        data.link_velocity,
-        data.step_velocity,
-        data.tangent_velocity_dot,
-    )
+    cell_terms_at(data, work_item, 0, 1)
 
 
 @wp.kernel(enable_backward=False, module="unique")
@@ -961,27 +919,7 @@ def homogeneous_cooperative_cell_terms_kernel(data: GVSCellTermsData):
         None. All results are written to the caller-owned output arrays.
     """
     item = wp.tid()
-    cell_terms_at(
-        item // 2,
-        item % 2,
-        2,
-        data.q_link,
-        data.qd_link,
-        data.basis_z1,
-        data.basis_z2,
-        data.basis_rows,
-        data.reference_z1,
-        data.reference_z2,
-        data.segment_lengths,
-        data.cell_widths,
-        data.num_cells,
-        data.order_zero,
-        data.adjoint,
-        data.tangent_local,
-        data.link_velocity,
-        data.step_velocity,
-        data.tangent_velocity_dot,
-    )
+    cell_terms_at(data, item // 2, item % 2, 2)
 
 
 @wp.kernel(enable_backward=False)
@@ -1012,27 +950,7 @@ def packed_cell_terms_kernel(
         for column in range(0, wp.max(6, data.q_link.shape[1]), 1):
             parameterized_cell_column(data, entry[1], column)
     else:
-        cell_terms_at(
-            entry[1],
-            0,
-            1,
-            data.q_link,
-            data.qd_link,
-            data.basis_z1,
-            data.basis_z2,
-            data.basis_rows,
-            data.reference_z1,
-            data.reference_z2,
-            data.segment_lengths,
-            data.cell_widths,
-            data.num_cells,
-            data.order_zero,
-            data.adjoint,
-            data.tangent_local,
-            data.link_velocity,
-            data.step_velocity,
-            data.tangent_velocity_dot,
-        )
+        cell_terms_at(data, entry[1], 0, 1)
 
 
 @wp.kernel(enable_backward=False)
@@ -1064,27 +982,7 @@ def packed_cooperative_cell_terms_kernel(
         for column in range(lane, wp.max(6, data.q_link.shape[1]), 2):
             parameterized_cell_column(data, entry[1], column)
     else:
-        cell_terms_at(
-            entry[1],
-            lane,
-            2,
-            data.q_link,
-            data.qd_link,
-            data.basis_z1,
-            data.basis_z2,
-            data.basis_rows,
-            data.reference_z1,
-            data.reference_z2,
-            data.segment_lengths,
-            data.cell_widths,
-            data.num_cells,
-            data.order_zero,
-            data.adjoint,
-            data.tangent_local,
-            data.link_velocity,
-            data.step_velocity,
-            data.tangent_velocity_dot,
-        )
+        cell_terms_at(data, entry[1], lane, 2)
 
 
 def launch_homogeneous_cell_terms(
@@ -1215,13 +1113,9 @@ def serial_parameterized_cell_terms_kernel(data: GVSCellTermsData):
         _prepare_parameterized_cell(data, item)
     )
     _write_parameterized_cell_motion(data, item, first, second, state)
-    adjoint_array = data.adjoint
     tangent_array = data.tangent_local
-    for column in range(6):
-        for row in range(6):
-            adjoint_array[item * 6 + row, column] = cell_adjoint_entry(
-                state, row, column
-            )
+    for column in range(SPATIAL_DIM):
+        _write_cell_adjoint_column(data, item, column, state)
     for column in range(data.q_link.shape[1]):
         tangent = _parameterized_cell_tangent(
             data,
@@ -1410,13 +1304,9 @@ def cached_serial_parameterized_cell_terms_kernel(
         _prepare_parameterized_cell_with_derivatives(data, derivative_cache, item)
     )
     _write_parameterized_cell_motion(data, item, first, second, state)
-    adjoint_array = data.adjoint
     tangent_array = data.tangent_local
-    for column in range(6):
-        for row in range(6):
-            adjoint_array[item * 6 + row, column] = cell_adjoint_entry(
-                state, row, column
-            )
+    for column in range(SPATIAL_DIM):
+        _write_cell_adjoint_column(data, item, column, state)
     for column in range(data.q_link.shape[1]):
         g1, g2 = strain_columns_from_derivatives(
             data.strain, segment, column, length, derivative_cache, item
