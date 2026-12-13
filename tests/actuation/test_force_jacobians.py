@@ -137,30 +137,10 @@ def _build_model(
                     else JointSpec.fixed(),
                     strain_parameterization=FixedBasisStrainParameterization(
                         family="legendre",
-                        components=tuple(
-                            component
-                            for component, active in zip(
-                                (
-                                    "kappa_x",
-                                    "kappa_y",
-                                    "kappa_z",
-                                    "sigma_x",
-                                    "sigma_y",
-                                    "sigma_z",
-                                ),
-                                strain_selector,
-                                strict=True,
-                            )
-                            if active
-                        ),
+                        components=strain_selector,
                         order=tuple(
-                            value
-                            for value, active in zip(
-                                [0, 0, 1 if varying else 0, 0, 0, 0],
-                                strain_selector,
-                                strict=True,
-                            )
-                            if active
+                            int(varying and component == "kappa_z")
+                            for component in strain_selector
                         ),
                     ),
                     num_gauss_points=5 + 2 * (i % 2) if varying else 5,

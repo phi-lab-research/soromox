@@ -837,11 +837,7 @@ def test_actuator_nested_update_and_topology_rejection():
     with pytest.raises(ValueError, match="topology"):
         params.transmission.routing.replace(end_segment_index=(1,))
 
-    body_updated = robot.update_link_params(
-        stiffness=tuple(
-            2.0 * segment.link.stiffness for segment in robot.params.segments
-        )
-    )
+    body_updated = robot.update_link_params(stiffness=2.0 * robot.params.link.stiffness)
     assert_allclose(body_updated.stiffness_matrix(), 2.0 * robot.stiffness_matrix())
     assert_allclose(
         body_updated.actuators[0].params.transmission.routing.intercept,
