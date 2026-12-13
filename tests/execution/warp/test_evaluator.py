@@ -1,0 +1,335 @@
+"""Contracts shared by prepared native PCS and GVS operations."""
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+
+from soromox.execution import warp
+
+wp = pytest.importorskip("warp")
+WarpEvaluator = warp.WarpEvaluator
+
+
+@pytest.mark.parametrize(
+    "factory", ["make_planar_pcs_model", "make_pcs_model", "make_gvs_model"]
+)
+@pytest.mark.parametrize("floating", [False, True])
+def test_forward(request, factory, floating, native_warp_device):
+    """Compare dense native launches with JAX, including reduced outputs.
+
+    Args:
+        request: Fixture resolver.
+        factory: Model factory name.
+        floating: Include the base configuration and velocity.
+        native_warp_device: CPU or CUDA device.
+
+    Returns:
+        None. Checks both rows, runtime samples and repeated launches.
+    """
+    make = request.getfixturevalue(factory)
+    model = make("jax")
+    if floating:
+        model = (
+            make("jax", floating_base=True)
+            if factory == "make_gvs_model"
+            else type(model)(model.params, floating_base=True)
+        )
+    rng = np.random.default_rng(17)
+    q = rng.uniform(-0.12, 0.12, (2, model.num_coordinates))
+    if floating and not model.is_planar:
+        q[:, :4] /= np.linalg.norm(q[:, :4], axis=1, keepdims=True)
+    qd = rng.normal(size=(2, model.num_velocities))
+    s = np.array([[0.17, 0.06, 0.0], [0.02, 0.09, 0.16]])
+    device = native_warp_device
+    rod = WarpEvaluator(model, device=device, batch_size=2)
+    dyn = rod.prepare_dynamics_terms()
+    terms = dyn.allocate_outputs()
+    joint_q, joint_qd, distances = (
+        wp.array(x, dtype=wp.float64, device=device) for x in (q, qd, s)
+    )
+    dyn.launch(joint_q, joint_qd, outputs=terms)
+    dyn.launch(joint_q, joint_qd, outputs=terms)
+    for i in range(2):
+        ref = model.dynamics_terms(jnp.asarray(q[i]), jnp.asarray(qd[i]), backend="jax")
+        for value, expected in zip(
+            (terms.inertia, terms.bias, terms.gravity), ref, strict=True
+        ):
+            assert_allclose(value.numpy()[i], expected, rtol=2e-8, atol=2e-9)
+    for mode in ("pose", "jacobian", "both"):
+        kin = rod.prepare_kinematics(num_samples=3, outputs=mode)
+        samples = kin.allocate_outputs()
+        kin.launch(joint_q, outputs=samples, s=distances)
+        for i in range(2):
+            poses, jac = (
+                model.forward_kinematics_and_jacobian_inertialframe_abscissa_batched(
+                    jnp.asarray(q[i]), jnp.asarray(s[i]), backend="jax"
+                )
+            )
+            if mode != "jacobian":
+                assert_allclose(samples.poses.numpy()[i], poses, rtol=2e-8, atol=2e-9)
+            if mode != "pose":
+                assert_allclose(
+                    samples.inertial_jacobians.numpy()[i], jac, rtol=2e-8, atol=2e-9
+                )
+
+
+def test_launch_contract(make_planar_pcs_model):
+    """Reject unsupported gradient requests and incompatible arrays.
+
+    Args:
+        make_planar_pcs_model: Planar rod factory.
+
+    Returns:
+        None. Checks failures before forward launch.
+    """
+    model = make_planar_pcs_model("jax")
+    rod = WarpEvaluator(model, device="cpu")
+    dyn = rod.prepare_dynamics_terms()
+    q = wp.zeros((1, model.num_coordinates), dtype=wp.float64, device="cpu")
+    assert not rod.supports_recording
+    with pytest.raises(ValueError, match="FP64"):
+        dyn.launch(
+            q,
+            wp.zeros(q.shape, dtype=wp.float32, device="cpu"),
+            outputs=dyn.allocate_outputs(),
+        )
+    with pytest.raises(ValueError, match="inside"):
+        rod.prepare_kinematics(material_points=[-0.01])
+    with wp.Tape(), pytest.raises(RuntimeError, match="tape"):
+        dyn.launch(q, q, dyn.allocate_outputs())
+    with wp.Tape(), pytest.raises(NotImplementedError, match="PCS"):
+        dyn.record(q, q)
+
+
+@pytest.mark.parametrize("strain", ["linear", "mixed"])
+def test_dense_gvs_recording(make_gvs_model, native_warp_device, strain):
+    """Match dense seeds and shared design gradients to the packed recording.
+
+    Args:
+        make_gvs_model: General-joint model factory.
+        native_warp_device: CPU or CUDA device.
+        strain: Constant basis or configuration-dependent strain.
+
+    Returns:
+        None. Compares forward results and every input adjoint.
+    """
+    from soromox.execution.warp.gvs import (
+        DifferentiableGVSDynamics,
+        DifferentiableGVSDynamicsBatch,
+        DifferentiableGVSKinematics,
+        DifferentiableGVSKinematicsBatch,
+        GVSDesignParameters,
+        GVSOperands,
+    )
+
+    device = native_warp_device
+    model = make_gvs_model("jax", strain=strain)
+    rod = WarpEvaluator(model, device=device, batch_size=2)
+    dyn = rod.prepare_dynamics_terms()
+    points = [0.08, 0.17]
+    kin = rod.prepare_kinematics(material_points=points)
+    rng = np.random.default_rng(43)
+    q, qd = (
+        wp.array(
+            rng.uniform(-0.05, 0.05, (2, model.num_coordinates)),
+            dtype=wp.float64,
+            device=device,
+            requires_grad=True,
+        )
+        for _ in range(2)
+    )
+    design = GVSDesignParameters(
+        model,
+        device=device,
+        young_modulus=2.5e5,
+        shear_modulus=9e4,
+        material_damping=0.02,
+    )
+    forward = dyn.allocate_outputs()
+    samples = kin.allocate_outputs()
+    dyn.launch(q, qd, outputs=forward)
+    kin.launch(q, outputs=samples)
+    with wp.Tape() as tape:
+        result = dyn.record(q, qd, parameters=design.prepare(), retain_kinematics=True)
+        captured = kin.record_from(result)
+    values = (result.inertia, result.bias, result.gravity, *captured)
+    for a, b in zip(
+        values, (forward.inertia, forward.bias, forward.gravity, *samples), strict=True
+    ):
+        assert_allclose(a.numpy(), b.numpy(), rtol=2e-8, atol=2e-9)
+    seeds = [
+        wp.array(rng.normal(size=x.shape), dtype=wp.float64, device=device)
+        for x in values
+    ]
+    tape.backward(grads=dict(zip(values, seeds, strict=True)))
+    variables = (q, qd, design.length, design.density)
+    actual = [x.grad.numpy().copy() for x in variables]
+    tape.zero()
+    single = DifferentiableGVSDynamics(
+        GVSOperands.from_model(model, block_dim=1), device=device
+    )
+    batch = DifferentiableGVSDynamicsBatch([single] * 2, retain_kinematics=True)
+    sampler = DifferentiableGVSKinematicsBatch(
+        [DifferentiableGVSKinematics(model, points, single)] * 2
+    )
+    rows = [q[:1], q[1:]]
+    with wp.Tape() as reference:
+        params = [design.prepare()] * 2
+        terms = batch.evaluate(rows, [qd[:1], qd[1:]], parameters=params)
+        sampled = sampler.evaluate(rows, [t[3:] for t in terms], parameters=params)
+    reference.backward(
+        grads={
+            x: seed[i : i + 1]
+            for i in range(2)
+            for x, seed in zip((*terms[i][:3], *sampled[i]), seeds, strict=True)
+        }
+    )
+    for x, got in zip(variables, actual, strict=True):
+        assert_allclose(got, x.grad.numpy(), rtol=2e-8, atol=2e-9)
+
+
+def test_retained_results(make_gvs_model, native_warp_device):
+    """Use two independent histories and reject stale or incompatible results.
+
+    Args:
+        make_gvs_model: General-joint model factory.
+        native_warp_device: CPU or CUDA device.
+
+    Returns:
+        None. Checks history ownership and heterogeneous ordering.
+    """
+    device = native_warp_device
+    models = [make_gvs_model("jax", floating_base=f) for f in (False, True)]
+    rod = WarpEvaluator.from_models(models, device=device)
+    dyn = rod.prepare_dynamics_terms()
+    kin = rod.prepare_kinematics(material_points=[[0.05], [0.03, 0.15]])
+    q = [
+        wp.array(
+            np.full((1, m.num_coordinates), 0.03),
+            dtype=wp.float64,
+            device=device,
+            requires_grad=True,
+        )
+        for m in models
+    ]
+    v = [
+        wp.zeros((1, m.num_velocities), dtype=wp.float64, device=device) for m in models
+    ]
+    other = [
+        wp.array(a.numpy() * 2, dtype=wp.float64, device=device, requires_grad=True)
+        for a in q
+    ]
+    expected = kin.allocate_outputs()
+    kin.launch(q, outputs=expected)
+    with wp.Tape() as tape:
+        first = dyn.record(q, v, retain_kinematics=True)
+        second = dyn.record(other, v, retain_kinematics=True)
+        with pytest.raises(ValueError, match="retained"):
+            kin.record_from([first[0], second[1]])
+        with pytest.raises(ValueError, match="retained"):
+            kin.record_from(first[::-1])
+        samples = kin.record_from(first)
+        later = kin.record_from(second)
+    for a, b in zip(samples, expected, strict=True):
+        assert_allclose(a.poses.numpy(), b.poses.numpy(), rtol=2e-8, atol=2e-9)
+    tape.backward(grads={a.poses: wp.ones_like(a.poses) for a in samples + later})
+    for a in q + other:
+        assert np.linalg.norm(a.grad.numpy()) > 0
+    with wp.Tape(), pytest.raises(ValueError, match="tape"):
+        kin.record_from(first)
+
+
+def test_single_gvs_graph(make_gvs_model, native_warp_device):
+    """Reuse a single rod and verify fresh inputs after graph capture.
+
+    Args:
+        make_gvs_model: General-joint model factory.
+        native_warp_device: CPU or CUDA device.
+
+    Returns:
+        None. Checks recording lifetime, sample gradients and graph replay.
+    """
+    from soromox.execution.warp.common.recorded import RecordedGraph
+
+    device = native_warp_device
+    model = make_gvs_model("jax")
+    rod = WarpEvaluator(model, device=device)
+    dyn = rod.prepare_dynamics_terms()
+    kin = rod.prepare_kinematics(material_points=[0.17], outputs="pose")
+    q = wp.full(
+        (1, model.num_coordinates),
+        0.02,
+        dtype=wp.float64,
+        requires_grad=True,
+        device=device,
+    )
+    qd = wp.zeros_like(q)
+    with wp.Tape() as tape:
+        missing = dyn.record(q, qd)
+        with pytest.raises(ValueError, match="retained"):
+            kin.record_from(missing)
+        old = dyn.record(q, qd, retain_kinematics=True)
+    tape.reset()
+    with tape:
+        with pytest.raises(ValueError, match="retained"):
+            kin.record_from(old)
+        terms = dyn.record(q, qd, retain_kinematics=True)
+        poses = kin.record_from(terms).poses
+    seeds = {poses: wp.ones_like(poses), terms.gravity: wp.ones_like(terms.gravity)}
+    tape.backward(grads=seeds)
+    assert np.linalg.norm(q.grad.numpy()) > 0
+    if device.is_cuda:
+        with wp.ScopedDevice(device):
+            graph = RecordedGraph(tape, grads=seeds)
+            out = dyn.allocate_outputs()
+            dyn.launch(q, qd, out)
+            with wp.ScopedCapture() as capture:
+                dyn.launch(q, qd, out)
+            q.fill_(0.04)
+            wp.capture_launch(capture.graph)
+            graph.launch()
+            actual = q.grad.numpy().copy()
+            assert_allclose(out.gravity.numpy(), terms.gravity.numpy(), atol=1e-10)
+            tape.zero()
+            with wp.Tape() as fresh:
+                ref = dyn.record(q, qd, retain_kinematics=True)
+                samples = kin.record_from(ref)
+            fresh.backward(
+                grads={samples.poses: seeds[poses], ref.gravity: seeds[terms.gravity]}
+            )
+            assert_allclose(actual, q.grad.numpy(), atol=1e-10)
+
+
+@pytest.mark.parametrize("factory", ["make_planar_pcs_model", "make_pcs_model"])
+def test_pcs_full_inertia(request, factory, native_warp_device):
+    """Exercise the final quadrature point and full inertia storage on both devices.
+
+    Args:
+        request: Fixture resolver.
+        factory: Planar or spatial model factory name.
+        native_warp_device: CPU or CUDA target.
+
+    Returns:
+        None. Checks inertia and both force terms with nonzero tip inertia.
+    """
+    model = request.getfixturevalue(factory)("jax")
+    d = 3 if model.is_planar else 6
+    model = model.update_link_params(
+        tip_inertia=0.001 * jnp.tile(jnp.eye(d), (2, 1, 1))
+    )
+    dyn = WarpEvaluator(model, device=native_warp_device).prepare_dynamics_terms()
+    terms = dyn.allocate_outputs()
+    q, qd = (np.linspace(-0.1, x, model.num_coordinates) for x in (0.2, 0.45))
+    dyn.launch(
+        *(
+            wp.array(a[None], dtype=wp.float64, device=native_warp_device)
+            for a in (q, qd)
+        ),
+        outputs=terms,
+    )
+    reference = model.dynamics_terms(jnp.asarray(q), jnp.asarray(qd), backend="jax")
+    for actual, expected in zip(
+        (terms.inertia, terms.bias, terms.gravity), reference, strict=True
+    ):
+        assert_allclose(actual.numpy()[0], expected, rtol=2e-8, atol=2e-9)

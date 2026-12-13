@@ -7,9 +7,38 @@ functions that external Warp-native integrators can use with preallocated
 buffers. Public kernel symbols are loaded lazily and require the optional
 ``warp-lang`` package only when requested.
 
-The :mod:`.sections` module provides differentiable sectional inertia and
-constitutive functions and GVS material projection for native parameter updates.
+Use WarpEvaluator to prepare forward launches for PCS and GVS or to record
+GVS dynamics and sample kinematics on a native Warp tape.
 
 Loader and JAX transformation modules are implementation details and are not
 part of the stable integration API.
 """
+
+__all__ = ["DynamicsTerms", "Kinematics", "WarpEvaluator"]
+
+
+def __getattr__(name):
+    """Load the native evaluator only when requested.
+
+    Args:
+        name: Public attribute to resolve.
+
+    Returns:
+        The evaluator or one of its output types.
+    """
+    if name not in __all__:
+        raise AttributeError(name)
+    from . import evaluator
+
+    value = getattr(evaluator, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    """Advertise native operations without importing Warp.
+
+    Returns:
+        Sorted module attributes and lazily loaded names.
+    """
+    return sorted(set(globals()).union(__all__))

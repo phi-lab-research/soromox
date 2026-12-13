@@ -28,6 +28,7 @@ from ..kinematics import (
 )
 from ..operands import GVSFloatingKinematicsOperands, GVSKinematicsOperands
 from ..strain_parameterization import GVSStrainData
+from .dense import DenseOutputs
 
 __all__ = ["DifferentiableGVSKinematics", "DifferentiableGVSKinematicsBatch"]
 
@@ -284,10 +285,11 @@ class DifferentiableGVSKinematicsBatch:
     workspace for the backward pass.
     """
 
-    def __init__(self, evaluators):
+    def __init__(self, evaluators, *, _dense=False):
         """Cache workspace shapes and compact per-stage work maps.
 
         Args:
+            _dense: Internal homogeneous layout for WarpEvaluator.
             evaluators: Nonempty ordered DifferentiableGVSKinematics instances on one device.
 
         Returns:
@@ -332,6 +334,7 @@ class DifferentiableGVSKinematicsBatch:
             [evaluator.num_samples for evaluator in self.evaluators], device=self.device
         )
         self.layout = None
+        self._dense = _dense
 
     def _compile(self, inputs):
         """Compile nested descriptor bindings once for the heterogeneous input shapes.
@@ -365,6 +368,15 @@ class DifferentiableGVSKinematicsBatch:
                     )
         arena = RecordedArena(self.size, device=self.device)
         frames = []
+        outputs = ("world_poses", "world_jacobians")
+        if self._dense:
+            names = (
+                outputs
+                if self.evaluators[0].floating_base
+                else ("relative_poses", "relative_jacobians")
+            )
+            self._results = DenseOutputs(arena, self.shapes[0], names, self.evaluators)
+            outputs = ()
         for i, (evaluator, shapes) in enumerate(
             zip(self.evaluators, self.shapes, strict=True)
         ):
@@ -376,7 +388,10 @@ class DifferentiableGVSKinematicsBatch:
                 frame.cell_adjoint,
                 lengths,
             ) = placeholders[5 * i : 5 * i + 5]
-            buffers = {name: arena.empty(shape) for name, shape in shapes.items()}
+            buffers = self._results.rows[i] if self._dense else {}
+            for name, shape in shapes.items():
+                if name not in buffers:
+                    buffers[name] = arena.empty(shape)
             data = GVSSamplesData()
             data.strain = evaluator.sample_strain
             for name in GVSSamplesData.vars:
@@ -413,9 +428,9 @@ class DifferentiableGVSKinematicsBatch:
                 else data.jacobians
             )
             frames.append(frame)
-        return RecordedLayout(
-            frames, placeholders, arena, ("world_poses", "world_jacobians")
-        )
+        if self._dense:
+            self._results.rows.clear()
+        return RecordedLayout(frames, placeholders, arena, outputs)
 
     def evaluate(self, q, histories, *, parameters=None, output_references=False):
         """Record sample poses and Jacobians in the order of the evaluators.
@@ -444,9 +459,12 @@ class DifferentiableGVSKinematicsBatch:
             inputs.extend((qi, *history, lengths))
         if self.layout is None:
             self.layout = self._compile(inputs)
-        descriptors, outputs = self.layout.bind(
-            inputs, output_references=output_references
-        )
+        if self._dense:
+            descriptors, outputs, _ = self._results.bind(self.layout, inputs)
+        else:
+            descriptors, outputs = self.layout.bind(
+                inputs, output_references=output_references
+            )
         self.prepare.launch(_PREPARE, descriptors)
         self.jacobian.launch(_COPY_JACOBIAN, descriptors)
         self.samples.launch(_SAMPLES, descriptors)

@@ -16,6 +16,7 @@ from soromox.execution.warp.gvs.strain_parameterization import native_strain_dat
 
 from .actuation import _KERNELS as _ACTUATION_KERNELS
 from .actuation import _RecordedThreadlikeData
+from .dense import DenseOutputs
 from .dynamics import _CPU_KERNELS as _CPU_DYNAMICS_KERNELS
 from .dynamics import _KERNELS as _DYNAMICS_KERNELS
 from .dynamics import _NodeTerms, _RecordedDynamicsData
@@ -162,7 +163,7 @@ class DifferentiableGVSDynamics:
         """
         return self._batch.evaluate([q], [v], parameters=[parameters])[0]
 
-    def _frame(self, q, v, operands, arena):
+    def _frame(self, q, v, operands, arena, outputs=None):
         """Build one prototype descriptor for a cached heterogeneous layout.
 
         Args:
@@ -170,13 +171,17 @@ class DifferentiableGVSDynamics:
             v (wp.array): Placeholder velocity with shape (1, Nv).
             operands (dict[str, wp.array]): Fixed operands with replaceable physical arrays.
             arena (RecordedArena): Prototype storage for every retained intermediate.
+            outputs: Optional preallocated dense output rows.
 
         Returns:
             result (_RecordedDynamicsData): Descriptor used to compile pointer bindings;
                 numerical stages have not run.
         """
         a = operands
-        buffers = {name: arena.empty(shape) for name, shape in self.shapes.items()}
+        buffers = {} if outputs is None else outputs
+        for name, shape in self.shapes.items():
+            if name not in buffers:
+                buffers[name] = arena.empty(shape)
         data = _RecordedDynamicsData()
         data.q, data.v, data.floating, data.points = q, v, self.floating, self.points
         data.root_gravity, data.link_mapping = self.gravity, a["link_local_to_global"]
@@ -257,12 +262,13 @@ class DifferentiableGVSDynamicsBatch:
     Every call owns one packed workspace, preserving all nodes until backward.
     """
 
-    def __init__(self, evaluators, *, retain_kinematics=False):
+    def __init__(self, evaluators, *, retain_kinematics=False, _dense=False):
         """Cache a packed schedule for heterogeneous dynamics evaluators.
 
         Args:
             evaluators (Sequence[DifferentiableGVSDynamics]): Nonempty sequence of single-rod evaluators on one Warp device;
                 sizes and base types may differ.
+            _dense: Internal homogeneous layout for WarpEvaluator.
             retain_kinematics (bool): Return node Jacobians and inverse adjoints
                 for evaluating poses and Jacobians at material points.
 
@@ -313,6 +319,13 @@ class DifferentiableGVSDynamicsBatch:
         ]
         arena = self.schedule.arena()
         inputs, frames = [], []
+        outputs = ("inertia", "coriolis", "gravity_force")
+        self._dense = None
+        if _dense:
+            self._dense = DenseOutputs(
+                arena, self.evaluators[0].shapes, outputs, self.evaluators
+            )
+            outputs = ()
         for e, defaults in zip(self.evaluators, self.defaults, strict=True):
             q = wp.empty(
                 (1, e.internal + (7 if e.floating else 0)),
@@ -326,8 +339,10 @@ class DifferentiableGVSDynamicsBatch:
                 **e.arrays,
                 **dict(zip(self.parameter_names, physical, strict=True)),
             }
-            frames.append(e._frame(q, v, operands, arena))
-        outputs = ("inertia", "coriolis", "gravity_force")
+            row = self._dense.rows[len(frames)] if _dense else None
+            frames.append(e._frame(q, v, operands, arena, row))
+        if _dense:
+            self._dense.rows.clear()
         if retain_kinematics:
             outputs += ("jac", "joint.adjoint", "cell.adjoint")
         self.layout = RecordedLayout(frames, inputs, arena, outputs)
@@ -360,6 +375,10 @@ class DifferentiableGVSDynamicsBatch:
         for qi, vi, p, defaults in zip(q, v, parameters, self.defaults, strict=True):
             physical = defaults if p is None else p.bindings(self.parameter_names)
             inputs.extend((qi, vi, *physical))
+        if self._dense is not None:
+            descriptors, terms, histories = self._dense.bind(self.layout, inputs)
+            self.schedule.launch_descriptors(descriptors)
+            return terms, histories
         descriptors, outputs = self.layout.bind(
             inputs, output_references=output_references
         )

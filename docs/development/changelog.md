@@ -14,6 +14,10 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
+- Prepare reusable Warp dynamics and kinematics launches for PlanarPCS, PCS
+  and GVS with [`WarpEvaluator`](../api/execution/warp/index.md). GVS recordings
+  can share their node history with material point samples.
+
 - Warp can differentiate GVS poses and Jacobians at material points using
   the same recording as the dynamics evaluation
   ([PR #274](https://github.com/phi-lab-research/soromox/pull/274)).

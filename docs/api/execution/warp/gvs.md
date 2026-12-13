@@ -48,65 +48,45 @@ kernels. Directional launchers accept it as `strain_parameterization=`.
 
 ## Native recorded differentiation
 
-For ordinary forward evaluation, use the public `GVS` methods with
-`backend="warp"`. For gradients inside a Warp simulation, call the recorded
-evaluators inside `wp.Tape`. They use the same forward operators and keep the
-intermediate values needed for differentiation. Reuse the evaluators across
-steps and keep inputs unchanged until the backward pass finishes.
-
-For a fixed base, use FP64 Warp arrays `q_wp` and `qd_wp` with one row and
-`requires_grad=True`. Place the evaluators on the same device as the inputs.
+To differentiate GVS dynamics and sampled poses or Jacobians on the same
+`wp.Tape`, prepare both operations from one [WarpEvaluator](index.md).
+Set `requires_grad=True` on the input arrays whose gradients you need.
+Keep inputs unchanged until backward finishes.
 
 ```python
 import warp as wp
 
-from soromox.execution.warp.gvs import (
-    DifferentiableGVSDynamics,
-    DifferentiableGVSMaterial,
-    GVSMaterialOperands,
-    GVSOperands,
-)
+from soromox.execution.warp import WarpEvaluator
 
-dynamics = DifferentiableGVSDynamics(
-    GVSOperands.from_model(robot, block_dim=1), device=q_wp.device
-)
-material = DifferentiableGVSMaterial(
-    GVSMaterialOperands.from_model(robot), device=q_wp.device
-)
+rod = WarpEvaluator(model, device=joint_q.device)
+dyn = rod.prepare_dynamics_terms()
+kin = rod.prepare_kinematics(material_points=[tip_s])
+
 with wp.Tape() as tape:
-    inertia, bias, gravity = dynamics.evaluate(q_wp, qd_wp)
-    energy, elastic_force, damping = material.evaluate(q_wp)
+    terms = dyn.record(joint_q, joint_qd, retain_kinematics=True)
+    tip = kin.record_from(terms)
+
+tape.backward(grads={tip.poses: pose_seed})
 ```
 
-For a floating base, use `GVSFloatingOperands` and pass `floating=True` to
-the dynamics evaluator. Pass only internal coordinates to the material evaluator.
+Here `pose_seed` contains the derivative of the loss with respect to the tip
+pose. For a loss on dynamics alone, omit `retain_kinematics` and seed
+`terms.inertia`, `terms.bias` or `terms.gravity` directly.
 
-**Sample poses and Jacobians.** To differentiate points along the same rod,
-retain the dynamics history and pass it to the kinematics evaluator. Specify
-`samples` in meters along the original rod. Each point stays at the same
-fraction of its segment as lengths change.
+Each recording retains independent intermediates. `record_from` reuses the
+configuration, physical parameters and node data of the supplied result on
+the same tape. Supply material points in meters along the reference rod.
+Each point stays at the same fraction of its segment as lengths change.
 
-```python
-from soromox.execution.warp.gvs import (
-    DifferentiableGVSDynamicsBatch,
-    DifferentiableGVSKinematics,
-)
-
-batch = DifferentiableGVSDynamicsBatch([dynamics], retain_kinematics=True)
-kinematics = DifferentiableGVSKinematics(robot, samples, dynamics)
-with wp.Tape() as tape:
-    result = batch.evaluate([q_wp], [qd_wp])[0]
-    poses, jacobians = kinematics.evaluate(q_wp, result[3:])
-```
-
-Use `DifferentiableGVSKinematicsBatch` for rods with different models or
-sample counts. When differentiating segment lengths, pass the same prepared
-parameters to both evaluators.
+The existing `DifferentiableGVSDynamics` and `DifferentiableGVSKinematics`
+evaluators and their batch variants also accept native Warp arrays. Use
+`DifferentiableGVSMaterial` for material response and pass only internal
+coordinates for a floating base.
 
 **Physical parameters.** For gradients of geometry, inertia or isotropic material
 properties, use `GVSDesignParameters` or `GVSDesignParametersBatch`. After edits,
 call `validate()` outside the tape and `prepare()` inside it. Pass the prepared values
-as `parameters=` to the evaluators. Rods sharing a parameter object sum their
+as `parameters=` to `dyn.record`. Rods sharing a parameter object sum their
 gradients. For coupled sectional laws, use `GVSMaterialOperands.from_model(robot)`.
 
 For repeated forward steps, call `refresh()` on the parameter batch outside
