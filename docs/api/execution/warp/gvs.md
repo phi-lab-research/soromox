@@ -72,18 +72,12 @@ internal coordinates, with floating-base padding handled by the high-level model
 launches across heterogeneous models. Every evaluation retains fresh intermediates;
 keep its inputs unchanged until backward completes.
 
-`GVSDesignParameters` and `GVSDesignParametersBatch` prepare differentiable
-physical leaves. Record `prepare()` inside the Tape and pass its result as
-`parameters=` to the evaluator. Sectional outputs `elastic_diag` and
-`viscous_diag` support configuration-dependent material projection; constant
-projected matrices apply only to affine strain parameterizations. Direct dense
-material operands support sectional laws beyond this isotropic preparation API.
-
-`GVSMaterialOperands.from_model` stores isotropic diagonals with shape
-`(segments, points, 6, 1)`. Models with coupled sectional laws use
-`(segments, points, 6, 6)`. Native design preparation reuses basis arrays when
-their entries are independent of length. Treat these shared arrays as read only.
-When angular entries scale with length, each preparation updates those samples.
+To differentiate with respect to physical parameters, call `prepare()` on
+`GVSDesignParameters` or `GVSDesignParametersBatch` **inside** the Tape.
+Pass the result as `parameters=` to the evaluator and leave shared basis
+arrays unchanged until the backward pass finishes. This path prepares
+isotropic materials. For coupled sectional laws, use
+`GVSMaterialOperands.from_model(robot)` as above.
 
 `RecordedGraph` in `execution.warp.common.recorded` captures a completed native
 Tape on CUDA. Update array contents in place between `launch()` calls. Include

@@ -26,9 +26,8 @@ parameter PyTree.
 
 ## Constructing PCS and GVS
 
-The shared `LinkSpec` accepts either isotropic material properties or explicit
-generalized matrices. Isotropic stiffness may be parameterized by Young's and
-shear moduli or by Young's modulus and Poisson's ratio:
+For isotropic links, pass Young's modulus and either shear modulus or
+Poisson's ratio to `LinkSpec`.
 
 ```python
 import jax.numpy as jnp
@@ -261,12 +260,9 @@ runtime PyTree representation.
 
 ## Isotropic material updates
 
-PCS owns generalized stiffness and damping matrices. GVS links own either
-active generalized matrices or a physical `material`. Update the latter through
-`params.segments[i].link.material`; see the [GVS guide](../api/systems/gvs/gvs.md#configuration-dependent-strain-and-materials).
-Young's modulus, either shear modulus or Poisson's ratio, and optional material
-damping remain convenient construction and optimization variables in a
-separate caller-owned PyTree:
+Use `IsotropicMaterialParams` to fit Young's modulus, shear modulus or
+Poisson's ratio, and optional damping. Apply the result with
+`with_isotropic_material`.
 
 ```python
 from soromox.systems import IsotropicMaterialParams
@@ -287,9 +283,10 @@ material = material.replace(
 updated_pcs = pcs.with_isotropic_material(material)
 ```
 
-The same call works for PlanarPCS and GVS. Scalar fields are broadcast; arrays
-must contain one value per link. The robot stores only the generated canonical
-matrices, not `material`.
+The same call works for PlanarPCS and GVS. Scalars apply to every link.
+Arrays must contain one value per link. PCS and PlanarPCS store the resulting
+matrices. GVS retains the material on each link. To update just one GVS
+link, [replace its material](../api/systems/gvs/gvs.md#configuration-dependent-strain-and-materials).
 
 Use `poisson_ratio` instead of `shear_modulus` to optimize the alternative
 isotropic parameterization. Exactly one must be supplied:
@@ -439,9 +436,13 @@ optimized_robot = robot.with_isotropic_material(final_material)
 
 ## Geometry and material co-optimization
 
-Length or cross-section updates refresh unit-response operators but do not
-silently overwrite canonical matrices. Apply geometry first and material
-second:
+For GVS links with a physical material, update the geometry and material
+together in `robot.params.segments`. Call [`robot.with_params(new_params)`](../api/systems/gvs/gvs.md#immutable-updates)
+once per design to recompute the material response.
+
+PCS and PlanarPCS keep their stored stiffness and damping matrices when
+you change the geometry. For these models, apply the material after the
+geometry update.
 
 ```python
 new_section = robot.params.link.cross_section.replace(
@@ -457,11 +458,6 @@ assert jnp.allclose(
 )
 cooptimized_robot = geometry_robot.with_isotropic_material(material)
 ```
-
-In a geometry/material optimization loop, construct `geometry_robot` from the
-candidate geometry first, then apply the candidate material. This evaluates the
-material mapping with the refreshed geometry operators while preserving the
-explicit update order.
 
 ## Material variables or direct matrices?
 

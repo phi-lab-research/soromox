@@ -517,8 +517,8 @@ def _ellipse_warping_integrals(outer, inner, torsion):
     return integrals.at[0].add(-jnp.pi * (a**5 * b - ai**5 * bi) / 24)
 
 
-def _hollow_ellipse_shear_areas(outer, inner, nu):
-    """Compute both effective shear areas for one hollow ellipse.
+def _harmonic_ellipse_properties(outer, inner, nu):
+    """Compute shear areas and torsion for one normalized hollow ellipse.
 
     Args:
         outer: Outer semiaxes along material y/z, shape (2,), in metres.
@@ -526,7 +526,7 @@ def _hollow_ellipse_shear_areas(outer, inner, nu):
         nu: Elastic Poisson ratio for Cowper reduction.
 
     Returns:
-        Effective shear areas along y/z, shape (2,), in square metres.
+        Two shear areas in square metres and torsion in metres to the fourth power.
     """
     length = jnp.sqrt(outer[0] * outer[1])
     outer, inner = outer / length, inner / length
@@ -544,23 +544,11 @@ def _hollow_ellipse_shear_areas(outer, inner, nu):
         * moments**2
         / (area * integrals - nu / 2 * moments * (moments - moments[::-1]))
     )
-    return length**2 * area * factors
-
-
-def _hollow_ellipse_torsion(outer, inner):
-    """Compute Saint-Venant torsion for one hollow ellipse.
-
-    Args:
-        outer: Outer semiaxes along material y/z, shape (2,), in metres.
-        inner: Positive, strictly nested cavity semiaxes in the same order, in metres.
-
-    Returns:
-        Scalar torsion constant in metres to the fourth power.
-    """
-    length = jnp.sqrt(outer[0] * outer[1])
-    outer, inner = outer / length, inner / length
-    polar = jnp.pi / 4 * jnp.sum(outer**3 * outer[::-1] - inner**3 * inner[::-1])
-    return length**4 * (polar - _ellipse_warping_integrals(outer, inner, True))
+    shear = length**2 * area * factors
+    torsion = length**4 * (
+        jnp.sum(moments) - _ellipse_warping_integrals(outer, inner, True)
+    )
+    return jnp.concatenate((shear, torsion[None]))
 
 
 @jax.jit
@@ -604,16 +592,14 @@ def hollow_ellipse_properties(outer: Array, inner: Array, nu: Array) -> Array:
 
         def solve():
             """Evaluate the reduced system and blend at the domain boundary."""
-            shear = _hollow_ellipse_shear_areas(a, b, v)
-            torsion = _hollow_ellipse_torsion(a, b)
-            full = jnp.concatenate((shear, torsion[None]))
+            full = _harmonic_ellipse_properties(a, b, v)
             return jax.lax.cond(
                 weight == 0,
                 lambda: full,
                 lambda: jnp.concatenate(
                     (
-                        1 / (weight / fast[:2] + (1 - weight) / shear),
-                        (weight * fast[2] + (1 - weight) * torsion)[None],
+                        1 / (weight / fast[:2] + (1 - weight) / full[:2]),
+                        (weight * fast[2] + (1 - weight) * full[2])[None],
                     )
                 ),
             )

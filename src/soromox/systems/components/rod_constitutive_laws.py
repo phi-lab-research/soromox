@@ -104,12 +104,11 @@ class TransverseShearRodModel(Enum):
     a cut, $Q$ its first area moment, and $I$ the bending moment of area
     for the chosen shear direction. The solid limit is $5A/6$.
 
-    Ellipses use the closed-form Cowper solid result and a spline fit
-    to harmonic section solutions for concentric cavities. Both cavity axes shrinking to zero recover
-    the solid result; equal outer and inner axis pairs recover the circular
-    formula above. The numerical solve uses fixed boundary quadrature and
-    finite harmonic order; nearly touching or highly eccentric cavities can
-    require higher resolution.
+    Solid ellipses use Cowper's formula. For concentric elliptical tubes,
+    the shear areas approximate the harmonic solution. A vanishing cavity
+    recovers the solid result and circular boundaries recover the annulus
+    formula above. Accuracy can decrease for highly eccentric cavities or
+    very thin walls.
 
     References:
         Cowper, G. R. (1966). The Shear Coefficient in Timoshenko's Beam

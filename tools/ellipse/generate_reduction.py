@@ -198,6 +198,6 @@ def generate(destination: Path) -> None:
 
 if __name__ == "__main__":
     generate(
-        Path(__file__).resolve().parents[1]
+        Path(__file__).resolve().parents[2]
         / "src/soromox/systems/components/_ellipse_reduction.npz"
     )

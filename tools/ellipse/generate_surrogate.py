@@ -17,11 +17,12 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from generate_ellipse_reduction import _system
 from scipy.fft import dctn
 from scipy.interpolate import make_interp_spline
 from scipy.linalg import svd
 from scipy.special import expit
+
+from .generate_reduction import _system
 
 ORDER = 33
 LOG_ASPECT = np.log(5.2)
@@ -148,7 +149,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path(__file__).resolve().parents[1]
+        default=Path(__file__).resolve().parents[2]
         / "src/soromox/systems/components/_ellipse_surrogate.npz",
     )
     args = parser.parse_args()

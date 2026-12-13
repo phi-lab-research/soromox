@@ -751,28 +751,25 @@ class LinkSpec:
         stiffness: Array | None = None,
         damping: Array | None = None,
     ) -> LinkSpec:
-        """Create a solid or hollow elliptical-link specification.
+        """Create an elliptical link. Omit both cavity arguments for a solid link.
 
         Args:
             length: Link length.
-            semi_major: Constant semi-major axis or base-to-tip linear profile.
-            semi_minor: Constant semi-minor axis or base-to-tip linear profile.
-            inner_semiaxes: Optional cavity axes along material y/z, each
-                constant or linear. Both must be positive and strictly smaller
-                than the corresponding outer axes. Exclusive with wall_thickness.
-                Omit both cavity inputs for a solid section.
-            wall_thickness: Optional semiaxis offset, constant or linear along
-                the link. The cavity semiaxes are outer semiaxes minus this
-                value. This approximates constant normal thickness. Both
-                inner semiaxes must remain positive. Omit for a solid section.
+            semi_major: Outer semiaxis along material y, constant or linear.
+            semi_minor: Outer semiaxis along material z, constant or linear.
+            inner_semiaxes: Cavity semiaxes along material y and z, each constant
+                or linear. Both must stay positive and smaller than the matching
+                outer semiaxis. Choose either ``inner_semiaxes`` or ``wall_thickness``.
+            wall_thickness: Positive offset subtracted from both outer semiaxes,
+                constant or linear along the link. Both inner semiaxes must stay
+                positive. Normal wall thickness can vary around the perimeter.
             density: Volumetric mass density.
             reference_strain: Reference strain vector for the link.
             material: Physical isotropic or sectional material. It is mutually exclusive
                 with direct moduli and generalized matrices.
             constitutive_law: Static shear and torsion assumptions. Defaults
                 select uniform shear and polar-moment torsion. Hollow links
-                require effective shear areas and Saint-Venant torsion, which
-                uses a harmonic section solve for hollow ellipses.
+                require effective shear areas and Saint-Venant torsion.
             young_modulus: Young's modulus used with ``shear_modulus`` to build
                 generalized stiffness. Mutually exclusive with ``stiffness``.
             shear_modulus: Shear modulus used with ``young_modulus``.

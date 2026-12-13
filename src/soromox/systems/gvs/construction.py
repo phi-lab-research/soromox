@@ -264,7 +264,6 @@ def _prepare_material_operators(
         link = segment.link
         if link.cross_section_geometry == CrossSectionGeometry.ELLIPTICAL:
             points, _, _ = gauss_quadrature(segment.num_gauss_points)
-            points = jnp.concatenate((jnp.array([0.0, 1.0]), points))
             outer, inner = section_dimensions_at_points(
                 params.link.cross_section.coefficients[index], link, points
             )

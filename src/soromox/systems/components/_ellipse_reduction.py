@@ -1,18 +1,13 @@
 """Geometry-independent reduction of the elliptical harmonic trial spaces.
 
-The columns retain the first two regular and cavity modes exactly, then add
-twelve combinations of the remaining modes obtained from sectional solutions.
-These columns span a subspace of the original 64+64 harmonic functions. See tools/generate_ellipse_reduction.py for the
-deterministic construction and its geometry domain.
+The bases preserve the first two regular and cavity modes and add twelve
+combinations of higher modes. See tools/ellipse/generate_reduction.py for
+the construction and the range of geometries used.
 """
 
 from importlib.resources import files
 
 import numpy as np
-
-MODE_PAIRS = 64
-REDUCED_SIZE = 16
-QUADRATURE = 96
 
 with (
     files(__package__).joinpath("_ellipse_reduction.npz").open("rb") as _stream,
@@ -23,19 +18,15 @@ with (
 SHEAR_BASIS.setflags(write=False)
 TORSION_BASIS.setflags(write=False)
 
+MODE_PAIRS = SHEAR_BASIS.shape[0] // 2
+REDUCED_SIZE = SHEAR_BASIS.shape[1]
 
-def boundary_quadrature(count: int) -> tuple[tuple, tuple, tuple]:
-    """Return cosine, sine and full-boundary weights for one quadrant.
 
-    Args:
-        count: Number of Gauss–Legendre nodes on [0, pi/2].
-
-    Returns:
-        Immutable cosine, sine and weight tuples; weights include four quadrants.
-    """
-    nodes, weights = np.polynomial.legendre.leggauss(count)
+def _boundary_quadrature() -> tuple[tuple, tuple, tuple]:
+    """Return quadrant cosines and sines with weights for all four quadrants."""
+    nodes, weights = np.polynomial.legendre.leggauss(96)
     angles = (nodes + 1) * np.pi / 4
     return tuple(np.cos(angles)), tuple(np.sin(angles)), tuple(weights * np.pi)
 
 
-QUADRATURE_DATA = boundary_quadrature(QUADRATURE)
+QUADRATURE_DATA = _boundary_quadrature()

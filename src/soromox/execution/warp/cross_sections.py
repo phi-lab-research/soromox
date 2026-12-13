@@ -39,30 +39,22 @@ Vec6d = wp.types.vector(length=6, dtype=wp.float64)
 _PI = wp.constant(wp.float64(3.141592653589793))
 
 
-def _ellipse_warping_function(pairs: int, quadrature: int, bases):
-    """Construct a scalar warping integral in a fixed harmonic trial space.
-
-    Args:
-        pairs: Number of regular and cavity harmonic modes before projection.
-        quadrature: Gauss nodes per boundary quadrant.
-        bases: Shear and torsion reduction matrices.
-
-    Returns:
-        Differentiable Warp function of normalized outer/inner axes, Poisson ratio,
-        and a torsion selector. Its scalar result is a warping moment or energy.
-    """
-    size = bases[0].shape[1]
+def _make_ellipse_integral():
+    """Build the Warp integral using the same reduced bases and nodes as JAX."""
+    pairs = ellipse_reduction.MODE_PAIRS
+    size = ellipse_reduction.REDUCED_SIZE
+    data = ellipse_reduction.QUADRATURE_DATA
+    quadrature = len(data[0])
     Vector = wp.types.vector(length=size, dtype=wp.float64)
     Matrix = wp.types.matrix(shape=(size, size), dtype=wp.float64)
     ModeData = wp.types.matrix(shape=(pairs, 3), dtype=wp.float64)
     QuadratureVector = wp.types.vector(length=quadrature, dtype=wp.float64)
-    data = ellipse_reduction.boundary_quadrature(quadrature)
     cosines = wp.constant(QuadratureVector(*data[0]))
     sines = wp.constant(QuadratureVector(*data[1]))
     weights = wp.constant(QuadratureVector(*data[2]))
     RawVector = wp.types.vector(length=2 * pairs, dtype=wp.float64)
-    shear_project = linear_function(bases[0])
-    torsion_project = linear_function(bases[1])
+    shear_project = linear_function(ellipse_reduction.SHEAR_BASIS)
+    torsion_project = linear_function(ellipse_reduction.TORSION_BASIS)
 
     @wp.func
     def polynomial(z: wp.vec2d, ratio: wp.float64, scale: wp.float64, torsion: bool):
@@ -393,11 +385,7 @@ def _ellipse_warping_function(pairs: int, quadrature: int, bases):
     return integral
 
 
-_reduced_ellipse_integral = _ellipse_warping_function(
-    ellipse_reduction.MODE_PAIRS,
-    ellipse_reduction.QUADRATURE,
-    (ellipse_reduction.SHEAR_BASIS, ellipse_reduction.TORSION_BASIS),
-)
+_reduced_ellipse_integral = _make_ellipse_integral()
 
 
 @wp.func
@@ -429,53 +417,21 @@ def solid_ellipse_shear_factor(a: wp.float64, b: wp.float64, nu: wp.float64):
 
 
 @wp.func
-def _harmonic_ellipse_shear_area(outer: wp.vec2d, inner: wp.vec2d, nu: wp.float64):
-    """Compute one Cowper effective shear area for a hollow ellipse.
-
-    Args:
-        outer: Outer semiaxes in metres, with the applied shear direction first.
-        inner: Positive, strictly nested cavity semiaxes in the same order, in metres.
-        nu: Elastic Poisson ratio.
-
-    Returns:
-        Effective shear area in square metres for the first transverse axis.
-    """
-    length = wp.sqrt(outer[0] * outer[1])
-    o, i = outer / length, inner / length
-    fw = _reduced_ellipse_integral(o, i, nu, False)
-    area = _PI * (o[0] * o[1] - i[0] * i[1])
-    ix = _PI / wp.float64(4.0) * (o[0] * o[0] * o[0] * o[1] - i[0] * i[0] * i[0] * i[1])
-    iy = _PI / wp.float64(4.0) * (o[1] * o[1] * o[1] * o[0] - i[1] * i[1] * i[1] * i[0])
-    factor = (
+def _harmonic_shear_factor(
+    moment: wp.float64,
+    other: wp.float64,
+    area: wp.float64,
+    warping: wp.float64,
+    nu: wp.float64,
+):
+    """Compute the Cowper factor for one direction from normalized section data."""
+    return (
         wp.float64(2.0)
         * (wp.float64(1.0) + nu)
-        * ix
-        * ix
-        / (area * fw - nu / wp.float64(2.0) * ix * (ix - iy))
+        * moment
+        * moment
+        / (area * warping - nu / wp.float64(2.0) * moment * (moment - other))
     )
-    return length * length * area * factor
-
-
-@wp.func
-def _harmonic_ellipse_torsion(outer: wp.vec2d, inner: wp.vec2d):
-    """Compute Saint-Venant torsion for a hollow ellipse.
-
-    Args:
-        outer: Outer semiaxes along material y/z, in metres.
-        inner: Positive, strictly nested cavity semiaxes in the same order, in metres.
-
-    Returns:
-        Scalar torsion constant in metres to the fourth power.
-    """
-    length = wp.sqrt(outer[0] * outer[1])
-    o, i = outer / length, inner / length
-    correction = _reduced_ellipse_integral(o, i, wp.float64(0.0), True)
-    polar = (
-        _PI
-        / wp.float64(4.0)
-        * (o[0] * o[1] * wp.dot(o, o) - i[0] * i[1] * wp.dot(i, i))
-    )
-    return length * length * length * length * (polar - correction)
 
 
 @wp.func
@@ -527,12 +483,20 @@ def _harmonic_ellipse_properties(outer: wp.vec2d, inner: wp.vec2d, nu: wp.float6
     Returns:
         Vector of two shear areas [length squared] and torsion [length to the fourth power].
     """
+    length = wp.sqrt(outer[0] * outer[1])
+    o, i = outer / length, inner / length
+    props = _section_properties(2, o, i)
+    polar, iy, iz, area = props[0], props[1], props[2], props[3]
+    wy = _reduced_ellipse_integral(o, i, nu, False)
+    wz = _reduced_ellipse_integral(
+        wp.vec2d(o[1], o[0]), wp.vec2d(i[1], i[0]), nu, False
+    )
+    correction = _reduced_ellipse_integral(o, i, wp.float64(0.0), True)
+    scale = length * length
     return wp.vec3d(
-        _harmonic_ellipse_shear_area(outer, inner, nu),
-        _harmonic_ellipse_shear_area(
-            wp.vec2d(outer[1], outer[0]), wp.vec2d(inner[1], inner[0]), nu
-        ),
-        _harmonic_ellipse_torsion(outer, inner),
+        scale * area * _harmonic_shear_factor(iz, iy, area, wy, nu),
+        scale * area * _harmonic_shear_factor(iy, iz, area, wz, nu),
+        scale * scale * (polar - correction),
     )
 
 
@@ -711,7 +675,7 @@ def rod_section_values(
         ) / perimeter + perimeter * (thickness * thickness * thickness) / wp.float64(
             3.0
         )
-    elif saint_venant and geometry_id == 2:
+    elif saint_venant and geometry_id == 2 and not hollow:
         torsion = wp.float64(4.0) * iy * iz / (iy + iz)
 
     sy, sz = area, area
@@ -732,11 +696,12 @@ def rod_section_values(
         sy = _rectangular_shear_area(outer[0], outer[1], cavity[0], cavity[1])
         sz = _rectangular_shear_area(outer[1], outer[0], cavity[1], cavity[0])
     elif effective and geometry_id == 2:
-        sy = area * solid_ellipse_shear_factor(outer[0], outer[1], nu)
-        sz = area * solid_ellipse_shear_factor(outer[1], outer[0], nu)
         if hollow:
             elastic = hollow_ellipse_properties(outer, cavity, nu)
             sy, sz, torsion = elastic[0], elastic[1], elastic[2]
+        else:
+            sy = area * solid_ellipse_shear_factor(outer[0], outer[1], nu)
+            sz = area * solid_ellipse_shear_factor(outer[1], outer[0], nu)
     return _section_diagonals(props, wp.vec3d(sy, sz, torsion))
 
 

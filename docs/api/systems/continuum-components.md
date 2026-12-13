@@ -29,71 +29,66 @@ stiffness and damping. System parameters own gravity. The model owns a fixed bas
 
 ## Cross-sections
 
-`CrossSectionParams.coefficients` stores one row per PCS link. GVS stores the
-unpadded vector in `params.segments[i].link.cross_section_coefficients`. The
-static structure determines how each link’s coefficients are interpreted:
+PCS uses solid circular links with a constant radius. In GVS, each link can
+be solid or hollow. Specify each dimension in metres as a positive number
+or use `LinearProfile(base, tip)` to taper it along the link. Choose a positive
+wall thickness that leaves a cavity along the entire link.
 
-- A scalar dimension defines a constant profile.
-- `LinearProfile(base, tip)` defines a base-to-tip linear profile.
-- Execution arrays are padded internally when GVS links use different profiles.
+| GVS link | Outer dimensions | Cavity with `wall_thickness=t` |
+|---|---|---|
+| `LinkSpec.circular` | `radius` | Subtract `t` from the radius. |
+| `LinkSpec.rectangular` | `height` along local y, `width` along local z | Subtract `2*t` from each dimension. |
+| `LinkSpec.elliptical` | `semi_major` along local y, `semi_minor` along local z | Subtract `t` from each semiaxis. |
 
-The supported solid cross-sections are circular, rectangular, and elliptical.
-`CrossSectionGeometry` identifies the family, while shared geometry utilities
-calculate area and second moments of area. Geometry dimensions are finite and
-strictly positive. `robot.cross_section_geometry(q, s)` returns
-`(geometry, outer_dimensions, inner_dimensions)`, with `None` for entirely
-solid models and zero inner dimensions at solid links in mixed models.
-Shared evaluators and this query use
-`[height, width]` for rectangular sections and `[semi_major, semi_minor]` for
-elliptical sections. Height and semi-major radius span local material y, while width
-and semi-minor radius span local material z. These axes rotate with the link
-and do not imply a world-up direction.
-
-`LinkSpec` provides the ergonomic construction interface:
+For an elliptical tube, the wall thickness measured normal to the boundary
+can vary around the perimeter. If you know the cavity dimensions, use
+`inner_semiaxes=(inner_y, inner_z)` instead of `wall_thickness`. The inner
+and outer ellipses share a center and axes but can have different aspect
+ratios. Both inner dimensions must stay positive and strictly smaller than
+the corresponding outer dimensions along the entire link.
 
 ```python
-from soromox.systems import LinearProfile, LinkSpec
-
-circular = LinkSpec.circular(
-    length=0.2,
-    radius=0.012,
-    density=1000.0,
-    young_modulus=1.0e6,
-    shear_modulus=3.4e5,
-    material_damping_coefficient=1.0e4,
-    reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+from soromox.systems import (
+    LinearProfile, LinkSpec, RodConstitutiveLaw,
+    TorsionRodModel, TransverseShearRodModel,
 )
 
-tapered_rectangle = LinkSpec.rectangular(
-    length=0.25,
-    height=LinearProfile(base=0.03, tip=0.02),
-    width=0.025,
+properties = dict(
+    length=0.2,
     density=1000.0,
     young_modulus=1.0e6,
     shear_modulus=3.4e5,
     material_damping_coefficient=1.0e4,
-    reference_strain=[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    reference_strain=[0, 0, 0, 1, 0, 0],
+)
+circular = LinkSpec.circular(radius=0.012, **properties)
+tapered_rectangle = LinkSpec.rectangular(
+    height=LinearProfile(base=0.03, tip=0.02), width=0.025, **properties
+)
+
+tube_law = RodConstitutiveLaw(
+    transverse_shear=TransverseShearRodModel.EFFECTIVE_AREA,
+    torsion=TorsionRodModel.SAINT_VENANT,
+)
+tube = LinkSpec.elliptical(
+    semi_major=0.015,
+    semi_minor=0.010,
+    inner_semiaxes=(0.012, 0.008),
+    constitutive_law=tube_law,
+    **properties,
 )
 ```
 
-PCS currently accepts constant solid circular links. GVS accepts constant or
-linear circular, rectangular, and elliptical cross-sections. Add
-`wall_thickness=0.001` or `wall_thickness=LinearProfile(0.002, 0.001)` to
-`LinkSpec.circular(...)`, `LinkSpec.rectangular(...)`, or
-`LinkSpec.elliptical(...)` for a tube, together with an explicit
-[rod constitutive law](#rod-constitutive-laws). Cavity dimensions subtract one
-wall thickness from radii and semiaxes, or two from rectangular dimensions.
-Elliptical walls approximate constant normal thickness. Ellipses also accept
-`inner_semiaxes=(inner_y, inner_z)`, each constant or a `LinearProfile`,
-exclusive with `wall_thickness`. Axes remain paired with the material y/z
-directions. Both inner axes must be positive and strictly inside the outer axes.
+All tubes require the [shear and torsion choices](#rod-constitutive-laws)
+shown in `tube_law`. Omit both cavity arguments for a solid link.
+Rebuild the model to switch between solid and hollow sections.
 
-Wall thickness must be positive and leave an open cavity throughout the link.
-The same geometry supplies rendering, inertia, and material-derived stiffness
-and damping. Tubes require effective shear areas and Saint-Venant torsion.
-For rectangular tubes, this torsion choice uses Marshall’s approximation.
-Switching between solid and hollow sections requires constructing a new model.
-For geometry updates, follow the [material update guidance](#isotropic-material-model).
+Use `robot.cross_section_geometry(q, s)` to inspect the geometry used for
+mechanics and rendering. It returns `(geometry, outer_dimensions, inner_dimensions)`
+in the local axes above. The inner dimensions are `None` for an entirely
+solid robot and zero at solid links in a mixed robot. PCS stores one row per
+link in `CrossSectionParams.coefficients`. GVS stores each link's profile
+in `params.segments[i].link.cross_section_coefficients`.
 
 ## Continuum links
 
@@ -164,9 +159,7 @@ and units.
 
 `IsotropicMaterialParams` holds Young's modulus, either shear modulus or
 Poisson's ratio, and optional scalar material damping. Each field may be a
-scalar or one value per link. These are caller-owned construction and
-identification inputs. The robot stores the resulting stiffness and damping
-matrices.
+scalar or one value per link.
 
 ```python
 from soromox.systems import IsotropicMaterialParams
@@ -187,12 +180,8 @@ PyTree structure and requires recompilation.
 
 ### Rod constitutive laws
 
-The default `RodConstitutiveLaw` uses uniform transverse shear and polar-moment torsion
-for solid sections. Shear and torsion can be selected independently. Hollow
-links require effective shear and Saint-Venant torsion.
-
-`RodConstitutiveLaw` selects how the isotropic material and
-cross-section produce rod stiffness. For strain order
+For solid GVS links, `RodConstitutiveLaw` lets you choose shear and torsion
+independently. PCS and PlanarPCS use the defaults. For strain order
 `[twist, bend_y, bend_z, extension, shear_y, shear_z]`, the local matrix is
 
 \[
@@ -204,78 +193,23 @@ exactly. The model choices determine the effective shear areas \(A_s\) and
 torsion constant \(J\). Rotational mass inertia uses \(I_y+I_z\), which can
 differ from \(J\).
 
-| Choice | Supported sections and behavior |
-|---|---|
-| `TransverseShearRodModel.UNIFORM` (default) | Solid sections use shear stiffness \(GA\). |
-| `TransverseShearRodModel.EFFECTIVE_AREA` | Solid and hollow circles and ellipses use material-dependent Cowper shear. Solid and hollow rectangles use Jourawski shear-energy matching. |
-| `TorsionRodModel.POLAR_MOMENT` (default) | Solid sections use torsional stiffness \(G(I_y+I_z)\). |
-| `TorsionRodModel.SAINT_VENANT` | Solid and hollow rectangles use Marshall’s approximation. Circles, annuli, and solid ellipses use exact torsion formulas. Hollow ellipses approximate harmonic section solutions. |
+| Model | Default for solids | Required for tubes, optional for solids |
+|---|---|---|
+| `TransverseShearRodModel` | `UNIFORM` uses the full area \(A\). | `EFFECTIVE_AREA` accounts for nonuniform shear stress. |
+| `TorsionRodModel` | `POLAR_MOMENT` uses \(J=I_y+I_z\). | `SAINT_VENANT` allows the section to warp freely. |
 
-For solid circular and rectangular links, consider `EFFECTIVE_AREA` when
-transverse shear contributes appreciably to deformation, especially for short,
-thick links under transverse loading. It accounts approximately for nonuniform
-shear stress. Its effect on overall deflection depends on the geometry and
-loading. Hollow links require this choice at every supported wall thickness.
+Effective shear matters most for short, thick links under transverse loads.
+Circles and ellipses use Cowper shear factors that depend on Poisson's ratio.
+For an ellipse, the two directions can have different factors. Rectangles
+use Jourawski shear stresses, giving \(A_s=5A/6\) for a solid rectangle.
 
-For a rectangular tube, select both alternatives explicitly:
-
-```python
-from soromox.systems import (
-    LinkSpec, TorsionRodModel, RodConstitutiveLaw,
-    TransverseShearRodModel,
-)
-
-link = LinkSpec.rectangular(
-    length=0.2, height=0.02, width=0.04, wall_thickness=0.003,
-    density=1000.0, young_modulus=1e6, poisson_ratio=0.45,
-    reference_strain=[0, 0, 0, 1, 0, 0],
-    constitutive_law=RodConstitutiveLaw(
-        transverse_shear=TransverseShearRodModel.EFFECTIVE_AREA,
-        torsion=TorsionRodModel.SAINT_VENANT,
-    ),
-)
-```
-
-These choices are retained in `GVSLinkStructure`. Changing them requires
-reconstructing the model. Hollow links require effective shear areas and Saint-Venant
-torsion, using Marshall for rectangles. PCS/PlanarPCS use uniform shear and
-polar-moment torsion for solid circular sections.
-
-Cowper's solid circular factor is \(6(1+\nu)/(7+6\nu)\). For solid rectangular
-sections, the effective shear areas are \(5A/6\). Elliptical Cowper factors depend on both aspect ratio
-and Poisson ratio, recover the circular model, and approach the solid result
-when both cavity axes shrink to zero. These choices differ from uniform shear,
-so opting in also changes solid-link stiffness. Circular torsion is exact at
-every wall thickness. Marshall approaches Bredt for thin walls. At the solid-square
-limit, its extension is about 3.74% above the exact solution.
-
-The elliptical model approximates harmonic section solutions. Runtime evaluation
-uses one local cubic spline for outer aspect ratios up to 5 and independent
-cavity fractions from 0.01 to 0.99. Smooth transitions connect this to a
-harmonic solve with 16 coordinates outside the interpolation domain.
-Analytical corrections preserve circular shear and torsion for geometrically
-similar inner and outer ellipses. Shrinking both cavity axes recovers the solid
-formulas. In mixed batches, both backends evaluate harmonic corrections only
-for sections that need them.
-
-Uniformly scaling all four semiaxes by a factor $s$ multiplies both effective
-shear areas by $s^2$ and the torsion constant by $s^4$. JAX reuses the spline
-solution when all rows have the same normalized shape and Poisson ratio.
-For a taper on CPU, JAX also checks whether nearby points use the same
-cubic spline coefficients. When they do, one matrix product applies the
-shared coefficients with each point's own weights. Points in a group
-that spans different coefficient ranges use individual lookups.
-The Warp section kernel on CPU can reuse the first solution in each group of
-32 rows. CUDA threads evaluate sections independently. Both backends
-differentiate each input row independently, even when the shapes coincide.
-
-The coefficient generators are in `tools/generate_ellipse_*.py`. The harmonic
-reference itself has finite resolution, with reduced accuracy for highly
-eccentric, nearly touching cavities. Saint-Venant torsion assumes free warping
-and stable cross-sectional walls. See the
-[transverse-shear][soromox.systems.components.TransverseShearRodModel] and
-[torsion][soromox.systems.components.TorsionRodModel]
-API references below for formulas, limits, and publications.
+Saint-Venant torsion is exact for circles, annuli and solid ellipses.
+Rectangles use Marshall's approximation. For hollow ellipses, both shear
+and torsion are numerical approximations. Accuracy can decrease for very
+eccentric cavities close to the outer boundary. See the
+[transverse shear][soromox.systems.components.TransverseShearRodModel] and
+[torsion][soromox.systems.components.TorsionRodModel] references for formulas
+and limits. Rebuild the model to change the selected laws.
 
 The scalar Kelvin–Voigt damping convention uses
 \(V=\eta\,\mathrm{diag}(J,3I_y,3I_z,3A,A_{s,y},A_{s,z})\), including the
@@ -283,39 +217,31 @@ selected shear and torsion models. Cowper shear uses the elastic Poisson ratio
 for both stiffness and damping. With explicit stiffness and Cowper shear,
 supply an explicit damping matrix or leave damping disabled.
 
-### Material parameters
-
-`GVS`, `PCS`, and `PlanarPCS` all accept `LinkSpec(material=...)` with
-`IsotropicMaterial` or `SectionalLinearMaterial`. A sectional law uses
-six angular-first strain components. PlanarPCS selects `(kappa_z, sigma_x,
-sigma_y)`.
-
-PCS and PlanarPCS project the physical material into constant link stiffness
-and damping matrices during construction. Their runtime parameter trees own
-those matrices. Reconstruct from the physical specification, or use
-`with_isotropic_material(...)`, when changing the material. GVS retains each
-material under `params.segments[i].link.material`, refreshes cached projections
-for fixed bases, and integrates configuration-dependent projections at runtime.
-
 ### Applying and updating material
 
-`link_matrices_from_material(material)` returns generalized stiffness and
-damping without changing the robot. `with_isotropic_material(material)` returns
-a robot containing those matrices, projected through its strain bases and
-quadrature. Cowper shear is reevaluated at the supplied Poisson ratio, including
-its dependence on \(E\) and \(G\).
+Pass `IsotropicMaterial` or `SectionalLinearMaterial` to `LinkSpec` through
+`material=`. A sectional law uses the six strain components above.
+PlanarPCS selects `(kappa_z, sigma_x, sigma_y)`.
 
-Geometry updates refresh inertia but preserve stored stiffness and damping.
-Reapply the material when those matrices should follow new dimensions:
+Use `robot.with_isotropic_material(material)` to apply the material to all
+links. For PCS, PlanarPCS and GVS with a fixed basis,
+`robot.link_matrices_from_material(material)` also returns the generalized
+stiffness and damping matrices without changing the robot.
+
+GVS retains the material in `params.segments[i].link.material`. Changing
+a link's dimensions with [`with_params`](gvs/gvs.md#immutable-updates)
+refreshes the stiffness and damping derived from that material. Explicit
+generalized matrices remain independent inputs.
+
+PCS and PlanarPCS store the projected matrices. To make them reflect a new
+geometry, reapply the material after updating the dimensions.
 
 ```python
-robot = robot.update_link_params(cross_section=new_section)
-robot = robot.with_isotropic_material(material)
+pcs = pcs.update_link_params(cross_section=new_section)
+pcs = pcs.with_isotropic_material(material)
 ```
 
-Explicit generalized matrices remain independent inputs. For complete update
-and differentiation examples, see
-[Parameters and Optimization](../../user-guide/parameters-and-optimization.md).
+For complete examples, see [Parameters and Optimization](../../user-guide/parameters-and-optimization.md).
 
 ## Joints
 
@@ -351,8 +277,6 @@ The three object categories have different lifetimes:
 | Params | Dynamic numeric JAX PyTrees | `ContinuumLinkParams`, `JointParams`, `PCSParams`, `GVSParams` |
 | Structure | Static choices affecting layout or compilation | `PCSStructure`, `GVSStructure` |
 
-Specs may contain either isotropic material values or explicit generalized
-matrices. Construction resolves them to one canonical runtime representation.
 Changing numeric params with the same layout supports JAX transformations.
 Changes to segment count, basis order, active strains, or padding require
 reconstruction with a new structure.
