@@ -76,28 +76,7 @@ For a loss on dynamics alone, call `dynamics.record(q, v)`
 and seed the relevant dynamics terms directly.
 
 Each recording retains its own intermediate values. Use `launch` outside
-the tape when you only need the forward result. The recorded PCS operations
-use a constant strain basis in the same spatial recursion as GVS.
-[Physical parameter recording](gvs.md#native-recorded-differentiation)
-is available for GVS.
-
-For derivatives through system methods, use
-[JAX transformations](../../../user-guide/differentiation.md).
-
-## Recording implementation
-
-The model adapters in `warp.pcs.recorded` and `warp.gvs.recorded` prepare the
-rod geometry, strain basis and material samples. PCS represents each active
-strain with a constant basis on the original quadrature grid. PlanarPCS also
-maps its base state into spatial coordinates and projects the results back
-onto planar coordinates.
-
-`warp.recording` owns the dynamics and kinematics schedules for all three
-models. It retains the node history for the reverse pass and for sampling
-on the same tape. The spatial cell operations, sample calculations and
-operand layouts live in `warp.common`. Both forward and recorded kernels
-use these operations. Model adapters can depend on these shared modules
-without importing another model family.
+the tape when you only need the forward result.
 
 ## API reference
 

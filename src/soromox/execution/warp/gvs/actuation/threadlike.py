@@ -17,8 +17,8 @@ from __future__ import annotations
 import warp as wp
 
 from soromox.execution.warp.common.se3 import Vec6d
-from soromox.execution.warp.common.strain_parameterization import (
-    GVSStrainData,
+from soromox.execution.warp.rod.strain import (
+    RodStrainData,
     strain_column,
     strain_value,
 )
@@ -1240,7 +1240,7 @@ __all__ += [
 
 @wp.struct
 class GVSParameterizedThreadlikeData:
-    field: GVSStrainData
+    field: RodStrainData
     q_internal: wp.array2d[wp.float64]
     points: wp.array2d[wp.float64]
     lengths: wp.array[wp.float64]

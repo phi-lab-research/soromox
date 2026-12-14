@@ -1,6 +1,6 @@
 """Represent constant strain as an order zero basis for native Warp recording.
 
-The recorded GVS sweep visits all quadrature points and the tip in order.
+The recorded rod sweep visits all quadrature points and the tip in order.
 For constant strain its Magnus commutator vanishes, so the product of cell
 exponentials equals the PCS exponential at each point. Use the original
 weighted inertias, active coordinates and reference strains throughout.
@@ -10,9 +10,9 @@ import numpy as np
 import warp as wp
 
 from soromox.execution.warp.common.buffers import array
-from soromox.execution.warp.common.rod_operands import FloatingRodOperands, RodOperands
-from soromox.execution.warp.common.strain_parameterization import BASIS_FAMILY_LEGENDRE
 from soromox.execution.warp.recording.kinematics import RecordedKinematics
+from soromox.execution.warp.rod.basis import BASIS_FAMILY_LEGENDRE
+from soromox.execution.warp.rod.operands import FloatingRodOperands, RodOperands
 
 
 def _spatial(values):
@@ -84,23 +84,23 @@ def dynamics_operands(model):
     strains = np.repeat(reference[:, None, :], cells, axis=1)
     common = {
         "num_segments": count,
-        "max_dof": width,
         "num_cells": cells,
+        "max_dof": width,
         "block_dim": 1,
-        "joint_basis": np.zeros((count, 6, width)),
-        "joint_reference": np.zeros((count, 6)),
+        "segment_lengths": lengths,
+        "cell_widths": np.diff(points, axis=1, prepend=0.0),
         "joint_local_to_global": np.full_like(mapping, -1),
         "joint_global_to_local": np.full_like(inverse, -1),
         "link_local_to_global": mapping,
         "link_global_to_local": inverse,
         "active_dofs_per_segment": model.active_dof_ends,
+        "joint_basis": np.zeros((count, 6, width)),
+        "joint_reference": np.zeros((count, 6)),
+        "link_basis_rows": rows,
         "link_basis_z1_values": values,
         "link_basis_z2_values": values,
-        "link_basis_rows": rows,
         "link_reference_z1": strains,
         "link_reference_z2": strains,
-        "segment_lengths": lengths,
-        "cell_widths": np.diff(points, axis=1, prepend=0.0),
         "weighted_inertias": masses,
     }
     if model.floating_base:

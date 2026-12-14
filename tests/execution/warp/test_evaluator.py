@@ -15,12 +15,12 @@ from soromox.execution.warp import WarpEvaluator
 from soromox.execution.warp.common.recorded import RecordedGraph
 from soromox.execution.warp.gvs import (
     DifferentiableGVSDynamics,
-    DifferentiableGVSDynamicsBatch,
     DifferentiableGVSKinematics,
-    DifferentiableGVSKinematicsBatch,
     GVSDesignParameters,
     GVSOperands,
 )
+from soromox.execution.warp.recording.executor import RecordedDynamicsBatch
+from soromox.execution.warp.recording.kinematics import RecordedKinematicsBatch
 from soromox.systems import PCSStructure, PlanarPCSStructure
 
 
@@ -178,8 +178,8 @@ def test_dense_gvs_recording(make_gvs_model, native_warp_device, strain):
     single = DifferentiableGVSDynamics(
         GVSOperands.from_model(model, block_dim=1), device=device
     )
-    batch = DifferentiableGVSDynamicsBatch([single] * 2, retain_kinematics=True)
-    sampler = DifferentiableGVSKinematicsBatch(
+    batch = RecordedDynamicsBatch([single] * 2, retain_kinematics=True)
+    sampler = RecordedKinematicsBatch(
         [DifferentiableGVSKinematics(model, points, single)] * 2
     )
     rows = [q[:1], q[1:]]

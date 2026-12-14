@@ -9,13 +9,13 @@ from numpy.testing import assert_allclose
 
 from soromox.execution.warp.gvs import (
     DifferentiableGVSDynamics,
-    DifferentiableGVSDynamicsBatch,
     DifferentiableGVSKinematics,
-    DifferentiableGVSKinematicsBatch,
     GVSDesignParameters,
     GVSFloatingOperands,
     GVSOperands,
 )
+from soromox.execution.warp.recording.executor import RecordedDynamicsBatch
+from soromox.execution.warp.recording.kinematics import RecordedKinematicsBatch
 
 
 def _check_gradients(tape, outputs, variables, evaluate, rng, *, rtol, atol):
@@ -148,7 +148,7 @@ def test_full_inertia_projection_gradients(make_gvs_model, native_gvs_device):
     evaluator = DifferentiableGVSDynamics(
         GVSFloatingOperands.from_model(model, block_dim=1), device=device, floating=True
     )
-    batch = DifferentiableGVSDynamicsBatch([evaluator], retain_kinematics=True)
+    batch = RecordedDynamicsBatch([evaluator], retain_kinematics=True)
     rng = np.random.default_rng(71)
     q = rng.uniform(-0.1, 0.1, (1, model.num_coordinates))
     q[0, :4] = [0.1, 0.2, -0.1, 1.0]
@@ -210,7 +210,7 @@ def test_recorded_samples(make_gvs_model, floating, strain, rest, native_gvs_dev
         model, block_dim=1
     )
     evaluator = DifferentiableGVSDynamics(operands, device=device, floating=floating)
-    batch = DifferentiableGVSDynamicsBatch([evaluator], retain_kinematics=True)
+    batch = RecordedDynamicsBatch([evaluator], retain_kinematics=True)
     lengths = np.asarray(model.segment_lengths)
     samples = np.array(
         [lengths.sum(), 0.37 * lengths.sum(), lengths[0], 0.0, 0.81 * lengths.sum()]
@@ -299,8 +299,8 @@ def test_heterogeneous_recorded_samples(make_gvs_model, shared, native_gvs_devic
                 material_damping=0.02,
             )
         )
-    dynamics = DifferentiableGVSDynamicsBatch(evaluators, retain_kinematics=True)
-    batch = DifferentiableGVSKinematicsBatch(kinematics)
+    dynamics = RecordedDynamicsBatch(evaluators, retain_kinematics=True)
+    batch = RecordedKinematicsBatch(kinematics)
 
     def evaluate(coordinates):
         """Evaluate kinematics with current parameter ownership.

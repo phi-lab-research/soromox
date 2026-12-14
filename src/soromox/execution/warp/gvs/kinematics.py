@@ -5,8 +5,14 @@ from __future__ import annotations
 
 import warp as wp
 
-from soromox.execution.warp.common.rod_samples import (
+from soromox.execution.warp.common.se3 import (
+    Vec6d,
+    _ad_action,
+    _exponential_transform,
+)
+from soromox.execution.warp.rod.samples import (
     SPATIAL_DIM,
+    RodSamplesData,
     _basis_column_value,
     _load_node_pose,
     _relative_pose_from_inverse_adjoint,
@@ -16,14 +22,8 @@ from soromox.execution.warp.common.rod_samples import (
     segment_start_at,
     write_sample_jacobian,
 )
-from soromox.execution.warp.common.rod_samples import RodSamplesData as GVSSamplesData
-from soromox.execution.warp.common.se3 import (
-    Vec6d,
-    _ad_action,
-    _exponential_transform,
-)
-from soromox.execution.warp.common.strain_parameterization import (
-    GVSStrainData,
+from soromox.execution.warp.rod.strain import (
+    RodStrainData,
     strain_value,
 )
 
@@ -615,7 +615,7 @@ def packed_gvs_cooperative_node_states_kernel(
 
 @wp.func
 def gvs_pose_samples_at(
-    strain: GVSStrainData,
+    strain: RodStrainData,
     environment: int,
     sample: int,
     q_internal: wp.array2d[wp.float64],
@@ -806,7 +806,7 @@ class GVSPoseSamplesData:
         poses: Caller-owned SE(3) pose output.
     """
 
-    strain: GVSStrainData
+    strain: RodStrainData
     q_internal: wp.array2d[wp.float64]
     s: wp.array2d[wp.float64]
     link_local_to_global: wp.array2d[wp.int32]
@@ -930,7 +930,7 @@ def packed_gvs_pose_samples_kernel(
 
 @wp.func
 def gvs_jacobian_samples_at(
-    strain: GVSStrainData,
+    strain: RodStrainData,
     environment: int,
     sample: int,
     q_internal: wp.array2d[wp.float64],
@@ -1145,7 +1145,7 @@ class GVSJacobianSamplesData:
         jacobians: Caller-owned inertial-Jacobian output.
     """
 
-    strain: GVSStrainData
+    strain: RodStrainData
     q_internal: wp.array2d[wp.float64]
     s: wp.array2d[wp.float64]
     link_local_to_global: wp.array2d[wp.int32]
@@ -1275,7 +1275,7 @@ def packed_gvs_jacobian_samples_kernel(
 
 
 @wp.kernel(enable_backward=False)
-def homogeneous_gvs_samples_kernel(data: GVSSamplesData):
+def homogeneous_gvs_samples_kernel(data: RodSamplesData):
     """Evaluate sampled poses and Jacobians for a homogeneous batch.
 
     All worlds use the same structural dimensions and coordinate layout. Dimensions:
@@ -1294,7 +1294,7 @@ def homogeneous_gvs_samples_kernel(data: GVSSamplesData):
     Launch with ``dim=(E, N)``: one thread per world/sample pair.
 
     Args:
-        data: Shared GVSSamplesData layout referencing the complete homogeneous
+        data: Shared RodSamplesData layout referencing the complete homogeneous
             batch (E worlds). See the struct for field shapes and ownership.
 
     Returns:
@@ -1306,7 +1306,7 @@ def homogeneous_gvs_samples_kernel(data: GVSSamplesData):
 
 @wp.kernel(enable_backward=False)
 def packed_gvs_samples_kernel(
-    world_data: wp.array[GVSSamplesData], work_items: wp.array[wp.vec3i]
+    world_data: wp.array[RodSamplesData], work_items: wp.array[wp.vec3i]
 ):
     """Evaluate fused GVS poses and inertial Jacobians at runtime samples using packed world data.
 
@@ -1710,7 +1710,7 @@ def launch_homogeneous_gvs_kinematics(
         node_pose,
         node_jacobian,
     )
-    data = GVSSamplesData()
+    data = RodSamplesData()
     data.q_internal = q_internal
     data.s = s
     data.link_local_to_global = link_local_to_global
@@ -1772,7 +1772,6 @@ __all__ += [
     "packed_gvs_pose_samples_kernel",
     "GVSJacobianSamplesData",
     "packed_gvs_jacobian_samples_kernel",
-    "GVSSamplesData",
     "segment_start_at",
     "material_sample_at",
     "packed_gvs_samples_kernel",
@@ -1834,7 +1833,7 @@ def packed_gvs_pose_samples_warp_kernel(
 
 @wp.kernel(enable_backward=False)
 def packed_gvs_samples_warp_kernel(
-    world_data: wp.array[GVSSamplesData], work_items: wp.array[wp.vec3i]
+    world_data: wp.array[RodSamplesData], work_items: wp.array[wp.vec3i]
 ):
     """Evaluate fused GVS poses and inertial Jacobians at runtime samples using packed world data.
 
@@ -1955,7 +1954,7 @@ def launch_parameterized_gvs_kinematics(
         node_pose,
         node_jacobian,
     )
-    data = GVSSamplesData()
+    data = RodSamplesData()
     data.strain.kinds, data.strain.coordinates = kinds, coordinates
     data.strain.basis, data.strain.weights = basis, weights
     data.strain.angular_scaling = angular_scaling

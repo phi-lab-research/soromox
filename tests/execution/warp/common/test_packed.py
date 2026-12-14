@@ -9,11 +9,11 @@ import warp as wp
 
 from soromox.execution.warp.common.linear_solve import CholeskySolveData
 from soromox.execution.warp.gvs.cell import (
-    GVSCellTermsData,
     homogeneous_cell_terms_kernel,
     packed_cell_terms_kernel,
     packed_cooperative_cell_terms_kernel,
 )
+from soromox.execution.warp.rod.cell import RodCellTermsData
 
 
 def device() -> Any:
@@ -28,7 +28,11 @@ def device() -> Any:
 
 
 def test_packed_cells() -> None:
-    """Different segment/cell/basis dimensions retain scalar cell arithmetic."""
+    """Compare packed cells with independent homogeneous reference results.
+
+    Returns:
+        None. Checks both scalar and cooperative launches for each rod layout.
+    """
     rng = np.random.default_rng(847)
     fields = (
         "q_link",
@@ -79,14 +83,14 @@ def test_packed_cells() -> None:
             )
             for a in arrays
         ]
-        d = GVSCellTermsData()
+        d = RodCellTermsData()
         for name, a in zip(fields, arrays, strict=True):
             setattr(d, name, a)
         wp.launch(homogeneous_cell_terms_kernel, dim=nc, inputs=[d], device=device())
-        references.append([a.numpy() for a in arrays[11:]])
+        references.append([a.numpy().copy() for a in arrays[11:]])
         descriptors.append(d)
         work.extend((w, c, 0) for c in range(nc))
-    ds = wp.array(descriptors, dtype=GVSCellTermsData, device=device())
+    ds = wp.array(descriptors, dtype=RodCellTermsData, device=device())
     work = wp.array(work, dtype=wp.vec3i, device=device())
     for kernel, dim in [
         (packed_cell_terms_kernel, work.size),
@@ -98,7 +102,19 @@ def test_packed_cells() -> None:
         wp.launch(kernel, dim=dim, inputs=[ds, work], block_dim=128, device=device())
         for d, expected in zip(descriptors, references, strict=True):
             for name, ref in zip(fields[11:], expected, strict=True):
-                np.testing.assert_array_equal(getattr(d, name).numpy(), ref)
+                actual = getattr(d, name).numpy()
+                if device().is_cuda and name == "tangent_velocity_dot":
+                    # CUDA can round the contracted tangent derivative differently
+                    # in the homogeneous and packed kernels. Keep exact zeros.
+                    np.testing.assert_allclose(
+                        actual,
+                        ref,
+                        rtol=32 * np.finfo(np.float64).eps,
+                        atol=0,
+                        equal_nan=False,
+                    )
+                else:
+                    np.testing.assert_array_equal(actual, ref)
 
 
 @pytest.mark.skipif(

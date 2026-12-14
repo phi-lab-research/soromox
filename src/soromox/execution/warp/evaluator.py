@@ -16,6 +16,7 @@ from .common.buffers import array, material_points
 from .common.recorded import RecordedViews
 from .gvs import prepared_launches as gvs_launches
 from .gvs.packed_launches import PackedGVSLaunches
+from .gvs.recorded.executor import DifferentiableGVSDynamics
 from .gvs.recorded.kinematics import DifferentiableGVSKinematics
 from .pcs import prepared_launches as pcs_launches
 from .pcs import recorded as pcs_recorded
@@ -246,10 +247,14 @@ class WarpEvaluator:
         """
         if self._rods:
             return tuple(r._recorders[0] for r in self._rods)
-        recorder = RecordedDynamics(
-            self._launches.operands(self.model, self.device)
-            if self._is_gvs
-            else pcs_recorded.dynamics_operands(self.model),
+        if self._is_gvs:
+            recorder_type = DifferentiableGVSDynamics
+            operands = self._launches.operands(self.model, self.device)
+        else:
+            recorder_type = RecordedDynamics
+            operands = pcs_recorded.dynamics_operands(self.model)
+        recorder = recorder_type(
+            operands,
             device=self.device,
             floating=self.model.floating_base,
         )

@@ -17,7 +17,7 @@ from soromox.execution.warp.common.recorded import (
     make_recorded_kernel,
     recorded_placeholder,
 )
-from soromox.execution.warp.common.rod_samples import (
+from soromox.execution.warp.rod.samples import (
     SPATIAL_DIM,
     RodSamplesData,
     _load_node_pose,
@@ -27,7 +27,7 @@ from soromox.execution.warp.common.rod_samples import (
     rod_samples_at,
     segment_start_at,
 )
-from soromox.execution.warp.common.strain_parameterization import sample_strain_data
+from soromox.execution.warp.rod.strain import sample_strain_data
 
 
 class RecordedKinematics:

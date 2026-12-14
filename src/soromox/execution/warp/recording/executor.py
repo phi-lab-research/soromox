@@ -9,8 +9,8 @@ from soromox.execution.warp.common.recorded import (
     RecordedSchedule,
     recorded_placeholder,
 )
-from soromox.execution.warp.common.rod_cell import RodCellTermsData
-from soromox.execution.warp.common.strain_parameterization import native_strain_data
+from soromox.execution.warp.rod.cell import RodCellTermsData
+from soromox.execution.warp.rod.strain import RodStrainData
 
 from .dynamics import _CPU_KERNELS as _CPU_DYNAMICS_KERNELS
 from .dynamics import _KERNELS as _DYNAMICS_KERNELS
@@ -26,7 +26,7 @@ class RecordedDynamics:
     RecordedDynamicsBatch for heterogeneous packed evaluation.
     """
 
-    def __init__(self, operands, *, device="cpu", floating=False):
+    def __init__(self, operands, *, device="cpu", floating=False, strain=None):
         """Prepare immutable model arrays and a single-rod launch schedule.
 
         Construct outside the Tape. Model conversion may read host/JAX arrays;
@@ -37,6 +37,7 @@ class RecordedDynamics:
             device (str | wp.Device): Warp device or device alias for copied constants and recorded
                 evaluation.
             floating (bool): Whether operands and input states include a spatial floating base.
+            strain: Native spatial strain terms or None for a fixed basis.
 
         Returns:
             result (None): Copies model constants to the device and caches workspace shapes.
@@ -99,9 +100,7 @@ class RecordedDynamics:
             device=self.device,
         )
 
-        self.strain = native_strain_data(
-            operands.strain_parameterization, device=self.device, requires_grad=True
-        )
+        self.strain = RodStrainData() if strain is None else strain
         self.cell_lanes = 1 if self.device.is_cpu else max(6, self.local)
         self.cell_count = wp.array([self.cells], dtype=wp.int32, device=self.device)
         self.order_zero = wp.zeros(1, dtype=wp.int32, device=self.device)
@@ -151,8 +150,7 @@ class RecordedDynamics:
         Args:
             q (wp.array): FP64 configuration array (1, num_coordinates) on the evaluator device.
             v (wp.array): FP64 velocity array (1, num_velocities) on the evaluator device.
-            parameters (PreparedGVSParameters | None): Prepared GVSDesignParameters operand bundle, or None for
-                authored constants.
+            parameters: Prepared physical parameters or None to use the model constants.
 
         Returns:
             result (tuple[wp.array, wp.array, wp.array]): Tuple (M, C @ v, g) of fresh FP64
@@ -352,7 +350,7 @@ class RecordedDynamicsBatch:
         Args:
             q (Sequence[wp.array]): Sequence of one-row configuration arrays, in evaluator order.
             v (Sequence[wp.array]): Sequence of one-row velocity arrays, in evaluator order.
-            parameters (Sequence[PreparedGVSParameters | None] | None): Sequence of prepared operand bundles or None entries; None
+            parameters: Sequence of prepared operand bundles or None entries. None
                 for the sequence uses all authored operands.
             output_references (bool): Return buffer references for the next packed stage.
                 The default returns Warp arrays.

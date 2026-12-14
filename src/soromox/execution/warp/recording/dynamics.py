@@ -26,14 +26,6 @@ from soromox.execution.warp.common.joints import JointTermsData, joint_terms_at
 from soromox.execution.warp.common.recorded import (
     make_recorded_kernel,
 )
-from soromox.execution.warp.common.rod_cell import (
-    RodCellTermsData,
-    _prepare_affine_cell,
-    _write_affine_cell_column,
-    cell_terms_at,
-    parameterized_cell_column,
-    parameterized_cell_terms_at,
-)
 from soromox.execution.warp.common.se3 import (
     Vec6d,
 )
@@ -49,6 +41,14 @@ from soromox.execution.warp.common.spatial import (
     transport_joint_motion,
 )
 from soromox.execution.warp.common.spatial_inertia import spatial_mass_action
+from soromox.execution.warp.rod.cell import (
+    RodCellTermsData,
+    _prepare_affine_cell,
+    _write_affine_cell_column,
+    cell_terms_at,
+    parameterized_cell_column,
+    parameterized_cell_terms_at,
+)
 
 
 @wp.struct

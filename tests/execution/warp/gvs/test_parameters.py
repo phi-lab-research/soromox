@@ -630,11 +630,11 @@ def test_recorded_gvs_physical_parameters_and_heterogeneous_fields(
 
     from soromox.execution.warp.gvs import (
         DifferentiableGVSDynamics,
-        DifferentiableGVSDynamicsBatch,
         DifferentiableGVSMaterial,
         GVSMaterialOperands,
         GVSOperands,
     )
+    from soromox.execution.warp.recording.executor import RecordedDynamicsBatch
 
     models = [
         make_gvs_model("jax", strain=kind)
@@ -657,7 +657,7 @@ def test_recorded_gvs_physical_parameters_and_heterogeneous_fields(
         )
         for m in models
     ]
-    batch = DifferentiableGVSDynamicsBatch(runners)
+    batch = RecordedDynamicsBatch(runners)
     materials = [
         DifferentiableGVSMaterial(
             GVSMaterialOperands.from_model(m), device=native_gvs_device

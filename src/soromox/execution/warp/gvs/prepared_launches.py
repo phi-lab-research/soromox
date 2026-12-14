@@ -11,7 +11,7 @@ from soromox.execution.warp.common.buffers import (
 from soromox.execution.warp.common.floating_kinematics import (
     prepare_floating_kinematics,
 )
-from soromox.execution.warp.common.strain_parameterization import native_strain_data
+from soromox.execution.warp.gvs.strain_parameterization import native_strain_data
 
 from ..config import gvs_block_dim
 from . import (

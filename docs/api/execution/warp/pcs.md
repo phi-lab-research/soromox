@@ -1,10 +1,10 @@
 # PCS Warp Integration API
 
 Use the [Warp evaluator](index.md) for planar or spatial PCS dynamics and
-kinematics with native Warp arrays. The [recording example](index.md#differentiate-an-evaluation)
-shows how to differentiate these outputs with respect to configuration and
-velocity on CPU or CUDA. The Jacobian products below also provide kinematic
-derivatives directly on Warp arrays.
+kinematics with native Warp arrays. You can record these outputs on a Warp
+tape to differentiate them with respect to configuration and velocity.
+The Jacobian products below also provide kinematic derivatives directly
+on Warp arrays.
 
 For planar rods, recorded poses use the same angles as the JAX system methods.
 A fixed base preserves complete turns. A floating base returns the principal

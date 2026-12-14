@@ -9,8 +9,8 @@ import warp as wp
 from soromox.execution.warp.common.recorded import (
     make_recorded_kernel,
 )
-from soromox.execution.warp.common.strain_parameterization import (
-    GVSStrainData,
+from soromox.execution.warp.rod.strain import (
+    RodStrainData,
     strain_column,
     strain_value,
 )
@@ -51,7 +51,7 @@ class _RecordedThreadlikeData:
         force: Output internal generalized force (1, D).
     """
 
-    field: GVSStrainData
+    field: RodStrainData
     lengths: wp.array[wp.float64]
     points: wp.array2d[wp.float64]
     q: wp.array2d[wp.float64]

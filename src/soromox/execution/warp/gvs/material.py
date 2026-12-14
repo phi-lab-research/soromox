@@ -13,14 +13,14 @@ import warp as wp
 from jax import Array
 
 from soromox.execution.warp.common.se3 import Vec6d
-from soromox.execution.warp.common.strain_parameterization import (
-    GVSStrainData,
-    native_strain_data,
+from soromox.execution.warp.rod.strain import (
+    RodStrainData,
     strain_column,
     strain_value,
 )
 
 from .operands import GVSStrainOperands
+from .strain_parameterization import native_strain_data
 
 
 class GVSMaterialOperands(eqx.Module):
@@ -87,7 +87,7 @@ class GVSMaterialOperands(eqx.Module):
 
 @wp.struct
 class GVSMaterialData:
-    field: GVSStrainData
+    field: RodStrainData
     q_internal: wp.array2d[wp.float64]
     inverse_mapping: wp.array2d[wp.int32]
     points: wp.array2d[wp.float64]

@@ -2,15 +2,15 @@
 
 import warp as wp
 
-from soromox.execution.warp.gvs.strain_parameterization import (
-    GVSStrainData,
+from soromox.execution.warp.rod.strain import (
+    RodStrainData,
     strain_sample,
 )
 
 
 @wp.kernel
 def sample_strain_motion(
-    data: GVSStrainData,
+    data: RodStrainData,
     q: wp.array2d[wp.float64],
     velocity: wp.array2d[wp.float64],
     points: wp.array[wp.float64],

@@ -5,12 +5,6 @@ from __future__ import annotations
 
 import warp as wp
 
-from soromox.execution.warp.common.rod_samples import (
-    _basis_column_value,
-    _load_node_pose,
-    _relative_pose_from_inverse_adjoint,
-    _store_node_pose,
-)
 from soromox.execution.warp.common.se3 import (
     Vec6d,
     _ad_action,
@@ -31,15 +25,21 @@ from soromox.execution.warp.common.spatial import (
     _rotate_spatial_to_inertial,
     _store_spatial_vector,
 )
-from soromox.execution.warp.common.strain_parameterization import (
-    GVSStrainData,
-    strain_column,
-    strain_sample,
-    strain_value,
-)
 from soromox.execution.warp.gvs.kinematics import (
     GVSNodePosesData,
     homogeneous_gvs_node_poses_kernel,
+)
+from soromox.execution.warp.rod.samples import (
+    _basis_column_value,
+    _load_node_pose,
+    _relative_pose_from_inverse_adjoint,
+    _store_node_pose,
+)
+from soromox.execution.warp.rod.strain import (
+    RodStrainData,
+    strain_column,
+    strain_sample,
+    strain_value,
 )
 
 wp.set_module_options({"enable_backward": False})
@@ -249,7 +249,7 @@ def packed_gvs_node_pose_twist_kernel(
 
 @wp.func
 def gvs_pose_twist_samples_at(
-    strain: GVSStrainData,
+    strain: RodStrainData,
     environment: int,
     sample: int,
     q_internal: wp.array2d[wp.float64],
@@ -466,7 +466,7 @@ class GVSPoseTwistSamplesData:
         twists: Inertial-frame sample JVP output ``(E, N, 6)``.
     """
 
-    strain: GVSStrainData
+    strain: RodStrainData
     q_internal: wp.array2d[wp.float64]
     v_internal: wp.array2d[wp.float64]
     s: wp.array2d[wp.float64]
@@ -600,7 +600,7 @@ def packed_gvs_pose_twist_samples_kernel(
 
 @wp.func
 def gvs_sample_vjp_at(
-    strain: GVSStrainData,
+    strain: RodStrainData,
     environment: int,
     sample: int,
     q_internal: wp.array2d[wp.float64],
@@ -838,7 +838,7 @@ class GVSSampleVJPData:
         generalized_force: Generalized-force accumulator ``(E, D)``.
     """
 
-    strain: GVSStrainData
+    strain: RodStrainData
     q_internal: wp.array2d[wp.float64]
     s: wp.array2d[wp.float64]
     inertial_wrenches: wp.array3d[wp.float64]

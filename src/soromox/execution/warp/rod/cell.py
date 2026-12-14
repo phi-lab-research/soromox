@@ -17,8 +17,8 @@ from soromox.execution.warp.common.se3 import (
     _left_total_derivative_action,
     _translation,
 )
-from soromox.execution.warp.common.strain_parameterization import (
-    GVSStrainData,
+from soromox.execution.warp.rod.strain import (
+    RodStrainData,
     StrainSample,
     strain_column,
     strain_sample,
@@ -444,7 +444,7 @@ def cell_velocity_terms(state: CellKinematics):
 
 @wp.struct
 class RodCellTermsData:
-    """GVS link state, strain bases and cell Lie-operator buffers for a compatible batch.
+    """Rod geometry, segment state and cell operator buffers for a batch.
 
     Array fields are non-owning views; the caller must retain their allocations
     for every launch and captured graph. Homogeneous kernels receive this struct
@@ -453,17 +453,18 @@ class RodCellTermsData:
     descriptor may have its own structural dimensions and parameter values.
 
     Attributes:
-        q_link: Batched padded segment-local coordinates.
-        v_link: Batched padded segment-local velocities.
-        basis_z1: Sparse basis values at the first Magnus node.
-        basis_z2: Sparse basis values at the second Magnus node.
-        basis_rows: Spatial row occupied by each sparse basis column.
-        reference_z1: Reference strains at first Magnus nodes.
-        reference_z2: Reference strains at second Magnus nodes.
+        num_cells: One-entry array containing cells per segment.
         segment_lengths: Physical segment lengths.
         cell_widths: Normalized integration-cell widths.
-        num_cells: One-entry array containing cells per segment.
         order_zero: One-entry flag selecting the constant-strain shortcut.
+        basis_rows: Spatial row occupied by each sparse basis column.
+        basis_z1: Sparse basis values at the first Magnus node.
+        basis_z2: Sparse basis values at the second Magnus node.
+        reference_z1: Reference strains at first Magnus nodes.
+        reference_z2: Reference strains at second Magnus nodes.
+        strain: Native strain terms. An empty descriptor selects a fixed basis.
+        q_link: Batched padded segment-local coordinates.
+        v_link: Batched padded segment-local velocities.
         adjoint: Caller-owned flattened cell-adjoint output.
         tangent_local: Caller-owned flattened local-tangent output.
         link_velocity: Caller-owned flattened link-velocity output.
@@ -471,18 +472,21 @@ class RodCellTermsData:
         tangent_velocity_dot: Caller-owned tangent-derivative action output.
     """
 
-    strain: GVSStrainData
-    q_link: wp.array2d[wp.float64]
-    v_link: wp.array2d[wp.float64]
-    basis_z1: wp.array2d[wp.float64]
-    basis_z2: wp.array2d[wp.float64]
-    basis_rows: wp.array2d[wp.int32]
-    reference_z1: wp.array2d[wp.float64]
-    reference_z2: wp.array2d[wp.float64]
+    num_cells: wp.array[wp.int32]
     segment_lengths: wp.array[wp.float64]
     cell_widths: wp.array[wp.float64]
-    num_cells: wp.array[wp.int32]
+
     order_zero: wp.array[wp.int32]
+    basis_rows: wp.array2d[wp.int32]
+    basis_z1: wp.array2d[wp.float64]
+    basis_z2: wp.array2d[wp.float64]
+    reference_z1: wp.array2d[wp.float64]
+    reference_z2: wp.array2d[wp.float64]
+    strain: RodStrainData
+
+    q_link: wp.array2d[wp.float64]
+    v_link: wp.array2d[wp.float64]
+
     adjoint: wp.array2d[wp.float64]
     tangent_local: wp.array2d[wp.float64]
     link_velocity: wp.array2d[wp.float64]

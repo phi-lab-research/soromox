@@ -1,13 +1,8 @@
 """Bind GVS material and strain data to the shared rod sampler."""
 
 from soromox.execution.warp.recording.kinematics import RecordedKinematics
-from soromox.execution.warp.recording.kinematics import (
-    RecordedKinematicsBatch as DifferentiableGVSKinematicsBatch,
-)
 
 from ..operands import GVSFloatingKinematicsOperands, GVSKinematicsOperands
-
-__all__ = ["DifferentiableGVSKinematics", "DifferentiableGVSKinematicsBatch"]
 
 
 class DifferentiableGVSKinematics(RecordedKinematics):
