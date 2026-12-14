@@ -96,12 +96,7 @@ class DifferentiableGVSDynamics:
         self.strain = native_strain_data(
             operands.strain_parameterization, device=self.device, requires_grad=True
         )
-        # On CPU one thread can reuse the fixed basis operators across all columns.
-        self.cell_lanes = (
-            1
-            if self.device.is_cpu and operands.strain_parameterization is None
-            else max(6, self.local)
-        )
+        self.cell_lanes = 1 if self.device.is_cpu else max(6, self.local)
         self.cell_count = wp.array([self.cells], dtype=wp.int32, device=self.device)
         self.order_zero = wp.zeros(1, dtype=wp.int32, device=self.device)
 

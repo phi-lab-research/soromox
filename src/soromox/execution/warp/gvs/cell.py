@@ -1141,18 +1141,17 @@ def homogeneous_parameterized_cell_terms_kernel(data: GVSCellTermsData):
     parameterized_cell_column(data, item, column)
 
 
-@wp.kernel(enable_backward=False)
-def serial_parameterized_cell_terms_kernel(data: GVSCellTermsData):
-    """Evaluate serial parameterized cell terms kernel into caller-owned buffers.
+@wp.func
+def parameterized_cell_terms_at(data: GVSCellTermsData, item: int):
+    """Reuse the two strain samples and cell operators across all CPU columns.
 
     Args:
-        data: Native operand structure containing inputs, workspace, and output
-            references.
+        data: Cell inputs and output arrays.
+        item: Flattened environment, segment and cell index.
 
     Returns:
-        None. Writes the results into the caller-owned native output arrays.
+        None. Populates the cell adjoint, tangent and velocity buffers.
     """
-    item = wp.tid()
     segment, coordinate, length, z1, z2, first, second, state = (
         _prepare_parameterized_cell(data, item)
     )
@@ -1183,6 +1182,20 @@ def serial_parameterized_cell_terms_kernel(data: GVSCellTermsData):
         )
         for row in range(6):
             tangent_array[item * 6 + row, column] = tangent[row]
+
+
+@wp.kernel(enable_backward=False)
+def serial_parameterized_cell_terms_kernel(data: GVSCellTermsData):
+    """Evaluate serial parameterized cell terms kernel into caller-owned buffers.
+
+    Args:
+        data: Native operand structure containing inputs, workspace, and output
+            references.
+
+    Returns:
+        None. Writes the results into the caller-owned native output arrays.
+    """
+    parameterized_cell_terms_at(data, wp.tid())
 
 
 @wp.struct

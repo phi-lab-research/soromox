@@ -39,6 +39,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
+- Warp reuses strain samples across GVS dynamics columns during CPU autodiff
+  for sigmoid, Gaussian and combined strain fields.
+
 - Fixed-basis JAX GPU forward dynamics is 7.1× faster than the PR base for
   32 segments; sigmoid forward dynamics takes about 3% longer than fixed Legendre
   at that size (FP64, 9 Gauss points, RTX 5090). See [PR #280](https://github.com/phi-lab-research/soromox/pull/280)

@@ -47,6 +47,7 @@ from soromox.execution.warp.gvs.cell import (
     _write_affine_cell_column,
     cell_terms_at,
     parameterized_cell_column,
+    parameterized_cell_terms_at,
 )
 
 
@@ -294,7 +295,7 @@ def recorded_joint_terms(frame: _RecordedDynamicsData, index: int):
 
 @wp.func
 def recorded_cell_terms(frame: _RecordedDynamicsData, index: int):
-    """Distribute columns over CUDA threads or evaluate a nonlinear cell column.
+    """Evaluate a single cell column per CUDA thread.
 
     Args:
         frame: Inputs and retained intermediate arrays for one rod.
@@ -315,18 +316,17 @@ def recorded_cell_terms(frame: _RecordedDynamicsData, index: int):
 
 @wp.func(module="unique")
 def _cpu_cell_terms(frame: _RecordedDynamicsData, index: int):
-    """Reuse the fixed basis operators across all columns on CPU.
+    """Reuse strain samples and cell operators across all columns on CPU.
 
     Args:
         frame: Inputs and retained intermediate arrays for one rod.
-        index: Cell index for affine strain or flattened cell and column index for
-            nonlinear strain.
+        index: Flattened segment and cell index.
 
     Returns:
-        None. Writes one affine cell or one nonlinear operator column.
+        None. Writes all motion terms and operator columns for one cell.
     """
     if frame.cell.strain.kinds.shape[0] > 0:
-        recorded_cell_terms(frame, index)
+        parameterized_cell_terms_at(frame.cell, index)
     else:
         cell_terms_at(frame.cell, index, 0, 1)
 

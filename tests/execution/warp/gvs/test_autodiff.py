@@ -391,6 +391,9 @@ def test_native_strain_dynamics_and_recorded_gradients(
     runner = DifferentiableGVSDynamics(
         operands, floating=floating, device=native_gvs_device
     )
+    # A CPU work item computes the full cell, including wide sums of fields.
+    if native_gvs_device.is_cpu:
+        assert runner.cell_lanes == 1
     qw = wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True)
     vw = wp.array(np.asarray(v)[None], dtype=wp.float64, requires_grad=True)
     with wp.Tape() as tape:
