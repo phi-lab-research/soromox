@@ -116,8 +116,19 @@ Delft, the Netherlands
 - [:fontawesome-brands-linkedin: LinkedIn](https://www.linkedin.com/in/chuhan-zhang-44279b1b7/)
 
 Chuhan researches spiking neural networks, reinforcement learning, and
-bio-inspired locomotion, and contributes learning and control examples to
-SoRoMoX.
+bio-inspired locomotion. In the paper’s case study, Chuhan used parallel
+reinforcement learning to train a soft arm to track a moving target in 3D.
+
+---
+
+### Johanna Probst
+
+PhD Researcher<br>
+TU Delft<br>
+Delft, the Netherlands
+
+Johanna contributed the case study on sampling-based model predictive control
+for object manipulation with a soft tentacle.
 
 ---
 
@@ -138,6 +149,39 @@ Cambridge, USA
 
 Kiwan contributes safety-critical soft-robot control, including
 control-barrier-function examples and contact-aware control workflows.
+
+---
+
+### Mohammed Tarnini
+
+PhD Researcher<br>
+Khalifa University<br>
+Abu Dhabi, United Arab Emirates
+
+Mohammed contributed analytical derivatives of the PCS and GVS dynamics.
+
+---
+
+### Anup Teejo Mathew
+
+Research Scientist<br>
+Khalifa University<br>
+Abu Dhabi, United Arab Emirates
+
+Anup contributed to the theoretical foundations of the strain models
+implemented in SoRoMoX and coauthored SoRoSim, the MATLAB toolbox that
+inspired SoRoMoX.
+
+---
+
+### Federico Renda
+
+Associate Professor<br>
+Khalifa University<br>
+Abu Dhabi, United Arab Emirates
+
+Federico contributed to the theoretical foundations of the strain models
+implemented in SoRoMoX and coauthored SoRoSim.
 
 ---
 
