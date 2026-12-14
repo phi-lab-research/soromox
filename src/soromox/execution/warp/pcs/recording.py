@@ -1,0 +1,37 @@
+"""Prepare shared spatial recorders for PlanarPCS or PCS models."""
+
+import warp as wp
+
+from ..recording.dynamics import RecordedDynamics
+from ..recording.kinematics import RecordedKinematics
+from .operands import recorded_dynamics_operands, recorded_kinematics_operands
+
+
+def dynamics(model, device) -> RecordedDynamics:
+    """Prepare a spatial dynamics recorder for one rod.
+
+    Args:
+        model: Fixed or floating PlanarPCS or PCS model.
+        device: Warp device or device alias for the recording.
+
+    Returns:
+        A recorder with the model's spatial operands and strain data.
+    """
+    device = wp.get_device(device)
+    operands = recorded_dynamics_operands(model, device)
+    return RecordedDynamics(operands, device=device, floating=model.floating_base)
+
+
+def kinematics(model, material_points, dynamics) -> RecordedKinematics:
+    """Bind material samples to a prepared dynamics recorder.
+
+    Args:
+        model: PlanarPCS or PCS model used to prepare the dynamics.
+        material_points: Reference distances from the base in meters.
+        dynamics: Recorder providing the device, strain data and node layout.
+
+    Returns:
+        A sampler using the same spatial grid as the dynamics recording.
+    """
+    operands = recorded_kinematics_operands(model)
+    return RecordedKinematics(operands, material_points, dynamics)

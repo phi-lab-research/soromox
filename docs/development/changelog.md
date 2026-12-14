@@ -28,9 +28,14 @@ Describe the delta from the last release, not intermediate development changes.
 
 - Under `soromox.execution`, import `RodCellTermsData`, `RodSamplesData`
   and `RodStrainData` from `warp.rod.cell`, `warp.rod.samples` and
-  `warp.rod.strain` respectively. Use `RecordedDynamicsBatch` from
-  `warp.recording.executor` and `RecordedKinematicsBatch` from
-  `warp.recording.kinematics` in place of the GVS batch aliases.
+  `warp.rod.strain` respectively.
+- Replace `DifferentiableGVSDynamics` and `DifferentiableGVSKinematics` with
+  `warp.gvs.recording.dynamics(model, device)` and
+  `warp.gvs.recording.kinematics(model, material_points, dynamics)`.
+  The same factories in `warp.pcs.recording` support PlanarPCS and PCS.
+  Import `RecordedDynamicsBatch` from `warp.recording.dynamics` and
+  `RecordedKinematicsBatch` from `warp.recording.kinematics` in place of the GVS
+  batch aliases.
 
 ### Fixed
 

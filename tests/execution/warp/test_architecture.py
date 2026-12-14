@@ -95,8 +95,6 @@ def test_gvs_public_names_are_discoverable_without_loading_warp() -> None:
             "PreparedGVSParameters",
             "GVSDesignParameters",
             "GVSDesignParametersBatch",
-            "DifferentiableGVSKinematics",
-            "DifferentiableGVSDynamics",
             "DifferentiableGVSThreadlike",
             "DifferentiableGVSThreadlikeBatch",
             "GVSMaterialOperands",

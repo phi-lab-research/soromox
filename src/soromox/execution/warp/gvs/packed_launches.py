@@ -22,8 +22,9 @@ from .operands import (
     GVSKinematicsOperands,
     GVSKinematicsShapes,
     GVSPipelineShapes,
+    dynamics_operands,
 )
-from .prepared_launches import _LocalTerms, operands
+from .prepared_launches import _LocalTerms
 
 
 @wp.struct
@@ -159,7 +160,7 @@ class PackedGVSLaunches(PackedLaunches):
         self.zero = []
         for model in models:
             if operation is None:
-                op = operands(model, device)
+                op = dynamics_operands(model, device)
             else:
                 op = (
                     GVSFloatingKinematicsOperands.from_model(

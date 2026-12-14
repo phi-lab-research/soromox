@@ -5,7 +5,9 @@ import math
 import numpy as np
 import warp as wp
 
-from soromox.execution.warp.common.buffers import material_points
+from soromox.execution.warp.common.buffers import (
+    material_points as validate_material_points,
+)
 from soromox.execution.warp.common.floating_kinematics import (
     _compose_spatial_jacobians_at,
     _compose_spatial_poses_at,
@@ -17,6 +19,7 @@ from soromox.execution.warp.common.recorded import (
     make_recorded_kernel,
     recorded_placeholder,
 )
+from soromox.execution.warp.rod.operands import RodKinematicsOperands
 from soromox.execution.warp.rod.samples import (
     SPATIAL_DIM,
     RodSamplesData,
@@ -33,37 +36,13 @@ from soromox.execution.warp.rod.strain import sample_strain_data
 class RecordedKinematics:
     """Bind material samples to the spatial nodes retained by a dynamics recording."""
 
-    def __init__(
-        self,
-        samples,
-        dynamics,
-        *,
-        base_transform,
-        integration_points,
-        basis_type_index,
-        basis_active_params,
-        basis_order_params,
-        magnus_points,
-        scale_rotational_basis_by_length,
-        global_eps,
-        tangent_eps,
-    ):
-        """Bind material points and spatial strain data to a dynamics recording.
+    def __init__(self, operands: RodKinematicsOperands, material_points, dynamics):
+        """Bind material points to a spatial dynamics recording.
 
         Args:
-            samples: Reference distances from the base in meters.
+            operands: Geometry, basis and numerical tolerances for sampling the rod.
+            material_points: Reference distances from the base in meters.
             dynamics: Recorded dynamics supplying the device and link strain arrays.
-            base_transform: Initial homogeneous transform in the sampling frame.
-            integration_points: Normalized cell boundaries for each segment, including
-                zero.
-            basis_type_index: Basis family identifiers in segment order.
-            basis_active_params: Active basis rows for each segment.
-            basis_order_params: Polynomial or harmonic order for each strain row.
-            magnus_points: Pair of normalized quadrature locations inside a cell.
-            scale_rotational_basis_by_length: Whether to divide angular basis values by
-                segment length.
-            global_eps: Threshold for the exponential map near zero rotation.
-            tangent_eps: Threshold for the tangent operator near zero rotation.
 
         Returns:
             None. Stores the constant device arrays and sample locations.
@@ -73,7 +52,7 @@ class RecordedKinematics:
         self.floating_base = dynamics.floating
         lengths = np.asarray(dynamics.operands.segment_lengths)
         starts = np.concatenate(([0.0], np.cumsum(lengths)))
-        samples = material_points(samples, starts[-1])
+        samples = validate_material_points(material_points, starts[-1])
         segments = np.clip(
             np.searchsorted(starts, samples, side="left") - 1, 0, len(lengths) - 1
         )
@@ -88,28 +67,30 @@ class RecordedKinematics:
         self.sample_strain = sample_strain_data(
             dynamics.strain, self.constants["link_local_to_global"]
         )
-        for name, values in (
-            ("base_transform", base_transform),
-            ("integration_points", integration_points),
-            ("basis_active_params", basis_active_params),
-            ("basis_order_params", basis_order_params),
-            ("magnus_points", magnus_points),
+        for name in (
+            "base_transform",
+            "integration_points",
+            "basis_active_params",
+            "basis_order_params",
+            "magnus_points",
         ):
             self.constants[name] = wp.array(
-                np.asarray(values), dtype=wp.float64, device=self.device
+                np.asarray(getattr(operands, name)),
+                dtype=wp.float64,
+                device=self.device,
             )
         self.constants["basis_type_index"] = wp.array(
-            np.asarray(basis_type_index), dtype=wp.int32, device=self.device
+            np.asarray(operands.basis_type_index), dtype=wp.int32, device=self.device
         )
         for name, values, dtype in (
             (
                 "scale_rotations_array",
-                [int(scale_rotational_basis_by_length)],
+                [int(operands.scale_rotational_basis_by_length)],
                 wp.int32,
             ),
             (
                 "epsilons",
-                [float(global_eps), float(tangent_eps)],
+                [float(operands.global_eps), float(operands.tangent_eps)],
                 wp.float64,
             ),
         ):

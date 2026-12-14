@@ -15,12 +15,12 @@ from ..types import KinematicsOperation
 from .common.buffers import array, material_points
 from .common.recorded import RecordedViews
 from .gvs import prepared_launches as gvs_launches
+from .gvs import recording as gvs_recording
 from .gvs.packed_launches import PackedGVSLaunches
-from .gvs.recorded.executor import DifferentiableGVSDynamics
-from .gvs.recorded.kinematics import DifferentiableGVSKinematics
+from .pcs import planar
 from .pcs import prepared_launches as pcs_launches
-from .pcs import recorded as pcs_recorded
-from .recording.executor import (
+from .pcs import recording as pcs_recording
+from .recording.dynamics import (
     DenseDynamicsBatch,
     RecordedDynamics,
     RecordedDynamicsBatch,
@@ -200,8 +200,10 @@ class WarpEvaluator:
                     "GVS strain requires a native Warp implementation"
                 )
             self._launches = gvs_launches
+            self._recording = gvs_recording
         elif hasattr(model, "active_strain_indices"):
             self._launches = pcs_launches
+            self._recording = pcs_recording
         else:
             raise TypeError("Expected PlanarPCS, PCS or GVS")
         self.model = model
@@ -250,7 +252,7 @@ class WarpEvaluator:
         return True
 
     @cached_property
-    def _recorders(self):
+    def _recorders(self) -> tuple[RecordedDynamics, ...]:
         """Prepare the shared spatial operand bindings once.
 
         Returns:
@@ -258,17 +260,7 @@ class WarpEvaluator:
         """
         if self._rods:
             return tuple(r._recorders[0] for r in self._rods)
-        if self._is_gvs:
-            recorder_type = DifferentiableGVSDynamics
-            operands = self._launches.operands(self.model, self.device)
-        else:
-            recorder_type = RecordedDynamics
-            operands = pcs_recorded.dynamics_operands(self.model)
-        recorder = recorder_type(
-            operands,
-            device=self.device,
-            floating=self.model.floating_base,
-        )
+        recorder = self._recording.dynamics(self.model, self.device)
         return (recorder,) * self.batch_size
 
     def prepare_dynamics_terms(self) -> DynamicsEvaluator:
@@ -297,7 +289,7 @@ class WarpEvaluator:
                 fields in the result are `None`.
 
         Returns:
-            Operation for forward launches and GVS material point recordings.
+            Operation for forward launches and material point recordings.
         """
         if outputs not in ("pose", "jacobian", "both"):
             raise ValueError("Expected pose, jacobian or both")
@@ -465,9 +457,7 @@ class DynamicsEvaluator:
         """
         _check_array(q, self._q, self.owner.device)
         _check_array(v, self._v, self.owner.device)
-        return (
-            pcs_recorded.launch_planar_lift_base(q, v) if self._planar_base else (q, v)
-        )
+        return planar.launch_planar_lift_base(q, v) if self._planar_base else (q, v)
 
     def _record_terms(self, terms, history, index=0):
         """Return recorded results in the model's velocity coordinates.
@@ -481,7 +471,7 @@ class DynamicsEvaluator:
             Dynamics terms and their associated history in model coordinates.
         """
         if self._planar_base:
-            terms = pcs_recorded.launch_planar_project_terms(*terms)
+            terms = planar.launch_planar_project_terms(*terms)
         return DynamicsTerms(*terms, history, index)
 
     def record(
@@ -617,11 +607,11 @@ class KinematicsEvaluator:
             self._s = array(np.broadcast_to(points, (n, count)), device)
         if type(count) is not int or count < 1:
             raise ValueError("num_samples must be a positive integer")
-        planar = model.is_planar
+        is_planar = model.is_planar
         self._q = (n, model.num_coordinates)
         self._samples = (n, count)
-        self._poses = (n, count, 3) if planar else (n, count, 4, 4)
-        self._jac = (n, count, 3 if planar else 6, model.num_velocities)
+        self._poses = (n, count, 3) if is_planar else (n, count, 4, 4)
+        self._jac = (n, count, 3 if is_planar else 6, model.num_velocities)
         if not packed:
             self._launch = owner._launches.kinematics(
                 model, n, device, count, operation
@@ -732,18 +722,17 @@ class KinematicsEvaluator:
             Spatial batch sampler sharing its parent's recording operands.
         """
         owner = self.owner
-        sampler_type = (
-            DifferentiableGVSKinematics
-            if owner._is_gvs
-            else pcs_recorded.RecordedPCSKinematics
-        )
         if owner._rods:
             samplers = [
-                sampler_type(c.owner.model, c._points, d)
-                for c, d in zip(self._children, owner._recorders, strict=True)
+                owner._recording.kinematics(child.owner.model, child._points, recorder)
+                for child, recorder in zip(
+                    self._children, owner._recorders, strict=True
+                )
             ]
             return RecordedKinematicsBatch(samplers)
-        sampler = sampler_type(owner.model, self._points, owner._recorders[0])
+        sampler = owner._recording.kinematics(
+            owner.model, self._points, owner._recorders[0]
+        )
         return DenseKinematicsBatch([sampler] * owner.batch_size)
 
     def record_from(
@@ -782,7 +771,7 @@ class KinematicsEvaluator:
         Returns:
             Curvature coefficients and yaw offsets, or None for floating bases.
         """
-        return pcs_recorded.planar_angle_map(
+        return planar.planar_angle_map(
             self.owner.model, self._points, self.owner.device
         )
 
@@ -798,7 +787,7 @@ class KinematicsEvaluator:
             Requested pose and Jacobian arrays in model coordinates.
         """
         if self.owner.model.is_planar:
-            poses, jacobians = pcs_recorded.launch_planar_project_samples(
+            poses, jacobians = planar.launch_planar_project_samples(
                 q, self._angles, self.owner.model.global_eps, poses, jacobians
             )
         return self._selected_outputs(poses, jacobians)

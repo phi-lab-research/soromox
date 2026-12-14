@@ -8,13 +8,12 @@ import warp as wp
 from numpy.testing import assert_allclose
 
 from soromox.execution.warp.gvs import (
-    DifferentiableGVSDynamics,
-    DifferentiableGVSKinematics,
     GVSDesignParameters,
     GVSFloatingOperands,
     GVSOperands,
 )
-from soromox.execution.warp.recording.executor import RecordedDynamicsBatch
+from soromox.execution.warp.gvs import recording as gvs_recording
+from soromox.execution.warp.recording.dynamics import RecordedDynamicsBatch
 from soromox.execution.warp.recording.kinematics import RecordedKinematicsBatch
 
 
@@ -81,10 +80,7 @@ def test_dynamics_native_gradients(make_gvs_model, floating, full, native_gvs_de
             sectional_inertia=model.inner_mass_matrices[:, 0]
         )
     device = native_gvs_device
-    operands = (GVSFloatingOperands if floating else GVSOperands).from_model(
-        model, block_dim=1
-    )
-    evaluator = DifferentiableGVSDynamics(operands, device=device, floating=floating)
+    evaluator = gvs_recording.dynamics(model, device)
     rng = np.random.default_rng(42)
     q = rng.uniform(-0.03, 0.03, model.num_coordinates)
     if floating:
@@ -145,9 +141,7 @@ def test_full_inertia_projection_gradients(make_gvs_model, native_gvs_device):
     design = GVSDesignParameters(
         model, device=device, young_modulus=2.5e5, shear_modulus=9e4
     )
-    evaluator = DifferentiableGVSDynamics(
-        GVSFloatingOperands.from_model(model, block_dim=1), device=device, floating=True
-    )
+    evaluator = gvs_recording.dynamics(model, device)
     batch = RecordedDynamicsBatch([evaluator], retain_kinematics=True)
     rng = np.random.default_rng(71)
     q = rng.uniform(-0.1, 0.1, (1, model.num_coordinates))
@@ -206,16 +200,13 @@ def test_recorded_samples(make_gvs_model, floating, strain, rest, native_gvs_dev
         coordinates[:4] /= np.linalg.norm(coordinates[:4])
     q = wp.array(coordinates[None], dtype=wp.float64, device=device, requires_grad=True)
     v = wp.zeros((1, model.num_velocities), dtype=wp.float64, device=device)
-    operands = (GVSFloatingOperands if floating else GVSOperands).from_model(
-        model, block_dim=1
-    )
-    evaluator = DifferentiableGVSDynamics(operands, device=device, floating=floating)
+    evaluator = gvs_recording.dynamics(model, device)
     batch = RecordedDynamicsBatch([evaluator], retain_kinematics=True)
     lengths = np.asarray(model.segment_lengths)
     samples = np.array(
         [lengths.sum(), 0.37 * lengths.sum(), lengths[0], 0.0, 0.81 * lengths.sum()]
     )
-    kinematics = DifferentiableGVSKinematics(model, samples, evaluator)
+    kinematics = gvs_recording.kinematics(model, samples, evaluator)
     parameters = GVSDesignParameters(
         model,
         device=device,
@@ -279,15 +270,10 @@ def test_heterogeneous_recorded_samples(make_gvs_model, shared, native_gvs_devic
             )
         )
         v.append(wp.zeros((1, model.num_velocities), dtype=wp.float64, device=device))
-        operands = (
-            GVSFloatingOperands if model.floating_base else GVSOperands
-        ).from_model(model, block_dim=1)
-        evaluator = DifferentiableGVSDynamics(
-            operands, device=device, floating=model.floating_base
-        )
+        evaluator = gvs_recording.dynamics(model, device)
         evaluators.append(evaluator)
         samples = np.asarray(model.segment_lengths).sum() * np.linspace(0.0, 1.0, i + 2)
-        kinematics.append(DifferentiableGVSKinematics(model, samples, evaluator))
+        kinematics.append(gvs_recording.kinematics(model, samples, evaluator))
         parameters.append(
             parameters[i - 2]
             if shared and i >= 2
@@ -388,9 +374,7 @@ def test_native_strain_dynamics_and_recorded_gradients(
     actual = execute_dynamics_terms(operands, q[None], v[None])
     for a, e in zip(actual, expected, strict=True):
         assert_allclose(a[0], e, rtol=3e-8, atol=3e-9)
-    runner = DifferentiableGVSDynamics(
-        operands, floating=floating, device=native_gvs_device
-    )
+    runner = gvs_recording.dynamics(model, native_gvs_device)
     # A CPU work item computes the full cell, including wide sums of fields.
     if native_gvs_device.is_cpu:
         assert runner.cell_lanes == 1
@@ -506,9 +490,7 @@ def test_recorded_gvs_cuda_graph_updates_state_and_fields(make_gvs_model, strain
     from soromox.execution.warp.common.recorded import RecordedGraph
 
     model = make_gvs_model("jax", strain=strain)
-    runner = DifferentiableGVSDynamics(
-        GVSOperands.from_model(model, block_dim=1), device="cuda:0"
-    )
+    runner = gvs_recording.dynamics(model, "cuda:0")
     q = np.linspace(-0.12, 0.31, model.num_coordinates)[None]
     v = 0.1 * q
     qw, vw = [

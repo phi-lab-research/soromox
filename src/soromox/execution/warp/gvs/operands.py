@@ -10,7 +10,12 @@ import jax.numpy as jnp
 from jax import Array
 
 from soromox.execution.types import GVSStrainOperands
-from soromox.execution.warp.rod.operands import FloatingRodOperands, RodOperands
+from soromox.execution.warp.config import gvs_block_dim
+from soromox.execution.warp.rod.operands import (
+    FloatingRodOperands,
+    RodKinematicsOperands,
+    RodOperands,
+)
 
 
 class GVSOperandSource(Protocol):
@@ -664,6 +669,62 @@ class GVSKinematicsShapes:
         return self.batch_size, self.num_dofs
 
 
+def dynamics_operands(model, device) -> GVSOperands | GVSFloatingOperands:
+    """Choose fixed or augmented GVS dynamics operands.
+
+    Args:
+        model: GVS model.
+        device: Target Warp device.
+
+    Returns:
+        Runtime model operands with a device-specific lane count.
+    """
+    cls = GVSFloatingOperands if model.floating_base else GVSOperands
+    return cls.from_model(
+        model, block_dim=gvs_block_dim(model.num_velocities, gpu=device.is_cuda)
+    )
+
+
+def recorded_dynamics_operands(model, device) -> GVSOperands | GVSFloatingOperands:
+    """Prepare the same GVS geometry and strain fields as the forward sweep.
+
+    Args:
+        model: Fixed or floating GVS model.
+        device: Target Warp device.
+
+    Returns:
+        Spatial dynamics operands with the model's strain parameterization.
+    """
+    return dynamics_operands(model, device)
+
+
+def recorded_kinematics_operands(model) -> RodKinematicsOperands:
+    """Prepare the relative sampling frame and the GVS basis.
+
+    Args:
+        model: Fixed or floating GVS model.
+
+    Returns:
+        Spatial sampling constants for the recorded segment grid.
+    """
+    operands = (
+        GVSFloatingKinematicsOperands.from_model(model, block_dim=1).relative
+        if model.floating_base
+        else GVSKinematicsOperands.from_model(model, block_dim=1)
+    )
+    return RodKinematicsOperands(
+        base_transform=operands.base_transform,
+        integration_points=operands.integration_points,
+        basis_type_index=operands.basis_type_index,
+        basis_active_params=operands.basis_active_params,
+        basis_order_params=operands.basis_order_params,
+        magnus_points=operands.magnus_points,
+        scale_rotational_basis_by_length=operands.scale_rotational_basis_by_length,
+        global_eps=operands.global_eps,
+        tangent_eps=operands.tangent_eps,
+    )
+
+
 __all__ = [
     "GVSFloatingKinematicsOperands",
     "GVSKinematicsOperands",
@@ -673,4 +734,7 @@ __all__ = [
     "GVSFloatingPipelineShapes",
     "GVSOperands",
     "GVSPipelineShapes",
+    "dynamics_operands",
+    "recorded_dynamics_operands",
+    "recorded_kinematics_operands",
 ]

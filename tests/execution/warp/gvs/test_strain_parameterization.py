@@ -192,12 +192,11 @@ def _check_degenerate_and_localized_strain_states(
 ):
     wp = pytest.importorskip("warp")
     from soromox.execution.warp.gvs import (
-        DifferentiableGVSDynamics,
         DifferentiableGVSMaterial,
         GVSKinematicsOperands,
         GVSMaterialOperands,
-        GVSOperands,
     )
+    from soromox.execution.warp.gvs import recording as gvs_recording
     from soromox.execution.warp.gvs.kinematics_executor import execute_kinematics
     from soromox.execution.warp.gvs.strain_parameterization import native_strain_data
     from soromox.systems.gvs._constitutive import material_response
@@ -211,9 +210,7 @@ def _check_degenerate_and_localized_strain_states(
     )(strain_components=("kappa_z",))
     field = SumStrainParameterization(child, child) if overlapping else child
     model = _model(field)
-    runner = DifferentiableGVSDynamics(
-        GVSOperands.from_model(model, block_dim=1), device=native_gvs_device
-    )
+    runner = gvs_recording.dynamics(model, native_gvs_device)
     material = DifferentiableGVSMaterial(
         GVSMaterialOperands.from_model(model), device=native_gvs_device
     )

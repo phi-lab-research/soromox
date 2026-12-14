@@ -29,12 +29,11 @@ from . import (
 from .cell import CellProjection
 from .operands import (
     GVSFloatingKinematicsOperands,
-    GVSFloatingOperands,
     GVSFloatingPipelineShapes,
     GVSKinematicsOperands,
     GVSKinematicsShapes,
-    GVSOperands,
     GVSPipelineShapes,
+    dynamics_operands,
 )
 
 
@@ -84,22 +83,6 @@ def _expand(
     row, col = wp.tid()
     index = mapping[(row // 6) % mapping.shape[0], col]
     active[row, col] = local[row, index] if index >= 0 else wp.float64(0.0)
-
-
-def operands(model, device):
-    """Choose fixed or augmented GVS dynamics operands.
-
-    Args:
-        model: GVS model.
-        device: Target Warp device.
-
-    Returns:
-        Runtime model operands with a device-specific lane count.
-    """
-    cls = GVSFloatingOperands if model.floating_base else GVSOperands
-    return cls.from_model(
-        model, block_dim=gvs_block_dim(model.num_velocities, gpu=device.is_cuda)
-    )
 
 
 class _LocalTerms:
@@ -244,7 +227,7 @@ def dynamics(model, batch_size, device):
         Callable writing the three dynamics terms.
     """
     floating = model.floating_base
-    op = operands(model, device)
+    op = dynamics_operands(model, device)
     local = _LocalTerms(op, batch_size, model.num_internal_dofs, device)
     shapes = (
         GVSFloatingPipelineShapes if floating else GVSPipelineShapes

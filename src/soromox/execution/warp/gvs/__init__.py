@@ -4,10 +4,8 @@ Use the public GVS methods for ordinary model queries. Integrators can
 supply preallocated Warp arrays to the kernels and launch functions here.
 Callers own those buffers and specify the launch order.
 
-For native Warp gradients, call ``DifferentiableGVSDynamics`` and related
-evaluators inside a ``wp.Tape``. They share the forward operators and retain a separate
-history for each call. ``DifferentiableGVSKinematics`` reads the history from
-``RecordedDynamicsBatch`` to sample poses and inertial Jacobians.
+Use ``WarpEvaluator`` to record dynamics and kinematics on a ``wp.Tape``.
+The ``recording`` module prepares individual spatial recorders for direct use.
 """
 
 from __future__ import annotations
@@ -27,8 +25,6 @@ __all__ = [
     "execute_material_response",
     "GVSStrainOperands",
     "native_strain_data",
-    "DifferentiableGVSKinematics",
-    "DifferentiableGVSDynamics",
     "DifferentiableGVSThreadlike",
     "DifferentiableGVSThreadlikeBatch",
     "GVSChainData",
@@ -114,8 +110,6 @@ _PUBLIC_MODULES = {
     "execute_material_response": "material",
     "GVSStrainOperands": "operands",
     "native_strain_data": "strain_parameterization",
-    "DifferentiableGVSKinematics": "recorded.kinematics",
-    "DifferentiableGVSDynamics": "recorded.executor",
     "DifferentiableGVSThreadlike": "recorded.executor",
     "DifferentiableGVSThreadlikeBatch": "recorded.executor",
     "GVSChainData": "chain",

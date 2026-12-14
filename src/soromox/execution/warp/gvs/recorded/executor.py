@@ -1,4 +1,4 @@
-"""Bind GVS dynamics and threadlike actuation for native tape recording."""
+"""Bind GVS threadlike actuation for native tape recording."""
 
 import math
 
@@ -11,30 +11,9 @@ from soromox.execution.warp.common.recorded import (
     recorded_placeholder,
 )
 from soromox.execution.warp.gvs.strain_parameterization import native_strain_data
-from soromox.execution.warp.recording.executor import RecordedDynamics
 
 from .actuation import _KERNELS as _ACTUATION_KERNELS
 from .actuation import _RecordedThreadlikeData
-
-
-class DifferentiableGVSDynamics(RecordedDynamics):
-    """Bind a GVS strain parameterization to the spatial dynamics sweep."""
-
-    def __init__(self, operands, *, device="cpu", floating=False):
-        """Prepare native GVS strain terms and the rod recording schedule.
-
-        Args:
-            operands: Fixed or floating GVS dynamics operands.
-            device: Warp device for the recording.
-            floating: Whether the state includes a spatial floating base.
-
-        Returns:
-            None. Stores the strain terms and recording schedule on this evaluator.
-        """
-        strain = native_strain_data(
-            operands.strain_parameterization, device=device, requires_grad=True
-        )
-        super().__init__(operands, device=device, floating=floating, strain=strain)
 
 
 class DifferentiableGVSThreadlike:

@@ -14,12 +14,10 @@ except ImportError:
 from soromox.execution.warp import WarpEvaluator
 from soromox.execution.warp.common.recorded import RecordedGraph
 from soromox.execution.warp.gvs import (
-    DifferentiableGVSDynamics,
-    DifferentiableGVSKinematics,
     GVSDesignParameters,
-    GVSOperands,
 )
-from soromox.execution.warp.recording.executor import RecordedDynamicsBatch
+from soromox.execution.warp.gvs import recording as gvs_recording
+from soromox.execution.warp.recording.dynamics import RecordedDynamicsBatch
 from soromox.execution.warp.recording.kinematics import RecordedKinematicsBatch
 from soromox.systems import PCSStructure, PlanarPCSStructure
 
@@ -175,12 +173,10 @@ def test_dense_gvs_recording(make_gvs_model, native_warp_device, strain):
     variables = (q, v, design.length, design.density)
     actual = [x.grad.numpy().copy() for x in variables]
     tape.zero()
-    single = DifferentiableGVSDynamics(
-        GVSOperands.from_model(model, block_dim=1), device=device
-    )
+    single = gvs_recording.dynamics(model, device)
     batch = RecordedDynamicsBatch([single] * 2, retain_kinematics=True)
     sampler = RecordedKinematicsBatch(
-        [DifferentiableGVSKinematics(model, points, single)] * 2
+        [gvs_recording.kinematics(model, points, single)] * 2
     )
     rows = [q[:1], q[1:]]
     with wp.Tape() as reference:
@@ -563,3 +559,33 @@ def test_pcs_passive_segment(request, factory):
         (terms.inertia, terms.bias, terms.gravity), reference, strict=True
     ):
         assert_allclose(actual.numpy()[0], expected, rtol=2e-8, atol=2e-9)
+
+
+@pytest.mark.parametrize(
+    "factory", ["make_planar_pcs_model", "make_pcs_model", "make_gvs_model"]
+)
+def test_recording_adapters(request, factory):
+    """Check that each family prepares the same recorders only when requested.
+
+    Args:
+        request: Fixture resolver for the model builder.
+        factory: PlanarPCS, PCS or GVS fixture name.
+
+    Returns:
+        None. Verifies lazy preparation and shared bindings across a dense batch.
+    """
+    from soromox.execution.warp.recording.dynamics import RecordedDynamics
+    from soromox.execution.warp.recording.kinematics import RecordedKinematics
+
+    model = request.getfixturevalue(factory)("jax")
+    evaluator = WarpEvaluator(model, device="cpu", batch_size=2)
+    evaluator.prepare_dynamics_terms()
+    samples = evaluator.prepare_kinematics(material_points=[0.0, float(model.length)])
+    assert "_recorders" not in vars(evaluator)
+    assert "_sampler" not in vars(samples)
+
+    first, second = samples._sampler.evaluators
+    assert type(first) is RecordedKinematics
+    assert first is second
+    assert type(first.dynamics) is RecordedDynamics
+    assert first.dynamics is evaluator._recorders[0] is evaluator._recorders[1]

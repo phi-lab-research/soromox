@@ -22,12 +22,11 @@ from . import (
 )
 from .operands import (
     PCSFloatingKinematicsOperands,
-    PCSFloatingOperands,
     PCSFloatingPipelineShapes,
     PCSKinematicsOperands,
     PCSKinematicsShapes,
-    PCSOperands,
     PCSPipelineShapes,
+    dynamics_operands,
 )
 from .serial_chain import planar_serial_chain, spatial_serial_chain
 
@@ -63,7 +62,7 @@ def dynamics(model, batch_size, device):
         Callable writing inertia, bias and gravity into supplied arrays.
     """
     floating = model.floating_base
-    op = (PCSFloatingOperands if floating else PCSOperands).from_model(model)
+    op = dynamics_operands(model, device)
     shapes = (
         PCSFloatingPipelineShapes if floating else PCSPipelineShapes
     ).from_operands(op, batch_size=batch_size)

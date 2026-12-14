@@ -6,9 +6,15 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import equinox as eqx
+import numpy as np
 from jax import Array
 
 from soromox.execution.config import PCSBackendParams
+from soromox.execution.warp.rod.operands import (
+    FloatingRodOperands,
+    RodKinematicsOperands,
+    RodOperands,
+)
 
 
 class PCSOperandSource(Protocol):
@@ -41,6 +47,7 @@ class PCSOperandSource(Protocol):
     global_eps: float
     tangent_eps: float
     L: Array
+    scale_rotational_basis_by_length: bool
     L_cum: Array
     fixed_base_pose: Array | None
     g0: Array
@@ -648,6 +655,158 @@ class PCSKinematicsShapes:
         return self.batch_size, self.num_dofs
 
 
+def dynamics_operands(model, device) -> PCSOperands | PCSFloatingOperands:
+    """Prepare the native forward dynamics arrays for a PCS model.
+
+    Args:
+        model: Fixed or floating PlanarPCS or PCS model.
+        device: Target Warp device. PCS stores the same arrays on CPU and CUDA.
+
+    Returns:
+        Native PCS operands in the model's coordinates.
+    """
+    return (PCSFloatingOperands if model.floating_base else PCSOperands).from_model(
+        model
+    )
+
+
+def _spatial(values):
+    """Embed planar components in spatial rows two through four.
+
+    Args:
+        values: Planar arrays with final dimension three.
+
+    Returns:
+        Array with zero entries for the omitted spatial components.
+    """
+    return np.pad(values, [(0, 0)] * (values.ndim - 1) + [(2, 1)])
+
+
+def _cell_endpoints(model):
+    """Normalize quadrature and tip distances in each segment.
+
+    Args:
+        model: PCS model with segment lengths and quadrature nodes.
+
+    Returns:
+        Normalized quadrature and tip positions, one row per segment.
+    """
+    return np.asarray(model.dynamics_local_points) / np.asarray(model.L)[:, None]
+
+
+def recorded_dynamics_operands(model, device) -> RodOperands | FloatingRodOperands:
+    """Build the shared spatial recording operands from the PCS quadrature grid.
+
+    Args:
+        model: Planar or spatial PCS model with a fixed or floating base.
+        device: Target Warp device. The constant strain grid is device independent.
+
+    Returns:
+        Spatial rod operands with one constant basis per active strain.
+    """
+    count, dofs = model.num_segments, model.num_internal_dofs
+    lengths = np.asarray(model.L)
+    points = _cell_endpoints(model)
+    cells = points.shape[1]
+    indices = np.asarray(model.active_strain_indices)
+    scales = np.asarray(model.active_strain_scales)
+    reference = np.asarray(model.xi_ref).reshape(count, -1)
+    masses = np.asarray(model.weighted_inertias)
+    gravity = np.asarray(model.g if model.floating_base else model.gravity_base)
+    if model.is_planar:
+        reference, gravity = _spatial(reference), _spatial(gravity)
+        if masses.shape[-1] == 3:
+            masses = _spatial(masses)
+        else:
+            full = masses.reshape(count, -1, 3, 3)
+            masses = np.pad(full, ((0, 0), (0, 0), (2, 1), (2, 1))).reshape(
+                count, -1, 36
+            )
+
+    # Pack active rows in spatial order, including segments without coordinates.
+    active = indices >= 0
+    width = max(1, int(active.sum(axis=1).max()))
+    mapping = np.full((count, width), -1, dtype=np.int32)
+    inverse = np.full((count, dofs), -1, dtype=np.int32)
+    rows = np.full_like(mapping, -1)
+    basis = np.zeros((count, width))
+    segment, component = np.nonzero(active)
+    local = (np.cumsum(active, axis=1) - 1)[active]
+    mapping[segment, local] = indices[active]
+    inverse[segment, indices[active]] = local
+    rows[segment, local] = component + (2 if model.is_planar else 0)
+    basis[segment, local] = scales[active]
+    values = np.repeat(basis[:, None, :], cells, axis=1)
+    strains = np.repeat(reference[:, None, :], cells, axis=1)
+    common = {
+        "num_segments": count,
+        "num_cells": cells,
+        "max_dof": width,
+        "block_dim": 1,
+        "segment_lengths": lengths,
+        "cell_widths": np.diff(points, axis=1, prepend=0.0),
+        "joint_local_to_global": np.full_like(mapping, -1),
+        "joint_global_to_local": np.full_like(inverse, -1),
+        "link_local_to_global": mapping,
+        "link_global_to_local": inverse,
+        "active_dofs_per_segment": model.active_dof_ends,
+        "joint_basis": np.zeros((count, 6, width)),
+        "joint_reference": np.zeros((count, 6)),
+        "link_basis_rows": rows,
+        "link_basis_z1_values": values,
+        "link_basis_z2_values": values,
+        "link_reference_z1": strains,
+        "link_reference_z2": strains,
+        "weighted_inertias": masses,
+    }
+    if model.floating_base:
+        return FloatingRodOperands(
+            **common,
+            num_internal_dofs=dofs,
+            num_velocities=dofs + 6,
+            gravity_world=gravity,
+        )
+    return RodOperands(**common, num_dofs=dofs, gravity_base=gravity)
+
+
+def recorded_kinematics_operands(model) -> RodKinematicsOperands:
+    """Represent the PCS basis as constant strain between retained nodes.
+
+    Args:
+        model: Fixed or floating PlanarPCS or PCS model.
+
+    Returns:
+        Spatial sampling constants with an order zero basis per active strain.
+    """
+    from ..rod.basis import BASIS_FAMILY_LEGENDRE
+
+    base = np.eye(4)
+    if not model.floating_base:
+        if model.is_planar:
+            angle, x, y = np.asarray(model.fixed_base_pose)
+            c, s = np.cos(angle), np.sin(angle)
+            base[:2, :2] = [[c, -s], [s, c]]
+            base[:2, 3] = (x, y)
+        else:
+            base = np.asarray(model.g0)
+    active = np.asarray(model.active_strain_indices) >= 0
+    if model.is_planar:
+        active = _spatial(active)
+    grid = _cell_endpoints(model)
+    return RodKinematicsOperands(
+        base_transform=base,
+        integration_points=np.pad(grid, ((0, 0), (1, 0))),
+        basis_type_index=np.full(model.num_segments, BASIS_FAMILY_LEGENDRE),
+        basis_active_params=active,
+        basis_order_params=np.zeros_like(active),
+        # Both Magnus samples see exactly the same constant strain.
+        magnus_points=(0.5, 0.5),
+        scale_rotational_basis_by_length=model.scale_rotational_basis_by_length,
+        global_eps=model.global_eps,
+        tangent_eps=model.tangent_eps,
+    )
+
+
 __all__ = [
     "PCSFloatingKinematicsOperands",
     "PCSKinematicsOperands",
@@ -657,4 +816,7 @@ __all__ = [
     "PCSFloatingPipelineShapes",
     "PCSOperands",
     "PCSPipelineShapes",
+    "dynamics_operands",
+    "recorded_dynamics_operands",
+    "recorded_kinematics_operands",
 ]
