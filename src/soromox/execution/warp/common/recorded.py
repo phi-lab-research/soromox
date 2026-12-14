@@ -5,6 +5,7 @@ with the Tape keeps the arrays alive and lets the Tape clear their gradients.
 """
 
 import math
+from concurrent.futures import wait
 from functools import cache
 from typing import NamedTuple
 
@@ -1294,7 +1295,7 @@ class RecordedSeeds:
 
 
 class RecordedGraph:
-    """Replay a fixed native Tape's forward and backward kernels as one CUDA graph.
+    """Replay a native Tape with bound CPU commands or a captured CUDA graph.
 
     Construct after recording, outside a Tape/capture. Input and cotangent arrays
     may be updated in place between launches; shapes, addresses, scalar kernel
@@ -1307,11 +1308,11 @@ class RecordedGraph:
     """
 
     def __init__(self, tape, *, loss=None, grads=None, zero=()):
-        """Warm native adjoints and capture a reusable value-and-gradient execution.
+        """Warm native adjoints and prepare reusable forward and reverse launches.
 
         Args:
             tape (wp.Tape): Completed, nonempty recording containing only kernel
-                launches on one CUDA device. Its inputs must still match recording.
+                launches on one device. Its inputs must still match recording.
             loss (wp.array | None): Recorded scalar loss whose seed is one.
             grads (dict[wp.array, wp.array] | None): Recorded outputs and persistent
                 cotangent arrays. Supply these or loss, but not both.
@@ -1326,7 +1327,7 @@ class RecordedGraph:
             ValueError: If objectives are missing/ambiguous, recording is empty,
                 devices differ, or construction occurs inside a Tape or capture.
             NotImplementedError: If the recording contains callbacks, copies recorded
-                only for backward, or non-CUDA launches.
+                only for backward, or unsupported kernel operations.
         """
         if wp._src.context.runtime.tape is not None:
             raise ValueError("Compile recorded graphs outside an active Tape")
@@ -1341,12 +1342,10 @@ class RecordedGraph:
                 "Recorded graphs require kernel-only Tapes; callbacks/copies cannot be replayed"
             )
         self.device = wp.get_device(tape.launches[0][5])
-        if not self.device.is_cuda:
-            raise NotImplementedError("Recorded graph replay requires CUDA")
-        if self.device.is_capturing:
+        if self.device.is_cuda and self.device.is_capturing:
             raise ValueError("Compile recorded graphs outside CUDA capture")
         if any(wp.get_device(launch[5]) != self.device for launch in tape.launches):
-            raise ValueError("Recorded graph kernels must share one CUDA device")
+            raise ValueError("Recorded graph kernels must share one device")
         self.zero_arrays = tuple(zero)
         if any(value.device != self.device for value in self.zero_arrays):
             raise ValueError(
@@ -1355,6 +1354,17 @@ class RecordedGraph:
         self.tape = tape
         self.loss = loss
         self.grads = dict(grads) if grads is not None else None
+        for output, seed in (self.grads or {}).items():
+            if (
+                output.grad is None
+                or output.device != self.device
+                or seed.device != self.device
+                or seed.dtype != output.dtype
+                or seed.shape != output.shape
+            ):
+                raise ValueError(
+                    "Provide matching output gradients and seeds on the graph device"
+                )
         # Own a snapshot independently of Tape.reset(), which clears its launch list.
         self.launches = tuple(
             (kernel, dim, max_blocks, tuple(inputs), tuple(outputs), device, block_dim)
@@ -1368,6 +1378,17 @@ class RecordedGraph:
         tape.zero()
         self._backward()
         tape.zero()
+        if self.device.is_cpu:
+            self.forward = tuple(
+                self._command(launch, False) for launch in self.launches
+            )
+            self.reverse = tuple(
+                self._command(launch, True) for launch in reversed(self.launches)
+            )
+            # A caller can clear or reuse the original Tape after preparation.
+            self._reset = wp.Tape()
+            self._reset.gradients.update(tape.gradients)
+            return
         with wp.ScopedCapture(device=self.device, force_module_load=False) as capture:
             tape.zero()
             for value in self.zero_arrays:
@@ -1393,6 +1414,32 @@ class RecordedGraph:
             self._backward()
         self.graph = capture.graph
 
+    def _command(self, launch, adjoint):
+        """Bind one CPU kernel to the retained primal and gradient buffers.
+
+        Args:
+            launch: Kernel, dimensions, block limit, inputs, outputs, device and block size.
+            adjoint: Whether to bind the native reverse kernel.
+
+        Returns:
+            Warp launch command with fixed addresses and scalar arguments.
+        """
+        kernel, dim, blocks, inputs, outputs, device, width = launch
+        return wp.launch(
+            kernel,
+            dim,
+            inputs=inputs,
+            outputs=outputs,
+            device=device,
+            max_blocks=blocks,
+            block_dim=width,
+            adjoint=adjoint,
+            adj_inputs=[self.tape.get_adjoint(x) for x in inputs] if adjoint else [],
+            adj_outputs=[self.tape.get_adjoint(x) for x in outputs] if adjoint else [],
+            record_cmd=True,
+            record_tape=False,
+        )
+
     def _backward(self):
         """Assign the captured objective and run native adjoints.
 
@@ -1408,8 +1455,7 @@ class RecordedGraph:
         """Recompute outputs and native gradients using the current input values.
 
         Returns:
-            result (None): Enqueues graph execution on the device's current stream;
-                synchronize before reading results from another stream or the host.
+            None. CPU execution is synchronous. CUDA work runs on the current stream.
 
         Raises:
             ValueError: If called inside an active Tape; differentiating graph replay
@@ -1417,4 +1463,70 @@ class RecordedGraph:
         """
         if wp._src.context.runtime.tape is not None:
             raise ValueError("Launch recorded graphs outside an active Tape")
-        wp.capture_launch(self.graph)
+        if self.device.is_cuda:
+            wp.capture_launch(self.graph)
+            return
+        self._reset.zero()
+        for value in self.zero_arrays:
+            value.zero_()
+        for command in self.forward:
+            command.launch()
+        if self.loss is not None:
+            self.loss.grad.fill_(1.0)
+        else:
+            for output, seed in self.grads.items():
+                output.grad.assign(seed)
+        for command in self.reverse:
+            command.launch()
+
+
+class RecordedCPUGroup:
+    """Run independent rod batches on a caller-owned thread pool.
+
+    Prepare a separate evaluator, Tape and graph per partition. All writable
+    storage, including arrays hidden in descriptors, must be disjoint across
+    partitions. Immutable model data may be shared. Read results from each
+    graph's bound output and gradient buffers after launch returns.
+    """
+
+    def __init__(self, graphs, *, executor):
+        """Check the partitions once before repeated parallel evaluation.
+
+        Args:
+            graphs: Prepared CPU graphs with independent storage.
+            executor: Persistent concurrent.futures.ThreadPoolExecutor.
+
+        Returns:
+            None. Retains the graphs and borrows the executor.
+        """
+        self.graphs = tuple(graphs)
+        self.executor = executor
+        if not self.graphs or any(not graph.device.is_cpu for graph in self.graphs):
+            raise ValueError("Provide one or more CPU graphs")
+        seen = set()
+        for graph in self.graphs:
+            buffers = {a.ptr for a in graph.zero_arrays}
+            for grad in graph._reset.gradients.values():
+                if isinstance(grad, RecordedGradientGroup):
+                    buffers.update(g.ptr for g in grad.gradients if g.size)
+                elif isinstance(grad, wp.array) and grad.size:
+                    buffers.add(grad.ptr)
+            if buffers & seen:
+                raise ValueError(
+                    "CPU partitions require independent gradients and workspaces"
+                )
+            seen.update(buffers)
+
+    def launch(self):
+        """Recompute all partitions and wait for completion before propagating errors.
+
+        Returns:
+            None. Each partition updates its own outputs and gradients in place.
+        """
+        if len(self.graphs) == 1:
+            self.graphs[0].launch()
+            return
+        futures = [self.executor.submit(graph.launch) for graph in self.graphs]
+        wait(futures)
+        for future in futures:
+            future.result()

@@ -12,6 +12,7 @@ except ImportError:
     pytest.skip("Warp is required for native evaluator tests", allow_module_level=True)
 
 from soromox.execution.warp import WarpEvaluator
+from soromox.execution.warp.common.recorded import RecordedGraph
 
 
 @pytest.mark.parametrize(
@@ -63,12 +64,11 @@ def test_recorded_state(request, factory, floating, native_warp_device):
         samples = kin.record_from(terms)
     outputs = (terms.inertia, terms.bias, terms.gravity, *samples)
     seeds = tuple(rng.normal(size=x.shape) for x in outputs)
-    tape.backward(
-        grads={
-            x: wp.array(seed, dtype=wp.float64, device=device)
-            for x, seed in zip(outputs, seeds, strict=True)
-        }
-    )
+    cotangents = {
+        x: wp.array(seed, dtype=wp.float64, device=device)
+        for x, seed in zip(outputs, seeds, strict=True)
+    }
+    tape.backward(grads=cotangents)
 
     def values(qi, vi):
         """Evaluate the JAX reference at a single state.
@@ -106,3 +106,11 @@ def test_recorded_state(request, factory, floating, native_warp_device):
         assert_allclose(actual.numpy(), want, rtol=2e-8, atol=2e-9)
     for x, want in zip(inputs, grads, strict=True):
         assert_allclose(x.grad.numpy(), want, rtol=2e-8, atol=2e-9)
+
+    graph = RecordedGraph(tape, grads=cotangents)
+    for sign in (1.0, -1.0):
+        for seed, cotangent in zip(seeds, cotangents.values(), strict=True):
+            cotangent.assign(sign * seed)
+        graph.launch()
+        for x, want in zip(inputs, grads, strict=True):
+            assert_allclose(x.grad.numpy(), sign * want, rtol=2e-8, atol=2e-9)

@@ -2,6 +2,7 @@
 
 import gc
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -9,6 +10,7 @@ import warp as wp
 
 from soromox.execution.warp.common.recorded import (
     RecordedArena,
+    RecordedCPUGroup,
     RecordedGraph,
     RecordedLayout,
     RecordedSeeds,
@@ -229,11 +231,9 @@ def test_recorded_graph_updates_inputs_and_cotangents(native_warp_device):
 
     Returns:
         result (None): Checks output/gradient freshness, alias lifetime and graph reset
-            behavior on CUDA; skips when only CPU execution was requested.
+            behavior on both devices.
     """
     device = native_warp_device
-    if not device.is_cuda:
-        pytest.skip("Recorded CUDA graph replay")
     x = wp.array([2.0, 3.0], dtype=wp.float64, device=device, requires_grad=True)
     scale = wp.array([3.0], dtype=wp.float64, device=device, requires_grad=True)
     arena = RecordedArena(2, device=device)
@@ -310,11 +310,9 @@ def test_recorded_graph_initializes_accumulated_loss(native_warp_device):
         native_warp_device: Warp device selected by the CPU or CUDA fixture.
 
     Returns:
-        result (None): Checks scalar loss and input gradients after repeated CUDA replay.
+        result (None): Checks scalar loss and input gradients after repeated replay.
     """
     device = native_warp_device
-    if not device.is_cuda:
-        pytest.skip("Recorded CUDA graph replay")
     x = wp.array([2.0, 3.0], dtype=wp.float64, device=device, requires_grad=True)
     loss = wp.zeros(1, dtype=wp.float64, device=device, requires_grad=True)
     with wp.Tape() as tape:
@@ -909,3 +907,32 @@ def test_seed_fallback_preserves_warp_assignment_order(case, native_warp_device)
         np.testing.assert_array_equal(output.grad.numpy(), gradient)
     if case == "missing":
         assert outputs[0].grad is seeds[0]
+
+
+def test_parallel_recordings():
+    """Exercise independent adjoints and reject duplicate worker storage.
+
+    Returns:
+        None. Verifies fresh gradients after each synchronous group launch.
+    """
+    runs = []
+    for i in range(3):
+        x = wp.full(2, float(i + 1), dtype=wp.float64, device="cpu", requires_grad=True)
+        loss = wp.zeros(1, dtype=wp.float64, device="cpu", requires_grad=True)
+        with wp.Tape() as tape:
+            wp.launch(_squared_loss, 2, inputs=[x], outputs=[loss], device="cpu")
+        runs.append((x, RecordedGraph(tape, loss=loss, zero=[loss])))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        graphs = [graph for _, graph in runs]
+        with pytest.raises(ValueError, match="independent"):
+            RecordedCPUGroup([graphs[0], graphs[0]], executor=pool)
+        group = RecordedCPUGroup(graphs, executor=pool)
+        for offset in (0.0, -2.5):
+            for i, (x, _) in enumerate(runs):
+                x.fill_(i + offset)
+            group.launch()
+            for x, graph in runs:
+                np.testing.assert_array_equal(x.grad.numpy(), 2 * x.numpy())
+                np.testing.assert_array_equal(
+                    graph.loss.numpy(), [np.sum(x.numpy() ** 2)]
+                )
