@@ -5,10 +5,22 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from soromox.execution import warp
+try:
+    import warp as wp
+except ImportError:
+    pytest.skip("Warp is required for native evaluator tests", allow_module_level=True)
 
-wp = pytest.importorskip("warp")
-WarpEvaluator = warp.WarpEvaluator
+from soromox.execution.warp import WarpEvaluator
+from soromox.execution.warp.common.recorded import RecordedGraph
+from soromox.execution.warp.gvs import (
+    DifferentiableGVSDynamics,
+    DifferentiableGVSDynamicsBatch,
+    DifferentiableGVSKinematics,
+    DifferentiableGVSKinematicsBatch,
+    GVSDesignParameters,
+    GVSOperands,
+)
+from soromox.systems import PCSStructure, PlanarPCSStructure
 
 
 @pytest.mark.parametrize(
@@ -114,15 +126,6 @@ def test_dense_gvs_recording(make_gvs_model, native_warp_device, strain):
     Returns:
         None. Compares forward results and every input adjoint.
     """
-    from soromox.execution.warp.gvs import (
-        DifferentiableGVSDynamics,
-        DifferentiableGVSDynamicsBatch,
-        DifferentiableGVSKinematics,
-        DifferentiableGVSKinematicsBatch,
-        GVSDesignParameters,
-        GVSOperands,
-    )
-
     device = native_warp_device
     model = make_gvs_model("jax", strain=strain)
     rod = WarpEvaluator(model, device=device, batch_size=2)
@@ -190,20 +193,31 @@ def test_dense_gvs_recording(make_gvs_model, native_warp_device, strain):
 
 
 @pytest.mark.parametrize("mode", ["pose", "jacobian", "both"])
-def test_group_forward(make_gvs_model, native_warp_device, mode):
+@pytest.mark.parametrize("strain", ["linear", "nonlinear", "mixed"])
+def test_group_forward(make_gvs_model, native_warp_device, mode, strain):
     """Compare mixed rods with dense launches before and after rebinding.
 
     Args:
         make_gvs_model: Rod factory with active joints.
         native_warp_device: CPU or CUDA device.
         mode: Requested kinematics outputs.
+        strain: Fixed, configuration-dependent or mixed strain parameterizations.
 
     Returns:
         None. Checks dynamics, samples, validation and captured buffer lifetimes.
     """
     device = native_warp_device
-    fixed = make_gvs_model("jax")
-    models = (fixed, make_gvs_model("jax", floating_base=True), fixed)
+    if strain == "linear":
+        fixed = make_gvs_model("jax")
+        models = (fixed, make_gvs_model("jax", floating_base=True), fixed)
+    else:
+        models = (
+            make_gvs_model("jax", strain="mixed"),
+            make_gvs_model("jax", strain="sigmoid", floating_base=True),
+            make_gvs_model("jax", strain="gaussian", num_segments=1),
+        )
+        if strain == "mixed":
+            models += (make_gvs_model("jax"),)
     group = WarpEvaluator.from_models(models, device=device)
     dynamics = group.prepare_dynamics_terms()
     kin = group.prepare_kinematics(num_samples=2, outputs=mode)
@@ -221,16 +235,21 @@ def test_group_forward(make_gvs_model, native_warp_device, mode):
                 device=device,
             )
         )
-        s.append(wp.array([[0.03, 0.17]], dtype=wp.float64, device=device))
+        s.append(
+            wp.array(
+                [[0.03, 0.8 * float(model.length)]], dtype=wp.float64, device=device
+            )
+        )
     terms = dynamics.allocate_outputs()
     samples = kin.allocate_outputs()
     with pytest.raises(ValueError):
         dynamics.launch(q[:-1], v, terms)
     with pytest.raises(ValueError, match="FP64"):
-        kin.launch(q, samples, s=[*s[:2], v[-1]])
+        kin.launch(q, samples, s=[*s[:-1], v[-1]])
 
     dynamics.launch(q, v, terms)
     kin.launch(q, samples, s=s)
+    assert dynamics._group is not None and kin._group is not None
     if device.is_cuda:
         with wp.ScopedCapture(device=device) as cap:
             dynamics.launch(q, v, terms)
@@ -247,7 +266,12 @@ def test_group_forward(make_gvs_model, native_warp_device, mode):
         for value in samples[0]:
             if value is not None:
                 value.zero_()
+        q[0].fill_(-0.04)
         wp.capture_launch(cap.graph)
+    else:
+        q[0].fill_(-0.04)
+        dynamics.launch(q, v, terms)
+        kin.launch(q, samples, s=s)
 
     for i, model in enumerate(models):
         single = WarpEvaluator(model, device=device)
@@ -338,8 +362,6 @@ def test_single_gvs_graph(make_gvs_model, native_warp_device):
     Returns:
         None. Checks recording lifetime, sample gradients and graph replay.
     """
-    from soromox.execution.warp.common.recorded import RecordedGraph
-
     device = native_warp_device
     model = make_gvs_model("jax")
     rod = WarpEvaluator(model, device=device)
@@ -453,8 +475,6 @@ def test_pcs_passive_segment(request, factory):
     Returns:
         None. Checks the generalized dynamics of a passive final segment.
     """
-    from soromox.systems import PCSStructure, PlanarPCSStructure
-
     original = request.getfixturevalue(factory)("jax")
     structure = PlanarPCSStructure if original.is_planar else PCSStructure
     d = 3 if original.is_planar else 6

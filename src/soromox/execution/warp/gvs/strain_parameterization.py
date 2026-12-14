@@ -446,6 +446,37 @@ def strain_column(
     return result
 
 
+def sample_strain_data(strain, mapping):
+    """Read strain coordinates directly from a rod's internal configuration.
+
+    Cells use padded segment rows. Material samples share the same strain
+    coefficients but need the mapping past preceding joints and segments.
+
+    Args:
+        strain: Cell strain descriptor, or None for a fixed basis.
+        mapping: Segment-local to internal coordinate indices.
+
+    Returns:
+        A separate sampling descriptor sharing the cell coefficient arrays.
+    """
+    result = GVSStrainData()
+    if strain is None:
+        return result
+    for name, field in GVSStrainData.vars.items():
+        if name in ("mapping", "global_coordinates"):
+            continue
+        value = getattr(strain, name)
+        if value is None:
+            # Recorded layouts need array views even for inactive fields.
+            value = wp.empty(
+                (0,) * field.type.ndim, dtype=field.type.dtype, device=mapping.device
+            )
+        setattr(result, name, value)
+    result.mapping = mapping
+    result.global_coordinates = 1
+    return result
+
+
 def native_strain_data(operands, *, device, requires_grad=False):
     """Copy host descriptors once; evaluation subsequently uses native arrays only.
 

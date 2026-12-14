@@ -28,7 +28,7 @@ from ..kinematics import (
     segment_start_at,
 )
 from ..operands import GVSFloatingKinematicsOperands, GVSKinematicsOperands
-from ..strain_parameterization import GVSStrainData
+from ..strain_parameterization import sample_strain_data
 
 __all__ = ["DifferentiableGVSKinematics", "DifferentiableGVSKinematicsBatch"]
 
@@ -72,16 +72,9 @@ class DifferentiableGVSKinematics:
         )
         self.num_samples = len(samples)
         self.constants = dict(dynamics.arrays)
-        self.sample_strain = GVSStrainData()
-        for name, field in GVSStrainData.vars.items():
-            value = getattr(dynamics.strain, name)
-            if value is None:
-                value = wp.empty(
-                    (0,) * field.type.ndim, dtype=field.type.dtype, device=self.device
-                )
-            setattr(self.sample_strain, name, value)
-        self.sample_strain.mapping = self.constants["link_local_to_global"]
-        self.sample_strain.global_coordinates = 1
+        self.sample_strain = sample_strain_data(
+            dynamics.strain, self.constants["link_local_to_global"]
+        )
         for name in (
             "base_transform",
             "integration_points",

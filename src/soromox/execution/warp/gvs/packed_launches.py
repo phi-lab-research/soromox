@@ -1,4 +1,4 @@
-"""Batched Warp launches for fixed-basis GVS rods of different sizes."""
+"""Batched Warp launches for GVS rods of different sizes."""
 
 import numpy as np
 import warp as wp
@@ -6,6 +6,7 @@ import warp as wp
 from ..common import floating_kinematics as floating
 from ..common import joints, joints_cooperative
 from ..common.buffers import array, chain_workspace, named_workspace
+from ..common.packed_launches import PackedLaunches, descriptor
 from . import cell, kinematics, packed
 from .operands import (
     GVSFloatingKinematicsOperands,
@@ -15,7 +16,66 @@ from .operands import (
     GVSPipelineShapes,
 )
 from .prepared_launches import _LocalTerms, operands
-from .strain_parameterization import native_strain_data
+from .strain_parameterization import sample_strain_data
+
+
+@wp.struct
+class _ParameterizedCells:
+    """Cell inputs and strain derivatives shared by a rod's tangent columns."""
+
+    data: cell.GVSCellTermsData
+    projection: wp.array[cell.CellProjection]
+    derivatives: wp.array3d[wp.float64]
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def _evaluate_cells(rods: wp.array[_ParameterizedCells], work: wp.array[wp.vec3i]):
+    """Evaluate each CPU cell once for all tangent columns.
+
+    Args:
+        rods: Per-rod cell operands and workspace.
+        work: Rod, cell and unused index triples.
+
+    Returns:
+        None. Writes cell motion, adjoints and tangents.
+    """
+    item = work[wp.tid()]
+    rod = rods[item[0]]
+    cell.evaluate_parameterized_cell(item[1], rod.data, rod.derivatives)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def _prepare_cells(rods: wp.array[_ParameterizedCells], work: wp.array[wp.vec3i]):
+    """Cache one strain evaluation per cell for the CUDA projection.
+
+    Args:
+        rods: Per-rod cell operands and workspace.
+        work: Rod, cell and unused index triples.
+
+    Returns:
+        None. Writes cell motion, projections and strain derivatives.
+    """
+    item = work[wp.tid()]
+    rod = rods[item[0]]
+    cell.prepare_parameterized_cell(item[1], rod.data, rod.projection, rod.derivatives)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def _project_columns(rods: wp.array[_ParameterizedCells], work: wp.array[wp.vec3i]):
+    """Project cached strain derivatives across CUDA lanes.
+
+    Args:
+        rods: Per-rod cell operands and workspace.
+        work: Rod, cell and local column triples.
+
+    Returns:
+        None. Writes adjoints and tangent columns.
+    """
+    item = work[wp.tid()]
+    rod = rods[item[0]]
+    cell.project_parameterized_column(
+        item[1], item[2], rod.data, rod.projection, rod.derivatives
+    )
 
 
 @wp.struct
@@ -69,44 +129,27 @@ def _expand(data: wp.array[_LocalData], work: wp.array[wp.vec3i]):
     d.active[row, col] = d.tangent[row, index] if index >= 0 else wp.float64(0.0)
 
 
-def _descriptor(dtype, **fields):
-    """Bind a kernel descriptor by field name.
-
-    Args:
-        dtype: Warp struct type for one rod.
-        **fields: Arrays and nested descriptors for this stage.
-
-    Returns:
-        Populated Warp struct retaining its array views.
-    """
-    result = dtype()
-    for name in dtype.vars:
-        setattr(result, name, fields[name])
-    return result
-
-
-class PackedLaunches:
+class PackedGVSLaunches(PackedLaunches):
     """Prepare a single sequence of kernel commands for a group of GVS rods."""
 
     def __init__(self, models, device, operation=None):
         """Build local operators and work maps shared by all forward launches.
 
         Args:
-            models: Fixed-basis models in input order.
+            models: GVS models in input order.
             device: Device on which to prepare the group.
             operation: Kinematics selection, or None for dynamics.
 
         Returns:
             None. Each rod owns scratch storage for its actual dimensions.
         """
-        self.device = device
+        super().__init__(device)
         self.models = models
         self.operation = operation
         self.block = 64 if device.is_cuda else 1
         self.local = []
         self.ops = []
         self.zero = []
-        self.strain = native_strain_data(None, device=device)
         for model in models:
             if operation is None:
                 op = operands(model, device)
@@ -125,55 +168,6 @@ class PackedLaunches:
                 )
             self.ops.append(op)
             self.local.append(_LocalTerms(op, 1, model.num_internal_dofs, device))
-        self.binding = None
-        self.captured = []
-        self.commands = []
-        self.storage = []
-
-    def _table(self, rows, dtype):
-        """Upload a table and retain all referenced owners.
-
-        Args:
-            rows: Per-rod descriptors or integer work items.
-            dtype: Element type of the device table.
-
-        Returns:
-            Contiguous array for a prepared launch command.
-        """
-        table = wp.array(rows, dtype=dtype, device=self.device)
-        self.storage.extend((rows, table))
-        return table
-
-    def _stage(self, kernel, descriptors, work, *, lanes=1, block=None, extra=()):
-        """Record a kernel invocation without executing it.
-
-        Args:
-            kernel: Packed Warp kernel.
-            descriptors: Device table of per-rod operands.
-            work: Rod and local index triples.
-            lanes: Threads per work item, or None for a tiled launch.
-            block: CUDA block size for tiled or cooperative kernels.
-            extra: Additional arrays such as root variants.
-
-        Returns:
-            None. Appends a reusable command for nonempty work.
-        """
-        if not work:
-            return
-        items = self._table(work, wp.vec3i)
-        dim = (
-            len(work) if lanes == 1 else (len(work), block if lanes is None else lanes)
-        )
-        self.commands.append(
-            wp.launch(
-                kernel,
-                dim=dim,
-                inputs=[descriptors, items, *extra],
-                block_dim=block or (256 if self.device.is_cuda else 1),
-                device=self.device,
-                record_cmd=True,
-            )
-        )
 
     def _bind_local(self, q, qd):
         """Prepare the joint, tangent and cell stages for the whole group.
@@ -185,12 +179,11 @@ class PackedLaunches:
         Returns:
             None. Binds the local stages to the supplied arrays.
         """
-        states, joints_data, cells = [], [], []
-        gather, links = [], []
+        states, joints_data, gather = [], [], []
         fixed, active = [], []
         for i, (op, local) in enumerate(zip(self.ops, self.local, strict=True)):
             states.append(
-                _descriptor(
+                descriptor(
                     _LocalData,
                     q=q[i],
                     qd=qd[i],
@@ -203,22 +196,12 @@ class PackedLaunches:
                 )
             )
             joints_data.append(
-                _descriptor(
+                descriptor(
                     joints.JointTermsData,
                     q=q[i],
                     qd=qd[i],
                     **local.joint_inputs,
                     **local.joint_outputs,
-                )
-            )
-            cells.append(
-                _descriptor(
-                    cell.GVSCellTermsData,
-                    strain=self.strain,
-                    q_link=local.q,
-                    qd_link=local.qd,
-                    **local.cell_inputs,
-                    **local.cell_outputs,
                 )
             )
             gather.extend(
@@ -227,7 +210,6 @@ class PackedLaunches:
             moving = np.any(np.asarray(op.joint_local_to_global) >= 0, axis=1)
             for j, enabled in enumerate(moving):
                 (active if enabled else fixed).append((i, j, 0))
-            links.extend((i, j, 0) for j in range(op.num_segments * op.num_cells))
         state = self._table(states, _LocalData)
         joint_table = self._table(joints_data, joints.JointTermsData)
         # A fixed joint's transform and zero tangent are independent of q and qd.
@@ -256,6 +238,55 @@ class PackedLaunches:
                 self.launch()
                 self.commands.clear()
         self._stage(_gather, state, gather)
+        self._bind_cells()
+
+    def _bind_cells(self):
+        """Group cells by the operators needed for their strain fields.
+
+        Returns:
+            None. Adds a fixed number of commands independent of rod count.
+        """
+        cells, links = [], []
+        parameterized, cell_work, column_work = [], [], []
+        for op, local in zip(self.ops, self.local, strict=True):
+            data = cell.GVSCellTermsData()
+            data.q_link, data.qd_link = local.q, local.qd
+            for name, value in local.cell_outputs.items():
+                setattr(data, name, value)
+            size = op.num_segments * op.num_cells
+            if local.strain is None:
+                for name, value in local.cell_inputs.items():
+                    setattr(data, name, value)
+                index = len(cells)
+                links.extend((index, j, 0) for j in range(size))
+                cells.append(data)
+            else:
+                data.strain = local.strain
+                data.reference_z1, data.reference_z2, data.segment_lengths = (
+                    local.geometry
+                )
+                data.cell_widths = local.widths
+                index = len(parameterized)
+                row = _ParameterizedCells()
+                row.data, row.derivatives = data, local.derivatives
+                if self.device.is_cuda:
+                    row.projection = local.projection
+                    column_work.extend(
+                        (index, j, k)
+                        for j in range(size)
+                        for k in range(max(6, op.max_dof))
+                    )
+                parameterized.append(row)
+                cell_work.extend((index, j, 0) for j in range(size))
+        if parameterized:
+            table = self._table(parameterized, _ParameterizedCells)
+            if self.device.is_cuda:
+                self._stage(_prepare_cells, table, cell_work, block=32)
+                self._stage(_project_columns, table, column_work, block=32)
+            else:
+                self._stage(_evaluate_cells, table, cell_work)
+        if not cells:
+            return
         cell_table = self._table(cells, cell.GVSCellTermsData)
         if self.device.is_cuda:
             self._stage(
@@ -295,7 +326,7 @@ class PackedLaunches:
             )
             weights = op.weighted_inertias
             worlds.append(
-                _descriptor(
+                descriptor(
                     packed.GVSMixedChainData,
                     joint_adjoint=local.joint_adjoint,
                     joint_adjoint_dot=local.joint_outputs["adjoint_dot"],
@@ -384,7 +415,7 @@ class PackedLaunches:
                 self.device,
             )
             nodes.append(
-                _descriptor(
+                descriptor(
                     node_type,
                     joint_adjoint=local.joint_adjoint,
                     cell_adjoint=local.cell_adjoint,
@@ -405,7 +436,7 @@ class PackedLaunches:
                 base = x[:, :7]
                 index = len(poses)
                 poses.append(
-                    _descriptor(
+                    descriptor(
                         floating.SpatialPoseCompositionData,
                         base_pose=base,
                         relative_pose=p,
@@ -417,7 +448,7 @@ class PackedLaunches:
                         shapes.jacobian_output(), dtype=wp.float64, device=self.device
                     )
                     jacobians.append(
-                        _descriptor(
+                        descriptor(
                             floating.SpatialJacobianCompositionData,
                             base_pose=base,
                             relative_pose=p,
@@ -427,9 +458,9 @@ class PackedLaunches:
                     )
                 base_work.extend((index, k, 0) for k in range(count))
             samples.append(
-                _descriptor(
+                descriptor(
                     sample_type,
-                    strain=self.strain,
+                    strain=sample_strain_data(local.strain, local.mapping),
                     q=internal[i],
                     s=points,
                     link_local_to_global=local.mapping,
@@ -517,19 +548,3 @@ class PackedLaunches:
             self._bind_local(internal, self.zero)
             self._bind_samples(q, internal, values, outputs)
         self.binding = (q, values, outputs)
-
-    def launch(self):
-        """Launch the bound commands in order.
-
-        Returns:
-            None. Writes all rods on the current device stream.
-        """
-        # Captured graphs reference raw device pointers even after a later rebind.
-        if (
-            self.device.is_cuda
-            and self.device.is_capturing
-            and (not self.captured or self.captured[-1] is not self.storage)
-        ):
-            self.captured.append(self.storage)
-        for command in self.commands:
-            command.launch()

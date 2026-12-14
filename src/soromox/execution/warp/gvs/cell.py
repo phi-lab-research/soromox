@@ -1328,13 +1328,16 @@ def _prepare_parameterized_cell_with_derivatives(
     return segment, length, z1, z2, first, second, state
 
 
-@wp.kernel(enable_backward=False, module="unique")
-def cached_serial_parameterized_cell_terms_kernel(
-    data: GVSCellTermsData, derivative_cache: wp.array3d[wp.float64]
+@wp.func
+def evaluate_parameterized_cell(
+    item: int,
+    data: GVSCellTermsData,
+    derivative_cache: wp.array3d[wp.float64],
 ):
     """Reuse strain term derivatives across all columns in one CPU cell launch.
 
     Args:
+        item: Cell index within the supplied arrays.
         data: Native operand structure containing inputs, workspace, and output
             references.
         derivative_cache: Caller-owned nodal strain-gradient cache, indexed by cell,
@@ -1343,7 +1346,6 @@ def cached_serial_parameterized_cell_terms_kernel(
     Returns:
         None. Writes the results into the caller-owned native output arrays.
     """
-    item = wp.tid()
     segment, length, _, _, first, second, state = (
         _prepare_parameterized_cell_with_derivatives(data, derivative_cache, item)
     )
@@ -1375,7 +1377,25 @@ def cached_serial_parameterized_cell_terms_kernel(
 
 
 @wp.kernel(enable_backward=False, module="unique")
-def prepare_parameterized_cells_kernel(
+def cached_serial_parameterized_cell_terms_kernel(
+    data: GVSCellTermsData, derivative_cache: wp.array3d[wp.float64]
+):
+    """Evaluate one complete cell per CPU thread for a dense batch.
+
+    Args:
+        data: Cell inputs and output buffers.
+        derivative_cache: Strain derivatives at both Magnus nodes per cell and term.
+
+    Returns:
+        None. Writes cell motion, adjoints and tangents.
+    """
+    item = wp.tid()
+    evaluate_parameterized_cell(item, data, derivative_cache)
+
+
+@wp.func
+def prepare_parameterized_cell(
+    item: int,
     data: GVSCellTermsData,
     projection_cache: wp.array[CellProjection],
     derivative_cache: wp.array3d[wp.float64],
@@ -1383,6 +1403,7 @@ def prepare_parameterized_cells_kernel(
     """Prepare each cell with one thread and retain only column-projection data.
 
     Args:
+        item: Cell index within the supplied arrays.
         data: Native operand structure containing inputs, workspace, and output
             references.
         projection_cache: Caller-owned prepared-cell cache reused across coordinate
@@ -1393,7 +1414,6 @@ def prepare_parameterized_cells_kernel(
     Returns:
         None. Writes the results into the caller-owned native output arrays.
     """
-    item = wp.tid()
     _, length, z1, z2, first, second, state = (
         _prepare_parameterized_cell_with_derivatives(data, derivative_cache, item)
     )
@@ -1417,7 +1437,29 @@ def prepare_parameterized_cells_kernel(
 
 
 @wp.kernel(enable_backward=False, module="unique")
-def project_parameterized_cell_columns_kernel(
+def prepare_parameterized_cells_kernel(
+    data: GVSCellTermsData,
+    projection_cache: wp.array[CellProjection],
+    derivative_cache: wp.array3d[wp.float64],
+):
+    """Prepare one cell per CUDA thread for a dense batch.
+
+    Args:
+        data: Cell inputs and output buffers.
+        projection_cache: Per-cell motion and projection coefficients.
+        derivative_cache: Strain derivatives at both Magnus nodes per cell and term.
+
+    Returns:
+        None. Writes cell motion and the two caches.
+    """
+    item = wp.tid()
+    prepare_parameterized_cell(item, data, projection_cache, derivative_cache)
+
+
+@wp.func
+def project_parameterized_column(
+    item: int,
+    column: int,
     data: GVSCellTermsData,
     projection_cache: wp.array[CellProjection],
     derivative_cache: wp.array3d[wp.float64],
@@ -1425,6 +1467,8 @@ def project_parameterized_cell_columns_kernel(
     """Project independent columns without reserving preparation registers.
 
     Args:
+        item: Cell index within the supplied arrays.
+        column: Spatial or local coordinate column.
         data: Native operand structure containing inputs, workspace, and output
             references.
         projection_cache: Caller-owned prepared-cell cache reused across coordinate
@@ -1435,7 +1479,6 @@ def project_parameterized_cell_columns_kernel(
     Returns:
         None. Writes the results into the caller-owned native output arrays.
     """
-    item, column = wp.tid()
     cell = projection_cache[item]
     magnus = cell[2]
     if column < 6:
@@ -1467,6 +1510,26 @@ def project_parameterized_cell_columns_kernel(
         )
         for row in range(6):
             data.tangent_local[item * 6 + row, column] = tangent[row]
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def project_parameterized_cell_columns_kernel(
+    data: GVSCellTermsData,
+    projection_cache: wp.array[CellProjection],
+    derivative_cache: wp.array3d[wp.float64],
+):
+    """Project one cached column per CUDA thread for a dense batch.
+
+    Args:
+        data: Cell inputs and output buffers.
+        projection_cache: Per-cell motion and projection coefficients.
+        derivative_cache: Strain derivatives at both Magnus nodes per cell and term.
+
+    Returns:
+        None. Writes adjoint and tangent columns.
+    """
+    item, column = wp.tid()
+    project_parameterized_column(item, column, data, projection_cache, derivative_cache)
 
 
 def launch_parameterized_cell_terms(

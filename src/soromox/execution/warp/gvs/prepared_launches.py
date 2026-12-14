@@ -143,7 +143,7 @@ class _LocalTerms:
         )
         cell = named_workspace(shapes.cell_outputs(), device)
         self.cell_outputs = cell
-        widths = array(op.cell_widths.reshape(-1), device)
+        self.widths = array(op.cell_widths.reshape(-1), device)
         self.strain = None
         if op.strain_parameterization is None:
             self.cell = launch_homogeneous_cell_terms
@@ -158,7 +158,7 @@ class _LocalTerms:
                 "reference_z1": self.geometry[0],
                 "reference_z2": self.geometry[1],
                 "segment_lengths": self.geometry[2],
-                "cell_widths": widths,
+                "cell_widths": self.widths,
                 "num_cells": self.count,
                 "order_zero": array([0], device),
             }
@@ -169,12 +169,12 @@ class _LocalTerms:
                 op.strain_parameterization, device=device
             )
             size = self.q.shape[0] * op.num_cells
-            projection = (
+            self.projection = (
                 wp.empty(size, dtype=CellProjection, device=device)
                 if device.is_cuda
                 else None
             )
-            derivatives = wp.empty(
+            self.derivatives = wp.empty(
                 (size, field.kinds.shape[1], 6), dtype=wp.float64, device=device
             )
             self.cell_args = (
@@ -185,10 +185,10 @@ class _LocalTerms:
                 field.starts,
                 field.angular_scaling,
                 *self.geometry,
-                widths,
+                self.widths,
                 *cell.values(),
-                projection,
-                derivatives,
+                self.projection,
+                self.derivatives,
             )
         # The chain uses the expanded tangent. The joint kernel writes the
         # local tangent into the buffers already bound in joint_args.

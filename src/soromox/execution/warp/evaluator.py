@@ -14,6 +14,19 @@ from numpy.typing import ArrayLike
 from ..types import KinematicsOperation
 from .common.buffers import array, material_points
 from .common.recorded import RecordedViews
+from .gvs import prepared_launches as gvs_launches
+from .gvs.packed_launches import PackedGVSLaunches
+from .gvs.recorded.executor import (
+    DifferentiableGVSDynamics,
+    DifferentiableGVSDynamicsBatch,
+    _DenseDynamicsBatch,
+)
+from .gvs.recorded.kinematics import (
+    DifferentiableGVSKinematics,
+    DifferentiableGVSKinematicsBatch,
+    _DenseKinematicsBatch,
+)
+from .pcs import prepared_launches as pcs_launches
 
 if TYPE_CHECKING:
     from .gvs.operands import GVSOperandSource
@@ -175,12 +188,11 @@ class WarpEvaluator:
                 raise NotImplementedError(
                     "GVS strain requires a native Warp implementation"
                 )
-            from .gvs import prepared_launches
+            self._launches = gvs_launches
         elif hasattr(model, "active_strain_indices"):
-            from .pcs import prepared_launches
+            self._launches = pcs_launches
         else:
             raise TypeError("Expected PlanarPCS, PCS or GVS")
-        self._launches = prepared_launches
         self.model = model
         self.device = wp.get_device(device)
         self.batch_size = batch_size
@@ -214,9 +226,7 @@ class WarpEvaluator:
         if any(r._launches is not group._launches for r in group._rods):
             raise ValueError("Group PCS and GVS models separately")
         group.batch_size = len(models)
-        group._packed = group._is_gvs and all(
-            model._uses_fixed_strain_basis for model in models
-        )
+        group._packed = group._is_gvs
         return group
 
     @property
@@ -235,8 +245,6 @@ class WarpEvaluator:
         Returns:
             Single-rod evaluators in batch order.
         """
-        from .gvs import DifferentiableGVSDynamics
-
         if self._rods:
             return tuple(r._recorders[0] for r in self._rods)
         recorder = DifferentiableGVSDynamics(
@@ -293,14 +301,14 @@ def _bind_group(owner, group, rows, operation=None):
     Returns:
         Commands retaining the bound arrays.
     """
-    from .gvs.packed_launches import PackedLaunches
-
     if owner.device.is_capturing:
         raise RuntimeError(
             "Warm up the group with the same arrays before graph capture"
         )
     if group is None:
-        group = PackedLaunches([r.model for r in owner._rods], owner.device, operation)
+        group = PackedGVSLaunches(
+            [r.model for r in owner._rods], owner.device, operation
+        )
     group.bind(*rows)
     return group
 
@@ -469,11 +477,6 @@ class DynamicsEvaluator:
                 v = qd_rows.bind(joint_qd, references=True)
             params = (parameters,) * n
         if retain_kinematics not in self._batches:
-            from .gvs.recorded.executor import (
-                DifferentiableGVSDynamicsBatch,
-                _DenseDynamicsBatch,
-            )
-
             batch_type = (
                 DifferentiableGVSDynamicsBatch if owner._rods else _DenseDynamicsBatch
             )
@@ -654,12 +657,6 @@ class KinematicsEvaluator:
         Returns:
             GVS batch sampler sharing its parent's recording operands.
         """
-        from .gvs.recorded.kinematics import (
-            DifferentiableGVSKinematics,
-            DifferentiableGVSKinematicsBatch,
-            _DenseKinematicsBatch,
-        )
-
         owner = self.owner
         if owner._rods:
             samplers = [

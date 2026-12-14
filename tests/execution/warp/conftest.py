@@ -14,12 +14,16 @@ from soromox.systems import (
     GVS,
     PCS,
     FixedBasisStrainParameterization,
+    GaussianPulseStrainParameterization,
     GVSSegment,
+    IsotropicMaterial,
     JointSpec,
     LinkSpec,
     PCSStructure,
     PlanarPCS,
     PlanarPCSStructure,
+    SigmoidStrainParameterization,
+    SumStrainParameterization,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -108,6 +112,7 @@ def make_gvs_model() -> ModelFactory:
         floating_base: bool = False,
         reverse_components: bool = False,
         strain: str = "linear",
+        num_segments: int = 2,
         actuators=None,
     ) -> GVS:
         """Build a GVS model with identical parameters for one backend.
@@ -118,13 +123,14 @@ def make_gvs_model() -> ModelFactory:
             reverse_components: Whether to reverse the component and order lists in each
                 basis.
             strain: Strain parameterization used to build the model.
+            num_segments: Use the first segment alone or both segments.
             actuators: Actuator groups to attach to the model.
 
         Returns:
             GVS rod with the requested basis, base and actuators.
         """
 
-        model_segments = segments
+        model_segments = segments[:num_segments]
         if reverse_components:
             model_segments = tuple(
                 GVSSegment(
@@ -137,16 +143,9 @@ def make_gvs_model() -> ModelFactory:
                     ),
                     num_gauss_points=segment.num_gauss_points,
                 )
-                for segment in segments
+                for segment in model_segments
             )
         if strain != "linear":
-            from soromox.systems import (
-                GaussianPulseStrainParameterization,
-                IsotropicMaterial,
-                SigmoidStrainParameterization,
-                SumStrainParameterization,
-            )
-
             fields = {
                 "sigmoid": SigmoidStrainParameterization(components=("kappa_z",)),
                 "gaussian": GaussianPulseStrainParameterization(
