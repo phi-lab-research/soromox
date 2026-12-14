@@ -77,6 +77,16 @@ class DifferentiableGVSDynamics:
                 value = value.reshape(shape)
             dtype = wp.int32 if value.dtype.kind in "iu" else wp.float64
             self.arrays[name] = wp.array(value, dtype=dtype, device=self.device)
+        # A joint or strain coordinate belongs to exactly one segment.
+        self.arrays["owner"] = wp.array(
+            np.searchsorted(
+                np.asarray(operands.active_dofs_per_segment),
+                np.arange(self.internal),
+                side="right",
+            ),
+            dtype=wp.int32,
+            device=self.device,
+        )
         mass = np.asarray(operands.weighted_inertias)
         self.points = mass.shape[1]
         # Full spatial inertia requires both triangles for parameter gradients.
@@ -175,6 +185,7 @@ class DifferentiableGVSDynamics:
         data = _RecordedDynamicsData()
         data.q, data.v, data.floating, data.points = q, v, self.floating, self.points
         data.root_gravity, data.link_mapping = self.gravity, a["link_local_to_global"]
+        data.owner = a["owner"]
         data.masses = a["weighted_masses"]
         joint = JointTermsData()
         joint.q_internal, joint.v_internal = (
