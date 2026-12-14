@@ -440,25 +440,6 @@ def _zero_gradient_buckets(values: wp.fabricarray(dtype=wp.float64)):
     values[wp.tid()] = wp.float64(0.0)
 
 
-class _GradientBuckets(wp.fabricarray):
-    """Native bucketed view with explicit full-range Warp gradient clearing."""
-
-    def zero_(self):
-        """Clear all buckets using their total logical element count.
-
-        Returns:
-            None. Enqueues one untaped Warp kernel on the view's current device stream.
-        """
-        if self.size:
-            wp.launch(
-                _zero_gradient_buckets,
-                self.size,
-                [self],
-                device=self.device,
-                record_tape=False,
-            )
-
-
 class RecordedGradientGroup:
     """Clear independent native gradient allocations through one Warp bucketed view.
 
@@ -497,7 +478,7 @@ class RecordedGradientGroup:
         )
         if any(left[1] > right[0] for left, right in zip(intervals, intervals[1:])):
             raise ValueError("Grouped adjoint allocations must not overlap")
-        self.values = _GradientBuckets(
+        self.values = wp.fabricarray(
             {
                 "version": 1,
                 "device": str(device),
@@ -512,7 +493,17 @@ class RecordedGradientGroup:
             },
             attrib="gradients",
         )
-        self.values._recorded_references = (self.owners, self.gradients)
+
+    def zero_(self):
+        """Clear every adjoint using one launch over the full logical length."""
+        if self.values.size:
+            wp.launch(
+                _zero_gradient_buckets,
+                self.values.size,
+                [self.values],
+                device=self.values.device,
+                record_tape=False,
+            )
 
     def register(self):
         """Register this native view with the active Tape's gradient reset operation.
@@ -533,7 +524,9 @@ class RecordedGradientGroup:
             )
         tape = wp._src.context.runtime.tape
         if tape is not None and self.values not in tape.gradients:
-            tape.gradients[self.values] = self.values
+            # Warp 1.17 requires an exact fabricarray type for kernel arguments.
+            # Keep the reset operation and allocation owners on the group.
+            tape.gradients[self.values] = self
             grouped = getattr(tape, "_recorded_grouped_gradients", None)
             if grouped is None:
                 grouped = {}
