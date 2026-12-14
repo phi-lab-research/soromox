@@ -150,7 +150,7 @@ class _KinematicsData:
         q: Full generalized configuration (1, Nq).
         floating_base: Whether q includes a floating base.
         constant_strain: Whether the full strain is constant on each segment.
-        lanes: Number of threads per sample.
+        lanes_per_sample: Number of threads sharing one sample Jacobian.
         base_transform: Fixed base transform (4, 4).
         joint_adjoint: Inverse adjoints at joints from the dynamics evaluation.
         cell_adjoint: Inverse adjoints at integration cells.
@@ -166,7 +166,7 @@ class _KinematicsData:
     q: wp.array2d[wp.float64]
     floating_base: bool
     constant_strain: bool
-    lanes: int
+    lanes_per_sample: int
     base_transform: wp.array2d[wp.float64]
     joint_adjoint: wp.array2d[wp.float64]
     cell_adjoint: wp.array2d[wp.float64]
@@ -218,14 +218,14 @@ def _sample_kinematics(frame: _KinematicsData, index: int):
 
     Args:
         frame: Inputs and retained intermediate arrays for one rod.
-        index: Flattened material sample and column lane.
+        index: Flattened sample index and starting Jacobian column.
 
     Returns:
         None. Stores the sample pose and inertial Jacobian in world coordinates.
     """
     data = frame.samples
-    sample = index // frame.lanes
-    lane = index % frame.lanes
+    sample = index // frame.lanes_per_sample
+    column_start = index % frame.lanes_per_sample
     sample_cell_at(
         data,
         0,
@@ -234,8 +234,8 @@ def _sample_kinematics(frame: _KinematicsData, index: int):
         frame.sample_cells[sample],
         frame.sample_fractions[sample],
         frame.constant_strain,
-        lane,
-        frame.lanes,
+        column_start,
+        frame.lanes_per_sample,
     )
     if frame.floating_base:
         _compose_spatial_poses_at(0, sample, frame.q, data.poses, frame.world_poses)
@@ -309,7 +309,8 @@ class RecordedKinematicsBatch:
         )
         self.prepare = RecordedWork([1] * len(self.evaluators), device=self.device)
         # Floating composition consumes the entire relative result on the same thread.
-        self.lanes = tuple(
+        # Each thread starts at a different column and advances by the group size.
+        self.lanes_per_sample = tuple(
             min(8, max(1, e.dynamics.internal // 8))
             if self.device.is_cuda and not pose_only and not e.floating_base
             else 1
@@ -317,8 +318,10 @@ class RecordedKinematicsBatch:
         )
         self.samples = RecordedWork(
             [
-                e.num_samples * lanes
-                for e, lanes in zip(self.evaluators, self.lanes, strict=True)
+                e.num_samples * lanes_per_sample
+                for e, lanes_per_sample in zip(
+                    self.evaluators, self.lanes_per_sample, strict=True
+                )
             ],
             device=self.device,
         )
@@ -403,7 +406,7 @@ class RecordedKinematicsBatch:
                     if evaluator.floating_base
                     else data.jacobians
                 )
-            frame.lanes = self.lanes[i]
+            frame.lanes_per_sample = self.lanes_per_sample[i]
             frame.constant_strain = evaluator.constant_strain
             frame.sample_cells = evaluator.sample_cells
             frame.samples = data
