@@ -182,8 +182,9 @@ class _RecordedDynamicsData:
         points: Number of padded mass points per segment, including any tip.
         root_gravity: Six-vector gravity in the world frame for floating bases,
             otherwise the fixed base frame.
-        owner: Segment index of each internal coordinate.
         link_mapping: Padded segment-local to global internal-coordinate map.
+        dof_to_segment: Segment of each internal joint or strain coordinate,
+            excluding floating base velocities.
         joint: JointTermsData binding inputs and retained relative joint outputs.
         cell: GVSCellTermsData binding local states and retained relative cell
             outputs.
@@ -212,8 +213,8 @@ class _RecordedDynamicsData:
     floating: bool
     points: int
     root_gravity: wp.array[wp.float64]
-    owner: wp.array[wp.int32]
     link_mapping: wp.array2d[wp.int32]
+    dof_to_segment: wp.array[wp.int32]
     joint: JointTermsData
     cell: GVSCellTermsData
     joint_nodes: _NodeTerms
@@ -382,7 +383,7 @@ def _transport_chain(frame: _RecordedDynamicsData, index: int):
     # Nodes upstream of this coordinate have identically zero motion.
     start = int(0)
     if index >= base_dofs:
-        start = frame.owner[index - base_dofs]
+        start = frame.dof_to_segment[index - base_dofs]
     for node_index in range(1, start * (cells + 1) + 1):
         for k in range(6):
             frame.jac[node_index, k, index] = wp.float64(0.0)
@@ -570,7 +571,7 @@ def _project(frame: _RecordedDynamicsData, index: int):
             value += frame.jac[0, k, row] * history[0, k, column]
     else:
         internal = row - offset
-        segment = frame.owner[internal]
+        segment = frame.dof_to_segment[internal]
         first = segment * (cells + 1)
         joint = frame.joint_nodes.mapping[segment, internal]
         if joint >= 0:
