@@ -1107,6 +1107,9 @@ def gvs_jacobian_samples_at(
         basis_order_params,
         magnus_points,
         scale_rotations_array,
+        False,
+        0,
+        1,
         node_jacobian,
         jacobians,
     )

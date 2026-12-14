@@ -646,6 +646,9 @@ class RecordedWork:
             for world, count in enumerate(counts)
             for start in range(0, count, self.width)
         ]
+        # Give each short CUDA range a separate warp. The end index masks spare lanes.
+        if len(entries) >= 32 and wp.get_device(device).is_cuda:
+            self.width = max(32, self.width)
         self.items = wp.array(
             np.asarray(entries, dtype=np.int32).reshape((-1, 3)),
             dtype=wp.vec3i,

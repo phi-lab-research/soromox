@@ -197,6 +197,9 @@ def write_sample_jacobian(
     basis_order_params: wp.array2d[wp.float64],
     magnus_points: wp.array[wp.float64],
     scale_rotations_array: wp.array[wp.int32],
+    constant_strain: bool,
+    lane: int,
+    lanes: int,
     node_jacobian: wp.array2d[wp.float64],
     jacobians: wp.array4d[wp.float64],
 ):
@@ -224,6 +227,9 @@ def write_sample_jacobian(
         basis_order_params: Per-row basis-order parameters.
         magnus_points: Two normalized Gauss points within a partial cell.
         scale_rotations_array: One-entry rotational-basis scaling flag.
+        constant_strain: Use the constant basis and omit commutators.
+        lane: First Jacobian column assigned to the current thread.
+        lanes: Stride between successive columns on this thread.
         node_jacobian: Precomputed flattened boundary body Jacobians.
         jacobians: Caller-owned inertial-Jacobian output.
 
@@ -242,11 +248,19 @@ def write_sample_jacobian(
     x2 = s_normalized_base + magnus_points[1] * width
     # Retained floating histories also contain the six base velocity columns.
     base_columns = node_jacobian.shape[1] - jacobians.shape[3]
-    for column in range(jacobians.shape[3]):
+    for column in range(lane, jacobians.shape[3], lanes):
         tangent = Vec6d()
         local = link_global_to_local[segment, column]
         if local >= 0:
-            if strain.kinds.shape[0] > 0:
+            if constant_strain:
+                row_index = link_basis_rows[segment, local]
+                direction = Vec6d()
+                scale = ds
+                if row_index < 3 and scale_rotations_array[0] != 0:
+                    scale = ds / segment_lengths[segment]
+                direction[row_index] = scale
+                tangent = _left_action(magnus, direction, coefficients)
+            elif strain.kinds.shape[0] > 0:
                 basis_z1 = strain_column(
                     strain,
                     segment,
@@ -520,6 +534,9 @@ def sample_cell_at(
     segment: int,
     cell: int,
     s_normalized: wp.float64,
+    constant_strain: bool,
+    lane: int,
+    lanes: int,
 ):
     """Evaluate the requested material outputs at a known cell coordinate.
 
@@ -530,6 +547,9 @@ def sample_cell_at(
         segment: Segment containing the material point.
         cell: Cell containing the point within the segment.
         s_normalized: Material fraction of the current segment length.
+        constant_strain: Use one spatial strain evaluation for a constant segment.
+        lane: Thread index within the sample. Lane zero writes the pose.
+        lanes: Number of threads sharing the sample Jacobian.
 
     Returns:
         None. Writes the pose and, when requested, its inertial Jacobian.
@@ -543,24 +563,41 @@ def sample_cell_at(
     node_item = (environment * num_segments + segment) * (num_cells + 1) + cell
     base_pose = _load_node_pose(data.node_pose, node_item)
     reference_item = segment * num_cells + cell
-    xi1 = _sample_strain_at(
-        data, environment, segment, s_normalized_base + data.magnus_points[0] * width
-    )
-    xi2 = _sample_strain_at(
-        data, environment, segment, s_normalized_base + data.magnus_points[1] * width
-    )
-    for row in range(SPATIAL_DIM):
-        xi1[row] += data.link_reference_z1[reference_item, row]
-        xi2[row] += data.link_reference_z2[reference_item, row]
-    commutator_coefficient = wp.sqrt(wp.float64(3.0)) * ds * ds / wp.float64(12.0)
-    magnus = ds * wp.float64(0.5) * (xi1 + xi2) + commutator_coefficient * _ad_action(
-        xi1, xi2
-    )
+    xi1 = Vec6d()
+    xi2 = Vec6d()
+    magnus = Vec6d()
+    if constant_strain:
+        # Lie brackets of identical strains vanish, including their total derivative.
+        xi1 = _sample_strain_at(data, environment, segment, s_normalized_base)
+        for row in range(SPATIAL_DIM):
+            xi1[row] += data.link_reference_z1[reference_item, row]
+        magnus = ds * xi1
+    else:
+        xi1 = _sample_strain_at(
+            data,
+            environment,
+            segment,
+            s_normalized_base + data.magnus_points[0] * width,
+        )
+        xi2 = _sample_strain_at(
+            data,
+            environment,
+            segment,
+            s_normalized_base + data.magnus_points[1] * width,
+        )
+        for row in range(SPATIAL_DIM):
+            xi1[row] += data.link_reference_z1[reference_item, row]
+            xi2[row] += data.link_reference_z2[reference_item, row]
+        commutator_coefficient = wp.sqrt(wp.float64(3.0)) * ds * ds / wp.float64(12.0)
+        magnus = ds * wp.float64(0.5) * (
+            xi1 + xi2
+        ) + commutator_coefficient * _ad_action(xi1, xi2)
     relative = _exponential_transform(magnus)
     pose = base_pose * relative
-    for row in range(4):
-        for column in range(4):
-            data.poses[environment, sample, row, column] = pose[row, column]
+    if lane == 0:
+        for row in range(4):
+            for column in range(4):
+                data.poses[environment, sample, row, column] = pose[row, column]
     if data.jacobians.shape[3] > 0:
         write_sample_jacobian(
             data.strain,
@@ -584,6 +621,9 @@ def sample_cell_at(
             data.basis_order_params,
             data.magnus_points,
             data.scale_rotations_array,
+            constant_strain,
+            lane,
+            lanes,
             data.node_jacobian,
             data.jacobians,
         )
@@ -614,4 +654,4 @@ def rod_samples_at(data: RodSamplesData, environment: int, sample: int):
             wp.float64(1.0),
         )
     cell = _sample_cell(s_normalized, data.integration_points, segment, num_cells)
-    sample_cell_at(data, environment, sample, segment, cell, s_normalized)
+    sample_cell_at(data, environment, sample, segment, cell, s_normalized, False, 0, 1)

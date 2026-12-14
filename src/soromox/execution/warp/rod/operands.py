@@ -82,6 +82,7 @@ class RodKinematicsOperands:
         scale_rotational_basis_by_length: Whether to divide angular basis values by segment length.
         global_eps: Threshold for the exponential map near zero rotation.
         tangent_eps: Threshold for the tangent operator near zero rotation.
+        constant_strain: One constant basis per active row and a uniform reference strain.
     """
 
     base_transform: ArrayLike
@@ -93,3 +94,4 @@ class RodKinematicsOperands:
     scale_rotational_basis_by_length: bool
     global_eps: float
     tangent_eps: float
+    constant_strain: bool = False

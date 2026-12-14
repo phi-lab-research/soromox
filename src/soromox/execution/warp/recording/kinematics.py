@@ -49,6 +49,7 @@ class RecordedKinematics:
         self.dynamics = dynamics
         self.device = dynamics.device
         self.floating_base = dynamics.floating
+        self.constant_strain = operands.constant_strain
         lengths = np.asarray(dynamics.operands.segment_lengths)
         starts = np.concatenate(([0.0], np.cumsum(lengths)))
         samples = validate_material_points(material_points, starts[-1])
@@ -148,6 +149,8 @@ class _KinematicsData:
     Attributes:
         q: Full generalized configuration (1, Nq).
         floating_base: Whether q includes a floating base.
+        constant_strain: Whether the full strain is constant on each segment.
+        lanes: Number of threads per sample.
         base_transform: Fixed base transform (4, 4).
         joint_adjoint: Inverse adjoints at joints from the dynamics evaluation.
         cell_adjoint: Inverse adjoints at integration cells.
@@ -162,6 +165,8 @@ class _KinematicsData:
 
     q: wp.array2d[wp.float64]
     floating_base: bool
+    constant_strain: bool
+    lanes: int
     base_transform: wp.array2d[wp.float64]
     joint_adjoint: wp.array2d[wp.float64]
     cell_adjoint: wp.array2d[wp.float64]
@@ -208,17 +213,19 @@ def _prepare_kinematics(frame: _KinematicsData, index: int):
 
 
 @wp.func
-def _sample_kinematics(frame: _KinematicsData, sample: int):
+def _sample_kinematics(frame: _KinematicsData, index: int):
     """Evaluate a material sample and express its pose and Jacobian in the world frame.
 
     Args:
         frame: Inputs and retained intermediate arrays for one rod.
-        sample: Index into the rod's material sample coordinates.
+        index: Flattened material sample and column lane.
 
     Returns:
         None. Stores the sample pose and inertial Jacobian in world coordinates.
     """
     data = frame.samples
+    sample = index // frame.lanes
+    lane = index % frame.lanes
     sample_cell_at(
         data,
         0,
@@ -226,6 +233,9 @@ def _sample_kinematics(frame: _KinematicsData, sample: int):
         frame.sample_segments[sample],
         frame.sample_cells[sample],
         frame.sample_fractions[sample],
+        frame.constant_strain,
+        lane,
+        frame.lanes,
     )
     if frame.floating_base:
         _compose_spatial_poses_at(0, sample, frame.q, data.poses, frame.world_poses)
@@ -298,8 +308,19 @@ class RecordedKinematicsBatch:
             math.prod(shape) for shapes in self.shapes for shape in shapes.values()
         )
         self.prepare = RecordedWork([1] * len(self.evaluators), device=self.device)
+        # Floating composition consumes the entire relative result on the same thread.
+        self.lanes = tuple(
+            min(8, max(1, e.dynamics.internal // 8))
+            if self.device.is_cuda and not pose_only and not e.floating_base
+            else 1
+            for e in self.evaluators
+        )
         self.samples = RecordedWork(
-            [evaluator.num_samples for evaluator in self.evaluators], device=self.device
+            [
+                e.num_samples * lanes
+                for e, lanes in zip(self.evaluators, self.lanes, strict=True)
+            ],
+            device=self.device,
         )
         self.layout = None
 
@@ -382,6 +403,8 @@ class RecordedKinematicsBatch:
                     if evaluator.floating_base
                     else data.jacobians
                 )
+            frame.lanes = self.lanes[i]
+            frame.constant_strain = evaluator.constant_strain
             frame.sample_cells = evaluator.sample_cells
             frame.samples = data
             frame.base_transform = evaluator.constants["base_transform"]

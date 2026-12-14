@@ -936,3 +936,21 @@ def test_parallel_recordings():
                 np.testing.assert_array_equal(
                     graph.loss.numpy(), [np.sum(x.numpy() ** 2)]
                 )
+
+
+def test_short_recorded_ranges(native_warp_device):
+    """Check work distribution for many small, uneven rod workloads.
+
+    Args:
+        native_warp_device: CPU or CUDA device for the packed launch.
+
+    Returns:
+        None. Verifies that padded lanes do not change the per-rod ranges.
+    """
+    counts = [0, 1, 3, 5] * 16
+    work = RecordedWork(counts, device=native_warp_device)
+    assert work.width == (32 if native_warp_device.is_cuda else 5)
+    np.testing.assert_array_equal(
+        work.items.numpy(),
+        [(i, 0, n) for i, n in enumerate(counts) if n],
+    )
