@@ -16,6 +16,10 @@ PCS systems model continuum soft robots by dividing them into segments, each wit
 - Various actuation methods (tendons, pressure chambers)
 - Efficient numerical implementation using Gauss-Legendre quadrature
 
+Use [`strain_components`](../continuum-components.md#selecting-active-strain-components)
+to choose which strains can vary on every segment or to specify a different
+selection for each segment.
+
 ## Available Systems
 
 ### Base Implementations

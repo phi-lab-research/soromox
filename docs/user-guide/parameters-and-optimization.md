@@ -172,7 +172,7 @@ Floating systems instead carry their base pose in the runtime configuration
 and reject `with_fixed_base_pose(...)`.
 
 Updates may change numeric values but not static layout. Changing the number of
-links, GVS basis orders, active strain selectors, joint types, matrix padding,
+links, GVS basis orders, active strain components, joint types, matrix padding,
 or quadrature padding requires reconstruction.
 
 ## Compiled update contract
@@ -463,10 +463,12 @@ cooptimized_robot = geometry_robot.with_isotropic_material(material)
 
 Prefer isotropic material optimization when Young's modulus, shear modulus or
 Poisson's ratio, and optional material damping have physical meaning in the
-identification problem. Optimize canonical `params.link.stiffness` and
-`params.link.damping` directly for anisotropic, coupled, or learned
-constitutive models.
+identification problem. For anisotropic, coupled, or learned models, you can
+optimize the stiffness and damping matrices directly.
 
-PCS matrices have shape `(N, 6, 6)`, PlanarPCS matrices `(N, 3, 3)`, and GVS
-matrices `(N, max_dof, max_dof)` with zero padding beyond each link's active
-coordinates. The update and optimization pattern is otherwise identical.
+PCS stores `params.link.stiffness` and `params.link.damping` with shape
+`(N, 6, 6)` in space and `(N, 3, 3)` in the plane. For a GVS link with a fixed
+basis and explicit matrices, optimize `params.segments[i].link.stiffness` and
+`params.segments[i].link.damping`. Their shape is `(link_dof, link_dof)`,
+where the [strain parameterization](../api/systems/continuum-components.md#strain-parameterization)
+determines the number of coordinates on that link.

@@ -2,9 +2,6 @@
 
 3D pneumatically actuated soft robot based on the I-Support platform.
 
-See [Selecting strain components](../continuum-components.md#selecting-strain-components)
-for shared and individual segment selections.
-
 ## Overview
 
 `ISupport` is a specialized PCS implementation for 3D pneumatic soft robots.

@@ -6,60 +6,10 @@ ownership of those shared components. For construction, immutable replacement,
 and gradient-based identification workflows, see
 [Parameters and Optimization](../../user-guide/parameters-and-optimization.md).
 
-## Selecting strain components
-
-Use `strain_components` to choose which physical strains can vary. List each
-name once, in the order shown. An omitted strain stays at its reference value.
-
-| Model | Canonical order |
-| --- | --- |
-| Spatial PCS, I-SUPPORT, GVS | `kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, `sigma_z` |
-| Planar PCS, planar HSA | `kappa_z`, `sigma_x`, `sigma_y` |
-
-For example, to allow bending about the local z axis and axial extension
-along the local x axis, use `("kappa_z", "sigma_x")`. Reversing the names
-raises a `ValueError`.
-
-### PCS
-
-A flat tuple applies to every segment. A nested tuple must have one entry
-per segment. Use `None` (the default) for all components and `()` for none.
-
-```python
-from soromox.systems import PCSStructure, PlanarPCSStructure
-
-shared = PCSStructure(strain_components=("kappa_z", "sigma_x"))
-individual = PlanarPCSStructure(
-    strain_components=(("kappa_z", "sigma_x"), (), ("kappa_z",)),
-)
-```
-
-The planar example has three segments and three coordinates. The first
-segment bends and extends, the second stays at its reference strain, and the
-third bends. For I-SUPPORT, count the PCS segments after subdivision,
-including rigid connectors. Rigid connectors always stay rigid.
-
-### GVS
-
-Set `strain_components` on each link's strain parameterization. For a fixed
-basis, give one order for all selected components or one order per name.
-
-```python
-from soromox.systems import FixedBasisStrainParameterization
-
-field = FixedBasisStrainParameterization(
-    family="legendre", strain_components=("kappa_z", "sigma_x"), order=(2, 0)
-)
-```
-
-This link has three bending coefficients followed by one axial coefficient.
-Use `field.coordinate_names` to inspect their order. For a sum, each field
-follows canonical order internally and the coordinate blocks follow the
-order of the fields. See the [GVS guide](gvs/gvs.md#segment-specs).
-
 ## Model composition
 
-Continuum-system parameters use shallow composition:
+PCS groups link parameters into arrays. GVS stores the joint, link, and
+strain parameterization together for each segment.
 
 ```text
 PCSParams / PlanarPCSParams
@@ -73,12 +23,44 @@ GVSParams
     └── strain_parameterization: StrainParameterization
 ```
 
-The hierarchy expresses physical ownership rather than a different material
-model for every system. A link owns its geometry, reference strain, mass
-properties, stiffness, and damping. A GVS joint separately owns joint
-stiffness and damping. System parameters own gravity. The model owns a fixed base pose.
+Each link has its own geometry, reference strain, mass properties, stiffness,
+and damping. A GVS joint has its own stiffness and damping. Gravity belongs
+to the system parameters. For a fixed base, the model stores the base pose.
 
-## Cross-sections
+### Construction specs, parameters, and structure
+
+Use specs to build a model, parameters to update numeric values, and structure
+to define the layout of its coordinates and arrays.
+
+| Category | Purpose | Typical examples |
+|----------|---------|------------------|
+| Specs | Convenient user input during construction | `LinkSpec`, `JointSpec`, `GVSSegment`, `FixedBasisStrainParameterization` |
+| Params | Dynamic numeric JAX PyTrees | `ContinuumLinkParams`, `GVSJointParams`, `PCSParams`, `GVSParams` |
+| Structure | Static choices affecting layout or compilation | `PCSStructure`, `GVSStructure` |
+
+Changing numeric params with the same layout supports JAX transformations.
+Changes to segment count, basis order, active strain components, or padding require
+reconstruction with a new structure.
+
+## Continuum links
+
+A link has a length, a cross-section, and a reference strain. Its density and
+geometry determine its distributed inertia unless you supply it directly.
+
+| Quantity | PCS and PlanarPCS (`params.link`) | GVS (`params.segments[i].link`) |
+| --- | --- | --- |
+| Length and density | `length`, `density` each `(N,)` | `length`, `density` each scalar |
+| Reference strain | `reference_strain` `(N, d)` | `reference_strain` `(6,)` |
+| Geometry | `cross_section.coefficients` `(N, max_coefficients)` | `cross_section_coefficients` `(coefficient_count,)` |
+| Optional sectional inertia | `(N, d, d)` or `(N, Q, d, d)` | `(6, 6)` or `(Q, 6, 6)` |
+| Optional sectional inertia mask | `(N,)` | scalar |
+| Optional tip inertia | `(N, d, d)` | `(6, 6)` |
+
+Here `N` counts PCS segments, `d` is 6 in space and 3 in the plane, and `Q`
+counts interior Gauss nodes on the link. Length and density must be finite
+and strictly positive.
+
+### Geometry and cross-sections
 
 PCS uses solid circular links with a constant radius. In GVS, each link can
 be solid or hollow. Specify each dimension in metres as a positive number
@@ -141,39 +123,7 @@ solid robot and zero at solid links in a mixed robot. PCS stores one row per
 link in `CrossSectionParams.coefficients`. GVS stores each link's profile
 in `params.segments[i].link.cross_section_coefficients`.
 
-## Continuum links
-
-`ContinuumLinkParams` stores batched PCS parameters. `GVSLinkParams` stores
-these quantities per segment, with a physical material or active generalized matrices:
-
-| Field | Shape | Meaning |
-|-------|-------|---------|
-| `length` | `(N,)` | Link backbone lengths |
-| `density` | `(N,)` | Volumetric mass densities |
-| `reference_strain` | `(N, strain_dimension)` | Stress-free strain fields |
-| `cross_section.coefficients` | `(N, max_coefficients)` | Packed geometry profiles |
-| `stiffness` | `(N, generalized_dimension, generalized_dimension)` | Generalized link stiffness |
-| `damping` | same as `stiffness` | Generalized link damping |
-| `sectional_inertia` | `(N, d, d)` or `(N, Q, d, d)`, optional | Angular-first inertia per reference length |
-| `sectional_inertia_mask` | `(N,)`, optional boolean | Select supplied sectional inertia per link. Other links use geometry and density. |
-| `tip_inertia` | `(N, d, d)`, optional | Attached-body inertia about each link tip |
-
-Stiffness and damping are finite symmetric matrices. They are not required to
-be diagonal or positive definite, which permits anisotropic, coupled, fitted,
-and learned constitutive models. Link lengths and densities must be finite and
-strictly positive. Reference strains must also be finite.
-
-The generalized dimension depends on the system:
-
-| System | Canonical link matrix shape |
-|--------|-----------------------------|
-| Spatial PCS | `(N, 6, 6)` |
-| PlanarPCS | `(N, 3, 3)` |
-| GVS | `(N, max_dof, max_dof)` |
-
-GVS matrices are zero-padded beyond each link's active basis coordinates.
-
-## Distributed and attached-body inertia
+### Distributed and attached-body inertia
 
 Optional `sectional_inertia` and `tip_inertia` matrices describe mass and
 rotational inertia in each link's local material frame, including an offset
@@ -187,8 +137,7 @@ evaluation. Omitting the mask selects every supplied row. This allows mixed
 geometric and prepared inertia distributions, including subsequent density updates.
 
 A sectional matrix may be constant along a link or sampled at its interior
-Gauss nodes. Sampled arrays must match the model's quadrature grid, including
-GVS padding. Matrices must be finite, symmetric, positive semidefinite, and
+Gauss nodes. Sampled arrays must match the link's quadrature grid. Matrices must be finite, symmetric, positive semidefinite, and
 have an isotropic translational mass block.
 
 `spatial_inertia` constructs these matrices from mass, center of mass, and
@@ -198,7 +147,7 @@ rotational inertia about that center, including parallel-axis and coupling terms
 from soromox.systems import spatial_inertia
 
 tip = spatial_inertia(masses, centers_of_mass, inertias_about_centers)
-robot = robot.update_link_params(tip_inertia=tip)
+pcs = pcs.update_link_params(tip_inertia=tip)
 ```
 
 Numeric updates preserve the model structure when shapes and optional-field
@@ -206,7 +155,101 @@ presence remain fixed. Allocate zero tip matrices before compilation if masses
 will be attached later. See the helper's API reference below for input shapes
 and units.
 
-## Isotropic material model
+## Strain representation
+
+### Strain components and reference strain
+
+For a straight reference link, the local x axis follows the backbone.
+The rotational components describe twist about x (`kappa_x`) and bending about y and z (`kappa_y`,
+`kappa_z`). The translational components describe axial stretch (`sigma_x`)
+and shear (`sigma_y`, `sigma_z`).
+
+| Model | Canonical order |
+| --- | --- |
+| Spatial PCS, I-SUPPORT, GVS | `kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, `sigma_z` |
+| Planar PCS, planar HSA | `kappa_z`, `sigma_x`, `sigma_y` |
+
+A straight, untwisted, unstretched link has reference strain
+`[0, 0, 0, 1, 0, 0]` in space or `[0, 1, 0]` in the plane. The axial entry
+is one because it measures the ratio of current to reference length in
+pure extension. Set `reference_strain` to describe a different stress-free
+shape, such as a link with intrinsic curvature. All entries must be finite.
+
+<a id="selecting-strain-components"></a>
+
+### Selecting active strain components
+
+Use `strain_components` to choose which entries can vary about their reference
+values. List each name once in canonical order. For example,
+`("kappa_z", "sigma_x")` allows bending about z and extension along x.
+Reversing the names raises a `ValueError`. Omitted components retain their
+reference values.
+
+In [PCS](pcs/index.md), a flat tuple applies to every segment. A nested tuple
+must have one entry per segment. Use `None` (the default) for all components
+and `()` for none.
+
+```python
+from soromox.systems import PCSStructure, PlanarPCSStructure
+
+shared = PCSStructure(strain_components=("kappa_z", "sigma_x"))
+individual = PlanarPCSStructure(
+    strain_components=(("kappa_z", "sigma_x"), (), ("kappa_z",)),
+)
+```
+
+The planar example has three segments and three coordinates. The first
+segment bends and extends, the second stays at its reference strain, and the
+third bends. For I-SUPPORT, count the PCS segments after subdivision,
+including rigid connectors. Rigid connectors always stay rigid.
+
+In [GVS](gvs/gvs.md#segment-specs), set `strain_components` on each link's
+strain parameterization. Different links can use different selections.
+
+### Strain parameterization
+
+The strain parameterization describes how the selected components vary
+along the link. At material coordinate \(s\), the strain is
+
+\[
+\xi(s,q_\mathrm{link}) = \xi_\mathrm{ref} + \Delta\xi(s,q_\mathrm{link}).
+\]
+
+PCS uses one constant strain increment per active component on each segment.
+The shared selection above gives two coordinates per segment. GVS can use
+several coefficients to describe the same component along a single link.
+For a fixed basis, supply one order for all components or one per selected name.
+
+```python
+from soromox.systems import FixedBasisStrainParameterization
+
+field = FixedBasisStrainParameterization(
+    family="legendre", strain_components=("kappa_z", "sigma_x"), order=(2, 0)
+)
+```
+
+With this Legendre basis, bending varies quadratically and axial stretch is
+constant. The link has three bending coefficients followed by one axial
+coefficient. Setting `order=0` gives the same two constant strain increments
+as the PCS example. Use `field.coordinate_names` to inspect coordinate order.
+
+For a sum, each field follows canonical order internally and the coordinate
+blocks follow the order of the fields. See the [GVS guide](gvs/gvs.md#segment-specs)
+for fields whose shape depends on the configuration.
+
+## Material models
+
+PCS stores `stiffness` and `damping` in the full strain space, even when
+only some components are active. Each array has shape `(N, 6, 6)` in space
+or `(N, 3, 3)` in the plane. GVS can derive these matrices from a material.
+For a fixed basis, you can instead supply explicit matrices of shape
+`(link_dof, link_dof)`, where `link_dof` counts the link's strain coordinates.
+The Legendre example above uses `(4, 4)` matrices.
+
+Explicit matrices must be finite and symmetric. They can include coupling
+between components and need not be positive definite.
+
+### Isotropic materials
 
 `IsotropicMaterialParams` holds Young's modulus, either shear modulus or
 Poisson's ratio, and optional scalar material damping. Each field may be a
@@ -268,7 +311,7 @@ selected shear and torsion models. Cowper shear uses the elastic Poisson ratio
 for both stiffness and damping. With explicit stiffness and Cowper shear,
 supply an explicit damping matrix or leave damping disabled.
 
-### Applying and updating material
+### Applying and updating materials
 
 Pass `IsotropicMaterial` or `SectionalLinearMaterial` to `LinkSpec` through
 `material=`. A sectional law uses the six strain components above.
@@ -300,8 +343,8 @@ GVS segments may start with a fixed, revolute, prismatic, helical,
 cylindrical, planar, spherical, or free joint. `JointSpec` accepts stiffness
 and damping in active joint coordinates. Omitted values create zero matrices.
 
-At runtime, `JointParams` stores both matrices with the same GVS padding as the
-link matrices:
+Each segment stores these matrices in `params.segments[i].joint` with shape
+`(joint_dof, joint_dof)`. A revolute joint has one coordinate.
 
 ```python
 import jax.numpy as jnp
@@ -315,22 +358,8 @@ joint = JointSpec.revolute(
 )
 ```
 
-The GVS global matrices interleave joint and link contributions before
-projection into active coordinates. PCS has no separate joint component.
-
-## Construction specs, params, and structure
-
-The three object categories have different lifetimes:
-
-| Category | Purpose | Typical examples |
-|----------|---------|------------------|
-| Specs | Convenient user input during construction | `LinkSpec`, `JointSpec`, `GVSSegment`, `FixedBasisStrainParameterization` |
-| Params | Dynamic numeric JAX PyTrees | `ContinuumLinkParams`, `JointParams`, `PCSParams`, `GVSParams` |
-| Structure | Static choices affecting layout or compilation | `PCSStructure`, `GVSStructure` |
-
-Changing numeric params with the same layout supports JAX transformations.
-Changes to segment count, basis order, active strains, or padding require
-reconstruction with a new structure.
+GVS orders the joint coordinates before the link coordinates in each segment.
+PCS has no separate joint component.
 
 ## API reference
 
