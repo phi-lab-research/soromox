@@ -24,6 +24,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Fixed
 
+- Fixed a configuration size error in `SynergisticController` for robots with a
+  floating base.
+
 ### Documentation
 
 ### Contributors

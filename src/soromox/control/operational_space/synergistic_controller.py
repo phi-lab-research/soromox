@@ -44,6 +44,9 @@ class SynergisticController(PIDController):
         - xd is the current operational space velocity
         - xd_des is the desired operational space velocity
 
+    For a floating base, the controller evaluates J, M, and A on the internal
+    coordinates at the current base pose and neglects base motion.
+
     Assumptions:
         (A) Under-actuation: The actuation space has lower dimensionality than
             the configuration space (m < n). If full actuation, consider using,
@@ -129,7 +132,7 @@ class SynergisticController(PIDController):
         osd, q, _ = self._controller_dynamics_and_state(
             y, self.operational_space_dynamics
         )
-        robot = osd.robot
+        robot = osd.fixed_base_robot
         J = osd.jacobian(q)
 
         # Compute PID output

@@ -1,7 +1,14 @@
 import jax.numpy as jnp
 import pytest
 
-from soromox.control.operational_space import ImpedanceControlTracker
+from soromox.actuation import AffineGeneralizedCoordinateActuator
+from soromox.control.operational_space import (
+    ImpedanceControlTracker,
+    SynergisticController,
+)
+from soromox.control.pid_control import PIDControl
+from soromox.coordinate_transformations import OperationalSpaceDynamics
+from soromox.systems import PCS, LinkSpec, PlanarPCS
 from soromox.systems.system_state import SystemState
 
 
@@ -121,3 +128,53 @@ def test_impedance_control_tracker_rejects_unsupported_actuation(
             K_x=1.0,
             D_x=1.0,
         )
+
+
+@pytest.mark.parametrize(
+    ("model", "reference_strain", "base_pose"),
+    [
+        (PlanarPCS, [0, 1, 0], [0.3, 0.2, -0.1]),
+        (PCS, [0, 0, 0, 1, 0, 0], [0, 0, 0.6, 0.8, 0.2, -0.1, 0.05]),
+    ],
+)
+def test_synergistic_controller_matches_current_base_pose(
+    model, reference_strain, base_pose, make_reference_factory
+):
+    link = LinkSpec.circular(
+        length=0.1,
+        radius=0.01,
+        density=1000.0,
+        young_modulus=1e5,
+        shear_modulus=4e4,
+        material_damping_coefficient=100.0,
+        reference_strain=reference_strain,
+    )
+    # Drive one shear strain and control the corresponding tip position.
+    n = len(reference_strain)
+    actuator = AffineGeneralizedCoordinateActuator.from_routing(jnp.eye(n)[-1:])
+    pose = jnp.array(base_pose)
+    floating = model.from_links([link], actuators=actuator, floating_base=True)
+    fixed = model.from_links([link], actuators=actuator, base_pose=pose)
+    reference = make_reference_factory(jnp.zeros(n), jnp.zeros(n))
+    gains = PIDControl(Kp=2.0, Ki=0.0, Kd=0.5)
+
+    def command(robot, q, v):
+        dynamics = OperationalSpaceDynamics(
+            robot, s_ps=jnp.array([0.1]), task_selector=jnp.arange(n) == n - 1
+        )
+        controller = SynergisticController(dynamics, reference, gains)
+        u, _ = controller(SystemState(t=jnp.array(0.2), y=robot.pack_state(q, v)))
+        return u
+
+    q = jnp.linspace(-0.02, 0.03, n)
+    v = jnp.linspace(0.04, -0.01, n)
+    expected = command(fixed, q, v)
+    actual = command(
+        floating,
+        floating.pack_configuration(q, base_pose=pose),
+        floating.pack_velocity(v, base_velocity=jnp.linspace(-0.1, 0.2, n)),
+    )
+    assert actual.shape == (1,)
+    assert jnp.all(jnp.isfinite(actual))
+    assert not jnp.allclose(expected, 0.0)
+    assert jnp.allclose(actual, expected, rtol=1e-10, atol=1e-12)
