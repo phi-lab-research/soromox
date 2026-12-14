@@ -5,28 +5,8 @@ native Warp arrays. The kernels below also support custom launch schedules.
 
 ## Native recorded differentiation
 
-To differentiate a tip pose, prepare both operations on the same evaluator.
-Set `requires_grad=True` on the inputs you want to differentiate and keep
-their values fixed until the backward pass finishes.
-
-```python
-import warp as wp
-from soromox.execution.warp import WarpEvaluator
-
-rod = WarpEvaluator(model, device=q.device)
-dynamics = rod.prepare_dynamics_terms()
-tip = rod.prepare_kinematics(material_points=[float(model.length)], outputs="pose")
-
-with wp.Tape() as tape:
-    terms = dynamics.record(q, v, retain_kinematics=True)
-    samples = tip.record_from(terms)
-
-tape.backward(grads={samples.poses: pose_seed})
-```
-
-Here `pose_seed` is the derivative of the loss with respect to `samples.poses`.
-For a loss on dynamics alone, call `dynamics.record(q, v)`
-and seed the relevant dynamics terms directly.
+See the [shared recording example](index.md#differentiate-an-evaluation) for
+gradients with respect to configuration and velocity.
 
 To differentiate physical parameters, call `validate()` on
 `GVSDesignParameters` or `GVSDesignParametersBatch` after edits and pass

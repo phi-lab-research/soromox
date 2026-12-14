@@ -1,0 +1,89 @@
+"""Compare native recorded state gradients with independent JAX system methods."""
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+
+try:
+    import warp as wp
+except ImportError:
+    pytest.skip("Warp is required for native evaluator tests", allow_module_level=True)
+
+from soromox.execution.warp import WarpEvaluator
+
+
+@pytest.mark.parametrize(
+    "factory", ["make_planar_pcs_model", "make_pcs_model", "make_gvs_model"]
+)
+@pytest.mark.parametrize("floating", [False, True])
+def test_recorded_state(request, factory, floating, native_warp_device):
+    """Compare Warp and JAX with identical cotangents on all five outputs.
+
+    Args:
+        request: Fixture resolver.
+        factory: Model factory name.
+        floating: Include base coordinates and velocities.
+        native_warp_device: CPU or CUDA device for the Warp evaluation.
+
+    Returns:
+        None. Checks the full configuration and velocity gradients of both rows.
+    """
+    make = request.getfixturevalue(factory)
+    model = make("jax")
+    if floating:
+        model = (
+            make("jax", floating_base=True)
+            if factory == "make_gvs_model"
+            else type(model)(model.params, floating_base=True)
+        )
+    device = native_warp_device
+    rng = np.random.default_rng(125)
+    q = rng.uniform(-0.21, 0.23, (2, model.num_coordinates))
+    v = rng.uniform(-0.6, 0.6, (2, model.num_velocities))
+    q[0, -model.num_internal_dofs :] = 0
+    if floating and not model.is_planar:
+        q[:, :4] /= np.linalg.norm(q[:, :4], axis=1, keepdims=True)
+    # Exercise the zero-angle convention and rotations beyond a full turn.
+    if model.is_planar:
+        if floating:
+            q[0, 0] = 0.0
+        q[1, 0] += 7.0
+    points = np.array([0.0, 0.073, 0.12, 0.19, float(model.length)])
+    rod = WarpEvaluator(model, device=device, batch_size=2)
+    dyn = rod.prepare_dynamics_terms()
+    kin = rod.prepare_kinematics(material_points=points)
+    assert rod.supports_recording and dyn.supports_recording and kin.supports_recording
+    inputs = [
+        wp.array(x, dtype=wp.float64, device=device, requires_grad=True) for x in (q, v)
+    ]
+    with wp.Tape() as tape:
+        terms = dyn.record(*inputs, retain_kinematics=True)
+        samples = kin.record_from(terms)
+    outputs = (terms.inertia, terms.bias, terms.gravity, *samples)
+    seeds = tuple(rng.normal(size=x.shape) for x in outputs)
+    tape.backward(
+        grads={
+            x: wp.array(seed, dtype=wp.float64, device=device)
+            for x, seed in zip(outputs, seeds, strict=True)
+        }
+    )
+
+    def values(qi, vi):
+        terms = model.dynamics_terms(qi, vi, backend="jax")
+        samples = model.forward_kinematics_and_jacobian_inertialframe_abscissa_batched(
+            qi, jnp.asarray(points), backend="jax"
+        )
+        return (*terms, *samples)
+
+    @jax.jit
+    def reference(q, v, seeds):
+        result, pullback = jax.vjp(jax.vmap(values), q, v)
+        return result, pullback(seeds)
+
+    expected, grads = reference(q, v, seeds)
+    for actual, want in zip(outputs, expected, strict=True):
+        assert_allclose(actual.numpy(), want, rtol=2e-8, atol=2e-9)
+    for x, want in zip(inputs, grads, strict=True):
+        assert_allclose(x.grad.numpy(), want, rtol=2e-8, atol=2e-9)

@@ -33,32 +33,28 @@ from ..strain_parameterization import sample_strain_data
 __all__ = ["DifferentiableGVSKinematics", "DifferentiableGVSKinematicsBatch"]
 
 
-class DifferentiableGVSKinematics:
-    """Evaluate material samples from an existing recorded dynamics history.
+class _RecordedKinematics:
+    """Bind material samples to the spatial nodes retained by a dynamics recording."""
 
-    Each sample stays at a fixed fraction of its segment as the length changes.
-    """
-
-    def __init__(self, model, samples, dynamics):
-        """Prepare fixed sample topology and immutable kinematic operands.
-
-        Args:
-            model: Canonical GVS model used by the recorded dynamics evaluator.
-            samples: Nonempty physical sample coordinates in the original model [m].
-            dynamics: DifferentiableGVSDynamics supplying native strain operands.
-
-        Returns:
-            None. Copies immutable operands to the evaluator device.
-        """
+    def __init__(
+        self,
+        samples,
+        dynamics,
+        *,
+        base_transform,
+        integration_points,
+        basis_type_index,
+        basis_active_params,
+        basis_order_params,
+        magnus_points,
+        scale_rotational_basis_by_length,
+        global_eps,
+        tangent_eps,
+    ):
         self.dynamics = dynamics
         self.device = dynamics.device
-        self.floating_base = bool(model.floating_base)
-        operands = (
-            GVSFloatingKinematicsOperands.from_model(model, block_dim=1).relative
-            if self.floating_base
-            else GVSKinematicsOperands.from_model(model, block_dim=1)
-        )
-        lengths = np.asarray(model.segment_lengths)
+        self.floating_base = dynamics.floating
+        lengths = np.asarray(dynamics.operands.segment_lengths)
         starts = np.concatenate(([0.0], np.cumsum(lengths)))
         samples = material_points(samples, starts[-1])
         segments = np.clip(
@@ -75,34 +71,69 @@ class DifferentiableGVSKinematics:
         self.sample_strain = sample_strain_data(
             dynamics.strain, self.constants["link_local_to_global"]
         )
-        for name in (
-            "base_transform",
-            "integration_points",
-            "basis_active_params",
-            "basis_order_params",
-            "magnus_points",
+        for name, values in (
+            ("base_transform", base_transform),
+            ("integration_points", integration_points),
+            ("basis_active_params", basis_active_params),
+            ("basis_order_params", basis_order_params),
+            ("magnus_points", magnus_points),
         ):
             self.constants[name] = wp.array(
-                np.asarray(getattr(operands, name)),
-                dtype=wp.float64,
-                device=self.device,
+                np.asarray(values), dtype=wp.float64, device=self.device
             )
         self.constants["basis_type_index"] = wp.array(
-            np.asarray(operands.basis_type_index), dtype=wp.int32, device=self.device
+            np.asarray(basis_type_index), dtype=wp.int32, device=self.device
         )
         for name, values, dtype in (
             (
                 "scale_rotations_array",
-                [int(operands.scale_rotational_basis_by_length)],
+                [int(scale_rotational_basis_by_length)],
                 wp.int32,
             ),
             (
                 "epsilons",
-                [float(operands.global_eps), float(operands.tangent_eps)],
+                [float(global_eps), float(tangent_eps)],
                 wp.float64,
             ),
         ):
             self.constants[name] = wp.array(values, dtype=dtype, device=self.device)
+
+
+class DifferentiableGVSKinematics(_RecordedKinematics):
+    """Evaluate material samples from an existing recorded dynamics history.
+
+    Each sample stays at a fixed fraction of its segment as the length changes.
+    """
+
+    def __init__(self, model, samples, dynamics):
+        """Prepare fixed sample topology and immutable kinematic operands.
+
+        Args:
+            model: Canonical GVS model used by the recorded dynamics evaluator.
+            samples: Nonempty physical sample coordinates in the original model [m].
+            dynamics: DifferentiableGVSDynamics supplying native strain operands.
+
+        Returns:
+            None. Copies immutable operands to the evaluator device.
+        """
+        operands = (
+            GVSFloatingKinematicsOperands.from_model(model, block_dim=1).relative
+            if model.floating_base
+            else GVSKinematicsOperands.from_model(model, block_dim=1)
+        )
+        super().__init__(
+            samples,
+            dynamics,
+            base_transform=operands.base_transform,
+            integration_points=operands.integration_points,
+            basis_type_index=operands.basis_type_index,
+            basis_active_params=operands.basis_active_params,
+            basis_order_params=operands.basis_order_params,
+            magnus_points=operands.magnus_points,
+            scale_rotational_basis_by_length=operands.scale_rotational_basis_by_length,
+            global_eps=operands.global_eps,
+            tangent_eps=operands.tangent_eps,
+        )
 
     def evaluate(self, q, history, *, parameters=None):
         """Compute sample poses and Jacobians from the dynamics outputs.

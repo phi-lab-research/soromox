@@ -14,6 +14,10 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
+- [WarpEvaluator](../api/execution/warp/index.md#differentiate-an-evaluation)
+  now records PlanarPCS and PCS dynamics, poses and inertial Jacobians on
+  a single Warp tape for gradients with respect to configuration and velocity.
+
 ### Changed
 
 ### Performance

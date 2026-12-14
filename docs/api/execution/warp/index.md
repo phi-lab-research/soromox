@@ -47,12 +47,42 @@ input and output arrays and keep it alive throughout replay.
 
 ## Differentiate an evaluation
 
-Use [JAX transformations](../../../user-guide/differentiation.md) on the
-system methods for derivatives of PlanarPCS, PCS and GVS dynamics and
-kinematics. For [GVS](gvs.md#native-recorded-differentiation), you can also
-record dynamics and sample fixed material points inside a `wp.Tape`.
-The [PCS](pcs.md) Warp kernels provide explicit kinematic Jacobian products.
-Check `supports_recording` on the prepared operation before recording it.
+For `PlanarPCS`, `PCS` and `GVS`, one `wp.Tape` can differentiate inertia,
+velocity bias, gravity, poses and inertial Jacobians with respect to `q` and `v`.
+Use `material_points` for recording. Runtime distances supplied with `s=`
+are available only through `launch`.
+
+To differentiate a tip pose, prepare both operations on the same evaluator.
+Set `requires_grad=True` on the inputs you want to differentiate and keep
+their values fixed until the backward pass finishes.
+
+```python
+import warp as wp
+from soromox.execution.warp import WarpEvaluator
+
+rod = WarpEvaluator(model, device=q.device)
+dynamics = rod.prepare_dynamics_terms()
+tip = rod.prepare_kinematics(material_points=[float(model.length)], outputs="pose")
+
+with wp.Tape() as tape:
+    terms = dynamics.record(q, v, retain_kinematics=True)
+    samples = tip.record_from(terms)
+
+tape.backward(grads={samples.poses: pose_seed})
+```
+
+Here `pose_seed` is the derivative of the loss with respect to `samples.poses`.
+For a loss on dynamics alone, call `dynamics.record(q, v)`
+and seed the relevant dynamics terms directly.
+
+Each recording retains its own intermediate values. Use `launch` outside
+the tape when you only need the forward result. The recorded PCS operations
+use a constant strain basis in the same spatial recursion as GVS.
+[Physical parameter recording](gvs.md#native-recorded-differentiation)
+is available for GVS.
+
+For derivatives through system methods, use
+[JAX transformations](../../../user-guide/differentiation.md).
 
 ## API reference
 

@@ -299,6 +299,9 @@ mode through a rollout. The returned derivatives therefore retain the existing
 JAX semantics; gradients are not computed by differentiating the current
 forward-only Warp kernels.
 
+For simulations using Warp arrays, [record a native Warp evaluation](../api/execution/warp/index.md#differentiate-an-evaluation)
+to differentiate dynamics and kinematics for PlanarPCS, PCS and GVS.
+
 ## Warp launch settings
 
 The default block sizes are portable choices rather than GPU-specific tuning
