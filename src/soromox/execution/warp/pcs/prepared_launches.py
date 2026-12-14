@@ -29,7 +29,7 @@ from .operands import (
     PCSOperands,
     PCSPipelineShapes,
 )
-from .serial import planar_serial_chain, spatial_serial_chain
+from .serial_chain import planar_serial_chain, spatial_serial_chain
 
 
 def _constants(op, device):

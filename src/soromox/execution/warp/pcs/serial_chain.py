@@ -1,4 +1,4 @@
-"""Fuse constant-strain operators and dynamics in one thread per rod."""
+"""Compute PCS dynamics on CPU with one serial chain sweep per rod."""
 
 import warp as wp
 
@@ -80,6 +80,81 @@ def _planar_root(
     velocity = wp.vec3d(omega, linear[0], linear[1])
     bias = wp.vec3d(wp.float64(0.0), omega * linear[1], -omega * linear[0])
     return velocity, bias, wp.vec3d(gravity[0], g[0], g[1])
+
+
+@wp.func
+def _planar_point_motion(
+    xi: wp.vec3d,
+    xid: wp.vec3d,
+    s: wp.float64,
+    velocity: wp.vec3d,
+    acceleration: wp.vec3d,
+    adjoint_eps: wp.float64,
+    tangent_eps: wp.float64,
+) -> tuple[wp.mat33d, wp.mat33d, wp.vec3d, wp.vec3d]:
+    """Propagate planar motion from the segment entrance to one sample.
+
+    Args:
+        xi: Constant segment strain.
+        xid: Segment strain rate.
+        s: Distance from the segment entrance.
+        velocity: Body velocity at the entrance.
+        acceleration: Bias acceleration at the entrance.
+        adjoint_eps: Tolerance for the planar exponential.
+        tangent_eps: Tolerance for the tangent coefficients.
+
+    Returns:
+        Inverse adjoint and strain tangent for the Jacobian, followed by
+        velocity and bias acceleration in the sample frame.
+    """
+    transform, tangent, local, local_bias = _constant_strain_operators(
+        xi, xid, s, adjoint_eps, tangent_eps
+    )
+    transported = transform * velocity
+    bias = transform * acceleration + local_bias
+    bias[1] += local[0] * transported[2] - local[2] * transported[0]
+    bias[2] += local[1] * transported[0] - local[0] * transported[1]
+    return transform, tangent, transported + local, bias
+
+
+@wp.func
+def _spatial_point_motion(
+    step: Vec6d,
+    rate: Vec6d,
+    velocity: Vec6d,
+    acceleration: Vec6d,
+) -> tuple[wp.mat44d, wp.vec4d, Vec6d, Vec6d]:
+    """Propagate spatial motion from the segment entrance to one sample.
+
+    Args:
+        step: Segment strain multiplied by the sample distance.
+        rate: Segment strain rate multiplied by the same distance.
+        velocity: Body velocity at the entrance.
+        acceleration: Bias acceleration at the entrance.
+
+    Returns:
+        Transform and left tangent coefficients for the Jacobian, followed
+        by velocity and bias acceleration in the sample frame.
+    """
+    transform = _exponential_transform(step)
+    omega = wp.vec3d(step[0], step[1], step[2])
+    angle_sq = wp.dot(omega, omega)
+    angle_sq_dot = wp.float64(2.0) * wp.dot(omega, wp.vec3d(rate[0], rate[1], rate[2]))
+    coefficients = _left_coefficients(angle_sq)
+    local = _transport(transform, _left_action(step, rate, coefficients))
+    derivative = _left_total_derivative_action(
+        step,
+        rate,
+        rate,
+        Vec6d(),
+        coefficients,
+        _left_coefficient_x_derivatives(angle_sq) * angle_sq_dot,
+    )
+    transported = _transport(transform, velocity)
+    bias = _transport(transform, acceleration + derivative) - _ad_action(
+        local, transported
+    )
+    return transform, coefficients, transported + local, bias
 
 
 def _make_serial_chain(planar: bool) -> wp.Kernel:
@@ -184,41 +259,16 @@ def _make_serial_chain(planar: bool) -> wp.Kernel:
             for point in range(count):
                 s = points[segment, point]
                 if wp.static(planar):
-                    transform, tangent, local, local_bias = _constant_strain_operators(
-                        xi, xid, s, eps[0], eps[1]
+                    transform, tangent, v, a = _planar_point_motion(
+                        xi, xid, s, velocity, acceleration, eps[0], eps[1]
                     )
-                    transported = transform * velocity
                     gravity_body = transform * g
-                    a = transform * acceleration + local_bias
-                    a[1] += local[0] * transported[2] - local[2] * transported[0]
-                    a[2] += local[1] * transported[0] - local[0] * transported[1]
                 else:
                     step = s * xi
-                    rate = s * xid
-                    transform = _exponential_transform(step)
-                    omega = wp.vec3d(step[0], step[1], step[2])
-                    angle_sq = wp.dot(omega, omega)
-                    angle_dot = wp.float64(2.0) * wp.dot(
-                        omega, wp.vec3d(rate[0], rate[1], rate[2])
+                    transform, coefficients, v, a = _spatial_point_motion(
+                        step, s * xid, velocity, acceleration
                     )
-                    coefficients = _left_coefficients(angle_sq)
-                    local = _transport(
-                        transform, _left_action(step, rate, coefficients)
-                    )
-                    derivative = _left_total_derivative_action(
-                        step,
-                        rate,
-                        rate,
-                        Vec6d(),
-                        coefficients,
-                        _left_coefficient_x_derivatives(angle_sq) * angle_dot,
-                    )
-                    transported = _transport(transform, velocity)
                     gravity_body = _transport(transform, g)
-                    a = _transport(transform, acceleration + derivative) - _ad_action(
-                        local, transported
-                    )
-                v = transported + local
 
                 # Only inherited columns need transport. Each active strain
                 # contributes one new column directly at the sample.
