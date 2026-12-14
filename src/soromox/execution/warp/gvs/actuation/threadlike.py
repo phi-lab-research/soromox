@@ -93,7 +93,7 @@ def project_threadlike_moment(
 @wp.func
 def prepare_gvs_threadlike_strain_at(
     item: int,
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     link_local_to_global: wp.array2d[wp.int32],
     link_basis: wp.array4d[wp.float64],
     reference_strain: wp.array3d[wp.float64],
@@ -106,7 +106,7 @@ def prepare_gvs_threadlike_strain_at(
 
     Args:
         item: Flattened environment-segment-quadrature index.
-        q: Batched active configurations with shape ``(E, D)``.
+        q_internal: Batched internal configurations with shape ``(E, D)``.
         link_local_to_global: Padded link-local to active-coordinate map.
         link_basis: Length-scaled link basis with shape ``(S, Q, 6, L)``.
         reference_strain: Reference strain with shape ``(S, Q, 6)``.
@@ -124,7 +124,7 @@ def prepare_gvs_threadlike_strain_at(
     for row in range(6):
         strain_workspace[environment, segment, point, row] = (
             threadlike_strain_component(
-                q,
+                q_internal,
                 link_local_to_global,
                 link_basis,
                 reference_strain,
@@ -148,14 +148,14 @@ class GVSThreadlikeStrainData:
     descriptor may have its own structural dimensions and parameter values.
 
     Attributes:
-        q: Batched active configurations with shape ``(E, D)``.
+        q_internal: Batched internal configurations with shape ``(E, D)``.
         link_local_to_global: Padded link-local to active-coordinate map.
         link_basis: Length-scaled link basis with shape ``(S, Q, 6, L)``.
         reference_strain: Reference strain with shape ``(S, Q, 6)``.
         strain_workspace: Caller-owned output workspace ``(E, S, Q, 6)``.
     """
 
-    q: wp.array2d[wp.float64]
+    q_internal: wp.array2d[wp.float64]
     link_local_to_global: wp.array2d[wp.int32]
     link_basis: wp.array4d[wp.float64]
     reference_strain: wp.array3d[wp.float64]
@@ -189,7 +189,7 @@ def homogeneous_gvs_threadlike_strain_kernel(data: GVSThreadlikeStrainData):
     item = wp.tid()
     prepare_gvs_threadlike_strain_at(
         item,
-        data.q,
+        data.q_internal,
         data.link_local_to_global,
         data.link_basis,
         data.reference_strain,
@@ -225,7 +225,7 @@ def packed_prepare_gvs_threadlike_strain_kernel(
     data = world_data[entry[0]]
     prepare_gvs_threadlike_strain_at(
         entry[1],
-        data.q,
+        data.q_internal,
         data.link_local_to_global,
         data.link_basis,
         data.reference_strain,
@@ -969,7 +969,7 @@ def packed_gvs_threadlike_force_block_kernel(
 
 
 def _launch_strain_preparation(
-    q,
+    q_internal,
     link_local_to_global,
     link_basis,
     reference_strain,
@@ -978,7 +978,7 @@ def _launch_strain_preparation(
     """Enqueue the shared first-stage GVS strain preparation.
 
     Args:
-        q: Batched active configurations with shape ``(E, D)``.
+        q_internal: Batched internal configurations with shape ``(E, D)``.
         link_local_to_global: Padded link-local to active-coordinate map.
         link_basis: Length-scaled link basis ``(S, Q, 6, L)``.
         reference_strain: Reference strain ``(S, Q, 6)``.
@@ -988,21 +988,21 @@ def _launch_strain_preparation(
         None. The launch is enqueued without synchronization.
     """
     data = GVSThreadlikeStrainData()
-    data.q = q
+    data.q_internal = q_internal
     data.link_local_to_global = link_local_to_global
     data.link_basis = link_basis
     data.reference_strain = reference_strain
     data.strain_workspace = strain_workspace
     wp.launch(
         homogeneous_gvs_threadlike_strain_kernel,
-        dim=q.shape[0] * reference_strain.shape[0] * reference_strain.shape[1],
+        dim=q_internal.shape[0] * reference_strain.shape[0] * reference_strain.shape[1],
         inputs=[data],
         block_dim=128,
     )
 
 
 def launch_homogeneous_gvs_threadlike_actuation_matrix(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     link_local_to_global: wp.array2d[wp.int32],
     link_global_to_local: wp.array2d[wp.int32],
     link_basis: wp.array4d[wp.float64],
@@ -1038,7 +1038,7 @@ def launch_homogeneous_gvs_threadlike_actuation_matrix(
     homogeneous kernels on the current Warp stream.
 
     Args:
-        q: Batched active configurations with shape ``(E, D)``.
+        q_internal: Batched internal configurations with shape ``(E, D)``.
         link_local_to_global: Padded link-local to active-coordinate map.
         link_global_to_local: Active-coordinate to link-local map.
         link_basis: Length-scaled link basis ``(S, Q, 6, L)``.
@@ -1062,7 +1062,7 @@ def launch_homogeneous_gvs_threadlike_actuation_matrix(
         transfer, so callers may capture the fixed sequence in a CUDA graph.
     """
     _launch_strain_preparation(
-        q,
+        q_internal,
         link_local_to_global,
         link_basis,
         reference_strain,
@@ -1083,14 +1083,14 @@ def launch_homogeneous_gvs_threadlike_actuation_matrix(
     data.output = output
     wp.launch(
         homogeneous_gvs_threadlike_matrix_kernel,
-        dim=q.shape[0] * output.shape[1] * output.shape[2],
+        dim=q_internal.shape[0] * output.shape[1] * output.shape[2],
         inputs=[data],
         block_dim=128,
     )
 
 
 def launch_homogeneous_gvs_threadlike_actuation_force(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     link_local_to_global: wp.array2d[wp.int32],
     link_global_to_local: wp.array2d[wp.int32],
@@ -1127,7 +1127,7 @@ def launch_homogeneous_gvs_threadlike_actuation_force(
     homogeneous kernels on the current Warp stream.
 
     Args:
-        q: Batched active configurations with shape ``(E, D)``.
+        q_internal: Batched internal configurations with shape ``(E, D)``.
         controls: Batched direct-effort controls ``(E, A)``.
         link_local_to_global: Padded link-local to active-coordinate map.
         link_global_to_local: Active-coordinate to link-local map.
@@ -1153,13 +1153,13 @@ def launch_homogeneous_gvs_threadlike_actuation_force(
         invokes JAX, synchronizes, or transfers data.
     """
     _launch_strain_preparation(
-        q,
+        q_internal,
         link_local_to_global,
         link_basis,
         reference_strain,
         strain_workspace,
     )
-    if q.device.is_cuda:
+    if q_internal.device.is_cuda:
         data = GVSThreadlikeForceBlockData()
         data.strain_workspace = strain_workspace
         data.controls = controls
@@ -1177,7 +1177,7 @@ def launch_homogeneous_gvs_threadlike_actuation_force(
         data.output = output
         wp.launch_tiled(
             homogeneous_gvs_threadlike_force_block_kernel,
-            dim=q.shape[0] * link_local_to_global.shape[0],
+            dim=q_internal.shape[0] * link_local_to_global.shape[0],
             inputs=[data],
             block_dim=GVS_THREADLIKE_FORCE_BLOCK_DIM,
         )
@@ -1198,7 +1198,7 @@ def launch_homogeneous_gvs_threadlike_actuation_force(
         data.output = output
         wp.launch(
             homogeneous_gvs_threadlike_force_kernel,
-            dim=q.shape[0] * output.shape[1],
+            dim=q_internal.shape[0] * output.shape[1],
             inputs=[data],
             block_dim=128,
         )
@@ -1238,7 +1238,7 @@ __all__ += [
 @wp.struct
 class GVSParameterizedThreadlikeData:
     field: GVSStrainData
-    q: wp.array2d[wp.float64]
+    q_internal: wp.array2d[wp.float64]
     points: wp.array2d[wp.float64]
     lengths: wp.array[wp.float64]
     reference: wp.array3d[wp.float64]
@@ -1287,7 +1287,7 @@ def parameterized_threadlike_entry(
                 data.field,
                 segment,
                 data.points[segment, point],
-                data.q,
+                data.q_internal,
                 environment,
                 local,
                 data.lengths[segment],
@@ -1315,7 +1315,7 @@ def parameterized_threadlike_strain(data: GVSParameterizedThreadlikeData):
         data.field,
         segment,
         data.points[segment, point],
-        data.q,
+        data.q_internal,
         environment,
         data.lengths[segment],
     )
@@ -1371,7 +1371,7 @@ def parameterized_threadlike_force_kernel(
 
 
 def launch_parameterized_threadlike_matrix(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     link_local_to_global: wp.array2d[wp.int32],
     link_global_to_local: wp.array2d[wp.int32],
     link_basis: wp.array4d[wp.float64],
@@ -1397,7 +1397,7 @@ def launch_parameterized_threadlike_matrix(
     """Bind dense strain sampling to the shared threadlike virtual-work projection.
 
     Args:
-        q: Configuration coordinates in the ordering expected by this operation.
+        q_internal: Internal configuration in the model’s coordinate order.
         link_local_to_global: Padded link-local to active generalized-coordinate map.
         link_global_to_local: Active generalized-coordinate to padded link-local map.
         link_basis: Prepared fixed-basis samples for the shared routing contract.
@@ -1432,7 +1432,7 @@ def launch_parameterized_threadlike_matrix(
     data.field.basis, data.field.weights = term_basis, term_weights
     data.field.mapping, data.field.global_coordinates = link_local_to_global, 1
     data.field.angular_scaling = angular_scaling
-    data.q, data.points, data.lengths = q, points, lengths
+    data.q_internal, data.points, data.lengths = q_internal, points, lengths
     data.reference, data.strain = reference_strain, strain_workspace
     data.matrix.link_global_to_local = link_global_to_local
     data.matrix.physical_points, data.matrix.integration_weights = (
@@ -1452,14 +1452,14 @@ def launch_parameterized_threadlike_matrix(
         parameterized_threadlike_strain,
         dim=strain_workspace.shape[:3],
         inputs=[data],
-        device=q.device,
+        device=q_internal.device,
     )
     data.matrix.output = output
     wp.launch(
         parameterized_threadlike_matrix_kernel,
         dim=output.shape,
         inputs=[data],
-        device=q.device,
+        device=q_internal.device,
     )
 
 
@@ -1469,7 +1469,7 @@ parameterized_threadlike_matrix = wp.jax_callable(
 
 
 def launch_parameterized_threadlike_force(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     link_local_to_global: wp.array2d[wp.int32],
     link_global_to_local: wp.array2d[wp.int32],
@@ -1496,7 +1496,7 @@ def launch_parameterized_threadlike_force(
     """Bind dense strain sampling to the shared threadlike virtual-work projection.
 
     Args:
-        q: Configuration coordinates in the ordering expected by this operation.
+        q_internal: Internal configuration in the model’s coordinate order.
         controls: Actuator input values with the same leading batch dimension as
             configuration.
         link_local_to_global: Padded link-local to active generalized-coordinate map.
@@ -1533,7 +1533,7 @@ def launch_parameterized_threadlike_force(
     data.field.basis, data.field.weights = term_basis, term_weights
     data.field.mapping, data.field.global_coordinates = link_local_to_global, 1
     data.field.angular_scaling = angular_scaling
-    data.q, data.points, data.lengths = q, points, lengths
+    data.q_internal, data.points, data.lengths = q_internal, points, lengths
     data.reference, data.strain = reference_strain, strain_workspace
     data.matrix.link_global_to_local = link_global_to_local
     data.matrix.physical_points, data.matrix.integration_weights = (
@@ -1553,13 +1553,13 @@ def launch_parameterized_threadlike_force(
         parameterized_threadlike_strain,
         dim=strain_workspace.shape[:3],
         inputs=[data],
-        device=q.device,
+        device=q_internal.device,
     )
     wp.launch(
         parameterized_threadlike_force_kernel,
         dim=output.shape,
         inputs=[data, controls, output],
-        device=q.device,
+        device=q_internal.device,
     )
 
 

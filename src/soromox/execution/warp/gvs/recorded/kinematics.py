@@ -190,8 +190,8 @@ def _prepare_kinematics(frame: _KinematicsData, index: int):
     """
     data = frame.samples
     offset = 7 if frame.floating_base else 0
-    for i in range(data.q.shape[1]):
-        data.q[0, i] = frame.q[0, offset + i]
+    for i in range(data.q_internal.shape[1]):
+        data.q_internal[0, i] = frame.q[0, offset + i]
     for i in range(data.segment_starts.shape[0]):
         data.segment_starts[i] = segment_start_at(data.segment_lengths, i)
 
@@ -295,7 +295,7 @@ class DifferentiableGVSKinematicsBatch:
             dynamics = evaluator.dynamics
             nodes = dynamics.shapes["jac"][0]
             shapes = {
-                "q": (1, dynamics.internal),
+                "q_internal": (1, dynamics.internal),
                 "segment_starts": (dynamics.segments + 1,),
                 "s": (1, evaluator.num_samples),
                 "node_pose": (nodes * 4, 4),
@@ -382,7 +382,7 @@ class DifferentiableGVSKinematicsBatch:
             for name in GVSSamplesData.vars:
                 if name in evaluator.constants:
                     setattr(data, name, evaluator.constants[name])
-            data.q, data.s = buffers["q"], buffers["s"]
+            data.q_internal, data.s = buffers["q_internal"], buffers["s"]
             data.segment_lengths, data.segment_starts = (
                 lengths,
                 buffers["segment_starts"],

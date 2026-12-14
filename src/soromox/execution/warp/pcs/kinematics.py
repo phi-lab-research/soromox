@@ -64,7 +64,7 @@ def _selected_launcher(is_planar: bool, operation: str):
 
 
 def launch_forward_kinematics(
-    q: Any,
+    q_internal: Any,
     s: Any,
     *args: Any,
     is_planar: bool,
@@ -73,7 +73,7 @@ def launch_forward_kinematics(
     """Launch PCS forward kinematics with caller-owned Warp arrays.
 
     Args:
-        q: Batched active configurations with shape ``(E, D)``.
+        q_internal: Batched internal configurations with shape ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         *args: Remaining dimension-specific positional arguments documented by
             the specialized forward-kinematics launchers.
@@ -84,11 +84,11 @@ def launch_forward_kinematics(
         None. Outputs are written in place.
     """
 
-    _selected_launcher(is_planar, "pose")(q, s, *args, **kwargs)
+    _selected_launcher(is_planar, "pose")(q_internal, s, *args, **kwargs)
 
 
 def launch_inertial_jacobians(
-    q: Any,
+    q_internal: Any,
     s: Any,
     *args: Any,
     is_planar: bool,
@@ -97,7 +97,7 @@ def launch_inertial_jacobians(
     """Launch PCS inertial Jacobians through the shared fused recurrence.
 
     Args:
-        q: Batched active configurations with shape ``(E, D)``.
+        q_internal: Batched internal configurations with shape ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         *args: Remaining dimension-specific positional arguments documented by
             the specialized inertial-Jacobian launchers.
@@ -108,11 +108,11 @@ def launch_inertial_jacobians(
         None. Outputs are written in place.
     """
 
-    _selected_launcher(is_planar, "jacobian")(q, s, *args, **kwargs)
+    _selected_launcher(is_planar, "jacobian")(q_internal, s, *args, **kwargs)
 
 
 def launch_forward_kinematics_and_jacobians(
-    q: Any,
+    q_internal: Any,
     s: Any,
     *args: Any,
     is_planar: bool,
@@ -121,7 +121,7 @@ def launch_forward_kinematics_and_jacobians(
     """Launch fused PCS poses and inertial Jacobians.
 
     Args:
-        q: Batched active configurations with shape ``(E, D)``.
+        q_internal: Batched internal configurations with shape ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         *args: Remaining dimension-specific positional arguments documented by
             the specialized fused launchers.
@@ -132,12 +132,12 @@ def launch_forward_kinematics_and_jacobians(
         None. Outputs are written in place.
     """
 
-    _selected_launcher(is_planar, "both")(q, s, *args, **kwargs)
+    _selected_launcher(is_planar, "both")(q_internal, s, *args, **kwargs)
 
 
 def launch_forward_kinematics_and_jvp(
-    q: Any,
-    v: Any,
+    q_internal: Any,
+    v_internal: Any,
     s: Any,
     *args: Any,
     is_planar: bool,
@@ -146,8 +146,8 @@ def launch_forward_kinematics_and_jvp(
     """Launch PCS poses and one inertial-Jacobian forward product.
 
     Args:
-        q: Batched active configurations with shape ``(E, D)``.
-        v: Batched generalized-velocity directions with shape ``(E, D)``.
+        q_internal: Batched internal configurations with shape ``(E, D)``.
+        v_internal: Batched generalized-velocity directions with shape ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         *args: Remaining dimension-specific positional arguments documented by
             the specialized JVP launchers.
@@ -158,11 +158,11 @@ def launch_forward_kinematics_and_jvp(
         None. Outputs are written in place.
     """
 
-    _selected_launcher(is_planar, "jvp")(q, v, s, *args, **kwargs)
+    _selected_launcher(is_planar, "jvp")(q_internal, v_internal, s, *args, **kwargs)
 
 
 def launch_inertial_jacobian_vjp(
-    q: Any,
+    q_internal: Any,
     s: Any,
     inertial_wrenches: Any,
     *args: Any,
@@ -172,7 +172,7 @@ def launch_inertial_jacobian_vjp(
     """Launch a PCS inertial-Jacobian transpose product.
 
     Args:
-        q: Batched active configurations with shape ``(E, D)``.
+        q_internal: Batched internal configurations with shape ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         inertial_wrenches: Inertial sample cotangents ``(E, N, spatial_dim)``.
         *args: Remaining dimension-specific positional arguments documented by
@@ -185,7 +185,7 @@ def launch_inertial_jacobian_vjp(
     """
 
     _selected_launcher(is_planar, "vjp")(
-        q,
+        q_internal,
         s,
         inertial_wrenches,
         *args,

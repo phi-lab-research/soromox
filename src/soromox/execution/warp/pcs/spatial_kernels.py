@@ -39,8 +39,8 @@ SPATIAL_DIM = 6
 
 @wp.kernel(enable_backward=False)
 def spatial_local_operators_kernel(
-    q: wp.array2d[wp.float64],
-    v: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
+    v_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -53,8 +53,8 @@ def spatial_local_operators_kernel(
     """Evaluate spatial local operators for one environment-segment point.
 
     Args:
-        q: Batched active generalized coordinates.
-        v: Batched active generalized velocities.
+        q_internal: Batched internal coordinates.
+        v_internal: Batched internal velocities.
         active_indices: Active-coordinate index of each strain component.
         active_scales: Scale applied to each active strain component.
         reference_strain: Segment reference strains.
@@ -89,8 +89,8 @@ def spatial_local_operators_kernel(
         global_index = active_indices[segment, local]
         if global_index >= 0:
             scale = active_scales[segment, local]
-            xi[local] += scale * q[environment, global_index]
-            xid[local] = scale * v[environment, global_index]
+            xi[local] += scale * q_internal[environment, global_index]
+            xid[local] = scale * v_internal[environment, global_index]
         local += 1
 
     s = operator_points[segment, point]
@@ -180,8 +180,8 @@ def spatial_local_operators_kernel(
 
 
 def launch_spatial_local_operators(
-    q: wp.array2d[wp.float64],
-    v: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
+    v_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -194,8 +194,8 @@ def launch_spatial_local_operators(
     """Launch spatial PCS local SE(3) operator evaluation.
 
     Args:
-        q: FP64 active coordinates with shape ``(batch_size, num_dofs)``.
-        v: FP64 active velocities with the same shape as ``q``.
+        q_internal: FP64 internal coordinates with shape ``(batch_size, num_dofs)``.
+        v_internal: FP64 internal velocities with the same shape as ``q_internal``.
         active_indices: Active-coordinate index of each spatial strain row.
         active_scales: Length-normalization scale of each strain row.
         reference_strain: Reference strain with shape ``(num_segments, 6)``.
@@ -212,10 +212,10 @@ def launch_spatial_local_operators(
 
     wp.launch(
         spatial_local_operators_kernel,
-        dim=q.shape[0] * active_indices.shape[0] * operator_points.shape[1],
+        dim=q_internal.shape[0] * active_indices.shape[0] * operator_points.shape[1],
         inputs=[
-            q,
-            v,
+            q_internal,
+            v_internal,
             active_indices,
             active_scales,
             reference_strain,

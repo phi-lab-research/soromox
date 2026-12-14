@@ -31,8 +31,8 @@ JOINT_BLOCK_DIM = 32
 def cooperative_joint_terms_at(
     work_item: int,
     lane: int,
-    q: wp.array2d[wp.float64],
-    v: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
+    v_internal: wp.array2d[wp.float64],
     basis: wp.array2d[wp.float64],
     reference: wp.array2d[wp.float64],
     local_to_global: wp.array2d[wp.int32],
@@ -50,8 +50,8 @@ def cooperative_joint_terms_at(
     Args:
         work_item: Flattened environment-segment index in the supplied arrays.
         lane: Thread index within the cooperative work item.
-        q: Batched active generalized coordinates.
-        v: Batched active generalized velocities.
+        q_internal: Batched internal coordinates.
+        v_internal: Batched internal velocities.
         basis: Flattened padded joint bases.
         reference: Reference joint strains.
         local_to_global: Padded local-to-active coordinate map.
@@ -87,11 +87,11 @@ def cooperative_joint_terms_at(
             if global_column >= 0:
                 xi_value += (
                     basis[segment * SPATIAL_DIM + component, local_column]
-                    * q[environment, global_column]
+                    * q_internal[environment, global_column]
                 )
                 xid_value += (
                     basis[segment * SPATIAL_DIM + component, local_column]
-                    * v[environment, global_column]
+                    * v_internal[environment, global_column]
                 )
             local_column += 1
     wp.tile_scatter_masked(xi_shared, component, xi_value, component < SPATIAL_DIM)
@@ -270,8 +270,8 @@ def homogeneous_cooperative_joint_terms_kernel(data: JointTermsData):
     cooperative_joint_terms_at(
         work_item,
         lane,
-        data.q,
-        data.v,
+        data.q_internal,
+        data.v_internal,
         data.basis,
         data.reference,
         data.local_to_global,
@@ -311,8 +311,8 @@ def packed_cooperative_joint_terms_kernel(
     cooperative_joint_terms_at(
         entry[1],
         lane,
-        data.q,
-        data.v,
+        data.q_internal,
+        data.v_internal,
         data.basis,
         data.reference,
         data.local_to_global,
@@ -325,8 +325,8 @@ def packed_cooperative_joint_terms_kernel(
 
 
 def launch_homogeneous_cooperative_joint_terms(
-    q: wp.array2d[wp.float64],
-    v: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
+    v_internal: wp.array2d[wp.float64],
     basis: wp.array2d[wp.float64],
     reference: wp.array2d[wp.float64],
     local_to_global: wp.array2d[wp.int32],
@@ -354,8 +354,8 @@ def launch_homogeneous_cooperative_joint_terms(
     Lie quantities needed by every column.
 
     Args:
-        q: FP64 active coordinates with shape ``(batch_size, num_dofs)``.
-        v: FP64 active velocities with the same shape as ``q``.
+        q_internal: FP64 internal coordinates with shape ``(batch_size, num_dofs)``.
+        v_internal: FP64 internal velocities with the same shape as ``q_internal``.
         basis: Flattened joint bases with shape
             ``(num_segments * 6, max_dof)``.
         reference: Reference joint strains with shape ``(num_segments, 6)``.
@@ -371,8 +371,8 @@ def launch_homogeneous_cooperative_joint_terms(
     """
 
     data = JointTermsData()
-    data.q = q
-    data.v = v
+    data.q_internal = q_internal
+    data.v_internal = v_internal
     data.basis = basis
     data.reference = reference
     data.local_to_global = local_to_global
@@ -383,7 +383,7 @@ def launch_homogeneous_cooperative_joint_terms(
     data.joint_velocity = joint_velocity
     wp.launch_tiled(
         homogeneous_cooperative_joint_terms_kernel,
-        dim=q.shape[0] * reference.shape[0],
+        dim=q_internal.shape[0] * reference.shape[0],
         inputs=[data],
         block_dim=JOINT_BLOCK_DIM,
     )

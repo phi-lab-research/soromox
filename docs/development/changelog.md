@@ -50,8 +50,10 @@ Describe the delta from the last release, not intermediate development changes.
 
 - Generalized velocities and accelerations now use `v` and `a`. Replace
   `qd=` and `qdd=` with `v=` and `a=`, including in custom implementations.
-  Use `pack_velocity(v_internal=...)` and pass `joint_v=` to native Warp
-  dynamics. Positional argument order and the packed state layout are unchanged.
+  Use `pack_velocity(v_internal=...)`. The [Warp evaluator](../api/execution/warp/index.md)
+  accepts `q=` and `v=` for full configurations and velocities. For direct
+  kernel calls, use `q_internal=` and `v_internal=` for inputs that exclude the
+  base. Positional argument order and the packed state layout are unchanged.
   Use [`configuration_derivative(q, v)`](../user-guide/floating-base-systems.md#state-convention)
   for the derivative of the stored configuration.
 

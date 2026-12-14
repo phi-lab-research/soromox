@@ -14,7 +14,7 @@ wp.set_module_options({"enable_backward": False})
 
 
 def launch_homogeneous_gvs_dynamics_and_threadlike_actuation_force(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     v: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     link_global_to_local: wp.array2d[wp.int32],
@@ -60,7 +60,7 @@ def launch_homogeneous_gvs_dynamics_and_threadlike_actuation_force(
     workspace and output; the launch sequence supports CUDA graph capture.
 
     Args:
-        q: Internal configurations, shape ``(E, D_internal)``.
+        q_internal: Internal configurations, shape ``(E, D_internal)``.
         v: Generalized velocities, shape ``(E, D)``; floating worlds include six base
             entries.
         controls: Batched direct-effort controls ``(E, A)``.
@@ -136,7 +136,7 @@ def launch_homogeneous_gvs_dynamics_and_threadlike_actuation_force(
         gravity_force,
     )
     launch_homogeneous_gvs_threadlike_actuation_force(
-        q,
+        q_internal,
         controls,
         link_local_to_global,
         link_global_to_local,

@@ -110,8 +110,8 @@ class DifferentiableGVSDynamics:
             self.segments * self.cells * 6,
         )
         self.shapes = {
-            "ql": (self.segments, self.local),
-            "vl": (self.segments, self.local),
+            "q_link": (self.segments, self.local),
+            "v_link": (self.segments, self.local),
             "ja": (self.segments * 6, 6),
             "jad": (self.segments * 6, 6),
             "jt": (self.segments * 6, self.local),
@@ -135,7 +135,9 @@ class DifferentiableGVSDynamics:
             "composite_wrenches": (nodes - 1, 6, self.velocities + 2),
         }
         if self.floating:
-            self.shapes.update(qi=(1, self.internal), vi=(1, self.internal))
+            self.shapes.update(
+                q_internal=(1, self.internal), v_internal=(1, self.internal)
+            )
         self._batch = DifferentiableGVSDynamicsBatch([self])
 
     def evaluate(self, q, v, *, parameters=None):
@@ -180,7 +182,9 @@ class DifferentiableGVSDynamics:
         data.root_gravity, data.link_mapping = self.gravity, a["link_local_to_global"]
         data.masses = a["weighted_masses"]
         joint = JointTermsData()
-        joint.q, joint.v = (buffers["qi"], buffers["vi"]) if self.floating else (q, v)
+        joint.q_internal, joint.v_internal = (
+            (buffers["q_internal"], buffers["v_internal"]) if self.floating else (q, v)
+        )
         joint.basis, joint.reference = a["joint_basis"], a["joint_reference"]
         joint.local_to_global = a["joint_local_to_global"]
         joint.adjoint, joint.adjoint_dot, joint.tangent_local = (
@@ -191,7 +195,7 @@ class DifferentiableGVSDynamics:
         joint.tangent_dot_v, joint.joint_velocity = buffers["jtd"], buffers["jv"]
         cell = GVSCellTermsData()
         cell.strain = self.strain
-        cell.q_link, cell.v_link = buffers["ql"], buffers["vl"]
+        cell.q_link, cell.v_link = buffers["q_link"], buffers["v_link"]
         for field, name in [
             ("basis_z1", "link_basis_z1_values"),
             ("basis_z2", "link_basis_z2_values"),

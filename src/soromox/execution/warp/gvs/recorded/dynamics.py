@@ -239,14 +239,14 @@ def _internal(frame: _RecordedDynamicsData, index: int):
         index: Internal coordinate index.
 
     Returns:
-        result (None): Writes joint.q and joint.v at the selected coordinate.
+        result (None): Writes joint.q_internal and joint.v_internal at the selected coordinate.
     """
     q, v = frame.q, frame.v
     offset_q, offset_v = 7, 6
-    qi, vi = frame.joint.q, frame.joint.v
+    q_internal, v_internal = frame.joint.q_internal, frame.joint.v_internal
     i = index
-    qi[0, i] = q[0, offset_q + i]
-    vi[0, i] = v[0, offset_v + i]
+    q_internal[0, i] = q[0, offset_q + i]
+    v_internal[0, i] = v[0, offset_v + i]
 
 
 @wp.func
@@ -264,7 +264,7 @@ def _gather(frame: _RecordedDynamicsData, index: int):
     q, v, mapping = frame.q, frame.v, frame.link_mapping
     offset_q = 7 if frame.floating else 0
     offset_v = 6 if frame.floating else 0
-    ql, vl = frame.cell.q_link, frame.cell.v_link
+    q_link, v_link = frame.cell.q_link, frame.cell.v_link
     segment, local = index // mapping.shape[1], index % mapping.shape[1]
     column = mapping[segment, local]
     x = wp.float64(0.0)
@@ -272,8 +272,8 @@ def _gather(frame: _RecordedDynamicsData, index: int):
     if column >= 0:
         x = q[0, offset_q + column]
         y = v[0, offset_v + column]
-    ql[segment, local] = x
-    vl[segment, local] = y
+    q_link[segment, local] = x
+    v_link[segment, local] = y
 
 
 @wp.func

@@ -212,23 +212,35 @@ def test_public_gvs_launch_functions_have_documented_warp_contracts() -> None:
     )
     for launcher in specialized:
         assert len(inspect.signature(launcher).parameters) >= 10
+    for launcher in (
+        launch_homogeneous_joint_terms,
+        launch_homogeneous_cooperative_joint_terms,
+    ):
+        assert tuple(inspect.signature(launcher).parameters)[:2] == (
+            "q_internal",
+            "v_internal",
+        )
+    assert tuple(inspect.signature(launch_homogeneous_cell_terms).parameters)[:2] == (
+        "q_link",
+        "v_link",
+    )
     assert tuple(
         inspect.signature(launch_homogeneous_gvs_forward_kinematics_and_jvp).parameters
-    )[:3] == ("q", "v", "s")
+    )[:3] == ("q_internal", "v_internal", "s")
     assert tuple(
         inspect.signature(launch_homogeneous_gvs_inertial_jacobian_vjp).parameters
-    )[:3] == ("q", "s", "inertial_wrenches")
+    )[:3] == ("q_internal", "s", "inertial_wrenches")
     assert tuple(
         inspect.signature(launch_homogeneous_gvs_forward_kinematics).parameters
     )[:5] == (
-        "q",
+        "q_internal",
         "s",
         "joint_adjoint",
         "cell_adjoint",
         "base_transform",
     )
     state_prefix = (
-        "q",
+        "q_internal",
         "s",
         "joint_adjoint",
         "joint_tangent",
@@ -502,12 +514,12 @@ def test_public_pcs_launch_functions_have_documented_warp_contracts() -> None:
         launch_inertial_jacobians,
     ):
         parameters = tuple(inspect.signature(launcher).parameters)
-        assert parameters[:2] == ("q", "s")
+        assert parameters[:2] == ("q_internal", "s")
     assert tuple(inspect.signature(launch_forward_kinematics_and_jvp).parameters)[
         :3
-    ] == ("q", "v", "s")
+    ] == ("q_internal", "v_internal", "s")
     assert tuple(inspect.signature(launch_inertial_jacobian_vjp).parameters)[:3] == (
-        "q",
+        "q_internal",
         "s",
         "inertial_wrenches",
     )
@@ -542,7 +554,7 @@ def test_public_pcs_launch_functions_have_documented_warp_contracts() -> None:
         launch_spatial_kinematics,
     )
     kinematics_prefix = (
-        "q",
+        "q_internal",
         "s",
         "active_indices",
         "active_scales",
@@ -559,8 +571,8 @@ def test_public_pcs_launch_functions_have_documented_warp_contracts() -> None:
     ):
         parameters = tuple(inspect.signature(launcher).parameters)
         assert parameters[:8] == (
-            "q",
-            "v",
+            "q_internal",
+            "v_internal",
             "s",
             "active_indices",
             "active_scales",
@@ -574,7 +586,7 @@ def test_public_pcs_launch_functions_have_documented_warp_contracts() -> None:
     ):
         parameters = tuple(inspect.signature(launcher).parameters)
         assert parameters[:8] == (
-            "q",
+            "q_internal",
             "s",
             "inertial_wrenches",
             "active_indices",

@@ -1614,19 +1614,19 @@ def prepare_floating_kinematics(launch, shapes, operation, planar, block_dim, de
     extra = () if planar or operation == "pose" else (block_dim,)
     prefix = 3 if planar else 7
 
-    def evaluate(joint_q, s, outputs):
+    def evaluate(q, s, outputs):
         """Compose internal kinematics with the base pose.
 
         Args:
-            joint_q: Full configurations.
+            q: Full configurations.
             s: Sample distances in meters.
             outputs: Selected world quantities.
 
         Returns:
             None. Writes world quantities into outputs.
         """
-        launch(joint_q[:, prefix:], s, relative)
-        transform(joint_q[:, :prefix], *relative, *extra, *outputs)
+        launch(q[:, prefix:], s, relative)
+        transform(q[:, :prefix], *relative, *extra, *outputs)
 
     return evaluate
 

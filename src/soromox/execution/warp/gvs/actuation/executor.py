@@ -17,11 +17,11 @@ from soromox.execution.warp.gvs.actuation.threadlike import (
 )
 
 
-def _common(operands: GVSThreadlikeOperands, q: Array) -> tuple:
+def _common(operands: GVSThreadlikeOperands, q_internal: Array) -> tuple:
     """Return ordered inputs shared by GVS matrix and force callables."""
     routing = operands.routing
     return (
-        q,
+        q_internal,
         operands.link_local_to_global,
         operands.link_global_to_local,
         operands.link_basis,
@@ -37,21 +37,23 @@ def _common(operands: GVSThreadlikeOperands, q: Array) -> tuple:
     )
 
 
-def execute_actuation_matrix(operands: GVSThreadlikeOperands, q: Array) -> Array:
+def execute_actuation_matrix(
+    operands: GVSThreadlikeOperands, q_internal: Array
+) -> Array:
     """Return a canonical batched GVS actuation matrix with shape ``(E,D,A)``.
 
     Args:
         operands: Kernel-independent arrays and layout metadata for native execution.
-        q: Configuration coordinates in the ordering expected by this operation.
+        q_internal: Internal configuration in the model’s coordinate order.
 
     Returns:
         Batched generalized force-to-control matrices.
     """
-    shapes = GVSThreadlikeShapes.from_operands(operands, batch_size=q.shape[0])
+    shapes = GVSThreadlikeShapes.from_operands(operands, batch_size=q_internal.shape[0])
     field = operands.strain_parameterization
     if field is not None:
         return parameterized_threadlike_matrix(
-            *_common(operands, q),
+            *_common(operands, q_internal),
             field.kinds,
             field.coordinates,
             field.basis,
@@ -62,26 +64,26 @@ def execute_actuation_matrix(operands: GVSThreadlikeOperands, q: Array) -> Array
             output_dims=shapes.matrix_outputs(),
         )[-1]
     return gvs_threadlike_actuation_matrix(
-        *_common(operands, q), output_dims=shapes.matrix_outputs()
+        *_common(operands, q_internal), output_dims=shapes.matrix_outputs()
     )[-1]
 
 
 def execute_actuation_force(
-    operands: GVSThreadlikeOperands, q: Array, controls: Array
+    operands: GVSThreadlikeOperands, q_internal: Array, controls: Array
 ) -> Array:
     """Return a canonical batched GVS fused force with shape ``(E,D)``.
 
     Args:
         operands: Kernel-independent arrays and layout metadata for native execution.
-        q: Configuration coordinates in the ordering expected by this operation.
+        q_internal: Internal configuration in the model’s coordinate order.
         controls: Actuator input values with the same leading batch dimension as
             configuration.
 
     Returns:
         Batched generalized actuator force vectors.
     """
-    shapes = GVSThreadlikeShapes.from_operands(operands, batch_size=q.shape[0])
-    common = _common(operands, q)
+    shapes = GVSThreadlikeShapes.from_operands(operands, batch_size=q_internal.shape[0])
+    common = _common(operands, q_internal)
     field = operands.strain_parameterization
     if field is not None:
         return parameterized_threadlike_force(

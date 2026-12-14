@@ -27,7 +27,7 @@ wp.set_module_options({"enable_backward": False})
 
 @wp.kernel(enable_backward=False)
 def planar_threadlike_matrix_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -59,7 +59,7 @@ def planar_threadlike_matrix_kernel(
         strain[row] = reference_strain[segment, row]
         active = active_indices[segment, row]
         if active >= 0:
-            strain[row] += active_scales[segment, row] * q[environment, active]
+            strain[row] += active_scales[segment, row] * q_internal[environment, active]
         row += 1
 
     integrated = wp.vec3d()
@@ -95,7 +95,7 @@ def planar_threadlike_matrix_kernel(
 
 @wp.kernel(enable_backward=False)
 def planar_threadlike_force_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -122,7 +122,7 @@ def planar_threadlike_force_kernel(
         strain[row] = reference_strain[segment, row]
         active = active_indices[segment, row]
         if active >= 0:
-            strain[row] += active_scales[segment, row] * q[environment, active]
+            strain[row] += active_scales[segment, row] * q_internal[environment, active]
         row += 1
 
     accumulated = wp.vec3d()
@@ -159,7 +159,7 @@ def planar_threadlike_force_kernel(
 
 @wp.kernel(enable_backward=False)
 def spatial_threadlike_matrix_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -191,7 +191,7 @@ def spatial_threadlike_matrix_kernel(
         strain[row] = reference_strain[segment, row]
         active = active_indices[segment, row]
         if active >= 0:
-            strain[row] += active_scales[segment, row] * q[environment, active]
+            strain[row] += active_scales[segment, row] * q_internal[environment, active]
         row += 1
 
     integrated = Vec6d()
@@ -239,7 +239,7 @@ def spatial_threadlike_matrix_kernel(
 
 @wp.kernel(enable_backward=False)
 def spatial_threadlike_force_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -266,7 +266,7 @@ def spatial_threadlike_force_kernel(
         strain[row] = reference_strain[segment, row]
         active = active_indices[segment, row]
         if active >= 0:
-            strain[row] += active_scales[segment, row] * q[environment, active]
+            strain[row] += active_scales[segment, row] * q_internal[environment, active]
         row += 1
 
     accumulated = Vec6d()
@@ -315,7 +315,7 @@ def spatial_threadlike_force_kernel(
 
 def _launch_matrix(
     kernel,
-    q,
+    q_internal,
     active_indices,
     active_scales,
     reference_strain,
@@ -332,9 +332,9 @@ def _launch_matrix(
     """Launch one write-complete dimension-specific matrix kernel."""
     wp.launch(
         kernel,
-        dim=q.shape[0] * active_indices.shape[0] * routing_intercepts.shape[0],
+        dim=q_internal.shape[0] * active_indices.shape[0] * routing_intercepts.shape[0],
         inputs=[
-            q,
+            q_internal,
             active_indices,
             active_scales,
             reference_strain,
@@ -356,7 +356,7 @@ def _launch_force(
     serial_kernel,
     path_launcher,
     path_point_launcher,
-    q,
+    q_internal,
     controls,
     active_indices,
     active_scales,
@@ -373,7 +373,7 @@ def _launch_force(
 ):
     """Launch the static-layout-selected dimension-specific force kernel."""
     inputs = [
-        q,
+        q_internal,
         controls,
         active_indices,
         active_scales,
@@ -388,10 +388,10 @@ def _launch_force(
         epsilons,
     ]
     num_paths = routing_intercepts.shape[0]
-    if not q.device.is_cuda or num_paths <= PCS_THREADLIKE_SERIAL_MAX_PATHS:
+    if not q_internal.device.is_cuda or num_paths <= PCS_THREADLIKE_SERIAL_MAX_PATHS:
         wp.launch(
             serial_kernel,
-            dim=q.shape[0] * active_indices.shape[0],
+            dim=q_internal.shape[0] * active_indices.shape[0],
             inputs=inputs,
             outputs=[output],
             block_dim=128,
@@ -403,7 +403,7 @@ def _launch_force(
 
 
 def launch_planar_threadlike_actuation_matrix(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -420,7 +420,7 @@ def launch_planar_threadlike_actuation_matrix(
     """Fill a caller-owned ``(E, D, A)`` PlanarPCS matrix."""
     _launch_matrix(
         planar_threadlike_matrix_kernel,
-        q,
+        q_internal,
         active_indices,
         active_scales,
         reference_strain,
@@ -437,7 +437,7 @@ def launch_planar_threadlike_actuation_matrix(
 
 
 def launch_spatial_threadlike_actuation_matrix(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -454,7 +454,7 @@ def launch_spatial_threadlike_actuation_matrix(
     """Fill a caller-owned ``(E, D, A)`` spatial PCS matrix."""
     _launch_matrix(
         spatial_threadlike_matrix_kernel,
-        q,
+        q_internal,
         active_indices,
         active_scales,
         reference_strain,
@@ -471,7 +471,7 @@ def launch_spatial_threadlike_actuation_matrix(
 
 
 def launch_planar_threadlike_actuation_force(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -491,7 +491,7 @@ def launch_planar_threadlike_actuation_force(
         planar_threadlike_force_kernel,
         launch_planar_threadlike_force_path,
         launch_planar_threadlike_force_path_point,
-        q,
+        q_internal,
         controls,
         active_indices,
         active_scales,
@@ -509,7 +509,7 @@ def launch_planar_threadlike_actuation_force(
 
 
 def launch_spatial_threadlike_actuation_force(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -529,7 +529,7 @@ def launch_spatial_threadlike_actuation_force(
         spatial_threadlike_force_kernel,
         launch_spatial_threadlike_force_path,
         launch_spatial_threadlike_force_path_point,
-        q,
+        q_internal,
         controls,
         active_indices,
         active_scales,

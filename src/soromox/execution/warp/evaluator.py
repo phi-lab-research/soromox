@@ -73,7 +73,7 @@ class _KinematicsHistory(NamedTuple):
     tape: wp.Tape
     launch_index: int
     launch: object
-    joint_q: Sequence
+    q: Sequence
     parameters: tuple
     nodes: list
 
@@ -384,15 +384,15 @@ class DynamicsEvaluator:
 
     def launch(
         self,
-        joint_q: _Rows,
-        joint_v: _Rows,
+        q: _Rows,
+        v: _Rows,
         outputs: DynamicsTerms | Sequence[DynamicsTerms],
     ) -> None:
         """Write dynamics terms using the reusable forward workspace.
 
         Args:
-            joint_q: Configurations (E, Nq) or ordered one-row arrays.
-            joint_v: Velocities (E, Nv) or ordered one-row arrays.
+            q: Generalized configurations (E, Nq) or ordered one-row arrays.
+            v: Generalized velocities (E, Nv) or ordered one-row arrays.
             outputs: Buffers matching allocate_outputs().
 
         Returns:
@@ -400,41 +400,41 @@ class DynamicsEvaluator:
         """
         _require_forward_mode()
         if self.owner._packed:
-            rows = (tuple(joint_q), tuple(joint_qd), tuple(outputs))
+            rows = (tuple(q), tuple(v), tuple(outputs))
             if self._group is None or self._group.binding != rows:
                 device = self.owner.device
-                for c, q, v, out in zip(self._children, *rows, strict=True):
-                    _check_array(q, c._q, device)
-                    _check_array(v, c._v, device)
-                    _check_array(out.inertia, c._matrix, device)
-                    _check_array(out.bias, c._v, device)
-                    _check_array(out.gravity, c._v, device)
+                for child, q_row, v_row, out in zip(self._children, *rows, strict=True):
+                    _check_array(q_row, child._q, device)
+                    _check_array(v_row, child._v, device)
+                    _check_array(out.inertia, child._matrix, device)
+                    _check_array(out.bias, child._v, device)
+                    _check_array(out.gravity, child._v, device)
                 self._group = _bind_group(self.owner, self._group, rows)
             self._group.launch()
             return
         if self.owner._rods:
-            for c, q, v, out in zip(
-                self._children, joint_q, joint_v, outputs, strict=True
+            for child, q_row, v_row, out in zip(
+                self._children, q, v, outputs, strict=True
             ):
-                c.launch(q, v, out)
+                child.launch(q_row, v_row, out)
             return
         device = self.owner.device
-        _check_array(joint_q, self._q, device)
-        _check_array(joint_v, self._v, device)
+        _check_array(q, self._q, device)
+        _check_array(v, self._v, device)
         _check_array(outputs.inertia, self._matrix, device)
         _check_array(outputs.bias, self._v, device)
         _check_array(outputs.gravity, self._v, device)
         buffers = (outputs.inertia, outputs.bias, outputs.gravity)
         if wp.get_device() is device:
-            self._launch(joint_q, joint_v, buffers)
+            self._launch(q, v, buffers)
         else:
             with wp.ScopedDevice(device):
-                self._launch(joint_q, joint_v, buffers)
+                self._launch(q, v, buffers)
 
     def record(
         self,
-        joint_q: _Rows,
-        joint_v: _Rows,
+        q: _Rows,
+        v: _Rows,
         *,
         parameters: PreparedGVSParameters
         | Sequence[PreparedGVSParameters | None]
@@ -447,8 +447,8 @@ class DynamicsEvaluator:
         backward pass finishes.
 
         Args:
-            joint_q: Configurations (E, Nq) or ordered one-row arrays.
-            joint_v: Velocities (E, Nv) or ordered one-row arrays.
+            q: Generalized configurations (E, Nq) or ordered one-row arrays.
+            v: Generalized velocities (E, Nv) or ordered one-row arrays.
             parameters: A shared bundle for a dense batch or one entry per model
                 for `from_models`. Use `None` for the original model parameters.
             retain_kinematics: Save node states for `record_from()`.
@@ -464,17 +464,17 @@ class DynamicsEvaluator:
             raise RuntimeError("record requires an active wp.Tape")
         n = owner.batch_size
         if owner._rods:
-            q, v = tuple(joint_q), tuple(joint_v)
+            q_rows, v_rows = tuple(q), tuple(v)
             params = (None,) * n if parameters is None else tuple(parameters)
         else:
-            _check_array(joint_q, self._q, owner.device)
-            _check_array(joint_v, self._v, owner.device)
+            _check_array(q, self._q, owner.device)
+            _check_array(v, self._v, owner.device)
             if n == 1:
-                q, v = (joint_q,), (joint_v,)
+                q_rows, v_rows = (q,), (v,)
             else:
-                q_rows, v_rows = self._input_views
-                q = q_rows.bind(joint_q, references=True)
-                v = v_rows.bind(joint_v, references=True)
+                q_views, v_views = self._input_views
+                q_rows = q_views.bind(q, references=True)
+                v_rows = v_views.bind(v, references=True)
             params = (parameters,) * n
         if retain_kinematics not in self._batches:
             batch_type = (
@@ -484,12 +484,20 @@ class DynamicsEvaluator:
                 owner._recorders, retain_kinematics=retain_kinematics
             )
         batch = self._batches[retain_kinematics]
-        results = batch.evaluate(q, v, parameters=params, output_references=True)
+        results = batch.evaluate(
+            q_rows, v_rows, parameters=params, output_references=True
+        )
         history = None
         if retain_kinematics:
             nodes = [row[3:] for row in results] if owner._rods else results[1]
             history = _KinematicsHistory(
-                owner, tape, len(tape.launches) - 1, tape.launches[-1], q, params, nodes
+                owner,
+                tape,
+                len(tape.launches) - 1,
+                tape.launches[-1],
+                q_rows,
+                params,
+                nodes,
             )
         if owner._rods:
             return [
@@ -575,7 +583,7 @@ class KinematicsEvaluator:
 
     def launch(
         self,
-        joint_q: _Rows,
+        q: _Rows,
         outputs: Kinematics | Sequence[Kinematics],
         *,
         s: _Rows | None = None,
@@ -583,7 +591,7 @@ class KinematicsEvaluator:
         """Write poses and/or inertial Jacobians at the selected samples.
 
         Args:
-            joint_q: Configurations (E, Nq) or one row per model.
+            q: Generalized configurations (E, Nq) or one row per model.
             outputs: Buffers matching allocate_outputs().
             s: Distances (E, S) in meters, required only for runtime samples.
 
@@ -595,16 +603,18 @@ class KinematicsEvaluator:
             if self._points is not None and s is not None:
                 raise ValueError("Material points are already specified")
             distances = tuple(c._s for c in self._children) if s is None else tuple(s)
-            rows = (tuple(joint_q), distances, tuple(outputs))
+            rows = (tuple(q), distances, tuple(outputs))
             if self._group is None or self._group.binding != rows:
                 device = self.owner.device
-                for c, q, points, out in zip(self._children, *rows, strict=True):
-                    _check_array(q, c._q, device)
-                    _check_array(points, c._samples, device)
+                for child, q_row, points, out in zip(
+                    self._children, *rows, strict=True
+                ):
+                    _check_array(q_row, child._q, device)
+                    _check_array(points, child._samples, device)
                     if self._operation != "jacobian":
-                        _check_array(out.poses, c._poses, device)
+                        _check_array(out.poses, child._poses, device)
                     if self._operation != "pose":
-                        _check_array(out.inertial_jacobians, c._jac, device)
+                        _check_array(out.inertial_jacobians, child._jac, device)
                 self._group = _bind_group(
                     self.owner, self._group, rows, self._operation
                 )
@@ -612,13 +622,13 @@ class KinematicsEvaluator:
             return
         if self.owner._rods:
             samples = [None] * len(self._children) if s is None else s
-            for c, q, out, distances in zip(
-                self._children, joint_q, outputs, samples, strict=True
+            for child, q_row, out, distances in zip(
+                self._children, q, outputs, samples, strict=True
             ):
-                c.launch(q, out, s=distances)
+                child.launch(q_row, out, s=distances)
             return
         device = self.owner.device
-        _check_array(joint_q, self._q, device)
+        _check_array(q, self._q, device)
         if self._s is not None:
             if s is not None:
                 raise ValueError("Material points are already specified")
@@ -636,10 +646,10 @@ class KinematicsEvaluator:
         else:
             buffers = (outputs.inertial_jacobians,)
         if wp.get_device() is device:
-            self._launch(joint_q, s, buffers)
+            self._launch(q, s, buffers)
         else:
             with wp.ScopedDevice(device):
-                self._launch(joint_q, s, buffers)
+                self._launch(q, s, buffers)
 
     @property
     def supports_recording(self) -> bool:
@@ -687,7 +697,7 @@ class KinematicsEvaluator:
             raise NotImplementedError("Recording requires GVS material points")
         history = _KinematicsHistory.from_results(self.owner, dynamics)
         samples = self._sampler.evaluate(
-            history.joint_q, history.nodes, parameters=history.parameters
+            history.q, history.nodes, parameters=history.parameters
         )
         if self.owner._rods:
             return [self._selected_outputs(*row) for row in samples]

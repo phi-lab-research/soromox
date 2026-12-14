@@ -107,9 +107,11 @@ def _stage_worlds() -> list[dict]:
                 model, block_dim=1
             )
             count, width, cells = model.num_internal_dofs, op.max_dof, op.num_cells
-            q = jnp.linspace(-0.004, 0.003, count)[None] * (1 + len(worlds) * 0.2)
-            v = q * -0.7
-            local = _local_dynamics_terms(op, q, v)
+            q_internal = jnp.linspace(-0.004, 0.003, count)[None] * (
+                1 + len(worlds) * 0.2
+            )
+            v_internal = q_internal * -0.7
+            local = _local_dynamics_terms(op, q_internal, v_internal)
             names = (
                 "joint_adjoint",
                 "joint_adjoint_dot",
@@ -128,8 +130,8 @@ def _stage_worlds() -> list[dict]:
                 for name, value, columns in zip(names, local, widths, strict=True)
             }
             values.update(
-                q=q,
-                v=v,
+                q_internal=q_internal,
+                v_internal=v_internal,
                 basis=np.asarray(op.joint_basis).reshape(-1, width),
                 reference=op.joint_reference,
                 local_to_global=op.joint_local_to_global,
@@ -147,7 +149,11 @@ def _stage_worlds() -> list[dict]:
                 base_pose=np.array(
                     [[0.1, -0.2, 0.05, np.sqrt(0.9475), 0.02, -0.01, 0.03]]
                 ),
-                velocity=np.concatenate([np.full((1, 6), 0.02), np.asarray(v)], axis=1),
+                v=np.concatenate(
+                    [np.full((1, 6), 0.02), np.asarray(v_internal)], axis=1
+                )
+                if floating
+                else v_internal,
             )
             shape_type = GVSFloatingPipelineShapes if floating else GVSPipelineShapes
             for name, shape in (
@@ -283,11 +289,6 @@ def _compare(
     for world, count in zip(worlds, counts, strict=True):
         descriptor = data_type()
         inputs = dict(world)
-        if world["floating"] and data_type in (
-            floating_chain.GVSFloatingChainData,
-            packed.GVSMixedChainData,
-        ):
-            inputs["v"] = world["velocity"]
         if "strain" in data_type.vars and "strain" not in inputs:
             from soromox.execution.warp.gvs.strain_parameterization import GVSStrainData
 
@@ -425,7 +426,7 @@ def test_packed_joint_and_chain_stages(stage_worlds: list[dict]) -> None:
     for world in worlds:
         data = packed.GVSMixedChainData()
         for name in packed.GVSMixedChainData.vars:
-            value = world["velocity" if name == "v" and world["floating"] else name]
+            value = world[name]
             setattr(data, name, wp.zeros_like(value) if name in outputs else value)
         descriptors.append(data)
     wp.launch_tiled(
@@ -604,7 +605,6 @@ def test_packed_floating_composition_stages(stage_worlds: list[dict]) -> None:
             relative_pose=wp.clone(w["poses"]),
             jacobians_internal=w["jacobians"],
             twists_internal=_array(np.full(w["twists"].shape, 0.03), w["device"]),
-            v=w["velocity"],
             internal_generalized_force=_array(
                 np.full((1, w["dofs"]), 0.04), w["device"]
             ),
@@ -754,7 +754,7 @@ def test_full_chain_inertia_and_tip_updates(stage_worlds: list[dict]) -> None:
             setattr(
                 descriptor,
                 name,
-                world["velocity" if name == "v" and world["floating"] else name],
+                world[name],
             )
         descriptors.append(descriptor)
         models.append(model)
@@ -805,11 +805,10 @@ def test_full_chain_inertia_and_tip_updates(stage_worlds: list[dict]) -> None:
             world["weighted_masses"].assign(
                 np.asarray(updated.weighted_inertias).reshape(-1, 36)
             )
-            q = world["q"].numpy()[0]
+            q = world["q_internal"].numpy()[0]
             v = world["v"].numpy()[0]
             if world["floating"]:
                 q = np.concatenate((world["base_pose"].numpy()[0], q))
-                v = world["velocity"].numpy()[0]
             references.append(
                 updated.dynamics_terms(jnp.asarray(q), jnp.asarray(v), backend="jax")
             )
@@ -865,7 +864,7 @@ def test_parallel_packed_projection(stage_worlds, block_dim, homogeneous):
             setattr(
                 data,
                 name,
-                world["velocity" if name == "v" and world["floating"] else name],
+                world[name],
             )
         descriptors.append(data)
     data = wp.array(descriptors, dtype=packed.GVSMixedChainData, device=device)

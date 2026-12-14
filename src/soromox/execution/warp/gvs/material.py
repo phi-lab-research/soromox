@@ -88,7 +88,7 @@ class GVSMaterialOperands(eqx.Module):
 @wp.struct
 class GVSMaterialData:
     field: GVSStrainData
-    q: wp.array2d[wp.float64]
+    q_internal: wp.array2d[wp.float64]
     inverse_mapping: wp.array2d[wp.int32]
     points: wp.array2d[wp.float64]
     weights: wp.array2d[wp.float64]
@@ -131,15 +131,17 @@ def material_point(
     energy = wp.float64(0.0)
     if local_i >= 0 or (i == 0 and j == 0):
         s, length = data.points[segment, point], data.lengths[segment]
-        increment = strain_value(data.field, segment, s, data.q, environment, length)
+        increment = strain_value(
+            data.field, segment, s, data.q_internal, environment, length
+        )
         gi, gj = Vec6d(), Vec6d()
         if local_i >= 0:
             gi = strain_column(
-                data.field, segment, s, data.q, environment, local_i, length
+                data.field, segment, s, data.q_internal, environment, local_i, length
             )
         if local_j >= 0:
             gj = strain_column(
-                data.field, segment, s, data.q, environment, local_j, length
+                data.field, segment, s, data.q_internal, environment, local_j, length
             )
         if data.elastic_diag.shape[0] > 0 or data.elastic.shape[3] == 1:
             for a in range(6):
@@ -186,8 +188,8 @@ def constant_material_force(
         Elastic effort from the prepared constant generalized stiffness.
     """
     result = wp.float64(0.0)
-    for k in range(data.q.shape[1]):
-        result += data.constant_elastic[i, k] * data.q[environment, k]
+    for k in range(data.q_internal.shape[1]):
+        result += data.constant_elastic[i, k] * data.q_internal[environment, k]
     return result
 
 
@@ -214,7 +216,9 @@ def write_material(
     if j == 0:
         constant = constant_material_force(data, environment, i)
         force_output[environment, i] = constant + result[1]
-        energy = wp.float64(0.5) * data.q[environment, i] * constant + result[2]
+        energy = (
+            wp.float64(0.5) * data.q_internal[environment, i] * constant + result[2]
+        )
         wp.atomic_add(data.energy, environment, energy)
 
 
@@ -250,7 +254,7 @@ def recorded_material_points(data: GVSMaterialData, parts: wp.array3d[wp.vec3d])
         None. Writes the results into the caller-owned native output arrays.
     """
     environment, station, entry = wp.tid()
-    i, j = entry // data.q.shape[1], entry % data.q.shape[1]
+    i, j = entry // data.q_internal.shape[1], entry % data.q_internal.shape[1]
     segment, point = station // data.points.shape[1], station % data.points.shape[1]
     parts[environment, station, entry] = material_point(
         data, environment, segment, point, i, j
@@ -272,12 +276,12 @@ def recorded_material_sum(data: GVSMaterialData, parts: wp.array3d[wp.vec3d]):
     environment, i, j = wp.tid()
     result = wp.vec3d()
     for station in range(parts.shape[1]):
-        result += parts[environment, station, i * data.q.shape[1] + j]
+        result += parts[environment, station, i * data.q_internal.shape[1] + j]
     write_material(data, environment, i, j, result)
 
 
 def launch_material(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     mapping: wp.array2d[wp.int32],
     inverse_mapping: wp.array2d[wp.int32],
     kinds: wp.array2d[wp.int32],
@@ -299,7 +303,7 @@ def launch_material(
     """Evaluate launch material into caller-owned buffers.
 
     Args:
-        q: Configuration coordinates in the ordering expected by this operation.
+        q_internal: Internal configuration in the model’s coordinate order.
         mapping: Local-to-global generalized-coordinate indices.
         inverse_mapping: Global-to-local coordinate indices, with inactive entries
             marked by the layout.
@@ -335,32 +339,41 @@ def launch_material(
         1,
         angular_scaling,
     )
-    data.q, data.points, data.weights, data.lengths = q, points, weights, lengths
+    data.q_internal, data.points, data.weights, data.lengths = (
+        q_internal,
+        points,
+        weights,
+        lengths,
+    )
     data.inverse_mapping = inverse_mapping
     data.elastic, data.viscous = elastic, viscous
     data.constant_elastic, data.constant_viscous = constant_elastic, constant_viscous
     data.energy, data.force, data.damping = energy, force, damping
     energy.zero_()
-    wp.launch(material_kernel, dim=damping.shape, inputs=[data], device=q.device)
+    wp.launch(
+        material_kernel, dim=damping.shape, inputs=[data], device=q_internal.device
+    )
 
 
 material_response = wp.jax_callable(launch_material, num_outputs=3)
 
 
 @jax.custom_batching.custom_vmap
-def execute_material_response(operands: GVSMaterialOperands, q: Array) -> list[Array]:
+def execute_material_response(
+    operands: GVSMaterialOperands, q_internal: Array
+) -> list[Array]:
     """Return energy, elastic force and damping for batched internal coordinates.
 
     Args:
         operands: Kernel-independent arrays and layout metadata for native execution.
-        q: Internal configurations, shape ``(batch, internal_coordinates)``.
+        q_internal: Internal configurations, shape ``(batch, internal_coordinates)``.
 
     Returns:
         Batched intrinsic energy, elastic force, and damping matrix arrays.
     """
     f = operands.field
     return material_response(
-        q,
+        q_internal,
         operands.mapping,
         operands.inverse_mapping,
         f.kinds,
@@ -376,9 +389,9 @@ def execute_material_response(operands: GVSMaterialOperands, q: Array) -> list[A
         operands.constant_elastic,
         operands.constant_viscous,
         output_dims={
-            "energy": (q.shape[0],),
-            "force": q.shape,
-            "damping": (q.shape[0], q.shape[1], q.shape[1]),
+            "energy": (q_internal.shape[0],),
+            "force": q_internal.shape,
+            "damping": (q_internal.shape[0], q_internal.shape[1], q_internal.shape[1]),
         },
     )[-3:]
 
@@ -388,12 +401,12 @@ def _execute_material_response_vmap(
     axis_size: int,
     in_batched: tuple[Any, bool],
     operands: GVSMaterialOperands,
-    q: Array,
+    q_internal: Array,
 ) -> tuple[list[Array], list[bool]]:
     """Batch ``execute_material_response`` with shared material operands.
 
     JAX supplies the axis size and batching flags first, followed by
-    ``operands, q`` in the wrapped function's argument order.
+    ``operands, q_internal`` in the wrapped function's argument order.
 
     Warp's default callable batching broadcasts every operand. For this kernel,
     broadcasting the segment tables repeats the material integrals. Collapse
@@ -403,7 +416,7 @@ def _execute_material_response_vmap(
         axis_size: Size of the mapped axis, already present in mapped inputs.
         in_batched: Flags identifying mapped operand leaves and configurations.
         operands: Shared material and strain data for one model.
-        q: Internal configurations, optionally carrying an additional batch axis.
+        q_internal: Internal configurations, optionally carrying an additional batch axis.
 
     Returns:
         Energy, force, and damping arrays with their output batching flags.
@@ -416,9 +429,11 @@ def _execute_material_response_vmap(
     if any(jax.tree.leaves(operands_batched)):
         raise ValueError("Batching over GVS material operands is not supported.")
     if not q_batched:
-        return execute_material_response(operands, q), [False, False, False]
-    batch_shape = q.shape[:-1]
-    values = execute_material_response(operands, q.reshape(-1, q.shape[-1]))
+        return execute_material_response(operands, q_internal), [False, False, False]
+    batch_shape = q_internal.shape[:-1]
+    values = execute_material_response(
+        operands, q_internal.reshape(-1, q_internal.shape[-1])
+    )
     return [value.reshape((*batch_shape, *value.shape[1:])) for value in values], [
         True,
         True,
@@ -468,11 +483,11 @@ class DifferentiableGVSMaterial:
             )
         }
 
-    def evaluate(self, q, *, parameters=None):
+    def evaluate(self, q_internal, *, parameters=None):
         """Compute energy, elastic force and damping for each rod.
 
         Args:
-            q (wp.array): Internal coordinates of shape (E, N) in FP64.
+            q_internal (wp.array): Internal coordinates of shape (E, N) in FP64.
                 Exclude the floating base coordinates.
             parameters (PreparedGVSParameters | None): Optional physical parameters
                 for this evaluation.
@@ -482,16 +497,16 @@ class DifferentiableGVSMaterial:
                 elastic force (E, N) and damping (E, N, N).
         """
         if (
-            q.dtype != wp.float64
-            or q.ndim != 2
-            or q.device != self.device
-            or q.shape[1] != self.arrays["constant_elastic"].shape[0]
+            q_internal.dtype != wp.float64
+            or q_internal.ndim != 2
+            or q_internal.device != self.device
+            or q_internal.shape[1] != self.arrays["constant_elastic"].shape[0]
         ):
             raise ValueError(
                 "Expected FP64 internal configurations on the evaluator device."
             )
         data = GVSMaterialData()
-        data.field, data.q = self.field, q
+        data.field, data.q_internal = self.field, q_internal
         data.inverse_mapping = self.inverse_mapping
         data.elastic_diag = wp.empty((0, 0, 0), dtype=wp.float64, device=self.device)
         data.viscous_diag = data.elastic_diag
@@ -509,19 +524,26 @@ class DifferentiableGVSMaterial:
                 parameters.viscous_diag,
             )
         data.energy = wp.zeros(
-            q.shape[0], dtype=wp.float64, device=self.device, requires_grad=True
+            q_internal.shape[0],
+            dtype=wp.float64,
+            device=self.device,
+            requires_grad=True,
         )
         data.force = wp.empty(
-            q.shape, dtype=wp.float64, device=self.device, requires_grad=True
+            q_internal.shape, dtype=wp.float64, device=self.device, requires_grad=True
         )
         data.damping = wp.empty(
-            (q.shape[0], q.shape[1], q.shape[1]),
+            (q_internal.shape[0], q_internal.shape[1], q_internal.shape[1]),
             dtype=wp.float64,
             device=self.device,
             requires_grad=True,
         )
         parts = wp.empty(
-            (q.shape[0], data.points.shape[0] * data.points.shape[1], q.shape[1] ** 2),
+            (
+                q_internal.shape[0],
+                data.points.shape[0] * data.points.shape[1],
+                q_internal.shape[1] ** 2,
+            ),
             dtype=wp.vec3d,
             device=self.device,
             requires_grad=True,
@@ -541,14 +563,14 @@ class DifferentiableGVSMaterial:
         return data.energy, data.force, data.damping
 
 
-def evaluate(model, q):
+def evaluate(model, q_internal):
     """Evaluate sectional energy, elastic force, and damping for a batch.
 
     Args:
         model: GVS model supplying material and strain parameters.
-        q: Internal configurations, shape ``(batch, internal_coordinates)``.
+        q_internal: Internal configurations, shape ``(batch, internal_coordinates)``.
 
     Returns:
         Energy, force, and damping arrays with a leading batch dimension.
     """
-    return execute_material_response(GVSMaterialOperands.from_model(model), q)
+    return execute_material_response(GVSMaterialOperands.from_model(model), q_internal)

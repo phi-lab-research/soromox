@@ -34,8 +34,8 @@ def _planar_dynamics_terms(
 
     Args:
         operands: PlanarPCS runtime operands.
-        q: FP64 active coordinates with shape ``(batch_size, num_dofs)``.
-        v: FP64 active velocities with the same shape as ``q``.
+        q: FP64 configurations with shape ``(batch_size, num_coordinates)``.
+        v: FP64 generalized velocities with shape ``(batch_size, num_velocities)``.
 
     Returns:
         Batched planar inertia, convective-force, and gravity-force terms.
@@ -86,8 +86,8 @@ def execute_dynamics_terms(
     Args:
         operands: PlanarPCS or PCS runtime operands. ``operands.is_planar``
             selects the dimension-specific pipeline.
-        q: FP64 active coordinates with shape ``(batch_size, num_dofs)``.
-        v: FP64 active velocities with the same shape as ``q``.
+        q: FP64 configurations with shape ``(batch_size, num_coordinates)``.
+        v: FP64 generalized velocities with shape ``(batch_size, num_velocities)``.
 
     Returns:
         Tuple ``(B, Cv, G)`` with shapes
@@ -130,7 +130,7 @@ def execute_dynamics_terms(
 def execute_floating_dynamics_terms(
     operands: PCSFloatingOperands,
     q: Array,
-    velocity: Array,
+    v: Array,
 ) -> tuple[Array, Array, Array]:
     """Execute a statically augmented floating PCS Warp pipeline.
 
@@ -138,7 +138,7 @@ def execute_floating_dynamics_terms(
         operands: Floating PlanarPCS or PCS runtime operands.
         q: Batched total configurations with shape
             ``(batch_size, num_coordinates)``.
-        velocity: Batched total generalized velocities with shape
+        v: Batched total generalized velocities with shape
             ``(batch_size, num_velocities)``.
 
     Returns:
@@ -151,10 +151,10 @@ def execute_floating_dynamics_terms(
             operands, batch_size=q.shape[0]
         )
         q_internal = q[:, 3:]
-        velocity_internal = velocity[:, 3:]
+        v_internal = v[:, 3:]
         operators = planar_local_operators(
             q_internal,
-            velocity_internal,
+            v_internal,
             operands.active_strain_indices,
             operands.active_strain_scales,
             operands.reference_strain.reshape(num_segments, 3),
@@ -168,7 +168,7 @@ def execute_floating_dynamics_terms(
             operands.active_strain_scales,
             operands.active_dof_ends,
             q[:, :3],
-            velocity,
+            v,
             operands.inertia_upper_rows,
             operands.inertia_upper_columns,
             operands.weighted_inertias.reshape(
@@ -183,10 +183,10 @@ def execute_floating_dynamics_terms(
     num_segments = operands.num_segments
     shapes = PCSFloatingPipelineShapes.from_operands(operands, batch_size=batch_size)
     q_internal = q[:, 7:]
-    velocity_internal = velocity[:, 6:]
+    v_internal = v[:, 6:]
     operators = spatial_local_operators(
         q_internal,
-        velocity_internal,
+        v_internal,
         operands.active_strain_indices,
         operands.active_strain_scales,
         operands.reference_strain.reshape(num_segments, 6),
@@ -199,7 +199,7 @@ def execute_floating_dynamics_terms(
         operands.active_strain_scales,
         operands.active_dof_ends,
         q[:, :7],
-        velocity,
+        v,
         operands.inertia_upper_rows,
         operands.inertia_upper_columns,
         operands.weighted_inertias.reshape(-1, operands.weighted_inertias.shape[-1]),

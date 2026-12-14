@@ -97,7 +97,7 @@ def _spatial_contribution(
 
 @wp.kernel(enable_backward=False)
 def planar_threadlike_force_path_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -125,7 +125,7 @@ def planar_threadlike_force_path_kernel(
         value = reference_strain[segment, row]
         active = active_indices[segment, row]
         if active >= 0:
-            value += active_scales[segment, row] * q[environment, active]
+            value += active_scales[segment, row] * q_internal[environment, active]
             output[environment, active] = wp.float64(0.0)
     wp.tile_scatter_masked(strain, row, value, row < 3)
 
@@ -164,7 +164,7 @@ def planar_threadlike_force_path_kernel(
 
 @wp.kernel(enable_backward=False)
 def spatial_threadlike_force_path_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -192,7 +192,7 @@ def spatial_threadlike_force_path_kernel(
         value = reference_strain[segment, row]
         active = active_indices[segment, row]
         if active >= 0:
-            value += active_scales[segment, row] * q[environment, active]
+            value += active_scales[segment, row] * q_internal[environment, active]
             output[environment, active] = wp.float64(0.0)
     wp.tile_scatter_masked(strain, row, value, row < 6)
 
@@ -231,7 +231,7 @@ def spatial_threadlike_force_path_kernel(
 
 @wp.kernel(enable_backward=False)
 def planar_threadlike_force_path_point_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -259,7 +259,7 @@ def planar_threadlike_force_path_point_kernel(
         value = reference_strain[segment, row]
         active = active_indices[segment, row]
         if active >= 0:
-            value += active_scales[segment, row] * q[environment, active]
+            value += active_scales[segment, row] * q_internal[environment, active]
             output[environment, active] = wp.float64(0.0)
     wp.tile_scatter_masked(strain, row, value, row < 3)
 
@@ -297,7 +297,7 @@ def planar_threadlike_force_path_point_kernel(
 
 @wp.kernel(enable_backward=False)
 def spatial_threadlike_force_path_point_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -325,7 +325,7 @@ def spatial_threadlike_force_path_point_kernel(
         value = reference_strain[segment, row]
         active = active_indices[segment, row]
         if active >= 0:
-            value += active_scales[segment, row] * q[environment, active]
+            value += active_scales[segment, row] * q_internal[environment, active]
             output[environment, active] = wp.float64(0.0)
     wp.tile_scatter_masked(strain, row, value, row < 6)
 
@@ -363,7 +363,7 @@ def spatial_threadlike_force_path_point_kernel(
 
 def _launch(
     kernel,
-    q,
+    q_internal,
     controls,
     active_indices,
     active_scales,
@@ -381,9 +381,9 @@ def _launch(
     """Enqueue one fixed 32-lane cooperative force launch."""
     wp.launch_tiled(
         kernel,
-        dim=q.shape[0] * active_indices.shape[0],
+        dim=q_internal.shape[0] * active_indices.shape[0],
         inputs=[
-            q,
+            q_internal,
             controls,
             active_indices,
             active_scales,
@@ -403,7 +403,7 @@ def _launch(
 
 
 def launch_planar_threadlike_force_path(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -421,7 +421,7 @@ def launch_planar_threadlike_force_path(
     """Fill a caller-owned PlanarPCS force using path-parallel reduction."""
     _launch(
         planar_threadlike_force_path_kernel,
-        q,
+        q_internal,
         controls,
         active_indices,
         active_scales,
@@ -439,7 +439,7 @@ def launch_planar_threadlike_force_path(
 
 
 def launch_planar_threadlike_force_path_point(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -457,7 +457,7 @@ def launch_planar_threadlike_force_path_point(
     """Fill a caller-owned PlanarPCS force using path-point reduction."""
     _launch(
         planar_threadlike_force_path_point_kernel,
-        q,
+        q_internal,
         controls,
         active_indices,
         active_scales,
@@ -475,7 +475,7 @@ def launch_planar_threadlike_force_path_point(
 
 
 def launch_spatial_threadlike_force_path(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -493,7 +493,7 @@ def launch_spatial_threadlike_force_path(
     """Fill a caller-owned spatial PCS force using path-parallel reduction."""
     _launch(
         spatial_threadlike_force_path_kernel,
-        q,
+        q_internal,
         controls,
         active_indices,
         active_scales,
@@ -511,7 +511,7 @@ def launch_spatial_threadlike_force_path(
 
 
 def launch_spatial_threadlike_force_path_point(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -529,7 +529,7 @@ def launch_spatial_threadlike_force_path_point(
     """Fill a caller-owned spatial PCS force using path-point reduction."""
     _launch(
         spatial_threadlike_force_path_point_kernel,
-        q,
+        q_internal,
         controls,
         active_indices,
         active_scales,

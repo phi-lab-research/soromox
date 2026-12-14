@@ -769,7 +769,7 @@ def gvs_pose_samples_at(
     strain: GVSStrainData,
     environment: int,
     sample: int,
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     link_local_to_global: wp.array2d[wp.int32],
     link_basis_rows: wp.array2d[wp.int32],
@@ -797,7 +797,7 @@ def gvs_pose_samples_at(
         strain: Native strain descriptor used to evaluate configuration-dependent samples.
         environment: Batch row in the supplied arrays; use zero for a single-world view.
         sample: Sample index within the selected environment.
-        q: Batched active configurations ``(E, D)``.
+        q_internal: Batched internal configurations ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         link_local_to_global: Padded local-to-active link-coordinate map.
         link_basis_rows: Spatial row occupied by every local basis column.
@@ -855,17 +855,27 @@ def gvs_pose_samples_at(
     reference_item = segment * num_cells + cell
     if strain.kinds.shape[0] > 0:
         xi1 = strain_value(
-            strain, segment, x_base + magnus_points[0] * width, q, environment, length
+            strain,
+            segment,
+            x_base + magnus_points[0] * width,
+            q_internal,
+            environment,
+            length,
         )
         xi2 = strain_value(
-            strain, segment, x_base + magnus_points[1] * width, q, environment, length
+            strain,
+            segment,
+            x_base + magnus_points[1] * width,
+            q_internal,
+            environment,
+            length,
         )
     else:
         while local < link_local_to_global.shape[1]:
             global_index = link_local_to_global[segment, local]
             coordinate = wp.float64(0.0)
             if global_index >= 0:
-                coordinate = q[environment, global_index]
+                coordinate = q_internal[environment, global_index]
             basis_row = link_basis_rows[segment, local]
             if basis_row >= 0:
                 x1 = x_base + magnus_points[0] * width
@@ -927,7 +937,7 @@ class GVSPoseSamplesData:
     descriptor may have its own structural dimensions and parameter values.
 
     Attributes:
-        q: Batched active configurations ``(E, D)``.
+        q_internal: Batched internal configurations ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         link_local_to_global: Padded local-to-active link-coordinate map.
         link_basis_rows: Spatial row occupied by every local basis column.
@@ -948,7 +958,7 @@ class GVSPoseSamplesData:
     """
 
     strain: GVSStrainData
-    q: wp.array2d[wp.float64]
+    q_internal: wp.array2d[wp.float64]
     s: wp.array2d[wp.float64]
     link_local_to_global: wp.array2d[wp.int32]
     link_basis_rows: wp.array2d[wp.int32]
@@ -999,7 +1009,7 @@ def homogeneous_gvs_pose_samples_kernel(data: GVSPoseSamplesData):
         data.strain,
         environment,
         sample,
-        data.q,
+        data.q_internal,
         data.s,
         data.link_local_to_global,
         data.link_basis_rows,
@@ -1048,7 +1058,7 @@ def packed_gvs_pose_samples_kernel(
         data.strain,
         0,
         entry[1],
-        data.q,
+        data.q_internal,
         data.s,
         data.link_local_to_global,
         data.link_basis_rows,
@@ -1072,7 +1082,7 @@ def packed_gvs_pose_samples_kernel(
 @wp.func
 def write_gvs_sample_jacobian(
     strain: GVSStrainData,
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     environment: int,
     sample: int,
     segment: int,
@@ -1099,7 +1109,7 @@ def write_gvs_sample_jacobian(
 
     Args:
         strain: Native strain descriptor used to evaluate configuration-dependent samples.
-        q: Batched internal configuration coordinates in native execution order.
+        q_internal: Batched internal configuration coordinates in native execution order.
         environment: Environment index.
         sample: Backbone-sample index.
         segment: Segment owning the sample.
@@ -1141,10 +1151,22 @@ def write_gvs_sample_jacobian(
         if local >= 0:
             if strain.kinds.shape[0] > 0:
                 basis_z1 = strain_column(
-                    strain, segment, x1, q, environment, local, segment_lengths[segment]
+                    strain,
+                    segment,
+                    x1,
+                    q_internal,
+                    environment,
+                    local,
+                    segment_lengths[segment],
                 )
                 basis_z2 = strain_column(
-                    strain, segment, x2, q, environment, local, segment_lengths[segment]
+                    strain,
+                    segment,
+                    x2,
+                    q_internal,
+                    environment,
+                    local,
+                    segment_lengths[segment],
                 )
                 magnus_basis = ds * wp.float64(0.5) * (
                     basis_z1 + basis_z2
@@ -1211,7 +1233,7 @@ def gvs_jacobian_samples_at(
     strain: GVSStrainData,
     environment: int,
     sample: int,
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     link_local_to_global: wp.array2d[wp.int32],
     link_global_to_local: wp.array2d[wp.int32],
@@ -1241,7 +1263,7 @@ def gvs_jacobian_samples_at(
         strain: Native strain descriptor used to evaluate configuration-dependent samples.
         environment: Batch row in the supplied arrays; use zero for a single-world view.
         sample: Sample index within the selected environment.
-        q: Batched active configurations ``(E, D)``.
+        q_internal: Batched internal configurations ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         link_local_to_global: Padded local-to-active link-coordinate map.
         link_global_to_local: Active-to-local link-coordinate map.
@@ -1301,17 +1323,27 @@ def gvs_jacobian_samples_at(
     reference_item = segment * num_cells + cell
     if strain.kinds.shape[0] > 0:
         xi1 = strain_value(
-            strain, segment, x_base + magnus_points[0] * width, q, environment, length
+            strain,
+            segment,
+            x_base + magnus_points[0] * width,
+            q_internal,
+            environment,
+            length,
         )
         xi2 = strain_value(
-            strain, segment, x_base + magnus_points[1] * width, q, environment, length
+            strain,
+            segment,
+            x_base + magnus_points[1] * width,
+            q_internal,
+            environment,
+            length,
         )
     else:
         while local < link_local_to_global.shape[1]:
             global_index = link_local_to_global[segment, local]
             coordinate = wp.float64(0.0)
             if global_index >= 0:
-                coordinate = q[environment, global_index]
+                coordinate = q_internal[environment, global_index]
             basis_row = link_basis_rows[segment, local]
             if basis_row >= 0:
                 x1 = x_base + magnus_points[0] * width
@@ -1355,7 +1387,7 @@ def gvs_jacobian_samples_at(
     pose = base_pose * _exponential_transform(magnus)
     write_gvs_sample_jacobian(
         strain,
-        q,
+        q_internal,
         environment,
         sample,
         segment,
@@ -1391,7 +1423,7 @@ class GVSJacobianSamplesData:
     descriptor may have its own structural dimensions and parameter values.
 
     Attributes:
-        q: Batched active configurations ``(E, D)``.
+        q_internal: Batched internal configurations ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         link_local_to_global: Padded local-to-active link-coordinate map.
         link_global_to_local: Active-to-local link-coordinate map.
@@ -1414,7 +1446,7 @@ class GVSJacobianSamplesData:
     """
 
     strain: GVSStrainData
-    q: wp.array2d[wp.float64]
+    q_internal: wp.array2d[wp.float64]
     s: wp.array2d[wp.float64]
     link_local_to_global: wp.array2d[wp.int32]
     link_global_to_local: wp.array2d[wp.int32]
@@ -1467,7 +1499,7 @@ def homogeneous_gvs_jacobian_samples_kernel(data: GVSJacobianSamplesData):
         data.strain,
         environment,
         sample,
-        data.q,
+        data.q_internal,
         data.s,
         data.link_local_to_global,
         data.link_global_to_local,
@@ -1519,7 +1551,7 @@ def packed_gvs_jacobian_samples_kernel(
         data.strain,
         0,
         entry[1],
-        data.q,
+        data.q_internal,
         data.s,
         data.link_local_to_global,
         data.link_global_to_local,
@@ -1632,7 +1664,7 @@ class GVSSamplesData:
 
     Attributes:
         strain: Native strain descriptor for configuration-dependent samples.
-        q: Batched active configurations ``(E, D)``.
+        q_internal: Batched internal configurations ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         link_local_to_global: Padded local-to-active link-coordinate map.
         link_global_to_local: Active-to-local link-coordinate map.
@@ -1656,7 +1688,7 @@ class GVSSamplesData:
     """
 
     strain: GVSStrainData
-    q: wp.array2d[wp.float64]
+    q_internal: wp.array2d[wp.float64]
     s: wp.array2d[wp.float64]
     link_local_to_global: wp.array2d[wp.int32]
     link_global_to_local: wp.array2d[wp.int32]
@@ -1696,7 +1728,12 @@ def _sample_strain_at(
     """
     if data.strain.kinds.shape[0] > 0:
         return strain_value(
-            data.strain, segment, x, data.q, environment, data.segment_lengths[segment]
+            data.strain,
+            segment,
+            x,
+            data.q_internal,
+            environment,
+            data.segment_lengths[segment],
         )
     result = Vec6d()
     for local in range(data.link_local_to_global.shape[1]):
@@ -1714,7 +1751,7 @@ def _sample_strain_at(
                 local,
                 x,
             )
-            result[row] += value * data.q[environment, global_index]
+            result[row] += value * data.q_internal[environment, global_index]
     return result
 
 
@@ -1769,7 +1806,7 @@ def _gvs_samples_at(data: GVSSamplesData, environment: int, sample: int):
             data.poses[environment, sample, row, column] = pose[row, column]
     write_gvs_sample_jacobian(
         data.strain,
-        data.q,
+        data.q_internal,
         environment,
         sample,
         segment,
@@ -1852,7 +1889,7 @@ def packed_gvs_samples_kernel(
 
 
 def launch_homogeneous_gvs_forward_kinematics(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     joint_adjoint: wp.array2d[wp.float64],
     cell_adjoint: wp.array2d[wp.float64],
@@ -1893,7 +1930,7 @@ def launch_homogeneous_gvs_forward_kinematics(
     homogeneous kernels on the current Warp stream.
 
     Args:
-        q: Batched active configurations ``(E, D)``.
+        q_internal: Batched internal configurations ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         joint_adjoint: Flattened inverse adjoints for every joint.
         cell_adjoint: Flattened inverse adjoints for every full link cell.
@@ -1928,11 +1965,11 @@ def launch_homogeneous_gvs_forward_kinematics(
     data.node_pose = node_pose
     wp.launch(
         homogeneous_gvs_node_poses_kernel,
-        dim=q.shape[0],
+        dim=q_internal.shape[0],
         inputs=[data],
     )
     data = GVSPoseSamplesData()
-    data.q = q
+    data.q_internal = q_internal
     data.s = s
     data.link_local_to_global = link_local_to_global
     data.link_basis_rows = link_basis_rows
@@ -1952,14 +1989,14 @@ def launch_homogeneous_gvs_forward_kinematics(
     data.poses = poses
     wp.launch(
         homogeneous_gvs_pose_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[data],
         block_dim=128,
     )
 
 
 def _launch_gvs_node_states(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     joint_adjoint: wp.array2d[wp.float64],
     joint_tangent: wp.array2d[wp.float64],
     cell_adjoint: wp.array2d[wp.float64],
@@ -1974,7 +2011,7 @@ def _launch_gvs_node_states(
     """Launch the device-appropriate schedule for the GVS state recurrence.
 
     Args:
-        q: Batched active configurations, used for batch size and device.
+        q_internal: Batched internal configurations, used for batch size and device.
         joint_adjoint: Flattened inverse adjoints for every joint.
         joint_tangent: Joint tangents in active coordinates.
         cell_adjoint: Flattened inverse adjoints for every full link cell.
@@ -2000,23 +2037,23 @@ def _launch_gvs_node_states(
     data.num_cells_array = num_cells
     data.node_pose = node_pose
     data.node_jacobian = node_jacobian
-    if q.device.is_cuda:
+    if q_internal.device.is_cuda:
         wp.launch_tiled(
             homogeneous_gvs_cooperative_node_states_kernel,
-            dim=q.shape[0],
+            dim=q_internal.shape[0],
             inputs=[data],
             block_dim=block_dim,
         )
     else:
         wp.launch(
             homogeneous_gvs_node_states_kernel,
-            dim=q.shape[0],
+            dim=q_internal.shape[0],
             inputs=[data],
         )
 
 
 def launch_homogeneous_gvs_inertial_jacobians(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     joint_adjoint: wp.array2d[wp.float64],
     joint_tangent: wp.array2d[wp.float64],
@@ -2063,7 +2100,7 @@ def launch_homogeneous_gvs_inertial_jacobians(
     homogeneous kernels on the current Warp stream.
 
     Args:
-        q: Batched active configurations ``(E, D)``.
+        q_internal: Batched internal configurations ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         joint_adjoint: Flattened inverse adjoints for every joint.
         joint_tangent: Joint tangents in active coordinates.
@@ -2095,7 +2132,7 @@ def launch_homogeneous_gvs_inertial_jacobians(
     """
 
     _launch_gvs_node_states(
-        q,
+        q_internal,
         joint_adjoint,
         joint_tangent,
         cell_adjoint,
@@ -2108,7 +2145,7 @@ def launch_homogeneous_gvs_inertial_jacobians(
         node_jacobian,
     )
     data = GVSJacobianSamplesData()
-    data.q = q
+    data.q_internal = q_internal
     data.s = s
     data.link_local_to_global = link_local_to_global
     data.link_global_to_local = link_global_to_local
@@ -2130,14 +2167,14 @@ def launch_homogeneous_gvs_inertial_jacobians(
     data.jacobians = jacobians
     wp.launch(
         homogeneous_gvs_jacobian_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[data],
         block_dim=128,
     )
 
 
 def launch_homogeneous_gvs_kinematics(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     joint_adjoint: wp.array2d[wp.float64],
     joint_tangent: wp.array2d[wp.float64],
@@ -2185,7 +2222,7 @@ def launch_homogeneous_gvs_kinematics(
     homogeneous kernels on the current Warp stream.
 
     Args:
-        q: Batched active configurations ``(E, D)``.
+        q_internal: Batched internal configurations ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         joint_adjoint: Flattened inverse adjoints for every joint.
         joint_tangent: Joint tangents in active coordinates.
@@ -2218,7 +2255,7 @@ def launch_homogeneous_gvs_kinematics(
     """
 
     _launch_gvs_node_states(
-        q,
+        q_internal,
         joint_adjoint,
         joint_tangent,
         cell_adjoint,
@@ -2231,7 +2268,7 @@ def launch_homogeneous_gvs_kinematics(
         node_jacobian,
     )
     data = GVSSamplesData()
-    data.q = q
+    data.q_internal = q_internal
     data.s = s
     data.link_local_to_global = link_local_to_global
     data.link_global_to_local = link_global_to_local
@@ -2254,7 +2291,7 @@ def launch_homogeneous_gvs_kinematics(
     data.jacobians = jacobians
     wp.launch(
         homogeneous_gvs_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[data],
         block_dim=128,
     )
@@ -2331,7 +2368,7 @@ def packed_gvs_pose_samples_warp_kernel(
             data.strain,
             0,
             sample,
-            data.q,
+            data.q_internal,
             data.s,
             data.link_local_to_global,
             data.link_basis_rows,
@@ -2387,7 +2424,7 @@ __all__ += ["packed_gvs_pose_samples_warp_kernel", "packed_gvs_samples_warp_kern
 
 
 def launch_parameterized_gvs_kinematics(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     joint_adjoint: wp.array2d[wp.float64],
     joint_tangent: wp.array2d[wp.float64],
@@ -2423,7 +2460,7 @@ def launch_parameterized_gvs_kinematics(
     """Evaluate general fields using the shared boundary traversal and sample kernels.
 
     Args:
-        q: Configuration coordinates in the ordering expected by this operation.
+        q_internal: Internal configuration in the model’s coordinate order.
         s: Backbone abscissa at which to evaluate the requested quantity.
         joint_adjoint: Prepared inverse joint transforms in adjoint representation.
         joint_tangent: Prepared joint body motion subspaces.
@@ -2463,7 +2500,7 @@ def launch_parameterized_gvs_kinematics(
         None. Writes the results into the caller-owned native output arrays.
     """
     _launch_gvs_node_states(
-        q,
+        q_internal,
         joint_adjoint,
         joint_tangent,
         cell_adjoint,
@@ -2481,7 +2518,7 @@ def launch_parameterized_gvs_kinematics(
     data.strain.angular_scaling = angular_scaling
     data.strain.mapping = link_local_to_global
     data.strain.global_coordinates = 1
-    data.q = q
+    data.q_internal = q_internal
     data.s = s
     data.link_local_to_global = link_local_to_global
     data.link_global_to_local = link_global_to_local
@@ -2504,7 +2541,7 @@ def launch_parameterized_gvs_kinematics(
     data.jacobians = jacobians
     wp.launch(
         homogeneous_gvs_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[data],
         block_dim=128,
     )

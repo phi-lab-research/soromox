@@ -88,12 +88,12 @@ def dynamics(model, batch_size, device):
             *chain_workspace(shapes, device, jacobians_only=True),
         )
 
-        def fused(joint_q, joint_v, outputs):
+        def fused(q, v, outputs):
             """Evaluate operators in the chain without storing the quadrature grid.
 
             Args:
-                joint_q: Full configurations.
-                joint_v: Generalized velocities.
+                q: Full configurations.
+                v: Generalized velocities.
                 outputs: Inertia, velocity bias and gravity buffers.
 
             Returns:
@@ -102,7 +102,7 @@ def dynamics(model, batch_size, device):
             wp.launch(
                 kernel,
                 batch_size,
-                inputs=[joint_q, joint_v, *args],
+                inputs=[q, v, *args],
                 outputs=list(outputs),
             )
 
@@ -133,23 +133,23 @@ def dynamics(model, batch_size, device):
         *chain_workspace(shapes, device),
     )
 
-    def launch(joint_q, joint_v, outputs):
+    def launch(q, v, outputs):
         """Run local operators followed by the chain sweep.
 
         Args:
-            joint_q: Full configurations.
-            joint_v: Generalized velocities.
+            q: Full configurations.
+            v: Generalized velocities.
             outputs: Three dynamics buffers.
 
         Returns:
             None. Writes the supplied buffers.
         """
         if floating:
-            local(joint_q[:, nq:], joint_v[:, nv:], *local_args)
-            chain(*prefix, joint_q[:, :nq], joint_v, *suffix, *outputs)
+            local(q[:, nq:], v[:, nv:], *local_args)
+            chain(*prefix, q[:, :nq], v, *suffix, *outputs)
         else:
-            local(joint_q, joint_v, *local_args)
-            chain(*prefix, joint_v, *suffix, *outputs)
+            local(q, v, *local_args)
+            chain(*prefix, v, *suffix, *outputs)
 
     return launch
 
@@ -215,18 +215,18 @@ def kinematics(model, batch_size, device, count, operation):
         *workspace(buffers, device),
     )
 
-    def launch(joint_q, s, outputs):
+    def launch(q_internal, s, outputs):
         """Evaluate the rod relative to its mounting frame.
 
         Args:
-            joint_q: Internal configurations.
+            q_internal: Internal configurations.
             s: Sample distances in meters.
             outputs: Requested sample arrays.
 
         Returns:
             None. Writes the supplied arrays.
         """
-        sample(joint_q, s, *args, *outputs)
+        sample(q_internal, s, *args, *outputs)
 
     if floating:
         return prepare_floating_kinematics(

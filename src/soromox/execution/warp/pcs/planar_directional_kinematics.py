@@ -24,8 +24,8 @@ PLANAR_DIM = 3
 
 @wp.kernel(enable_backward=False)
 def planar_segment_pose_twist_kernel(
-    q: wp.array2d[wp.float64],
-    v: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
+    v_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -39,8 +39,8 @@ def planar_segment_pose_twist_kernel(
     """Propagate PlanarPCS boundary poses and one Jacobian direction.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
-        v: Batched generalized-velocity directions ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
+        v_internal: Batched generalized-velocity directions ``(E, D)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
         reference_strain: Reference strain ``(S, 3)``.
@@ -75,8 +75,8 @@ def planar_segment_pose_twist_kernel(
             active = active_indices[segment, row]
             if active >= 0:
                 scale = active_scales[segment, row]
-                xi[row] += scale * q[environment, active]
-                xid[row] = scale * v[environment, active]
+                xi[row] += scale * q_internal[environment, active]
+                xid[row] = scale * v_internal[environment, active]
             segment_strain[environment, segment, row] = xi[row]
             row += 1
         length = segment_lengths[segment]
@@ -116,7 +116,7 @@ def planar_segment_pose_twist_kernel(
 
 @wp.kernel(enable_backward=False)
 def planar_pose_twist_samples_kernel(
-    v: wp.array2d[wp.float64],
+    v_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -131,7 +131,7 @@ def planar_pose_twist_samples_kernel(
     """Evaluate PlanarPCS poses and inertial JVPs at runtime samples.
 
     Args:
-        v: Batched generalized-velocity directions ``(E, D)``.
+        v_internal: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
@@ -168,7 +168,7 @@ def planar_pose_twist_samples_kernel(
     while row < PLANAR_DIM:
         active = active_indices[segment, row]
         if active >= 0:
-            xid[row] = active_scales[segment, row] * v[environment, active]
+            xid[row] = active_scales[segment, row] * v_internal[environment, active]
         row += 1
     pose = planar_pose_step(
         segment_pose[environment, segment, 0],
@@ -375,8 +375,8 @@ def planar_segment_vjp_kernel(
 
 
 def launch_planar_forward_kinematics_and_jvp(
-    q: wp.array2d[wp.float64],
-    v: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
+    v_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -394,8 +394,8 @@ def launch_planar_forward_kinematics_and_jvp(
     """Launch PlanarPCS poses and one inertial-Jacobian JVP.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
-        v: Batched generalized-velocity directions ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
+        v_internal: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
@@ -417,10 +417,10 @@ def launch_planar_forward_kinematics_and_jvp(
 
     wp.launch(
         planar_segment_pose_twist_kernel,
-        dim=q.shape[0],
+        dim=q_internal.shape[0],
         inputs=[
-            q,
-            v,
+            q_internal,
+            v_internal,
             active_indices,
             active_scales,
             reference_strain,
@@ -432,9 +432,9 @@ def launch_planar_forward_kinematics_and_jvp(
     )
     wp.launch(
         planar_pose_twist_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[
-            v,
+            v_internal,
             s,
             active_indices,
             active_scales,
@@ -450,7 +450,7 @@ def launch_planar_forward_kinematics_and_jvp(
 
 
 def launch_planar_inertial_jacobian_vjp(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     inertial_wrenches: wp.array3d[wp.float64],
     active_indices: wp.array2d[wp.int32],
@@ -467,10 +467,10 @@ def launch_planar_inertial_jacobian_vjp(
     *,
     segment_states_ready: bool = False,
 ):
-    """Launch ``sum_s J(q, s).T @ wrench_s`` for PlanarPCS.
+    """Launch ``sum_s J(q_internal, s).T @ wrench_s`` for PlanarPCS.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         inertial_wrenches: Inertial sample cotangents ``(E, N, 3)``.
         active_indices: Active coordinate index for each strain row.
@@ -485,7 +485,7 @@ def launch_planar_inertial_jacobian_vjp(
         segment_wrench: Caller-owned boundary-cotangent workspace.
         generalized_force: Caller-owned VJP output ``(E, D)``.
         segment_states_ready: Skip pose-only propagation when the strain and
-            pose workspaces already describe ``q``.
+            pose workspaces already describe ``q_internal``.
 
     Returns:
         None. The forward and reverse kernels are enqueued on the current Warp
@@ -497,9 +497,9 @@ def launch_planar_inertial_jacobian_vjp(
     if not segment_states_ready:
         wp.launch(
             planar_pose_segment_states_kernel,
-            dim=q.shape[0],
+            dim=q_internal.shape[0],
             inputs=[
-                q,
+                q_internal,
                 active_indices,
                 active_scales,
                 reference_strain,
@@ -511,7 +511,7 @@ def launch_planar_inertial_jacobian_vjp(
         )
     wp.launch(
         planar_sample_vjp_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[
             s,
             inertial_wrenches,
@@ -527,7 +527,7 @@ def launch_planar_inertial_jacobian_vjp(
     )
     wp.launch(
         planar_segment_vjp_kernel,
-        dim=q.shape[0],
+        dim=q_internal.shape[0],
         inputs=[
             active_indices,
             active_scales,

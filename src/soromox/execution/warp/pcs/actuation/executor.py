@@ -27,12 +27,12 @@ from soromox.execution.warp.pcs.actuation.threadlike import (
 )
 
 
-def _common(operands: PCSThreadlikeOperands, q: Array) -> tuple:
+def _common(operands: PCSThreadlikeOperands, q_internal: Array) -> tuple:
     """Return ordered inputs shared by PCS matrix and force callables."""
     spatial_dim = 3 if operands.is_planar else 6
     routing = operands.routing
     return (
-        q,
+        q_internal,
         operands.active_strain_indices,
         operands.active_strain_scales,
         operands.reference_strain.reshape(operands.num_segments, spatial_dim),
@@ -47,24 +47,28 @@ def _common(operands: PCSThreadlikeOperands, q: Array) -> tuple:
     )
 
 
-def execute_actuation_matrix(operands: PCSThreadlikeOperands, q: Array) -> Array:
+def execute_actuation_matrix(
+    operands: PCSThreadlikeOperands, q_internal: Array
+) -> Array:
     """Return a canonical batched PCS actuation matrix with shape ``(E,D,A)``."""
-    shapes = PCSThreadlikeShapes.from_operands(operands, batch_size=q.shape[0])
+    shapes = PCSThreadlikeShapes.from_operands(operands, batch_size=q_internal.shape[0])
     evaluator = (
         planar_threadlike_matrix if operands.is_planar else spatial_threadlike_matrix
     )
     return evaluator(
-        *_common(operands, q),
-        launch_dims=(q.shape[0] * operands.num_segments * operands.routing.num_paths,),
+        *_common(operands, q_internal),
+        launch_dims=(
+            q_internal.shape[0] * operands.num_segments * operands.routing.num_paths,
+        ),
         output_dims=shapes.matrix_output(),
     )[0]
 
 
 def execute_actuation_force(
-    operands: PCSThreadlikeOperands, q: Array, controls: Array
+    operands: PCSThreadlikeOperands, q_internal: Array, controls: Array
 ) -> Array:
     """Return a canonical batched PCS fused force with shape ``(E,D)``."""
-    shapes = PCSThreadlikeShapes.from_operands(operands, batch_size=q.shape[0])
+    shapes = PCSThreadlikeShapes.from_operands(operands, batch_size=q_internal.shape[0])
     cooperative = not (
         jax.default_backend() != "gpu"
         or operands.routing.num_paths <= PCS_THREADLIKE_SERIAL_MAX_PATHS
@@ -85,15 +89,15 @@ def execute_actuation_force(
             if operands.is_planar
             else spatial_threadlike_force_path
         )
-    common = _common(operands, q)
+    common = _common(operands, q_internal)
     kwargs = {"output_dims": shapes.force_output()}
     if cooperative:
         kwargs["launch_dims"] = (
-            q.shape[0] * operands.num_segments,
+            q_internal.shape[0] * operands.num_segments,
             PCS_THREADLIKE_FORCE_BLOCK_DIM,
         )
     else:
-        kwargs["launch_dims"] = (q.shape[0] * operands.num_segments,)
+        kwargs["launch_dims"] = (q_internal.shape[0] * operands.num_segments,)
     return evaluator(common[0], controls, *common[1:], **kwargs)[0]
 
 

@@ -57,11 +57,11 @@ def test_forward(request, factory, floating, native_warp_device):
     rod = WarpEvaluator(model, device=device, batch_size=2)
     dyn = rod.prepare_dynamics_terms()
     terms = dyn.allocate_outputs()
-    joint_q, joint_v, distances = (
+    q_wp, v_wp, distances = (
         wp.array(x, dtype=wp.float64, device=device) for x in (q, v, s)
     )
-    dyn.launch(joint_q, joint_v, outputs=terms)
-    dyn.launch(joint_q, joint_v, outputs=terms)
+    dyn.launch(q=q_wp, v=v_wp, outputs=terms)
+    dyn.launch(q_wp, v_wp, outputs=terms)
     for i in range(2):
         ref = model.dynamics_terms(jnp.asarray(q[i]), jnp.asarray(v[i]), backend="jax")
         for value, expected in zip(
@@ -71,7 +71,7 @@ def test_forward(request, factory, floating, native_warp_device):
     for mode in ("pose", "jacobian", "both"):
         kin = rod.prepare_kinematics(num_samples=3, outputs=mode)
         samples = kin.allocate_outputs()
-        kin.launch(joint_q, outputs=samples, s=distances)
+        kin.launch(q=q_wp, outputs=samples, s=distances)
         for i in range(2):
             poses, jac = (
                 model.forward_kinematics_and_jacobian_inertialframe_abscissa_batched(
@@ -154,7 +154,9 @@ def test_dense_gvs_recording(make_gvs_model, native_warp_device, strain):
     dyn.launch(q, v, outputs=forward)
     kin.launch(q, outputs=samples)
     with wp.Tape() as tape:
-        result = dyn.record(q, v, parameters=design.prepare(), retain_kinematics=True)
+        result = dyn.record(
+            q=q, v=v, parameters=design.prepare(), retain_kinematics=True
+        )
         captured = kin.record_from(result)
     values = (result.inertia, result.bias, result.gravity, *captured)
     for a, b in zip(
@@ -247,8 +249,8 @@ def test_group_forward(make_gvs_model, native_warp_device, mode, strain):
     with pytest.raises(ValueError, match="FP64"):
         kin.launch(q, samples, s=[*s[:-1], v[-1]])
 
-    dynamics.launch(q, v, terms)
-    kin.launch(q, samples, s=s)
+    dynamics.launch(q=q, v=v, outputs=terms)
+    kin.launch(q=q, outputs=samples, s=s)
     assert dynamics._group is not None and kin._group is not None
     if device.is_cuda:
         with wp.ScopedCapture(device=device) as cap:

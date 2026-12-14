@@ -16,7 +16,7 @@ wp.set_module_options({"enable_backward": False})
 
 @wp.kernel(enable_backward=False)
 def planar_pose_segment_states_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -29,7 +29,7 @@ def planar_pose_segment_states_kernel(
     """Build PlanarPCS segment states without Jacobian propagation.
 
     Args:
-        q: Batched active coordinates with shape ``(E, D)``.
+        q_internal: Batched internal coordinates with shape ``(E, D)``.
         active_indices: Active coordinate index for each full strain row.
         active_scales: Scale applied to each active strain row.
         reference_strain: Reference strain with shape ``(S, 3)``.
@@ -58,7 +58,9 @@ def planar_pose_segment_states_kernel(
         while local < 3:
             active = active_indices[segment, local]
             if active >= 0:
-                xi[local] += active_scales[segment, local] * q[environment, active]
+                xi[local] += (
+                    active_scales[segment, local] * q_internal[environment, active]
+                )
             segment_strain[environment, segment, local] = xi[local]
             local += 1
         pose = planar_pose_step(
@@ -78,7 +80,7 @@ def planar_pose_segment_states_kernel(
 
 @wp.kernel(enable_backward=False)
 def planar_segment_states_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -92,7 +94,7 @@ def planar_segment_states_kernel(
     """Build reusable PlanarPCS segment-boundary pose/Jacobian states.
 
     Args:
-        q: Batched active coordinates with shape ``(E, D)``.
+        q_internal: Batched internal coordinates with shape ``(E, D)``.
         active_indices: Active coordinate index for each full strain row.
         active_scales: Scale applied to each active strain row.
         reference_strain: Reference strain with shape ``(S, 3)``.
@@ -110,7 +112,7 @@ def planar_segment_states_kernel(
 
     environment = wp.tid()
     num_segments = segment_lengths.shape[0]
-    num_dofs = q.shape[1]
+    num_dofs = q_internal.shape[1]
     segment_pose[environment, 0, 0] = base_pose[0]
     segment_pose[environment, 0, 1] = base_pose[1]
     segment_pose[environment, 0, 2] = base_pose[2]
@@ -133,7 +135,9 @@ def planar_segment_states_kernel(
         while local < 3:
             active = active_indices[segment, local]
             if active >= 0:
-                xi[local] += active_scales[segment, local] * q[environment, active]
+                xi[local] += (
+                    active_scales[segment, local] * q_internal[environment, active]
+                )
             segment_strain[environment, segment, local] = xi[local]
             local += 1
         length = segment_lengths[segment]
@@ -440,7 +444,7 @@ def planar_samples_kernel(
 
 
 def launch_planar_forward_kinematics(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -456,7 +460,7 @@ def launch_planar_forward_kinematics(
     """Launch the reduced-work PlanarPCS pose pipeline.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         active_indices: Active coordinate indices by segment and strain row.
         active_scales: Active strain scales matching ``active_indices``.
@@ -475,9 +479,9 @@ def launch_planar_forward_kinematics(
 
     wp.launch(
         planar_pose_segment_states_kernel,
-        dim=q.shape[0],
+        dim=q_internal.shape[0],
         inputs=[
-            q,
+            q_internal,
             active_indices,
             active_scales,
             reference_strain,
@@ -489,7 +493,7 @@ def launch_planar_forward_kinematics(
     )
     wp.launch(
         planar_pose_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[s, segment_starts, epsilons, segment_strain, segment_pose],
         outputs=[poses],
         block_dim=128,
@@ -497,7 +501,7 @@ def launch_planar_forward_kinematics(
 
 
 def launch_planar_inertial_jacobians(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -514,7 +518,7 @@ def launch_planar_inertial_jacobians(
     """Launch PlanarPCS inertial Jacobians without pose output writes.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         active_indices: Active coordinate indices by segment and strain row.
         active_scales: Active strain scales matching ``active_indices``.
@@ -534,9 +538,9 @@ def launch_planar_inertial_jacobians(
 
     wp.launch(
         planar_segment_states_kernel,
-        dim=q.shape[0],
+        dim=q_internal.shape[0],
         inputs=[
-            q,
+            q_internal,
             active_indices,
             active_scales,
             reference_strain,
@@ -548,7 +552,7 @@ def launch_planar_inertial_jacobians(
     )
     wp.launch(
         planar_jacobian_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[
             s,
             active_indices,
@@ -565,7 +569,7 @@ def launch_planar_inertial_jacobians(
 
 
 def launch_planar_kinematics(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -583,7 +587,7 @@ def launch_planar_kinematics(
     """Launch the allocation-free fused PlanarPCS pipeline.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         active_indices: Active coordinate indices by segment and strain row.
         active_scales: Active strain scales matching ``active_indices``.
@@ -604,9 +608,9 @@ def launch_planar_kinematics(
 
     wp.launch(
         planar_segment_states_kernel,
-        dim=q.shape[0],
+        dim=q_internal.shape[0],
         inputs=[
-            q,
+            q_internal,
             active_indices,
             active_scales,
             reference_strain,
@@ -618,7 +622,7 @@ def launch_planar_kinematics(
     )
     wp.launch(
         planar_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[
             s,
             active_indices,

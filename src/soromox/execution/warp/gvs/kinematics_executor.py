@@ -33,14 +33,14 @@ SPATIAL_DIM = 6
 
 def _full_local_kinematics(
     operands: GVSKinematicsOperands,
-    q: Array,
+    q_internal: Array,
     q_link: Array,
 ) -> tuple[Array, Array, Array, Array]:
     """Evaluate pose/Jacobian local terms using the established operators.
 
     Args:
         operands: Runtime GVS model data and static dimensions.
-        q: Batched active configurations with shape ``(E, D)``.
+        q_internal: Batched active configurations with shape ``(E, D)``.
         q_link: Configurations gathered into padded link-local coordinates.
 
     Returns:
@@ -48,8 +48,8 @@ def _full_local_kinematics(
     """
 
     joint_outputs = _evaluate_joint_terms(
-        q,
-        jnp.zeros_like(q),
+        q_internal,
+        jnp.zeros_like(q_internal),
         operands.joint_basis,
         operands.joint_reference,
         operands.joint_local_to_global,

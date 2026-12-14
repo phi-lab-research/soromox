@@ -32,8 +32,8 @@ SPATIAL_DIM = 6
 
 @wp.kernel(enable_backward=False)
 def spatial_segment_pose_twist_kernel(
-    q: wp.array2d[wp.float64],
-    v: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
+    v_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -46,8 +46,8 @@ def spatial_segment_pose_twist_kernel(
     """Propagate spatial PCS boundary poses and one Jacobian direction.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
-        v: Batched generalized-velocity directions ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
+        v_internal: Batched generalized-velocity directions ``(E, D)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
         reference_strain: Reference strain ``(S, 6)``.
@@ -84,8 +84,8 @@ def spatial_segment_pose_twist_kernel(
             active = active_indices[segment, local]
             if active >= 0:
                 scale = active_scales[segment, local]
-                xi[local] += scale * q[environment, active]
-                xid[local] = scale * v[environment, active]
+                xi[local] += scale * q_internal[environment, active]
+                xid[local] = scale * v_internal[environment, active]
             segment_strain[environment, segment, local] = xi[local]
             local += 1
         length = segment_lengths[segment]
@@ -133,7 +133,7 @@ def spatial_segment_pose_twist_kernel(
 
 @wp.kernel(enable_backward=False)
 def spatial_pose_twist_samples_kernel(
-    v: wp.array2d[wp.float64],
+    v_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -147,7 +147,7 @@ def spatial_pose_twist_samples_kernel(
     """Evaluate spatial PCS poses and inertial JVPs at runtime samples.
 
     Args:
-        v: Batched generalized-velocity directions ``(E, D)``.
+        v_internal: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
@@ -180,7 +180,7 @@ def spatial_pose_twist_samples_kernel(
         xi[row] = segment_strain[environment, segment, row]
         active = active_indices[segment, row]
         if active >= 0:
-            xid[row] = active_scales[segment, row] * v[environment, active]
+            xid[row] = active_scales[segment, row] * v_internal[environment, active]
         row += 1
     accumulated = local_s * xi
     accumulated_dot = local_s * xid
@@ -473,8 +473,8 @@ def spatial_cooperative_segment_vjp_kernel(
 
 
 def launch_spatial_forward_kinematics_and_jvp(
-    q: wp.array2d[wp.float64],
-    v: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
+    v_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -491,8 +491,8 @@ def launch_spatial_forward_kinematics_and_jvp(
     """Launch spatial PCS poses and one inertial-Jacobian JVP.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
-        v: Batched generalized-velocity directions ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
+        v_internal: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
@@ -513,10 +513,10 @@ def launch_spatial_forward_kinematics_and_jvp(
 
     wp.launch(
         spatial_segment_pose_twist_kernel,
-        dim=q.shape[0],
+        dim=q_internal.shape[0],
         inputs=[
-            q,
-            v,
+            q_internal,
+            v_internal,
             active_indices,
             active_scales,
             reference_strain,
@@ -527,9 +527,9 @@ def launch_spatial_forward_kinematics_and_jvp(
     )
     wp.launch(
         spatial_pose_twist_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[
-            v,
+            v_internal,
             s,
             active_indices,
             active_scales,
@@ -544,7 +544,7 @@ def launch_spatial_forward_kinematics_and_jvp(
 
 
 def launch_spatial_inertial_jacobian_vjp(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     inertial_wrenches: wp.array3d[wp.float64],
     active_indices: wp.array2d[wp.int32],
@@ -560,10 +560,10 @@ def launch_spatial_inertial_jacobian_vjp(
     *,
     segment_states_ready: bool = False,
 ):
-    """Launch ``sum_s J(q, s).T @ wrench_s`` for spatial PCS.
+    """Launch ``sum_s J(q_internal, s).T @ wrench_s`` for spatial PCS.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         inertial_wrenches: Inertial sample cotangents ``(E, N, 6)``.
         active_indices: Active coordinate index for each strain row.
@@ -577,7 +577,7 @@ def launch_spatial_inertial_jacobian_vjp(
         segment_wrench: Caller-owned boundary-cotangent workspace.
         generalized_force: Caller-owned VJP output ``(E, D)``.
         segment_states_ready: Skip pose-only propagation when the strain and
-            pose workspaces already describe ``q``.
+            pose workspaces already describe ``q_internal``.
 
     Returns:
         None. The forward and reverse kernels are enqueued on the current Warp
@@ -589,9 +589,9 @@ def launch_spatial_inertial_jacobian_vjp(
     if not segment_states_ready:
         wp.launch(
             spatial_pose_segment_states_kernel,
-            dim=q.shape[0],
+            dim=q_internal.shape[0],
             inputs=[
-                q,
+                q_internal,
                 active_indices,
                 active_scales,
                 reference_strain,
@@ -602,7 +602,7 @@ def launch_spatial_inertial_jacobian_vjp(
         )
     wp.launch(
         spatial_sample_vjp_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[
             s,
             inertial_wrenches,
@@ -622,10 +622,10 @@ def launch_spatial_inertial_jacobian_vjp(
         segment_strain,
         segment_wrench,
     ]
-    if q.device.is_cuda:
+    if q_internal.device.is_cuda:
         wp.launch_tiled(
             spatial_cooperative_segment_vjp_kernel,
-            dim=q.shape[0],
+            dim=q_internal.shape[0],
             inputs=reverse_inputs,
             outputs=[generalized_force],
             block_dim=32,
@@ -633,7 +633,7 @@ def launch_spatial_inertial_jacobian_vjp(
     else:
         wp.launch(
             spatial_segment_vjp_kernel,
-            dim=q.shape[0],
+            dim=q_internal.shape[0],
             inputs=reverse_inputs,
             outputs=[generalized_force],
         )

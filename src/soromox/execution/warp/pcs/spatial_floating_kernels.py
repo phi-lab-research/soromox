@@ -35,7 +35,7 @@ def spatial_floating_persistent_chain_kernel(
     active_scales: wp.array2d[wp.float64],
     active_dof_ends: wp.array[wp.int32],
     base_pose: wp.array2d[wp.float64],
-    velocity: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     inertia_upper_rows: wp.array[wp.int32],
     inertia_upper_columns: wp.array[wp.int32],
     weighted_masses: wp.array2d[wp.float64],
@@ -68,7 +68,7 @@ def spatial_floating_persistent_chain_kernel(
         active_scales: Scale applied to each active strain component.
         active_dof_ends: Cumulative internal coordinate count by segment.
         base_pose: Runtime scalar-last quaternion poses with shape ``(E, 7)``.
-        velocity: Total angular-first generalized velocities.
+        v: Total angular-first generalized velocities.
         inertia_upper_rows: Packed augmented upper-inertia row indices.
         inertia_upper_columns: Packed augmented upper-inertia column indices.
         weighted_masses: Quadrature-weighted diagonal spatial inertias.
@@ -90,11 +90,11 @@ def spatial_floating_persistent_chain_kernel(
         None. Workspaces and outputs are updated in place.
     """
     environment, lane = wp.tid()
-    num_dofs = velocity.shape[1]
+    num_dofs = v.shape[1]
     num_segments = active_indices.shape[0]
     num_quadrature = weighted_masses.shape[0] // num_segments
     points_per_segment = adjoint_inverse.shape[0] // (
-        velocity.shape[0] * num_segments * SPATIAL_DIM
+        v.shape[0] * num_segments * SPATIAL_DIM
     )
     lane_stride = block_dim
     state_base_row = environment * SPATIAL_DIM
@@ -122,7 +122,7 @@ def spatial_floating_persistent_chain_kernel(
         while column < 3:
             root_velocity += (
                 rotation[column, row % 3]
-                * velocity[environment, (0 if row < 3 else 3) + column]
+                * v[environment, (0 if row < 3 else 3) + column]
             )
             column += 1
         root_gravity = wp.float64(0.0)
@@ -398,7 +398,7 @@ def launch_spatial_floating_persistent_chain(
     active_scales: wp.array2d[wp.float64],
     active_dof_ends: wp.array[wp.int32],
     base_pose: wp.array2d[wp.float64],
-    velocity: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     inertia_upper_rows: wp.array[wp.int32],
     inertia_upper_columns: wp.array[wp.int32],
     weighted_masses: wp.array2d[wp.float64],
@@ -427,7 +427,7 @@ def launch_spatial_floating_persistent_chain(
         active_scales: Scale applied to each active strain row.
         active_dof_ends: Cumulative internal coordinate count by segment.
         base_pose: Batched runtime scalar-last quaternion poses.
-        velocity: Batched total generalized velocities.
+        v: Batched total generalized velocities.
         inertia_upper_rows: Packed augmented upper-inertia row indices.
         inertia_upper_columns: Matching upper-inertia column indices.
         weighted_masses: Quadrature-weighted local inertia diagonals.
@@ -450,7 +450,7 @@ def launch_spatial_floating_persistent_chain(
     """
     wp.launch_tiled(
         spatial_floating_persistent_chain_kernel,
-        dim=velocity.shape[0],
+        dim=v.shape[0],
         inputs=[
             adjoint_inverse,
             transported_tangent,
@@ -460,7 +460,7 @@ def launch_spatial_floating_persistent_chain(
             active_scales,
             active_dof_ends,
             base_pose,
-            velocity,
+            v,
             inertia_upper_rows,
             inertia_upper_columns,
             weighted_masses,

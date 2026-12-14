@@ -13,19 +13,19 @@ their values fixed until the backward pass finishes.
 import warp as wp
 from soromox.execution.warp import WarpEvaluator
 
-rod = WarpEvaluator(model, device=joint_q.device)
+rod = WarpEvaluator(model, device=q.device)
 dynamics = rod.prepare_dynamics_terms()
 tip = rod.prepare_kinematics(material_points=[float(model.length)], outputs="pose")
 
 with wp.Tape() as tape:
-    terms = dynamics.record(joint_q, joint_v, retain_kinematics=True)
+    terms = dynamics.record(q, v, retain_kinematics=True)
     samples = tip.record_from(terms)
 
 tape.backward(grads={samples.poses: pose_seed})
 ```
 
 Here `pose_seed` is the derivative of the loss with respect to `samples.poses`.
-For a loss on dynamics alone, call `dynamics.record(joint_q, joint_v)`
+For a loss on dynamics alone, call `dynamics.record(q, v)`
 and seed the relevant dynamics terms directly.
 
 To differentiate physical parameters, call `validate()` on
@@ -34,12 +34,19 @@ To differentiate physical parameters, call `validate()` on
 Shared parameters accumulate gradients across rods. Material points stay
 at the same fraction of each segment as its length changes.
 
-Use `DifferentiableGVSMaterial` for material response. For a floating base,
-pass only the internal coordinates. For repeated gradients,
+Use `DifferentiableGVSMaterial.evaluate(q_internal=...)` for material response.
+For a floating base, omit the base pose from this input. For repeated gradients,
 `soromox.execution.warp.common.recorded` provides `RecordedSeeds` for
 reusing output seeds and `RecordedGraph` for CUDA graph replay.
 
 ## Batch layouts and naming
+
+The evaluator takes full `q` and `v` arrays. Kernels that operate on the
+internal state use `q_internal` and `v_internal`. These arrays contain both
+joint coordinates and link strain coefficients, or their rates.
+`JointTermsData` takes the internal arrays and selects individual joint values
+(`q_joint`, `v_joint`) through the joint index map. `GVSCellTermsData` takes
+the padded arrays `q_link` and `v_link` gathered for each link.
 
 Kernels named `homogeneous_*` take one `*Data` struct for a batch with a common
 coordinate layout. Arrays with a world axis can vary by rod. The remaining

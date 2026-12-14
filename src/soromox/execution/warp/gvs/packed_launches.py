@@ -80,13 +80,13 @@ def _project_columns(rods: wp.array[_ParameterizedCells], work: wp.array[wp.vec3
 
 @wp.struct
 class _LocalData:
-    """One rod's generalized state, padded link state and joint tangent."""
+    """One rod's internal state, padded link state and joint tangent."""
 
-    q: wp.array2d[wp.float64]
-    qd: wp.array2d[wp.float64]
+    q_internal: wp.array2d[wp.float64]
+    v_internal: wp.array2d[wp.float64]
     mapping: wp.array2d[wp.int32]
-    local_q: wp.array2d[wp.float64]
-    local_qd: wp.array2d[wp.float64]
+    q_link: wp.array2d[wp.float64]
+    v_link: wp.array2d[wp.float64]
     columns: wp.array2d[wp.int32]
     tangent: wp.array2d[wp.float64]
     active: wp.array2d[wp.float64]
@@ -107,8 +107,8 @@ def _gather(data: wp.array[_LocalData], work: wp.array[wp.vec3i]):
     row, col = item[1], item[2]
     d = data[item[0]]
     index = d.mapping[row, col]
-    d.local_q[row, col] = d.q[0, index] if index >= 0 else wp.float64(0.0)
-    d.local_qd[row, col] = d.qd[0, index] if index >= 0 else wp.float64(0.0)
+    d.q_link[row, col] = d.q_internal[0, index] if index >= 0 else wp.float64(0.0)
+    d.v_link[row, col] = d.v_internal[0, index] if index >= 0 else wp.float64(0.0)
 
 
 @wp.kernel(enable_backward=False)
@@ -169,12 +169,12 @@ class PackedGVSLaunches(PackedLaunches):
             self.ops.append(op)
             self.local.append(_LocalTerms(op, 1, model.num_internal_dofs, device))
 
-    def _bind_local(self, q, qd):
+    def _bind_local(self, q_internal, v_internal):
         """Prepare the joint, tangent and cell stages for the whole group.
 
         Args:
-            q: One internal configuration row per model.
-            qd: One internal velocity row per model.
+            q_internal: One internal configuration row per model.
+            v_internal: One internal velocity row per model.
 
         Returns:
             None. Binds the local stages to the supplied arrays.
@@ -185,11 +185,11 @@ class PackedGVSLaunches(PackedLaunches):
             states.append(
                 descriptor(
                     _LocalData,
-                    q=q[i],
-                    qd=qd[i],
+                    q_internal=q_internal[i],
+                    v_internal=v_internal[i],
                     mapping=local.mapping,
-                    local_q=local.q,
-                    local_qd=local.qd,
+                    q_link=local.q_link,
+                    v_link=local.v_link,
                     columns=local.columns,
                     tangent=local.local_tangent,
                     active=local.active_tangent,
@@ -198,8 +198,8 @@ class PackedGVSLaunches(PackedLaunches):
             joints_data.append(
                 descriptor(
                     joints.JointTermsData,
-                    q=q[i],
-                    qd=qd[i],
+                    q_internal=q_internal[i],
+                    v_internal=v_internal[i],
                     **local.joint_inputs,
                     **local.joint_outputs,
                 )
@@ -212,7 +212,7 @@ class PackedGVSLaunches(PackedLaunches):
                 (active if enabled else fixed).append((i, j, 0))
         state = self._table(states, _LocalData)
         joint_table = self._table(joints_data, joints.JointTermsData)
-        # A fixed joint's transform and zero tangent are independent of q and qd.
+        # A fixed joint's transform and zero tangent are independent of the state.
         # Initialize these rows once when binding the group.
         for joint in (fixed, active):
             if not joint:
@@ -250,7 +250,7 @@ class PackedGVSLaunches(PackedLaunches):
         parameterized, cell_work, column_work = [], [], []
         for op, local in zip(self.ops, self.local, strict=True):
             data = cell.GVSCellTermsData()
-            data.q_link, data.qd_link = local.q, local.qd
+            data.q_link, data.v_link = local.q_link, local.v_link
             for name, value in local.cell_outputs.items():
                 setattr(data, name, value)
             size = op.num_segments * op.num_cells
@@ -299,12 +299,12 @@ class PackedGVSLaunches(PackedLaunches):
         else:
             self._stage(cell.packed_cell_terms_kernel, cell_table, links)
 
-    def _bind_dynamics(self, q, qd, outputs):
+    def _bind_dynamics(self, q, v, outputs):
         """Bind the mixed chain sweep and CUDA mass projection.
 
         Args:
             q: Full configurations in rod order.
-            qd: Full generalized velocities.
+            v: Full generalized velocities.
             outputs: Per-rod dynamics terms.
 
         Returns:
@@ -313,8 +313,8 @@ class PackedGVSLaunches(PackedLaunches):
         worlds = []
         counts = [m.num_velocities for m in self.models]
         lanes = array([self.block], self.device)
-        for model, op, local, x, v, out in zip(
-            self.models, self.ops, self.local, q, qd, outputs, strict=True
+        for model, op, local, q_row, v_row, out in zip(
+            self.models, self.ops, self.local, q, v, outputs, strict=True
         ):
             shapes = (
                 GVSFloatingPipelineShapes if model.floating_base else GVSPipelineShapes
@@ -331,7 +331,7 @@ class PackedGVSLaunches(PackedLaunches):
                     joint_adjoint=local.joint_adjoint,
                     joint_adjoint_dot=local.joint_outputs["adjoint_dot"],
                     joint_tangent=local.active_tangent,
-                    joint_tangent_dot_qd=local.joint_outputs["tangent_dot_qd"],
+                    joint_tangent_dot_v=local.joint_outputs["tangent_dot_v"],
                     joint_velocity=local.joint_outputs["joint_velocity"],
                     **{
                         "cell_" + key: value
@@ -339,7 +339,7 @@ class PackedGVSLaunches(PackedLaunches):
                     },
                     global_to_local=local.inverse,
                     active_dofs=array(op.active_dofs_per_segment, self.device),
-                    qd=v,
+                    v=v_row,
                     weighted_masses=array(
                         weights.reshape(-1, weights.shape[-1]), self.device
                     ),
@@ -351,9 +351,9 @@ class PackedGVSLaunches(PackedLaunches):
                     velocity_wrenches=bias,
                     gravity_wrenches=gravity,
                     inertia=out.inertia,
-                    coriolis_qd=out.bias,
+                    coriolis_v=out.bias,
                     gravity_force=out.gravity,
-                    base_pose=x[:, :7] if model.floating_base else x,
+                    base_pose=q_row[:, :7] if model.floating_base else q_row,
                 )
             )
         table = self._table(worlds, packed.GVSMixedChainData)
@@ -382,12 +382,12 @@ class PackedGVSLaunches(PackedLaunches):
                 extra=(variants,),
             )
 
-    def _bind_samples(self, q, internal, s, outputs):
+    def _bind_samples(self, q, q_internal, s, outputs):
         """Bind node propagation, material samples and floating base composition.
 
         Args:
             q: Full generalized configurations.
-            internal: Internal rod coordinates.
+            q_internal: Internal rod coordinates.
             s: Sample distances per rod.
             outputs: Pose and Jacobian destinations.
 
@@ -403,7 +403,7 @@ class PackedGVSLaunches(PackedLaunches):
         )
         nodes, samples, poses, jacobians = [], [], [], []
         node_work, sample_work, base_work = [], [], []
-        for i, (model, op, local, x, points, out) in enumerate(
+        for i, (model, op, local, q_row, points, out) in enumerate(
             zip(self.models, self.ops, self.local, q, s, outputs, strict=True)
         ):
             count = points.shape[1]
@@ -433,7 +433,7 @@ class PackedGVSLaunches(PackedLaunches):
             if model.floating_base or p is None:
                 p = wp.empty(shapes.pose_output(), dtype=wp.float64, device=self.device)
             if model.floating_base:
-                base = x[:, :7]
+                base = q_row[:, :7]
                 index = len(poses)
                 poses.append(
                     descriptor(
@@ -461,7 +461,7 @@ class PackedGVSLaunches(PackedLaunches):
                 descriptor(
                     sample_type,
                     strain=sample_strain_data(local.strain, local.mapping),
-                    q=internal[i],
+                    q_internal=q_internal[i],
                     s=points,
                     link_local_to_global=local.mapping,
                     link_global_to_local=local.inverse,
@@ -533,18 +533,18 @@ class PackedGVSLaunches(PackedLaunches):
         self.storage = []
         self.commands.clear()
         self.binding = None
-        internal = [
-            x[:, 7:] if m.floating_base else x
-            for m, x in zip(self.models, q, strict=True)
+        q_internal = [
+            q_row[:, 7:] if m.floating_base else q_row
+            for m, q_row in zip(self.models, q, strict=True)
         ]
         if self.operation is None:
-            rates = [
-                v[:, 6:] if m.floating_base else v
-                for m, v in zip(self.models, values, strict=True)
+            v_internal = [
+                v_row[:, 6:] if m.floating_base else v_row
+                for m, v_row in zip(self.models, values, strict=True)
             ]
-            self._bind_local(internal, rates)
+            self._bind_local(q_internal, v_internal)
             self._bind_dynamics(q, values, outputs)
         else:
-            self._bind_local(internal, self.zero)
-            self._bind_samples(q, internal, values, outputs)
+            self._bind_local(q_internal, self.zero)
+            self._bind_samples(q, q_internal, values, outputs)
         self.binding = (q, values, outputs)

@@ -466,7 +466,7 @@ def test_native_sectional_material(make_gvs_model, strain, native_gvs_device):
     operands = GVSMaterialOperands.from_model(model)
     assert operands.elastic is model.sectional_elastic
     assert operands.viscous is model.sectional_viscous
-    actual = execute_material_response(operands, q[None])
+    actual = execute_material_response(operands, q_internal=q[None])
     expected = [
         material_response(model, q, kind=k) for k in ("energy", "force", "damping")
     ]
@@ -475,7 +475,7 @@ def test_native_sectional_material(make_gvs_model, strain, native_gvs_device):
     runner = DifferentiableGVSMaterial(operands, device=native_gvs_device)
     qw = wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True)
     with wp.Tape() as tape:
-        result = runner.evaluate(qw)
+        result = runner.evaluate(q_internal=qw)
     tape.backward(grads={a: wp.ones_like(a) for a in result})
     expected_grad = jax.grad(
         lambda x: sum(

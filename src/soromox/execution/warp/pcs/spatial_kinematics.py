@@ -169,7 +169,7 @@ def propagate_spatial_jacobian_column(
 
 @wp.kernel(enable_backward=False)
 def spatial_pose_segment_states_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -181,7 +181,7 @@ def spatial_pose_segment_states_kernel(
     """Build spatial PCS boundary poses without Jacobian propagation.
 
     Args:
-        q: Batched active coordinates with shape ``(E, D)``.
+        q_internal: Batched internal coordinates with shape ``(E, D)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
         reference_strain: Reference strain with shape ``(S, 6)``.
@@ -211,7 +211,9 @@ def spatial_pose_segment_states_kernel(
             xi[local] = reference_strain[segment, local]
             active = active_indices[segment, local]
             if active >= 0:
-                xi[local] += active_scales[segment, local] * q[environment, active]
+                xi[local] += (
+                    active_scales[segment, local] * q_internal[environment, active]
+                )
             segment_strain[environment, segment, local] = xi[local]
             local += 1
         accumulated = segment_lengths[segment] * xi
@@ -231,7 +233,7 @@ def spatial_pose_segment_states_kernel(
 
 @wp.kernel(enable_backward=False)
 def spatial_segment_states_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -244,7 +246,7 @@ def spatial_segment_states_kernel(
     """Build reusable spatial PCS segment-boundary states.
 
     Args:
-        q: Batched active coordinates with shape ``(E, D)``.
+        q_internal: Batched internal coordinates with shape ``(E, D)``.
         active_indices: Active coordinate index for each full strain row.
         active_scales: Scale applied to each active strain row.
         reference_strain: Reference strain with shape ``(S, 6)``.
@@ -262,7 +264,7 @@ def spatial_segment_states_kernel(
 
     environment = wp.tid()
     num_segments = segment_lengths.shape[0]
-    num_dofs = q.shape[1]
+    num_dofs = q_internal.shape[1]
     row = int(0)
     while row < 4:
         column = int(0)
@@ -285,7 +287,9 @@ def spatial_segment_states_kernel(
             xi[local] = reference_strain[segment, local]
             active = active_indices[segment, local]
             if active >= 0:
-                xi[local] += active_scales[segment, local] * q[environment, active]
+                xi[local] += (
+                    active_scales[segment, local] * q_internal[environment, active]
+                )
             segment_strain[environment, segment, local] = xi[local]
             local += 1
         accumulated = segment_lengths[segment] * xi
@@ -333,7 +337,7 @@ def spatial_segment_states_kernel(
 
 @wp.kernel(enable_backward=False)
 def spatial_cooperative_segment_states_kernel(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -349,7 +353,7 @@ def spatial_cooperative_segment_states_kernel(
     pose entries and active Jacobian columns are distributed across lanes.
 
     Args:
-        q: Batched active coordinates with shape ``(E, D)``.
+        q_internal: Batched internal coordinates with shape ``(E, D)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
         reference_strain: Reference strain with shape ``(S, 6)``.
@@ -367,7 +371,7 @@ def spatial_cooperative_segment_states_kernel(
 
     environment, lane = wp.tid()
     num_segments = segment_lengths.shape[0]
-    num_dofs = q.shape[1]
+    num_dofs = q_internal.shape[1]
     barrier = wp.tile_zeros(shape=(1,), dtype=wp.int32, storage="shared")
     xi_shared = wp.tile_zeros(shape=(SPATIAL_DIM,), dtype=wp.float64, storage="shared")
     coefficients_shared = wp.tile_zeros(shape=(4,), dtype=wp.float64, storage="shared")
@@ -397,7 +401,9 @@ def spatial_cooperative_segment_states_kernel(
             xi_value = reference_strain[segment, component]
             active = active_indices[segment, component]
             if active >= 0:
-                xi_value += active_scales[segment, component] * q[environment, active]
+                xi_value += (
+                    active_scales[segment, component] * q_internal[environment, active]
+                )
             segment_strain[environment, segment, component] = xi_value
         wp.tile_scatter_masked(
             xi_shared,
@@ -802,7 +808,7 @@ def spatial_samples_kernel(
 
 
 def launch_spatial_forward_kinematics(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -817,7 +823,7 @@ def launch_spatial_forward_kinematics(
     """Launch the reduced-work spatial PCS pose pipeline.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         active_indices: Active coordinate indices by segment and strain row.
         active_scales: Active strain scales matching ``active_indices``.
@@ -835,9 +841,9 @@ def launch_spatial_forward_kinematics(
 
     wp.launch(
         spatial_pose_segment_states_kernel,
-        dim=q.shape[0],
+        dim=q_internal.shape[0],
         inputs=[
-            q,
+            q_internal,
             active_indices,
             active_scales,
             reference_strain,
@@ -848,7 +854,7 @@ def launch_spatial_forward_kinematics(
     )
     wp.launch(
         spatial_pose_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[s, segment_starts, segment_strain, segment_pose],
         outputs=[poses],
         block_dim=128,
@@ -856,7 +862,7 @@ def launch_spatial_forward_kinematics(
 
 
 def launch_spatial_inertial_jacobians(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -872,7 +878,7 @@ def launch_spatial_inertial_jacobians(
     """Launch spatial PCS inertial Jacobians without pose output writes.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         active_indices: Active coordinate indices by segment and strain row.
         active_scales: Active strain scales matching ``active_indices``.
@@ -891,9 +897,9 @@ def launch_spatial_inertial_jacobians(
 
     wp.launch(
         spatial_segment_states_kernel,
-        dim=q.shape[0],
+        dim=q_internal.shape[0],
         inputs=[
-            q,
+            q_internal,
             active_indices,
             active_scales,
             reference_strain,
@@ -904,7 +910,7 @@ def launch_spatial_inertial_jacobians(
     )
     wp.launch(
         spatial_jacobian_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[
             s,
             active_indices,
@@ -920,7 +926,7 @@ def launch_spatial_inertial_jacobians(
 
 
 def launch_spatial_kinematics(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -937,7 +943,7 @@ def launch_spatial_kinematics(
     """Launch the allocation-free fused spatial PCS pipeline.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         active_indices: Active coordinate indices by segment and strain row.
         active_scales: Active strain scales matching ``active_indices``.
@@ -957,9 +963,9 @@ def launch_spatial_kinematics(
 
     wp.launch(
         spatial_segment_states_kernel,
-        dim=q.shape[0],
+        dim=q_internal.shape[0],
         inputs=[
-            q,
+            q_internal,
             active_indices,
             active_scales,
             reference_strain,
@@ -970,7 +976,7 @@ def launch_spatial_kinematics(
     )
     wp.launch(
         spatial_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[
             s,
             active_indices,
@@ -986,7 +992,7 @@ def launch_spatial_kinematics(
 
 
 def launch_spatial_cooperative_inertial_jacobians(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -1002,7 +1008,7 @@ def launch_spatial_cooperative_inertial_jacobians(
     """Launch cooperative spatial PCS inertial Jacobians on CUDA.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         active_indices: Active coordinate indices by segment and strain row.
         active_scales: Active strain scales matching ``active_indices``.
@@ -1021,9 +1027,9 @@ def launch_spatial_cooperative_inertial_jacobians(
 
     wp.launch_tiled(
         spatial_cooperative_segment_states_kernel,
-        dim=q.shape[0],
+        dim=q_internal.shape[0],
         inputs=[
-            q,
+            q_internal,
             active_indices,
             active_scales,
             reference_strain,
@@ -1035,7 +1041,7 @@ def launch_spatial_cooperative_inertial_jacobians(
     )
     wp.launch(
         spatial_jacobian_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[
             s,
             active_indices,
@@ -1051,7 +1057,7 @@ def launch_spatial_cooperative_inertial_jacobians(
 
 
 def launch_spatial_cooperative_kinematics(
-    q: wp.array2d[wp.float64],
+    q_internal: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -1068,7 +1074,7 @@ def launch_spatial_cooperative_kinematics(
     """Launch cooperative fused spatial PCS poses and Jacobians on CUDA.
 
     Args:
-        q: Batched active coordinates ``(E, D)``.
+        q_internal: Batched internal coordinates ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         active_indices: Active coordinate indices by segment and strain row.
         active_scales: Active strain scales matching ``active_indices``.
@@ -1088,9 +1094,9 @@ def launch_spatial_cooperative_kinematics(
 
     wp.launch_tiled(
         spatial_cooperative_segment_states_kernel,
-        dim=q.shape[0],
+        dim=q_internal.shape[0],
         inputs=[
-            q,
+            q_internal,
             active_indices,
             active_scales,
             reference_strain,
@@ -1102,7 +1108,7 @@ def launch_spatial_cooperative_kinematics(
     )
     wp.launch(
         spatial_samples_kernel,
-        dim=(q.shape[0], s.shape[1]),
+        dim=(q_internal.shape[0], s.shape[1]),
         inputs=[
             s,
             active_indices,

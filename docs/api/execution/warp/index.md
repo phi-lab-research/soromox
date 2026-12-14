@@ -6,22 +6,24 @@ for ordinary SoRoMoX simulations. If your simulation already uses Warp arrays,
 
 ## Evaluate a rod
 
-Pass the configuration and velocity as contiguous FP64 Warp arrays on the
-same device. For one rod, `joint_q` and `joint_v` each have one row, including
-any floating base coordinates or velocities.
+Pass the full configuration `q` and generalized velocity `v` as contiguous FP64
+Warp arrays on the same device. For a single rod their shapes are
+`(1, model.num_coordinates)` and `(1, model.num_velocities)`. Each row includes
+any floating base, followed by the internal coordinates or velocities. A spatial
+base contributes seven entries to `q` and six to `v`.
 
 ```python
 from soromox.execution.warp import WarpEvaluator
 
-rod = WarpEvaluator(model, device=joint_q.device)
+rod = WarpEvaluator(model, device=q.device)
 dynamics = rod.prepare_dynamics_terms()
 kinematics = rod.prepare_kinematics(material_points=[0.0, float(model.length)])
 terms = dynamics.allocate_outputs()
 samples = kinematics.allocate_outputs()
 
 # Repeat these calls after updating the state.
-dynamics.launch(joint_q, joint_v, outputs=terms)
-kinematics.launch(joint_q, outputs=samples)
+dynamics.launch(q, v, outputs=terms)
+kinematics.launch(q, outputs=samples)
 ```
 
 The first call writes `terms.inertia`, `terms.bias` and `terms.gravity`.
@@ -34,7 +36,9 @@ that change at each step, prepare with `num_samples` and pass `s=` to
 
 For rods that share a model, set `batch_size` to the number of rows in each
 input array. For different models, use `WarpEvaluator.from_models(models)`
-with one array per rod in model order. Group PCS and GVS models separately.
+and pass `q` and `v` as sequences of single-row arrays in model order. Each
+rod uses its own `num_coordinates` and `num_velocities`, so a batch can mix
+fixed and floating bases. Group PCS and GVS models separately.
 
 ## Capture a CUDA graph
 
