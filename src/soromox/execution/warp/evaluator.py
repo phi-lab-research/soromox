@@ -729,11 +729,15 @@ class KinematicsEvaluator:
                     self._children, owner._recorders, strict=True
                 )
             ]
-            return RecordedKinematicsBatch(samplers)
+            return RecordedKinematicsBatch(
+                samplers, pose_only=self._operation == "pose"
+            )
         sampler = owner._recording.kinematics(
             owner.model, self._points, owner._recorders[0]
         )
-        return DenseKinematicsBatch([sampler] * owner.batch_size)
+        return DenseKinematicsBatch(
+            [sampler] * owner.batch_size, pose_only=self._operation == "pose"
+        )
 
     def record_from(
         self, dynamics: DynamicsTerms | Sequence[DynamicsTerms]
@@ -775,13 +779,13 @@ class KinematicsEvaluator:
             self.owner.model, self._points, self.owner.device
         )
 
-    def _recorded_outputs(self, q, poses, jacobians):
+    def _recorded_outputs(self, q, poses, jacobians=None):
         """Convert spatial samples to the model's public pose and Jacobian format.
 
         Args:
             q: Configuration inputs in model coordinates.
             poses: Recorded spatial transforms.
-            jacobians: Recorded spatial inertial Jacobians.
+            jacobians: Recorded spatial inertial Jacobians or None for poses alone.
 
         Returns:
             Requested pose and Jacobian arrays in model coordinates.

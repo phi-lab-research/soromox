@@ -240,6 +240,8 @@ def write_sample_jacobian(
     commutator_coefficient = wp.sqrt(wp.float64(3.0)) * ds * ds / wp.float64(12.0)
     x1 = s_normalized_base + magnus_points[0] * width
     x2 = s_normalized_base + magnus_points[1] * width
+    # Retained floating histories also contain the six base velocity columns.
+    base_columns = node_jacobian.shape[1] - jacobians.shape[3]
     for column in range(jacobians.shape[3]):
         tangent = Vec6d()
         local = link_global_to_local[segment, column]
@@ -306,7 +308,10 @@ def write_sample_jacobian(
                     tangent = _left_action(magnus, magnus_basis, coefficients)
         source = Vec6d()
         for k in range(SPATIAL_DIM):
-            source[k] = node_jacobian[node_item * SPATIAL_DIM + k, column] + tangent[k]
+            source[k] = (
+                node_jacobian[node_item * SPATIAL_DIM + k, base_columns + column]
+                + tangent[k]
+            )
         body = _adjoint_inverse_action(
             omega,
             translation,
@@ -508,30 +513,30 @@ def _sample_strain_at(
 
 
 @wp.func
-def rod_samples_at(data: RodSamplesData, environment: int, sample: int):
-    """Write the pose and inertial Jacobian at one material sample.
+def sample_cell_at(
+    data: RodSamplesData,
+    environment: int,
+    sample: int,
+    segment: int,
+    cell: int,
+    s_normalized: wp.float64,
+):
+    """Evaluate the requested material outputs at a known cell coordinate.
 
     Args:
-        data: Model, node states and output arrays for the selected batch.
-        environment: Configuration row. Packed descriptors use row zero.
-        sample: Sample index within that row.
+        data: Geometry, node history and output buffers.
+        environment: Batch row.
+        sample: Output sample index.
+        segment: Segment containing the material point.
+        cell: Cell containing the point within the segment.
+        s_normalized: Material fraction of the current segment length.
 
     Returns:
-        None. Writes the sample pose and inertial Jacobian to the output arrays.
+        None. Writes the pose and, when requested, its inertial Jacobian.
     """
     num_segments = data.segment_lengths.shape[0]
     num_cells = data.num_cells_array[0]
-    s = data.s[environment, sample]
-    segment = _sample_interval(s, data.segment_starts, num_segments)
     length = data.segment_lengths[segment]
-    s_normalized = wp.float64(0.0)
-    if wp.abs(length) >= data.epsilons[0]:
-        s_normalized = wp.clamp(
-            (s - data.segment_starts[segment]) / length,
-            wp.float64(0.0),
-            wp.float64(1.0),
-        )
-    cell = _sample_cell(s_normalized, data.integration_points, segment, num_cells)
     s_normalized_base = data.integration_points[segment, cell]
     width = s_normalized - s_normalized_base
     ds = width * length
@@ -556,28 +561,57 @@ def rod_samples_at(data: RodSamplesData, environment: int, sample: int):
     for row in range(4):
         for column in range(4):
             data.poses[environment, sample, row, column] = pose[row, column]
-    write_sample_jacobian(
-        data.strain,
-        data.q_internal,
-        environment,
-        sample,
-        segment,
-        node_item,
-        s_normalized_base,
-        width,
-        ds,
-        magnus,
-        xi1,
-        xi2,
-        pose,
-        data.link_global_to_local,
-        data.link_basis_rows,
-        data.segment_lengths,
-        data.basis_type_index,
-        data.basis_active_params,
-        data.basis_order_params,
-        data.magnus_points,
-        data.scale_rotations_array,
-        data.node_jacobian,
-        data.jacobians,
-    )
+    if data.jacobians.shape[3] > 0:
+        write_sample_jacobian(
+            data.strain,
+            data.q_internal,
+            environment,
+            sample,
+            segment,
+            node_item,
+            s_normalized_base,
+            width,
+            ds,
+            magnus,
+            xi1,
+            xi2,
+            pose,
+            data.link_global_to_local,
+            data.link_basis_rows,
+            data.segment_lengths,
+            data.basis_type_index,
+            data.basis_active_params,
+            data.basis_order_params,
+            data.magnus_points,
+            data.scale_rotations_array,
+            data.node_jacobian,
+            data.jacobians,
+        )
+
+
+@wp.func
+def rod_samples_at(data: RodSamplesData, environment: int, sample: int):
+    """Write the pose and inertial Jacobian at one material sample.
+
+    Args:
+        data: Model, node states and output arrays for the selected batch.
+        environment: Configuration row. Packed descriptors use row zero.
+        sample: Sample index within that row.
+
+    Returns:
+        None. Writes the sample pose and inertial Jacobian to the output arrays.
+    """
+    num_segments = data.segment_lengths.shape[0]
+    num_cells = data.num_cells_array[0]
+    s = data.s[environment, sample]
+    segment = _sample_interval(s, data.segment_starts, num_segments)
+    length = data.segment_lengths[segment]
+    s_normalized = wp.float64(0.0)
+    if wp.abs(length) >= data.epsilons[0]:
+        s_normalized = wp.clamp(
+            (s - data.segment_starts[segment]) / length,
+            wp.float64(0.0),
+            wp.float64(1.0),
+        )
+    cell = _sample_cell(s_normalized, data.integration_points, segment, num_cells)
+    sample_cell_at(data, environment, sample, segment, cell, s_normalized)

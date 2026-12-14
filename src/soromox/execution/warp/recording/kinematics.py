@@ -18,6 +18,7 @@ from soromox.execution.warp.common.recorded import (
     RecordedWork,
     make_recorded_kernel,
     recorded_placeholder,
+    recorded_view,
 )
 from soromox.execution.warp.rod.operands import RodKinematicsOperands
 from soromox.execution.warp.rod.samples import (
@@ -26,9 +27,7 @@ from soromox.execution.warp.rod.samples import (
     _load_node_pose,
     _relative_pose_from_inverse_adjoint,
     _store_node_pose,
-    material_sample_at,
-    rod_samples_at,
-    segment_start_at,
+    sample_cell_at,
 )
 from soromox.execution.warp.rod.strain import sample_strain_data
 
@@ -56,11 +55,17 @@ class RecordedKinematics:
         segments = np.clip(
             np.searchsorted(starts, samples, side="left") - 1, 0, len(lengths) - 1
         )
+        # Segment boundaries belong to the preceding segment. At cell
+        # boundaries use the node to the right, as in the runtime sampler.
+        fractions = np.clip((samples - starts[segments]) / lengths[segments], 0.0, 1.0)
+        grid = np.asarray(operands.integration_points)
+        cells = np.clip(
+            (grid[segments] <= fractions[:, None]).sum(axis=1) - 1, 0, grid.shape[1] - 2
+        )
         self.sample_segments = wp.array(segments, dtype=wp.int32, device=self.device)
+        self.sample_cells = wp.array(cells, dtype=wp.int32, device=self.device)
         self.sample_fractions = wp.array(
-            (samples - starts[segments]) / lengths[segments],
-            dtype=wp.float64,
-            device=self.device,
+            fractions, dtype=wp.float64, device=self.device
         )
         self.num_samples = len(samples)
         self.constants = dict(dynamics.arrays)
@@ -146,7 +151,7 @@ class _KinematicsData:
         base_transform: Fixed base transform (4, 4).
         joint_adjoint: Inverse adjoints at joints from the dynamics evaluation.
         cell_adjoint: Inverse adjoints at integration cells.
-        node_jacobian: Body Jacobians including the root (nodes, 6, Nv).
+        sample_cells: Cell indices in the reference grid.
         sample_segments: Segment index of each material sample.
         sample_fractions: Normalized position of each sample in its segment.
         node_pose: Node transforms including the root (nodes * 4, 4).
@@ -160,7 +165,7 @@ class _KinematicsData:
     base_transform: wp.array2d[wp.float64]
     joint_adjoint: wp.array2d[wp.float64]
     cell_adjoint: wp.array2d[wp.float64]
-    node_jacobian: wp.array3d[wp.float64]
+    sample_cells: wp.array[wp.int32]
     sample_segments: wp.array[wp.int32]
     sample_fractions: wp.array[wp.float64]
     node_pose: wp.array2d[wp.float64]
@@ -171,21 +176,19 @@ class _KinematicsData:
 
 @wp.func
 def _prepare_kinematics(frame: _KinematicsData, index: int):
-    """Compute internal coordinates, segment boundaries and node poses once per rod.
+    """Compute internal coordinates and node poses once per rod.
 
     Args:
         frame: Inputs and retained intermediate arrays for one rod.
         index: Unused work index for the single preparation task per rod.
 
     Returns:
-        None. Fills the internal coordinate, segment start and pose arrays.
+        None. Fills the internal coordinate and pose arrays.
     """
     data = frame.samples
     offset = 7 if frame.floating_base else 0
     for i in range(data.q_internal.shape[1]):
         data.q_internal[0, i] = frame.q[0, offset + i]
-    for i in range(data.segment_starts.shape[0]):
-        data.segment_starts[i] = segment_start_at(data.segment_lengths, i)
 
     # Backward reads the parent transform at each joint and cell.
     num_cells = data.num_cells_array[0]
@@ -205,26 +208,6 @@ def _prepare_kinematics(frame: _KinematicsData, index: int):
 
 
 @wp.func
-def _copy_kinematics_jacobian(frame: _KinematicsData, index: int):
-    """Copy one internal Jacobian entry, skipping the root and base velocities.
-
-    Args:
-        frame: Inputs and retained intermediate arrays for one rod.
-        index: Flattened row and column in the internal Jacobian.
-
-    Returns:
-        None. Writes one entry in the sample evaluator's internal Jacobian.
-    """
-    node_jacobian = frame.samples.node_jacobian
-    num_dofs = node_jacobian.shape[1]
-    row, column = index // num_dofs, index % num_dofs
-    num_base_velocities = SPATIAL_DIM if frame.floating_base else 0
-    node_jacobian[row, column] = frame.node_jacobian[
-        1 + row // SPATIAL_DIM, row % SPATIAL_DIM, num_base_velocities + column
-    ]
-
-
-@wp.func
 def _sample_kinematics(frame: _KinematicsData, sample: int):
     """Evaluate a material sample and express its pose and Jacobian in the world frame.
 
@@ -236,39 +219,41 @@ def _sample_kinematics(frame: _KinematicsData, sample: int):
         None. Stores the sample pose and inertial Jacobian in world coordinates.
     """
     data = frame.samples
-    data.s[0, sample] = material_sample_at(
-        data.segment_lengths,
-        data.segment_starts,
+    sample_cell_at(
+        data,
+        0,
+        sample,
         frame.sample_segments[sample],
+        frame.sample_cells[sample],
         frame.sample_fractions[sample],
     )
-    rod_samples_at(data, 0, sample)
     if frame.floating_base:
         _compose_spatial_poses_at(0, sample, frame.q, data.poses, frame.world_poses)
-        _compose_spatial_jacobians_at(
-            0, sample, frame.q, data.poses, data.jacobians, frame.world_jacobians
-        )
+        if data.jacobians.shape[3] > 0:
+            _compose_spatial_jacobians_at(
+                0, sample, frame.q, data.poses, data.jacobians, frame.world_jacobians
+            )
 
 
 _PREPARE = make_recorded_kernel(_prepare_kinematics, _KinematicsData)
-_COPY_JACOBIAN = make_recorded_kernel(_copy_kinematics_jacobian, _KinematicsData)
 _SAMPLES = make_recorded_kernel(_sample_kinematics, _KinematicsData)
 
 
 class RecordedKinematicsBatch:
     """Compute poses and Jacobians for rods with different models and sample counts.
 
-    Each call shares three kernel launches across the batch and allocates a fresh
+    Each call shares two kernel launches across the batch and allocates a fresh
     workspace for the backward pass.
     """
 
     _dense = False
 
-    def __init__(self, evaluators):
+    def __init__(self, evaluators, *, pose_only=False):
         """Cache workspace shapes and compact per-stage work maps.
 
         Args:
             evaluators: Nonempty ordered RecordedKinematics instances on one device.
+            pose_only: Omit Jacobian work and return one pose array per row.
 
         Returns:
             None. Prepares immutable shapes and defers pointer-layout compilation until use.
@@ -282,32 +267,37 @@ class RecordedKinematicsBatch:
         self.device = self.evaluators[0].device
         if any(evaluator.device != self.device for evaluator in self.evaluators):
             raise ValueError("All evaluators must use the same device")
+        self.pose_only = pose_only
         self.shapes = []
         for evaluator in self.evaluators:
             dynamics = evaluator.dynamics
             nodes = dynamics.shapes["jac"][0]
             shapes = {
                 "q_internal": (1, dynamics.internal),
-                "segment_starts": (dynamics.segments + 1,),
-                "s": (1, evaluator.num_samples),
                 "node_pose": (nodes * 4, 4),
-                "node_jacobian": ((nodes - 1) * 6, dynamics.internal),
                 "relative_poses": (1, evaluator.num_samples, 4, 4),
-                "relative_jacobians": (1, evaluator.num_samples, 6, dynamics.internal),
             }
             if evaluator.floating_base:
-                shapes.update(
-                    world_poses=(1, evaluator.num_samples, 4, 4),
-                    world_jacobians=(1, evaluator.num_samples, 6, dynamics.velocities),
+                shapes["world_poses"] = (1, evaluator.num_samples, 4, 4)
+            if not pose_only:
+                shapes["relative_jacobians"] = (
+                    1,
+                    evaluator.num_samples,
+                    6,
+                    dynamics.internal,
                 )
+                if evaluator.floating_base:
+                    shapes["world_jacobians"] = (
+                        1,
+                        evaluator.num_samples,
+                        6,
+                        dynamics.velocities,
+                    )
             self.shapes.append(shapes)
         self.size = sum(
             math.prod(shape) for shapes in self.shapes for shape in shapes.values()
         )
         self.prepare = RecordedWork([1] * len(self.evaluators), device=self.device)
-        self.jacobian = RecordedWork(
-            [math.prod(s["node_jacobian"]) for s in self.shapes], device=self.device
-        )
         self.samples = RecordedWork(
             [evaluator.num_samples for evaluator in self.evaluators], device=self.device
         )
@@ -345,15 +335,12 @@ class RecordedKinematicsBatch:
                     )
         arena = RecordedArena(self.size, device=self.device)
         frames = []
-        outputs = ("world_poses", "world_jacobians")
+        fields = ("poses",) if self.pose_only else ("poses", "jacobians")
+        outputs = tuple("world_" + name for name in fields)
         dense_fields = ()
         if self._dense:
-            # Fixed bases write directly to the relative sample buffers.
-            dense_fields = (
-                outputs
-                if self.evaluators[0].floating_base
-                else ("relative_poses", "relative_jacobians")
-            )
+            prefix = "world_" if self.evaluators[0].floating_base else "relative_"
+            dense_fields = tuple(prefix + name for name in fields)
             outputs = ()
         rows, self._output_views = arena.allocate_rows(
             self.shapes, dense_fields=dense_fields
@@ -364,7 +351,7 @@ class RecordedKinematicsBatch:
             frame = _KinematicsData()
             (
                 frame.q,
-                frame.node_jacobian,
+                jacobian,
                 frame.joint_adjoint,
                 frame.cell_adjoint,
                 lengths,
@@ -374,21 +361,28 @@ class RecordedKinematicsBatch:
             for name in RodSamplesData.vars:
                 if name in evaluator.constants:
                     setattr(data, name, evaluator.constants[name])
-            data.q_internal, data.s = buffers["q_internal"], buffers["s"]
-            data.segment_lengths, data.segment_starts = (
-                lengths,
-                buffers["segment_starts"],
-            )
+            data.q_internal = buffers["q_internal"]
+            data.segment_lengths = lengths
             frame.node_pose = buffers["node_pose"]
             # The shared sampler starts at the first joint, after the 4 by 4 root pose.
             offset = (frame.node_pose.ptr - arena.values.ptr) // 8 + 16
             data.node_pose = arena.view(offset, (shapes["node_pose"][0] - 4, 4))
-            data.node_jacobian = buffers["node_jacobian"]
             data.num_cells_array = evaluator.dynamics.cell_count
-            data.poses, data.jacobians = (
-                buffers["relative_poses"],
-                buffers["relative_jacobians"],
-            )
+            data.poses = buffers["relative_poses"]
+            if not self.pose_only:
+                # Alias both the values and adjoints after the six root rows.
+                # Keep the full velocity stride for floating bases.
+                nodes, _, nv = jacobian.shape
+                data.node_jacobian = recorded_view(
+                    jacobian, 6 * nv, ((nodes - 1) * 6, nv)
+                )
+                data.jacobians = buffers["relative_jacobians"]
+                frame.world_jacobians = (
+                    buffers["world_jacobians"]
+                    if evaluator.floating_base
+                    else data.jacobians
+                )
+            frame.sample_cells = evaluator.sample_cells
             frame.samples = data
             frame.base_transform = evaluator.constants["base_transform"]
             frame.sample_segments, frame.sample_fractions, frame.floating_base = (
@@ -398,11 +392,6 @@ class RecordedKinematicsBatch:
             )
             frame.world_poses = (
                 buffers["world_poses"] if evaluator.floating_base else data.poses
-            )
-            frame.world_jacobians = (
-                buffers["world_jacobians"]
-                if evaluator.floating_base
-                else data.jacobians
             )
             frames.append(frame)
         return RecordedLayout(frames, placeholders, arena, outputs)
@@ -418,7 +407,7 @@ class RecordedKinematicsBatch:
                 The default returns Warp arrays.
 
         Returns:
-            List of (poses,jacobians) arrays with each rod's sample and velocity dimensions.
+            Tuples of poses and optional Jacobians with each rod's sample and velocity dimensions.
             Call array() on a buffer reference to access its Warp array.
         """
         parameters = [None] * len(self.evaluators) if parameters is None else parameters
@@ -441,7 +430,6 @@ class RecordedKinematicsBatch:
                 inputs, output_references=output_references
             )
         self.prepare.launch(_PREPARE, descriptors)
-        self.jacobian.launch(_COPY_JACOBIAN, descriptors)
         self.samples.launch(_SAMPLES, descriptors)
         return outputs
 

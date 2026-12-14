@@ -159,7 +159,7 @@ def planar_project_samples_kernel(
         None. Writes the pose and Jacobian of one sample per thread.
     """
     e, s = wp.tid()
-    floating = spatial_jacobians.shape[3] != jacobians.shape[3]
+    floating = angle_map.shape[0] == 0
     angle = wp.float64(0.0)
     if floating:
         # The JAX floating base composition extracts the principal angle.
@@ -215,16 +215,18 @@ def launch_planar_project_samples(q, angle_map, eps, transforms, spatial_jacobia
         angle_map: Fixed base curvature weights and yaw offsets, or None if floating.
         eps: Threshold for the principal angle near zero.
         transforms: Sampled homogeneous transforms.
-        spatial_jacobians: Spatial inertial Jacobians at the same samples.
+        spatial_jacobians: Spatial inertial Jacobians or None for poses alone.
 
     Returns:
         Planar poses and inertial Jacobians with gradient storage.
     """
     n, s = transforms.shape[:2]
     poses = wp.empty((n, s, 3), dtype=wp.float64, device=q.device, requires_grad=True)
-    jacobians = wp.empty(
-        (n, s, 3, q.shape[1]), dtype=wp.float64, device=q.device, requires_grad=True
-    )
+    jacobians = None
+    if spatial_jacobians is not None:
+        jacobians = wp.empty(
+            (n, s, 3, q.shape[1]), dtype=wp.float64, device=q.device, requires_grad=True
+        )
     wp.launch(
         planar_project_samples_kernel,
         (n, s),

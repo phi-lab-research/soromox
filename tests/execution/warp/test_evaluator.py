@@ -589,3 +589,60 @@ def test_recording_adapters(request, factory):
     assert first is second
     assert type(first.dynamics) is RecordedDynamics
     assert first.dynamics is evaluator._recorders[0] is evaluator._recorders[1]
+
+
+@pytest.mark.parametrize(
+    "factory", ["make_planar_pcs_model", "make_pcs_model", "make_gvs_model"]
+)
+@pytest.mark.parametrize("floating", [False, True])
+def test_retained_samples(request, factory, floating, native_warp_device):
+    """Compare shared pose and Jacobian histories with two independent recordings.
+
+    Args:
+        request: Pytest fixture lookup.
+        factory: Model builder to exercise.
+        floating: Whether to include base coordinates.
+        native_warp_device: Device for the recording.
+
+    Returns:
+        None. Checks coincident nodes, workspace reuse and gradient accumulation.
+    """
+    make = request.getfixturevalue(factory)
+    model = make("jax")
+    if floating:
+        model = (
+            make("jax", floating_base=True)
+            if factory == "make_gvs_model"
+            else type(model)(model.params, floating_base=True)
+        )
+    device = native_warp_device
+    evaluator = WarpEvaluator(model, device=device)
+    dyn = evaluator.prepare_dynamics_terms()
+    points = [0.0, 0.071, float(model.length)]
+    pose = evaluator.prepare_kinematics(material_points=points, outputs="pose")
+    both = evaluator.prepare_kinematics(material_points=points)
+    values = np.full((1, model.num_coordinates), 0.05)
+    if floating and not model.is_planar:
+        values[0, :4] = [1.0, 0.0, 0.0, 0.0]
+    q = wp.array(values, dtype=wp.float64, device=device, requires_grad=True)
+    v = wp.zeros((1, model.num_velocities), dtype=wp.float64, device=device)
+    with wp.Tape() as tape:
+        state = dyn.record(q, v, retain_kinematics=True)
+        result = both.record_from(state)
+        only = pose.record_from(state)
+    assert only.inertial_jacobians is None
+    assert "relative_jacobians" not in pose._sampler.shapes[0]
+    assert "node_jacobian" not in both._sampler.shapes[0]
+    assert_allclose(only.poses.numpy(), result.poses.numpy(), atol=1e-12)
+    tape.backward(grads={a: wp.ones_like(a) for a in (*result, only.poses)})
+    actual = q.grad.numpy().copy()
+    tape.zero()
+    with wp.Tape() as reference:
+        expected = both.record_from(dyn.record(q, v, retain_kinematics=True))
+    reference.backward(
+        grads={
+            expected.poses: wp.full_like(expected.poses, 2.0),
+            expected.inertial_jacobians: wp.ones_like(expected.inertial_jacobians),
+        }
+    )
+    assert_allclose(actual, q.grad.numpy(), atol=2e-9, rtol=2e-8)
