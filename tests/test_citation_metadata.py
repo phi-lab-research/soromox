@@ -18,19 +18,35 @@ def _extract_bibtex(text: str, entry_type: str, key: str) -> str:
     return match.group(0)
 
 
-def test_preprint_is_primary_citation_with_distinct_authorship():
+def test_software_authors_match_package_metadata():
     cff = (ROOT / "CITATION.cff").read_text()
-    root_metadata, preferred = cff.split("preferred-citation:\n", maxsplit=1)
+    root_metadata = cff.split("preferred-citation:\n", maxsplit=1)[0]
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    authors = [author["name"] for author in project["authors"]]
+    names = re.findall(
+        r'family-names: "([^"]+)"\s+given-names: "([^"]+)"', root_metadata
+    )
+    assert [f"{given} {family}" for family, given in names] == authors
+    assert len(authors) == len(set(authors)) == 13
+    assert {
+        "Johanna Probst",
+        "Mohammed Tarnini",
+        "Anup Teejo Mathew",
+        "Federico Renda",
+    } <= set(authors)
 
-    assert root_metadata.count("family-names:") == 9
+
+def test_preprint_is_primary_citation():
+    cff = (ROOT / "CITATION.cff").read_text()
+    preferred = cff.split("preferred-citation:\n", maxsplit=1)[1]
+
     assert preferred.count("family-names:") == 12
     assert PAPER_TITLE in preferred
     assert f'doi: "{ARXIV_DOI}"' in preferred
     assert f'url: "https://arxiv.org/abs/{ARXIV_ID}"' in preferred
     assert "status: preprint" in preferred
-    for paper_only_author in ("Tarnini", "Mathew", "Renda"):
-        assert paper_only_author not in root_metadata
-        assert f'family-names: "{paper_only_author}"' in preferred
+    for author in ("Tarnini", "Mathew", "Renda"):
+        assert f'family-names: "{author}"' in preferred
 
 
 def test_readme_and_docs_share_primary_bibtex_and_badge():
@@ -63,7 +79,10 @@ def test_software_release_and_project_urls_are_version_specific():
         in software_bibtex
     )
     assert project["urls"]["Paper"] == f"https://doi.org/{ARXIV_DOI}"
-    assert project["urls"]["Citation"] == "https://phi-lab-research.github.io/soromox/citation/"
+    assert (
+        project["urls"]["Citation"]
+        == "https://phi-lab-research.github.io/soromox/citation/"
+    )
 
 
 def test_controller_citation_identifies_relevant_thesis_chapter():

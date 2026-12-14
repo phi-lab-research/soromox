@@ -1,6 +1,6 @@
 site_name: Soft Robot Models in jaX (SoRoMoX)
 site_description: High-performance kinematic and dynamic models of continuum and articulated soft robots using JAX
-site_author: Maximilian Stölzle, Solange Gribonval, Daniel Feliu-Talegon, Vito Daniele Perfetta, Michele Martini, Chuhan Zhang, Kiwan Wong, Daniela Rus, and Cosimo Della Santina
+site_author: Maximilian Stölzle, Solange Gribonval, Daniel Feliu-Talegon, Vito Daniele Perfetta, Michele Martini, Chuhan Zhang, Johanna Probst, Kiwan Wong, Mohammed Tarnini, Anup Teejo Mathew, Federico Renda, Daniela Rus, and Cosimo Della Santina
 site_url: https://phi-lab-research.github.io/soromox
 
 repo_name: phi-lab-research/soromox

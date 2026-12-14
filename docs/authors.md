@@ -121,6 +121,17 @@ SoRoMoX.
 
 ---
 
+### Johanna Probst
+
+TU Delft<br>
+Delft, the Netherlands
+
+Johanna contributed the [case study on sampling-based model predictive
+control](https://github.com/phi-lab-research/soromox/pull/253) for object
+manipulation with a soft tentacle.
+
+---
+
 ### Kiwan Wong
 
 PhD Researcher<br>
@@ -138,6 +149,35 @@ Cambridge, USA
 
 Kiwan contributes safety-critical soft-robot control, including
 control-barrier-function examples and contact-aware control workflows.
+
+---
+
+### Mohammed Tarnini
+
+Khalifa University<br>
+Abu Dhabi, United Arab Emirates
+
+Mohammed contributed [analytical derivatives of the PCS and GVS
+dynamics](https://github.com/phi-lab-research/soromox/pull/273).
+
+---
+
+### Anup Teejo Mathew
+
+Khalifa University<br>
+Abu Dhabi, United Arab Emirates
+
+Anup coauthored SoRoSim, the MATLAB toolbox that inspired SoRoMoX.
+
+---
+
+### Federico Renda
+
+Khalifa University<br>
+Abu Dhabi, United Arab Emirates
+
+Federico contributed to the theoretical foundations of the strain models
+implemented in SoRoMoX and coauthored SoRoSim.
 
 ---
 
