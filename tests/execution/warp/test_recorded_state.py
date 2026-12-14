@@ -71,6 +71,15 @@ def test_recorded_state(request, factory, floating, native_warp_device):
     )
 
     def values(qi, vi):
+        """Evaluate the JAX reference at a single state.
+
+        Args:
+            qi: Generalized configuration.
+            vi: Generalized velocity.
+
+        Returns:
+            Inertia, bias, gravity, sample poses and inertial Jacobians.
+        """
         terms = model.dynamics_terms(qi, vi, backend="jax")
         samples = model.forward_kinematics_and_jacobian_inertialframe_abscissa_batched(
             qi, jnp.asarray(points), backend="jax"
@@ -79,6 +88,16 @@ def test_recorded_state(request, factory, floating, native_warp_device):
 
     @jax.jit
     def reference(q, v, seeds):
+        """Apply the JAX pullback to the same seeds as the Warp tape.
+
+        Args:
+            q: Batch of generalized configurations.
+            v: Batch of generalized velocities.
+            seeds: Cotangents for the five output arrays in evaluation order.
+
+        Returns:
+            Batched outputs and gradients with respect to q and v.
+        """
         result, pullback = jax.vjp(jax.vmap(values), q, v)
         return result, pullback(seeds)
 

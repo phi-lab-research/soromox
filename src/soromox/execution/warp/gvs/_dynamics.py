@@ -24,6 +24,7 @@ from soromox.execution.warp.common.spatial import (
     _force_action,
     _motion_action,
     momentum_wrench,
+    projection_indices,
     transport_cell_motion,
     transport_joint_motion,
 )
@@ -425,33 +426,6 @@ def make_chain_sweep(
     return chain_sweep
 
 
-@wp.func
-def _projection_indices(n: int, item: int):
-    """Decode a column-major upper triangle followed by two force vectors.
-
-    Args:
-        n: Number of generalized velocities.
-        item: Flat index of the output assigned to this thread.
-
-    Returns:
-        Row and column, with columns n and n + 1 for bias and gravity.
-    """
-    pairs = n * (n + 1) // 2
-    row = int(0)
-    column = int(0)
-    if item < pairs:
-        # Column-major triangular indexing from the output entry index.
-        column = int(
-            wp.sqrt(wp.float64(2.0) * wp.float64(item) + wp.float64(0.25))
-            - wp.float64(0.5)
-        )
-        row = item - column * (column + 1) // 2
-    else:
-        row = (item - pairs) % n
-        column = n + (item - pairs) // n
-    return row, column
-
-
 def make_projection_at(data_type, floating: bool) -> wp.Function:
     """Build the shared projection of one saved wrench into one output entry.
 
@@ -482,7 +456,7 @@ def make_projection_at(data_type, floating: bool) -> wp.Function:
             mass entries.
         """
         n = data.inertia.shape[1]
-        row, column = _projection_indices(n, item)
+        row, column = projection_indices(n, item)
         offset = int(0)
         if wp.static(floating):
             offset = 6

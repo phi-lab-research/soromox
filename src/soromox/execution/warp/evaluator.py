@@ -16,18 +16,15 @@ from .common.buffers import array, material_points
 from .common.recorded import RecordedViews
 from .gvs import prepared_launches as gvs_launches
 from .gvs.packed_launches import PackedGVSLaunches
-from .gvs.recorded.executor import (
-    DifferentiableGVSDynamics,
-    DifferentiableGVSDynamicsBatch,
-    _DenseDynamicsBatch,
-)
-from .gvs.recorded.kinematics import (
-    DifferentiableGVSKinematics,
-    DifferentiableGVSKinematicsBatch,
-    _DenseKinematicsBatch,
-)
+from .gvs.recorded.kinematics import DifferentiableGVSKinematics
 from .pcs import prepared_launches as pcs_launches
 from .pcs import recorded as pcs_recorded
+from .recording.executor import (
+    DenseDynamicsBatch,
+    RecordedDynamics,
+    RecordedDynamicsBatch,
+)
+from .recording.kinematics import DenseKinematicsBatch, RecordedKinematicsBatch
 
 if TYPE_CHECKING:
     from .gvs.operands import GVSOperandSource
@@ -249,7 +246,7 @@ class WarpEvaluator:
         """
         if self._rods:
             return tuple(r._recorders[0] for r in self._rods)
-        recorder = DifferentiableGVSDynamics(
+        recorder = RecordedDynamics(
             self._launches.operands(self.model, self.device)
             if self._is_gvs
             else pcs_recorded.dynamics_operands(self.model),
@@ -262,7 +259,7 @@ class WarpEvaluator:
         """Prepare inertia, velocity bias and gravity evaluation.
 
         Returns:
-            Operation with reusable forward workspace and optional GVS recording.
+            Operation with reusable forward workspace and optional recording.
         """
         return DynamicsEvaluator(self)
 
@@ -441,15 +438,34 @@ class DynamicsEvaluator:
                 self._launch(q, v, buffers)
 
     def _record_state(self, q, v):
-        """Validate the public state and convert a planar floating base if present."""
+        """Validate the public state and convert a planar floating base if present.
+
+        Args:
+            q: Configuration array in the model coordinates.
+            v: Velocity array in the model coordinates.
+
+        Returns:
+            Validated configurations and velocities for the spatial recording.
+        """
         _check_array(q, self._q, self.owner.device)
         _check_array(v, self._v, self.owner.device)
-        return pcs_recorded.lift_base(q, v) if self._planar_base else (q, v)
+        return (
+            pcs_recorded.launch_planar_lift_base(q, v) if self._planar_base else (q, v)
+        )
 
     def _record_terms(self, terms, history, index=0):
-        """Return recorded results in the model's velocity coordinates."""
+        """Return recorded results in the model's velocity coordinates.
+
+        Args:
+            terms: Recorded inertia, velocity bias and gravity arrays.
+            history: Retained spatial nodes or None when sampling is disabled.
+            index: Rod index in the batch history.
+
+        Returns:
+            Dynamics terms and their associated history in model coordinates.
+        """
         if self._planar_base:
-            terms = pcs_recorded.project_terms(*terms)
+            terms = pcs_recorded.launch_planar_project_terms(*terms)
         return DynamicsTerms(*terms, history, index)
 
     def record(
@@ -508,9 +524,7 @@ class DynamicsEvaluator:
                 q_rows = q_views.bind(q, references=True)
                 v_rows = v_views.bind(v, references=True)
         if retain_kinematics not in self._batches:
-            batch_type = (
-                DifferentiableGVSDynamicsBatch if owner._rods else _DenseDynamicsBatch
-            )
+            batch_type = RecordedDynamicsBatch if owner._rods else DenseDynamicsBatch
             self._batches[retain_kinematics] = batch_type(
                 owner._recorders, retain_kinematics=retain_kinematics
             )
@@ -712,9 +726,9 @@ class KinematicsEvaluator:
                 sampler_type(c.owner.model, c._points, d)
                 for c, d in zip(self._children, owner._recorders, strict=True)
             ]
-            return DifferentiableGVSKinematicsBatch(samplers)
+            return RecordedKinematicsBatch(samplers)
         sampler = sampler_type(owner.model, self._points, owner._recorders[0])
-        return _DenseKinematicsBatch([sampler] * owner.batch_size)
+        return DenseKinematicsBatch([sampler] * owner.batch_size)
 
     def record_from(
         self, dynamics: DynamicsTerms | Sequence[DynamicsTerms]
@@ -747,13 +761,28 @@ class KinematicsEvaluator:
 
     @cached_property
     def _angles(self):
-        """Cache the unwrapped angle map for planar material samples."""
-        return pcs_recorded.angle_map(self.owner.model, self._points, self.owner.device)
+        """Cache the unwrapped angle map for planar material samples.
+
+        Returns:
+            Curvature coefficients and yaw offsets, or None for floating bases.
+        """
+        return pcs_recorded.planar_angle_map(
+            self.owner.model, self._points, self.owner.device
+        )
 
     def _recorded_outputs(self, q, poses, jacobians):
-        """Convert spatial samples to the model's public pose and Jacobian format."""
+        """Convert spatial samples to the model's public pose and Jacobian format.
+
+        Args:
+            q: Original model configurations.
+            poses: Recorded spatial transforms.
+            jacobians: Recorded spatial inertial Jacobians.
+
+        Returns:
+            Requested pose and Jacobian arrays in model coordinates.
+        """
         if self.owner.model.is_planar:
-            poses, jacobians = pcs_recorded.project_samples(
+            poses, jacobians = pcs_recorded.launch_planar_project_samples(
                 q, self._angles, self.owner.model.global_eps, poses, jacobians
             )
         return self._selected_outputs(poses, jacobians)

@@ -1,4 +1,4 @@
-# ruff: noqa: I001, UP018
+# ruff: noqa: UP018
 """Allocation-free Warp kernels for linear threadlike GVS actuation.
 
 Both public launchers first prepare quadrature-point strains in a caller-owned
@@ -17,8 +17,11 @@ from __future__ import annotations
 import warp as wp
 
 from soromox.execution.warp.common.se3 import Vec6d
-
-from ..strain_parameterization import GVSStrainData, strain_value, strain_column
+from soromox.execution.warp.common.strain_parameterization import (
+    GVSStrainData,
+    strain_column,
+    strain_value,
+)
 
 wp.set_module_options({"enable_backward": False})
 

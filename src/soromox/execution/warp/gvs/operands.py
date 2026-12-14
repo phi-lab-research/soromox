@@ -10,6 +10,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from soromox.execution.types import GVSStrainOperands
+from soromox.execution.warp.common.rod_operands import FloatingRodOperands, RodOperands
 
 
 class GVSOperandSource(Protocol):
@@ -69,7 +70,7 @@ class GVSOperandSource(Protocol):
     tangent_eps: float
 
 
-class GVSOperands(eqx.Module):
+class GVSOperands(RodOperands):
     """Minimal shape-generic data passed to the GVS Warp executor.
 
     Static fields determine launch and output shapes and therefore participate
@@ -108,30 +109,6 @@ class GVSOperands(eqx.Module):
             matrices with an additional unit-weight link-tip slot.
         gravity_base: Spatial gravity acceleration expressed in the base frame.
     """
-
-    num_segments: int = eqx.field(static=True)
-    num_dofs: int = eqx.field(static=True)
-    max_dof: int = eqx.field(static=True)
-    num_cells: int = eqx.field(static=True)
-    block_dim: int = eqx.field(static=True)
-    joint_basis: Array
-    joint_reference: Array
-    joint_local_to_global: Array
-    joint_global_to_local: Array
-    link_local_to_global: Array
-    link_global_to_local: Array
-    active_dofs_per_segment: Array
-    link_basis_z1_values: Array
-    link_basis_z2_values: Array
-    link_basis_rows: Array
-    link_reference_z1: Array
-    link_reference_z2: Array
-    segment_lengths: Array
-    cell_widths: Array
-    weighted_inertias: Array
-    gravity_base: Array
-
-    strain_parameterization: GVSStrainOperands | None = None
 
     @classmethod
     def from_model(cls, model: GVSOperandSource, *, block_dim: int) -> GVSOperands:
@@ -176,7 +153,7 @@ class GVSOperands(eqx.Module):
         )
 
 
-class GVSFloatingOperands(eqx.Module):
+class GVSFloatingOperands(FloatingRodOperands):
     """Runtime data for a statically augmented floating GVS Warp pipeline.
 
     Local joint and link operands are shared with :class:`GVSOperands`.
@@ -184,31 +161,6 @@ class GVSFloatingOperands(eqx.Module):
     of the fixed persistent kernel and allocate augmented workspaces only for
     floating models.
     """
-
-    num_segments: int = eqx.field(static=True)
-    num_internal_dofs: int = eqx.field(static=True)
-    num_velocities: int = eqx.field(static=True)
-    max_dof: int = eqx.field(static=True)
-    num_cells: int = eqx.field(static=True)
-    block_dim: int = eqx.field(static=True)
-    joint_basis: Array
-    joint_reference: Array
-    joint_local_to_global: Array
-    joint_global_to_local: Array
-    link_local_to_global: Array
-    link_global_to_local: Array
-    active_dofs_per_segment: Array
-    link_basis_z1_values: Array
-    link_basis_z2_values: Array
-    link_basis_rows: Array
-    link_reference_z1: Array
-    link_reference_z2: Array
-    segment_lengths: Array
-    cell_widths: Array
-    weighted_inertias: Array
-    gravity_world: Array
-
-    strain_parameterization: GVSStrainOperands | None = None
 
     @classmethod
     def from_model(

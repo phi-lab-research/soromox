@@ -1,10 +1,16 @@
-# ruff: noqa: I001, UP018
+# ruff: noqa: UP018
 """Matrix-free GVS inertial-Jacobian products for Warp integrations."""
 
 from __future__ import annotations
 
 import warp as wp
 
+from soromox.execution.warp.common.rod_samples import (
+    _basis_column_value,
+    _load_node_pose,
+    _relative_pose_from_inverse_adjoint,
+    _store_node_pose,
+)
 from soromox.execution.warp.common.se3 import (
     Vec6d,
     _ad_action,
@@ -25,21 +31,15 @@ from soromox.execution.warp.common.spatial import (
     _rotate_spatial_to_inertial,
     _store_spatial_vector,
 )
-from soromox.execution.warp.gvs.kinematics import (
-    _basis_column_value,
-    _load_node_pose,
-    _relative_pose_from_inverse_adjoint,
-    _store_node_pose,
-    homogeneous_gvs_node_poses_kernel,
-)
-
-from soromox.execution.warp.gvs.kinematics import GVSNodePosesData
-
-from .strain_parameterization import (
+from soromox.execution.warp.common.strain_parameterization import (
     GVSStrainData,
-    strain_value,
-    strain_sample,
     strain_column,
+    strain_sample,
+    strain_value,
+)
+from soromox.execution.warp.gvs.kinematics import (
+    GVSNodePosesData,
+    homogeneous_gvs_node_poses_kernel,
 )
 
 wp.set_module_options({"enable_backward": False})

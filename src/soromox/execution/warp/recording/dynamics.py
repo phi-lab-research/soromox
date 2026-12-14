@@ -1,5 +1,5 @@
 # ruff: noqa: UP018
-"""Warp-autodifferentiable GVS dynamics with preserved node histories.
+"""Warp-autodifferentiable spatial rod dynamics with preserved node histories.
 
 This optional path trades workspace and launches for a valid reverse pass.
 Forward kernels keep backward compilation disabled. Recorded launchers live here
@@ -26,6 +26,14 @@ from soromox.execution.warp.common.joints import JointTermsData, joint_terms_at
 from soromox.execution.warp.common.recorded import (
     make_recorded_kernel,
 )
+from soromox.execution.warp.common.rod_cell import (
+    RodCellTermsData,
+    _prepare_affine_cell,
+    _write_affine_cell_column,
+    cell_terms_at,
+    parameterized_cell_column,
+    parameterized_cell_terms_at,
+)
 from soromox.execution.warp.common.se3 import (
     Vec6d,
 )
@@ -36,19 +44,11 @@ from soromox.execution.warp.common.spatial import (
     _motion_action,
     _store_spatial_vector,
     momentum_wrench,
+    projection_indices,
     transport_cell_motion,
     transport_joint_motion,
 )
 from soromox.execution.warp.common.spatial_inertia import spatial_mass_action
-from soromox.execution.warp.gvs._dynamics import _projection_indices
-from soromox.execution.warp.gvs.cell import (
-    GVSCellTermsData,
-    _prepare_affine_cell,
-    _write_affine_cell_column,
-    cell_terms_at,
-    parameterized_cell_column,
-    parameterized_cell_terms_at,
-)
 
 
 @wp.struct
@@ -186,7 +186,7 @@ class _RecordedDynamicsData:
         dof_to_segment: Segment of each internal joint or strain coordinate,
             excluding floating base velocities.
         joint: JointTermsData binding inputs and retained relative joint outputs.
-        cell: GVSCellTermsData binding local states and retained relative cell
+        cell: RodCellTermsData binding local states and retained relative cell
             outputs.
         joint_nodes: Shared traversal view of joint operators and coordinate
             mappings.
@@ -216,7 +216,7 @@ class _RecordedDynamicsData:
     link_mapping: wp.array2d[wp.int32]
     dof_to_segment: wp.array[wp.int32]
     joint: JointTermsData
-    cell: GVSCellTermsData
+    cell: RodCellTermsData
     joint_nodes: _NodeTerms
     cell_nodes: _NodeTerms
     jac: wp.array3d[wp.float64]
@@ -561,7 +561,7 @@ def _project(frame: _RecordedDynamicsData, index: int):
     if full:
         row, column = index % n, index // n
     else:
-        row, column = _projection_indices(n, index)
+        row, column = projection_indices(n, index)
     offset = 6 if frame.floating else 0
     cells = frame.cell.num_cells[0]
     history = frame.composite_wrenches

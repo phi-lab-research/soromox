@@ -9,13 +9,17 @@ import warp as wp
 from soromox.execution.warp.common.recorded import (
     make_recorded_kernel,
 )
+from soromox.execution.warp.common.strain_parameterization import (
+    GVSStrainData,
+    strain_column,
+    strain_value,
+)
 
 from ..actuation.threadlike import (
     _gvs_local_moment,
     project_threadlike_moment,
     threadlike_strain_component,
 )
-from ..strain_parameterization import GVSStrainData, strain_column, strain_value
 
 
 @wp.struct

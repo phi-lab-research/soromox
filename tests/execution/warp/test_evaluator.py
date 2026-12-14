@@ -478,6 +478,14 @@ def test_pcs_full_inertia(request, factory, floating, native_warp_device):
 
     @jax.jit
     def reference_inertia_gradient(state):
+        """Differentiate the sum of the JAX inertia entries.
+
+        Args:
+            state: Generalized configuration of a single rod.
+
+        Returns:
+            Gradient of the inertia sum with respect to the configuration.
+        """
         return jax.grad(
             lambda x: model.dynamics_terms(x, jnp.asarray(v), backend="jax")[0].sum()
         )(state)

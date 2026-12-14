@@ -2,8 +2,17 @@
 
 import warp as wp
 
-from ..common.buffers import array, chain_workspace, named_workspace, workspace
-from ..common.floating_kinematics import prepare_floating_kinematics
+from soromox.execution.warp.common.buffers import (
+    array,
+    chain_workspace,
+    named_workspace,
+    workspace,
+)
+from soromox.execution.warp.common.floating_kinematics import (
+    prepare_floating_kinematics,
+)
+from soromox.execution.warp.common.strain_parameterization import native_strain_data
+
 from ..config import gvs_block_dim
 from . import (
     launch_homogeneous_cell_terms,
@@ -27,7 +36,6 @@ from .operands import (
     GVSOperands,
     GVSPipelineShapes,
 )
-from .strain_parameterization import native_strain_data
 
 
 @wp.kernel(enable_backward=False)

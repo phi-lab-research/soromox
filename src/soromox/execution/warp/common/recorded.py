@@ -495,7 +495,11 @@ class RecordedGradientGroup:
         )
 
     def zero_(self):
-        """Clear every adjoint using one launch over the full logical length."""
+        """Clear every adjoint using one launch over the full logical length.
+
+        Returns:
+            None. Clears each gradient buffer in place.
+        """
         if self.values.size:
             wp.launch(
                 _zero_gradient_buckets,

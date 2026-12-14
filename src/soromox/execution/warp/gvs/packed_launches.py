@@ -3,10 +3,16 @@
 import numpy as np
 import warp as wp
 
+from soromox.execution.warp.common.buffers import (
+    array,
+    chain_workspace,
+    named_workspace,
+)
+from soromox.execution.warp.common.packed_launches import PackedLaunches, descriptor
+from soromox.execution.warp.common.strain_parameterization import sample_strain_data
+
 from ..common import floating_kinematics as floating
 from ..common import joints, joints_cooperative
-from ..common.buffers import array, chain_workspace, named_workspace
-from ..common.packed_launches import PackedLaunches, descriptor
 from . import cell, kinematics, packed
 from .operands import (
     GVSFloatingKinematicsOperands,
@@ -16,7 +22,6 @@ from .operands import (
     GVSPipelineShapes,
 )
 from .prepared_launches import _LocalTerms, operands
-from .strain_parameterization import sample_strain_data
 
 
 @wp.struct

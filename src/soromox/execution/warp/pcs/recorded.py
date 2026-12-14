@@ -9,24 +9,45 @@ weighted inertias, active coordinates and reference strains throughout.
 import numpy as np
 import warp as wp
 
-from ..common.buffers import array
-from ..gvs.operands import GVSFloatingOperands, GVSOperands
-from ..gvs.recorded.kinematics import _RecordedKinematics
-from ..gvs.strain_parameterization import BASIS_FAMILY_LEGENDRE
+from soromox.execution.warp.common.buffers import array
+from soromox.execution.warp.common.rod_operands import FloatingRodOperands, RodOperands
+from soromox.execution.warp.common.strain_parameterization import BASIS_FAMILY_LEGENDRE
+from soromox.execution.warp.recording.kinematics import RecordedKinematics
 
 
 def _spatial(values):
-    """Embed planar angular and linear rows in the spatial (wz, vx, vy) slots."""
+    """Embed planar components in spatial rows two through four.
+
+    Args:
+        values: Planar arrays with final dimension three.
+
+    Returns:
+        Array with zero entries for the omitted spatial components.
+    """
     return np.pad(values, [(0, 0)] * (values.ndim - 1) + [(2, 1)])
 
 
 def _cell_endpoints(model):
-    """Normalize quadrature and tip distances in each segment."""
+    """Normalize quadrature and tip distances in each segment.
+
+    Args:
+        model: PCS model with segment lengths and quadrature nodes.
+
+    Returns:
+        Normalized quadrature and tip positions, one row per segment.
+    """
     return np.asarray(model.dynamics_local_points) / np.asarray(model.L)[:, None]
 
 
 def dynamics_operands(model):
-    """Build the shared spatial recording operands from the PCS quadrature grid."""
+    """Build the shared spatial recording operands from the PCS quadrature grid.
+
+    Args:
+        model: Planar or spatial PCS model with a fixed or floating base.
+
+    Returns:
+        Spatial rod operands with one constant basis per active strain.
+    """
     count, dofs = model.num_segments, model.num_internal_dofs
     lengths = np.asarray(model.L)
     points = _cell_endpoints(model)
@@ -83,19 +104,29 @@ def dynamics_operands(model):
         "weighted_inertias": masses,
     }
     if model.floating_base:
-        return GVSFloatingOperands(
+        return FloatingRodOperands(
             **common,
             num_internal_dofs=dofs,
             num_velocities=dofs + 6,
             gravity_world=gravity,
         )
-    return GVSOperands(**common, num_dofs=dofs, gravity_base=gravity)
+    return RodOperands(**common, num_dofs=dofs, gravity_base=gravity)
 
 
-class RecordedPCSKinematics(_RecordedKinematics):
+class RecordedPCSKinematics(RecordedKinematics):
     """Sample the same constant basis between retained quadrature nodes."""
 
     def __init__(self, model, samples, dynamics):
+        """Prepare constant strain interpolation on the recorded spatial grid.
+
+        Args:
+            model: Planar or spatial PCS model.
+            samples: Reference distances from the base in meters.
+            dynamics: Recorded dynamics that retains the spatial node history.
+
+        Returns:
+            None. Binds the sample locations and fixed basis data.
+        """
         base = np.eye(4)
         if not model.floating_base:
             if model.is_planar:
@@ -127,18 +158,36 @@ class RecordedPCSKinematics(_RecordedKinematics):
 
 @wp.func
 def _spatial_column(i: int):
-    """Map (wz, vx, vy, internal...) into the floating spatial velocity."""
+    """Map a planar velocity index to the corresponding spatial column.
+
+    Args:
+        i: Planar index with base angular velocity first, then translation.
+
+    Returns:
+        Spatial index of the base component or internal velocity.
+    """
     return i + 2 if i < 3 else i + 3
 
 
 @wp.kernel
-def _lift_base(
+def planar_lift_base_kernel(
     q: wp.array2d[wp.float64],
     v: wp.array2d[wp.float64],
+    # Outputs
     configuration: wp.array2d[wp.float64],
     velocity: wp.array2d[wp.float64],
 ):
-    """Embed planar base motion with a scalar-last quaternion."""
+    """Embed planar floating states in spatial coordinates.
+
+    Args:
+        q: Planar configurations with yaw and position first.
+        v: Planar velocities with angular velocity first.
+        configuration: Zeroed spatial configurations with scalar last quaternions.
+        velocity: Zeroed spatial velocities with six base components.
+
+    Returns:
+        None. Writes one spatial configuration and velocity per thread.
+    """
     e = wp.tid()
     half = q[e, 0] * wp.float64(0.5)
     configuration[e, 2] = wp.sin(half)
@@ -152,36 +201,72 @@ def _lift_base(
 
 
 @wp.kernel
-def _project_terms(
-    mass: wp.array3d[wp.float64],
+def planar_project_terms_kernel(
+    inertia: wp.array3d[wp.float64],
     bias: wp.array2d[wp.float64],
     gravity: wp.array2d[wp.float64],
-    out_mass: wp.array3d[wp.float64],
+    # Outputs
+    out_inertia: wp.array3d[wp.float64],
     out_bias: wp.array2d[wp.float64],
     out_gravity: wp.array2d[wp.float64],
 ):
-    """Restrict the spatial inertia and generalized forces to planar velocities."""
+    """Extract planar inertia and forces from a floating spatial batch.
+
+    Args:
+        inertia: Spatial inertia matrices.
+        bias: Spatial velocity bias vectors.
+        gravity: Spatial gravity vectors.
+        out_inertia: Planar inertia matrices to fill.
+        out_bias: Planar velocity bias vectors to fill.
+        out_gravity: Planar gravity vectors to fill.
+
+    Returns:
+        None. Writes one row of the planar dynamics terms per thread.
+    """
     e, i = wp.tid()
     row = _spatial_column(i)
     out_bias[e, i] = bias[e, row]
     out_gravity[e, i] = gravity[e, row]
     for j in range(out_bias.shape[1]):
-        out_mass[e, i, j] = mass[e, row, _spatial_column(j)]
+        out_inertia[e, i, j] = inertia[e, row, _spatial_column(j)]
 
 
-def lift_base(q, v):
-    """Allocate and record the spatial state of a planar floating batch."""
+def launch_planar_lift_base(q, v):
+    """Allocate and record the spatial state of a planar floating batch.
+
+    Args:
+        q: Planar configurations including base yaw and position.
+        v: Planar generalized velocities including base motion.
+
+    Returns:
+        Spatial configurations and velocities with gradient storage.
+    """
     n, d = q.shape
     config = wp.zeros((n, d + 4), dtype=wp.float64, device=q.device, requires_grad=True)
     velocity = wp.zeros(
         (n, d + 3), dtype=wp.float64, device=q.device, requires_grad=True
     )
-    wp.launch(_lift_base, n, inputs=[q, v], outputs=[config, velocity], device=q.device)
+    wp.launch(
+        planar_lift_base_kernel,
+        n,
+        inputs=[q, v],
+        outputs=[config, velocity],
+        device=q.device,
+    )
     return config, velocity
 
 
-def project_terms(mass, bias, gravity):
-    """Return the planar floating dynamics terms on the same tape."""
+def launch_planar_project_terms(inertia, bias, gravity):
+    """Return the planar floating dynamics terms on the same tape.
+
+    Args:
+        inertia: Spatial inertia matrices.
+        bias: Spatial velocity bias vectors.
+        gravity: Spatial gravity vectors.
+
+    Returns:
+        Planar inertia, velocity bias and gravity arrays in that order.
+    """
     n, d = bias.shape
     d -= 3
     outputs = tuple(
@@ -189,9 +274,9 @@ def project_terms(mass, bias, gravity):
         for shape in ((n, d, d), (n, d), (n, d))
     )
     wp.launch(
-        _project_terms,
+        planar_project_terms_kernel,
         (n, d),
-        inputs=[mass, bias, gravity],
+        inputs=[inertia, bias, gravity],
         outputs=list(outputs),
         device=bias.device,
     )
@@ -199,18 +284,32 @@ def project_terms(mass, bias, gravity):
 
 
 @wp.kernel
-def _project_samples(
+def planar_project_samples_kernel(
     q: wp.array2d[wp.float64],
     angle_map: wp.array2d[wp.float64],
     eps: wp.float64,
     transforms: wp.array4d[wp.float64],
-    spatial: wp.array4d[wp.float64],
+    spatial_jacobians: wp.array4d[wp.float64],
+    # Outputs
     poses: wp.array3d[wp.float64],
-    jac: wp.array4d[wp.float64],
+    jacobians: wp.array4d[wp.float64],
 ):
-    """Match PlanarPCS pose conventions and select the in-plane Jacobian rows."""
+    """Extract planar poses and Jacobians from spatial samples.
+
+    Args:
+        q: Planar configurations, including base coordinates if floating.
+        angle_map: Fixed base curvature weights and yaw offsets, or None if floating.
+        eps: Threshold for the floating base principal angle near zero.
+        transforms: Spatial homogeneous transforms at the sample points.
+        spatial_jacobians: Spatial inertial Jacobians at the sample points.
+        poses: Planar pose output in angle, x, y order.
+        jacobians: Planar inertial Jacobian output in velocity order.
+
+    Returns:
+        None. Writes the pose and Jacobian of one sample per thread.
+    """
     e, s = wp.tid()
-    floating = spatial.shape[3] != jac.shape[3]
+    floating = spatial_jacobians.shape[3] != jacobians.shape[3]
     angle = wp.float64(0.0)
     if floating:
         # The JAX floating base composition extracts the principal angle.
@@ -225,14 +324,23 @@ def _project_samples(
     poses[e, s, 0] = angle
     poses[e, s, 1] = transforms[e, s, 0, 3]
     poses[e, s, 2] = transforms[e, s, 1, 3]
-    for i in range(jac.shape[3]):
+    for i in range(jacobians.shape[3]):
         source = _spatial_column(i) if floating else i
         for k in range(3):
-            jac[e, s, k, i] = spatial[e, s, k + 2, source]
+            jacobians[e, s, k, i] = spatial_jacobians[e, s, k + 2, source]
 
 
-def angle_map(model, samples, device):
-    """Integrate reference and active curvature up to each sample, including base yaw."""
+def planar_angle_map(model, samples, device):
+    """Compute angle weights for the fixed base pose convention.
+
+    Args:
+        model: Planar PCS model with active curvature indices.
+        samples: Reference distances from the base in meters.
+        device: Warp device for the coefficient array.
+
+    Returns:
+        Per sample curvature weights and yaw offset, or None for floating bases.
+    """
     if model.floating_base:
         return None
     lengths = np.asarray(model.L)
@@ -249,18 +357,29 @@ def angle_map(model, samples, device):
     return array(angles, device)
 
 
-def project_samples(q, angles, eps, transforms, spatial):
-    """Return planar poses and inertial Jacobians on the same tape."""
+def launch_planar_project_samples(q, angle_map, eps, transforms, spatial_jacobians):
+    """Return planar poses and inertial Jacobians on the same tape.
+
+    Args:
+        q: Planar configurations for the recorded batch.
+        angle_map: Fixed base curvature weights and yaw offsets, or None if floating.
+        eps: Threshold for the principal angle near zero.
+        transforms: Sampled homogeneous transforms.
+        spatial_jacobians: Spatial inertial Jacobians at the same samples.
+
+    Returns:
+        Planar poses and inertial Jacobians with gradient storage.
+    """
     n, s = transforms.shape[:2]
     poses = wp.empty((n, s, 3), dtype=wp.float64, device=q.device, requires_grad=True)
-    jac = wp.empty(
+    jacobians = wp.empty(
         (n, s, 3, q.shape[1]), dtype=wp.float64, device=q.device, requires_grad=True
     )
     wp.launch(
-        _project_samples,
+        planar_project_samples_kernel,
         (n, s),
-        inputs=[q, angles, wp.float64(eps), transforms, spatial],
-        outputs=[poses, jac],
+        inputs=[q, angle_map, wp.float64(eps), transforms, spatial_jacobians],
+        outputs=[poses, jacobians],
         device=q.device,
     )
-    return poses, jac
+    return poses, jacobians

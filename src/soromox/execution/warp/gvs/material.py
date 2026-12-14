@@ -13,14 +13,14 @@ import warp as wp
 from jax import Array
 
 from soromox.execution.warp.common.se3 import Vec6d
-
-from .operands import GVSStrainOperands
-from .strain_parameterization import (
+from soromox.execution.warp.common.strain_parameterization import (
     GVSStrainData,
     native_strain_data,
     strain_column,
     strain_value,
 )
+
+from .operands import GVSStrainOperands
 
 
 class GVSMaterialOperands(eqx.Module):

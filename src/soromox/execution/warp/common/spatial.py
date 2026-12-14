@@ -443,3 +443,30 @@ def transport_cell_motion(
         step_velocity, transported
     )
     return child_velocity, child_bias
+
+
+@wp.func
+def projection_indices(n: int, item: int):
+    """Decode a column-major upper triangle followed by two force vectors.
+
+    Args:
+        n: Number of generalized velocities.
+        item: Flat index of the output assigned to this thread.
+
+    Returns:
+        Row and column, with columns n and n + 1 for bias and gravity.
+    """
+    pairs = n * (n + 1) // 2
+    row = int(0)
+    column = int(0)
+    if item < pairs:
+        # Column-major triangular indexing from the output entry index.
+        column = int(
+            wp.sqrt(wp.float64(2.0) * wp.float64(item) + wp.float64(0.25))
+            - wp.float64(0.5)
+        )
+        row = item - column * (column + 1) // 2
+    else:
+        row = (item - pairs) % n
+        column = n + (item - pairs) // n
+    return row, column

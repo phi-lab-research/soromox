@@ -1,0 +1,578 @@
+# ruff: noqa: SIM109, UP018
+"""Pose and Jacobian operations for material samples along a spatial rod."""
+
+from __future__ import annotations
+
+import warp as wp
+
+from soromox.execution.warp.common.se3 import (
+    Vec6d,
+    _ad_action,
+    _adjoint_inverse_action,
+    _exponential_transform,
+    _forward_coefficients,
+    _left_action,
+    _left_coefficients,
+    _translation,
+)
+from soromox.execution.warp.common.strain_parameterization import (
+    BASIS_FAMILY_FOURIER,
+    GVSStrainData,
+    _basis_slot_value,
+    strain_column,
+    strain_value,
+)
+
+SPATIAL_DIM = 6
+
+
+@wp.func
+def _relative_pose_from_inverse_adjoint(
+    adjoint: wp.array2d[wp.float64], base_row: int
+) -> wp.mat44d:
+    """Reconstruct one relative SE(3) pose from its inverse adjoint.
+
+    Args:
+        adjoint: Flattened inverse-adjoint matrix storage.
+        base_row: First row of the selected six-by-six operator.
+
+    Returns:
+        Relative homogeneous transform represented by the operator.
+    """
+
+    result = wp.mat44d()
+    for row in range(3):
+        for column in range(3):
+            result[row, column] = adjoint[base_row + column, row]
+    p_hat = wp.mat33d()
+    for row in range(3):
+        for column in range(3):
+            value = wp.float64(0.0)
+            for k in range(3):
+                value -= result[row, k] * adjoint[base_row + 3 + k, column]
+            p_hat[row, column] = value
+    result[0, 3] = p_hat[2, 1]
+    result[1, 3] = p_hat[0, 2]
+    result[2, 3] = p_hat[1, 0]
+    result[3, 3] = wp.float64(1.0)
+    return result
+
+
+@wp.func
+def _load_node_pose(node_pose: wp.array2d[wp.float64], node_item: int) -> wp.mat44d:
+    """Load one homogeneous transform from flattened node storage.
+
+    Args:
+        node_pose: Flattened node-pose workspace.
+        node_item: Selected node index.
+
+    Returns:
+        Four-by-four homogeneous transform at the node.
+    """
+
+    result = wp.mat44d()
+    for row in range(4):
+        for column in range(4):
+            result[row, column] = node_pose[node_item * 4 + row, column]
+    return result
+
+
+@wp.func
+def _store_node_pose(
+    node_pose: wp.array2d[wp.float64], node_item: int, value: wp.mat44d
+):
+    """Store one homogeneous transform in flattened node storage.
+
+    Args:
+        node_pose: Flattened node-pose workspace.
+        node_item: Destination node index.
+        value: Four-by-four homogeneous transform to store.
+
+    Returns:
+        None. ``node_pose`` is updated in place.
+    """
+
+    for row in range(4):
+        for column in range(4):
+            node_pose[node_item * 4 + row, column] = value[row, column]
+
+
+@wp.func
+def _basis_width(
+    basis_family: int,
+    active_params: wp.array2d[wp.float64],
+    order_params: wp.array2d[wp.float64],
+    segment: int,
+    row: int,
+) -> int:
+    """Return the padded coordinate width of one strain row.
+
+    Args:
+        basis_family: Integer basis-family identifier.
+        active_params: Per-segment row activation parameters.
+        order_params: Per-segment row basis orders.
+        segment: Selected segment index.
+        row: Selected spatial strain row.
+
+    Returns:
+        Number of local basis columns occupied by the row.
+    """
+
+    active = int(active_params[segment, row])
+    order = int(order_params[segment, row])
+    if basis_family == BASIS_FAMILY_FOURIER:
+        return active * (2 * order + 1)
+    return active * (order + 1)
+
+
+@wp.func
+def _basis_column_value(
+    basis_type_index: wp.array[wp.int32],
+    active_params: wp.array2d[wp.float64],
+    order_params: wp.array2d[wp.float64],
+    basis_rows: wp.array2d[wp.int32],
+    segment_lengths: wp.array[wp.float64],
+    scale_rotations: int,
+    segment: int,
+    column: int,
+    x: wp.float64,
+) -> wp.float64:
+    """Evaluate one padded GVS link-basis column.
+
+    Args:
+        basis_type_index: Basis-family identifier for every segment.
+        active_params: Per-segment row activation parameters.
+        order_params: Per-segment row basis orders.
+        basis_rows: Spatial row occupied by each local column.
+        segment_lengths: Physical link lengths.
+        scale_rotations: Whether angular rows are divided by link length.
+        segment: Selected segment index.
+        column: Selected padded local basis column.
+        x: Normalized segment coordinate.
+
+    Returns:
+        Scalar value of the requested sparse basis column.
+    """
+
+    row = basis_rows[segment, column]
+    if row < 0:
+        return wp.float64(0.0)
+    basis_family = basis_type_index[segment]
+    offset = int(0)
+    previous_row = int(0)
+    while previous_row < row:
+        offset += _basis_width(
+            basis_family, active_params, order_params, segment, previous_row
+        )
+        previous_row += 1
+    slot = column - offset
+    value = _basis_slot_value(basis_family, x, int(order_params[segment, row]), slot)
+    if scale_rotations != 0 and row < 3:
+        value /= segment_lengths[segment]
+    return value
+
+
+@wp.func
+def write_sample_jacobian(
+    strain: GVSStrainData,
+    q_internal: wp.array2d[wp.float64],
+    environment: int,
+    sample: int,
+    segment: int,
+    node_item: int,
+    x_base: wp.float64,
+    width: wp.float64,
+    ds: wp.float64,
+    magnus: Vec6d,
+    xi1: Vec6d,
+    xi2: Vec6d,
+    pose: wp.mat44d,
+    link_global_to_local: wp.array2d[wp.int32],
+    link_basis_rows: wp.array2d[wp.int32],
+    segment_lengths: wp.array[wp.float64],
+    basis_type_index: wp.array[wp.int32],
+    basis_active_params: wp.array2d[wp.float64],
+    basis_order_params: wp.array2d[wp.float64],
+    magnus_points: wp.array[wp.float64],
+    scale_rotations_array: wp.array[wp.int32],
+    node_jacobian: wp.array2d[wp.float64],
+    jacobians: wp.array4d[wp.float64],
+):
+    """Write one GVS inertial Jacobian from a partial-cell state.
+
+    Args:
+        strain: Native strain descriptor used to evaluate configuration-dependent samples.
+        q_internal: Batched internal configuration coordinates in native execution order.
+        environment: Environment index.
+        sample: Backbone-sample index.
+        segment: Segment owning the sample.
+        node_item: Flattened boundary-state index.
+        x_base: Normalized coordinate at the active cell base.
+        width: Normalized partial-cell width.
+        ds: Physical partial-cell width.
+        magnus: Partial-cell Magnus vector.
+        xi1: Strain at the first partial-cell Magnus node.
+        xi2: Strain at the second partial-cell Magnus node.
+        pose: Absolute SE(3) pose at the sample.
+        link_global_to_local: Active-to-local link-coordinate map.
+        link_basis_rows: Spatial row occupied by each local basis column.
+        segment_lengths: Physical link lengths.
+        basis_type_index: Basis-family index for every segment.
+        basis_active_params: Per-row basis activation parameters.
+        basis_order_params: Per-row basis-order parameters.
+        magnus_points: Two normalized Gauss points within a partial cell.
+        scale_rotations_array: One-entry rotational-basis scaling flag.
+        node_jacobian: Precomputed flattened boundary body Jacobians.
+        jacobians: Caller-owned inertial-Jacobian output.
+
+    Returns:
+        None. One Jacobian output slice is written in place.
+    """
+
+    omega = wp.vec3d(magnus[0], magnus[1], magnus[2])
+    linear = wp.vec3d(magnus[3], magnus[4], magnus[5])
+    angle_sq = wp.dot(omega, omega)
+    coefficients = _left_coefficients(angle_sq)
+    exponential_coefficients = _forward_coefficients(angle_sq)
+    translation = _translation(omega, linear, exponential_coefficients)
+    commutator_coefficient = wp.sqrt(wp.float64(3.0)) * ds * ds / wp.float64(12.0)
+    x1 = x_base + magnus_points[0] * width
+    x2 = x_base + magnus_points[1] * width
+    for column in range(jacobians.shape[3]):
+        tangent = Vec6d()
+        local = link_global_to_local[segment, column]
+        if local >= 0:
+            if strain.kinds.shape[0] > 0:
+                basis_z1 = strain_column(
+                    strain,
+                    segment,
+                    x1,
+                    q_internal,
+                    environment,
+                    local,
+                    segment_lengths[segment],
+                )
+                basis_z2 = strain_column(
+                    strain,
+                    segment,
+                    x2,
+                    q_internal,
+                    environment,
+                    local,
+                    segment_lengths[segment],
+                )
+                magnus_basis = ds * wp.float64(0.5) * (
+                    basis_z1 + basis_z2
+                ) + commutator_coefficient * (
+                    _ad_action(xi1, basis_z2) - _ad_action(xi2, basis_z1)
+                )
+                tangent = _left_action(magnus, magnus_basis, coefficients)
+            else:
+                basis_row = link_basis_rows[segment, local]
+                if basis_row >= 0:
+                    value_z1 = _basis_column_value(
+                        basis_type_index,
+                        basis_active_params,
+                        basis_order_params,
+                        link_basis_rows,
+                        segment_lengths,
+                        scale_rotations_array[0],
+                        segment,
+                        local,
+                        x1,
+                    )
+                    value_z2 = _basis_column_value(
+                        basis_type_index,
+                        basis_active_params,
+                        basis_order_params,
+                        link_basis_rows,
+                        segment_lengths,
+                        scale_rotations_array[0],
+                        segment,
+                        local,
+                        x2,
+                    )
+                    basis_z1 = Vec6d()
+                    basis_z2 = Vec6d()
+                    basis_z1[basis_row] = value_z1
+                    basis_z2[basis_row] = value_z2
+                    magnus_basis = ds * wp.float64(0.5) * (
+                        basis_z1 + basis_z2
+                    ) + commutator_coefficient * (
+                        _ad_action(xi1, basis_z2) - _ad_action(xi2, basis_z1)
+                    )
+                    tangent = _left_action(magnus, magnus_basis, coefficients)
+        source = Vec6d()
+        for k in range(SPATIAL_DIM):
+            source[k] = node_jacobian[node_item * SPATIAL_DIM + k, column] + tangent[k]
+        body = _adjoint_inverse_action(
+            omega,
+            translation,
+            angle_sq,
+            exponential_coefficients,
+            source,
+        )
+        for row in range(SPATIAL_DIM):
+            local_row = row if row < 3 else row - 3
+            offset = 0 if row < 3 else 3
+            output = wp.float64(0.0)
+            for k in range(3):
+                output += pose[local_row, k] * body[offset + k]
+            jacobians[environment, sample, row, column] = output
+
+
+@wp.func
+def segment_start_at(segment_lengths: wp.array[wp.float64], index: int) -> wp.float64:
+    """Compute a physical segment boundary from preceding lengths.
+
+    Args:
+        segment_lengths: Physical segment lengths [m].
+        index: Boundary index, including the terminal boundary.
+
+    Returns:
+        Arc length [m] of the boundary.
+    """
+    value = wp.float64(0.0)
+    for j in range(index):
+        value += segment_lengths[j]
+    return value
+
+
+@wp.func
+def material_sample_at(
+    segment_lengths: wp.array[wp.float64],
+    segment_starts: wp.array[wp.float64],
+    segment: int,
+    fraction: wp.float64,
+) -> wp.float64:
+    """Map one fixed material coordinate to its current physical abscissa.
+
+    Args:
+        segment_lengths: Physical segment lengths [m].
+        segment_starts: Cumulative segment boundaries [m].
+        segment: Fixed segment identity.
+        fraction: Normalized material coordinate in that segment.
+
+    Returns:
+        Physical sample position [m].
+    """
+    return segment_starts[segment] + fraction * segment_lengths[segment]
+
+
+@wp.func
+def _sample_interval(abscissa: wp.float64, starts: wp.array[wp.float64], count: int):
+    """Find the clamped segment index for a material sample.
+
+    Args:
+        abscissa: Physical sample coordinate [m].
+        starts: Cumulative segment starts, including the terminal boundary.
+        count: Number of segments.
+
+    Returns:
+        Segment index. Derivatives apply within a segment.
+    """
+    segment = int(0)
+    for i in range(count + 1):
+        if abscissa > starts[i]:
+            segment = i
+    return wp.max(0, wp.min(segment, count - 1))
+
+
+@wp.func
+def _sample_cell(
+    x: wp.float64, points: wp.array2d[wp.float64], segment: int, count: int
+):
+    """Find the clamped integration cell of a normalized material coordinate.
+
+    Args:
+        x: Normalized coordinate in the segment.
+        points: Per-segment normalized integration boundaries.
+        segment: Selected segment index.
+        count: Number of integration cells.
+
+    Returns:
+        Cell index. Derivatives apply within a cell.
+    """
+    cell = int(0)
+    for i in range(count + 1):
+        if x >= points[segment, i]:
+            cell = i
+    return wp.max(0, wp.min(cell, count - 1))
+
+
+@wp.struct
+class RodSamplesData:
+    """Buffers for GVS samples.
+
+    Keep the arrays alive for every launch and captured graph. Homogeneous kernels receive this struct
+    directly with batched fields spanning E worlds and shared structural fields.
+    Packed kernels select it from a device array with E = 1 per descriptor; each
+    descriptor may have its own structural dimensions and parameter values.
+
+    Attributes:
+        strain: Native strain descriptor for configuration-dependent samples.
+        q_internal: Batched internal configurations ``(E, D)``.
+        s: Per-environment abscissae with shape ``(E, N)``.
+        link_local_to_global: Padded local-to-active link-coordinate map.
+        link_global_to_local: Active-to-local link-coordinate map.
+        link_basis_rows: Spatial row occupied by every local basis column.
+        link_reference_z1: Reference strain at first Magnus nodes.
+        link_reference_z2: Reference strain at second Magnus nodes.
+        segment_lengths: Physical link lengths.
+        segment_starts: Cumulative link-start positions.
+        integration_points: Normalized cell-boundary coordinates.
+        basis_type_index: Basis-family index for every segment.
+        basis_active_params: Per-row basis activation parameters.
+        basis_order_params: Per-row basis-order parameters.
+        magnus_points: Two normalized Gauss points within a partial cell.
+        scale_rotations_array: One-entry rotational-basis scaling flag.
+        epsilons: Exponential and tangent thresholds.
+        num_cells_array: One-entry array containing the padded cell count.
+        node_pose: Precomputed flattened node poses.
+        node_jacobian: Precomputed flattened boundary body Jacobians.
+        poses: Caller-owned SE(3) pose output.
+        jacobians: Caller-owned inertial-Jacobian output.
+    """
+
+    strain: GVSStrainData
+    q_internal: wp.array2d[wp.float64]
+    s: wp.array2d[wp.float64]
+    link_local_to_global: wp.array2d[wp.int32]
+    link_global_to_local: wp.array2d[wp.int32]
+    link_basis_rows: wp.array2d[wp.int32]
+    link_reference_z1: wp.array2d[wp.float64]
+    link_reference_z2: wp.array2d[wp.float64]
+    segment_lengths: wp.array[wp.float64]
+    segment_starts: wp.array[wp.float64]
+    integration_points: wp.array2d[wp.float64]
+    basis_type_index: wp.array[wp.int32]
+    basis_active_params: wp.array2d[wp.float64]
+    basis_order_params: wp.array2d[wp.float64]
+    magnus_points: wp.array[wp.float64]
+    scale_rotations_array: wp.array[wp.int32]
+    epsilons: wp.array[wp.float64]
+    num_cells_array: wp.array[wp.int32]
+    node_pose: wp.array2d[wp.float64]
+    node_jacobian: wp.array2d[wp.float64]
+    poses: wp.array4d[wp.float64]
+    jacobians: wp.array4d[wp.float64]
+
+
+@wp.func
+def _sample_strain_at(
+    data: RodSamplesData, environment: int, segment: int, x: wp.float64
+) -> Vec6d:
+    """Evaluate the strain increment at a Magnus point.
+
+    Args:
+        data: Model and configuration arrays for the sample.
+        environment: Configuration row.
+        segment: Segment containing the sample.
+        x: Normalized position in the segment.
+
+    Returns:
+        Six strain components relative to the reference strain.
+    """
+    if data.strain.kinds.shape[0] > 0:
+        return strain_value(
+            data.strain,
+            segment,
+            x,
+            data.q_internal,
+            environment,
+            data.segment_lengths[segment],
+        )
+    result = Vec6d()
+    for local in range(data.link_local_to_global.shape[1]):
+        global_index = data.link_local_to_global[segment, local]
+        row = data.link_basis_rows[segment, local]
+        if global_index >= 0 and row >= 0:
+            value = _basis_column_value(
+                data.basis_type_index,
+                data.basis_active_params,
+                data.basis_order_params,
+                data.link_basis_rows,
+                data.segment_lengths,
+                data.scale_rotations_array[0],
+                segment,
+                local,
+                x,
+            )
+            result[row] += value * data.q_internal[environment, global_index]
+    return result
+
+
+@wp.func
+def rod_samples_at(data: RodSamplesData, environment: int, sample: int):
+    """Write the pose and inertial Jacobian at one material sample.
+
+    Args:
+        data: Model, node states and output arrays for the selected batch.
+        environment: Configuration row. Packed descriptors use row zero.
+        sample: Sample index within that row.
+
+    Returns:
+        None. Writes the sample pose and inertial Jacobian to the output arrays.
+    """
+    num_segments = data.segment_lengths.shape[0]
+    num_cells = data.num_cells_array[0]
+    abscissa = data.s[environment, sample]
+    segment = _sample_interval(abscissa, data.segment_starts, num_segments)
+    length = data.segment_lengths[segment]
+    x = wp.float64(0.0)
+    if wp.abs(length) >= data.epsilons[0]:
+        x = wp.clamp(
+            (abscissa - data.segment_starts[segment]) / length,
+            wp.float64(0.0),
+            wp.float64(1.0),
+        )
+    cell = _sample_cell(x, data.integration_points, segment, num_cells)
+    x_base = data.integration_points[segment, cell]
+    width = x - x_base
+    ds = width * length
+    node_item = (environment * num_segments + segment) * (num_cells + 1) + cell
+    base_pose = _load_node_pose(data.node_pose, node_item)
+    reference_item = segment * num_cells + cell
+    xi1 = _sample_strain_at(
+        data, environment, segment, x_base + data.magnus_points[0] * width
+    )
+    xi2 = _sample_strain_at(
+        data, environment, segment, x_base + data.magnus_points[1] * width
+    )
+    for row in range(SPATIAL_DIM):
+        xi1[row] += data.link_reference_z1[reference_item, row]
+        xi2[row] += data.link_reference_z2[reference_item, row]
+    commutator_coefficient = wp.sqrt(wp.float64(3.0)) * ds * ds / wp.float64(12.0)
+    magnus = ds * wp.float64(0.5) * (xi1 + xi2) + commutator_coefficient * _ad_action(
+        xi1, xi2
+    )
+    relative = _exponential_transform(magnus)
+    pose = base_pose * relative
+    for row in range(4):
+        for column in range(4):
+            data.poses[environment, sample, row, column] = pose[row, column]
+    write_sample_jacobian(
+        data.strain,
+        data.q_internal,
+        environment,
+        sample,
+        segment,
+        node_item,
+        x_base,
+        width,
+        ds,
+        magnus,
+        xi1,
+        xi2,
+        pose,
+        data.link_global_to_local,
+        data.link_basis_rows,
+        data.segment_lengths,
+        data.basis_type_index,
+        data.basis_active_params,
+        data.basis_order_params,
+        data.magnus_points,
+        data.scale_rotations_array,
+        data.node_jacobian,
+        data.jacobians,
+    )
