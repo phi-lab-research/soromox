@@ -14,74 +14,100 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
-- [`WarpEvaluator`](../api/execution/warp/index.md) runs PlanarPCS, PCS and
-  GVS dynamics and kinematics on Warp arrays. All three support JAX gradients.
-  For GVS, one `wp.Tape` can also record dynamics together with poses and
-  Jacobians at material points. `WarpEvaluator.from_models` batches GVS rods
-  with different coordinate counts, base types and strain parameterizations
-  ([PR #274](https://github.com/phi-lab-research/soromox/pull/274),
-  [PR #284](https://github.com/phi-lab-research/soromox/pull/284),
-  [PR #286](https://github.com/phi-lab-research/soromox/pull/286)).
-- GVS supports hollow elliptical links in JAX and Warp. Specify
-  `wall_thickness` or `inner_semiaxes`. Solid ellipses also support
-  effective shear areas ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
-- Configuration-dependent GVS strain parameterizations (`SigmoidStrainParameterization`,
-  `GaussianPulseStrainParameterization`, and `SumStrainParameterization`) with
-  JAX mechanics and analytical derivatives, native Warp sampling and directional products, and native
-  recorded differentiation. Physical sectional materials and
-  `CoordinateImpedance` support material and coordinate-space forces.
-
 ### Changed
 
-- GVS prepares sectional stiffness and damping when you build or update
-  a model. Use `make_parameter_updater()` for repeated design changes
-  ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
-
 ### Performance
-
-- Fixed-basis JAX GPU forward dynamics is 7.1× faster than the PR base for
-  32 segments; sigmoid forward dynamics takes about 3% longer than fixed Legendre
-  at that size (FP64, 9 Gauss points, RTX 5090). See [PR #280](https://github.com/phi-lab-research/soromox/pull/280)
-  for the full CPU/GPU comparison and timing variability.
 
 ### Deprecated
 
 ### Breaking changes
 
-- Replace PCS, PlanarPCS, PlanarHSA, and I-SUPPORT `strain_selector` masks
-  with [`strain_components`](../api/systems/continuum-components.md#selecting-strain-components).
-  Use one tuple for all segments or one tuple per segment. GVS takes
-  `strain_components` on each link's strain parameterization. All models
-  require unique names in canonical strain order.
-
-- Generalized velocities and accelerations now use `v` and `a`. Replace
-  `qd=` and `qdd=` with `v=` and `a=`, including in custom implementations.
-  Use `pack_velocity(v_internal=...)`. The [Warp evaluator](../api/execution/warp/index.md)
-  accepts `q=` and `v=` for full configurations and velocities. For direct
-  kernel calls, use `q_internal=` and `v_internal=` for inputs that exclude the
-  base. Positional argument order and the packed state layout are unchanged.
-  Use [`configuration_derivative(q, v)`](../user-guide/floating-base-systems.md#state-convention)
-  for the derivative of the stored configuration.
-
-- GVS parameters are grouped under `params.segments[i]`, with unpadded
-  joint, link, and strain-parameterization leaves. Replace `StrainBasisSpec` and
-  `GVSSegment(basis=...)` with `FixedBasisStrainParameterization` and the required
-  `strain_parameterization=` keyword. Migrate parameter/optimizer trees and
-  batched `params.link`/`params.joint` accesses to segment leaves. Bulk link/joint
-  updates take active matrices per segment. See the [GVS guide](../api/systems/gvs/gvs.md).
-
 ### Fixed
-
-- GVS fixed-basis pose derivatives at cell endpoints use the interior one-sided
-  abscissa derivative. Polynomial pose queries also support reverse and higher
-  abscissa derivatives through the basis-derivative kernels.
 
 ### Documentation
 
-- Documented independent GVS correctness references, physical and trajectory
-  checks, and explicit native CPU/CUDA gradient validation in the shared tests.
-
 ### Contributors
+
+## [0.8.0] - 2026-12-14
+
+SoRoMoX now supports GVS strain fields that change with the robot's
+configuration, hollow elliptical links, and a common Warp evaluator for
+PlanarPCS, PCS, and GVS. When upgrading, check the velocity and acceleration
+keywords and the strain component selections below.
+See the [full changes since v0.7.0](https://github.com/phi-lab-research/soromox/compare/v0.7.0...v0.8.0).
+
+### Added
+
+- `SigmoidStrainParameterization` and `GaussianPulseStrainParameterization`
+  let a GVS link's strain profile move and change shape with the robot's
+  configuration. Combine fields with `SumStrainParameterization`. JAX and
+  Warp support these fields and their derivatives. Use `CoordinateImpedance`
+  to add springs or dampers on selected coordinates
+  ([PR #280](https://github.com/phi-lab-research/soromox/pull/280),
+  [PR #282](https://github.com/phi-lab-research/soromox/pull/282)).
+- GVS supports hollow elliptical links in JAX and Warp. Specify
+  `wall_thickness` or `inner_semiaxes`. Solid ellipses also support
+  effective shear areas ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
+- [`WarpEvaluator`](https://phi-lab-research.github.io/soromox/api/execution/warp/)
+  evaluates dynamics and kinematics on Warp arrays for PlanarPCS, PCS, and GVS.
+  All three support JAX gradients through their system methods. For GVS, one
+  `wp.Tape` can record dynamics together with poses and Jacobians at material
+  points. Use `WarpEvaluator.from_models` to batch GVS rods with different
+  coordinate counts, base types, and strain parameterizations
+  ([PR #274](https://github.com/phi-lab-research/soromox/pull/274),
+  [PR #284](https://github.com/phi-lab-research/soromox/pull/284),
+  [PR #286](https://github.com/phi-lab-research/soromox/pull/286)).
+
+### Changed
+
+- GVS prepares sectional stiffness and damping when you build or update
+  a model. Use `robot.make_parameter_updater()` for repeated design changes
+  ([PR #283](https://github.com/phi-lab-research/soromox/pull/283)).
+
+### Performance
+
+- In the [PR #280 benchmark](https://github.com/phi-lab-research/soromox/pull/280),
+  JAX forward dynamics on GPU took 1.01 ms per state for a GVS rod with
+  32 segments and a fixed Legendre basis, down from 7.24 ms in v0.7.0.
+
+### Breaking changes
+
+- Replace `qd=` and `qdd=` with `v=` and `a=` in calls and custom implementations.
+  Use `pack_velocity(v_internal=...)` in place of `pack_velocity(qd_internal=...)`.
+  For a spatial floating base, the stored configuration and generalized
+  velocity have different dimensions. Use
+  [`robot.configuration_derivative(q, v)`](https://phi-lab-research.github.io/soromox/user-guide/floating-base-systems/#state-convention)
+  to compute `qdot`. Warp evaluators take the full `q` and `v`. Direct kernels
+  that exclude the base take `q_internal` and `v_internal`
+  ([PR #285](https://github.com/phi-lab-research/soromox/pull/285)).
+- For PCS, PlanarPCS, PlanarHSA, and I-SUPPORT, replace `strain_selector`
+  masks with [`strain_components`](https://phi-lab-research.github.io/soromox/api/systems/continuum-components/#selecting-strain-components).
+  For example, use `("kappa_z", "sigma_x")` for bending and extension on
+  every segment, or `(("kappa_z",), ())` for a bending segment followed
+  by a rigid one. I-SUPPORT counts segments after subdivision.
+- In `GVSSegment`, replace `basis=StrainBasisSpec(...)` with
+  `strain_parameterization=FixedBasisStrainParameterization(...)`.
+  Use `family` for the former `type` and `strain_components` for the names
+  selected by `strain_selector`. Replace `basis_order` with `order`, either
+  a single integer or a tuple with one entry per selected component.
+  See the [GVS example](https://phi-lab-research.github.io/soromox/api/systems/gvs/gvs/#quick-start).
+- List active components once, in the order `kappa_x`, `kappa_y`, `kappa_z`,
+  `sigma_x`, `sigma_y`, `sigma_z`. Planar models use `kappa_z`, `sigma_x`,
+  `sigma_y`. This preserves the v0.7.0 coordinate order. Supplying names
+  out of order raises a `ValueError`
+  ([PR #288](https://github.com/phi-lab-research/soromox/pull/288)).
+- Migrate GVS parameters and optimizer state from the batched `params.link`
+  and `params.joint` arrays to `params.segments[i].link`, `.joint`, and
+  `.strain_parameterization`. For bulk stiffness and damping updates, pass
+  one unpadded matrix per segment. See the
+  [migration guide in PR #280](https://github.com/phi-lab-research/soromox/pull/280).
+
+### Fixed
+
+- For GVS models with a fixed basis, pose derivatives with respect to arc
+  length now use the derivative from inside the cell at its endpoints.
+  Polynomial bases also support reverse mode and higher derivatives with
+  respect to arc length ([PR #280](https://github.com/phi-lab-research/soromox/pull/280)).
 
 ## [0.7.0] - 2026-12-10
 
