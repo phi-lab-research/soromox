@@ -33,15 +33,18 @@ def material_points(points, length):
         ValueError: If the vector is empty or a distance is invalid.
     """
     values = np.array(points, dtype=np.float64)
+    # JAX reductions, NumPy sums and cumulative node distances can round
+    # the same tip differently. Clamp only roundoff at the upper endpoint.
+    upper_bound = length + 8 * np.spacing(np.float64(length))
     if (
         values.ndim != 1
         or not values.size
         or not np.isfinite(values).all()
         or np.any(values < 0)
-        or np.any(values > length)
+        or np.any(values > upper_bound)
     ):
         raise ValueError("Material points must be finite and inside the reference rod")
-    return values
+    return np.minimum(values, length)
 
 
 def named_workspace(shapes, device):
