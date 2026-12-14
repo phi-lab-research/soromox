@@ -21,13 +21,13 @@ class GVSMixedChainData:
     for every launch and captured graph. Batched fields use one environment
     (``E = 1``); structural fields use this world's own dimensions.
 
-    Each world supplies its complete generalized velocity in ``qd``. Fixed
+    Each world supplies its complete generalized velocity in ``v``. Fixed
     worlds use ``gravity_base``; floating worlds use ``base_pose`` and
     ``gravity_world``. Fields for the other base type may be empty.
 
     Attributes:
         base_pose: Runtime scalar-last quaternion poses with shape ``(E, 7)``.
-        qd: Generalized velocities, including six base entries for floating worlds.
+        v: Generalized velocities, including six base entries for floating worlds.
         global_to_local: Internal active-to-local link-coordinate map.
         active_dofs: Cumulative internal coordinate count by segment.
         weighted_masses: Weighted spatial inertias with shape ``(S * P, 6)``
@@ -38,7 +38,7 @@ class GVSMixedChainData:
         joint_adjoint: Flattened joint inverse adjoints.
         joint_adjoint_dot: Flattened joint-adjoint derivatives.
         joint_tangent: Internal joint tangents.
-        joint_tangent_dot_qd: Joint tangent-derivative actions.
+        joint_tangent_dot_v: Joint tangent-derivative actions.
         joint_velocity: Internal joint spatial velocities.
         cell_adjoint: Flattened cell inverse adjoints.
         cell_tangent_local: Cell tangents in padded local coordinates.
@@ -51,14 +51,14 @@ class GVSMixedChainData:
         velocity_wrenches: Node convective-wrench history.
         gravity_wrenches: Node gravity-wrench history.
         inertia: Batched inertia output; includes six base velocities for floating worlds.
-        coriolis_qd: Batched convective-force output matching the velocity dimension.
+        coriolis_v: Batched convective-force output matching the velocity dimension.
         gravity_force: Batched gravity-force output matching the velocity dimension.
     """
 
     joint_adjoint: wp.array2d[wp.float64]
     joint_adjoint_dot: wp.array2d[wp.float64]
     joint_tangent: wp.array2d[wp.float64]
-    joint_tangent_dot_qd: wp.array2d[wp.float64]
+    joint_tangent_dot_v: wp.array2d[wp.float64]
     joint_velocity: wp.array2d[wp.float64]
     cell_adjoint: wp.array2d[wp.float64]
     cell_tangent_local: wp.array2d[wp.float64]
@@ -67,7 +67,7 @@ class GVSMixedChainData:
     cell_tangent_velocity_dot: wp.array2d[wp.float64]
     global_to_local: wp.array2d[wp.int32]
     active_dofs: wp.array[wp.int32]
-    qd: wp.array2d[wp.float64]
+    v: wp.array2d[wp.float64]
     weighted_masses: wp.array2d[wp.float64]
     gravity_base: wp.array[wp.float64]
     num_cells_array: wp.array[wp.int32]
@@ -76,7 +76,7 @@ class GVSMixedChainData:
     velocity_wrenches: wp.array2d[wp.float64]
     gravity_wrenches: wp.array2d[wp.float64]
     inertia: wp.array3d[wp.float64]
-    coriolis_qd: wp.array2d[wp.float64]
+    coriolis_v: wp.array2d[wp.float64]
     gravity_force: wp.array2d[wp.float64]
     base_pose: wp.array2d[wp.float64]
     gravity_world: wp.array[wp.float64]
@@ -126,7 +126,7 @@ def _make_packed_sweep_at(floating: bool | None, defer_projection: bool) -> wp.F
             lane,
             floating_root,
             data.base_pose,
-            data.qd,
+            data.v,
             data.global_to_local,
             data.active_dofs,
             data.weighted_masses,
@@ -134,7 +134,7 @@ def _make_packed_sweep_at(floating: bool | None, defer_projection: bool) -> wp.F
             data.joint_adjoint,
             data.joint_adjoint_dot,
             data.joint_tangent,
-            data.joint_tangent_dot_qd,
+            data.joint_tangent_dot_v,
             data.joint_velocity,
             data.cell_adjoint,
             data.cell_tangent_local,
@@ -147,7 +147,7 @@ def _make_packed_sweep_at(floating: bool | None, defer_projection: bool) -> wp.F
             data.velocity_wrenches,
             data.gravity_wrenches,
             data.inertia,
-            data.coriolis_qd,
+            data.coriolis_v,
             data.gravity_force,
         )
 

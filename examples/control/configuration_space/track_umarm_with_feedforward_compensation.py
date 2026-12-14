@@ -98,10 +98,10 @@ class TrackingResult:
 
     t: Array
     q: Array
-    qd: Array
+    v: Array
     q_des: Array
-    qd_des: Array
-    qdd_des: Array
+    v_des: Array
+    a_des: Array
     pressures: Array
 
 
@@ -172,20 +172,20 @@ class DifferentialPressureUMArmModel(McKibbenActuatedUMArm):
         physical_jacobian = self.actuators[0].transmission.coordinate_jacobian(self, q)
         return self.pressure_map.T @ physical_jacobian
 
-    def actuator_velocities(self, q: Array, qd: Array) -> Array:
+    def actuator_velocities(self, q: Array, v: Array) -> Array:
         """Return differential-pressure coordinate velocities."""
-        return self.actuator_coordinate_jacobian(q) @ qd
+        return self.actuator_coordinate_jacobian(q) @ v
 
     def actuator_efforts(
         self,
         q: Array,
         u: Array,
-        qd: Array | None = None,
+        v: Array | None = None,
         *,
         coordinate_jacobian: Array | None = None,
     ) -> Array:
         """Treat each virtual control directly as a pressure effort."""
-        del q, qd
+        del q, v
         u = jnp.asarray(u)
         if u.shape != (self.num_actuators,):
             raise ValueError(
@@ -341,7 +341,7 @@ def create_controller(
 
     # PIDController maps its generalized feedback through A.T.  Premultiplying
     # by inv(A A.T) makes the straight-arm closed-loop acceleration approach the
-    # familiar qdd = wn^2 e + 2 zeta wn ed form.
+    # familiar a = wn^2 e + 2 zeta wn ed form.
     proportional_gain = jnp.linalg.solve(
         actuation_gramian,
         natural_frequency**2 * inertia_straight,
@@ -411,7 +411,7 @@ def simulate(
     q0 = jnp.zeros((robot.num_internal_dofs,))
     initial_state = SystemState(
         t=jnp.array(0.0),
-        y=jnp.concatenate([q0, jnp.zeros_like(q0)]),
+        y=robot.pack_state(q0, jnp.zeros((robot.num_velocities,), dtype=q0.dtype)),
         u=nominal_pressures,
     )
     trajectory = robot.rollout_closed_loop_to(
@@ -422,7 +422,7 @@ def simulate(
         save_dt=save_dt,
         max_steps=None,
     )
-    q, qd = jnp.split(trajectory.y, 2, axis=1)
+    q, v, _ = robot.split_state(trajectory.y)
     assert trajectory.u is not None
     assert reference.x_des_fn is not None
     assert reference.xd_des_fn is not None
@@ -430,10 +430,10 @@ def simulate(
     return TrackingResult(
         t=trajectory.t,
         q=q,
-        qd=qd,
+        v=v,
         q_des=jax.vmap(reference.x_des_fn)(trajectory.t),
-        qd_des=jax.vmap(reference.xd_des_fn)(trajectory.t),
-        qdd_des=jax.vmap(reference.xdd_des_fn)(trajectory.t),
+        v_des=jax.vmap(reference.xd_des_fn)(trajectory.t),
+        a_des=jax.vmap(reference.xdd_des_fn)(trajectory.t),
         pressures=trajectory.u,
     )
 
@@ -492,9 +492,9 @@ def plot_results(
         axis.grid(True, alpha=0.3)
         axis.legend(loc="upper right", ncol=4)
 
-    speed_norm = jnp.linalg.norm(result.qd_des, axis=1)
-    acceleration_norm = jnp.linalg.norm(result.qdd_des, axis=1)
-    axes[3].plot(result.t, speed_norm, color="#348ABD", label=r"$\|\dot q_d\|$")
+    speed_norm = jnp.linalg.norm(result.v_des, axis=1)
+    acceleration_norm = jnp.linalg.norm(result.a_des, axis=1)
+    axes[3].plot(result.t, speed_norm, color="#348ABD", label=r"$\|v_d\|$")
     axes[3].set_xlabel("Time [s]")
     axes[3].set_ylabel("Speed [rad/s]", color="#348ABD")
     axes[3].tick_params(axis="y", labelcolor="#348ABD")
@@ -504,7 +504,7 @@ def plot_results(
         result.t,
         acceleration_norm,
         color="#E24A33",
-        label=r"$\|\ddot q_d\|$",
+        label=r"$\|a_d\|$",
     )
     acceleration_axis.set_ylabel(r"Acceleration [rad/s$^2$]", color="#E24A33")
     acceleration_axis.tick_params(axis="y", labelcolor="#E24A33")
@@ -723,8 +723,8 @@ def main() -> None:
     )
     print(
         "Peak desired speed/acceleration: "
-        f"{float(jnp.max(jnp.abs(result.qd_des))):.3f} rad/s, "
-        f"{float(jnp.max(jnp.abs(result.qdd_des))):.3f} rad/s^2"
+        f"{float(jnp.max(jnp.abs(result.v_des))):.3f} rad/s, "
+        f"{float(jnp.max(jnp.abs(result.a_des))):.3f} rad/s^2"
     )
     print(
         "Physical pressure range: "

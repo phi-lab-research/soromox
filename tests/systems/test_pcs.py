@@ -288,11 +288,11 @@ def test_constant_strain_call():
     # test dynamical matrices
     print("\nTesting dynamical matrices... ------------------------")
     q = jnp.zeros((6,))
-    qd = jnp.zeros((6,))
+    v = jnp.zeros((6,))
     u = jnp.ones((6,))  # identity torque for testing
-    print("q = ", q, "qd = ", qd, "u = ", u)
+    print("q = ", q, "v = ", v, "u = ", u)
     B = robot.inertia_matrix(q)
-    C = robot.coriolis_matrix(q, qd)
+    C = robot.coriolis_matrix(q, v)
     G = robot.gravitational_force(q)
     K = robot.stiffness_matrix()
     D = robot.damping_matrix(q)
@@ -315,11 +315,11 @@ def test_constant_strain_call():
     print("[Valid test]\n")
 
     q = jnp.array([jnp.pi / (2 * params.link.length[0]), 0.0, 0.0, 0.0, 0.0, 0.0])
-    qd = jnp.zeros((6,))
+    v = jnp.zeros((6,))
     u = jnp.ones((6,))  # identity torque for testing
-    print("q = ", q, "qd = ", qd, "u = ", u)
+    print("q = ", q, "v = ", v, "u = ", u)
     B = robot.inertia_matrix(q)
-    C = robot.coriolis_matrix(q, qd)
+    C = robot.coriolis_matrix(q, v)
     G = robot.gravitational_force(q)
     K = robot.stiffness_matrix()
     D = robot.damping_matrix(q)
@@ -345,11 +345,11 @@ def test_constant_strain_call():
         jnp.array([0.5, -0.5, 0.5, 0.5, 0.0, 0.0, 0.0]),
     )
     q = jnp.zeros((6,))
-    qd = jnp.zeros((6,))
-    print("q = ", q, "qd = ", qd)
+    v = jnp.zeros((6,))
+    print("q = ", q, "v = ", v)
 
     print("Testing kinetic energy...")
-    E_kin = robot.kinetic_energy(q, qd)
+    E_kin = robot.kinetic_energy(q, v)
     assert not jnp.isnan(E_kin).any(), "Kinetic energy contains NaN!"
     E_kin_th = 0.0
     assert_allclose(E_kin, E_kin_th, rtol=RTOL, atol=ATOL)
@@ -372,16 +372,16 @@ def test_constant_strain_call():
     # test forward dynamics
     print("\nTesting forward dynamics... ------------------------")
     q = jnp.zeros((6,))
-    qd = jnp.zeros((6,))
+    v = jnp.zeros((6,))
     u = jnp.zeros((6,))  # no external forces
     robot = robot.update_params(gravity=jnp.zeros((3,)))  # no gravity for this test
-    print("q = ", q, "qd = ", qd, "u = ", u, "g = ", robot.params.gravity)
-    y = jnp.concatenate([q, qd])
+    print("q = ", q, "v = ", v, "u = ", u, "g = ", robot.params.gravity)
+    y = jnp.concatenate([q, v])
     yd = robot.forward_dynamics(jnp.zeros(()), y, (u,))
-    qdd, qdres = jnp.split(yd, 2)
-    assert not jnp.isnan(qdd).any(), "Forward dynamics output contains NaN!"
-    assert_allclose(qdd, jnp.zeros((6,)), rtol=RTOL, atol=ATOL)
-    assert_allclose(qdres, qd, rtol=RTOL, atol=ATOL)
+    qdot, a, _ = robot.split_state(yd)
+    assert not jnp.isnan(a).any(), "Forward dynamics output contains NaN!"
+    assert_allclose(a, jnp.zeros((6,)), rtol=RTOL, atol=ATOL)
+    assert_allclose(qdot, v, rtol=RTOL, atol=ATOL)
     print("[Valid test]\n")
 
 
@@ -717,23 +717,23 @@ def test_jacobian_inertialframe_matches_autodiff(num_segments: int):
 def test_inertial_velocity_matches_central_differences(num_segments: int):
     model, _ = make_pcs(num_segments=num_segments, total_length=PCS_TOTAL_LENGTH)
     key = jax.random.PRNGKey(4)
-    key_q, key_qd = jax.random.split(key)
+    key_q, key_v = jax.random.split(key)
     q_keys = jax.random.split(key_q, NUM_RANDOM_SAMPLES)
-    qd_keys = jax.random.split(key_qd, NUM_RANDOM_SAMPLES)
+    v_keys = jax.random.split(key_v, NUM_RANDOM_SAMPLES)
 
     dt = 1e-6
-    for q_key, qd_key in zip(q_keys, qd_keys):
+    for q_key, v_key in zip(q_keys, v_keys):
         q = random_q(model, q_key, scale=0.03)
-        qd = random_q(model, qd_key, scale=0.1)
+        v = random_q(model, v_key, scale=0.1)
 
         for s in sample_arc_lengths(model):
             if s < 1e-3:
                 continue
             J = model.jacobian_inertialframe(q, s)
-            xd_pred = J @ qd
+            xd_pred = J @ v
 
             g0 = model.forward_kinematics(q, s)
-            g1 = model.forward_kinematics(q + dt * qd, s)
+            g1 = model.forward_kinematics(q + dt * v, s)
             xi_body = body_twist_between(g0, g1) / dt
             xd_fd = spatial_from_body(g0, xi_body)
 
@@ -821,21 +821,21 @@ def test_jacobian_tips_matches_pointwise_inertialframe_evaluation(
 def test_jacobian_time_derivative_bodyframe_matches_autograd_jvp(num_segments: int):
     model, _ = make_pcs(num_segments=num_segments, total_length=PCS_TOTAL_LENGTH)
     key = jax.random.PRNGKey(3)
-    key_q, key_qd = jax.random.split(key)
+    key_q, key_v = jax.random.split(key)
     q_keys = jax.random.split(key_q, NUM_RANDOM_SAMPLES)
-    qd_keys = jax.random.split(key_qd, NUM_RANDOM_SAMPLES)
+    v_keys = jax.random.split(key_v, NUM_RANDOM_SAMPLES)
 
-    for q_key, qd_key in zip(q_keys, qd_keys):
+    for q_key, v_key in zip(q_keys, v_keys):
         q = random_q(model, q_key, scale=0.05)
-        qd = random_q(model, qd_key, scale=0.2)
+        v = random_q(model, v_key, scale=0.2)
 
         for s in sample_arc_lengths(model):
-            J_impl, Jd_impl = model.jacobian_and_time_derivative_bodyframe(q, qd, s)
+            J_impl, Jd_impl = model.jacobian_and_time_derivative_bodyframe(q, v, s)
 
             def J_body(q_, s=s):
                 return model.jacobian_bodyframe(q_, s)
 
-            _, Jd_jvp = jvp(J_body, (q,), (qd,))
+            _, Jd_jvp = jvp(J_body, (q,), (v,))
 
             assert jnp.allclose(Jd_impl, Jd_jvp, rtol=1e-6, atol=1e-7), (
                 f"num_segments={num_segments}, s={s}\nJd_impl:\n{Jd_impl}\nJd_jvp:\n{Jd_jvp}"
@@ -848,17 +848,17 @@ def test_jacobian_time_derivative_bodyframe_matches_central_differences(
 ):
     model, _ = make_pcs(num_segments=num_segments, total_length=PCS_TOTAL_LENGTH)
     key = jax.random.PRNGKey(3)
-    key_q, key_qd = jax.random.split(key)
+    key_q, key_v = jax.random.split(key)
     q_keys = jax.random.split(key_q, NUM_RANDOM_SAMPLES)
-    qd_keys = jax.random.split(key_qd, NUM_RANDOM_SAMPLES)
+    v_keys = jax.random.split(key_v, NUM_RANDOM_SAMPLES)
 
     delta = 1e-6
-    for q_key, qd_key in zip(q_keys, qd_keys):
+    for q_key, v_key in zip(q_keys, v_keys):
         q = random_q(model, q_key, scale=0.05)
-        qd = random_q(model, qd_key, scale=0.2)
+        v = random_q(model, v_key, scale=0.2)
 
         for s in sample_arc_lengths(model):
-            J_impl, Jd_impl = model.jacobian_and_time_derivative_bodyframe(q, qd, s)
+            J_impl, Jd_impl = model.jacobian_and_time_derivative_bodyframe(q, v, s)
 
             eye = jnp.eye(q.shape[0])
             dJ_cols = []
@@ -869,7 +869,7 @@ def test_jacobian_time_derivative_bodyframe_matches_central_differences(
                 Jm = model.jacobian_bodyframe(qm, s)
                 dJ_cols.append((Jp - Jm) / (2 * delta))
             dJ_dq_fd = jnp.stack(dJ_cols, axis=-1)
-            Jd_num = jnp.tensordot(dJ_dq_fd, qd, axes=([-1], [0]))
+            Jd_num = jnp.tensordot(dJ_dq_fd, v, axes=([-1], [0]))
 
             assert jnp.allclose(Jd_impl, Jd_num, rtol=1e-3, atol=5e-6), (
                 f"num_segments={num_segments}, s={s}\nJd_impl:\n{Jd_impl}\nJd_num:\n{Jd_num}"
@@ -886,16 +886,16 @@ def test_J_Jd_local_tips_matches_pointwise_evaluation(num_segments: int) -> None
 
     rng = jax.random.PRNGKey(987)
     q_random = random_q(model, rng, scale=0.05)
-    qd_random = random_q(model, jax.random.PRNGKey(654), scale=0.1)
+    v_random = random_q(model, jax.random.PRNGKey(654), scale=0.1)
 
     s_tips = model.L_cum[1:]
 
-    for q, qd in ((zero_cfg, zero_vel), (q_random, qd_random)):
-        J_local_tips_, Jd_local_tips_ = model._J_Jd_local_tips(q, qd)
+    for q, v in ((zero_cfg, zero_vel), (q_random, v_random)):
+        J_local_tips_, Jd_local_tips_ = model._J_Jd_local_tips(q, v)
 
         for idx, s_tip in enumerate(s_tips):
             J_local, Jd_local = model.jacobian_and_time_derivative_bodyframe(
-                q, qd, s_tip
+                q, v, s_tip
             )
 
             assert_allclose(
@@ -918,20 +918,20 @@ def test_jacobian_and_time_derivative_bodyframe_abscissa_batched_matches_pointwi
 
     rng = jax.random.PRNGKey(321)
     q_random = random_q(model, rng, scale=0.05)
-    qd_random = random_q(model, jax.random.PRNGKey(4321), scale=0.1)
+    v_random = random_q(model, jax.random.PRNGKey(4321), scale=0.1)
 
     s_points = jnp.asarray(sample_arc_lengths(model), dtype=jnp.float64)
 
-    for q, qd in ((zero_cfg, zero_vel), (q_random, qd_random)):
+    for q, v in ((zero_cfg, zero_vel), (q_random, v_random)):
         J_batch, Jd_batch = (
             model.jacobian_and_time_derivative_bodyframe_abscissa_batched(
-                q, qd, s_points
+                q, v, s_points
             )
         )
 
         for idx, s_val in enumerate(s_points):
             J_single, Jd_single = model.jacobian_and_time_derivative_bodyframe(
-                q, qd, s_val
+                q, v, s_val
             )
             assert_allclose(J_batch[idx], J_single, rtol=RTOL, atol=ATOL)
             assert_allclose(Jd_batch[idx], Jd_single, rtol=RTOL, atol=ATOL)
@@ -941,21 +941,21 @@ def test_jacobian_and_time_derivative_bodyframe_abscissa_batched_matches_pointwi
 def test_jacobian_time_derivative_inertialframe_matches_autograd_jvp(num_segments: int):
     model, _ = make_pcs(num_segments=num_segments, total_length=PCS_TOTAL_LENGTH)
     key = jax.random.PRNGKey(3)
-    key_q, key_qd = jax.random.split(key)
+    key_q, key_v = jax.random.split(key)
     q_keys = jax.random.split(key_q, NUM_RANDOM_SAMPLES)
-    qd_keys = jax.random.split(key_qd, NUM_RANDOM_SAMPLES)
+    v_keys = jax.random.split(key_v, NUM_RANDOM_SAMPLES)
 
-    for q_key, qd_key in zip(q_keys, qd_keys):
+    for q_key, v_key in zip(q_keys, v_keys):
         q = random_q(model, q_key, scale=0.05)
-        qd = random_q(model, qd_key, scale=0.2)
+        v = random_q(model, v_key, scale=0.2)
 
         for s in sample_arc_lengths(model):
-            J_impl, Jd_impl = model.jacobian_and_time_derivative_inertialframe(q, qd, s)
+            J_impl, Jd_impl = model.jacobian_and_time_derivative_inertialframe(q, v, s)
 
             def J_global(q_, s=s):
                 return model.jacobian_inertialframe(q_, s)
 
-            _, Jd_jvp = jvp(J_global, (q,), (qd,))
+            _, Jd_jvp = jvp(J_global, (q,), (v,))
 
             assert jnp.allclose(Jd_impl, Jd_jvp, rtol=1e-6, atol=1e-7), (
                 f"num_segments={num_segments}, s={s}\nJd_impl:\n{onp.array(Jd_impl)}\nJd_jvp:\n{onp.array(Jd_jvp)}"
@@ -974,20 +974,20 @@ def test_jacobian_and_time_derivative_inertialframe_abscissa_batched_matches_poi
 
     rng = jax.random.PRNGKey(7890)
     q_random = random_q(model, rng, scale=0.05)
-    qd_random = random_q(model, jax.random.PRNGKey(9876), scale=0.1)
+    v_random = random_q(model, jax.random.PRNGKey(9876), scale=0.1)
 
     s_points = jnp.asarray(sample_arc_lengths(model), dtype=jnp.float64)
 
-    for q, qd in ((zero_cfg, zero_vel), (q_random, qd_random)):
+    for q, v in ((zero_cfg, zero_vel), (q_random, v_random)):
         J_batch, Jd_batch = (
             model.jacobian_and_time_derivative_inertialframe_abscissa_batched(
-                q, qd, s_points
+                q, v, s_points
             )
         )
 
         for idx, s_val in enumerate(s_points):
             J_single, Jd_single = model.jacobian_and_time_derivative_inertialframe(
-                q, qd, s_val
+                q, v, s_val
             )
             assert_allclose(J_batch[idx], J_single, rtol=RTOL, atol=ATOL)
             assert_allclose(Jd_batch[idx], Jd_single, rtol=RTOL, atol=ATOL)
@@ -995,9 +995,9 @@ def test_jacobian_and_time_derivative_inertialframe_abscissa_batched_matches_poi
 
 def test_public_pcs_jacobian_wrappers_match_inertialframe_methods() -> None:
     model, _ = make_pcs(num_segments=2)
-    key_q, key_qd = jax.random.split(jax.random.PRNGKey(2027))
+    key_q, key_v = jax.random.split(jax.random.PRNGKey(2027))
     q = random_q(model, key_q, scale=0.03)
-    qd = random_q(model, key_qd, scale=0.04)
+    v = random_q(model, key_v, scale=0.04)
     s = 0.6 * model.length
     s_ps = jnp.asarray(sample_arc_lengths(model), dtype=jnp.float64)
 
@@ -1042,14 +1042,14 @@ def test_public_pcs_jacobian_wrappers_match_inertialframe_methods() -> None:
         atol=ATOL,
     )
 
-    J, Jd = model.jacobian_and_time_derivative(q, qd, s)
-    J_expected, Jd_expected = model.jacobian_and_time_derivative_inertialframe(q, qd, s)
+    J, Jd = model.jacobian_and_time_derivative(q, v, s)
+    J_expected, Jd_expected = model.jacobian_and_time_derivative_inertialframe(q, v, s)
     assert_allclose(J, J_expected, rtol=RTOL, atol=ATOL)
     assert_allclose(Jd, Jd_expected, rtol=RTOL, atol=ATOL)
 
-    J_batch, Jd_batch = model.jacobian_and_time_derivative_abscissa_batched(q, qd, s_ps)
+    J_batch, Jd_batch = model.jacobian_and_time_derivative_abscissa_batched(q, v, s_ps)
     J_batch_expected, Jd_batch_expected = (
-        model.jacobian_and_time_derivative_inertialframe_abscissa_batched(q, qd, s_ps)
+        model.jacobian_and_time_derivative_inertialframe_abscissa_batched(q, v, s_ps)
     )
     assert_allclose(J_batch, J_batch_expected, rtol=RTOL, atol=ATOL)
     assert_allclose(Jd_batch, Jd_batch_expected, rtol=RTOL, atol=ATOL)
@@ -1072,7 +1072,7 @@ class _SentinelForwardKinematicsArcLengthJVPPCS(PCS):
 
 class _SentinelJacobianJVPPCS(PCS):
     def _jacobian_and_time_derivative(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array]:
         J = self._jacobian(q, s)
         Jd = jnp.full_like(J, 0.125)
@@ -1123,13 +1123,11 @@ def test_pcs_custom_jvp_primal_methods_match_protected_hooks() -> None:
 def test_pcs_forward_kinematics_jvp_uses_protected_primal_autodiff() -> None:
     model = _sentinel_pcs_model(_SentinelJacobianOnlyPCS)
     q = random_q(model, jax.random.PRNGKey(2), scale=0.02)
-    qd = random_q(model, jax.random.PRNGKey(3), scale=0.01)
+    v = random_q(model, jax.random.PRNGKey(3), scale=0.01)
     s = model.L_cum[-1]
 
-    _, posed = jax.jvp(lambda q_: model.forward_kinematics(q_, s), (q,), (qd,))
-    _, expected_posed = jax.jvp(
-        lambda q_: model._forward_kinematics(q_, s), (q,), (qd,)
-    )
+    _, posed = jax.jvp(lambda q_: model.forward_kinematics(q_, s), (q,), (v,))
+    _, expected_posed = jax.jvp(lambda q_: model._forward_kinematics(q_, s), (q,), (v,))
 
     assert_allclose(posed, expected_posed, rtol=RTOL, atol=ATOL)
 
@@ -1150,11 +1148,11 @@ def test_pcs_forward_kinematics_jvp_uses_arc_length_pair_hook() -> None:
 def test_pcs_jacobian_jvp_uses_analytical_time_derivative_hook() -> None:
     model = _sentinel_pcs_model(_SentinelJacobianJVPPCS)
     q = random_q(model, jax.random.PRNGKey(4), scale=0.02)
-    qd = random_q(model, jax.random.PRNGKey(5), scale=0.01)
+    v = random_q(model, jax.random.PRNGKey(5), scale=0.01)
     s = model.L_cum[-1]
 
-    _, Jd = jax.jvp(lambda q_: model.jacobian(q_, s), (q,), (qd,))
-    _, expected_Jd = model._jacobian_and_time_derivative(q, qd, s)
+    _, Jd = jax.jvp(lambda q_: model.jacobian(q_, s), (q,), (v,))
+    _, expected_Jd = model._jacobian_and_time_derivative(q, v, s)
 
     assert_allclose(Jd, expected_Jd, rtol=RTOL, atol=ATOL)
 
@@ -1175,15 +1173,15 @@ def test_pcs_jacobian_jvp_uses_arc_length_pair_hook() -> None:
 def test_pcs_jacobian_mixed_jvp_uses_protected_primal_autodiff() -> None:
     model = _sentinel_pcs_model(_SentinelJacobianOnlyPCS)
     q = random_q(model, jax.random.PRNGKey(2036), scale=0.02)
-    qd = random_q(model, jax.random.PRNGKey(2037), scale=0.01)
+    v = random_q(model, jax.random.PRNGKey(2037), scale=0.01)
     s = model.L_cum[-1]
     sd = jnp.array(0.37, dtype=jnp.float64)
 
-    _, Jd = jax.jvp(lambda q_, s_: model.jacobian(q_, s_), (q, s), (qd, sd))
+    _, Jd = jax.jvp(lambda q_, s_: model.jacobian(q_, s_), (q, s), (v, sd))
     _, expected_Jd = jax.jvp(
         lambda q_, s_: model._jacobian(q_, s_),
         (q, s),
-        (qd, sd),
+        (v, sd),
     )
 
     assert_allclose(Jd, expected_Jd, rtol=RTOL, atol=ATOL)
@@ -1203,16 +1201,16 @@ def test_pcs_gravitational_energy_grad_uses_scalar_energy_autodiff() -> None:
 def test_pcs_custom_jvps_match_real_analytical_methods() -> None:
     model, _ = make_pcs(num_segments=2)
     q = random_q(model, jax.random.PRNGKey(7), scale=0.03)
-    qd = random_q(model, jax.random.PRNGKey(8), scale=0.02)
+    v = random_q(model, jax.random.PRNGKey(8), scale=0.02)
     s = model.L_cum[-1]
 
-    pose, posed = jax.jvp(lambda q_: model.forward_kinematics(q_, s), (q,), (qd,))
-    eta = model.jacobian(q, s) @ qd
+    pose, posed = jax.jvp(lambda q_: model.forward_kinematics(q_, s), (q,), (v,))
+    eta = model.jacobian(q, s) @ v
     expected_posed = model._pose_tangent_from_inertial_velocity(pose, eta)
     assert_allclose(posed, expected_posed, rtol=RTOL, atol=ATOL)
 
-    J, Jd = jax.jvp(lambda q_: model.jacobian(q_, s), (q,), (qd,))
-    expected_J, expected_Jd = model.jacobian_and_time_derivative(q, qd, s)
+    J, Jd = jax.jvp(lambda q_: model.jacobian(q_, s), (q,), (v,))
+    expected_J, expected_Jd = model.jacobian_and_time_derivative(q, v, s)
     assert_allclose(J, expected_J, rtol=RTOL, atol=ATOL)
     assert_allclose(Jd, expected_Jd, rtol=RTOL, atol=ATOL)
 
@@ -1254,31 +1252,31 @@ def test_pcs_arc_length_derivatives_match_autodiff() -> None:
 def test_pcs_custom_jvps_include_arc_length_derivative() -> None:
     model, _ = make_pcs(num_segments=2)
     q = random_q(model, jax.random.PRNGKey(2030), scale=0.03)
-    qd = random_q(model, jax.random.PRNGKey(2031), scale=0.02)
+    v = random_q(model, jax.random.PRNGKey(2031), scale=0.02)
     s = _strict_interior_arc_lengths(model)[1]
     sd = jnp.array(0.37, dtype=jnp.float64)
 
     _, posed = jvp(
         lambda q_, s_: model.forward_kinematics(q_, s_),
         (q, s),
-        (qd, sd),
+        (v, sd),
     )
     _, expected_posed = jvp(
         lambda q_, s_: model._forward_kinematics(q_, s_),
         (q, s),
-        (qd, sd),
+        (v, sd),
     )
     assert_allclose(posed, expected_posed, rtol=RTOL, atol=ATOL)
 
     _, Jd = jvp(
         lambda q_, s_: model.jacobian(q_, s_),
         (q, s),
-        (qd, sd),
+        (v, sd),
     )
     _, expected_Jd = jvp(
         lambda q_, s_: model._jacobian(q_, s_),
         (q, s),
-        (qd, sd),
+        (v, sd),
     )
     assert_allclose(Jd, expected_Jd, rtol=1e-6, atol=1e-7)
 
@@ -1288,19 +1286,19 @@ def test_inertia_matrix_matches_kinetic_energy_autodiff(num_segments: int):
     robot, _ = make_pcs(num_segments=num_segments)
     key = jax.random.PRNGKey(2)
     q_keys = jax.random.split(key, NUM_RANDOM_SAMPLES)
-    qd_keys = jax.random.split(key + 1, NUM_RANDOM_SAMPLES)
+    v_keys = jax.random.split(key + 1, NUM_RANDOM_SAMPLES)
 
-    for q_key, qd_key in zip(q_keys, qd_keys):
+    for q_key, v_key in zip(q_keys, v_keys):
         q = random_q(robot, q_key, scale=0.05)
-        qd = random_q(robot, qd_key, scale=0.2)
+        v = random_q(robot, v_key, scale=0.2)
 
         B_impl = robot.inertia_matrix(q)
 
-        def T_of_qd(qd_, q=q):
-            return robot.kinetic_energy(q, qd_)
+        def T_of_v(v_, q=q):
+            return robot.kinetic_energy(q, v_)
 
-        dT_dqdsq = jacfwd(jax.grad(T_of_qd))(qd)
-        B_expected = dT_dqdsq
+        d2T_dv2 = jacfwd(jax.grad(T_of_v))(v)
+        B_expected = d2T_dv2
 
         assert_allclose(B_impl, B_expected, rtol=RTOL, atol=ATOL)
 
@@ -1309,24 +1307,24 @@ def test_inertia_matrix_matches_kinetic_energy_autodiff(num_segments: int):
 def test_coriolis_force_with_christoffel_symbols(num_segments: int):
     robot, _ = make_pcs(num_segments=num_segments)
     key = jax.random.PRNGKey(9)
-    key_q, key_qd = jax.random.split(key)
+    key_q, key_v = jax.random.split(key)
     q_keys = jax.random.split(key_q, NUM_RANDOM_SAMPLES)
-    qd_keys = jax.random.split(key_qd, NUM_RANDOM_SAMPLES)
+    v_keys = jax.random.split(key_v, NUM_RANDOM_SAMPLES)
 
-    for q_key, qd_key in zip(q_keys, qd_keys):
+    for q_key, v_key in zip(q_keys, v_keys):
         q = random_q(robot, q_key, scale=0.05)
-        qd = random_q(robot, qd_key, scale=0.2)
+        v = random_q(robot, v_key, scale=0.2)
 
-        C_impl = robot.coriolis_matrix(q, qd)
-        tau_cor_impl = C_impl @ qd
+        C_impl = robot.coriolis_matrix(q, v)
+        tau_cor_impl = C_impl @ v
 
         def B_of_q(q_):
             return robot.inertia_matrix(q_)
 
         dB_dq = jacfwd(B_of_q)(q)
 
-        term1 = jnp.einsum("ijk,j,k->i", dB_dq, qd, qd)
-        term2 = jnp.einsum("jki,j,k->i", dB_dq, qd, qd)
+        term1 = jnp.einsum("ijk,j,k->i", dB_dq, v, v)
+        term2 = jnp.einsum("jki,j,k->i", dB_dq, v, v)
         tau_cor = term1 - 0.5 * term2
 
         assert_allclose(tau_cor_impl, tau_cor, rtol=RTOL, atol=ATOL)
@@ -1336,22 +1334,22 @@ def test_coriolis_force_with_christoffel_symbols(num_segments: int):
 def test_coriolis_force_matches_kinetic_energy_autograd(num_segments: int):
     robot, _ = make_pcs(num_segments=num_segments)
     key = jax.random.PRNGKey(10)
-    key_q, key_qd = jax.random.split(key)
+    key_q, key_v = jax.random.split(key)
     q_keys = jax.random.split(key_q, NUM_RANDOM_SAMPLES)
-    qd_keys = jax.random.split(key_qd, NUM_RANDOM_SAMPLES)
+    v_keys = jax.random.split(key_v, NUM_RANDOM_SAMPLES)
 
     dT_dq = jax.grad(robot.kinetic_energy, argnums=0)
-    dT_dqd = jax.grad(robot.kinetic_energy, argnums=1)
+    dT_dv = jax.grad(robot.kinetic_energy, argnums=1)
 
-    for q_key, qd_key in zip(q_keys, qd_keys):
+    for q_key, v_key in zip(q_keys, v_keys):
         q = random_q(robot, q_key, scale=0.05)
-        qd = random_q(robot, qd_key, scale=0.2)
+        v = random_q(robot, v_key, scale=0.2)
 
-        tau_cor_impl = robot.coriolis_matrix(q, qd) @ qd
+        tau_cor_impl = robot.coriolis_matrix(q, v) @ v
 
-        grad_T_q = dT_dq(q, qd)
-        jac_T_q = jacfwd(lambda qq, qd=qd: dT_dqd(qq, qd))(q)
-        tau_cor_autograd = jac_T_q @ qd - grad_T_q
+        grad_T_q = dT_dq(q, v)
+        jac_T_q = jacfwd(lambda qq, v=v: dT_dv(qq, v))(q)
+        tau_cor_autograd = jac_T_q @ v - grad_T_q
 
         assert_allclose(tau_cor_impl, tau_cor_autograd, rtol=RTOL, atol=ATOL)
 
@@ -1404,8 +1402,8 @@ def test_forward_dynamics_matches_manual_computation(num_segments: int):
         key, key_q = jax.random.split(key)
         q = jax.random.normal(key_q, (num_strains,))
 
-        key, key_qd = jax.random.split(key)
-        qd = jax.random.normal(key_qd, (num_strains,))
+        key, key_v = jax.random.split(key)
+        v = jax.random.normal(key_v, (num_strains,))
 
         key, key_u = jax.random.split(key)
         u = jax.random.normal(key_u, (model.num_actuators,))
@@ -1413,20 +1411,18 @@ def test_forward_dynamics_matches_manual_computation(num_segments: int):
         key, key_tau = jax.random.split(key)
         tau_ext = jax.random.normal(key_tau, (num_strains,))
 
-        y = jnp.concatenate([q, qd])
+        y = jnp.concatenate([q, v])
         yd = model.forward_dynamics(0.0, y, (u, tau_ext))
 
         B = model.inertia_matrix(q)
-        C = model.coriolis_matrix(q, qd)
+        C = model.coriolis_matrix(q, v)
         G = model.gravitational_force(q)
         D = model.damping_matrix(q)
         tau_el = model.elastic_force(q)
         tau_u = model.actuation_force(q, u)
 
-        qdd_expected = jnp.linalg.solve(
-            B, tau_u + tau_ext - C @ qd - G - tau_el - D @ qd
-        )
-        yd_expected = jnp.concatenate([qd, qdd_expected])
+        a_expected = jnp.linalg.solve(B, tau_u + tau_ext - C @ v - G - tau_el - D @ v)
+        yd_expected = jnp.concatenate([v, a_expected])
 
         assert_allclose(yd, yd_expected, rtol=RTOL, atol=ATOL)
 
@@ -1454,58 +1450,54 @@ def test_inverse_dynamics_jacobian_passes_match_autodiff(
         strain_selector=strain_selector,
     )
 
-    key_q, key_qd, key_qdd, key_tau = jax.random.split(
+    key_q, key_v, key_a, key_tau = jax.random.split(
         jax.random.PRNGKey(7134),
         4,
     )
     q = random_q(model, key_q, scale=0.08)
-    qd = random_q(model, key_qd, scale=0.06)
-    qdd = random_q(model, key_qdd, scale=0.1)
+    v = random_q(model, key_v, scale=0.06)
+    a = random_q(model, key_a, scale=0.1)
     tau_ext = random_q(model, key_tau, scale=0.01)
 
-    def inverse_dynamics_force(q_: Array, qd_: Array, qdd_: Array) -> Array:
-        inertia, coriolis_qd, gravity = model.dynamics_terms(q_, qd_)
-        return inertia @ qdd_ + coriolis_qd + gravity
+    def inverse_dynamics_force(q_: Array, v_: Array, a_: Array) -> Array:
+        inertia, coriolis_v, gravity = model.dynamics_terms(q_, v_)
+        return inertia @ a_ + coriolis_v + gravity
 
-    dID_dq, dID_dqd = model._inertial_force_jacobians(q, qd, qdd)
+    dID_dq, dID_dv = model._inertial_force_jacobians(q, v, a)
     mass_matrix = model.inertia_matrix(q)
-    expected_dID_dq = jacfwd(lambda q_: inverse_dynamics_force(q_, qd, qdd))(q)
-    expected_dID_dqd = jacfwd(lambda qd_: inverse_dynamics_force(q, qd_, qdd))(qd)
-    expected_dID_dqdd = jacfwd(lambda qdd_: inverse_dynamics_force(q, qd, qdd_))(qdd)
+    expected_dID_dq = jacfwd(lambda q_: inverse_dynamics_force(q_, v, a))(q)
+    expected_dID_dv = jacfwd(lambda v_: inverse_dynamics_force(q, v_, a))(v)
+    expected_dID_da = jacfwd(lambda a_: inverse_dynamics_force(q, v, a_))(a)
 
     assert_allclose(dID_dq, expected_dID_dq, rtol=RTOL, atol=ATOL)
-    assert_allclose(dID_dqd, expected_dID_dqd, rtol=RTOL, atol=ATOL)
-    assert_allclose(mass_matrix, expected_dID_dqdd, rtol=RTOL, atol=ATOL)
+    assert_allclose(dID_dv, expected_dID_dv, rtol=RTOL, atol=ATOL)
+    assert_allclose(mass_matrix, expected_dID_da, rtol=RTOL, atol=ATOL)
 
-    q_directions = jnp.stack((qd, tau_ext), axis=1)
-    qd_directions = jnp.stack((qdd, q), axis=1)
+    q_directions = jnp.stack((v, tau_ext), axis=1)
+    v_directions = jnp.stack((a, q), axis=1)
     directional_dID = model._inertial_force_state_pushforward(
         q,
-        qd,
-        qdd,
+        v,
+        a,
         q_directions,
-        qd_directions,
+        v_directions,
     )
     assert_allclose(
         directional_dID,
-        expected_dID_dq @ q_directions + expected_dID_dqd @ qd_directions,
+        expected_dID_dq @ q_directions + expected_dID_dv @ v_directions,
         rtol=RTOL,
         atol=ATOL,
     )
 
     zero_q = jnp.zeros_like(q)
-    zero_results = model._inertial_force_jacobians(zero_q, qd, qdd)
-    zero_expected_dID_dq = jacfwd(lambda q_: inverse_dynamics_force(q_, qd, qdd))(
-        zero_q
-    )
-    zero_expected_dID_dqd = jacfwd(
-        lambda qd_: inverse_dynamics_force(zero_q, qd_, qdd)
-    )(qd)
+    zero_results = model._inertial_force_jacobians(zero_q, v, a)
+    zero_expected_dID_dq = jacfwd(lambda q_: inverse_dynamics_force(q_, v, a))(zero_q)
+    zero_expected_dID_dv = jacfwd(lambda v_: inverse_dynamics_force(zero_q, v_, a))(v)
     assert_allclose(zero_results[0], zero_expected_dID_dq, rtol=RTOL, atol=ATOL)
-    assert_allclose(zero_results[1], zero_expected_dID_dqd, rtol=RTOL, atol=ATOL)
+    assert_allclose(zero_results[1], zero_expected_dID_dv, rtol=RTOL, atol=ATOL)
 
     u = jnp.zeros((model.num_actuators,), dtype=q.dtype)
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
     state_jacobian = model.forward_dynamics_state_jacobian(
         jnp.array(0.0),
         y,
@@ -1532,12 +1524,12 @@ def test_forward_dynamics_jacobian_helpers_match_autodiff() -> None:
         num_gauss_points=5,
         strain_selector=jnp.tile(selector_per_segment, 2),
     )
-    key_q, key_qd, key_u, key_tau = jax.random.split(jax.random.PRNGKey(8241), 4)
+    key_q, key_v, key_u, key_tau = jax.random.split(jax.random.PRNGKey(8241), 4)
     q = random_q(model, key_q, scale=0.04)
-    qd = random_q(model, key_qd, scale=0.03)
+    v = random_q(model, key_v, scale=0.03)
     u = jax.random.normal(key_u, (model.num_actuators,)) * 0.02
     tau_ext = random_q(model, key_tau, scale=0.01)
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
     t = jnp.array(0.0)
 
     actual_state, actual_input, actual_external = model.forward_dynamics_jacobians(
@@ -1618,18 +1610,18 @@ def test_forward_dynamics_derivatives_default_input_matches_autodiff() -> None:
         strain_selector=selector,
     )
     q = jnp.array([0.02])
-    qd = jnp.array([-0.03])
-    y = jnp.concatenate([q, qd])
+    v = jnp.array([-0.03])
+    y = jnp.concatenate([q, v])
     yd = model._forward_dynamics(jnp.array(0.0), y, None)
-    _, qdd = jnp.split(yd, 2)
+    _, a = jnp.split(yd, 2)
 
-    actual_dq, actual_dqd = model.forward_dynamics_derivatives(q, qd, qdd)
+    actual_dq, actual_dv = model.forward_dynamics_derivatives(q, v, a)
     expected = jacfwd(
         lambda y_value: model._forward_dynamics(jnp.array(0.0), y_value, None)
     )(y)
 
     assert_allclose(actual_dq, expected[1:, :1], rtol=RTOL, atol=ATOL)
-    assert_allclose(actual_dqd, expected[1:, 1:], rtol=RTOL, atol=ATOL)
+    assert_allclose(actual_dv, expected[1:, 1:], rtol=RTOL, atol=ATOL)
 
 
 def test_forward_dynamics_rejects_invalid_actuation_argument_length() -> None:
@@ -1719,11 +1711,11 @@ def test_integration_kinematics_matches_existing_batched_path(
     model, _ = make_pcs(num_segments=num_segments, strain_selector=strain_selector)
     dof = int(model.num_active_strains.item())
 
-    key_q, key_qd = jax.random.split(jax.random.PRNGKey(6123))
+    key_q, key_v = jax.random.split(jax.random.PRNGKey(6123))
     q = random_q(model, key_q, scale=0.05)
-    qd = random_q(model, key_qd, scale=0.1)
+    v = random_q(model, key_v, scale=0.1)
 
-    g_quads, J_quads, Jd_quads = model.integration_kinematics(q, qd)
+    g_quads, J_quads, Jd_quads = model.integration_kinematics(q, v)
     Xs_scaled, _ = jax.vmap(
         scale_interior_gaussian_quadrature, in_axes=(None, None, 0, 0)
     )(
@@ -1738,7 +1730,7 @@ def test_integration_kinematics_matches_existing_batched_path(
     g_expected = model.forward_kinematics_abscissa_batched(q, s_points).reshape(
         num_segments, num_inner, 4, 4
     )
-    J_full, Jd_full = model._J_Jd_local_abscissa_batched(q, qd, s_points)
+    J_full, Jd_full = model._J_Jd_local_abscissa_batched(q, v, s_points)
     J_expected = (J_full @ model.B_xi).reshape(num_segments, num_inner, 6, dof)
     Jd_expected = (Jd_full @ model.B_xi).reshape(num_segments, num_inner, 6, dof)
 
@@ -1746,14 +1738,14 @@ def test_integration_kinematics_matches_existing_batched_path(
     assert_allclose(J_quads, J_expected, rtol=RTOL, atol=ATOL)
     assert_allclose(Jd_quads, Jd_expected, rtol=RTOL, atol=ATOL)
 
-    _, g_convective, J_convective, Jd_qd = model._integration_kinematics(
-        q, qd, convective_only_jd=True
+    _, g_convective, J_convective, Jdot_v = model._integration_kinematics(
+        q, v, convective_only_jd=True
     )
     assert_allclose(g_convective, g_quads, rtol=RTOL, atol=ATOL)
     assert_allclose(J_convective, J_quads, rtol=RTOL, atol=ATOL)
     assert_allclose(
-        Jd_qd,
-        jnp.einsum("...ij,j->...i", Jd_quads, qd),
+        Jdot_v,
+        jnp.einsum("...ij,j->...i", Jd_quads, v),
         rtol=RTOL,
         atol=ATOL,
     )
@@ -1780,30 +1772,28 @@ def test_dynamics_terms_match_public_matrices(
     dof = int(model.num_active_strains.item())
 
     zero_q = jnp.zeros((dof,), dtype=jnp.float64)
-    zero_qd = jnp.zeros((dof,), dtype=jnp.float64)
-    key_q, key_qd, key_u, key_tau = jax.random.split(jax.random.PRNGKey(6124), 4)
+    zero_v = jnp.zeros((dof,), dtype=jnp.float64)
+    key_q, key_v, key_u, key_tau = jax.random.split(jax.random.PRNGKey(6124), 4)
     random_q_ = random_q(model, key_q, scale=0.05)
-    random_qd = random_q(model, key_qd, scale=0.1)
+    random_v = random_q(model, key_v, scale=0.1)
     u = random_q(model, key_u, scale=0.2)
     tau_ext = random_q(model, key_tau, scale=0.03)
 
-    for q, qd in ((zero_q, zero_qd), (random_q_, random_qd)):
-        B, Cqd, G = model.dynamics_terms(q, qd)
-        C = model.coriolis_matrix(q, qd)
+    for q, v in ((zero_q, zero_v), (random_q_, random_v)):
+        B, Cv, G = model.dynamics_terms(q, v)
+        C = model.coriolis_matrix(q, v)
 
         assert_allclose(B, model.inertia_matrix(q), rtol=RTOL, atol=ATOL)
-        assert_allclose(Cqd, C @ qd, rtol=RTOL, atol=ATOL)
+        assert_allclose(Cv, C @ v, rtol=RTOL, atol=ATOL)
         assert_allclose(G, model.gravitational_force(q), rtol=RTOL, atol=ATOL)
 
-        y = jnp.concatenate([q, qd])
+        y = jnp.concatenate([q, v])
         yd = model.forward_dynamics(0.0, y, (u, tau_ext))
         tau_el = model.elastic_force(q)
         tau_u = model.actuation_force(q, u)
         D = model.damping_matrix(q)
-        qdd_expected = jnp.linalg.solve(
-            B, tau_u + tau_ext - C @ qd - G - tau_el - D @ qd
-        )
-        assert_allclose(yd, jnp.concatenate([qd, qdd_expected]), rtol=RTOL, atol=ATOL)
+        a_expected = jnp.linalg.solve(B, tau_u + tau_ext - C @ v - G - tau_el - D @ v)
+        assert_allclose(yd, jnp.concatenate([v, a_expected]), rtol=RTOL, atol=ATOL)
 
 
 def test_dynamics_terms_support_leading_inactive_segment():
@@ -1825,16 +1815,16 @@ def test_dynamics_terms_support_leading_inactive_segment():
         dtype=bool,
     )
     model, _ = make_pcs(num_segments=2, strain_selector=strain_selector)
-    key_q, key_qd = jax.random.split(jax.random.PRNGKey(6125))
+    key_q, key_v = jax.random.split(jax.random.PRNGKey(6125))
     q = random_q(model, key_q, scale=0.05)
-    qd = random_q(model, key_qd, scale=0.1)
+    v = random_q(model, key_v, scale=0.1)
 
-    inertia, coriolis_qd, gravity = model.dynamics_terms(q, qd)
+    inertia, coriolis_v, gravity = model.dynamics_terms(q, v)
 
     assert_allclose(inertia, model.inertia_matrix(q), rtol=RTOL, atol=ATOL)
     assert_allclose(
-        coriolis_qd,
-        model.coriolis_matrix(q, qd) @ qd,
+        coriolis_v,
+        model.coriolis_matrix(q, v) @ v,
         rtol=RTOL,
         atol=ATOL,
     )
@@ -1844,11 +1834,11 @@ def test_dynamics_terms_support_leading_inactive_segment():
 @pytest.mark.parametrize("num_segments", [1, 4, 8, 16])
 def test_platform_inertia_solve_matches_generic_solve(num_segments: int):
     model, _ = make_pcs(num_segments=num_segments, total_length=PCS_TOTAL_LENGTH)
-    key_q, key_qd, key_rhs = jax.random.split(jax.random.PRNGKey(6126), 3)
+    key_q, key_v, key_rhs = jax.random.split(jax.random.PRNGKey(6126), 3)
     q = random_q(model, key_q, scale=0.05)
-    qd = random_q(model, key_qd, scale=0.1)
+    v = random_q(model, key_v, scale=0.1)
     rhs = random_q(model, key_rhs, scale=0.2)
-    inertia, _, _ = model.dynamics_terms(q, qd)
+    inertia, _, _ = model.dynamics_terms(q, v)
 
     actual = model._solve_inertia(inertia, rhs)
     expected = jnp.linalg.solve(inertia, rhs)
@@ -1990,11 +1980,11 @@ def test_rotational_strain_basis_length_scaling_matches_unscaled_coordinates():
     q_scaled = jnp.linspace(
         -0.04, 0.05, int(scaled.num_internal_dofs), dtype=jnp.float64
     )
-    qd_scaled = jnp.linspace(
+    v_scaled = jnp.linspace(
         0.02, -0.03, int(scaled.num_internal_dofs), dtype=jnp.float64
     )
     q_unscaled = coordinate_map @ q_scaled
-    qd_unscaled = coordinate_map @ qd_scaled
+    v_unscaled = coordinate_map @ v_scaled
 
     assert_allclose(
         scaled.strain(q_scaled), unscaled.strain(q_unscaled), rtol=RTOL, atol=ATOL
@@ -2010,10 +2000,10 @@ def test_rotational_strain_basis_length_scaling_matches_unscaled_coordinates():
         assert_allclose(J_scaled, J_unscaled @ coordinate_map, rtol=RTOL, atol=ATOL)
 
         J_scaled, Jd_scaled = scaled.jacobian_and_time_derivative_bodyframe(
-            q_scaled, qd_scaled, s
+            q_scaled, v_scaled, s
         )
         J_unscaled, Jd_unscaled = unscaled.jacobian_and_time_derivative_bodyframe(
-            q_unscaled, qd_unscaled, s
+            q_unscaled, v_unscaled, s
         )
         assert_allclose(J_scaled, J_unscaled @ coordinate_map, rtol=RTOL, atol=ATOL)
         assert_allclose(Jd_scaled, Jd_unscaled @ coordinate_map, rtol=RTOL, atol=ATOL)
@@ -2157,10 +2147,10 @@ def test_strain_basis_consistency_jacobians_and_time_derivatives(num_segments: i
     full, reduced, B = _make_full_and_reduced_pcs(num_segments, selector_per_segment)
 
     key = jax.random.PRNGKey(202)
-    key_q, key_qd = jax.random.split(key)
+    key_q, key_v = jax.random.split(key)
     q_small = random_q(reduced, key_q, scale=0.05)
-    qd_small = random_q(reduced, key_qd, scale=0.1)
-    q_full, qd_full = B @ q_small, B @ qd_small
+    v_small = random_q(reduced, key_v, scale=0.1)
+    q_full, v_full = B @ q_small, B @ v_small
 
     # points to test (midpoints + tips)
     s_points = jnp.asarray(sample_arc_lengths(full), dtype=jnp.float64)
@@ -2188,11 +2178,9 @@ def test_strain_basis_consistency_jacobians_and_time_derivatives(num_segments: i
     # Body-frame (J, Jd)
     for s in s_points:
         J_small, Jd_small = reduced.jacobian_and_time_derivative_bodyframe(
-            q_small, qd_small, s
+            q_small, v_small, s
         )
-        J_full, Jd_full = full.jacobian_and_time_derivative_bodyframe(
-            q_full, qd_full, s
-        )
+        J_full, Jd_full = full.jacobian_and_time_derivative_bodyframe(q_full, v_full, s)
         assert J_small.shape == (6, n_small_act)
         assert Jd_small.shape == (6, n_small_act)
         assert J_full.shape == (6, int(full.num_active_strains.item()))
@@ -2203,10 +2191,10 @@ def test_strain_basis_consistency_jacobians_and_time_derivatives(num_segments: i
     # Inertial-frame (J, Jd)
     for s in s_points:
         J_small, Jd_small = reduced.jacobian_and_time_derivative_inertialframe(
-            q_small, qd_small, s
+            q_small, v_small, s
         )
         J_full, Jd_full = full.jacobian_and_time_derivative_inertialframe(
-            q_full, qd_full, s
+            q_full, v_full, s
         )
         assert J_small.shape == (6, n_small_act)
         assert Jd_small.shape == (6, n_small_act)
@@ -2247,10 +2235,10 @@ def test_strain_basis_consistency_jacobians_and_time_derivatives(num_segments: i
 
     # Batched body-frame (J, Jd) internal helper (full-strain size)
     Jb_batch_small, Jbd_batch_small = reduced._J_Jd_local_abscissa_batched(
-        q_small, qd_small, s_points
+        q_small, v_small, s_points
     )
     Jb_batch_full, Jbd_batch_full = full._J_Jd_local_abscissa_batched(
-        q_full, qd_full, s_points
+        q_full, v_full, s_points
     )
     assert Jb_batch_small.shape == (s_points.shape[0], 6, n_full_strains)
     assert Jbd_batch_small.shape == (s_points.shape[0], 6, n_full_strains)
@@ -2260,8 +2248,8 @@ def test_strain_basis_consistency_jacobians_and_time_derivatives(num_segments: i
     assert_allclose(Jbd_batch_full, Jbd_batch_small, rtol=RTOL, atol=ATOL)
 
     # Tips body-frame (J, Jd) internal helper (full-strain size)
-    Jb_tips_small, Jbd_tips_small = reduced._J_Jd_local_tips(q_small, qd_small)
-    Jb_tips_full, Jbd_tips_full = full._J_Jd_local_tips(q_full, qd_full)
+    Jb_tips_small, Jbd_tips_small = reduced._J_Jd_local_tips(q_small, v_small)
+    Jb_tips_full, Jbd_tips_full = full._J_Jd_local_tips(q_full, v_full)
     assert Jb_tips_small.shape == (num_segments, 6, n_full_strains)
     assert Jbd_tips_small.shape == (num_segments, 6, n_full_strains)
     assert Jb_tips_full.shape == (num_segments, 6, n_full_strains)
@@ -2278,12 +2266,12 @@ def test_strain_basis_consistency_dynamics_and_forces(num_segments: int):
     full, reduced, B = _make_full_and_reduced_pcs(num_segments, selector_per_segment)
 
     key = jax.random.PRNGKey(303)
-    key_q, key_qd, key_u = jax.random.split(key, 3)
+    key_q, key_v, key_u = jax.random.split(key, 3)
     q_small = random_q(reduced, key_q, scale=0.05)
-    qd_small = random_q(reduced, key_qd, scale=0.1)
+    v_small = random_q(reduced, key_v, scale=0.1)
     u_small = random_q(reduced, key_u, scale=0.2)
 
-    q_full, qd_full, u_full = B @ q_small, B @ qd_small, B @ u_small
+    q_full, v_full, u_full = B @ q_small, B @ v_small, B @ u_small
 
     n_full_strains = int(full.num_strains)
     n_small_act = int(reduced.num_active_strains.item())
@@ -2296,9 +2284,9 @@ def test_strain_basis_consistency_dynamics_and_forces(num_segments: int):
     assert_allclose(B_small, B_small_expected, rtol=RTOL, atol=ATOL)
 
     # Coriolis
-    C_full_full = full.coriolis_matrix(q_full, qd_full)
+    C_full_full = full.coriolis_matrix(q_full, v_full)
     C_small_expected = B.T @ C_full_full @ B
-    C_small = reduced.coriolis_matrix(q_small, qd_small)
+    C_small = reduced.coriolis_matrix(q_small, v_small)
     assert C_full_full.shape == (n_full_strains, n_full_strains)
     assert C_small.shape == (n_small_act, n_small_act)
     assert_allclose(C_small, C_small_expected, rtol=RTOL, atol=ATOL)
@@ -2351,9 +2339,9 @@ def test_strain_basis_consistency_dynamics_and_forces(num_segments: int):
     assert jnp.ndim(U_small) == 0
     assert_allclose(U_full, U_small, rtol=RTOL, atol=ATOL)
 
-    # Forward dynamics consistency: ydot_full == [B @ qd_small, B @ qdd_small]
-    y_small = jnp.concatenate([q_small, qd_small])
-    y_full = jnp.concatenate([q_full, qd_full])
+    # Forward dynamics consistency: ydot_full == [B @ v_small, B @ a_small]
+    y_small = jnp.concatenate([q_small, v_small])
+    y_full = jnp.concatenate([q_full, v_full])
 
     yd_small = reduced.forward_dynamics(0.0, y_small, (u_small,))
     yd_full = full.forward_dynamics(0.0, y_full, (u_full,))
@@ -2361,31 +2349,31 @@ def test_strain_basis_consistency_dynamics_and_forces(num_segments: int):
     assert yd_small.shape == (2 * n_small_act,)
     assert yd_full.shape == (2 * n_full_strains,)
 
-    qdot_small, qdd_small = jnp.split(yd_small, 2)
-    qdot_full, qdd_full_out = jnp.split(yd_full, 2)
+    qdot_small, a_small = jnp.split(yd_small, 2)
+    qdot_full, a_full_out = jnp.split(yd_full, 2)
 
     # qdot should match the current velocity in each model
-    assert_allclose(qdot_small, qd_small, rtol=RTOL, atol=ATOL)
-    assert_allclose(qdot_full, qd_full, rtol=RTOL, atol=ATOL)
+    assert_allclose(qdot_small, v_small, rtol=RTOL, atol=ATOL)
+    assert_allclose(qdot_full, v_full, rtol=RTOL, atol=ATOL)
 
-    # Explicit dynamics check: qdd = B^{-1}(tau_u - C qd - G - tau_el - D qd)
+    # Explicit dynamics check: a = B^{-1}(tau_u - C v - G - tau_el - D v)
     tau_el_small = reduced.elastic_force(q_small)
-    qdd_small_expected = jnp.linalg.solve(
+    a_small_expected = jnp.linalg.solve(
         B_small,
-        tau_u_small - C_small @ qd_small - G_small - tau_el_small - D_small @ qd_small,
+        tau_u_small - C_small @ v_small - G_small - tau_el_small - D_small @ v_small,
     )
-    assert_allclose(qdd_small, qdd_small_expected, rtol=RTOL, atol=ATOL)
+    assert_allclose(a_small, a_small_expected, rtol=RTOL, atol=ATOL)
 
     tau_el_full = full.elastic_force(q_full)
-    qdd_full_expected = jnp.linalg.solve(
+    a_full_expected = jnp.linalg.solve(
         B_full_full,
         tau_u_full
-        - C_full_full @ qd_full
+        - C_full_full @ v_full
         - G_full_full
         - tau_el_full
-        - D_full_full @ qd_full,
+        - D_full_full @ v_full,
     )
-    assert_allclose(qdd_full_out, qdd_full_expected, rtol=RTOL, atol=ATOL)
+    assert_allclose(a_full_out, a_full_expected, rtol=RTOL, atol=ATOL)
 
 
 @pytest.mark.parametrize("num_segments", [1, 2, 3, 4])
@@ -2396,8 +2384,8 @@ def test_forward_mode_automatic_differentiability_at_zero_configuration(
     dof = int(model.num_active_strains.item())
     # initialize zero state
     q = jnp.zeros((dof,), dtype=jnp.float64)
-    qd = jnp.zeros((dof,), dtype=jnp.float64)
-    y = jnp.concatenate([q, qd])
+    v = jnp.zeros((dof,), dtype=jnp.float64)
+    y = jnp.concatenate([q, v])
     # initialize zero actuation
     u = jnp.zeros((model.num_actuators,), dtype=jnp.float64)
     # initialize point for forward kinematics
@@ -2408,11 +2396,11 @@ def test_forward_mode_automatic_differentiability_at_zero_configuration(
     dJ_bodyframe_dq = jacfwd(model.jacobian_bodyframe, argnums=0)(q, s)
     dJ_inertialframe_dq = jacfwd(model.jacobian_inertialframe, argnums=0)(q, s)
     _, dJd_bodyframe = jacfwd(model.jacobian_and_time_derivative_bodyframe, argnums=0)(
-        q, qd, s
+        q, v, s
     )
     _, dJd_inertialframe = jacfwd(
         model.jacobian_and_time_derivative_inertialframe, argnums=0
-    )(q, qd, s)
+    )(q, v, s)
 
     assert not jnp.isnan(dg_dq).any(), "dg/dq contains NaN!"
     assert not jnp.isnan(dJ_bodyframe_dq).any(), "dJ_bodyframe/dq contains NaN!"
@@ -2422,8 +2410,8 @@ def test_forward_mode_automatic_differentiability_at_zero_configuration(
 
     # test differentiability of dynamics at zero configuration
     dB_dq = jacfwd(model.inertia_matrix)(q)
-    dC_dq = jacfwd(model.coriolis_matrix, argnums=0)(q, qd)
-    dC_dqd = jacfwd(model.coriolis_matrix, argnums=1)(q, qd)
+    dC_dq = jacfwd(model.coriolis_matrix, argnums=0)(q, v)
+    dC_dv = jacfwd(model.coriolis_matrix, argnums=1)(q, v)
     dG_dq = jacfwd(model.gravitational_force)(q)
     dtau_el_dq = jacfwd(model.elastic_force)(q)
     dtau_u_dq = jacfwd(model.actuation_force, argnums=0)(q, u)
@@ -2433,7 +2421,7 @@ def test_forward_mode_automatic_differentiability_at_zero_configuration(
 
     assert not jnp.isnan(dB_dq).any(), "dB/dq contains NaN!"
     assert not jnp.isnan(dC_dq).any(), "dC/dq contains NaN!"
-    assert not jnp.isnan(dC_dqd).any(), "dC/dqd contains NaN!"
+    assert not jnp.isnan(dC_dv).any(), "dC/dv contains NaN!"
     assert not jnp.isnan(dG_dq).any(), "dG/dq contains NaN!"
     assert not jnp.isnan(dtau_el_dq).any(), "dtau_el/dq contains NaN!"
     assert not jnp.isnan(dtau_u_dq).any(), "dtau_u/dq contains NaN!"
@@ -2442,19 +2430,19 @@ def test_forward_mode_automatic_differentiability_at_zero_configuration(
     assert not jnp.isnan(dy_du).any(), "dy/du contains NaN!"
 
     # test differentiability of the energy functions at zero configuration
-    dT_dq = jacfwd(model.kinetic_energy, argnums=0)(q, qd)
-    dT_dqd = jacfwd(model.kinetic_energy, argnums=1)(q, qd)
+    dT_dq = jacfwd(model.kinetic_energy, argnums=0)(q, v)
+    dT_dv = jacfwd(model.kinetic_energy, argnums=1)(q, v)
     dU_G_dq = jacfwd(model.gravitational_energy)(q)
     dU_dq = jacfwd(model.potential_energy)(q)
-    dE_dq = jacfwd(model.total_energy, argnums=0)(q, qd)
-    dE_dqd = jacfwd(model.total_energy, argnums=1)(q, qd)
+    dE_dq = jacfwd(model.total_energy, argnums=0)(q, v)
+    dE_dv = jacfwd(model.total_energy, argnums=1)(q, v)
 
     assert not jnp.isnan(dT_dq).any(), "dT/dq contains NaN!"
-    assert not jnp.isnan(dT_dqd).any(), "dT/dqd contains NaN!"
+    assert not jnp.isnan(dT_dv).any(), "dT/dv contains NaN!"
     assert not jnp.isnan(dU_G_dq).any(), "dU_G/dq contains NaN!"
     assert not jnp.isnan(dU_dq).any(), "dU/dq contains NaN!"
     assert not jnp.isnan(dE_dq).any(), "dE/dq contains NaN!"
-    assert not jnp.isnan(dE_dqd).any(), "dE/dqd contains NaN!"
+    assert not jnp.isnan(dE_dv).any(), "dE/dv contains NaN!"
 
 
 @pytest.mark.parametrize("num_segments", [1, 2, 3])
@@ -2465,8 +2453,8 @@ def test_reverse_mode_automatic_differentiability_at_zero_configuration(
     dof = int(model.num_active_strains.item())
     # initialize zero state
     q = jnp.zeros((dof,), dtype=jnp.float64)
-    qd = jnp.zeros((dof,), dtype=jnp.float64)
-    y = jnp.concatenate([q, qd])
+    v = jnp.zeros((dof,), dtype=jnp.float64)
+    y = jnp.concatenate([q, v])
     # initialize zero actuation
     u = jnp.zeros((model.num_actuators,), dtype=jnp.float64)
     # initialize point for forward kinematics
@@ -2477,11 +2465,11 @@ def test_reverse_mode_automatic_differentiability_at_zero_configuration(
     dJ_bodyframe_dq = jacrev(model.jacobian_bodyframe, argnums=0)(q, s)
     dJ_inertialframe_dq = jacrev(model.jacobian_inertialframe, argnums=0)(q, s)
     _, dJd_bodyframe = jacrev(model.jacobian_and_time_derivative_bodyframe, argnums=0)(
-        q, qd, s
+        q, v, s
     )
     _, dJd_inertialframe = jacrev(
         model.jacobian_and_time_derivative_inertialframe, argnums=0
-    )(q, qd, s)
+    )(q, v, s)
 
     assert not jnp.isnan(dg_dq).any(), "dg/dq contains NaN!"
     assert not jnp.isnan(dJ_bodyframe_dq).any(), "dJ_bodyframe/dq contains NaN!"
@@ -2491,8 +2479,8 @@ def test_reverse_mode_automatic_differentiability_at_zero_configuration(
 
     # test differentiability of dynamics at zero configuration
     dB_dq = jacrev(model.inertia_matrix)(q)
-    dC_dq = jacrev(model.coriolis_matrix, argnums=0)(q, qd)
-    dC_dqd = jacrev(model.coriolis_matrix, argnums=1)(q, qd)
+    dC_dq = jacrev(model.coriolis_matrix, argnums=0)(q, v)
+    dC_dv = jacrev(model.coriolis_matrix, argnums=1)(q, v)
     dG_dq = jacrev(model.gravitational_force)(q)
     dtau_el_dq = jacrev(model.elastic_force)(q)
     dtau_u_dq = jacrev(model.actuation_force, argnums=0)(q, u)
@@ -2502,7 +2490,7 @@ def test_reverse_mode_automatic_differentiability_at_zero_configuration(
 
     assert not jnp.isnan(dB_dq).any(), "dB/dq contains NaN!"
     assert not jnp.isnan(dC_dq).any(), "dC/dq contains NaN!"
-    assert not jnp.isnan(dC_dqd).any(), "dC/dqd contains NaN!"
+    assert not jnp.isnan(dC_dv).any(), "dC/dv contains NaN!"
     assert not jnp.isnan(dG_dq).any(), "dG/dq contains NaN!"
     assert not jnp.isnan(dtau_el_dq).any(), "dtau_el/dq contains NaN!"
     assert not jnp.isnan(dtau_u_dq).any(), "dtau_u/dq contains NaN!"
@@ -2511,19 +2499,19 @@ def test_reverse_mode_automatic_differentiability_at_zero_configuration(
     assert not jnp.isnan(dy_du).any(), "dy/du contains NaN!"
 
     # test differentiability of the energy functions at zero configuration
-    dT_dq = jacrev(model.kinetic_energy, argnums=0)(q, qd)
-    dT_dqd = jacrev(model.kinetic_energy, argnums=1)(q, qd)
+    dT_dq = jacrev(model.kinetic_energy, argnums=0)(q, v)
+    dT_dv = jacrev(model.kinetic_energy, argnums=1)(q, v)
     dU_G_dq = jacrev(model.gravitational_energy)(q)
     dU_dq = jacrev(model.potential_energy)(q)
-    dE_dq = jacrev(model.total_energy, argnums=0)(q, qd)
-    dE_dqd = jacrev(model.total_energy, argnums=1)(q, qd)
+    dE_dq = jacrev(model.total_energy, argnums=0)(q, v)
+    dE_dv = jacrev(model.total_energy, argnums=1)(q, v)
 
     assert not jnp.isnan(dT_dq).any(), "dT/dq contains NaN!"
-    assert not jnp.isnan(dT_dqd).any(), "dT/dqd contains NaN!"
+    assert not jnp.isnan(dT_dv).any(), "dT/dv contains NaN!"
     assert not jnp.isnan(dU_G_dq).any(), "dU_G/dq contains NaN!"
     assert not jnp.isnan(dU_dq).any(), "dU/dq contains NaN!"
     assert not jnp.isnan(dE_dq).any(), "dE/dq contains NaN!"
-    assert not jnp.isnan(dE_dqd).any(), "dE/dqd contains NaN!"
+    assert not jnp.isnan(dE_dv).any(), "dE/dv contains NaN!"
 
 
 def test_reverse_mode_of_vmap_at_zero_configuration() -> None:
@@ -2537,7 +2525,7 @@ def test_reverse_mode_of_vmap_at_zero_configuration() -> None:
     dof = int(model.num_active_strains.item())
     s_ps = jnp.array([0.5, 1.0]) * PCS_TOTAL_LENGTH
     q_batch = jnp.stack([jnp.zeros((dof,)), jnp.zeros((dof,)).at[0].set(0.3)])
-    qd_batch = jnp.zeros_like(q_batch)
+    v_batch = jnp.zeros_like(q_batch)
 
     for name, fn in (
         (
@@ -2554,9 +2542,7 @@ def test_reverse_mode_of_vmap_at_zero_configuration() -> None:
 
     coriolis = jax.grad(
         lambda batch: jnp.sum(
-            jax.vmap(lambda q, qd: jnp.sum(model.coriolis_matrix(q, qd)))(
-                batch, qd_batch
-            )
+            jax.vmap(lambda q, v: jnp.sum(model.coriolis_matrix(q, v)))(batch, v_batch)
         )
     )(q_batch)
     assert not jnp.isnan(coriolis).any(), "d(vmap(coriolis_matrix))/dq contains NaN!"
@@ -2568,7 +2554,7 @@ def test_reverse_mode_of_vmap_over_jacobian_mixed_jvp_at_zero_configuration() ->
     model, _ = make_pcs(num_segments=1, total_length=PCS_TOTAL_LENGTH)
     dof = int(model.num_active_strains.item())
     s = model.L_cum[-1]
-    qd = jnp.linspace(0.01, 0.06, dof, dtype=jnp.float64)
+    v = jnp.linspace(0.01, 0.06, dof, dtype=jnp.float64)
     sd = jnp.asarray(0.07, dtype=jnp.float64)
     q_batch = jnp.stack([jnp.zeros((dof,)), jnp.zeros((dof,)).at[0].set(0.3)])
 
@@ -2579,7 +2565,7 @@ def test_reverse_mode_of_vmap_over_jacobian_mixed_jvp_at_zero_configuration() ->
                     jax.jvp(
                         lambda q_, s_: model.jacobian(q_, s_),
                         (q, s),
-                        (qd, sd),
+                        (v, sd),
                     )[1]
                 )
             )(batch)
@@ -2594,27 +2580,27 @@ def test_reverse_mode_of_vmap_over_energy_custom_jvps_at_zero_configuration() ->
     """Kinetic and total-energy custom JVPs stay finite in a batched reverse pass."""
     model, _ = make_pcs(num_segments=1, total_length=PCS_TOTAL_LENGTH)
     dof = int(model.num_active_strains.item())
-    qd = jnp.linspace(0.01, 0.06, dof, dtype=jnp.float64)
+    v = jnp.linspace(0.01, 0.06, dof, dtype=jnp.float64)
     q_batch = jnp.stack([jnp.zeros((dof,)), jnp.zeros((dof,)).at[0].set(0.3)])
 
     for name, fn in (
-        ("kinetic_energy", lambda q: model.kinetic_energy(q, qd)),
+        ("kinetic_energy", lambda q: model.kinetic_energy(q, v)),
         ("gravitational_energy", lambda q: model.gravitational_energy(q)),
         ("elastic_energy", lambda q: model.elastic_energy(q)),
         ("potential_energy", lambda q: model.potential_energy(q)),
-        ("total_energy", lambda q: model.total_energy(q, qd)),
+        ("total_energy", lambda q: model.total_energy(q, v)),
     ):
         grad = jax.grad(lambda batch, fn=fn: jnp.sum(jax.vmap(fn)(batch)))(q_batch)
         assert jnp.isfinite(grad).all(), f"d(vmap({name}))/dq contains NaN!"
 
     q = jnp.zeros((dof,))
-    qd_batch = jnp.stack([jnp.zeros_like(qd), qd])
+    v_batch = jnp.stack([jnp.zeros_like(v), v])
     for name, fn in (
-        ("kinetic_energy", lambda qd_: model.kinetic_energy(q, qd_)),
-        ("total_energy", lambda qd_: model.total_energy(q, qd_)),
+        ("kinetic_energy", lambda v_: model.kinetic_energy(q, v_)),
+        ("total_energy", lambda v_: model.total_energy(q, v_)),
     ):
-        grad = jax.grad(lambda batch, fn=fn: jnp.sum(jax.vmap(fn)(batch)))(qd_batch)
-        assert jnp.isfinite(grad).all(), f"d(vmap({name}))/dqd contains NaN!"
+        grad = jax.grad(lambda batch, fn=fn: jnp.sum(jax.vmap(fn)(batch)))(v_batch)
+        assert jnp.isfinite(grad).all(), f"d(vmap({name}))/dv contains NaN!"
 
 
 def test_reverse_mode_of_vmap_over_forward_kinematics_at_zero_configuration() -> None:
@@ -2721,36 +2707,36 @@ def test_terms_and_inverse_dynamics_compose(derivative_case):
         rest_length=jnp.array([0.09, 0.1]),
     )
     model = eqx.tree_at(lambda m: m.passive_elements, model, (passive,))
-    q, qd = jnp.split(inputs.y, 2)
+    q, v = jnp.split(inputs.y, 2)
     acceleration = jnp.array([0.03, -0.02])
     direction = jnp.array([0.01, 0.02])
     _assert_derivative_tree(
-        jax.jvp(model.dynamics_terms, (q, qd), (direction, direction)),
-        jax.jvp(model._assemble_dynamics_terms, (q, qd), (direction, direction)),
+        jax.jvp(model.dynamics_terms, (q, v), (direction, direction)),
+        jax.jvp(model._assemble_dynamics_terms, (q, v), (direction, direction)),
     )
 
-    def reference(q, qd, a):
-        return model._inverse_dynamics(q, qd, a)
+    def reference(q, v, a):
+        return model._inverse_dynamics(q, v, a)
 
     _assert_derivative_tree(
         jax.jvp(
             model.inverse_dynamics,
-            (q, qd, acceleration),
+            (q, v, acceleration),
             (direction, direction, direction),
         ),
-        jax.jvp(reference, (q, qd, acceleration), (direction, direction, direction)),
+        jax.jvp(reference, (q, v, acceleration), (direction, direction, direction)),
     )
     _assert_derivative_tree(
-        jax.jacrev(model.inverse_dynamics, argnums=(0, 1, 2))(q, qd, acceleration),
-        jax.jacrev(reference, argnums=(0, 1, 2))(q, qd, acceleration),
+        jax.jacrev(model.inverse_dynamics, argnums=(0, 1, 2))(q, v, acceleration),
+        jax.jacrev(reference, argnums=(0, 1, 2))(q, v, acceleration),
     )
-    effort = model.inverse_dynamics(q, qd, acceleration)
+    effort = model.inverse_dynamics(q, v, acceleration)
     result = model.forward_dynamics(0.0, inputs.y, (jnp.zeros_like(inputs.u), effort))
     assert_allclose(result[q.size :], acceleration, rtol=1e-8, atol=1e-9)
     # Explicit environment axes and vmap must agree for the public term API.
     _assert_derivative_tree(
-        model.dynamics_terms(jnp.stack((q, q)), jnp.stack((qd, qd))),
-        jax.vmap(model.dynamics_terms)(jnp.stack((q, q)), jnp.stack((qd, qd))),
+        model.dynamics_terms(jnp.stack((q, q)), jnp.stack((v, v))),
+        jax.vmap(model.dynamics_terms)(jnp.stack((q, q)), jnp.stack((v, v))),
     )
     jax.clear_caches()
 
@@ -2759,7 +2745,7 @@ def test_acceleration_only_inverse_dynamics_skips_state_actions(
     derivative_case, monkeypatch
 ):
     model, inputs = derivative_case
-    q, qd = jnp.split(inputs.y, 2)
+    q, v = jnp.split(inputs.y, 2)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("inactive state recurrence evaluated")
@@ -2769,26 +2755,22 @@ def test_acceleration_only_inverse_dynamics_skips_state_actions(
     )
     monkeypatch.setattr(type(model), "_inertial_force_state_pushforward", forbidden)
     result = jax.jvp(
-        lambda a: model.inverse_dynamics(q, qd, a), (qd,), (jnp.ones_like(qd),)
+        lambda a: model.inverse_dynamics(q, v, a), (v,), (jnp.ones_like(v),)
     )[1]
-    assert_allclose(
-        result, model._assemble_dynamics_terms(q, qd)[0] @ jnp.ones_like(qd)
-    )
+    assert_allclose(result, model._assemble_dynamics_terms(q, v)[0] @ jnp.ones_like(v))
 
 
 def test_velocity_only_terms_use_analytical_recurrence(derivative_case, monkeypatch):
     model, inputs = derivative_case
-    q, qd = jnp.split(inputs.y, 2)
+    q, v = jnp.split(inputs.y, 2)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("supported velocity direction fell back to autodiff")
 
     monkeypatch.setattr(_derivatives._dynamics, "ad_terms_jvp", forbidden)
-    actual = jax.jvp(
-        lambda qd: model.dynamics_terms(q, qd), (qd,), (jnp.ones_like(qd),)
-    )
+    actual = jax.jvp(lambda v: model.dynamics_terms(q, v), (v,), (jnp.ones_like(v),))
     expected = jax.jvp(
-        lambda qd: model._assemble_dynamics_terms(q, qd), (qd,), (jnp.ones_like(qd),)
+        lambda v: model._assemble_dynamics_terms(q, v), (v,), (jnp.ones_like(v),)
     )
     _assert_derivative_tree(actual, expected)
     # Mass and gravity do not depend on generalized velocity.
@@ -2884,7 +2866,7 @@ def test_custom_effort_uses_local_fallback(
 
 def test_inverse_dynamics_model_parameter_gradients(derivative_case):
     model, inputs = derivative_case
-    q, qd = jnp.split(inputs.y, 2)
+    q, v = jnp.split(inputs.y, 2)
     acceleration = jnp.array([0.03, -0.02])
 
     def evaluate(parameters, analytical):
@@ -2898,8 +2880,8 @@ def test_inverse_dynamics_model_parameter_gradients(derivative_case):
             )
         )
         if analytical:
-            return updated.inverse_dynamics(q, qd, acceleration)
-        return updated._inverse_dynamics(q, qd, acceleration)
+            return updated.inverse_dynamics(q, v, acceleration)
+        return updated._inverse_dynamics(q, v, acceleration)
 
     for transform in (jax.jacfwd, jax.jacrev):
         actual = jax.jit(transform(lambda p: evaluate(p, True)))(
@@ -2926,13 +2908,13 @@ def test_state_platform_paths(derivative_case):
             jax.jit(transform(public))(inputs.y),
             jax.jit(transform(reference))(inputs.y),
         )
-    q, qd = jnp.split(inputs.y, 2)
+    q, v = jnp.split(inputs.y, 2)
 
     def required(q):
-        return model.inverse_dynamics(q, qd, qd)
+        return model.inverse_dynamics(q, v, v)
 
     def raw(q):
-        return model._inverse_dynamics(q, qd, qd)
+        return model._inverse_dynamics(q, v, v)
 
     _assert_derivative_tree(
         jax.jit(jax.jacfwd(required))(q), jax.jit(jax.jacfwd(raw))(q)

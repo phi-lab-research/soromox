@@ -133,9 +133,9 @@ def test_cached_params_shapes() -> None:
 def test_zero_actuator_umarm_exposes_empty_actuator_interface() -> None:
     robot = make_zero_actuator_robot()
     q = jnp.linspace(-0.2, 0.2, robot.num_internal_dofs)
-    qd = jnp.linspace(0.1, -0.1, robot.num_internal_dofs)
+    v = jnp.linspace(0.1, -0.1, robot.num_internal_dofs)
     pressures = jnp.zeros((0,), dtype=q.dtype)
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
 
     assert robot.num_actuators == 0
     assert robot.num_mckibben_groups == 0
@@ -212,9 +212,9 @@ def test_example_build_robot_uses_z_down_base_pose() -> None:
 def test_mckibben_dynamics_terms_are_finite() -> None:
     robot = make_robot()
     q = jnp.linspace(-0.2, 0.2, robot.num_internal_dofs)
-    qd = jnp.linspace(0.1, -0.1, robot.num_internal_dofs)
+    v = jnp.linspace(0.1, -0.1, robot.num_internal_dofs)
     pressures = jnp.linspace(0.0, 8.0e4, robot.num_actuators)
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
 
     actuator = robot.actuators[0]
     segments = actuator.segments(robot, q)
@@ -310,27 +310,27 @@ def test_mckibben_component_matches_legacy_geometry_and_constitutive_oracle() ->
         )
 
 
-def test_mckibben_optional_qd_power_jit_and_independent_updates() -> None:
+def test_mckibben_optional_v_power_jit_and_independent_updates() -> None:
     robot = make_robot()
     q = jnp.linspace(-0.13, 0.16, robot.num_internal_dofs)
-    qd = jnp.linspace(0.08, -0.05, robot.num_internal_dofs)
+    v = jnp.linspace(0.08, -0.05, robot.num_internal_dofs)
     pressure = jnp.linspace(1.0e4, 7.0e4, robot.num_actuators)
 
     tau = robot.actuation_force(q, pressure)
     assert_allclose(
         tau,
-        robot.actuation_force(q, pressure, qd=qd),
+        robot.actuation_force(q, pressure, v=v),
         rtol=1e-10,
         atol=1e-12,
     )
     assert_allclose(
-        qd @ tau,
-        robot.actuator_velocities(q, qd) @ pressure,
+        v @ tau,
+        robot.actuator_velocities(q, v) @ pressure,
         rtol=1e-10,
         atol=1e-12,
     )
     assert_allclose(
-        eqx.filter_jit(robot.actuation_force)(q, pressure, qd),
+        eqx.filter_jit(robot.actuation_force)(q, pressure, v),
         tau,
         rtol=1e-10,
         atol=1e-12,
@@ -471,25 +471,25 @@ def test_mckibben_forward_dynamics_is_inherited_and_matches_dense_equation() -> 
 
     robot = make_robot()
     q = jnp.linspace(-0.12, 0.15, robot.num_internal_dofs)
-    qd = jnp.linspace(0.05, -0.04, robot.num_internal_dofs)
+    v = jnp.linspace(0.05, -0.04, robot.num_internal_dofs)
     pressures = jnp.linspace(0.0, 6.0e4, robot.num_actuators)
     tau_ext = jnp.linspace(-0.02, 0.03, robot.num_internal_dofs)
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
 
     yd = robot.forward_dynamics(jnp.array(0.0), y, (pressures, tau_ext))
-    _, qdd = jnp.split(yd, 2)
+    _, a = jnp.split(yd, 2)
 
     rhs = (
         robot.actuation_force(q, pressures)
         + tau_ext
-        - robot.coriolis_matrix(q, qd) @ qd
+        - robot.coriolis_matrix(q, v) @ v
         - robot.gravitational_force(q)
         - robot.elastic_force(q)
-        - robot.damping_matrix(q) @ qd
+        - robot.damping_matrix(q) @ v
     )
-    qdd_dense = jnp.linalg.solve(robot.inertia_matrix(q), rhs)
+    a_dense = jnp.linalg.solve(robot.inertia_matrix(q), rhs)
 
-    assert_allclose(qdd, qdd_dense, rtol=1e-9, atol=1e-9)
+    assert_allclose(a, a_dense, rtol=1e-9, atol=1e-9)
 
 
 def test_umarm_viser_renderer_smoke() -> None:

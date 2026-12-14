@@ -41,7 +41,7 @@ def _make_floating_persistent_chain_at(
         environment: int,
         lane: int,
         base_pose: wp.array2d[wp.float64],
-        qd: wp.array2d[wp.float64],
+        v: wp.array2d[wp.float64],
         global_to_local: wp.array2d[wp.int32],
         active_dofs: wp.array[wp.int32],
         weighted_masses: wp.array2d[wp.float64],
@@ -49,7 +49,7 @@ def _make_floating_persistent_chain_at(
         joint_adjoint: wp.array2d[wp.float64],
         joint_adjoint_dot: wp.array2d[wp.float64],
         joint_tangent: wp.array2d[wp.float64],
-        joint_tangent_dot_qd: wp.array2d[wp.float64],
+        joint_tangent_dot_v: wp.array2d[wp.float64],
         joint_velocity: wp.array2d[wp.float64],
         cell_adjoint: wp.array2d[wp.float64],
         cell_tangent_local: wp.array2d[wp.float64],
@@ -62,7 +62,7 @@ def _make_floating_persistent_chain_at(
         velocity_wrenches: wp.array2d[wp.float64],
         gravity_wrenches: wp.array2d[wp.float64],
         inertia: wp.array3d[wp.float64],
-        coriolis_qd: wp.array2d[wp.float64],
+        coriolis_v: wp.array2d[wp.float64],
         gravity_force: wp.array2d[wp.float64],
     ):
         """Execute the shared spatial sweep using the native chain arguments.
@@ -71,7 +71,7 @@ def _make_floating_persistent_chain_at(
             environment: World index within the batched arrays.
             lane: Cooperative lane index assigned to this sweep.
             base_pose: Root poses in ``[qx, qy, qz, qw, x, y, z]`` order.
-            qd: Generalized velocities including the six root velocities.
+            v: Generalized velocities including the six root velocities.
             global_to_local: Active-to-local link-coordinate map; negative entries identify
                 joints.
             active_dofs: Cumulative internal velocity count after each segment.
@@ -81,7 +81,7 @@ def _make_floating_persistent_chain_at(
             joint_adjoint: Stacked joint inverse adjoints, six rows per joint and world.
             joint_adjoint_dot: Time derivatives of the stacked joint inverse adjoints.
             joint_tangent: Joint tangent columns in active internal coordinates.
-            joint_tangent_dot_qd: Joint tangent-derivative actions, six rows per joint.
+            joint_tangent_dot_v: Joint tangent-derivative actions, six rows per joint.
             joint_velocity: Joint relative spatial velocities, six rows per joint.
             cell_adjoint: Stacked cell inverse adjoints, six rows per cell and world.
             cell_tangent_local: Cell tangent columns in padded local coordinates.
@@ -95,7 +95,7 @@ def _make_floating_persistent_chain_at(
             gravity_wrenches: Node gravity-wrench history.
             inertia: Writable mass matrices, shape ``(worlds, num_velocities,
                 num_velocities)``.
-            coriolis_qd: Writable convective forces, shape ``(worlds, num_velocities)``.
+            coriolis_v: Writable convective forces, shape ``(worlds, num_velocities)``.
             gravity_force: Writable gravity forces, shape ``(worlds, num_velocities)``.
 
         Returns:
@@ -108,7 +108,7 @@ def _make_floating_persistent_chain_at(
             lane,
             True,
             base_pose,
-            qd,
+            v,
             global_to_local,
             active_dofs,
             weighted_masses,
@@ -116,7 +116,7 @@ def _make_floating_persistent_chain_at(
             joint_adjoint,
             joint_adjoint_dot,
             joint_tangent,
-            joint_tangent_dot_qd,
+            joint_tangent_dot_v,
             joint_velocity,
             cell_adjoint,
             cell_tangent_local,
@@ -129,7 +129,7 @@ def _make_floating_persistent_chain_at(
             velocity_wrenches,
             gravity_wrenches,
             inertia,
-            coriolis_qd,
+            coriolis_v,
             gravity_force,
         )
 
@@ -154,7 +154,7 @@ class GVSFloatingChainData:
 
     Attributes:
         base_pose: Runtime scalar-last quaternion poses with shape ``(E, 7)``.
-        qd: Total angular-first generalized velocities.
+        v: Total angular-first generalized velocities.
         global_to_local: Internal active-to-local link-coordinate map.
         active_dofs: Cumulative internal coordinate count by segment.
         weighted_masses: Weighted spatial inertias with shape ``(S * P, 6)``
@@ -164,7 +164,7 @@ class GVSFloatingChainData:
         joint_adjoint: Flattened joint inverse adjoints.
         joint_adjoint_dot: Flattened joint-adjoint derivatives.
         joint_tangent: Internal joint tangents.
-        joint_tangent_dot_qd: Joint tangent-derivative actions.
+        joint_tangent_dot_v: Joint tangent-derivative actions.
         joint_velocity: Internal joint spatial velocities.
         cell_adjoint: Flattened cell inverse adjoints.
         cell_tangent_local: Cell tangents in padded local coordinates.
@@ -177,14 +177,14 @@ class GVSFloatingChainData:
         velocity_wrenches: Node convective-wrench history.
         gravity_wrenches: Node gravity-wrench history.
         inertia: Batched augmented inertia output.
-        coriolis_qd: Batched augmented convective-force output.
+        coriolis_v: Batched augmented convective-force output.
         gravity_force: Batched augmented generalized-gravity output.
     """
 
     joint_adjoint: wp.array2d[wp.float64]
     joint_adjoint_dot: wp.array2d[wp.float64]
     joint_tangent: wp.array2d[wp.float64]
-    joint_tangent_dot_qd: wp.array2d[wp.float64]
+    joint_tangent_dot_v: wp.array2d[wp.float64]
     joint_velocity: wp.array2d[wp.float64]
     cell_adjoint: wp.array2d[wp.float64]
     cell_tangent_local: wp.array2d[wp.float64]
@@ -194,7 +194,7 @@ class GVSFloatingChainData:
     global_to_local: wp.array2d[wp.int32]
     active_dofs: wp.array[wp.int32]
     base_pose: wp.array2d[wp.float64]
-    qd: wp.array2d[wp.float64]
+    v: wp.array2d[wp.float64]
     weighted_masses: wp.array2d[wp.float64]
     gravity_world: wp.array[wp.float64]
     num_cells_array: wp.array[wp.int32]
@@ -203,7 +203,7 @@ class GVSFloatingChainData:
     velocity_wrenches: wp.array2d[wp.float64]
     gravity_wrenches: wp.array2d[wp.float64]
     inertia: wp.array3d[wp.float64]
-    coriolis_qd: wp.array2d[wp.float64]
+    coriolis_v: wp.array2d[wp.float64]
     gravity_force: wp.array2d[wp.float64]
 
 
@@ -258,7 +258,7 @@ def _make_homogeneous_floating_persistent_chain_kernel(
             environment,
             lane,
             data.base_pose,
-            data.qd,
+            data.v,
             data.global_to_local,
             data.active_dofs,
             data.weighted_masses,
@@ -266,7 +266,7 @@ def _make_homogeneous_floating_persistent_chain_kernel(
             data.joint_adjoint,
             data.joint_adjoint_dot,
             data.joint_tangent,
-            data.joint_tangent_dot_qd,
+            data.joint_tangent_dot_v,
             data.joint_velocity,
             data.cell_adjoint,
             data.cell_tangent_local,
@@ -279,7 +279,7 @@ def _make_homogeneous_floating_persistent_chain_kernel(
             data.velocity_wrenches,
             data.gravity_wrenches,
             data.inertia,
-            data.coriolis_qd,
+            data.coriolis_v,
             data.gravity_force,
         )
 
@@ -334,7 +334,7 @@ def packed_floating_persistent_chain_kernel(
         0,
         lane,
         data.base_pose,
-        data.qd,
+        data.v,
         data.global_to_local,
         data.active_dofs,
         data.weighted_masses,
@@ -342,7 +342,7 @@ def packed_floating_persistent_chain_kernel(
         data.joint_adjoint,
         data.joint_adjoint_dot,
         data.joint_tangent,
-        data.joint_tangent_dot_qd,
+        data.joint_tangent_dot_v,
         data.joint_velocity,
         data.cell_adjoint,
         data.cell_tangent_local,
@@ -355,7 +355,7 @@ def packed_floating_persistent_chain_kernel(
         data.velocity_wrenches,
         data.gravity_wrenches,
         data.inertia,
-        data.coriolis_qd,
+        data.coriolis_v,
         data.gravity_force,
     )
 
@@ -382,7 +382,7 @@ def _deferred_kernel(diagonal: bool, block_dim: int) -> wp.Kernel:
 
 def launch_homogeneous_floating_persistent_chain(
     base_pose: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     global_to_local: wp.array2d[wp.int32],
     active_dofs: wp.array[wp.int32],
     weighted_masses: wp.array2d[wp.float64],
@@ -390,7 +390,7 @@ def launch_homogeneous_floating_persistent_chain(
     joint_adjoint: wp.array2d[wp.float64],
     joint_adjoint_dot: wp.array2d[wp.float64],
     joint_tangent: wp.array2d[wp.float64],
-    joint_tangent_dot_qd: wp.array2d[wp.float64],
+    joint_tangent_dot_v: wp.array2d[wp.float64],
     joint_velocity: wp.array2d[wp.float64],
     cell_adjoint: wp.array2d[wp.float64],
     cell_tangent_local: wp.array2d[wp.float64],
@@ -404,7 +404,7 @@ def launch_homogeneous_floating_persistent_chain(
     velocity_wrenches: wp.array2d[wp.float64],
     gravity_wrenches: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
-    coriolis_qd: wp.array2d[wp.float64],
+    coriolis_v: wp.array2d[wp.float64],
     gravity_force: wp.array2d[wp.float64],
 ):
     """Launch floating persistent chain for a homogeneous batch.
@@ -425,7 +425,7 @@ def launch_homogeneous_floating_persistent_chain(
 
     Args:
         base_pose: Batched runtime scalar-last quaternion poses.
-        qd: Batched total generalized velocities.
+        v: Batched total generalized velocities.
         global_to_local: Internal active-to-local link-coordinate map.
         active_dofs: Cumulative internal coordinate count by segment.
         weighted_masses: Weighted spatial inertias with shape ``(S * P, 6)``
@@ -435,7 +435,7 @@ def launch_homogeneous_floating_persistent_chain(
         joint_adjoint: Flattened joint inverse adjoints.
         joint_adjoint_dot: Flattened joint-adjoint derivatives.
         joint_tangent: Internal joint tangents.
-        joint_tangent_dot_qd: Joint tangent-derivative actions.
+        joint_tangent_dot_v: Joint tangent-derivative actions.
         joint_velocity: Internal joint spatial velocities.
         cell_adjoint: Flattened cell inverse adjoints.
         cell_tangent_local: Cell tangents in padded local coordinates.
@@ -449,7 +449,7 @@ def launch_homogeneous_floating_persistent_chain(
         velocity_wrenches: Node convective-wrench history.
         gravity_wrenches: Node gravity-wrench history.
         inertia: Batched augmented inertia output.
-        coriolis_qd: Batched augmented convective-force output.
+        coriolis_v: Batched augmented convective-force output.
         gravity_force: Batched augmented generalized-gravity output.
 
     Returns:
@@ -458,7 +458,7 @@ def launch_homogeneous_floating_persistent_chain(
     validate_history_shapes(
         joint_adjoint,
         cell_adjoint,
-        qd,
+        v,
         mass_wrenches,
         velocity_wrenches,
         gravity_wrenches,
@@ -467,7 +467,7 @@ def launch_homogeneous_floating_persistent_chain(
     data.joint_adjoint = joint_adjoint
     data.joint_adjoint_dot = joint_adjoint_dot
     data.joint_tangent = joint_tangent
-    data.joint_tangent_dot_qd = joint_tangent_dot_qd
+    data.joint_tangent_dot_v = joint_tangent_dot_v
     data.joint_velocity = joint_velocity
     data.cell_adjoint = cell_adjoint
     data.cell_tangent_local = cell_tangent_local
@@ -477,7 +477,7 @@ def launch_homogeneous_floating_persistent_chain(
     data.global_to_local = global_to_local
     data.active_dofs = active_dofs
     data.base_pose = base_pose
-    data.qd = qd
+    data.v = v
     data.weighted_masses = weighted_masses
     data.gravity_world = gravity_world
     data.num_cells_array = num_cells
@@ -486,16 +486,16 @@ def launch_homogeneous_floating_persistent_chain(
     data.velocity_wrenches = velocity_wrenches
     data.gravity_wrenches = gravity_wrenches
     data.inertia = inertia
-    data.coriolis_qd = coriolis_qd
+    data.coriolis_v = coriolis_v
     data.gravity_force = gravity_force
-    if qd.device.is_cuda:
+    if v.device.is_cuda:
         kernel = _deferred_kernel(weighted_masses.shape[1] == SPATIAL_DIM, block_dim)
-        wp.launch_tiled(kernel, dim=qd.shape[0], inputs=[data], block_dim=block_dim)
+        wp.launch_tiled(kernel, dim=v.shape[0], inputs=[data], block_dim=block_dim)
         wp.launch(
             _project_floating_persistent_chain_kernel,
             dim=(
-                qd.shape[0],
-                qd.shape[1] * (qd.shape[1] + 1) // 2 + 2 * qd.shape[1],
+                v.shape[0],
+                v.shape[1] * (v.shape[1] + 1) // 2 + 2 * v.shape[1],
             ),
             inputs=[data],
             block_dim=128,
@@ -506,7 +506,7 @@ def launch_homogeneous_floating_persistent_chain(
             if weighted_masses.shape[1] == SPATIAL_DIM
             else homogeneous_floating_persistent_chain_kernel
         )
-        wp.launch_tiled(kernel, dim=qd.shape[0], inputs=[data], block_dim=block_dim)
+        wp.launch_tiled(kernel, dim=v.shape[0], inputs=[data], block_dim=block_dim)
 
 
 scalable_floating_persistent_chain = wp.jax_callable(

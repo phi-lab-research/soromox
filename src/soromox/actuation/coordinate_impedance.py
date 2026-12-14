@@ -81,7 +81,7 @@ class CoordinateImpedance(PassiveElement):
     """Coordinate-space stiffness/damping with explicit selection and rest state.
 
     Indices select internal coordinates, excluding floating-base coordinates.
-    The resisting effort is ``K @ (q_selected - q_rest) + D @ qd_selected``.
+    The resisting effort is ``K @ (q_selected - q_rest) + D @ v_selected``.
     This optional component adds its force and energy to the robot's intrinsic
     response; it does not replace existing material or generalized matrices.
     It supports additional coordinate springs, including nonzero rest states

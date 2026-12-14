@@ -7,13 +7,13 @@ Operational-space controllers work in task space (e.g., end-effector positions, 
 Operational-space control, pioneered by Khatib (1987), formulates robot control directly in the task space of interest. The key insight is to use the operational-space dynamics:
 
 $$
-\Lambda(q) \ddot{x} + \mu(q, \dot{q}) \dot{x} + p(q) = f
+\Lambda(q) \ddot{x} + \mu(q, v) \dot{x} + p(q) = f
 $$
 
 where:
 
 - \(\Lambda(q) = (J M^{-1} J^T)^{-1}\) is the operational-space inertia matrix
-- \(\mu(q, \dot{q})\) is the operational-space Coriolis matrix
+- \(\mu(q, v)\) is the operational-space Coriolis matrix
 - \(p(q)\) represents operational-space forces from potential energy
 - \(f\) is the control force in operational space
 - \(J\) is the task Jacobian
@@ -50,8 +50,8 @@ They differ only in their Coriolis/centrifugal compensation:
 
 | Mode | Compensated task force | Result |
 | --- | --- | --- |
-| `full` | \(\mu_x\dot{q}\) | Cancels the complete task-space Coriolis force |
-| `partial` | \(\mu_x(I-\bar{J}J)\dot{q}\) | Cancels only null-space Coriolis coupling and retains \(\mu_x\bar{J}\dot{x}\) |
+| `full` | \(\mu_x v\) | Cancels the complete task-space Coriolis force |
+| `partial` | \(\mu_x(I-\bar{J}J)v\) | Cancels only null-space Coriolis coupling and retains \(\mu_x\bar{J}\dot{x}\) |
 
 !!! info "Historical provenance"
     The `partial` mode follows the Cartesian impedance structure proposed in

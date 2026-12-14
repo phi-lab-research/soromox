@@ -33,19 +33,19 @@ from .strain_parameterization import native_strain_data
 @wp.kernel(enable_backward=False)
 def _gather(
     joint_q: wp.array2d[wp.float64],
-    joint_qd: wp.array2d[wp.float64],
+    joint_v: wp.array2d[wp.float64],
     mapping: wp.array2d[wp.int32],
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
 ):
     """Gather padded link coordinates and velocities together.
 
     Args:
         joint_q: Internal coordinates.
-        joint_qd: Internal velocities.
+        joint_v: Internal velocities.
         mapping: Link to active coordinate indices, negative for padding.
         q: Local coordinates.
-        qd: Local velocities.
+        v: Local velocities.
 
     Returns:
         None. Writes padded link arrays.
@@ -54,7 +54,7 @@ def _gather(
     world = row // mapping.shape[0]
     index = mapping[row % mapping.shape[0], col]
     q[row, col] = joint_q[world, index] if index >= 0 else wp.float64(0.0)
-    qd[row, col] = joint_qd[world, index] if index >= 0 else wp.float64(0.0)
+    v[row, col] = joint_v[world, index] if index >= 0 else wp.float64(0.0)
 
 
 @wp.kernel(enable_backward=False)
@@ -113,7 +113,7 @@ class _LocalTerms:
             batch_size, op.num_segments, dofs, op.max_dof, op.num_cells
         )
         self.q = wp.empty(shapes.local_state, dtype=wp.float64, device=device)
-        self.qd = wp.empty_like(self.q)
+        self.v = wp.empty_like(self.q)
         self.mapping = array(op.link_local_to_global, device)
         self.inverse = array(op.link_global_to_local, device)
         self.columns = array(op.joint_global_to_local, device)
@@ -198,17 +198,17 @@ class _LocalTerms:
         self.cell_adjoint = cell["adjoint"]
         self.cell_tangent = cell["tangent_local"]
 
-    def launch(self, joint_q, joint_qd):
+    def launch(self, joint_q, joint_v):
         """Evaluate local operators for the prepared chain or sampler.
 
         Args:
             joint_q: Internal coordinates.
-            joint_qd: Internal velocities or zeros for kinematics.
+            joint_v: Internal velocities or zeros for kinematics.
 
         Returns:
             None. Updates the shared local arrays.
         """
-        self.joint(joint_q, joint_qd, *self.joint_args)
+        self.joint(joint_q, joint_v, *self.joint_args)
         wp.launch(
             _expand,
             self.active_tangent.shape,
@@ -218,10 +218,10 @@ class _LocalTerms:
         wp.launch(
             _gather,
             self.q.shape,
-            inputs=[joint_q, joint_qd, self.mapping],
-            outputs=[self.q, self.qd],
+            inputs=[joint_q, joint_v, self.mapping],
+            outputs=[self.q, self.v],
         )
-        self.cell(self.q, self.qd, *self.cell_args)
+        self.cell(self.q, self.v, *self.cell_args)
 
 
 def dynamics(model, batch_size, device):
@@ -254,25 +254,25 @@ def dynamics(model, batch_size, device):
         *chain_workspace(shapes, device),
     )
 
-    def launch(joint_q, joint_qd, outputs):
+    def launch(joint_q, joint_v, outputs):
         """Assemble the requested batch of dynamics terms.
 
         Args:
             joint_q: Full configurations.
-            joint_qd: Full velocities.
+            joint_v: Full velocities.
             outputs: Inertia, bias and gravity arrays.
 
         Returns:
             None. Writes all three arrays.
         """
         if floating:
-            local.launch(joint_q[:, 7:], joint_qd[:, 6:])
+            local.launch(joint_q[:, 7:], joint_v[:, 6:])
             launch_homogeneous_floating_persistent_chain(
-                joint_q[:, :7], joint_qd, *args, *outputs
+                joint_q[:, :7], joint_v, *args, *outputs
             )
         else:
-            local.launch(joint_q, joint_qd)
-            launch_homogeneous_persistent_chain(joint_qd, *args, *outputs)
+            local.launch(joint_q, joint_v)
+            launch_homogeneous_persistent_chain(joint_v, *args, *outputs)
 
     return launch
 

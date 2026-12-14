@@ -88,7 +88,7 @@ class PIDController(OperationalSpaceBaseController, ClosedFormModelBasedControll
         Args:
             system_state: The current state of the system, containing:
                 - t: Current simulation time
-                - y: Robot state vector [q, qd] (configuration and velocity)
+                - y: Robot state vector [q, v] (configuration and velocity)
                 - control_state: PIDControllerState containing integral error
                     of shape (n_o,), or None if not using integral control.
 
@@ -100,7 +100,7 @@ class PIDController(OperationalSpaceBaseController, ClosedFormModelBasedControll
         t = system_state.t
         y = system_state.y
 
-        osd, q, qd = self._controller_dynamics_and_state(
+        osd, q, v = self._controller_dynamics_and_state(
             y, self.operational_space_dynamics
         )
 
@@ -124,7 +124,7 @@ class PIDController(OperationalSpaceBaseController, ClosedFormModelBasedControll
 
         # Current operational space FULL pose (for error computation) and task-selected velocity
         x_full = osd.operational_space_poses(q)
-        xd = J @ qd  # Task-selected velocity
+        xd = J @ v  # Task-selected velocity
 
         # IMPORTANT: For orientation, we use the geometric error (shortest path)
         # computed via osd.compute_pose_error(), not naive subtraction (x_des - x).

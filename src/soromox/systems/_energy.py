@@ -68,9 +68,7 @@ def energy_jvp(
         if dq is not None:
             direction = direction + model._kinetic_energy_q_jvp_tangent(q, velocity, dq)
         if dv is not None:
-            direction = direction + model._kinetic_energy_qd_jvp_tangent(
-                q, velocity, dv
-            )
+            direction = direction + model._kinetic_energy_v_jvp_tangent(q, velocity, dv)
     if dq is not None:
         if kind in ("gravitational", "potential", "total"):
             direction = direction + model._gravitational_energy_q_jvp_tangent(q, dq)

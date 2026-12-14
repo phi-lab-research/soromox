@@ -16,7 +16,7 @@ from .configuration_dependent import (
 from .fixed_basis import COMPONENTS, FixedBasisStrainParameterization
 
 
-def increment_kinematics(field, s, q, qd):
+def increment_kinematics(field, s, q, v):
     """Increment, coordinate Jacobian, velocity and contracted acceleration bias.
 
     Built-in fields use explicit expressions; no Jacobian-rate matrix or Hessian
@@ -27,7 +27,7 @@ def increment_kinematics(field, s, q, qd):
         field: Strain parameterization with static coordinate layout and numeric leaves.
         s: Normalized reference-link abscissa in ``[0, 1]``.
         q: Active link coordinates, shape ``(num_coordinates,)``.
-        qd: Active link coordinate rates, shape ``(num_coordinates,)``.
+        v: Active link coordinate rates, shape ``(num_coordinates,)``.
 
     Returns:
         Increment ``(6,)``, coordinate Jacobian ``(6, n)``, velocity ``(6,)``, and
@@ -35,12 +35,12 @@ def increment_kinematics(field, s, q, qd):
     """
     if type(field) is FixedBasisStrainParameterization:
         basis = field.basis(s)
-        return basis @ q, basis, basis @ qd, jnp.zeros(6, dtype=q.dtype)
+        return basis @ q, basis, basis @ v, jnp.zeros(6, dtype=q.dtype)
     if type(field) is SumStrainParameterization:
         parts, offset = [], 0
         for child in field.parameterizations:
             end = offset + child.num_coordinates
-            parts.append(increment_kinematics(child, s, q[offset:end], qd[offset:end]))
+            parts.append(increment_kinematics(child, s, q[offset:end], v[offset:end]))
             offset = end
         return (
             sum(p[0] for p in parts),
@@ -53,11 +53,11 @@ def increment_kinematics(field, s, q, qd):
         GaussianPulseStrainParameterization,
     ):
         gradient = jax.jacfwd(field.increment, argnums=1)
-        g, gd = jax.jvp(lambda c: gradient(s, c), (q,), (qd,))
-        return field.increment(s, q), g, g @ qd, gd @ qd
+        g, gd = jax.jvp(lambda c: gradient(s, c), (q,), (v,))
+        return field.increment(s, q), g, g @ v, gd @ v
 
     a, b, c = field._coordinates(q)
-    av, bv, cv = field._coordinates(qd)
+    av, bv, cv = field._coordinates(v)
     distance = s - c
     z = b * distance
     zv = bv * distance - b * cv
@@ -159,8 +159,8 @@ def increment_jvp(field, s, q, ds, dq, dfield=None):
     )
 
 
-def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
-    """Return ``(increment, G, DG[qd])`` and their joint directional action.
+def increment_motion_jvp(field, s, q, v, ds, dq, dv, dfield=None):
+    """Return ``(increment, G, DG[v])`` and their joint directional action.
 
     Coordinates and rates are active, unpadded local arrays. ``ds`` is a
     normalized abscissa direction; ``dfield`` is an optional numeric PyTree
@@ -171,14 +171,14 @@ def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
         field: Strain parameterization with static coordinate layout and numeric leaves.
         s: Normalized reference-link abscissa in ``[0, 1]``.
         q: Active link coordinates, shape ``(num_coordinates,)``.
-        qd: Active link coordinate rates, shape ``(num_coordinates,)``.
+        v: Active link coordinate rates, shape ``(num_coordinates,)``.
         ds: Direction in normalized link abscissa.
         dq: Configuration direction with the same shape as ``q``.
-        dqd: Velocity direction with the same shape as ``qd``.
+        dv: Velocity direction with the same shape as ``v``.
         dfield: Optional PyTree direction in the parameterization numeric leaves.
 
     Returns:
-        Tuple ``(increment, G, DG[qd])`` and matching directional changes; matrix shapes
+        Tuple ``(increment, G, DG[v])`` and matching directional changes; matrix shapes
         are ``(6, n)``.
     """
     if type(field) is FixedBasisStrainParameterization:
@@ -194,10 +194,10 @@ def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
                 child,
                 s,
                 q[offset:end],
-                qd[offset:end],
+                v[offset:end],
                 ds,
                 dq[offset:end],
-                dqd[offset:end],
+                dv[offset:end],
                 None if dfield is None else dfield.parameterizations[i],
             )
             values.append(value)
@@ -245,12 +245,12 @@ def increment_motion_jvp(field, s, q, qd, ds, dq, dqd, dfield=None):
             g, gd = jax.jvp(lambda c: gradient(x, c), (coordinates,), (rates,))
             return p.increment(x, coordinates), g, gd
 
-        return eqx.filter_jvp(motion, (field, s, q, qd), (dfield, ds, dq, dqd))
+        return eqx.filter_jvp(motion, (field, s, q, v), (dfield, ds, dq, dv))
 
     a, b, c = field._coordinates(q)
-    av, bv, cv = field._coordinates(qd)
+    av, bv, cv = field._coordinates(v)
     da, db, dc = field._coordinates(dq)
-    dav, dbv, dcv = field._coordinates(dqd)
+    dav, dbv, dcv = field._coordinates(dv)
     distance = s - c
     z = b * distance
     dz = db * distance + b * (ds - dc)

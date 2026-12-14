@@ -76,7 +76,7 @@ def test_fused_dynamics_actuation_executors_match_jax(
             jnp.linspace(0.021, -0.013, model.num_internal_dofs),
         )
     )
-    qd = jnp.stack(
+    v = jnp.stack(
         (
             jnp.linspace(-0.17, 0.23, model.num_internal_dofs),
             jnp.linspace(0.14, -0.19, model.num_internal_dofs),
@@ -106,11 +106,11 @@ def test_fused_dynamics_actuation_executors_match_jax(
         dynamics,
         actuation,
         q,
-        qd,
+        v,
         controls,
     )
-    expected_dynamics = jax.vmap(model._assemble_dynamics_terms)(q, qd)
-    expected_force = jax.vmap(model._actuation_force)(q, controls, qd)
+    expected_dynamics = jax.vmap(model._assemble_dynamics_terms)(q, v)
+    expected_force = jax.vmap(model._actuation_force)(q, controls, v)
     expected = (*expected_dynamics, expected_force)
     for actual_term, expected_term in zip(actual, expected, strict=True):
         assert_allclose(actual_term, expected_term, rtol=3e-8, atol=3e-10)
@@ -161,11 +161,11 @@ def test_gvs_and_pcs_enable_fused_system_dispatch(
 
     model = _build_system(family, 2, 4)
     q = jnp.linspace(-0.02, 0.03, model.num_internal_dofs)
-    qd = jnp.linspace(0.12, -0.08, model.num_internal_dofs)
+    v = jnp.linspace(0.12, -0.08, model.num_internal_dofs)
     controls = jnp.linspace(-0.4, 0.7, model.num_actuators)
 
-    def fake_batch(model_, q_, qd_, controls_):
-        del qd_, controls_
+    def fake_batch(model_, q_, v_, controls_):
+        del v_, controls_
         batch_size = q_.shape[0]
         marker = jnp.asarray(batch_size, dtype=q_.dtype)
         return (
@@ -190,7 +190,7 @@ def test_gvs_and_pcs_enable_fused_system_dispatch(
     result = dispatch_fused_dynamics_actuation_force(
         model,
         q,
-        qd,
+        v,
         controls,
         backend="warp",
         capabilities=GVS_DYNAMICS if family == "gvs" else PCS_DYNAMICS,
@@ -208,12 +208,12 @@ def test_fused_gvs_vmap_uses_one_canonical_batch(
 
     model = _build_system("gvs", 2, 4)
     q = jnp.zeros((5, model.num_internal_dofs), dtype=jnp.float64)
-    qd = jnp.zeros_like(q)
+    v = jnp.zeros_like(q)
     controls = jnp.zeros((5, model.num_actuators), dtype=jnp.float64)
     observed_batches: list[tuple[int, ...]] = []
 
-    def fake_gvs_batch(model_, q_, qd_, controls_):
-        del qd_, controls_
+    def fake_gvs_batch(model_, q_, v_, controls_):
+        del v_, controls_
         observed_batches.append(q_.shape)
         batch_size = q_.shape[0]
         return (
@@ -228,7 +228,7 @@ def test_fused_gvs_vmap_uses_one_canonical_batch(
     result = jax.vmap(evaluator, in_axes=(None, 0, 0, 0))(
         model,
         q,
-        qd,
+        v,
         controls,
     )
 

@@ -32,7 +32,7 @@ params = PendulumParams(
 
 robot = Pendulum(params=params)
 q = jnp.array([0.2, -0.3])
-qd = jnp.array([0.0, 0.0])
+v = jnp.array([0.0, 0.0])
 
 # Kinematics
 chi_tips = robot.forward_kinematics_tips(q)   # (N, 3): [theta, px, py] per link tip
@@ -40,12 +40,12 @@ J_tips    = robot.jacobians_tips(q)           # (N, 3, N)
 
 # Dynamics
 B = robot.inertia_matrix(q)
-C = robot.coriolis_matrix(q, qd)
+C = robot.coriolis_matrix(q, v)
 G = robot.gravitational_force(q)
 
-# Forward dynamics derivative of state y=[q, qd]
+# Forward dynamics derivative of state y=[q, v]
 u = jnp.zeros_like(q)
-y = jnp.concatenate([q, qd])
+y = robot.pack_state(q, v)
 yd = robot.forward_dynamics(jnp.zeros(()), y, (u,))
 ```
 

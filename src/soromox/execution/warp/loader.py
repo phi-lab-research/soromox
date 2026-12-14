@@ -216,7 +216,7 @@ def execute_dynamics_terms(
     key: WarpExecutorKey,
     operands: Any,
     q: Array,
-    qd: Array,
+    v: Array,
 ) -> DynamicsTerms:
     """Invoke a lazily resolved family executor with prepared operands.
 
@@ -224,7 +224,7 @@ def execute_dynamics_terms(
         key: Registered family executor key.
         operands: Family-specific immutable runtime operand bundle.
         q: Batched FP64 generalized coordinates.
-        qd: Batched FP64 generalized velocities.
+        v: Batched FP64 generalized velocities.
 
     Returns:
         Batched inertia, convective-force, and gravity-force terms.
@@ -233,7 +233,7 @@ def execute_dynamics_terms(
         ImportError: If the optional Warp dependency is unavailable.
     """
 
-    return load_executor(key)(operands, q, qd)
+    return load_executor(key)(operands, q, v)
 
 
 def execute_dynamics_and_threadlike_actuation_force(
@@ -241,7 +241,7 @@ def execute_dynamics_and_threadlike_actuation_force(
     dynamics_operands: Any,
     actuation_operands: Any,
     q: Array,
-    qd: Array,
+    v: Array,
     controls: Array,
 ) -> DynamicsActuationTerms:
     """Invoke one fused family dynamics-and-direct-effort executor."""
@@ -250,7 +250,7 @@ def execute_dynamics_and_threadlike_actuation_force(
         dynamics_operands,
         actuation_operands,
         q,
-        qd,
+        v,
         controls,
     )
 
@@ -293,12 +293,12 @@ def execute_actuation(
     return executor(operands, q, controls)
 
 
-def _validate_batch(q: Array, qd: Array, family_name: str) -> None:
+def _validate_batch(q: Array, v: Array, family_name: str) -> None:
     """Validate restrictions shared by the production Warp executors.
 
     Args:
         q: Batched generalized coordinates.
-        qd: Batched generalized velocities.
+        v: Batched generalized velocities.
         family_name: Name included in dtype diagnostics.
 
     Raises:
@@ -311,10 +311,10 @@ def _validate_batch(q: Array, qd: Array, family_name: str) -> None:
 
     if q.shape[0] == 0:
         raise ValueError("The Warp executor requires a non-empty batch.")
-    if q.dtype != jnp.float64 or qd.dtype != jnp.float64:
+    if q.dtype != jnp.float64 or v.dtype != jnp.float64:
         raise TypeError(
             f"The Warp {family_name} dynamics executor requires float64 q "
-            f"and qd; got {q.dtype} and {qd.dtype}."
+            f"and v; got {q.dtype} and {v.dtype}."
         )
 
 
@@ -371,60 +371,60 @@ def _gvs_model_block_dim(model: Any) -> int:
 
 
 @eqx.filter_jit
-def _execute_gvs_batch(model: DynamicsModel, q: Array, qd: Array) -> DynamicsTerms:
+def _execute_gvs_batch(model: DynamicsModel, q: Array, v: Array) -> DynamicsTerms:
     """Build GVS operands and execute one compiled batch-shaped pipeline.
 
     Args:
         model: GVS-compatible dynamics model.
-        q: FP64 coordinates with shape ``(batch_size, num_dofs)``.
-        qd: FP64 velocities with the same shape as ``q``.
+        q: FP64 coordinates with shape ``(batch_size, num_coordinates)``.
+        v: FP64 velocities with shape ``(batch_size, num_velocities)``.
 
     Returns:
-        Batched ``(B, Cqd, G)`` terms.
+        Batched ``(B, Cv, G)`` terms.
     """
 
-    _validate_batch(q, qd, "GVS")
+    _validate_batch(q, v, "GVS")
     block_dim = _gvs_model_block_dim(model)
     operands = (
         GVSFloatingOperands.from_model(model, block_dim=block_dim)
         if model.floating_base
         else GVSOperands.from_model(model, block_dim=block_dim)
     )
-    return execute_dynamics_terms("gvs", operands, q, qd)
+    return execute_dynamics_terms("gvs", operands, q, v)
 
 
 @eqx.filter_jit
-def _execute_pcs_batch(model: DynamicsModel, q: Array, qd: Array) -> DynamicsTerms:
+def _execute_pcs_batch(model: DynamicsModel, q: Array, v: Array) -> DynamicsTerms:
     """Build PCS operands and execute one compiled batch-shaped pipeline.
 
     Args:
         model: PlanarPCS- or PCS-compatible dynamics model.
-        q: FP64 coordinates with shape ``(batch_size, num_dofs)``.
-        qd: FP64 velocities with the same shape as ``q``.
+        q: FP64 coordinates with shape ``(batch_size, num_coordinates)``.
+        v: FP64 velocities with shape ``(batch_size, num_velocities)``.
 
     Returns:
-        Batched ``(B, Cqd, G)`` terms.
+        Batched ``(B, Cv, G)`` terms.
     """
 
-    _validate_batch(q, qd, "PCS")
+    _validate_batch(q, v, "PCS")
     operands = (
         PCSFloatingOperands.from_model(model)
         if model.floating_base
         else PCSOperands.from_model(model)
     )
-    return execute_dynamics_terms("pcs", operands, q, qd)
+    return execute_dynamics_terms("pcs", operands, q, v)
 
 
 @eqx.filter_jit
 def _execute_gvs_dynamics_actuation_batch(
     model: ForwardDynamicsModel,
     q: Array,
-    qd: Array,
+    v: Array,
     controls: Array,
 ) -> DynamicsActuationTerms:
     """Build GVS operands and execute one fused canonical batch."""
 
-    _validate_batch(q, qd, "GVS")
+    _validate_batch(q, v, "GVS")
     _validate_actuation_batch(q, controls, "GVS")
     floating = model.floating_base
     dynamics = (
@@ -441,7 +441,7 @@ def _execute_gvs_dynamics_actuation_batch(
     actuation_model = model._fixed_base_robot_at_pose() if floating else model
     actuation = GVSThreadlikeOperands.from_model(actuation_model)
     return execute_dynamics_and_threadlike_actuation_force(
-        "gvs", dynamics, actuation, q, qd, controls
+        "gvs", dynamics, actuation, q, v, controls
     )
 
 
@@ -449,12 +449,12 @@ def _execute_gvs_dynamics_actuation_batch(
 def _execute_pcs_dynamics_actuation_batch(
     model: ForwardDynamicsModel,
     q: Array,
-    qd: Array,
+    v: Array,
     controls: Array,
 ) -> DynamicsActuationTerms:
     """Build PCS operands and execute one fused canonical batch."""
 
-    _validate_batch(q, qd, "PCS")
+    _validate_batch(q, v, "PCS")
     _validate_actuation_batch(q, controls, "PCS")
     floating = model.floating_base
     dynamics = (
@@ -468,69 +468,69 @@ def _execute_pcs_dynamics_actuation_batch(
         dynamics,
         PCSThreadlikeOperands.from_model(actuation_model),
         q,
-        qd,
+        v,
         controls,
     )
 
 
-def _call_gvs_batch(model: DynamicsModel, q: Array, qd: Array) -> DynamicsTerms:
+def _call_gvs_batch(model: DynamicsModel, q: Array, v: Array) -> DynamicsTerms:
     """Call the replaceable GVS batch boundary.
 
     Args:
         model: GVS-compatible dynamics model.
         q: Batched generalized coordinates.
-        qd: Batched generalized velocities.
+        v: Batched generalized velocities.
 
     Returns:
-        Batched ``(B, Cqd, G)`` terms.
+        Batched ``(B, Cv, G)`` terms.
 
     Notes:
         Keeping this one-line boundary outside the evaluator closure permits
         focused instrumentation without coupling model code to Warp modules.
     """
 
-    return _execute_gvs_batch(model, q, qd)
+    return _execute_gvs_batch(model, q, v)
 
 
-def _call_pcs_batch(model: DynamicsModel, q: Array, qd: Array) -> DynamicsTerms:
+def _call_pcs_batch(model: DynamicsModel, q: Array, v: Array) -> DynamicsTerms:
     """Call the replaceable PCS batch boundary.
 
     Args:
         model: PlanarPCS- or PCS-compatible dynamics model.
         q: Batched generalized coordinates.
-        qd: Batched generalized velocities.
+        v: Batched generalized velocities.
 
     Returns:
-        Batched ``(B, Cqd, G)`` terms.
+        Batched ``(B, Cv, G)`` terms.
 
     Notes:
         Keeping this one-line boundary outside the evaluator closure permits
         focused instrumentation without coupling model code to Warp modules.
     """
 
-    return _execute_pcs_batch(model, q, qd)
+    return _execute_pcs_batch(model, q, v)
 
 
 def _call_gvs_dynamics_actuation_batch(
     model: ForwardDynamicsModel,
     q: Array,
-    qd: Array,
+    v: Array,
     controls: Array,
 ) -> DynamicsActuationTerms:
     """Call the replaceable fused GVS batch boundary."""
 
-    return _execute_gvs_dynamics_actuation_batch(model, q, qd, controls)
+    return _execute_gvs_dynamics_actuation_batch(model, q, v, controls)
 
 
 def _call_pcs_dynamics_actuation_batch(
     model: ForwardDynamicsModel,
     q: Array,
-    qd: Array,
+    v: Array,
     controls: Array,
 ) -> DynamicsActuationTerms:
     """Call the replaceable fused PCS batch boundary."""
 
-    return _execute_pcs_dynamics_actuation_batch(model, q, qd, controls)
+    return _execute_pcs_dynamics_actuation_batch(model, q, v, controls)
 
 
 _GVS_EVALUATOR = make_dynamics_evaluator(_call_gvs_batch, family_name="GVS")

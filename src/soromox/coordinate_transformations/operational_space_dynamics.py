@@ -482,7 +482,7 @@ class OperationalSpaceDynamics(eqx.Module):
 
     @eqx.filter_jit
     def _stacked_jacobian_and_time_derivative_full(
-        self, q: Array, qd: Array
+        self, q: Array, v: Array
     ) -> tuple[Array, Array]:
         """
         Compute the full stacked Jacobian and its time derivative for all points.
@@ -491,7 +491,7 @@ class OperationalSpaceDynamics(eqx.Module):
 
         Args:
             q: Generalized coordinates of shape (num_dofs,).
-            qd: Generalized velocities of shape (num_dofs,).
+            v: Generalized velocities of shape (num_dofs,).
 
         Returns:
             J_full: Stacked Jacobian of shape (n_points * n_velocity_dim, num_dofs).
@@ -500,7 +500,7 @@ class OperationalSpaceDynamics(eqx.Module):
         # Use batched method from the robot
         J_ps, Jd_ps = (
             self.fixed_base_robot.jacobian_and_time_derivative_abscissa_batched(
-                q, qd, self.s_ps
+                q, v, self.s_ps
             )
         )
         # J_ps, Jd_ps have shape (n_points, n_pose_dim, num_dofs)
@@ -850,11 +850,11 @@ class OperationalSpaceDynamics(eqx.Module):
         return poses.flatten()
 
     @eqx.filter_jit
-    def operational_space_velocity(self, q: Array, qd: Array) -> Array:
+    def operational_space_velocity(self, q: Array, v: Array) -> Array:
         """
         Compute the operational space velocity (with task selection applied).
 
-        The velocity is computed as xd = J @ qd where J is the task-selected
+        The velocity is computed as xd = J @ v where J is the task-selected
         Jacobian. The velocity lives in the velocity space which is:
         - 6D per point for 3D robots: [angular_velocity (3), linear_velocity (3)]
         - 3D per point for planar robots: [angular_velocity (1), linear_velocity (2)]
@@ -863,7 +863,7 @@ class OperationalSpaceDynamics(eqx.Module):
 
         Args:
             q: Generalized coordinates of shape (num_dofs,).
-            qd: Generalized velocities of shape (num_dofs,).
+            v: Generalized velocities of shape (num_dofs,).
 
         Returns:
             xd: Operational space velocity of shape (n_operational_space,).
@@ -871,7 +871,7 @@ class OperationalSpaceDynamics(eqx.Module):
                 task selection), regardless of the rotation_representation.
         """
         J = self.jacobian(q)
-        return J @ qd
+        return J @ v
 
     @eqx.filter_jit
     def jacobian(self, q: Array) -> Array:
@@ -879,7 +879,7 @@ class OperationalSpaceDynamics(eqx.Module):
         Compute the operational space Jacobian (with task selection applied).
 
         The Jacobian maps configuration velocities to operational space velocities:
-            xd = J @ qd
+            xd = J @ v
 
         The Jacobian operates in velocity space which is always 6D per point for
         3D robots (3 angular + 3 linear velocity) regardless of rotation_representation.
@@ -897,19 +897,19 @@ class OperationalSpaceDynamics(eqx.Module):
         return J
 
     @eqx.filter_jit
-    def jacobian_and_time_derivative(self, q: Array, qd: Array) -> tuple[Array, Array]:
+    def jacobian_and_time_derivative(self, q: Array, v: Array) -> tuple[Array, Array]:
         """
         Compute the operational space Jacobian and its time derivative.
 
         Args:
             q: Generalized coordinates of shape (num_dofs,).
-            qd: Generalized velocities of shape (num_dofs,).
+            v: Generalized velocities of shape (num_dofs,).
 
         Returns:
             J: Operational space Jacobian of shape (n_operational_space, num_dofs).
             Jd: Time derivative of J, shape (n_operational_space, num_dofs).
         """
-        J_full, Jd_full = self._stacked_jacobian_and_time_derivative_full(q, qd)
+        J_full, Jd_full = self._stacked_jacobian_and_time_derivative_full(q, v)
         # Apply task selection
         J = self.B_task.T @ J_full
         Jd = self.B_task.T @ Jd_full
@@ -1041,10 +1041,10 @@ class OperationalSpaceDynamics(eqx.Module):
         return Lambda
 
     @eqx.filter_jit
-    def mu_x(self, q: Array, qd: Array) -> Array:
+    def mu_x(self, q: Array, v: Array) -> Array:
         """
         Compute the operational space Coriolis/centrifugal matrix mu_x that
-            connects the operational-space Coriolis forces with the configuration-space velocities qd.
+            connects the operational-space Coriolis forces with the configuration-space velocities v.
 
         This Coriolis matrix of shape (n_operational_space, num_dofs) is defined as:
             mu_x = Lambda @ (J @ M^{-1} @ C - Jd)
@@ -1058,28 +1058,28 @@ class OperationalSpaceDynamics(eqx.Module):
 
         Args:
             q: Generalized coordinates of shape (num_dofs,).
-            qd: Generalized velocities of shape (num_dofs,).
+            v: Generalized velocities of shape (num_dofs,).
 
         Returns:
             mu_x: Operational space Coriolis matrix of shape
                 (n_operational_space, num_dofs) that connects the operational-space Coriolis forces with the configuration-space velocities.
         """
-        J, Jd = self.jacobian_and_time_derivative(q, qd)
+        J, Jd = self.jacobian_and_time_derivative(q, v)
         M = self.fixed_base_robot.inertia_matrix(q)
-        C = self.fixed_base_robot.coriolis_matrix(q, qd)
+        C = self.fixed_base_robot.coriolis_matrix(q, v)
         M_inv = jnp.linalg.inv(M)
 
         # Compute Lambda
         Lambda_inv = J @ M_inv @ J.T
         Lambda = jnp.linalg.inv(Lambda_inv)
 
-        # Compute the Coriolis force acting on the operational space with factorized qd
+        # Compute the Coriolis force acting on the operational space with factorized v
         mu_x = Lambda @ (J @ M_inv @ C - Jd)
 
         return mu_x
 
     @eqx.filter_jit
-    def coriolis_matrix(self, q: Array, qd: Array) -> Array:
+    def coriolis_matrix(self, q: Array, v: Array) -> Array:
         """
         Compute the operational space Coriolis/centrifugal matrix mu_xx that
             connects the operational-space Coriolis forces with the operational-space velocities xd.
@@ -1100,14 +1100,14 @@ class OperationalSpaceDynamics(eqx.Module):
 
         Args:
             q: Generalized coordinates of shape (num_dofs,).
-            qd: Generalized velocities of shape (num_dofs,).
+            v: Generalized velocities of shape (num_dofs,).
 
         Returns:
             mu_xx: Operational space Coriolis matrix of shape
                 (n_operational_space, n_operational_space) that connects the operational-space Coriolis forces with the operational-space velocities.
         """
         Jbar = self.dynamically_consistent_pseudoinverse(q)
-        mu_x = self.mu_x(q, qd)
+        mu_x = self.mu_x(q, v)
 
         # mu_xx = mu_x @ Jbar
         mu_xx = mu_x @ Jbar
@@ -1115,24 +1115,24 @@ class OperationalSpaceDynamics(eqx.Module):
         return mu_xx
 
     @eqx.filter_jit
-    def coriolis_force(self, q: Array, qd: Array) -> Array:
+    def coriolis_force(self, q: Array, v: Array) -> Array:
         """
         Compute the operational space Coriolis/centrifugal force.
 
         The operational space Coriolis force is defined as:
-            f_c_x = mu_x @ qd
+            f_c_x = mu_x @ v
 
         where mu_x is the operational space Coriolis matrix that maps
         configuration-space velocity to operational-space force.
 
         Args:
             q: Generalized coordinates of shape (num_dofs,).
-            qd: Generalized velocities of shape (num_dofs,).
+            v: Generalized velocities of shape (num_dofs,).
 
         Returns:
             f_c_x: Operational space Coriolis force of shape (n_operational_space,).
         """
-        return self.mu_x(q, qd) @ qd
+        return self.mu_x(q, v) @ v
 
     @eqx.filter_jit
     def damping_matrix(self, q: Array) -> Array:
@@ -1165,18 +1165,18 @@ class OperationalSpaceDynamics(eqx.Module):
     # =========================================================================
 
     @eqx.filter_jit
-    def damping_force(self, q: Array, qd: Array) -> Array:
+    def damping_force(self, q: Array, v: Array) -> Array:
         """
         Compute the operational space damping force.
 
         The operational space damping force is defined as:
-            f_d_x = D_x @ xd = J_bar^T @ D @ qd
+            f_d_x = D_x @ xd = J_bar^T @ D @ v
 
         where D is the configuration space damping matrix.
 
         Args:
             q: Generalized coordinates of shape (num_dofs,).
-            qd: Generalized velocities of shape (num_dofs,).
+            v: Generalized velocities of shape (num_dofs,).
 
         Returns:
             f_d_x: Operational space damping force of shape (n_operational_space,).
@@ -1184,8 +1184,8 @@ class OperationalSpaceDynamics(eqx.Module):
         J_bar = self.dynamically_consistent_pseudoinverse(q)
         D = self.fixed_base_robot.damping_matrix(q)
 
-        # f_d_x = J_bar^T @ D @ qd
-        f_d_x = J_bar.T @ D @ qd
+        # f_d_x = J_bar^T @ D @ v
+        f_d_x = J_bar.T @ D @ v
 
         return f_d_x
 
@@ -1256,7 +1256,7 @@ class OperationalSpaceDynamics(eqx.Module):
         return self.gravitational_force(q) + self.elastic_force(q)
 
     @eqx.filter_jit
-    def dynamics_terms(self, q: Array, qd: Array) -> tuple[Array, Array, Array]:
+    def dynamics_terms(self, q: Array, v: Array) -> tuple[Array, Array, Array]:
         """
         Return operational-space dynamics terms ``(Lambda, Cxd, G_x)``.
 
@@ -1267,7 +1267,7 @@ class OperationalSpaceDynamics(eqx.Module):
 
         Args:
             q: Generalized coordinates of shape (num_dofs,).
-            qd: Generalized velocities of shape (num_dofs,).
+            v: Generalized velocities of shape (num_dofs,).
 
         Returns:
             Lambda: Operational space inertia matrix of shape
@@ -1277,20 +1277,20 @@ class OperationalSpaceDynamics(eqx.Module):
             G_x: Operational space gravitational force of shape
                 (n_operational_space,).
         """
-        J, Jd = self.jacobian_and_time_derivative(q, qd)
-        M, Cqd, G = self.fixed_base_robot.dynamics_terms(q, qd)
+        J, Jd = self.jacobian_and_time_derivative(q, v)
+        M, Cv, G = self.fixed_base_robot.dynamics_terms(q, v)
 
         # Solve once for all M^{-1}-weighted quantities needed below. This
         # preserves the existing operational-space definitions while avoiding
         # separate inertia, Coriolis-force, and gravity call graphs.
-        solve_rhs = jnp.concatenate([J.T, Cqd[:, None]], axis=1)
+        solve_rhs = jnp.concatenate([J.T, Cv[:, None]], axis=1)
         solved = jnp.linalg.solve(M, solve_rhs)
         M_inv_J_T = solved[:, : J.shape[0]]
-        M_inv_Cqd = solved[:, J.shape[0]]
+        M_inv_Cv = solved[:, J.shape[0]]
 
         Lambda_inv = J @ M_inv_J_T
         Lambda = jnp.linalg.inv(Lambda_inv)
         J_bar = M_inv_J_T @ Lambda
-        Cxd = Lambda @ (J @ M_inv_Cqd - Jd @ qd)
+        Cxd = Lambda @ (J @ M_inv_Cv - Jd @ v)
         G_x = J_bar.T @ G
         return Lambda, Cxd, G_x

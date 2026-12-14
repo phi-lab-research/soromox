@@ -24,11 +24,11 @@ offset \(y_{\mathrm{a},0}\) makes the coordinate value explicit at the reference
 configuration. The corresponding velocity, generalized force, and power are
 
 \[
-\dot y_\mathrm{a}=R\dot q,
+\dot y_\mathrm{a}=Rv,
 \qquad
 \tau=Ae,
 \qquad
-\dot q^\mathsf{T}\tau=\dot y_\mathrm{a}^\mathsf{T}e.
+v^\mathsf{T}\tau=\dot y_\mathrm{a}^\mathsf{T}e.
 \]
 
 The generic affine transmission places no tendon-specific constraints on
@@ -153,19 +153,19 @@ contributions are composed with them in elastic force, damping, and energy;
 The common calls are
 
 ```python
-yad = robot.actuator_velocities(q, qd)
-effort = robot.actuator_efforts(q, u, qd=qd)
-tau = robot.actuation_force(q, u, qd=qd)
+yad = robot.actuator_velocities(q, v)
+effort = robot.actuator_efforts(q, u, v=v)
+tau = robot.actuation_force(q, u, v=v)
 ```
 
-The `qd` argument is optional for effort and generalized-force evaluation. If
+The `v` argument is optional for effort and generalized-force evaluation. If
 it is omitted, zero generalized velocity is used. This is exactly equivalent
 for `DirectEffort`, which returns the control without using coordinate or
-velocity. Velocity-dependent effort models require the actual `qd`; forward
+velocity. Velocity-dependent effort models require the actual `v`; forward
 dynamics supplies it automatically.
 
 Passive damping remains separate and contributes through
-`passive_damping_matrix(q) @ qd`.
+`passive_damping_matrix(q) @ v`.
 
 ## Parameter updates
 
@@ -205,7 +205,7 @@ impedance = CoordinateImpedance(
 )
 ```
 
-Its resisting effort is `K @ (q_selected - q_rest) + D @ qd_selected`.
+Its resisting effort is `K @ (q_selected - q_rest) + D @ v_selected`.
 Indices exclude floating-base coordinates. Matrix units follow the selected
 coordinates. Use `LinkSpec(material=...)` for physical rod elasticity and
 `ThreadlikeImpedance` for passive tendons whose extension follows routed path

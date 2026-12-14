@@ -37,7 +37,7 @@ def test_benchmark_registry_builds_current_system_api(system_name: str) -> None:
     system = build_system_with_gauss_points(config, size=1, gauss_points=None)
     context = config.build_context(system)
 
-    assert context["q"].shape == context["qd"].shape
+    assert context["q"].shape == context["v"].shape
     assert context["u"].shape == (system.num_actuators,)
     assert context["tau_ext"].shape == context["q"].shape
     assert context["y"].shape == (2 * context["q"].shape[0],)

@@ -24,18 +24,18 @@ class FeedforwardCompensationTracker(PIDController):
     velocity, and desired acceleration.
 
     The control law is:
-        tau_model = B(q_des) @ qdd_des + C(q_des, qd_des) @ qd_des + G(q_des) + tau_el(q_des) + D(q_des) @ qd_des
+        tau_model = B(q_des) @ a_des + C(q_des, v_des) @ v_des + G(q_des) + tau_el(q_des) + D(q_des) @ v_des
         u_model = inv(A(q)) @ tau_model  (or pinv if A is not square)
         u_control = u_model + u_feedback
 
     where:
         - B(q_des) is the inertia matrix at the desired configuration
-        - C(q_des, qd_des) is the Coriolis matrix at the desired configuration and velocity
+        - C(q_des, v_des) is the Coriolis matrix at the desired configuration and velocity
         - G(q_des) is the gravitational force at the desired configuration
         - tau_el(q_des) is the elastic force at the desired configuration
         - D(q_des) is the damping matrix at the desired configuration
-        - qd_des is the desired velocity
-        - qdd_des is the desired acceleration
+        - v_des is the desired velocity
+        - a_des is the desired acceleration
         - A(q) is the state-dependent actuation matrix of the robot
         - inv(A(q)) is the inverse of A(q) if square, otherwise the pseudo-inverse
         - u_feedback is the PID feedback term from the parent class
@@ -78,7 +78,7 @@ class FeedforwardCompensationTracker(PIDController):
         Args:
             robot: The soft robot system to be controlled.
                 Must have `actuation_matrix(q)` and
-                `inverse_dynamics(q, qd, qdd)` methods.
+                `inverse_dynamics(q, v, a)` methods.
             reference_trajectory: The desired trajectory to track.
                 Must provide x_des_fn (desired configuration), xd_des_fn
                 (desired velocity), and xdd_des_fn (desired acceleration)
@@ -119,7 +119,7 @@ class FeedforwardCompensationTracker(PIDController):
         Args:
             system_state: The current state of the system, containing:
                 - t: Current simulation time
-                - y: Robot state vector [q, qd] (configuration and velocity)
+                - y: Robot state vector [q, v] (configuration and velocity)
 
         Returns:
             u_model: The model-based control input, shape (num_actuators,).
@@ -136,10 +136,10 @@ class FeedforwardCompensationTracker(PIDController):
         assert self.reference_trajectory.xd_des_fn is not None
         assert self.reference_trajectory.xdd_des_fn is not None
         q_des = self.reference_trajectory.x_des_fn(t)
-        qd_des = self.reference_trajectory.xd_des_fn(t)
-        qdd_des = self.reference_trajectory.xdd_des_fn(t)
+        v_des = self.reference_trajectory.xd_des_fn(t)
+        a_des = self.reference_trajectory.xdd_des_fn(t)
 
-        tau_model = robot.inverse_dynamics(q_des, qd_des, qdd_des)
+        tau_model = robot.inverse_dynamics(q_des, v_des, a_des)
 
         # Get the actuation matrix at current configuration
         A = robot.actuation_matrix(q)

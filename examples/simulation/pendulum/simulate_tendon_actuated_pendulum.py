@@ -214,11 +214,11 @@ if __name__ == "__main__":
     )
 
     # initialize velocities and actuation
-    qd0 = jnp.zeros_like(q0)  # initial velocities for simulation
+    v0 = jnp.zeros_like(q0)  # initial velocities for simulation
     u = jnp.array([0.0])  # torques (actuation)
 
     # call the forward dynamics
-    yd = robot.forward_dynamics(t0, jnp.concatenate([q0, qd0]), (u,))
+    yd = robot.forward_dynamics(t0, robot.pack_state(q0, v0), (u,))
     print("yd0:\n", yd)
 
     # check tendons' contributions
@@ -232,7 +232,7 @@ if __name__ == "__main__":
     print("passive coordinates at q0 =", passive_tendons.coordinates(robot, q0))
 
     # Integrate using the model's built-in solver
-    initial_state = SystemState(t=t0, y=jnp.concatenate([q0, qd0]))
+    initial_state = SystemState(t=t0, y=robot.pack_state(q0, v0))
     trajectory = robot.rollout_to(
         initial_state=initial_state,
         u=u,
@@ -241,16 +241,16 @@ if __name__ == "__main__":
         save_dt=save_dt,
     )
     ts = trajectory.t
-    qs, qds = jnp.split(trajectory.y, 2, axis=1)
+    q_ts, v_ts, _ = robot.split_state(trajectory.y)
     video_ts = ts
-    print("Final configuration:\n", qs[-1])
+    print("Final configuration:\n", q_ts[-1])
 
     # =====================================================
     # Energy computation upon time
     # =====================================================
-    U_ts_out = jax.vmap(jax.jit(partial(robot.potential_energy)))(qs)
-    T_ts_out = jax.vmap(jax.jit(partial(robot.kinetic_energy)))(qs, qds)
-    E_ts_out = jax.vmap(jax.jit(partial(robot.total_energy)))(qs, qds)
+    U_ts_out = jax.vmap(jax.jit(partial(robot.potential_energy)))(q_ts)
+    T_ts_out = jax.vmap(jax.jit(partial(robot.kinetic_energy)))(q_ts, v_ts)
+    E_ts_out = jax.vmap(jax.jit(partial(robot.total_energy)))(q_ts, v_ts)
 
     plt.figure()
     plt.plot(ts, U_ts_out, label="Potential Energy")
@@ -280,7 +280,7 @@ if __name__ == "__main__":
     for time_idx, _t in enumerate(video_ts):
         img = draw_robot(
             robot,
-            qs[time_idx],
+            q_ts[time_idx],
             video_width,
             video_height,
         )

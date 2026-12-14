@@ -188,10 +188,10 @@ generalized force use the shared actuation interface:
 
 ```python
 volumes = robot.actuator_coordinates(q)
-volume_rates = robot.actuator_velocities(q, qd)
-pressure_efforts = robot.actuator_efforts(q, pressures, qd=qd)
+volume_rates = robot.actuator_velocities(q, v)
+pressure_efforts = robot.actuator_efforts(q, pressures, v=v)
 A = robot.actuation_matrix(q)
-tau = robot.actuation_force(q, pressures, qd=qd)
+tau = robot.actuation_force(q, pressures, v=v)
 ```
 
 For the current `DirectEffort` model, `pressure_efforts == pressures`. The

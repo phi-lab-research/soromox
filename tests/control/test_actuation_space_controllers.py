@@ -35,8 +35,8 @@ class FakeActuationSpaceDynamics:
             ]
         )
 
-    def dynamics_terms(self, q, qd):
-        del q, qd
+    def dynamics_terms(self, q, v):
+        del q, v
         self.dynamics_terms_calls += 1
         return (
             jnp.diag(jnp.array([2.0, 3.0, 4.0])),
@@ -77,9 +77,9 @@ def test_actuation_space_pid_uses_actuated_coordinates_and_updates_gains(
 
     tau, control_state_dot = controller.error_based_feedback_term(state)
 
-    q, qd = jnp.split(state.y, 2)
+    q, v = jnp.split(state.y, 2)
     y_act = controller.actuation_space_dynamics.actuated_unactuated_coordinates(q)
-    yd_act = controller.actuation_space_dynamics.jacobian(q) @ qd
+    yd_act = controller.actuation_space_dynamics.jacobian(q) @ v
     e_a = reference.x_des_fn(state.t)[:2] - y_act[:2]
     ed_a = reference.xd_des_fn(state.t)[:2] - yd_act[:2]
     expected_tau, expected_integral_dot = pid(e_a, ed_a, control_state.integral_error)

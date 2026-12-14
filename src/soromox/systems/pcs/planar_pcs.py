@@ -1751,11 +1751,11 @@ class PlanarPCS(SoftRobot):
         return chi_target, J, Js
 
     def _jacobian_and_time_derivative_bodyframe_with_pose(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array, Array]:
         """Compute pose, body-frame Jacobian, and time derivative together."""
         xi = self.strain(q).reshape(self.num_segments, 3)
-        xid = (self.B_xi @ qd).reshape(self.num_segments, 3)
+        xid = (self.B_xi @ v).reshape(self.num_segments, 3)
         segment_idx, s_local = self.classify_segment(s)
 
         zeros = jnp.zeros((self.num_segments, 3, 3), dtype=xi.dtype)
@@ -2228,20 +2228,20 @@ class PlanarPCS(SoftRobot):
         return vmap(rotate_pair)(chi_tips, J_local_tips)
 
     @eqx.filter_jit
-    def _J_Jd_local_tips(self, q: Array, qd: Array) -> tuple[Array, Array]:
+    def _J_Jd_local_tips(self, q: Array, v: Array) -> tuple[Array, Array]:
         """
         Compute the body-frame Jacobian and its time derivative at the tips of all segments.
 
         Args:
             q (Array): generalized coordinates of shape (num_active_strains,).
-            qd (Array): time-derivative of the generalized coordinates of shape (num_active_strains,).
+            v (Array): generalized velocities of shape (num_active_strains,).
 
         Returns:
             Tuple[Array, Array]: Jacobian and Jacobian time derivative at each segment tip,
                 both of shape (num_segments, 3, num_strains).
         """
         xi = self.strain(q).reshape(self.num_segments, 3)
-        xid = (self.B_xi @ qd).reshape(self.num_segments, 3)
+        xid = (self.B_xi @ v).reshape(self.num_segments, 3)
 
         zeros = jnp.zeros((self.num_segments, 3, 3), dtype=xi.dtype)
 
@@ -2280,14 +2280,14 @@ class PlanarPCS(SoftRobot):
 
     @eqx.filter_jit
     def _J_Jd_local_abscissa_batched(
-        self, q: Array, qd: Array, s_ps: Array
+        self, q: Array, v: Array, s_ps: Array
     ) -> tuple[Array, Array]:
         """
         Compute the body-frame Jacobian and its time derivative at a batch of arc-length positions.
 
         Args:
             q (Array): generalized coordinates of shape (num_active_strains,).
-            qd (Array): time-derivative of the generalized coordinates of shape (num_active_strains,).
+            v (Array): generalized velocities of shape (num_active_strains,).
             s_ps (Array): arc-length positions in [0, L] of shape (N,).
 
         Returns:
@@ -2295,11 +2295,11 @@ class PlanarPCS(SoftRobot):
                 both of shape (N, 3, num_strains).
         """
         xi = self.strain(q).reshape(self.num_segments, 3)
-        xid = (self.B_xi @ qd).reshape(self.num_segments, 3)
+        xid = (self.B_xi @ v).reshape(self.num_segments, 3)
 
         segment_indices, s_local_ps = vmap(self.classify_segment)(s_ps)
 
-        J_tips, Jd_tips = self._J_Jd_local_tips(q, qd)
+        J_tips, Jd_tips = self._J_Jd_local_tips(q, v)
         zeros_like_tip = jnp.zeros_like(J_tips[:1])
 
         J_bases = jnp.concatenate([zeros_like_tip, J_tips[:-1]], axis=0)
@@ -2350,14 +2350,14 @@ class PlanarPCS(SoftRobot):
 
     @eqx.filter_jit
     def jacobian_and_time_derivative_bodyframe(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array]:
         """
         Compute the Jacobian and its time-derivative for the forward kinematics at a point s along the robot in the body frame.
 
         Args:
             q (Array): generalized coordinates of shape (num_active_strains,).
-            qd (Array): time-derivative of the generalized coordinates of shape (num_active_strains,).
+            v (Array): generalized velocities of shape (num_active_strains,).
             s (Array): point coordinate along the robot in the interval [0, L].
 
         Returns:
@@ -2365,7 +2365,7 @@ class PlanarPCS(SoftRobot):
             Jd_local (Array): Time-derivative of the Jacobian at point s in the body frame, shape (3, num_active_strains)
         """
         xi = self.strain(q).reshape(self.num_segments, 3)
-        xid = (self.B_xi @ qd).reshape(self.num_segments, 3)
+        xid = (self.B_xi @ v).reshape(self.num_segments, 3)
 
         segment_idx, s_local = self.classify_segment(s)
 
@@ -2456,14 +2456,14 @@ class PlanarPCS(SoftRobot):
 
     @eqx.filter_jit
     def jacobian_and_time_derivative_bodyframe_abscissa_batched(
-        self, q: Array, qd: Array, s_ps: Array
+        self, q: Array, v: Array, s_ps: Array
     ) -> tuple[Array, Array]:
         """
         Compute the Jacobian and its time-derivative for the forward kinematics at a batch of points s_ps along the robot in the body frame.
 
         Args:
             q (Array): generalized coordinates of shape (num_active_strains,).
-            qd (Array): time-derivative of the generalized coordinates of shape (num_active_strains,).
+            v (Array): generalized velocities of shape (num_active_strains,).
             s_ps (Array): point coordinates along the robot in the interval [0, L] of shape (N,).
 
         Returns:
@@ -2471,7 +2471,7 @@ class PlanarPCS(SoftRobot):
             Jd_local_ps (Array): Time-derivative of the Jacobians, shape (N, 3, num_active_strains)
         """
         J_local_ps_full, Jd_local_ps_full = self._J_Jd_local_abscissa_batched(
-            q, qd, s_ps
+            q, v, s_ps
         )
 
         J_local_ps = jnp.einsum("ijk, kl->ijl", J_local_ps_full, self.B_xi)
@@ -2481,25 +2481,25 @@ class PlanarPCS(SoftRobot):
 
     @eqx.filter_jit
     def jacobian_and_time_derivative_inertialframe(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array]:
         """
         Compute the Jacobian and its time-derivative for the forward kinematics at a point s along the robot in the inertial frame.
 
         Args:
             q (Array): generalized coordinates of shape (num_active_strains,).
-            qd (Array): time-derivative of the generalized coordinates of shape (num_active_strains,).
+            v (Array): generalized velocities of shape (num_active_strains,).
             s (Array): point coordinate along the robot in the interval [0, L].
 
         Returns:
             J_global (Array): Jacobian of the forward kinematics at point s in the inertial frame, shape (3, num_active_strains)
             Jd_global (Array): Time-derivative of the Jacobian at point s in the inertial frame, shape (3, num_active_strains)
         """
-        J_local, Jd_local = self.jacobian_and_time_derivative_bodyframe(q, qd, s)
+        J_local, Jd_local = self.jacobian_and_time_derivative_bodyframe(q, v, s)
         chi = self._forward_kinematics(q, s)
         Ad_g = self._rotation_adjoint_from_pose(chi)
 
-        eta_body = J_local @ qd
+        eta_body = J_local @ v
         zero_twist = jnp.zeros((), dtype=eta_body.dtype)
         eta_rot = jnp.stack([eta_body[0], zero_twist, zero_twist])
         Ad_g_dot = Ad_g @ se2.small_adjoint(eta_rot)
@@ -2512,14 +2512,14 @@ class PlanarPCS(SoftRobot):
         return J_global, Jd_global
 
     def jacobian_and_time_derivative_inertialframe_abscissa_batched(
-        self, q: Array, qd: Array, s_ps: Array
+        self, q: Array, v: Array, s_ps: Array
     ) -> tuple[Array, Array]:
         """
         Compute the Jacobian and its time-derivative for the forward kinematics at a batch of points s_ps along the robot in the inertial frame.
 
         Args:
             q (Array): generalized coordinates of shape (num_active_strains,).
-            qd (Array): time-derivative of the generalized coordinates of shape (num_active_strains,).
+            v (Array): generalized velocities of shape (num_active_strains,).
             s_ps (Array): point coordinates along the robot in the interval [0, L] of shape (N,).
 
         Returns:
@@ -2527,7 +2527,7 @@ class PlanarPCS(SoftRobot):
             Jd_global_ps (Array): Time-derivative of the Jacobians, shape (N, 3, num_active_strains)
         """
         J_local_ps, Jd_local_ps = (
-            self.jacobian_and_time_derivative_bodyframe_abscissa_batched(q, qd, s_ps)
+            self.jacobian_and_time_derivative_bodyframe_abscissa_batched(q, v, s_ps)
         )
 
         chi_ps = self._forward_kinematics_abscissa_batched(q, s_ps)
@@ -2540,7 +2540,7 @@ class PlanarPCS(SoftRobot):
         g_rot_ps = vmap(lift_theta)(thetas)
         Ad_g_ps = vmap(se2.adjoint)(g_rot_ps)
 
-        eta_body_ps = jnp.einsum("ijk, k->ij", J_local_ps, qd)
+        eta_body_ps = jnp.einsum("ijk, k->ij", J_local_ps, v)
         zeros = jnp.zeros_like(eta_body_ps[:, :1])
         eta_rot_ps = jnp.concatenate([eta_body_ps[:, :1], zeros, zeros], axis=1)
         Ad_g_dot_ps = jnp.einsum(
@@ -2601,37 +2601,35 @@ class PlanarPCS(SoftRobot):
 
     @eqx.filter_jit
     def _jacobian_and_time_derivative(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array]:
         """Protected SoftRobot hook for the inertial-frame Jacobian time derivative."""
-        return self.jacobian_and_time_derivative_inertialframe(q, qd, s)
+        return self.jacobian_and_time_derivative_inertialframe(q, v, s)
 
     @eqx.filter_jit
     def jacobian_and_time_derivative_abscissa_batched(
-        self, q: Array, qd: Array, s_ps: Array
+        self, q: Array, v: Array, s_ps: Array
     ) -> tuple[Array, Array]:
         """Compute batched inertial Jacobians and their time derivatives.
 
         Args:
-            q: Active generalized strains with shape
-                ``(num_active_strains,)``.
-            qd: Active generalized strain rates with shape
-                ``(num_active_strains,)``.
+            q: Configuration, shape ``(num_coordinates,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
             s_ps: Backbone coordinates with shape ``(num_points,)``.
 
         Returns:
             A tuple ``(J, J_dot)`` whose arrays both have shape
-            ``(num_points, 3, num_active_strains)``.
+            ``(num_points, 3, num_velocities)``.
         """
         if self.floating_base:
-            qdot = self.configuration_derivative(q, qd)
+            qdot = self.configuration_derivative(q, v)
             return jvp(
                 lambda q_value: self.jacobian_abscissa_batched(q_value, s_ps),
                 (q,),
                 (qdot,),
             )
         return self.jacobian_and_time_derivative_inertialframe_abscissa_batched(
-            q, qd, s_ps
+            q, v, s_ps
         )
 
     # ==========================================
@@ -2767,13 +2765,13 @@ class PlanarPCS(SoftRobot):
         )[0]
 
     @eqx.filter_jit
-    def _coriolis_full_matrix(self, q: Array, qd: Array) -> Array:
+    def _coriolis_full_matrix(self, q: Array, v: Array) -> Array:
         """
         Compute the full Coriolis matrix of the robot.
 
         Args:
             q (Array): generalized coordinates of shape (num_active_strains,).
-            qd (Array): time-derivative of the generalized coordinates of shape (num_active_strains,).
+            v (Array): generalized velocities of shape (num_active_strains,).
 
         Returns:
             C_full (Array): Full Coriolis matrix of shape (num_strains, num_strains).
@@ -2787,7 +2785,7 @@ class PlanarPCS(SoftRobot):
             self.L_cum[1:],
         )
 
-        J_ps, Jd_ps = self._J_Jd_local_abscissa_batched(q, qd, Xs_scaled.flatten())
+        J_ps, Jd_ps = self._J_Jd_local_abscissa_batched(q, v, Xs_scaled.flatten())
         J_ps = J_ps.reshape(
             self.num_segments, self.num_integration_points, *J_ps.shape[1:]
         )
@@ -2805,7 +2803,7 @@ class PlanarPCS(SoftRobot):
 
                 return Ws_ij * (
                     J_ij.T
-                    @ (M_i @ Jd_ij + se2.coadjoint(J_ij @ self.B_xi @ qd) @ M_i @ J_ij)
+                    @ (M_i @ Jd_ij + se2.coadjoint(J_ij @ self.B_xi @ v) @ M_i @ J_ij)
                 )
 
             C_blocks_i = vmap(C_ij)(jnp.arange(1, self.num_integration_points - 1))
@@ -2825,35 +2823,35 @@ class PlanarPCS(SoftRobot):
         return self._assemble_dynamics_terms(q, v)
 
     @eqx.filter_jit
-    def coriolis_matrix(self, q: Array, qd: Array) -> Array:
+    def coriolis_matrix(self, q: Array, v: Array) -> Array:
         """
         Compute the Coriolis matrix of the robot.
 
         Args:
-            q (Array): generalized coordinates of shape (num_active_strains,).
-            qd (Array): time-derivative of the generalized coordinates of shape (num_active_strains,).
+            q: Configuration, shape ``(num_coordinates,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
-            C (Array): Coriolis matrix of shape (num_active_strains, num_active_strains).
+            Coriolis matrix, shape ``(num_velocities, num_velocities)``.
         """
         if self._has_custom_inertia and not self.floating_base:
             _, _, jacobians, derivatives = self._integration_kinematics(
-                q, qd, include_tip=True
+                q, v, include_tip=True
             )
             matrices = self.weighted_inertias.reshape(
                 (*self.weighted_inertias.shape[:2], 3, 3)
             )
 
             def contribution(J, Jd, M):
-                return J.T @ (M @ Jd + se2.coadjoint(J @ qd) @ M @ J)
+                return J.T @ (M @ Jd + se2.coadjoint(J @ v) @ M @ J)
 
             return jnp.sum(
                 vmap(vmap(contribution))(jacobians, derivatives, matrices), axis=(0, 1)
             )
 
         if self.floating_base:
-            return self._floating_coriolis_matrix(q, qd)
-        C_full = self._coriolis_full_matrix(q, qd)
+            return self._floating_coriolis_matrix(q, v)
+        C_full = self._coriolis_full_matrix(q, v)
 
         C = self.B_xi.T @ C_full @ self.B_xi
 
@@ -3071,7 +3069,7 @@ class PlanarPCS(SoftRobot):
         self,
         q: Array,
         u: Array,
-        qd: Array | None = None,
+        v: Array | None = None,
         *,
         backend: ExecutionBackend | None = None,
     ) -> Array:
@@ -3079,18 +3077,18 @@ class PlanarPCS(SoftRobot):
 
         if self.floating_base:
             _, q_internal = self.split_configuration(q)
-            qd_internal = None
-            if qd is not None:
-                _, qd_internal = self.split_velocity(qd)
+            v_internal = None
+            if v is not None:
+                _, v_internal = self.split_velocity(v)
             internal = self._fixed_base_robot_at_pose().actuation_force(
-                q_internal, u, qd_internal, backend=backend
+                q_internal, u, v_internal, backend=backend
             )
             return jnp.pad(internal, (self.num_base_velocities, 0))
         return dispatch_actuation_force(
             self,
             q,
             u,
-            qd,
+            v,
             backend=backend,
             capabilities=PLANAR_PCS_ACTUATION,
         )
@@ -3382,7 +3380,7 @@ class PlanarPCS(SoftRobot):
             J_l: Path-length Jacobian with shape
                 ``(routing.num_paths, self.num_internal_dofs)``. It maps
                 generalized velocity to unscaled path-length rates as
-                ``path_velocity = J_l @ qd``.
+                ``path_velocity = J_l @ v``.
         """
         return self._threadlike_actuation_matrix(q, routing).T
 
@@ -3525,7 +3523,7 @@ class PlanarPCS(SoftRobot):
         xi: Array,
         xid: Array,
         B_xi_segments: Array,
-        qd: Array,
+        v: Array,
         convective_only_jd: bool = False,
         jacobian_initial: Array | None = None,
         jacobian_dot_velocity_initial: Array | None = None,
@@ -3535,7 +3533,7 @@ class PlanarPCS(SoftRobot):
 
         The recurrence remains in each segment's body frame. It can propagate
         either the complete Jacobian time derivative or only its contraction
-        with ``qd``. The returned inverse adjoints let dynamics-only callers
+        with ``v``. The returned inverse adjoints let dynamics-only callers
         propagate local quantities without constructing absolute poses.
 
         Args:
@@ -3543,14 +3541,14 @@ class PlanarPCS(SoftRobot):
             xid: Segment strain rates with shape ``(self.num_segments, 3)``.
             B_xi_segments: Active strain bases with shape
                 ``(self.num_segments, 3, self.num_internal_dofs)``.
-            qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
-            convective_only_jd: If true, propagate ``Jd @ qd`` instead of the
+            v: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
+            convective_only_jd: If true, propagate ``Jd @ v`` instead of the
                 complete Jacobian time derivative.
             jacobian_initial: Initial body Jacobian supplied by the proximal chain.
             jacobian_dot_velocity_initial: Initial contracted body-Jacobian rate from the proximal chain.
 
         Returns:
-            Tuple ``(J_tips, Jd_or_Jd_qd_tips, Ad_inv_tips)``. ``J_tips`` has
+            Tuple ``(J_tips, Jdot_or_Jdot_v_tips, Ad_inv_tips)``. ``J_tips`` has
             shape ``(self.num_segments, 3, self.num_internal_dofs)``. The second array
             has the same shape when ``convective_only_jd`` is false and shape
             ``(self.num_segments, 3)`` otherwise. ``Ad_inv_tips`` contains the
@@ -3569,18 +3567,18 @@ class PlanarPCS(SoftRobot):
             else jacobian_initial
         )
         if convective_only_jd:
-            Jd_or_Jd_qd_zeros = (
+            Jdot_or_Jdot_v_zeros = (
                 jnp.zeros((3,), dtype=xi.dtype)
                 if jacobian_dot_velocity_initial is None
                 else jacobian_dot_velocity_initial
             )
         else:
-            Jd_or_Jd_qd_zeros = zeros
+            Jdot_or_Jdot_v_zeros = zeros
 
         def scan_body(
             carry: tuple[Array, Array], i: Array
         ) -> tuple[tuple[Array, Array], tuple[Array, Array]]:
-            J_prev, Jd_or_Jd_qd_prev = carry
+            J_prev, Jdot_or_Jdot_v_prev = carry
 
             xid_i = lax.dynamic_index_in_dim(xid, i, axis=0, keepdims=False)
             B_xi_i = lax.dynamic_index_in_dim(B_xi_segments, i, axis=0, keepdims=False)
@@ -3598,28 +3596,30 @@ class PlanarPCS(SoftRobot):
             if convective_only_jd:
                 # The omitted local term Ad_inv_dot @ (T_i @ xid_i) equals
                 # -ad_eta @ eta and is therefore exactly zero.
-                Jd_qd_next = (
-                    Ad_inv_i @ Jd_or_Jd_qd_prev
-                    + Ad_inv_dot @ (J_prev @ qd)
+                Jdot_v_next = (
+                    Ad_inv_i @ Jdot_or_Jdot_v_prev
+                    + Ad_inv_dot @ (J_prev @ v)
                     + Ad_inv_i @ (Td_i @ xid_i)
                 )
-                Jd_or_Jd_qd_next = Jd_qd_next
+                Jdot_or_Jdot_v_next = Jdot_v_next
             else:
                 Jd_segment = (Ad_inv_dot @ T_i + Ad_inv_i @ Td_i) @ B_xi_i
-                Jd_next = Ad_inv_i @ Jd_or_Jd_qd_prev + Ad_inv_dot @ J_prev + Jd_segment
-                Jd_or_Jd_qd_next = Jd_next
+                Jd_next = (
+                    Ad_inv_i @ Jdot_or_Jdot_v_prev + Ad_inv_dot @ J_prev + Jd_segment
+                )
+                Jdot_or_Jdot_v_next = Jd_next
 
-            return (J_next, Jd_or_Jd_qd_next), (J_next, Jd_or_Jd_qd_next)
+            return (J_next, Jdot_or_Jdot_v_next), (J_next, Jdot_or_Jdot_v_next)
 
         indices = jnp.arange(self.num_segments, dtype=jnp.int32)
-        (_, _), (J_tips, Jd_or_Jd_qd_tips) = lax.scan(
-            scan_body, (zeros, Jd_or_Jd_qd_zeros), indices
+        (_, _), (J_tips, Jdot_or_Jdot_v_tips) = lax.scan(
+            scan_body, (zeros, Jdot_or_Jdot_v_zeros), indices
         )
 
-        return J_tips, Jd_or_Jd_qd_tips, Ad_inv_tips
+        return J_tips, Jdot_or_Jdot_v_tips, Ad_inv_tips
 
     @eqx.filter_jit
-    def integration_kinematics(self, q: Array, qd: Array) -> tuple[Array, Array, Array]:
+    def integration_kinematics(self, q: Array, v: Array) -> tuple[Array, Array, Array]:
         """
         Return integration-point kinematics in active generalized coordinates.
 
@@ -3630,7 +3630,7 @@ class PlanarPCS(SoftRobot):
 
         Args:
             q: Active generalized coordinates, shape ``(self.num_internal_dofs,)``.
-            qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
+            v: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
 
         Returns:
             Tuple ``(g_ps, J_ps, Jd_ps)``. ``g_ps`` contains SE(2) poses with
@@ -3641,14 +3641,14 @@ class PlanarPCS(SoftRobot):
             ``Jd_ps`` contains their time derivatives with the same shape as
             ``J_ps``.
         """
-        _, g_ps, J_ps, Jd_ps = self._integration_kinematics(q, qd)
+        _, g_ps, J_ps, Jd_ps = self._integration_kinematics(q, v)
         return g_ps, J_ps, Jd_ps
 
     @eqx.filter_jit
     def _integration_kinematics(
         self,
         q: Array,
-        qd: Array,
+        v: Array,
         convective_only_jd: bool = False,
         *,
         include_tip: bool = False,
@@ -3658,14 +3658,14 @@ class PlanarPCS(SoftRobot):
 
         Args:
             q: Active generalized coordinates, shape ``(self.num_internal_dofs,)``.
-            qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
-            convective_only_jd: If true, return ``Jd @ qd`` directly instead
+            v: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
+            convective_only_jd: If true, return ``Jd @ v`` directly instead
                 of materializing the complete Jacobian time derivative.
             include_tip: Whether to retain endpoint samples for attached tip inertias.
 
         When ``convective_only_jd`` is true, the fourth returned array has
         shape ``(num_segments, num_gauss_points, 3)`` and contains the exact
-        contraction ``Jd @ qd`` required by forward dynamics. Otherwise it
+        contraction ``Jd @ v`` required by forward dynamics. Otherwise it
         contains the full Jacobian derivatives with the same shape as ``J``.
         Returns:
             Quadrature weights, poses, active Jacobians, and Jacobian time derivatives
@@ -3674,17 +3674,17 @@ class PlanarPCS(SoftRobot):
         if self.floating_base:
             q = self.normalize_configuration(q)
             _, q_internal = self.split_configuration(q)
-            base_velocity, qd_internal = self.split_velocity(qd)
+            base_velocity, v_internal = self.split_velocity(v)
             assert base_velocity is not None
             g0 = self.base_transform_from_configuration(q)
-            jacobian_base, jacobian_dot_qd_initial, _, _ = (
-                self._floating_base_body_kinematics(q, qd)
+            jacobian_base, jacobian_dot_v_initial, _, _ = (
+                self._floating_base_body_kinematics(q, v)
             )
             jacobian_initial = jnp.pad(
                 jacobian_base, ((0, 0), (0, self.num_internal_dofs))
             )
             if convective_only_jd:
-                jacobian_derivative_initial = jacobian_dot_qd_initial
+                jacobian_derivative_initial = jacobian_dot_v_initial
             else:
                 rotation_transpose = g0[:2, :2].T
                 rotation_generator = jnp.array([[0.0, -1.0], [1.0, 0.0]], dtype=q.dtype)
@@ -3696,10 +3696,10 @@ class PlanarPCS(SoftRobot):
                     jacobian_derivative_base,
                     ((0, 0), (0, self.num_internal_dofs)),
                 )
-            velocity_coordinates = qd
+            velocity_coordinates = v
         else:
             q_internal = q
-            qd_internal = qd
+            v_internal = v
             g0 = poses.planar_pose_to_transform(
                 jnp.asarray(self._kinematic_base_pose, dtype=q.dtype)
             )
@@ -3709,10 +3709,10 @@ class PlanarPCS(SoftRobot):
                 if convective_only_jd
                 else jacobian_initial
             )
-            velocity_coordinates = qd
+            velocity_coordinates = v
 
         xi = self.strain(q_internal).reshape(self.num_segments, 3)
-        xid = (self.B_xi @ qd_internal).reshape(self.num_segments, 3)
+        xid = (self.B_xi @ v_internal).reshape(self.num_segments, 3)
         basis_internal = self.B_xi.reshape(self.num_segments, 3, self.num_internal_dofs)
         B_xi_segments = (
             jnp.pad(
@@ -3756,7 +3756,7 @@ class PlanarPCS(SoftRobot):
 
         g_ps = vmap(segment_poses)(g_bases, xi, s_local)
 
-        J_tips, Jd_or_Jd_qd_tips, _ = self._active_J_Jd_local_tips_from_strain(
+        J_tips, Jdot_or_Jdot_v_tips, _ = self._active_J_Jd_local_tips_from_strain(
             xi,
             xid,
             B_xi_segments,
@@ -3768,8 +3768,8 @@ class PlanarPCS(SoftRobot):
             ),
         )
         J_bases = jnp.concatenate([jacobian_initial[None], J_tips[:-1]], axis=0)
-        Jd_or_Jd_qd_bases = jnp.concatenate(
-            [jacobian_derivative_initial[None], Jd_or_Jd_qd_tips[:-1]], axis=0
+        Jdot_or_Jdot_v_bases = jnp.concatenate(
+            [jacobian_derivative_initial[None], Jdot_or_Jdot_v_tips[:-1]], axis=0
         )
 
         def segment_jacobians(
@@ -3777,7 +3777,7 @@ class PlanarPCS(SoftRobot):
             xid_i: Array,
             B_xi_i: Array,
             J_base_i: Array,
-            Jd_or_Jd_qd_base_i: Array,
+            Jdot_or_Jdot_v_base_i: Array,
             s_local_i: Array,
         ) -> tuple[Array, Array]:
             def jacobian_at_s(s_local_ij: Array) -> tuple[Array, Array]:
@@ -3799,32 +3799,34 @@ class PlanarPCS(SoftRobot):
                 if convective_only_jd:
                     # The omitted local term Ad_inv_dot @ (T @ xid_i) equals
                     # -ad_eta @ eta and is therefore exactly zero.
-                    Jd_qd_next = (
-                        Ad_inv @ Jd_or_Jd_qd_base_i
+                    Jdot_v_next = (
+                        Ad_inv @ Jdot_or_Jdot_v_base_i
                         + Ad_inv_dot @ (J_base_i @ velocity_coordinates)
                         + Ad_inv @ (Td @ xid_i)
                     )
-                    Jd_or_Jd_qd_next = Jd_qd_next
+                    Jdot_or_Jdot_v_next = Jdot_v_next
                 else:
                     Jd_segment = (Ad_inv_dot @ T + Ad_inv @ Td) @ B_xi_i
                     Jd_next = (
-                        Ad_inv @ Jd_or_Jd_qd_base_i + Ad_inv_dot @ J_base_i + Jd_segment
+                        Ad_inv @ Jdot_or_Jdot_v_base_i
+                        + Ad_inv_dot @ J_base_i
+                        + Jd_segment
                     )
-                    Jd_or_Jd_qd_next = Jd_next
+                    Jdot_or_Jdot_v_next = Jd_next
 
-                return J_next, Jd_or_Jd_qd_next
+                return J_next, Jdot_or_Jdot_v_next
 
             return vmap(jacobian_at_s)(s_local_i)
 
-        J_ps, Jd_or_Jd_qd_ps = vmap(segment_jacobians)(
-            xi, xid, B_xi_segments, J_bases, Jd_or_Jd_qd_bases, s_local
+        J_ps, Jdot_or_Jdot_v_ps = vmap(segment_jacobians)(
+            xi, xid, B_xi_segments, J_bases, Jdot_or_Jdot_v_bases, s_local
         )
 
-        return Ws_scaled, g_ps, J_ps, Jd_or_Jd_qd_ps
+        return Ws_scaled, g_ps, J_ps, Jdot_or_Jdot_v_ps
 
     @eqx.filter_jit
     def _dynamics_integration_kinematics(
-        self, q: Array, qd: Array
+        self, q: Array, v: Array
     ) -> tuple[Array, Array, Array, Array]:
         """
         Return dynamics-only quadrature kinematics in local body frames.
@@ -3832,26 +3834,26 @@ class PlanarPCS(SoftRobot):
         Unlike :meth:`_integration_kinematics`, this path does not construct
         absolute SE(2) poses. It propagates gravity between segment frames with
         inverse adjoints and directly computes the convective contraction
-        ``Jd @ qd`` needed by :meth:`dynamics_terms`.
+        ``Jd @ v`` needed by :meth:`dynamics_terms`.
 
         Args:
-            q: Active generalized coordinates, shape ``(self.num_internal_dofs,)``.
-            qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
+            q: Configuration, shape ``(num_coordinates,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
-            Tuple ``(weights, gravity, jacobians, jacobian_dot_qd)``.
+            Tuple ``(weights, gravity, jacobians, jacobian_dot_v)``.
             ``weights`` has shape
             ``(self.num_segments, self.num_gauss_points)``; ``gravity`` and
-            ``jacobian_dot_qd`` have shape
+            ``jacobian_dot_v`` have shape
             ``(self.num_segments, self.num_gauss_points, 3)``; and
             ``jacobians`` has shape
-            ``(self.num_segments, self.num_gauss_points, 3, self.num_internal_dofs)``.
+            ``(self.num_segments, self.num_gauss_points, 3, num_velocities)``.
         """
         # Preserve the exact fixed-base hot path from PR #183. This static
         # branch returns before any augmented operands or shapes are created.
         if not self.floating_base:
             xi = self.strain(q).reshape(self.num_segments, 3)
-            xid = (self.B_xi @ qd).reshape(self.num_segments, 3)
+            xid = (self.B_xi @ v).reshape(self.num_segments, 3)
             B_xi_segments = self.B_xi.reshape(
                 self.num_segments, 3, self.num_internal_dofs
             )
@@ -3866,16 +3868,16 @@ class PlanarPCS(SoftRobot):
             )
             s_local = Xs_scaled - self.L_cum[:-1, None]
 
-            J_tips, Jd_qd_tips, Ad_inv_tips = self._active_J_Jd_local_tips_from_strain(
+            J_tips, Jdot_v_tips, Ad_inv_tips = self._active_J_Jd_local_tips_from_strain(
                 xi,
                 xid,
                 B_xi_segments,
-                qd,
+                v,
                 convective_only_jd=True,
             )
             J_bases = jnp.concatenate([jnp.zeros_like(J_tips[:1]), J_tips[:-1]], axis=0)
-            Jd_qd_bases = jnp.concatenate(
-                [jnp.zeros_like(Jd_qd_tips[:1]), Jd_qd_tips[:-1]], axis=0
+            Jdot_v_bases = jnp.concatenate(
+                [jnp.zeros_like(Jdot_v_tips[:1]), Jdot_v_tips[:-1]], axis=0
             )
 
             g0 = poses.planar_pose_to_transform(
@@ -3897,7 +3899,7 @@ class PlanarPCS(SoftRobot):
                 B_xi_i: Array,
                 gravity_base_i: Array,
                 J_base_i: Array,
-                Jd_qd_base_i: Array,
+                Jdot_v_base_i: Array,
                 s_local_i: Array,
             ) -> tuple[Array, Array, Array]:
                 def kinematics_at_s(
@@ -3916,23 +3918,23 @@ class PlanarPCS(SoftRobot):
 
                     eta = Ad_inv_T @ xid_i
                     Ad_inv_dot = -se2.small_adjoint(eta) @ Ad_inv
-                    Jd_qd_next = (
-                        Ad_inv @ Jd_qd_base_i
-                        + Ad_inv_dot @ (J_base_i @ qd)
+                    Jdot_v_next = (
+                        Ad_inv @ Jdot_v_base_i
+                        + Ad_inv_dot @ (J_base_i @ v)
                         + Ad_inv @ (Td @ xid_i)
                     )
                     gravity_local = Ad_inv @ gravity_base_i
-                    return gravity_local, J_next, Jd_qd_next
+                    return gravity_local, J_next, Jdot_v_next
 
                 return vmap(kinematics_at_s)(s_local_i)
 
-            gravity_ps, J_ps, Jd_qd_ps = vmap(segment_kinematics)(
+            gravity_ps, J_ps, Jdot_v_ps = vmap(segment_kinematics)(
                 xi,
                 xid,
                 B_xi_segments,
                 gravity_bases,
                 J_bases,
-                Jd_qd_bases,
+                Jdot_v_bases,
                 s_local,
             )
             if self._has_custom_inertia:
@@ -3941,24 +3943,24 @@ class PlanarPCS(SoftRobot):
                     (gravity_ps, gravity_tips[:, None]), axis=1
                 )
                 J_ps = jnp.concatenate((J_ps, J_tips[:, None]), axis=1)
-                Jd_qd_ps = jnp.concatenate((Jd_qd_ps, Jd_qd_tips[:, None]), axis=1)
+                Jdot_v_ps = jnp.concatenate((Jdot_v_ps, Jdot_v_tips[:, None]), axis=1)
                 Ws_scaled = jnp.concatenate(
                     (Ws_scaled, jnp.ones((self.num_segments, 1))), axis=1
                 )
-            return Ws_scaled, gravity_ps, J_ps, Jd_qd_ps
+            return Ws_scaled, gravity_ps, J_ps, Jdot_v_ps
 
         q = self.normalize_configuration(q)
         _, q_internal = self.split_configuration(q)
-        _, qd_internal = self.split_velocity(qd)
+        _, v_internal = self.split_velocity(v)
         (
             jacobian_base,
             jacobian_dot_velocity_initial,
             _,
             gravity_base_initial,
-        ) = self._floating_base_body_kinematics(q, qd)
+        ) = self._floating_base_body_kinematics(q, v)
         jacobian_initial = jnp.pad(jacobian_base, ((0, 0), (0, self.num_internal_dofs)))
         xi = self.strain(q_internal).reshape(self.num_segments, 3)
-        xid = (self.B_xi @ qd_internal).reshape(self.num_segments, 3)
+        xid = (self.B_xi @ v_internal).reshape(self.num_segments, 3)
         basis_internal = self.B_xi.reshape(self.num_segments, 3, self.num_internal_dofs)
         B_xi_segments = jnp.pad(
             basis_internal,
@@ -3975,18 +3977,18 @@ class PlanarPCS(SoftRobot):
         )
         s_local = Xs_scaled - self.L_cum[:-1, None]
 
-        J_tips, Jd_qd_tips, Ad_inv_tips = self._active_J_Jd_local_tips_from_strain(
+        J_tips, Jdot_v_tips, Ad_inv_tips = self._active_J_Jd_local_tips_from_strain(
             xi,
             xid,
             B_xi_segments,
-            qd,
+            v,
             convective_only_jd=True,
             jacobian_initial=jacobian_initial,
             jacobian_dot_velocity_initial=jacobian_dot_velocity_initial,
         )
         J_bases = jnp.concatenate([jacobian_initial[None], J_tips[:-1]], axis=0)
-        Jd_qd_bases = jnp.concatenate(
-            [jacobian_dot_velocity_initial[None], Jd_qd_tips[:-1]], axis=0
+        Jdot_v_bases = jnp.concatenate(
+            [jacobian_dot_velocity_initial[None], Jdot_v_tips[:-1]], axis=0
         )
 
         def scan_gravity(gravity_base: Array, Ad_inv_tip: Array) -> tuple[Array, Array]:
@@ -4001,7 +4003,7 @@ class PlanarPCS(SoftRobot):
             B_xi_i: Array,
             gravity_base_i: Array,
             J_base_i: Array,
-            Jd_qd_base_i: Array,
+            Jdot_v_base_i: Array,
             s_local_i: Array,
         ) -> tuple[Array, Array, Array]:
             def kinematics_at_s(s_local_ij: Array) -> tuple[Array, Array, Array]:
@@ -4018,39 +4020,39 @@ class PlanarPCS(SoftRobot):
 
                 eta = Ad_inv_T @ xid_i
                 Ad_inv_dot = -se2.small_adjoint(eta) @ Ad_inv
-                Jd_qd_next = (
-                    Ad_inv @ Jd_qd_base_i
-                    + Ad_inv_dot @ (J_base_i @ qd)
+                Jdot_v_next = (
+                    Ad_inv @ Jdot_v_base_i
+                    + Ad_inv_dot @ (J_base_i @ v)
                     + Ad_inv @ (Td @ xid_i)
                 )
                 gravity_local = Ad_inv @ gravity_base_i
-                return gravity_local, J_next, Jd_qd_next
+                return gravity_local, J_next, Jdot_v_next
 
             return vmap(kinematics_at_s)(s_local_i)
 
-        gravity_ps, J_ps, Jd_qd_ps = vmap(segment_kinematics)(
+        gravity_ps, J_ps, Jdot_v_ps = vmap(segment_kinematics)(
             xi,
             xid,
             B_xi_segments,
             gravity_bases,
             J_bases,
-            Jd_qd_bases,
+            Jdot_v_bases,
             s_local,
         )
         if self._has_custom_inertia:
             gravity_tips = jnp.einsum("nij,nj->ni", Ad_inv_tips, gravity_bases)
             gravity_ps = jnp.concatenate((gravity_ps, gravity_tips[:, None]), axis=1)
             J_ps = jnp.concatenate((J_ps, J_tips[:, None]), axis=1)
-            Jd_qd_ps = jnp.concatenate((Jd_qd_ps, Jd_qd_tips[:, None]), axis=1)
+            Jdot_v_ps = jnp.concatenate((Jdot_v_ps, Jdot_v_tips[:, None]), axis=1)
             Ws_scaled = jnp.concatenate(
                 (Ws_scaled, jnp.ones((self.num_segments, 1))), axis=1
             )
-        return Ws_scaled, gravity_ps, J_ps, Jd_qd_ps
+        return Ws_scaled, gravity_ps, J_ps, Jdot_v_ps
 
     def dynamics_terms(
         self,
         q: Array,
-        qd: Array,
+        v: Array,
         *,
         backend: ExecutionBackend | None = None,
     ) -> tuple[Array, Array, Array]:
@@ -4070,15 +4072,16 @@ class PlanarPCS(SoftRobot):
         requesting it.
 
         Args:
-            q: Active generalized coordinates with shape ``(num_dofs,)`` or
-                ``(batch_size, num_dofs)``.
-            qd: Active generalized velocities with the same shape as ``q``.
+            q: Configuration, shape ``(num_coordinates,)`` or
+                ``(batch_size, num_coordinates)``.
+            v: Generalized velocity, shape ``(num_velocities,)`` or
+                ``(batch_size, num_velocities)``.
             backend: Optional per-call override: ``"auto"``, ``"jax"``, or
                 ``"warp"``. ``None`` uses :attr:`backend`.
 
         Returns:
-            Tuple ``(B, Cqd, G)`` with the same optional leading batch dimension
-            as the inputs. ``B`` is the active inertia matrix, ``Cqd`` is the
+            Tuple ``(B, Cv, G)`` with the same optional leading batch dimension
+            as the inputs. ``B`` is the active inertia matrix, ``Cv`` is the
             Coriolis/centrifugal force action, and ``G`` is generalized gravity.
 
         Raises:
@@ -4091,7 +4094,7 @@ class PlanarPCS(SoftRobot):
         return dispatch_dynamics_terms(
             self,
             q,
-            qd,
+            v,
             backend=backend,
             capabilities=PCS_DYNAMICS,
             warp_supported=type(self) is PlanarPCS,
@@ -4099,32 +4102,31 @@ class PlanarPCS(SoftRobot):
 
     @eqx.filter_jit
     def _assemble_dynamics_terms(
-        self, q: Array, qd: Array
+        self, q: Array, v: Array
     ) -> tuple[Array, Array, Array]:
         """
         Assemble forward-dynamics terms in active generalized coordinates.
 
-        The coordinates and returned generalized forces correspond only to the
-        active strain components selected by the strain basis.
+        For floating robots the base velocities precede the active strain rates.
 
         Args:
-            q: Active generalized coordinates, shape ``(self.num_internal_dofs,)``.
-            qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
+            q: Configuration, shape ``(num_coordinates,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
-            Tuple ``(B, Cqd, G)``. ``B`` is the active-coordinate inertia
-            matrix with shape ``(self.num_internal_dofs, self.num_internal_dofs)``. ``Cqd`` is
+            Tuple ``(B, Cv, G)``. ``B`` is the active-coordinate inertia
+            matrix with shape ``(num_velocities, num_velocities)``. ``Cv`` is
             the active Coriolis/centrifugal force vector with shape
-            ``(self.num_internal_dofs,)``. ``G`` is the active generalized gravity
-            vector with shape ``(self.num_internal_dofs,)``.
+            ``(num_velocities,)``. ``G`` is the active generalized gravity
+            vector with shape ``(num_velocities,)``.
         """
-        weights, gravity, jacobians, jacobian_dot_qd = (
-            self._dynamics_integration_kinematics(q, qd)
+        weights, gravity, jacobians, jacobian_dot_v = (
+            self._dynamics_integration_kinematics(q, v)
         )
         inertia = jnp.zeros(
             (self.num_velocities, self.num_velocities), dtype=jacobians.dtype
         )
-        coriolis_qd = jnp.zeros((self.num_velocities,), dtype=jacobians.dtype)
+        coriolis_v = jnp.zeros((self.num_velocities,), dtype=jacobians.dtype)
         gravity_force = jnp.zeros((self.num_velocities,), dtype=jacobians.dtype)
 
         # This trace-time loop intentionally keeps each contraction at its causal
@@ -4144,20 +4146,20 @@ class PlanarPCS(SoftRobot):
             )
             inertia_segment = jacobian_flat.T @ weighted_mass_jacobian
 
-            eta = jacobian @ qd[:velocity_end]
+            eta = jacobian @ v[:velocity_end]
             momentum = mass_action(eta)
             coadjoint_momentum = vmap(se2.coadjoint_action)(eta, momentum)
-            wrench = mass_action(jacobian_dot_qd[segment_index]) + coadjoint_momentum
+            wrench = mass_action(jacobian_dot_v[segment_index]) + coadjoint_momentum
             coriolis_segment = jacobian_flat.T @ wrench.reshape(-1)
             gravity_segment = -jacobian_flat.T @ (
                 mass_action(gravity[segment_index])
             ).reshape(-1)
 
             inertia = inertia.at[:velocity_end, :velocity_end].add(inertia_segment)
-            coriolis_qd = coriolis_qd.at[:velocity_end].add(coriolis_segment)
+            coriolis_v = coriolis_v.at[:velocity_end].add(coriolis_segment)
             gravity_force = gravity_force.at[:velocity_end].add(gravity_segment)
 
-        return inertia, coriolis_qd, gravity_force
+        return inertia, coriolis_v, gravity_force
 
     def forward_dynamics(
         self,
@@ -4182,7 +4184,7 @@ class PlanarPCS(SoftRobot):
                 Coriolis, and gravity terms. ``None`` uses :attr:`backend`.
 
         Returns:
-            State derivative ``[qd, qdd]`` with the same shape as ``y``.
+            State derivative ``[qdot, a, auxiliary_dot]`` with the same shape as ``y``.
 
         Raises:
             ValueError: If ``actuation_args`` does not contain one or two

@@ -95,10 +95,8 @@ def simulate_batched(robot: PCS, num_robots: int, rng_key: jax.Array):
     # )
     print("q0 batch:\n", q0)
 
-    qd0 = jnp.zeros_like(q0)
-    initial_states = SystemState(
-        t=jnp.zeros((num_robots,)), y=jnp.concatenate([q0, qd0], axis=1)
-    )
+    v0 = jnp.zeros_like(q0)
+    initial_states = SystemState(t=jnp.zeros((num_robots,)), y=robot.pack_state(q0, v0))
 
     # Sample positive tendon tensions per robot.
     u_batch = jax.random.uniform(
@@ -126,7 +124,7 @@ def simulate_batched(robot: PCS, num_robots: int, rng_key: jax.Array):
 
     # All trajectories share the same time grid
     ts = trajectories.t[0]
-    q_ts, _ = jnp.split(trajectories.y, 2, axis=2)  # (N, T, DOF)
+    q_ts, _, _ = robot.split_state(trajectories.y)  # (N, T, DOF)
     return ts, q_ts
 
 

@@ -100,10 +100,10 @@ def test_antagonistic_coordinates_make_actuation_square_and_invertible(robot):
         rtol=1.0e-12,
         atol=1.0e-12,
     )
-    qd = jnp.linspace(-0.1, 0.1, robot.num_internal_dofs)
+    v = jnp.linspace(-0.1, 0.1, robot.num_internal_dofs)
     assert_allclose(
-        control_model.actuator_velocities(q, qd),
-        coordinate_jacobian @ qd,
+        control_model.actuator_velocities(q, v),
+        coordinate_jacobian @ v,
         rtol=1.0e-12,
         atol=1.0e-12,
     )
@@ -124,10 +124,10 @@ def test_antagonistic_coordinates_make_actuation_square_and_invertible(robot):
 def test_reduced_dynamics_match_expanded_physical_pressures(robot):
     _, control_model, _, _, nominal_pressures = create_controller(robot)
     q = jnp.linspace(-0.12, 0.16, robot.num_internal_dofs)
-    qd = jnp.linspace(0.07, -0.05, robot.num_internal_dofs)
+    v = jnp.linspace(0.07, -0.05, robot.num_internal_dofs)
     delta_pressure = jnp.linspace(-2.0e4, 2.0e4, control_model.num_actuators)
     physical_pressures = nominal_pressures + control_model.pressure_map @ delta_pressure
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
 
     reduced_yd = control_model.forward_dynamics(jnp.array(0.0), y, (delta_pressure,))
     physical_yd = robot.forward_dynamics(jnp.array(0.0), y, (physical_pressures,))
@@ -140,7 +140,7 @@ def test_default_rollout_tracks_circle_without_pressure_saturation(default_resul
     pressure_groups = default_result.pressures.reshape((-1, 6, 4))
 
     assert bool(jnp.all(jnp.isfinite(default_result.q)))
-    assert bool(jnp.all(jnp.isfinite(default_result.qd)))
+    assert bool(jnp.all(jnp.isfinite(default_result.v)))
     assert bool(jnp.all(jnp.isfinite(default_result.position)))
     assert float(metrics["position_rmse"]) < 1.0e-4
     assert float(metrics["maximum_position_error"]) < 2.0e-4

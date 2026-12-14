@@ -206,7 +206,7 @@ def test_floating_gvs_fused_dynamics_and_threadlike_force_matches_jax(
     )
     expected = (
         *model.dynamics_terms(q, velocity, backend="jax"),
-        model.actuation_force(q, controls, qd=velocity, backend="jax"),
+        model.actuation_force(q, controls, v=velocity, backend="jax"),
     )
     for actual_term, expected_term in zip(actual, expected, strict=True):
         assert_allclose(actual_term[0], expected_term, rtol=2.0e-10, atol=2.0e-11)
@@ -403,10 +403,10 @@ def test_low_level_threadlike_executors_match_jax_on_cpu_and_cuda(
     assert_allclose(force, expected_force, rtol=2e-10, atol=2e-11)
     assert_allclose(force, jnp.einsum("eda,ea->ed", matrix, controls))
 
-    qd = jnp.linspace(-0.4, 0.3, model.num_internal_dofs)
+    v = jnp.linspace(-0.4, 0.3, model.num_internal_dofs)
     assert_allclose(
-        qd @ matrix[0] @ controls[0],
-        qd @ force[0],
+        v @ matrix[0] @ controls[0],
+        v @ force[0],
         rtol=2e-10,
         atol=2e-11,
     )
@@ -1008,7 +1008,7 @@ def test_warp_force_vmap_consolidates_shared_and_mapped_inputs(
     model = _build_system("pcs", 2, 4)
     q = jnp.zeros((5, model.num_internal_dofs), dtype=jnp.float64)
     controls = jnp.ones((5, model.num_actuators), dtype=jnp.float64)
-    qd = jnp.zeros_like(q)
+    v = jnp.zeros_like(q)
     calls: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
 
     def fake_batch(model_, q_, controls_):
@@ -1028,9 +1028,7 @@ def test_warp_force_vmap_consolidates_shared_and_mapped_inputs(
     monkeypatch.setattr(loader, "_execute_pcs_actuation_force_batch", fake_batch)
     evaluator = loader.get_actuation_evaluator("pcs", "force")
 
-    mapped_q = jax.vmap(evaluator, in_axes=(None, 0, None, 0))(
-        model, q, controls[0], qd
-    )
+    mapped_q = jax.vmap(evaluator, in_axes=(None, 0, None, 0))(model, q, controls[0], v)
     assert mapped_q.shape == (5, model.num_internal_dofs)
     assert calls[-1] == (
         (5, model.num_internal_dofs),
@@ -1038,7 +1036,7 @@ def test_warp_force_vmap_consolidates_shared_and_mapped_inputs(
     )
 
     mapped_controls = jax.vmap(evaluator, in_axes=(None, None, 0, None))(
-        model, q[0], controls, qd[0]
+        model, q[0], controls, v[0]
     )
     assert mapped_controls.shape == (5, model.num_internal_dofs)
     assert calls[-1] == (

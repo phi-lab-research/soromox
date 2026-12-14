@@ -49,7 +49,7 @@ def _select_force_launcher(q, routing_intercepts, serial, path_point, path):
 
 def launch_planar_dynamics_and_threadlike_actuation_force(
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -80,7 +80,7 @@ def launch_planar_dynamics_and_threadlike_actuation_force(
     derivative_second: wp.array2d[wp.float64],
     gravity_second: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
-    coriolis_qd: wp.array2d[wp.float64],
+    coriolis_v: wp.array2d[wp.float64],
     gravity_force: wp.array2d[wp.float64],
     actuation_force: wp.array2d[wp.float64],
 ):
@@ -102,7 +102,7 @@ def launch_planar_dynamics_and_threadlike_actuation_force(
 
     launch_planar_local_operators(
         q,
-        qd,
+        v,
         active_indices,
         active_scales,
         reference_strain,
@@ -121,7 +121,7 @@ def launch_planar_dynamics_and_threadlike_actuation_force(
         active_indices,
         active_scales,
         active_dof_ends,
-        qd,
+        v,
         inertia_upper_rows,
         inertia_upper_columns,
         weighted_masses,
@@ -134,7 +134,7 @@ def launch_planar_dynamics_and_threadlike_actuation_force(
         derivative_second,
         gravity_second,
         inertia,
-        coriolis_qd,
+        coriolis_v,
         gravity_force,
     )
     force_launcher = _select_force_launcher(
@@ -164,7 +164,7 @@ def launch_planar_dynamics_and_threadlike_actuation_force(
 
 def launch_spatial_dynamics_and_threadlike_actuation_force(
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -197,7 +197,7 @@ def launch_spatial_dynamics_and_threadlike_actuation_force(
     velocity_second: wp.array2d[wp.float64],
     gravity_second: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
-    coriolis_qd: wp.array2d[wp.float64],
+    coriolis_v: wp.array2d[wp.float64],
     gravity_force: wp.array2d[wp.float64],
     actuation_force: wp.array2d[wp.float64],
 ):
@@ -217,7 +217,7 @@ def launch_spatial_dynamics_and_threadlike_actuation_force(
 
     launch_spatial_local_operators(
         q,
-        qd,
+        v,
         active_indices,
         active_scales,
         reference_strain,
@@ -235,7 +235,7 @@ def launch_spatial_dynamics_and_threadlike_actuation_force(
         active_indices,
         active_scales,
         active_dof_ends,
-        qd,
+        v,
         inertia_upper_rows,
         inertia_upper_columns,
         weighted_masses,
@@ -250,7 +250,7 @@ def launch_spatial_dynamics_and_threadlike_actuation_force(
         velocity_second,
         gravity_second,
         inertia,
-        coriolis_qd,
+        coriolis_v,
         gravity_force,
     )
     force_launcher = _select_force_launcher(

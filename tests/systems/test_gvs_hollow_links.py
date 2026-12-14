@@ -689,7 +689,7 @@ def test_material_quadrature_reuses_sections_across_configurations(monkeypatch):
         assert_allclose(dv, damping, atol=1e-12)
         expected = jax.jacfwd(
             lambda x, v=v: _constitutive._material_response_jax(
-                robot, x, kind="passive", qd=v
+                robot, x, kind="passive", v=v
             )
         )(q)
         assert_allclose(dq, expected, rtol=1e-11, atol=1e-12)

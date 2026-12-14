@@ -158,7 +158,7 @@ class PIDController(ActuationSpaceBaseController, ClosedFormModelBasedController
         Args:
             system_state: The current state of the system, containing:
                 - t: Current simulation time
-                - y: Robot state vector [q, qd] (configuration and velocity)
+                - y: Robot state vector [q, v] (configuration and velocity)
                 - control_state: PIDControllerState containing integral error
                     of shape (n_a,), or None if not using integral control.
 
@@ -169,7 +169,7 @@ class PIDController(ActuationSpaceBaseController, ClosedFormModelBasedController
         """
         t = system_state.t
         y = system_state.y
-        asd, q, qd = self._controller_dynamics_and_state(
+        asd, q, v = self._controller_dynamics_and_state(
             y, self.actuation_space_dynamics
         )
         n_a = asd.n_actuated
@@ -177,7 +177,7 @@ class PIDController(ActuationSpaceBaseController, ClosedFormModelBasedController
         # Transform current state to actuation space
         y_act = asd.actuated_unactuated_coordinates(q)
         J = asd.jacobian(q)
-        yd_act = J @ qd
+        yd_act = J @ v
 
         # Extract actuated portion (first n_a entries)
         y_a = y_act[:n_a]

@@ -71,18 +71,18 @@ def simulate(
     q0 = jnp.zeros((robot.num_coordinates,))
     q0 = q0.at[0].set(0.25)
     q0 = q0.at[4].set(-0.20)
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     pressures = pressure_input(robot)
     trajectory = robot.rollout_to(
-        initial_state=SystemState(t=0.0, y=jnp.concatenate([q0, qd0])),
+        initial_state=SystemState(t=0.0, y=robot.pack_state(q0, v0)),
         u=pressures,
         t1=t1,
         solver_dt=solver_dt,
         save_dt=save_dt,
         max_steps=None,
     )
-    q_ts, qd_ts = jnp.split(trajectory.y, 2, axis=1)
-    return trajectory.t, q_ts, qd_ts, pressures
+    q_ts, v_ts, _ = robot.split_state(trajectory.y)
+    return trajectory.t, q_ts, v_ts, pressures
 
 
 def end_effector_positions(robot: McKibbenActuatedUMArm, q_ts: jax.Array) -> jax.Array:
@@ -95,7 +95,7 @@ def plot_results(
     robot: McKibbenActuatedUMArm,
     ts: jax.Array,
     q_ts: jax.Array,
-    qd_ts: jax.Array,
+    v_ts: jax.Array,
 ) -> None:
     """Plot selected joint states, end-effector motion, and energies."""
     p_ee_ts = end_effector_positions(robot, q_ts)
@@ -121,7 +121,7 @@ def plot_results(
     plt.tight_layout()
     plt.show()
 
-    kinetic = jax.vmap(robot.kinetic_energy)(q_ts, qd_ts)
+    kinetic = jax.vmap(robot.kinetic_energy)(q_ts, v_ts)
     potential = jax.vmap(robot.potential_energy)(q_ts)
     plt.figure()
     plt.plot(ts, kinetic, label="Kinetic energy")
@@ -229,7 +229,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     robot = build_robot(args.params)
-    ts, q_ts, qd_ts, pressures = simulate(robot, t1=args.t1)
+    ts, q_ts, v_ts, pressures = simulate(robot, t1=args.t1)
 
     print("Final configuration:")
     print(q_ts[-1])
@@ -237,7 +237,7 @@ def main() -> None:
     print(end_effector_positions(robot, q_ts)[-1])
 
     if not args.no_plots:
-        plot_results(robot, ts, q_ts, qd_ts)
+        plot_results(robot, ts, q_ts, v_ts)
     if args.render != "none":
         render_robot(
             robot, ts, q_ts, pressures, backend=args.render, record_path=args.record

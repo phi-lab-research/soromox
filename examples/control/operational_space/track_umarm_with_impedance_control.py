@@ -95,7 +95,7 @@ class TrackingResult:
 
     t: Array
     q: Array
-    qd: Array
+    v: Array
     position: Array
     position_des: Array
     pressures: Array
@@ -170,20 +170,20 @@ class DifferentialPressureUMArmModel(McKibbenActuatedUMArm):
         physical_jacobian = self.actuators[0].transmission.coordinate_jacobian(self, q)
         return self.pressure_map.T @ physical_jacobian
 
-    def actuator_velocities(self, q: Array, qd: Array) -> Array:
+    def actuator_velocities(self, q: Array, v: Array) -> Array:
         """Return differential-pressure coordinate velocities."""
-        return self.actuator_coordinate_jacobian(q) @ qd
+        return self.actuator_coordinate_jacobian(q) @ v
 
     def actuator_efforts(
         self,
         q: Array,
         u: Array,
-        qd: Array | None = None,
+        v: Array | None = None,
         *,
         coordinate_jacobian: Array | None = None,
     ) -> Array:
         """Treat each virtual control directly as a pressure effort."""
-        del q, qd
+        del q, v
         u = jnp.asarray(u)
         if u.shape != (self.num_actuators,):
             raise ValueError(
@@ -513,13 +513,13 @@ def simulate(
         operational_space.B_task.T
         @ circle_reference.trajectory.xd_des_fn(jnp.array(0.0, dtype=q0.dtype))
     )
-    qd0 = (
+    v0 = (
         operational_space.dynamically_consistent_pseudoinverse(q0)
         @ desired_task_velocity
     )
     initial_state = SystemState(
         t=jnp.array(0.0),
-        y=jnp.concatenate([q0, qd0]),
+        y=robot.pack_state(q0, v0),
         u=nominal_pressures,
     )
     trajectory = robot.rollout_closed_loop_to(
@@ -530,12 +530,12 @@ def simulate(
         save_dt=save_dt,
         max_steps=None,
     )
-    q, qd = jnp.split(trajectory.y, 2, axis=1)
+    q, v, _ = robot.split_state(trajectory.y)
     assert trajectory.u is not None
     return TrackingResult(
         t=trajectory.t,
         q=q,
-        qd=qd,
+        v=v,
         position=jax.vmap(operational_space.operational_space_coordinates)(q),
         position_des=jax.vmap(circle_reference.position_fn)(trajectory.t),
         pressures=trajectory.u,

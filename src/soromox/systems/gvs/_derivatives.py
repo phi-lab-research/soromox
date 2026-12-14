@@ -43,25 +43,25 @@ def terms_jvp(
     return _dynamics.terms_jvp(primals, tangents, state_action=action)
 
 
-def _prepared_state_action(residuals, dq, dqd):
+def _prepared_state_action(residuals, dq, dv):
     """Apply one inertial state direction using prepared local motion.
 
     Args:
         residuals: Model, state, solved acceleration, prepared primal node operators,
             indices, inertias, and local directional callable.
         dq: Configuration direction, shape (num_coordinates,).
-        dqd: Velocity direction, shape (num_velocities,).
+        dv: Velocity direction, shape (num_velocities,).
 
     Returns:
         Inertial-effort direction, shape (num_velocities,).
     """
-    model, q, qd, acceleration, primal, indices, inertias, local_action = residuals
-    directions = local_action(dq, dqd)[0][1::2]
+    model, q, v, acceleration, primal, indices, inertias, local_action = residuals
+    directions = local_action(dq, dv)[0][1::2]
     local = tuple(
         value for pair in zip(primal, directions, strict=True) for value in pair
     )
     return _inertia_derivatives.dynamics_pushforward(
-        model, q, qd, dq, dqd, acceleration, prepared=(local, indices, inertias)
+        model, q, v, dq, dv, acceleration, prepared=(local, indices, inertias)
     )[1][:, 0]
 
 
@@ -81,33 +81,33 @@ def _prepared_state_pullback(residuals, cotangent):
     )
 
 
-def _prepared_state_columns(residuals, dq, dqd):
+def _prepared_state_columns(residuals, dq, dv):
     """Assemble shared blocks for multiple inertial state directions.
 
     Args:
         residuals: Model, state, solved acceleration, prepared primal node operators,
             indices, inertias, and local directional callable.
         dq: Configuration directions, shape (num_coordinates, columns).
-        dqd: Velocity directions, shape (num_velocities, columns).
+        dv: Velocity directions, shape (num_velocities, columns).
 
     Returns:
         Inertial-effort direction columns, shape (num_velocities, columns).
     """
-    model, q, qd, acceleration, *_ = residuals
+    model, q, v, acceleration, *_ = residuals
     return _inertia_derivatives._column_inertial_action(
-        (model, q, qd, acceleration), dq, dqd
+        (model, q, v, acceleration), dq, dv
     )
 
 
-def _prepare_forward_motion(model, q, qd, dq, dqd):
+def _prepare_forward_motion(model, q, v, dq, dv):
     """Prepare local motion once for primal forces and analytical directions.
 
     Args:
         model: GVS model and its physical parameters.
         q: Configuration, shape (num_coordinates,).
-        qd: Generalized velocity, shape (num_velocities,).
+        v: Generalized velocity, shape (num_velocities,).
         dq: Configuration direction with the same shape as q.
-        dqd: Velocity direction with the same shape as qd.
+        dv: Velocity direction with the same shape as v.
 
     Returns:
         Node operators, initial root motion, and a callable mapping acceleration to the
@@ -117,13 +117,13 @@ def _prepare_forward_motion(model, q, qd, dq, dqd):
     # Linearizing only those arguments separates its reusable primal operands
     # from the directional work, without differentiating the state kinematics.
     prepared, local_action = jax.linearize(
-        lambda dq, dqd: model._recursive_state_pushforward_nodes(q, qd, dq, dqd),
+        lambda dq, dv: model._recursive_state_pushforward_nodes(q, v, dq, dv),
         jnp.zeros_like(q),
-        jnp.zeros_like(qd),
+        jnp.zeros_like(v),
     )
     local, indices, inertias = prepared
     motion, base, _ = _inertia_derivatives.root_state(
-        model, q, qd, jnp.zeros_like(qd), dq[:, None], dqd[:, None]
+        model, q, v, jnp.zeros_like(v), dq[:, None], dv[:, None]
     )
     velocity, bias, gravity, *_ = motion
     base_j = jnp.zeros((6, model.num_velocities), dtype=q.dtype)
@@ -143,14 +143,14 @@ def _prepare_forward_motion(model, q, qd, dq, dqd):
                 shape (nv,).
 
         Returns:
-            Directional derivative of M(q) @ acceleration + c(q, qd) + g(q), shape
+            Directional derivative of M(q) @ acceleration + c(q, v) + g(q), shape
             (nv,).
         """
         return linear_action(
             _prepared_state_action,
             _prepared_state_columns,
-            (model, q, qd, acceleration, local[::2], indices, inertias, local_action),
-            (dq[:, None], dqd[:, None]),
+            (model, q, v, acceleration, local[::2], indices, inertias, local_action),
+            (dq[:, None], dv[:, None]),
             model.num_velocities,
             scalar_transpose=_prepared_state_pullback,
         )[:, 0]
@@ -158,21 +158,21 @@ def _prepare_forward_motion(model, q, qd, dq, dqd):
     return nodes, initial, action
 
 
-def _prepare_forward_state_action(model, q, qd, dq, dqd):
+def _prepare_forward_state_action(model, q, v, dq, dv):
     """Compose dense dynamics terms with a prepared state-direction action.
 
     Args:
         model: GVS model and its physical parameters.
         q: Configuration, shape (num_coordinates,).
-        qd: Generalized velocity, shape (num_velocities,).
+        v: Generalized velocity, shape (num_velocities,).
         dq: Configuration direction with the same shape as q.
-        dqd: Velocity direction with the same shape as qd.
+        dv: Velocity direction with the same shape as v.
 
     Returns:
         The tuple (mass, convective force, gravity force) and an acceleration-to-
         direction callable.
     """
-    nodes, initial, action = _prepare_forward_motion(model, q, qd, dq, dqd)
+    nodes, initial, action = _prepare_forward_motion(model, q, v, dq, dv)
     return spatial._assemble_prepared(model, nodes, initial), action
 
 
@@ -193,10 +193,10 @@ def _spatial_forward_jvp(primals, tangents, prepared=None):
     dmodel, _, dy, dargs = tangents
     if _dynamics.has_tangent(dmodel):
         return eqx.filter_jvp(spatial.forward_dynamics, primals, tangents)
-    q, qd, auxiliary = model.split_state(y)
-    dq, dqd, _ = (None, None, None) if dy is None else model.split_state(dy)
+    q, v, auxiliary = model.split_state(y)
+    dq, dv, _ = (None, None, None) if dy is None else model.split_state(dy)
     if dy is None:
-        nodes, initial, _ = spatial._prepare(model, q, qd)
+        nodes, initial, _ = spatial._prepare(model, q, v)
 
         def action(acceleration):
             """Return the inactive inertial state contribution.
@@ -211,7 +211,7 @@ def _spatial_forward_jvp(primals, tangents, prepared=None):
             return jnp.zeros_like(acceleration)
     else:
         nodes, initial, action = (
-            _prepare_forward_motion(model, q, qd, dq, dqd)
+            _prepare_forward_motion(model, q, v, dq, dv)
             if prepared is None
             else prepared
         )
@@ -219,15 +219,15 @@ def _spatial_forward_jvp(primals, tangents, prepared=None):
     du = None if dargs is None else dargs[0]
     dext = dargs[1] if dargs is not None and len(dargs) == 2 else None
     force, dforce = _dynamics.applied_force_jvp(
-        (model, q, qd, u, external), (dmodel, dq, dqd, du, dext)
+        (model, q, v, u, external), (dmodel, dq, dv, du, dext)
     )
     solve = spatial.prepare_articulated_solver(model, nodes, initial)
     acceleration = solve(force - spatial.inertial_bias(model, nodes, initial))
     da = solve(dforce - action(acceleration))
     qdot, dqdot = eqx.filter_jvp(
         lambda m, q, v: m.configuration_derivative(q, v),
-        (model, q, qd),
-        (dmodel, dq, dqd),
+        (model, q, v),
+        (dmodel, dq, dv),
     )
     return (
         model.pack_state(qdot, acceleration, jnp.zeros_like(auxiliary)),
@@ -252,9 +252,9 @@ def forward_dynamics_jvp(
     if primals[0]._supports_analytical_inertia():
         prepared = None
         if tangents[2] is not None and not _dynamics.has_tangent(tangents[0]):
-            q, qd, _ = primals[0].split_state(primals[2])
-            dq, dqd, _ = primals[0].split_state(tangents[2])
-            prepared = _prepare_forward_motion(primals[0], q, qd, dq, dqd)
+            q, v, _ = primals[0].split_state(primals[2])
+            dq, dv, _ = primals[0].split_state(tangents[2])
+            prepared = _prepare_forward_motion(primals[0], q, v, dq, dv)
         return dispatch_inertia_solver(
             primals[0],
             spatial=lambda: _spatial_forward_jvp(primals, tangents, prepared),
@@ -278,21 +278,21 @@ def _dense_forward_jvp(primals, tangents, prepared=None):
         state.
     """
 
-    def prepare(q, qd, dq, dqd):
+    def prepare(q, v, dq, dv):
         """Reuse or prepare the dense terms and state action.
 
         Args:
             q: Configuration, shape (num_coordinates,).
-            qd: Generalized velocity, shape (num_velocities,).
+            v: Generalized velocity, shape (num_velocities,).
             dq: Configuration direction with the same shape as q.
-            dqd: Velocity direction with the same shape as qd.
+            dv: Velocity direction with the same shape as v.
 
         Returns:
             Dense mass, convective and gravity terms, paired with the acceleration-to-
             direction callable.
         """
         if prepared is None:
-            return _prepare_forward_state_action(primals[0], q, qd, dq, dqd)
+            return _prepare_forward_state_action(primals[0], q, v, dq, dv)
         nodes, initial, action = prepared
         return spatial._assemble_prepared(primals[0], nodes, initial), action
 
@@ -331,22 +331,22 @@ def inverse_dynamics_jvp(
     )
 
 
-def local_twists(model, q, qd, dq, dqd):
+def local_twists(model, q, v, dq, dv):
     """Yield active local twist actions, in each node's execution coordinate order.
 
     Args:
         model: GVS model with resolved layout, physical parameters, and prepared arrays.
         q: Configuration coordinates in the ordering expected by this operation.
-        qd: Generalized velocities corresponding to the configuration.
+        v: Generalized velocities corresponding to the configuration.
         dq: Configuration direction with the same shape as ``q``.
-        dqd: Velocity direction with the same shape as ``qd``.
+        dv: Velocity direction with the same shape as ``v``.
 
     Returns:
         Iterator of local integrated-twist values and directional derivatives in chain
         order.
     """
-    _, velocity = model.split_velocity(qd)
-    _, dvelocity = model.split_velocity(dqd)
+    _, velocity = model.split_velocity(v)
+    _, dvelocity = model.split_velocity(dv)
     _, direction = model.split_configuration(dq)
     for i, (q_joint, q_link, offset) in enumerate(
         _kinematics.segment_coordinates(model, q)
@@ -362,9 +362,9 @@ def local_twists(model, q, qd, dq, dqd):
                 dvelocity[offset : offset + nj],
             )
         start_coordinate = offset + nj
-        qd_link = velocity[start_coordinate : start_coordinate + nl]
+        v_link = velocity[start_coordinate : start_coordinate + nl]
         dq_link = direction[start_coordinate : start_coordinate + nl]
-        dqd_link = dvelocity[start_coordinate : start_coordinate + nl]
+        dv_link = dvelocity[start_coordinate : start_coordinate + nl]
         segment = model.params.segments[i]
         field, link = segment.strain_parameterization, segment.link
         scale = 1 / link.length if model.scale_rotational_basis_by_length else 1.0
@@ -383,9 +383,9 @@ def local_twists(model, q, qd, dq, dqd):
                 start=start,
                 width=width,
                 q_link=q_link,
-                qd_link=qd_link,
+                v_link=v_link,
                 dq_link=dq_link,
-                dqd_link=dqd_link,
+                dv_link=dv_link,
                 scale=scale,
             ):
                 """Sample local strain motion and its direction at one Magnus node.
@@ -400,9 +400,9 @@ def local_twists(model, q, qd, dq, dqd):
                     width: Normalized cell width along the reference link.
                     q_link: Active link coordinates in public parameterization order,
                         shape ``(n,)``.
-                    qd_link: Link coordinate rates, shape ``(n,)``.
+                    v_link: Link coordinate rates, shape ``(n,)``.
                     dq_link: Direction in the active link coordinates, shape ``(n,)``.
-                    dqd_link: Direction in the link coordinate rates, shape ``(n,)``.
+                    dv_link: Direction in the link coordinate rates, shape ``(n,)``.
                     scale: Angular strain scale for this link.
 
                 Returns:
@@ -413,12 +413,12 @@ def local_twists(model, q, qd, dq, dqd):
                     link.reference_strain,
                     start + z * width,
                     q_link,
-                    qd_link,
+                    v_link,
                     None,
                     jnp.zeros_like(link.reference_strain),
                     jnp.zeros_like(start),
                     dq_link,
-                    dqd_link,
+                    dv_link,
                     angular_scale=scale,
                 )
 
@@ -430,8 +430,8 @@ def local_twists(model, q, qd, dq, dqd):
                 second,
                 dfirst,
                 dsecond,
-                qd_link,
-                dqd_link,
+                v_link,
+                dv_link,
             )
 
             def reorder(parts, inverse=inverse):
@@ -451,27 +451,27 @@ def local_twists(model, q, qd, dq, dqd):
             yield (
                 reorder(values),
                 reorder(directions),
-                qd_link[inverse],
-                dqd_link[inverse],
+                v_link[inverse],
+                dv_link[inverse],
             )
 
 
-def pushforward_nodes(model, q, qd, dq, dqd):
+def pushforward_nodes(model, q, v, dq, dv):
     """Prepare body motion and directions without a constant-Hessian assumption.
 
     Args:
         model: GVS model with resolved layout, physical parameters, and prepared arrays.
         q: Configuration coordinates in the ordering expected by this operation.
-        qd: Generalized velocities corresponding to the configuration.
+        v: Generalized velocities corresponding to the configuration.
         dq: Configuration direction with the same shape as ``q``.
-        dqd: Velocity direction with the same shape as ``qd``.
+        dv: Velocity direction with the same shape as ``v``.
 
     Returns:
         Local operator values and directions, global coordinate indices, and weighted
         inertias.
     """
     nodes = []
-    for values, directions, velocity, dvelocity in local_twists(model, q, qd, dq, dqd):
+    for values, directions, velocity, dvelocity in local_twists(model, q, v, dq, dv):
         local = _inertia_derivatives.local_operators_pushforward(
             model, *values, *directions, velocity, dvelocity
         )
@@ -487,46 +487,46 @@ def pushforward_nodes(model, q, qd, dq, dqd):
     return local, indices, inertias
 
 
-def derivative_nodes(model, q, qd, qdd):
+def derivative_nodes(model, q, v, a):
     """Prepare shared column blocks, contracting third derivatives before assembly.
 
     Args:
         model: GVS model with resolved layout, physical parameters, and prepared arrays.
         q: Configuration coordinates in the ordering expected by this operation.
-        qd: Generalized velocities corresponding to the configuration.
-        qdd: Generalized accelerations, held fixed when differentiating configuration.
+        v: Generalized velocities corresponding to the configuration.
+        a: Generalized accelerations, held fixed when differentiating configuration.
 
     Returns:
         Stacked analytical node derivative operators, global indices, and weighted
         inertias.
     """
-    zero_q, zero_v = jnp.zeros_like(q), jnp.zeros_like(qd)
-    values = list(local_twists(model, q, qd, zero_q, zero_v))
-    # Symmetry gives D²G[qd,qd] = D_q(DG[qd] @ qd). Only a 6-by-n
+    zero_q, zero_v = jnp.zeros_like(q), jnp.zeros_like(v)
+    values = list(local_twists(model, q, v, zero_q, zero_v))
+    # Symmetry gives D²G[v,v] = D_q(DG[v] @ v). Only a 6-by-n
     # contraction is required, never a tensor of third coordinate derivatives.
     q_velocity = jnp.pad(
-        qd[model.num_base_velocities :], (model.num_base_coordinates, 0)
+        v[model.num_base_velocities :], (model.num_base_coordinates, 0)
     )
     q_acceleration = jnp.pad(
-        qdd[model.num_base_velocities :], (model.num_base_coordinates, 0)
+        a[model.num_base_velocities :], (model.num_base_coordinates, 0)
     )
-    curvature = list(local_twists(model, q, qd, q_velocity, zero_v))
-    acceleration = list(local_twists(model, q, qd, q_acceleration, zero_v))
+    curvature = list(local_twists(model, q, v, q_velocity, zero_v))
+    acceleration = list(local_twists(model, q, v, q_acceleration, zero_v))
     *_, indices, inertias = spatial._node_layout(model, q.dtype)
-    local_a = jnp.pad(qdd, (0, 1))[indices]
+    local_a = jnp.pad(a, (0, 1))[indices]
     nodes = []
     for index, ((primal, _, velocity, _), curved, accelerated) in enumerate(
         zip(values, curvature, acceleration, strict=True)
     ):
         omega, basis, rate = primal
         n = velocity.size
-        a = local_a[index, :n]
+        node_acceleration = local_a[index, :n]
         g, subspace, subspace_rate, velocity_q, acceleration_q = (
             motion_subspace_with_derivatives(
                 omega,
                 basis,
                 velocity,
-                a,
+                node_acceleration,
                 basis_dot=rate,
                 basis_acceleration=accelerated[1][1],
                 basis_curvature=curved[1][2],
@@ -563,19 +563,19 @@ def derivative_nodes(model, q, qd, qdd):
                 zero,
                 jnp.zeros((), dtype=q.dtype),
                 subspace @ velocity,
-                subspace @ a + subspace_rate @ velocity,
+                subspace @ node_acceleration + subspace_rate @ velocity,
             )
         )
     return jax.tree.map(lambda *xs: jnp.stack(xs), *nodes), indices, inertias
 
 
-def projection_directions(model, q, qd, totals, dq):
+def projection_directions(model, q, v, totals, dq):
     """Differentiate local S.T @ wrench, including each changing strain Jacobian.
 
     Args:
         model: GVS model with resolved layout, physical parameters, and prepared arrays.
         q: Configuration coordinates in the ordering expected by this operation.
-        qd: Generalized velocities corresponding to the configuration.
+        v: Generalized velocities corresponding to the configuration.
         totals: Accumulated spatial wrenches projected by the local motion subspaces.
         dq: Configuration direction with the same shape as ``q``.
 
@@ -595,7 +595,7 @@ def projection_directions(model, q, qd, totals, dq):
         """
         results = []
         for i, (values, directions, velocity, _) in enumerate(
-            local_twists(model, q, qd, direction, jnp.zeros_like(qd))
+            local_twists(model, q, v, direction, jnp.zeros_like(v))
         ):
             omega, basis, _ = values
             domega, dbasis, _ = directions

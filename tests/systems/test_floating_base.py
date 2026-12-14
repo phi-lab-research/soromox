@@ -162,20 +162,20 @@ def test_continuum_floating_state_and_dynamics_contract(factory) -> None:
         else jnp.array([0.2, 0.3, -0.1])
     )
     q_internal = jnp.linspace(-0.01, 0.02, robot.num_internal_dofs)
-    qd_internal = jnp.linspace(0.03, -0.02, robot.num_internal_dofs)
+    v_internal = jnp.linspace(0.03, -0.02, robot.num_internal_dofs)
     base_velocity = jnp.linspace(-0.1, 0.2, robot.num_base_velocities)
 
     q = robot.pack_configuration(q_internal, base_pose=base_pose)
-    v = robot.pack_velocity(qd_internal, base_velocity=base_velocity)
+    v = robot.pack_velocity(v_internal, base_velocity=base_velocity)
     y = robot.pack_state(q, v)
 
     split_base_pose, split_q_internal = robot.split_configuration(q)
-    split_base_velocity, split_qd_internal = robot.split_velocity(v)
+    split_base_velocity, split_v_internal = robot.split_velocity(v)
     split_q, split_v, auxiliary = robot.split_state(y)
     assert split_base_pose is not None
     assert split_base_velocity is not None
     assert_allclose(split_q_internal, q_internal)
-    assert_allclose(split_qd_internal, qd_internal)
+    assert_allclose(split_v_internal, v_internal)
     assert_allclose(split_q, q)
     assert_allclose(split_v, v)
     assert auxiliary.shape == (robot.num_auxiliary_states,)
@@ -192,7 +192,7 @@ def test_continuum_floating_state_and_dynamics_contract(factory) -> None:
     assert_allclose(inertia, inertia.T, rtol=1.0e-9, atol=1.0e-11)
 
     actuation_matrix = robot.actuation_matrix(q)
-    actuation_force = robot.actuation_force(q, jnp.zeros((robot.num_actuators,)), qd=v)
+    actuation_force = robot.actuation_force(q, jnp.zeros((robot.num_actuators,)), v=v)
     elastic_force = robot.elastic_force(q)
     damping_matrix = robot.damping_matrix(q)
     num_base = robot.num_base_velocities
@@ -214,10 +214,10 @@ def test_articulated_floating_state_and_dynamics_contract(factory) -> None:
         else jnp.array([0.2, 0.3, -0.1])
     )
     q_internal = jnp.linspace(-0.1, 0.2, robot.num_internal_dofs)
-    qd_internal = jnp.linspace(0.2, -0.1, robot.num_internal_dofs)
+    v_internal = jnp.linspace(0.2, -0.1, robot.num_internal_dofs)
     q = robot.pack_configuration(q_internal, base_pose=base_pose)
     v = robot.pack_velocity(
-        qd_internal,
+        v_internal,
         base_velocity=jnp.linspace(-0.1, 0.2, robot.num_base_velocities),
     )
 
@@ -228,7 +228,7 @@ def test_articulated_floating_state_and_dynamics_contract(factory) -> None:
     assert_allclose(inertia, inertia.T, rtol=1.0e-9, atol=1.0e-11)
 
     actuation_matrix = robot.actuation_matrix(q)
-    actuation_force = robot.actuation_force(q, jnp.zeros((robot.num_actuators,)), qd=v)
+    actuation_force = robot.actuation_force(q, jnp.zeros((robot.num_actuators,)), v=v)
     elastic_force = robot.elastic_force(q)
     damping_matrix = robot.damping_matrix(q)
     num_base = robot.num_base_velocities
@@ -424,6 +424,28 @@ def test_planar_hsa_gravity_uses_one_geometry_pass(
     assert calls == 1
 
 
+def test_spatial_velocity_and_acceleration_keywords() -> None:
+    """Generalized velocity and acceleration each have one fewer entry than qdot."""
+    robot = _spatial_pcs()
+    q = robot.pack_configuration(
+        jnp.zeros(robot.num_internal_dofs),
+        base_pose=jnp.array([0.0, 0.0, 0.0, 1.0, 0.1, -0.2, 0.3]),
+    )
+    v = robot.pack_velocity(
+        v_internal=jnp.linspace(-0.02, 0.03, robot.num_internal_dofs),
+        base_velocity=jnp.array([0.2, -0.1, 0.3, 0.4, -0.2, 0.1]),
+    )
+    y = robot.pack_state(q=q, v=v)
+    qdot, a, _ = robot.split_state(robot.forward_dynamics(0.0, y))
+    assert qdot.shape == q.shape == (robot.num_velocities + 1,)
+    assert a.shape == v.shape == (robot.num_velocities,)
+    assert_allclose(qdot, robot.configuration_derivative(q=q, v=v))
+    assert_allclose(qdot[:4], jnp.array([0.1, -0.05, 0.15, 0.0]))
+    assert_allclose(robot.inverse_dynamics(q=q, v=v, a=a), 0.0, atol=1e-10)
+    with pytest.raises(ValueError, match="v must have trailing dimension"):
+        robot.pack_state(q=q, v=qdot)
+
+
 def test_spatial_quaternion_derivative_and_retraction_are_consistent() -> None:
     robot = _spatial_pcs()
     q = robot.pack_configuration(
@@ -554,16 +576,16 @@ def test_fixed_robot_rejects_runtime_base_state() -> None:
 def test_floating_controller_matches_current_pose_fixed_view() -> None:
     robot = _planar_pcs()
     q_internal = jnp.linspace(-0.02, 0.03, robot.num_internal_dofs)
-    qd_internal = jnp.linspace(0.04, -0.01, robot.num_internal_dofs)
+    v_internal = jnp.linspace(0.04, -0.01, robot.num_internal_dofs)
     base_pose = jnp.array([0.3, 0.2, -0.1])
     q = robot.pack_configuration(q_internal, base_pose=base_pose)
-    v = robot.pack_velocity(qd_internal, base_velocity=jnp.array([0.2, -0.1, 0.05]))
+    v = robot.pack_velocity(v_internal, base_velocity=jnp.array([0.2, -0.1, 0.05]))
     floating_state = SystemState(t=jnp.array(0.2), y=robot.pack_state(q, v))
     reference = ReferenceTrajectory(
         ts=jnp.array([0.0, 1.0]),
         x_des_ts=jnp.stack([q_internal + 0.01, q_internal + 0.01]),
-        xd_des_ts=jnp.stack([jnp.zeros_like(qd_internal)] * 2),
-        xdd_des_ts=jnp.stack([jnp.zeros_like(qd_internal)] * 2),
+        xd_des_ts=jnp.stack([jnp.zeros_like(v_internal)] * 2),
+        xdd_des_ts=jnp.stack([jnp.zeros_like(v_internal)] * 2),
     )
     gains = PIDControl(Kp=2.0, Ki=0.0, Kd=0.5)
     floating_controller = PIDController(robot, reference, gains)
@@ -572,7 +594,7 @@ def test_floating_controller_matches_current_pose_fixed_view() -> None:
     fixed_controller = PIDController(fixed, reference, gains)
     fixed_state = SystemState(
         t=floating_state.t,
-        y=fixed.pack_state(q_internal, qd_internal),
+        y=fixed.pack_state(q_internal, v_internal),
     )
 
     floating_u, _ = floating_controller.error_based_feedback_term(floating_state)

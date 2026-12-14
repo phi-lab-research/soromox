@@ -13,7 +13,7 @@ kinematic Jacobian \(J_\mathrm{a}\), and an effort-to-generalized-force map
 \[
 J_\mathrm{a}(q)=\frac{\partial y_\mathrm{a}}{\partial q},
 \qquad
-\dot y_\mathrm{a}=J_\mathrm{a}(q)\dot q,
+\dot y_\mathrm{a}=J_\mathrm{a}(q)v,
 \qquad
 \tau_u=A(q)e.
 \]
@@ -25,7 +25,7 @@ For an ideal lossless transmission, virtual work gives
 \[
 A(q)=J_\mathrm{a}(q)^T,
 \qquad
-\dot q^T\tau_u=\dot y_\mathrm{a}^T e.
+v^T\tau_u=\dot y_\mathrm{a}^T e.
 \]
 
 Loss models may make \(A\ne J_\mathrm{a}^T\). Keeping the two methods
@@ -90,15 +90,15 @@ The common robot interface is:
 
 ```python
 y_a = robot.actuator_coordinates(q)
-y_a_dot = robot.actuator_velocities(q, qd)
+y_a_dot = robot.actuator_velocities(q, v)
 J_a = robot.actuator_coordinate_jacobian(q)
 A = robot.actuation_matrix(q)
-e = robot.actuator_efforts(q, u, qd=qd)
-tau = robot.actuation_force(q, u, qd=qd)
+e = robot.actuator_efforts(q, u, v=v)
+tau = robot.actuation_force(q, u, v=v)
 metadata = robot.actuator_input_metadata
 ```
 
-`qd` is optional for effort and force evaluation. For an effort law that
+`v` is optional for effort and force evaluation. For an effort law that
 requires velocity, omitting it evaluates the law at zero actuator velocity.
 
 [Actuation-space controllers](../control/actuation-space.md) consume the same

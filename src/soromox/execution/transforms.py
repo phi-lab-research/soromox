@@ -48,18 +48,18 @@ ActuationForceBatchExecutor = Callable[[ActuationModel, Array, Array], Array]
 
 
 @eqx.filter_custom_jvp
-def evaluate_configuration_rate(q: Array, qd: Array, spatial_floating: bool) -> Array:
+def evaluate_configuration_rate(q: Array, v: Array, spatial_floating: bool) -> Array:
     """Evaluate the shared coordinate-rate map through its derivative boundary.
 
     Args:
         q: Configuration, trailing shape ``(nq,)``.
-        qd: Velocity, trailing shape ``(nv,)``, broadcast with ``q``.
+        v: Velocity, trailing shape ``(nv,)``, broadcast with ``q``.
         spatial_floating: Whether the map includes a spatial base quaternion.
 
     Returns:
         Coordinate rate with trailing shape ``(nq,)``.
     """
-    return _configuration.rate(q, qd, spatial_floating)
+    return _configuration.rate(q, v, spatial_floating)
 
 
 @evaluate_configuration_rate.def_jvp
@@ -75,11 +75,11 @@ def _configuration_rate_jvp(primals, tangents):
     """
     if not custom_jvp_enabled():
         return eqx.filter_jvp(_configuration.rate, primals, tangents)
-    q, qd, spatial_floating = primals
-    dq, dqd, _ = tangents
+    q, v, spatial_floating = primals
+    dq, dv, _ = tangents
     return (
-        _configuration.rate(q, qd, spatial_floating),
-        _configuration.direction(q, qd, dq, dqd, spatial_floating),
+        _configuration.rate(q, v, spatial_floating),
+        _configuration.direction(q, v, dq, dv, spatial_floating),
     )
 
 
@@ -129,8 +129,8 @@ def make_actuation_evaluator(
         return matrix_evaluator
 
     @jax.custom_batching.custom_vmap
-    def force_primal(model: ActuationModel, q: Array, u: Array, qd: Array) -> Array:
-        del qd
+    def force_primal(model: ActuationModel, q: Array, u: Array, v: Array) -> Array:
+        del v
         return execute_batch(model, q[None, :], u[None, :])[0]
 
     @force_primal.def_vmap
@@ -140,9 +140,9 @@ def make_actuation_evaluator(
         model: ActuationModel,
         q: Array,
         u: Array,
-        qd: Array,
+        v: Array,
     ) -> tuple[Array, bool]:
-        model_batched, q_batched, u_batched, _qd_batched = in_batched
+        model_batched, q_batched, u_batched, _v_batched = in_batched
         if any(jax.tree.leaves(model_batched)):
             raise ValueError(
                 f"Batching over {family_name} model parameters is unsupported."
@@ -151,12 +151,12 @@ def make_actuation_evaluator(
             q = jnp.broadcast_to(q, (axis_size, *q.shape))
         if not u_batched:
             u = jnp.broadcast_to(u, (axis_size, *u.shape))
-        del qd
+        del v
         return execute_batch(model, q, u), True
 
     @eqx.filter_custom_jvp
-    def force_evaluator(model: ActuationModel, q: Array, u: Array, qd: Array) -> Array:
-        return force_primal(model, q, u, qd)
+    def force_evaluator(model: ActuationModel, q: Array, u: Array, v: Array) -> Array:
+        return force_primal(model, q, u, v)
 
     @force_evaluator.def_jvp
     def force_jvp(
@@ -506,7 +506,7 @@ def _dynamics_terms_jvp(primals, tangents):
         tangents: Corresponding directions; inactive leaves are ``None``.
 
     Returns:
-        Primal ``(M, Cqd, G)`` and their directional derivatives.
+        Primal ``(M, Cv, G)`` and their directional derivatives.
     """
     model, _, _ = primals
     hook = getattr(model, "_analytical_dynamics_terms_jvp", None)
@@ -515,25 +515,25 @@ def _dynamics_terms_jvp(primals, tangents):
         if result is not None:
             return result
     return eqx.filter_jvp(
-        lambda model, q, qd: model._assemble_dynamics_terms(q, qd),
+        lambda model, q, v: model._assemble_dynamics_terms(q, v),
         primals,
         tangents,
     )
 
 
 @eqx.filter_custom_jvp
-def evaluate_dynamics_terms(model, q, qd):
+def evaluate_dynamics_terms(model, q, v):
     """Evaluate differentiable dynamics terms through the shared boundary.
 
     Args:
         model: Model implementing protected term assembly.
         q: Configuration, shape ``(num_coordinates,)``.
-        qd: Generalized velocity, shape ``(num_velocities,)``.
+        v: Generalized velocity, shape ``(num_velocities,)``.
 
     Returns:
         Inertia, convective force, and gravitational effort.
     """
-    return model._assemble_dynamics_terms(q, qd)
+    return model._assemble_dynamics_terms(q, v)
 
 
 evaluate_dynamics_terms.def_jvp(_dynamics_terms_jvp)
@@ -553,19 +553,19 @@ def _supports_component_rules(model):
 
 
 @eqx.filter_custom_jvp
-def evaluate_actuation_force(model, q, u, qd):
+def evaluate_actuation_force(model, q, u, v):
     """Evaluate the protected actuator force through a shared derivative boundary.
 
     Args:
         model: Actuation host.
         q: Configuration, shape ``(nq,)``.
         u: Controls, shape ``(nu,)``.
-        qd: Velocity, shape ``(nv,)``.
+        v: Velocity, shape ``(nv,)``.
 
     Returns:
         Actuator force, shape ``(nv,)``.
     """
-    return model._actuation_force(q, u, qd)
+    return model._actuation_force(q, u, v)
 
 
 def _actuation_force_jvp(primals, tangents):
@@ -578,12 +578,12 @@ def _actuation_force_jvp(primals, tangents):
     Returns:
         Generalized force and its direction, each shape ``(num_velocities,)``.
     """
-    model, q, u, qd = primals
-    dmodel, dq, du, dqd = tangents
+    model, q, u, v = primals
+    dmodel, dq, du, dv = tangents
     if _supports_component_rules(model):
-        return _dynamics.actuation_force_jvp((model, q, qd, u), (dmodel, dq, dqd, du))
+        return _dynamics.actuation_force_jvp((model, q, v, u), (dmodel, dq, dv, du))
     return eqx.filter_jvp(
-        lambda model, q, u, qd: model._actuation_force(q, u, qd), primals, tangents
+        lambda model, q, u, v: model._actuation_force(q, u, v), primals, tangents
     )
 
 
@@ -591,18 +591,18 @@ evaluate_actuation_force.def_jvp(_actuation_force_jvp)
 
 
 @eqx.filter_custom_jvp
-def evaluate_passive_force(model, q, qd):
+def evaluate_passive_force(model, q, v):
     """Evaluate required passive effort through the shared component boundary.
 
     Args:
         model: Passive-force host.
         q: Configuration, shape ``(nq,)``.
-        qd: Velocity, shape ``(nv,)``.
+        v: Velocity, shape ``(nv,)``.
 
     Returns:
         Required passive effort, shape ``(nv,)``.
     """
-    return model._passive_force(q, qd)
+    return model._passive_force(q, v)
 
 
 @evaluate_passive_force.def_jvp
@@ -619,7 +619,7 @@ def _passive_force_jvp(primals, tangents):
     if _supports_component_rules(primals[0]):
         return _dynamics.passive_force_jvp(primals, tangents)
     return eqx.filter_jvp(
-        lambda model, q, qd: model._passive_force(q, qd), primals, tangents
+        lambda model, q, v: model._passive_force(q, v), primals, tangents
     )
 
 
@@ -711,7 +711,7 @@ def make_dynamics_evaluator(
     avoid differentiating a forward-only executor.
 
     Args:
-        execute_batch: Family implementation accepting ``q`` and ``qd`` with
+        execute_batch: Family implementation accepting ``q`` and ``v`` with
             shape ``(batch_size, num_dofs)`` and returning batched terms.
         family_name: Human-readable family name used in batching errors.
 
@@ -721,19 +721,19 @@ def make_dynamics_evaluator(
     """
 
     @jax.custom_batching.custom_vmap
-    def execute_primal(model: DynamicsModel, q: Array, qd: Array) -> DynamicsTerms:
+    def execute_primal(model: DynamicsModel, q: Array, v: Array) -> DynamicsTerms:
         """Execute a scalar request through a temporary one-item batch.
 
         Args:
             model: System model supplied to the family executor.
             q: Generalized coordinates for one environment.
-            qd: Generalized velocities for the same environment.
+            v: Generalized velocities for the same environment.
 
         Returns:
             Scalar inertia, Coriolis/centrifugal, and gravity terms.
         """
 
-        batched = execute_batch(model, q[None, :], qd[None, :])
+        batched = execute_batch(model, q[None, :], v[None, :])
         return jax.tree.map(lambda value: value[0], batched)
 
     @execute_primal.def_vmap
@@ -742,7 +742,7 @@ def make_dynamics_evaluator(
         in_batched: tuple[Any, bool, bool],
         model: DynamicsModel,
         q: Array,
-        qd: Array,
+        v: Array,
     ) -> tuple[DynamicsTerms, tuple[bool, bool, bool]]:
         """Combine mapped environments into one family executor call.
 
@@ -751,7 +751,7 @@ def make_dynamics_evaluator(
             in_batched: Boolean PyTree indicating which inputs carry that axis.
             model: Unbatched system model.
             q: Scalar or mapped generalized coordinates.
-            qd: Scalar or mapped generalized velocities.
+            v: Scalar or mapped generalized velocities.
 
         Returns:
             Batched dynamics terms and flags marking every output as batched.
@@ -760,31 +760,31 @@ def make_dynamics_evaluator(
             ValueError: If a caller attempts to batch model parameters.
         """
 
-        model_batched, q_batched, qd_batched = in_batched
+        model_batched, q_batched, v_batched = in_batched
         if any(jax.tree.leaves(model_batched)):
             raise ValueError(
                 f"Batching over {family_name} model parameters is not supported."
             )
         if not q_batched:
             q = jnp.broadcast_to(q, (axis_size, *q.shape))
-        if not qd_batched:
-            qd = jnp.broadcast_to(qd, (axis_size, *qd.shape))
-        return execute_batch(model, q, qd), (True, True, True)
+        if not v_batched:
+            v = jnp.broadcast_to(v, (axis_size, *v.shape))
+        return execute_batch(model, q, v), (True, True, True)
 
     @eqx.filter_custom_jvp
-    def evaluate_terms(model: DynamicsModel, q: Array, qd: Array) -> DynamicsTerms:
+    def evaluate_terms(model: DynamicsModel, q: Array, v: Array) -> DynamicsTerms:
         """Evaluate scalar forward-only dynamics terms.
 
         Args:
             model: System model supplied to the family executor.
             q: Generalized coordinates for one environment.
-            qd: Generalized velocities for the same environment.
+            v: Generalized velocities for the same environment.
 
         Returns:
             Scalar inertia, Coriolis/centrifugal, and gravity terms.
         """
 
-        return execute_primal(model, q, qd)
+        return execute_primal(model, q, v)
 
     @evaluate_terms.def_jvp
     def jvp_rule(
@@ -826,20 +826,20 @@ def make_dynamics_actuation_evaluator(
     def reference(
         model: ForwardDynamicsModel,
         q: Array,
-        qd: Array,
+        v: Array,
         u: Array,
     ) -> DynamicsActuationTerms:
-        inertia, coriolis_qd, gravity = model._assemble_dynamics_terms(q, qd)
-        return inertia, coriolis_qd, gravity, model._actuation_force(q, u, qd)
+        inertia, coriolis_v, gravity = model._assemble_dynamics_terms(q, v)
+        return inertia, coriolis_v, gravity, model._actuation_force(q, u, v)
 
     @jax.custom_batching.custom_vmap
     def execute_primal(
         model: ForwardDynamicsModel,
         q: Array,
-        qd: Array,
+        v: Array,
         u: Array,
     ) -> DynamicsActuationTerms:
-        batched = execute_batch(model, q[None, :], qd[None, :], u[None, :])
+        batched = execute_batch(model, q[None, :], v[None, :], u[None, :])
         return jax.tree.map(lambda value: value[0], batched)
 
     @execute_primal.def_vmap
@@ -848,30 +848,30 @@ def make_dynamics_actuation_evaluator(
         in_batched: tuple[Any, bool, bool, bool],
         model: ForwardDynamicsModel,
         q: Array,
-        qd: Array,
+        v: Array,
         u: Array,
     ) -> tuple[DynamicsActuationTerms, tuple[bool, bool, bool, bool]]:
-        model_batched, q_batched, qd_batched, u_batched = in_batched
+        model_batched, q_batched, v_batched, u_batched = in_batched
         if any(jax.tree.leaves(model_batched)):
             raise ValueError(
                 f"Batching over {family_name} model parameters is not supported."
             )
         if not q_batched:
             q = jnp.broadcast_to(q, (axis_size, *q.shape))
-        if not qd_batched:
-            qd = jnp.broadcast_to(qd, (axis_size, *qd.shape))
+        if not v_batched:
+            v = jnp.broadcast_to(v, (axis_size, *v.shape))
         if not u_batched:
             u = jnp.broadcast_to(u, (axis_size, *u.shape))
-        return execute_batch(model, q, qd, u), (True, True, True, True)
+        return execute_batch(model, q, v, u), (True, True, True, True)
 
     @eqx.filter_custom_jvp
     def evaluate_terms(
         model: ForwardDynamicsModel,
         q: Array,
-        qd: Array,
+        v: Array,
         u: Array,
     ) -> DynamicsActuationTerms:
-        return execute_primal(model, q, qd, u)
+        return execute_primal(model, q, v, u)
 
     @evaluate_terms.def_jvp
     def jvp_rule(
@@ -998,19 +998,19 @@ def _evaluate_energy_jvp(primals, tangents):
 
 
 @eqx.filter_custom_jvp
-def evaluate_inverse_dynamics(model, q, qd, qdd):
+def evaluate_inverse_dynamics(model, q, v, a):
     """Evaluate required generalized effort through the shared boundary.
 
     Args:
         model: Soft-robot model supplying required-effort equations.
         q: Configuration, shape ``(num_coordinates,)``.
-        qd: Generalized velocity, shape ``(num_velocities,)``.
-        qdd: Generalized acceleration, shape ``(num_velocities,)``.
+        v: Generalized velocity, shape ``(num_velocities,)``.
+        a: Generalized acceleration, shape ``(num_velocities,)``.
 
     Returns:
         Required generalized effort, shape ``(num_velocities,)``.
     """
-    return model._inverse_dynamics(q, qd, qdd)
+    return model._inverse_dynamics(q, v, a)
 
 
 @evaluate_inverse_dynamics.def_jvp
@@ -1030,7 +1030,7 @@ def _evaluate_inverse_dynamics_jvp(primals, tangents):
         if result is not None:
             return result
     return eqx.filter_jvp(
-        lambda model, q, qd, qdd: model._inverse_dynamics(q, qd, qdd),
+        lambda model, q, v, a: model._inverse_dynamics(q, v, a),
         primals,
         tangents,
     )
@@ -1193,7 +1193,7 @@ def _assemble_dense_forward_dynamics(
         model: System implementing the forward-dynamics execution contract.
         t: Current integration time. The supported autonomous systems accept it
             for solver compatibility and do not otherwise use it.
-        y: State vector ``[q, qd]`` for one environment.
+        y: State vector ``[q, v, auxiliary]`` for one environment.
         actuation_args: Optional tuple ``(u,)`` or ``(u, tau_ext)``. Missing
             actuation and external force values default to zero.
         backend: Backend used to assemble dynamics terms. ``None`` uses the
@@ -1201,14 +1201,14 @@ def _assemble_dense_forward_dynamics(
         capabilities: Optional family support for fused primal execution.
 
     Returns:
-        State time derivative ``[qd, qdd]`` with the same shape as ``y``.
+        State time derivative ``[qdot, a, auxiliary_dot]`` with the same shape as ``y``.
 
     Raises:
         ValueError: If ``actuation_args`` has a length other than one or two.
     """
 
     del t
-    q, qd, auxiliary_state = model.split_state(y)
+    q, v, auxiliary_state = model.split_state(y)
     if actuation_args is None:
         u, tau_ext = None, None
     elif len(actuation_args) == 1:
@@ -1233,27 +1233,27 @@ def _assemble_dense_forward_dynamics(
         fused = dispatch_fused_dynamics_actuation_force(
             model,
             q,
-            qd,
+            v,
             u,
             backend=backend,
             capabilities=capabilities,
         )
     if fused is None:
-        inertia, coriolis_qd, gravity = model.dynamics_terms(q, qd, backend=backend)
+        inertia, coriolis_v, gravity = model.dynamics_terms(q, v, backend=backend)
         requested = model.backend if backend is None else backend
         actuation_backend: ExecutionBackend | None = (
             "auto" if requested == "warp" else backend
         )
-        actuation = model.actuation_force(q, u, qd=qd, backend=actuation_backend)
+        actuation = model.actuation_force(q, u, v=v, backend=actuation_backend)
     else:
-        inertia, coriolis_qd, gravity, actuation = fused
-    rhs = actuation + tau_ext - coriolis_qd - gravity - model.passive_force(q, qd)
-    qdd = model._solve_inertia(inertia, rhs)
-    qdot = model.configuration_derivative(q, qd)
+        inertia, coriolis_v, gravity, actuation = fused
+    rhs = actuation + tau_ext - coriolis_v - gravity - model.passive_force(q, v)
+    a = model._solve_inertia(inertia, rhs)
+    qdot = model.configuration_derivative(q, v)
     if model.num_auxiliary_states == 0:
-        return jnp.concatenate([qdot, qdd])
+        return jnp.concatenate([qdot, a])
     auxiliary_dot = jnp.zeros_like(auxiliary_state)
-    return jnp.concatenate([qdot, qdd, auxiliary_dot])
+    return jnp.concatenate([qdot, a, auxiliary_dot])
 
 
 __all__ = [

@@ -71,11 +71,11 @@ def _material_response_jvp(primals, tangents, *, kind):
     )
 
 
-def _material_response_jax(model, q, *, kind, qd=None):
+def _material_response_jax(model, q, *, kind, v=None):
     """Intrinsic energy, force, damping matrix or combined passive effort.
 
     ``kind="passive"`` projects elastic and viscous stress together, using
-    ``qd`` without constructing a generalized damping matrix. Attachments
+    ``v`` without constructing a generalized damping matrix. Attachments
     are handled by the host model.
 
     Args:
@@ -83,7 +83,7 @@ def _material_response_jax(model, q, *, kind, qd=None):
         q: Configuration coordinates in the ordering expected by this operation.
         kind: Requested material response or native strain-family tag, as specified by
             the caller.
-        qd: Generalized velocities corresponding to the configuration.
+        v: Generalized velocities corresponding to the configuration.
 
     Returns:
         Selected intrinsic energy, elastic force, damping matrix, or combined passive
@@ -92,18 +92,18 @@ def _material_response_jax(model, q, *, kind, qd=None):
     blocks, arguments, positions = [], [], []
     energy = jnp.zeros((), dtype=q.dtype)
     if kind == "passive":
-        _, internal_qd = model.split_velocity(qd)
+        _, internal_v = model.split_velocity(v)
     for i, (q_joint, q_link, offset) in enumerate(
         _kinematics.segment_coordinates(model, q)
     ):
         segment = model.params.segments[i]
         if kind == "passive":
-            qd_joint = internal_qd[offset : offset + q_joint.size]
-            qd_link = internal_qd[
+            v_joint = internal_v[offset : offset + q_joint.size]
+            v_link = internal_v[
                 offset + q_joint.size : offset + q_joint.size + q_link.size
             ]
             blocks.append(
-                segment.joint.stiffness @ q_joint + segment.joint.damping @ qd_joint
+                segment.joint.stiffness @ q_joint + segment.joint.damping @ v_joint
             )
         elif kind == "damping":
             blocks.append(segment.joint.damping)
@@ -121,7 +121,7 @@ def _material_response_jax(model, q, *, kind, qd=None):
                     "General strain mechanics requires link.material; use coordinate-space passive elements for generalized matrices."
                 )
             if kind == "passive":
-                blocks.append(link.stiffness @ q_link + link.damping @ qd_link)
+                blocks.append(link.stiffness @ q_link + link.damping @ v_link)
             elif kind == "damping":
                 blocks.append(link.damping)
             elif kind == "force":
@@ -149,7 +149,7 @@ def _material_response_jax(model, q, *, kind, qd=None):
                 elastic,
                 viscous,
                 q_link,
-                qd_link if kind == "passive" else jnp.zeros_like(q_link),
+                v_link if kind == "passive" else jnp.zeros_like(q_link),
             )
         )
         positions.append(len(blocks))
@@ -177,7 +177,7 @@ def _material_response_jax(model, q, *, kind, qd=None):
 
 
 def _material_response_at_points(
-    field, reference, scale, points, weights, elastic, viscous, q_link, qd_link, *, kind
+    field, reference, scale, points, weights, elastic, viscous, q_link, v_link, *, kind
 ):
     """Integrate one link's energy or work-conjugate material response.
 
@@ -209,7 +209,7 @@ def _material_response_at_points(
     if kind in ("passive", "force"):
         total = stress(elastic, strain - reference)
         if kind == "passive":
-            strain_rate = jnp.einsum("pai,i->pa", gradient, qd_link)
+            strain_rate = jnp.einsum("pai,i->pa", gradient, v_link)
             total = total + stress(viscous, strain_rate)
         return jnp.einsum("p,pai,pa->i", weights, gradient, total)
     if viscous.shape[-1] == 1:
@@ -219,13 +219,13 @@ def _material_response_at_points(
     return jnp.einsum("p,pai,pab,pbj->ij", weights, gradient, viscous, gradient)
 
 
-def force_jacobians(model, q, qd, *, damping_only=False):
+def force_jacobians(model, q, v, *, damping_only=False):
     """Intrinsic material tangents, including changing virtual-work projection.
 
     Args:
         model: GVS model with resolved layout, physical parameters, and prepared arrays.
         q: Configuration coordinates in the ordering expected by this operation.
-        qd: Generalized velocities corresponding to the configuration.
+        v: Generalized velocities corresponding to the configuration.
         damping_only: Whether to omit the elastic contribution and differentiate viscous
             effort only.
 
@@ -234,7 +234,7 @@ def force_jacobians(model, q, qd, *, damping_only=False):
         velocity.
     """
     q_blocks, v_blocks = [], []
-    _, internal_velocity = model.split_velocity(qd)
+    _, internal_velocity = model.split_velocity(v)
     for i, (q_joint, q_link, offset) in enumerate(
         _kinematics.segment_coordinates(model, q)
     ):

@@ -83,7 +83,7 @@ if __name__ == "__main__":
     # Initial configuration
     q0 = jnp.array([jnp.pi, 0.0, 0.0])
     # Initial velocities
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     # Motor actuation angles
     phi = jnp.array([jnp.pi, jnp.pi / 2])
     # initial hysteresis state
@@ -91,7 +91,7 @@ if __name__ == "__main__":
         z0 = jnp.zeros((robot.num_hysteresis,))
     else:
         z0 = jnp.array([])
-    y0 = jnp.concatenate([q0, qd0, z0])
+    y0 = robot.pack_state(q0, v0, z0)
 
     # Displaying the image
     window_name = f"Planar HSA with {num_segments} segments"
@@ -120,11 +120,7 @@ if __name__ == "__main__":
         max_steps=None,
     )
     ts = trajectory.t
-    q_ts, qd_ts, _ = jnp.split(
-        trajectory.y,
-        [robot.num_coordinates, robot.num_coordinates + robot.num_velocities],
-        axis=1,
-    )
+    q_ts, v_ts, _ = robot.split_state(trajectory.y)
 
     # create video
     video_path = args.video_output

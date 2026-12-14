@@ -86,7 +86,7 @@ control_state = PIDControllerState.zero(num_dofs=2)
 
 # Compute control output
 e = q_des - q          # Position error
-ed = qd_des - qd       # Velocity error
+ed = v_des - v       # Velocity error
 u, integral_error_dot = pid(e, ed, control_state.integral_error)
 ```
 

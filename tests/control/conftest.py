@@ -40,7 +40,7 @@ class FakeDynamicsRobot(FakeRobot):
     def inertia_matrix(self, q):
         return self._M
 
-    def coriolis_matrix(self, q, qd):
+    def coriolis_matrix(self, q, v):
         return self._C
 
     def gravitational_force(self, q):
@@ -52,16 +52,16 @@ class FakeDynamicsRobot(FakeRobot):
     def damping_matrix(self, q):
         return self._D
 
-    def dynamics_terms(self, q, qd):
+    def dynamics_terms(self, q, v):
         self.dynamics_terms_calls += 1
-        return self._M, self._C @ qd, self._G
+        return self._M, self._C @ v, self._G
 
-    def passive_force(self, q, qd):
-        return self.elastic_force(q) + self.damping_matrix(q) @ qd
+    def passive_force(self, q, v):
+        return self.elastic_force(q) + self.damping_matrix(q) @ v
 
-    def inverse_dynamics(self, q, qd, qdd):
-        mass, convective, gravity = self.dynamics_terms(q, qd)
-        return mass @ qdd + convective + gravity + self.passive_force(q, qd)
+    def inverse_dynamics(self, q, v, a):
+        mass, convective, gravity = self.dynamics_terms(q, v)
+        return mass @ a + convective + gravity + self.passive_force(q, v)
 
 
 def make_reference(x_des, xd_des, xdd_des=None):

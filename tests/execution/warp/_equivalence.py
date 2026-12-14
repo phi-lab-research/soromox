@@ -13,7 +13,7 @@ def assert_backend_equivalence(
     jax_model: Any,
     warp_model: Any,
     q: jnp.ndarray,
-    qd: jnp.ndarray,
+    v: jnp.ndarray,
     y: jnp.ndarray,
 ) -> None:
     """Compare public dynamics APIs for scalar and batched execution.
@@ -22,14 +22,14 @@ def assert_backend_equivalence(
         jax_model: Model configured to use JAX/XLA dynamics assembly.
         warp_model: Parameter-identical model configured to use Warp assembly.
         q: Two-dimensional batch of generalized coordinates.
-        qd: Velocity batch matching ``q``.
-        y: Batched first-order states formed as ``[q, qd]``.
+        v: Velocity batch matching ``q``.
+        y: Batched first-order states formed as ``[q, v]``.
     """
 
-    expected_batch = jax_model.dynamics_terms(q, qd)
-    actual_batch = warp_model.dynamics_terms(q, qd)
-    actual_mapped = jax.vmap(warp_model.dynamics_terms)(q, qd)
-    actual_scalar = warp_model.dynamics_terms(q[0], qd[0])
+    expected_batch = jax_model.dynamics_terms(q, v)
+    actual_batch = warp_model.dynamics_terms(q, v)
+    actual_mapped = jax.vmap(warp_model.dynamics_terms)(q, v)
+    actual_scalar = warp_model.dynamics_terms(q[0], v[0])
 
     for result in (actual_batch, actual_mapped):
         for actual, expected in zip(result, expected_batch, strict=True):
@@ -40,8 +40,8 @@ def assert_backend_equivalence(
     def terms_objective(model: Any, q_value: jnp.ndarray) -> jnp.ndarray:
         """Reduce public dynamics terms to a scalar differentiation target."""
 
-        inertia, coriolis_qd, gravity = model.dynamics_terms(q_value, qd[0])
-        return jnp.sum(inertia) + 0.25 * jnp.sum(coriolis_qd) - 0.5 * jnp.sum(gravity)
+        inertia, coriolis_v, gravity = model.dynamics_terms(q_value, v[0])
+        return jnp.sum(inertia) + 0.25 * jnp.sum(coriolis_v) - 0.5 * jnp.sum(gravity)
 
     expected_gradient = jax.grad(lambda q_: terms_objective(jax_model, q_))(q[0])
     actual_gradient = jax.grad(lambda q_: terms_objective(warp_model, q_))(q[0])

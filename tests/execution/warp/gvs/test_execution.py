@@ -317,10 +317,10 @@ def test_gvs_backend_params_override_reaches_warp_launches(
         base_pose=base.fixed_base_pose,
     )
     q = jnp.linspace(-0.018, 0.023, model.num_internal_dofs, dtype=jnp.float64)
-    qd = jnp.linspace(0.11, -0.09, model.num_internal_dofs, dtype=jnp.float64)
+    v = jnp.linspace(0.11, -0.09, model.num_internal_dofs, dtype=jnp.float64)
     for actual, expected in zip(
-        model.dynamics_terms(q, qd, backend="warp"),
-        model.dynamics_terms(q, qd, backend="jax"),
+        model.dynamics_terms(q, v, backend="warp"),
+        model.dynamics_terms(q, v, backend="jax"),
         strict=True,
     ):
         assert_allclose(actual, expected, rtol=2e-8, atol=2e-10)
@@ -402,9 +402,9 @@ def test_gvs_public_dynamics_apis_match_jax_on_gpu(
     monkeypatch.setenv("WARP_CACHE_PATH", str(tmp_path / "gvs-warp-cache"))
     jax_model = make_gvs_model("jax")
     warp_model = make_gvs_model("warp")
-    q, qd, y = state_batch(jax_model)
+    q, v, y = state_batch(jax_model)
 
-    assert_backend_equivalence(jax_model, warp_model, q, qd, y)
+    assert_backend_equivalence(jax_model, warp_model, q, v, y)
 
 
 def test_recursive_native_history_allocation_contract():
@@ -706,7 +706,7 @@ def test_cell_preparation_replays_current_state(
     weights = np.pad(np.asarray(field.weights[:1]), ((0, 0), (0, 1), (0, 0)))
     rng = np.random.default_rng(421)
     q = rng.uniform(-0.3, 0.4, size=(batch_size, width))
-    qd = rng.uniform(-0.2, 0.2, size=q.shape)
+    v = rng.uniform(-0.2, 0.2, size=q.shape)
     rows = batch_size * operands.num_cells * 6
     cells = rows // 6
     if batch_size != 128:
@@ -725,7 +725,7 @@ def test_cell_preparation_replays_current_state(
         return wp.array(np.asarray(value), dtype=dtype, device=device_alias)
 
     data = GVSCellTermsData()
-    data.q_link, data.qd_link = array(q), array(qd)
+    data.q_link, data.v_link = array(q), array(v)
     data.strain.kinds = array(kinds, wp.int32)
     data.strain.coordinates = array(coordinates, wp.int32)
     data.strain.basis = array(basis, wp.int32)
@@ -805,7 +805,7 @@ def test_cell_preparation_replays_current_state(
         ((1.0, 1.0), (0.8, -0.4), (1.1, 0.0))
     ):
         data.q_link.assign(scale * q)
-        data.qd_link.assign(velocity_scale * qd)
+        data.v_link.assign(velocity_scale * v)
         current_weights = scale * weights
         current_coordinates = coordinates.copy()
         if replay == 1:

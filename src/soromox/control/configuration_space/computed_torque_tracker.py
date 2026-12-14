@@ -37,25 +37,25 @@ class ComputedTorqueTracker(ClosedFormModelBasedController):
     tracking through linear feedback (e.g., PID control).
 
     The control law is:
-        qdd_ref = qdd_des + PID(e, ed, integral_error)
-        tau = M(q) @ qdd_ref + C(q, qd) @ qd + G(q) + tau_el(q) + D(q) @ qd
+        a_ref = a_des + PID(e, ed, integral_error)
+        tau = M(q) @ a_ref + C(q, v) @ v + G(q) + tau_el(q) + D(q) @ v
         u = inv(A(q)) @ tau  (or pinv for overactuated systems)
 
     where:
         - M(q) is the inertia (mass) matrix at the current configuration
-        - C(q, qd) is the Coriolis matrix at the current configuration and velocity
+        - C(q, v) is the Coriolis matrix at the current configuration and velocity
         - G(q) is the gravitational force at the current configuration
         - tau_el(q) is the elastic force at the current configuration
         - D(q) is the damping matrix at the current configuration
-        - qdd_des is the desired acceleration from the reference trajectory
+        - a_des is the desired acceleration from the reference trajectory
         - e = q_des - q is the configuration error
-        - ed = qd_des - qd is the velocity error
-        - qdd_ref is the reference acceleration that includes PID feedback
+        - ed = v_des - v is the velocity error
+        - a_ref is the reference acceleration that includes PID feedback
         - A(q) is the state-dependent actuation matrix of the robot
         - inv(A(q)) is the inverse of A(q) (or pseudo-inverse for overactuation)
 
     With perfect model knowledge, the closed-loop dynamics become:
-        qdd = qdd_des + PID(e, ed, integral_error)
+        a = a_des + PID(e, ed, integral_error)
 
     which represents a linear error system. Appropriate choice of PID gains then
     ensures asymptotic stability and desired transient response.
@@ -100,7 +100,7 @@ class ComputedTorqueTracker(ClosedFormModelBasedController):
         Args:
             robot: The soft robot system to be controlled.
                 Must have `actuation_matrix(q)` and
-                `inverse_dynamics(q, qd, qdd)` methods.
+                `inverse_dynamics(q, v, a)` methods.
             reference_trajectory: The desired trajectory to track.
                 Must provide x_des_fn (desired configuration), xd_des_fn
                 (desired velocity), and xdd_des_fn (desired acceleration)
@@ -184,7 +184,7 @@ class ComputedTorqueTracker(ClosedFormModelBasedController):
         Args:
             system_state: The current state of the system, containing:
                 - t: Current simulation time
-                - y: Robot state vector [q, qd] (configuration and velocity)
+                - y: Robot state vector [q, v] (configuration and velocity)
 
         Returns:
             u_model: The model-based control input, shape (num_actuators,).
@@ -194,13 +194,13 @@ class ComputedTorqueTracker(ClosedFormModelBasedController):
         y = system_state.y
 
         # Get current configuration and velocity
-        robot, q, qd = self._controller_robot_and_state(y)
+        robot, q, v = self._controller_robot_and_state(y)
 
         # Get desired trajectory at current time
         assert self.reference_trajectory.xdd_des_fn is not None
-        qdd_des = self.reference_trajectory.xdd_des_fn(t)
+        a_des = self.reference_trajectory.xdd_des_fn(t)
 
-        tau_model = robot.inverse_dynamics(q, qd, qdd_des)
+        tau_model = robot.inverse_dynamics(q, v, a_des)
 
         # Get the actuation matrix at current configuration
         A = robot.actuation_matrix(q)
@@ -225,14 +225,14 @@ class ComputedTorqueTracker(ClosedFormModelBasedController):
         the actuator inputs.
 
         The feedback term implements:
-            qdd_fb = PID(e, ed, integral_error)
-            tau_fb = M(q) @ qdd_fb
+            a_fb = PID(e, ed, integral_error)
+            tau_fb = M(q) @ a_fb
             u_fb = inv(A(q)) @ tau_fb
 
         Args:
             system_state: The current state of the system, containing:
                 - t: Current simulation time
-                - y: Robot state vector [q, qd] (configuration and velocity)
+                - y: Robot state vector [q, v] (configuration and velocity)
                 - control_state: PIDControllerState containing integral error,
                     or None if not using integral control.
 
@@ -245,17 +245,17 @@ class ComputedTorqueTracker(ClosedFormModelBasedController):
         y = system_state.y
 
         # Split state into configuration and velocity
-        robot, q, qd = self._controller_robot_and_state(y)
+        robot, q, v = self._controller_robot_and_state(y)
 
         # Get reference trajectory at current time
         assert self.reference_trajectory.x_des_fn is not None
         assert self.reference_trajectory.xd_des_fn is not None
         q_des = self.reference_trajectory.x_des_fn(t)
-        qd_des = self.reference_trajectory.xd_des_fn(t)
+        v_des = self.reference_trajectory.xd_des_fn(t)
 
         # Compute tracking errors
         e = q_des - q  # Configuration error
-        ed = qd_des - qd  # Velocity error
+        ed = v_des - v  # Velocity error
 
         # Get integral error from control state (or zeros if not tracking)
         control_state: PIDControllerState | None = system_state.control_state
@@ -264,14 +264,14 @@ class ComputedTorqueTracker(ClosedFormModelBasedController):
         else:
             integral_error = control_state.integral_error
 
-        # Compute PID output: this gives an acceleration correction qdd_fb
-        qdd_fb, integral_error_dot = self.pid_control(e, ed, integral_error)
+        # Compute PID output: this gives an acceleration correction a_fb
+        a_fb, integral_error_dot = self.pid_control(e, ed, integral_error)
 
         # Get inertia matrix at current configuration
         M = robot.inertia_matrix(q)
 
-        # Compute feedback torque: tau_fb = M(q) @ qdd_fb
-        tau_fb = M @ qdd_fb
+        # Compute feedback torque: tau_fb = M(q) @ a_fb
+        tau_fb = M @ a_fb
 
         # Get the actuation matrix and compute actuator input
         A = robot.actuation_matrix(q)

@@ -187,9 +187,9 @@ class TestOperationalSpaceJacobian:
         op_space = OperationalSpaceDynamics(robot=pendulum_robot, s_ps=s_ps)
 
         q = jnp.linspace(-0.3, 0.4, pendulum_robot.num_links)
-        qd = jnp.linspace(0.6, -0.5, pendulum_robot.num_links)
+        v = jnp.linspace(0.6, -0.5, pendulum_robot.num_links)
 
-        J, Jd = op_space.jacobian_and_time_derivative(q, qd)
+        J, Jd = op_space.jacobian_and_time_derivative(q, v)
 
         assert J.shape == (3, pendulum_robot.num_internal_dofs)
         assert Jd.shape == (3, pendulum_robot.num_internal_dofs)
@@ -300,8 +300,8 @@ class TestOperationalSpaceCoriolis:
         op_space = OperationalSpaceDynamics(robot=planar_pcs_robot, s_ps=s_ps)
 
         q = jnp.linspace(-0.1, 0.1, planar_pcs_robot.num_internal_dofs)
-        qd = jnp.linspace(0.1, -0.1, planar_pcs_robot.num_internal_dofs)
-        mu = op_space.coriolis_matrix(q, qd)
+        v = jnp.linspace(0.1, -0.1, planar_pcs_robot.num_internal_dofs)
+        mu = op_space.coriolis_matrix(q, v)
 
         assert mu.shape == (3, 3)
 
@@ -311,9 +311,9 @@ class TestOperationalSpaceCoriolis:
         op_space = OperationalSpaceDynamics(robot=pendulum_robot, s_ps=s_ps)
 
         q = jnp.linspace(-0.3, 0.4, pendulum_robot.num_links)
-        qd = jnp.zeros(pendulum_robot.num_links)
+        v = jnp.zeros(pendulum_robot.num_links)
 
-        f_c = op_space.coriolis_force(q, qd)
+        f_c = op_space.coriolis_force(q, v)
 
         assert_allclose(
             f_c, jnp.zeros_like(f_c), rtol=Tolerance.rtol(), atol=Tolerance.atol()
@@ -354,8 +354,8 @@ class TestOperationalSpaceForces:
         op_space = OperationalSpaceDynamics(robot=pendulum_robot, s_ps=s_ps)
 
         q = jnp.linspace(-0.3, 0.4, pendulum_robot.num_links)
-        qd = jnp.linspace(0.6, -0.5, pendulum_robot.num_links)
-        f_d = op_space.damping_force(q, qd)
+        v = jnp.linspace(0.6, -0.5, pendulum_robot.num_links)
+        f_d = op_space.damping_force(q, v)
 
         assert f_d.shape == (3,)
 
@@ -365,8 +365,8 @@ class TestOperationalSpaceForces:
         op_space = OperationalSpaceDynamics(robot=pendulum_robot, s_ps=s_ps)
 
         q = jnp.linspace(-0.3, 0.4, pendulum_robot.num_links)
-        qd = jnp.zeros(pendulum_robot.num_links)
-        f_d = op_space.damping_force(q, qd)
+        v = jnp.zeros(pendulum_robot.num_links)
+        f_d = op_space.damping_force(q, v)
 
         assert_allclose(
             f_d, jnp.zeros_like(f_d), rtol=Tolerance.rtol(), atol=Tolerance.atol()
@@ -390,8 +390,8 @@ class TestOperationalSpaceForces:
         op_space = OperationalSpaceDynamics(robot=pendulum_robot, s_ps=s_ps)
 
         q = jnp.linspace(-0.3, 0.4, pendulum_robot.num_links)
-        qd = jnp.linspace(0.6, -0.5, pendulum_robot.num_links)
-        Lambda, Cxd, G_x = op_space.dynamics_terms(q, qd)
+        v = jnp.linspace(0.6, -0.5, pendulum_robot.num_links)
+        Lambda, Cxd, G_x = op_space.dynamics_terms(q, v)
 
         assert Lambda.shape == (3, 3)
         assert Cxd.shape == (3,)
@@ -404,7 +404,7 @@ class TestOperationalSpaceForces:
         )
         assert_allclose(
             Cxd,
-            op_space.coriolis_force(q, qd),
+            op_space.coriolis_force(q, v),
             rtol=Tolerance.rtol(),
             atol=Tolerance.atol(),
         )
@@ -421,9 +421,9 @@ class TestOperationalSpaceForces:
             robot=pcs_robot, s_ps=jnp.atleast_1d(pcs_robot.length)
         )
         q = jnp.linspace(-0.1, 0.1, pcs_robot.num_internal_dofs)
-        qd = jnp.linspace(0.2, -0.2, pcs_robot.num_internal_dofs)
+        v = jnp.linspace(0.2, -0.2, pcs_robot.num_internal_dofs)
 
-        Lambda, Cxd, G_x = op_space.dynamics_terms(q, qd)
+        Lambda, Cxd, G_x = op_space.dynamics_terms(q, v)
 
         assert_allclose(
             Lambda,
@@ -433,7 +433,7 @@ class TestOperationalSpaceForces:
         )
         assert_allclose(
             Cxd,
-            op_space.coriolis_force(q, qd),
+            op_space.coriolis_force(q, v),
             rtol=Tolerance.rtol(),
             atol=Tolerance.atol(),
         )
@@ -499,14 +499,14 @@ class TestJAXCompatibility:
         op_space = OperationalSpaceDynamics(robot=pendulum_robot, s_ps=s_ps)
 
         q = jnp.linspace(-0.3, 0.4, pendulum_robot.num_links)
-        qd = jnp.linspace(0.6, -0.5, pendulum_robot.num_links)
+        v = jnp.linspace(0.6, -0.5, pendulum_robot.num_links)
 
         # Methods are already decorated with @eqx.filter_jit
         # Call them multiple times to verify caching works
         Lambda1 = op_space.inertia_matrix(q)
         Lambda2 = op_space.inertia_matrix(q)
-        mu1 = op_space.coriolis_matrix(q, qd)
-        mu2 = op_space.coriolis_matrix(q, qd)
+        mu1 = op_space.coriolis_matrix(q, v)
+        mu2 = op_space.coriolis_matrix(q, v)
         f_el1 = op_space.elastic_force(q)
         f_el2 = op_space.elastic_force(q)
 

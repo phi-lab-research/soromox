@@ -15,7 +15,7 @@ SPATIAL_DIM = 6
 
 def _evaluate_joint_terms(
     q: Array,
-    qd: Array,
+    v: Array,
     basis: Array,
     reference: Array,
     local_to_global: Array,
@@ -33,7 +33,7 @@ def _evaluate_joint_terms(
     Args:
         q: Batched active generalized coordinates with shape
             ``(batch_size, num_dofs)``.
-        qd: Batched generalized velocities with the same shape as ``q``.
+        v: Batched generalized velocities with the same shape as ``q``.
         basis: Padded local joint bases with shape
             ``(num_segments, 6, max_dof)``.
         reference: Reference joint strains with shape ``(num_segments, 6)``.
@@ -58,13 +58,13 @@ def _evaluate_joint_terms(
         "adjoint": (matrix_rows, SPATIAL_DIM),
         "adjoint_dot": (matrix_rows, SPATIAL_DIM),
         "tangent_local": (matrix_rows, max_dof),
-        "tangent_dot_qd": (matrix_rows, 1),
+        "tangent_dot_v": (matrix_rows, 1),
         "joint_velocity": (matrix_rows, 1),
     }
     executor = cooperative_joint_terms if cooperative else scalable_joint_terms
     outputs = executor(
         q,
-        qd,
+        v,
         basis.reshape(num_segments * SPATIAL_DIM, max_dof),
         reference,
         local_to_global,

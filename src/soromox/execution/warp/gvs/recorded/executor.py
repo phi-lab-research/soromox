@@ -180,7 +180,7 @@ class DifferentiableGVSDynamics:
         data.root_gravity, data.link_mapping = self.gravity, a["link_local_to_global"]
         data.masses = a["weighted_masses"]
         joint = JointTermsData()
-        joint.q, joint.qd = (buffers["qi"], buffers["vi"]) if self.floating else (q, v)
+        joint.q, joint.v = (buffers["qi"], buffers["vi"]) if self.floating else (q, v)
         joint.basis, joint.reference = a["joint_basis"], a["joint_reference"]
         joint.local_to_global = a["joint_local_to_global"]
         joint.adjoint, joint.adjoint_dot, joint.tangent_local = (
@@ -188,10 +188,10 @@ class DifferentiableGVSDynamics:
             buffers["jad"],
             buffers["jt"],
         )
-        joint.tangent_dot_qd, joint.joint_velocity = buffers["jtd"], buffers["jv"]
+        joint.tangent_dot_v, joint.joint_velocity = buffers["jtd"], buffers["jv"]
         cell = GVSCellTermsData()
         cell.strain = self.strain
-        cell.q_link, cell.qd_link = buffers["ql"], buffers["vl"]
+        cell.q_link, cell.v_link = buffers["ql"], buffers["vl"]
         for field, name in [
             ("basis_z1", "link_basis_z1_values"),
             ("basis_z2", "link_basis_z2_values"),
@@ -223,7 +223,7 @@ class DifferentiableGVSDynamics:
             terms.adjoint_dot = joint.adjoint_dot
         joint_nodes.relative_velocity, joint_nodes.tangent_dot = (
             joint.joint_velocity,
-            joint.tangent_dot_qd,
+            joint.tangent_dot_v,
         )
         cell_nodes.relative_velocity, cell_nodes.tangent_dot = (
             cell.step_velocity,

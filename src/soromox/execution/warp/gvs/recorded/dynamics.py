@@ -239,11 +239,11 @@ def _internal(frame: _RecordedDynamicsData, index: int):
         index: Internal coordinate index.
 
     Returns:
-        result (None): Writes joint.q and joint.qd at the selected coordinate.
+        result (None): Writes joint.q and joint.v at the selected coordinate.
     """
     q, v = frame.q, frame.v
     offset_q, offset_v = 7, 6
-    qi, vi = frame.joint.q, frame.joint.qd
+    qi, vi = frame.joint.q, frame.joint.v
     i = index
     qi[0, i] = q[0, offset_q + i]
     vi[0, i] = v[0, offset_v + i]
@@ -259,12 +259,12 @@ def _gather(frame: _RecordedDynamicsData, index: int):
         index: Flattened (segment, local coordinate) index.
 
     Returns:
-        result (None): Writes cell.q_link and cell.qd_link; inactive columns are zero.
+        result (None): Writes cell.q_link and cell.v_link; inactive columns are zero.
     """
     q, v, mapping = frame.q, frame.v, frame.link_mapping
     offset_q = 7 if frame.floating else 0
     offset_v = 6 if frame.floating else 0
-    ql, vl = frame.cell.q_link, frame.cell.qd_link
+    ql, vl = frame.cell.q_link, frame.cell.v_link
     segment, local = index // mapping.shape[1], index % mapping.shape[1]
     column = mapping[segment, local]
     x = wp.float64(0.0)

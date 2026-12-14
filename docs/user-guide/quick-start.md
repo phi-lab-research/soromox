@@ -47,8 +47,8 @@ Let's dive right in with a classic example - simulating a double pendulum to und
 
     # Set initial conditions
     q0 = jnp.array([jnp.pi/4, jnp.pi/6])   # Initial angles [rad]
-    qd0 = jnp.array([0.0, 0.0])            # Initial velocities [rad/s]
-    initial_state = SystemState(t=0.0, y=jnp.concatenate([q0, qd0]))
+    v0 = jnp.array([0.0, 0.0])            # Initial velocities [rad/s]
+    initial_state = SystemState(t=0.0, y=robot.pack_state(q0, v0))
     ```
 
 === "⚡ Simulate"
@@ -70,7 +70,7 @@ Let's dive right in with a classic example - simulating a double pendulum to und
         save_dt=solver_dt,
     )
     ts = trajectory.t
-    q_ts, qd_ts = jnp.split(trajectory.y, 2, axis=1)
+    q_ts, v_ts, _ = robot.split_state(trajectory.y)
     u_ts = trajectory.u
     ```
 
@@ -97,8 +97,8 @@ Let's dive right in with a classic example - simulating a double pendulum to und
     ax1.grid(True, alpha=0.3)
 
     # Plot 2: Joint velocities over time
-    ax2.plot(t, qd_ts[:, 0], label='Joint 1', linewidth=2, color='#1f77b4')
-    ax2.plot(t, qd_ts[:, 1], label='Joint 2', linewidth=2, color='#ff7f0e')
+    ax2.plot(t, v_ts[:, 0], label='Joint 1', linewidth=2, color='#1f77b4')
+    ax2.plot(t, v_ts[:, 1], label='Joint 2', linewidth=2, color='#ff7f0e')
     ax2.set_ylabel('Joint Velocities [rad/s]')
     ax2.set_title('💨 Joint Velocities vs Time')
     ax2.legend()
@@ -177,7 +177,7 @@ keeps supported operations on JAX/XLA on CPU and selects Warp for supported GPU
 kinematics and dynamics. The choice follows normal calls to
 `forward_kinematics()`, `dynamics_terms()`, `forward_dynamics()`, and the
 corresponding batched methods. A direct query can be compared with
-`robot.dynamics_terms(q, qd, backend="jax")` without rebuilding the model. See
+`robot.dynamics_terms(q, v, backend="jax")` without rebuilding the model. See
 [Execution Devices and Backends](execution-devices-and-backends.md) for the
 supported systems, automatic-selection rules, differentiation behavior, and
 performance settings.
@@ -230,29 +230,23 @@ continue with the dedicated [Threadlike actuation guide](../api/actuation/thread
 
 ### 🔄 State Representation
 
-Robot states are represented using the `SystemState` dataclass, which encapsulates time, state vector, and optional actuation/control state:
+A `SystemState` holds time, the packed robot state, and optional input,
+controller, and environment data. The configuration `q` has `robot.num_coordinates`
+entries. Generalized velocity `v` and acceleration `a` each have
+`robot.num_velocities` entries.
 
 ```python title="SystemState"
 from soromox.systems import SystemState
 
-# For an n-DOF system:
-positions = q      # Shape: (n,)
-velocities = qd    # Shape: (n,)
-y = jnp.concatenate([q, qd])  # State vector, shape: (2n,)
-
-# Create a SystemState instance
-state = SystemState(
-    t=0.0,                    # Current time
-    y=y,                      # State vector [q, qd]
-    u=None,                   # Optional: actuation input
-    control_state=None        # Optional: controller state (e.g., integrator terms)
-)
-
-# Access state components
-time = state.t
-state_vector = state.y
-q, qd = jnp.split(state.y, 2)  # Split into positions and velocities
+state = SystemState(t=0.0, y=robot.pack_state(q, v))
+q, v, auxiliary = robot.split_state(state.y)
+qdot = robot.configuration_derivative(q, v)
 ```
+
+For fixed and planar bases, `qdot` equals `v`. A [spatial floating base](floating-base-systems.md)
+stores four quaternion components for orientation and three angular velocity
+components. Use `qdot` as the direction for time derivatives of functions of
+`q`, and `v` for dynamics and velocity Jacobians.
 
 ---
 

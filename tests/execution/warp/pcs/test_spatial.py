@@ -38,10 +38,10 @@ def test_diagonal_and_full_pcs_inertia_layouts_agree(
         pytest.skip("Spatial PCS Warp dynamics require CUDA.")
     diagonal = make_pcs_model("warp", num_gauss_points=num_gauss_points)
     full = diagonal.update_link_params(sectional_inertia=diagonal.M_segments)
-    q, qd, _ = state_batch(diagonal)
-    expected = jax.vmap(diagonal._assemble_dynamics_terms)(q, qd)
+    q, v, _ = state_batch(diagonal)
+    expected = jax.vmap(diagonal._assemble_dynamics_terms)(q, v)
     for model in (diagonal, full, diagonal):
-        actual = jax.jit(jax.vmap(model.dynamics_terms))(q, qd)
+        actual = jax.jit(jax.vmap(model.dynamics_terms))(q, v)
         for term, reference in zip(actual, expected, strict=True):
             assert_allclose(term, reference, rtol=3e-8, atol=3e-10)
 
@@ -51,7 +51,7 @@ def test_diagonal_and_full_pcs_inertia_layouts_agree(
     @eqx.filter_jit
     def evaluate(model):
         traces.append(True)
-        return jax.vmap(model.dynamics_terms)(q, qd)
+        return jax.vmap(model.dynamics_terms)(q, v)
 
     first = evaluate(diagonal)
     doubled = evaluate(
@@ -179,9 +179,9 @@ def test_pcs_public_dynamics_apis_match_jax_on_gpu(
     monkeypatch.setenv("WARP_CACHE_PATH", str(tmp_path / "pcs-warp-cache"))
     jax_model = make_pcs_model("jax")
     warp_model = make_pcs_model("warp")
-    q, qd, y = state_batch(jax_model)
+    q, v, y = state_batch(jax_model)
 
-    assert_backend_equivalence(jax_model, warp_model, q, qd, y)
+    assert_backend_equivalence(jax_model, warp_model, q, v, y)
 
 
 @pytest.mark.parametrize("num_gauss_points", [1, 3, 7, 9])
@@ -203,10 +203,10 @@ def test_spatial_pcs_runtime_quadrature_counts_match_jax_on_gpu(
     )
     jax_model = make_pcs_model("jax", num_gauss_points=num_gauss_points)
     warp_model = make_pcs_model("warp", num_gauss_points=num_gauss_points)
-    q, qd, _y = state_batch(jax_model)
+    q, v, _y = state_batch(jax_model)
 
-    expected = jax.vmap(jax_model._assemble_dynamics_terms)(q, qd)
-    actual = warp_model.dynamics_terms(q, qd)
+    expected = jax.vmap(jax_model._assemble_dynamics_terms)(q, v)
+    actual = warp_model.dynamics_terms(q, v)
 
     for actual_term, expected_term in zip(actual, expected, strict=True):
         assert_allclose(actual_term, expected_term, rtol=2e-8, atol=2e-10)

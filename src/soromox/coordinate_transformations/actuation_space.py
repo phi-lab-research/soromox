@@ -393,7 +393,7 @@ class ActuationSpaceDynamics(eqx.Module):
         return M_y
 
     @eqx.filter_jit
-    def coriolis_matrix(self, q: Array, qd: Array) -> Array:
+    def coriolis_matrix(self, q: Array, v: Array) -> Array:
         """
         Compute the actuation space Coriolis/centrifugal matrix.
 
@@ -408,7 +408,7 @@ class ActuationSpaceDynamics(eqx.Module):
 
         Args:
             q: Generalized coordinates of shape (num_dofs,).
-            qd: Generalized velocities of shape (num_dofs,).
+            v: Generalized velocities of shape (num_dofs,).
 
         Returns:
             eta_y: Actuation space Coriolis matrix of shape (num_dofs, num_dofs).
@@ -417,7 +417,7 @@ class ActuationSpaceDynamics(eqx.Module):
         J_inv = jnp.linalg.inv(J)
         M = self.fixed_base_robot.inertia_matrix(q)
         M_inv = jnp.linalg.inv(M)
-        C = self.fixed_base_robot.coriolis_matrix(q, qd)
+        C = self.fixed_base_robot.coriolis_matrix(q, v)
 
         # Actuation space inertia
         M_y = J_inv.T @ M @ J_inv
@@ -428,7 +428,7 @@ class ActuationSpaceDynamics(eqx.Module):
         return eta_y
 
     @eqx.filter_jit
-    def coriolis_force(self, q: Array, qd: Array) -> Array:
+    def coriolis_force(self, q: Array, v: Array) -> Array:
         """
         Compute the actuation space Coriolis/centrifugal force.
 
@@ -437,14 +437,14 @@ class ActuationSpaceDynamics(eqx.Module):
 
         Args:
             q: Generalized coordinates of shape (num_dofs,).
-            qd: Generalized velocities of shape (num_dofs,).
+            v: Generalized velocities of shape (num_dofs,).
 
         Returns:
             tau_c_y: Actuation space Coriolis force of shape (num_dofs,).
         """
-        eta_y = self.coriolis_matrix(q, qd)
+        eta_y = self.coriolis_matrix(q, v)
         J = self.jacobian(q)
-        yd = J @ qd
+        yd = J @ v
 
         return eta_y @ yd
 
@@ -477,16 +477,16 @@ class ActuationSpaceDynamics(eqx.Module):
     # =========================================================================
 
     @eqx.filter_jit
-    def damping_force(self, q: Array, qd: Array) -> Array:
+    def damping_force(self, q: Array, v: Array) -> Array:
         """
         Compute the actuation space damping force.
 
         The actuation space damping force is defined as:
-            tau_d_y = D_y @ yd = J_y^{-T} @ D @ qd
+            tau_d_y = D_y @ yd = J_y^{-T} @ D @ v
 
         Args:
             q: Generalized coordinates of shape (num_dofs,).
-            qd: Generalized velocities of shape (num_dofs,).
+            v: Generalized velocities of shape (num_dofs,).
 
         Returns:
             tau_d_y: Actuation space damping force of shape (num_dofs,).
@@ -494,7 +494,7 @@ class ActuationSpaceDynamics(eqx.Module):
         J_inv = self.jacobian_inverse(q)
         D = self.fixed_base_robot.damping_matrix(q)
 
-        return J_inv.T @ D @ qd
+        return J_inv.T @ D @ v
 
     @eqx.filter_jit
     def elastic_force(self, q: Array) -> Array:
@@ -554,7 +554,7 @@ class ActuationSpaceDynamics(eqx.Module):
         return self.gravitational_force(q) + self.elastic_force(q)
 
     @eqx.filter_jit
-    def dynamics_terms(self, q: Array, qd: Array) -> tuple[Array, Array, Array]:
+    def dynamics_terms(self, q: Array, v: Array) -> tuple[Array, Array, Array]:
         """
         Return actuation-space dynamics terms ``(M_y, Cyd, G_y)``.
 
@@ -565,7 +565,7 @@ class ActuationSpaceDynamics(eqx.Module):
 
         Args:
             q: Generalized coordinates of shape (num_dofs,).
-            qd: Generalized velocities of shape (num_dofs,).
+            v: Generalized velocities of shape (num_dofs,).
 
         Returns:
             M_y: Actuation space inertia matrix of shape (num_dofs, num_dofs).
@@ -574,13 +574,13 @@ class ActuationSpaceDynamics(eqx.Module):
         """
         J_inv = self.jacobian_inverse(q)
         J_inv_T = J_inv.T
-        M, Cqd, G = self.fixed_base_robot.dynamics_terms(q, qd)
+        M, Cv, G = self.fixed_base_robot.dynamics_terms(q, v)
 
-        # For yd = J @ qd, the existing actuation-space Coriolis definition
-        # contracts to J^{-T} @ (C @ qd). Reusing the robot's contracted term
+        # For yd = J @ v, the existing actuation-space Coriolis definition
+        # contracts to J^{-T} @ (C @ v). Reusing the robot's contracted term
         # avoids materializing C and recomputing M, J, and their inverses.
         M_y = J_inv_T @ M @ J_inv
-        Cyd = J_inv_T @ Cqd
+        Cyd = J_inv_T @ Cv
         G_y = J_inv_T @ G
         return M_y, Cyd, G_y
 
@@ -617,7 +617,7 @@ class ActuationSpaceDynamics(eqx.Module):
         Convert a configuration-space reference trajectory to actuation space.
 
         This method transforms the entries of the reference trajectory (positions,
-        velocities, accelerations) from configuration space (q, qd, qdd) to
+        velocities, accelerations) from configuration space (q, v, a) to
         actuation space (y, yd, ydd) using the coordinate transformations.
 
         Only entries that are present (not None) in the input reference trajectory
@@ -626,8 +626,8 @@ class ActuationSpaceDynamics(eqx.Module):
 
         The transformation is:
             y = [actuated_coordinates(q), unactuated_coordinates(q)]
-            yd = J_y(q) @ qd
-            ydd = J_y(q) @ qdd + Jd_y(q, qd) @ qd
+            yd = J_y(q) @ v
+            ydd = J_y(q) @ a + Jd_y(q, v) @ v
 
         where J_y is the Jacobian of the coordinate transformation and Jd_y is
         its time derivative.
@@ -649,22 +649,22 @@ class ActuationSpaceDynamics(eqx.Module):
         def transform_position(q: Array) -> Array:
             return self.actuated_unactuated_coordinates(q)
 
-        # Helper to transform velocity: (q, qd) -> yd = J(q) @ qd
-        def transform_velocity(q: Array, qd: Array) -> Array:
+        # Helper to transform velocity: (q, v) -> yd = J(q) @ v
+        def transform_velocity(q: Array, v: Array) -> Array:
             J = self.jacobian(q)
-            return J @ qd
+            return J @ v
 
-        # Helper to transform acceleration: (q, qd, qdd) -> ydd = J @ qdd + Jd @ qd
-        def transform_acceleration(q: Array, qd: Array, qdd: Array) -> Array:
+        # Helper to transform acceleration: (q, v, a) -> ydd = J @ a + Jd @ v
+        def transform_acceleration(q: Array, v: Array, a: Array) -> Array:
             J = self.jacobian(q)
 
-            # Compute Jd @ qd using automatic differentiation
-            # d/dt[J(q)] @ qd can be computed via JVP
-            def J_times_qd(q_inner: Array) -> Array:
-                return self.jacobian(q_inner) @ qd
+            # Compute Jd @ v using automatic differentiation
+            # d/dt[J(q)] @ v can be computed via JVP
+            def J_times_v(q_inner: Array) -> Array:
+                return self.jacobian(q_inner) @ v
 
-            Jd_times_qd = jax.jvp(J_times_qd, (q,), (qd,))[1]
-            return J @ qdd + Jd_times_qd
+            Jdot_v = jax.jvp(J_times_v, (q,), (v,))[1]
+            return J @ a + Jdot_v
 
         # Build output dictionary with only non-None entries
         output_kwargs: dict = {"ts": reference_trajectory.ts}
@@ -692,8 +692,8 @@ class ActuationSpaceDynamics(eqx.Module):
 
             def yd_des_fn(t: Array) -> Array:
                 q = reference_trajectory.x_des_fn(t)  # type: ignore[misc]
-                qd = reference_trajectory.xd_des_fn(t)  # type: ignore[misc]
-                return transform_velocity(q, qd)
+                v = reference_trajectory.xd_des_fn(t)  # type: ignore[misc]
+                return transform_velocity(q, v)
 
             output_kwargs["xd_des_fn"] = yd_des_fn
 
@@ -715,9 +715,9 @@ class ActuationSpaceDynamics(eqx.Module):
 
             def ydd_des_fn(t: Array) -> Array:
                 q = reference_trajectory.x_des_fn(t)  # type: ignore[misc]
-                qd = reference_trajectory.xd_des_fn(t)  # type: ignore[misc]
-                qdd = reference_trajectory.xdd_des_fn(t)  # type: ignore[misc]
-                return transform_acceleration(q, qd, qdd)
+                v = reference_trajectory.xd_des_fn(t)  # type: ignore[misc]
+                a = reference_trajectory.xdd_des_fn(t)  # type: ignore[misc]
+                return transform_acceleration(q, v, a)
 
             output_kwargs["xdd_des_fn"] = ydd_des_fn
 

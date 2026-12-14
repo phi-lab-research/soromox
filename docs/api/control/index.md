@@ -152,12 +152,12 @@ class MyController(ClosedFormModelBasedController):
 
 The [Feedforward Compensation Tracker](actuation-space.md#feedforwardcompensationtracker) exemplifies this architecture:
 
-- **Model-based term**: Pure feedforward inverse dynamics evaluated entirely at the *desired* state—no dependence on current $q$ or $\dot{q}$
+- **Model-based term**: Pure feedforward inverse dynamics evaluated entirely at the *desired* state—no dependence on current $q$ or $v$
 - **Feedback term**: Standard PID control on tracking error, fully independent of the model
 
 ```python
 # The model-based term computes (all at desired trajectory):
-# tau_model = M(q_des) @ ydd_des + C(q_des, qd_des) @ yd_des 
+# tau_model = M(q_des) @ ydd_des + C(q_des, v_des) @ yd_des
 #           + G(q_des) + tau_el(q_des) + D(q_des) @ yd_des
 
 # The feedback term computes (independent of model):

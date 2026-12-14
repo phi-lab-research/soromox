@@ -22,18 +22,18 @@ jax.config.update("jax_enable_x64", True)
 def test_constant_basis_fast_path_matches_zero_basis_rates():
     basis = jnp.eye(6) * 0.2
     q = jnp.linspace(-0.1, 0.15, 6)
-    qd = jnp.linspace(0.05, -0.08, 6)
+    v = jnp.linspace(0.05, -0.08, 6)
     a = jnp.linspace(-0.03, 0.02, 6)
     reference = jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
     omega = basis @ q + reference
     eps = 1e-8
     expected = motion_subspace_with_derivatives(
-        1.0 * (basis @ q + reference), 1.0 * basis, qd, a, eps=eps
+        1.0 * (basis @ q + reference), 1.0 * basis, v, a, eps=eps
     )
     actual = motion_subspace_with_derivatives(
         omega,
         basis,
-        qd,
+        v,
         a,
         eps=eps,
         basis_dot=jnp.zeros_like(basis),
@@ -61,7 +61,7 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
     b2 = jnp.cos(jnp.arange(6 * dofs).reshape(6, dofs) * 0.3)
     reference = jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
     q = scale * jnp.linspace(-0.2, 0.3, dofs)
-    qd = jnp.linspace(0.1, -0.2, dofs)
+    v = jnp.linspace(0.1, -0.2, dofs)
     a = jnp.linspace(-0.15, 0.12, dofs)
     wrench = jnp.linspace(-0.3, 0.5, 6)
     coefficient = jnp.sqrt(3.0) * 0.2**2 / 12
@@ -77,19 +77,19 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
         return se3.left_jacobian(increment(position), eps=1e-8) @ basis(position)
 
     def acceleration(position):
-        return subspace(position) @ a + jax.jvp(subspace, (position,), (qd,))[1] @ qd
+        return subspace(position) @ a + jax.jvp(subspace, (position,), (v,))[1] @ v
 
     omega, z = increment(q), basis(q)
-    zd = jax.jvp(basis, (q,), (qd,))[1]
+    zd = jax.jvp(basis, (q,), (v,))[1]
     zdd = jax.jvp(basis, (q,), (a,))[1]
     g, s, sd, r, acceleration_q = motion_subspace_with_derivatives(
-        omega, z, qd, a, eps=1e-8, basis_dot=zd, basis_acceleration=zdd
+        omega, z, v, a, eps=1e-8, basis_dot=zd, basis_acceleration=zdd
     )
     for actual, expected in (
         (g, se3.exp(omega, eps=1e-8)),
         (s, subspace(q)),
-        (sd, jax.jvp(subspace, (q,), (qd,))[1]),
-        (r, jax.jacfwd(lambda x: subspace(x) @ qd)(q)),
+        (sd, jax.jvp(subspace, (q,), (v,))[1]),
+        (r, jax.jacfwd(lambda x: subspace(x) @ v)(q)),
         (acceleration_q, jax.jacfwd(acceleration)(q)),
         (
             motion_subspace_wrench_jacobian(
@@ -99,11 +99,11 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
         ),
     ):
         assert_allclose(actual, expected, rtol=1e-8, atol=2e-10)
-    directions = jnp.stack((qd, a), axis=1)
+    directions = jnp.stack((v, a), axis=1)
     contracted = motion_subspace_with_derivatives(
         omega,
         z,
-        qd,
+        v,
         a,
         eps=1e-8,
         basis_dot=zd,
@@ -144,10 +144,10 @@ def test_gvs_quadratic_subspace_blocks(dofs, scale):
         z @ a,
         zdd,
         jax.jvp(basis, (q,), (velocity_direction,))[1],
-        qd,
+        v,
         velocity_direction,
     )
-    values, tangents = jax.jvp(body_motion, (q, qd), (a, velocity_direction))
+    values, tangents = jax.jvp(body_motion, (q, v), (a, velocity_direction))
     for result, reference_value in zip(actual[::2], values, strict=True):
         assert_allclose(result, reference_value, rtol=1e-8, atol=2e-10)
     transport_direction = -se3.small_adjoint(actual[1]) @ actual[0]
@@ -168,8 +168,8 @@ def test_motion_subspace_derivatives_match_autodiff(
     strain_basis = jnp.eye(6, dtype=jnp.float64)
     reference_strain = jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
     q = jnp.array([rotation, 0.0, 0.0, 0.02, -0.01, 0.03])
-    qd = jnp.array([0.2, -0.3, 0.4, -0.1, 0.5, -0.2])
-    qdd = jnp.array([-0.4, 0.1, 0.3, 0.2, -0.2, 0.6])
+    v = jnp.array([0.2, -0.3, 0.4, -0.1, 0.5, -0.2])
+    a = jnp.array([-0.4, 0.1, 0.3, 0.2, -0.2, 0.6])
     wrench = jnp.array([0.3, -0.2, 0.1, -0.4, 0.6, -0.5])
     reference_eps = jnp.finfo(q.dtype).eps
 
@@ -182,7 +182,7 @@ def test_motion_subspace_derivatives_match_autodiff(
         )
 
     def motion_subspace_dot(q_value: jax.Array) -> jax.Array:
-        return jax.jvp(motion_subspace, (q_value,), (qd,))[1]
+        return jax.jvp(motion_subspace, (q_value,), (v,))[1]
 
     expected_transform = se3.exp(
         interval_length * (strain_basis @ q + reference_strain),
@@ -190,11 +190,11 @@ def test_motion_subspace_derivatives_match_autodiff(
     )
     expected_subspace = motion_subspace(q)
     expected_subspace_dot = motion_subspace_dot(q)
-    expected_deta_dq = jax.jacfwd(lambda value: motion_subspace(value) @ qd)(q)
-    expected_dS_qdd_dq = jax.jacfwd(lambda value: motion_subspace(value) @ qdd)(q)
-    expected_dSd_qd_dq = jax.jacfwd(lambda value: motion_subspace_dot(value) @ qd)(q)
+    expected_deta_dq = jax.jacfwd(lambda value: motion_subspace(value) @ v)(q)
+    expected_dS_a_dq = jax.jacfwd(lambda value: motion_subspace(value) @ a)(q)
+    expected_dSd_v_dq = jax.jacfwd(lambda value: motion_subspace_dot(value) @ v)(q)
     expected_dSTF_dq = jax.jacfwd(lambda value: motion_subspace(value).T @ wrench)(q)
-    q_directions = jnp.stack((qd, qdd), axis=1)
+    q_directions = jnp.stack((v, a), axis=1)
 
     (
         transform,
@@ -205,8 +205,8 @@ def test_motion_subspace_derivatives_match_autodiff(
     ) = motion_subspace_with_derivatives(
         interval_length * (strain_basis @ q + reference_strain),
         interval_length * strain_basis,
-        qd,
-        qdd,
+        v,
+        a,
         eps=eps,
     )
 
@@ -215,7 +215,7 @@ def test_motion_subspace_derivatives_match_autodiff(
     assert_allclose(subspace_dot, expected_subspace_dot, rtol=1.0e-8, atol=1.0e-10)
     assert_allclose(deta_dq, expected_deta_dq, rtol=1.0e-8, atol=1.0e-10)
     assert_allclose(
-        acceleration_q, expected_dS_qdd_dq + expected_dSd_qd_dq, rtol=1e-8, atol=1e-10
+        acceleration_q, expected_dS_a_dq + expected_dSd_v_dq, rtol=1e-8, atol=1e-10
     )
     assert_allclose(
         motion_subspace_wrench_jacobian(
@@ -244,8 +244,8 @@ def test_motion_subspace_derivatives_match_autodiff(
     directional_results = motion_subspace_with_derivatives(
         interval_length * (strain_basis @ q + reference_strain),
         interval_length * strain_basis,
-        qd,
-        qdd,
+        v,
+        a,
         eps=eps,
         q_directions=q_directions,
     )
@@ -257,7 +257,7 @@ def test_motion_subspace_derivatives_match_autodiff(
     )
     assert_allclose(
         directional_results[4],
-        (expected_dS_qdd_dq + expected_dSd_qd_dq) @ q_directions,
+        (expected_dS_a_dq + expected_dSd_v_dq) @ q_directions,
         rtol=1.0e-8,
         atol=1.0e-10,
     )
@@ -347,7 +347,7 @@ def test_motion_subspace_derivatives_preserve_precision_near_series_cutoffs(
         )
 
     with jax.enable_x64(x64_enabled):
-        h, b, ref, qd, a, force, seeds = (
+        h, b, ref, v, a, force, seeds = (
             jnp.asarray(value, dtype=dtype)
             for value in (
                 H,
@@ -362,10 +362,10 @@ def test_motion_subspace_derivatives_preserve_precision_near_series_cutoffs(
 
         def actual_outputs(q):
             full = motion_subspace_with_derivatives(
-                h * (b @ q + ref), h * b, qd, a, eps=eps
+                h * (b @ q + ref), h * b, v, a, eps=eps
             )
             contracted = motion_subspace_with_derivatives(
-                h * (b @ q + ref), h * b, qd, a, eps=eps, q_directions=seeds
+                h * (b @ q + ref), h * b, v, a, eps=eps, q_directions=seeds
             )
             return (
                 *full,
@@ -498,7 +498,7 @@ def test_body_jacobian_directional_operators_match_autodiff(scale, dtype):
         omega = jnp.array(
             [scale, -0.3 * scale, 0.2 * scale, 0.1, -0.2, 0.3], dtype=dtype
         )
-        qd, dq, dqd = (
+        v, dq, dv = (
             jnp.linspace(-0.04 + shift, 0.06 + shift, 6, dtype=dtype)
             for shift in (0.0, 0.01, -0.02)
         )
@@ -509,16 +509,16 @@ def test_body_jacobian_directional_operators_match_autodiff(scale, dtype):
 
         x, t, td, dt, mixed, rate = (
             se3._kinematic_operators_with_state_directional_derivatives(
-                omega, qd, dq, dqd, eps, eps, right=True
+                omega, v, dq, dv, eps, eps, right=True
             )
         )
         expected = (
             se3.adjoint_inverse(se3.exp(omega, eps=eps)),
             tangent(omega),
-            jax.jvp(tangent, (omega,), (qd,))[1],
+            jax.jvp(tangent, (omega,), (v,))[1],
             jax.jvp(tangent, (omega,), (dq,))[1],
-            jax.jvp(lambda z: jax.jvp(tangent, (z,), (qd,))[1], (omega,), (dq,))[1],
-            jax.jvp(tangent, (omega,), (dqd,))[1],
+            jax.jvp(lambda z: jax.jvp(tangent, (z,), (v,))[1], (omega,), (dq,))[1],
+            jax.jvp(tangent, (omega,), (dv,))[1],
         )
         for actual, reference in zip(
             (x, t, td, dt, mixed, rate), expected, strict=True

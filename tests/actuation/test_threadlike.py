@@ -229,8 +229,8 @@ def test_pcs_custom_jvp_includes_threadlike_passive_state_tangent():
     actuator, passive = _threadlike_components()
     robot = _spatial_pcs(actuators=actuator, passive_elements=(passive,))
     q = jnp.array([0.01, -0.02, 0.03, 0.01, 0.02, -0.01])
-    qd = jnp.linspace(-0.03, 0.04, robot.num_velocities)
-    y = jnp.concatenate([q, qd])
+    v = jnp.linspace(-0.03, 0.04, robot.num_velocities)
+    y = jnp.concatenate([q, v])
     y_direction = jnp.linspace(0.1, -0.2, y.shape[0])
     u = jnp.array([0.05, 0.07])
     tau_ext = jnp.zeros((robot.num_velocities,))
@@ -428,17 +428,17 @@ def test_actuation_force_matches_matrix_times_effort(factory, configuration):
         )
 
     q = jnp.linspace(-0.02, 0.03, robot.num_internal_dofs)
-    qd = jnp.linspace(0.04, -0.01, robot.num_internal_dofs)
+    v = jnp.linspace(0.04, -0.01, robot.num_internal_dofs)
     control = jnp.linspace(1.0, 2.0, robot.num_actuators)
 
-    expected = robot.actuation_matrix(q) @ robot.actuator_efforts(q, control, qd=qd)
-    assert_allclose(robot.actuation_force(q, control, qd=qd), expected)
+    expected = robot.actuation_matrix(q) @ robot.actuator_efforts(q, control, v=v)
+    assert_allclose(robot.actuation_force(q, control, v=v), expected)
 
 
 def test_direct_effort_skips_unused_threadlike_state(monkeypatch):
     robot = _spatial_pcs(actuators=ThreadlikeActuator.tendons(_routing()))
     q = jnp.linspace(-0.02, 0.03, robot.num_internal_dofs)
-    qd = jnp.linspace(0.04, -0.01, robot.num_internal_dofs)
+    v = jnp.linspace(0.04, -0.01, robot.num_internal_dofs)
     control = jnp.array([3.0, 4.0])
     expected_force = robot.actuation_matrix(q) @ control
     calls = {"actuation_matrix": 0}
@@ -455,11 +455,11 @@ def test_direct_effort_skips_unused_threadlike_state(monkeypatch):
     monkeypatch.setattr(PCS, "_threadlike_actuation_matrix", counted_actuation_matrix)
     monkeypatch.setattr(PCS, "_threadlike_path_lengths", unexpected_path_lengths)
 
-    assert_allclose(robot.actuator_efforts(q, control, qd=qd), control)
+    assert_allclose(robot.actuator_efforts(q, control, v=v), control)
     assert calls["actuation_matrix"] == 0
 
     assert_allclose(
-        robot.actuation_force(q, control, qd=qd),
+        robot.actuation_force(q, control, v=v),
         expected_force,
     )
     assert calls["actuation_matrix"] == 1
@@ -483,14 +483,14 @@ def test_state_dependent_effort_uses_coordinate_jacobian(monkeypatch):
     )
     robot = _spatial_pcs(actuators=actuator)
     q = jnp.linspace(-0.02, 0.03, robot.num_internal_dofs)
-    qd = jnp.linspace(0.04, -0.01, robot.num_internal_dofs)
+    v = jnp.linspace(0.04, -0.01, robot.num_internal_dofs)
     control = jnp.array([3.0, 4.0])
 
     matrix = robot.actuation_matrix(q)
     coordinate_jacobian = robot.actuator_coordinate_jacobian(q)
     coordinate = robot.actuator_coordinates(q)
-    expected_effort = robot.actuator_efforts(q, control, qd=qd)
-    assert_allclose(expected_effort, control + coordinate + coordinate_jacobian @ qd)
+    expected_effort = robot.actuator_efforts(q, control, v=v)
+    assert_allclose(expected_effort, control + coordinate + coordinate_jacobian @ v)
     expected_force = matrix @ expected_effort
 
     calls = {"actuation_matrix": 0, "path_lengths": 0}
@@ -508,7 +508,7 @@ def test_state_dependent_effort_uses_coordinate_jacobian(monkeypatch):
     monkeypatch.setattr(PCS, "_threadlike_actuation_matrix", counted_actuation_matrix)
     monkeypatch.setattr(PCS, "_threadlike_path_lengths", counted_path_lengths)
 
-    assert_allclose(robot.actuation_force(q, control, qd=qd), expected_force)
+    assert_allclose(robot.actuation_force(q, control, v=v), expected_force)
     assert calls == {"actuation_matrix": 2, "path_lengths": 1}
 
 
@@ -617,7 +617,7 @@ def test_modality_signs_pressure_work_pair_and_power():
         )
     )
     q = jnp.linspace(-0.01, 0.02, tendon_robot.num_internal_dofs)
-    qd = jnp.linspace(0.03, -0.02, tendon_robot.num_internal_dofs)
+    v = jnp.linspace(0.03, -0.02, tendon_robot.num_internal_dofs)
     length = tendon_robot.actuators[0].path_lengths(tendon_robot, q)
 
     assert_allclose(tendon_robot.actuator_coordinates(q), -length)
@@ -632,8 +632,8 @@ def test_modality_signs_pressure_work_pair_and_power():
     )
 
     effort = jnp.array([3.0])
-    generalized_power = qd @ tendon_robot.actuation_force(q, effort, qd=qd)
-    actuator_power = effort @ tendon_robot.actuator_velocities(q, qd)
+    generalized_power = v @ tendon_robot.actuation_force(q, effort, v=v)
+    actuator_power = effort @ tendon_robot.actuator_velocities(q, v)
     assert_allclose(generalized_power, actuator_power, rtol=1e-9, atol=1e-11)
 
 
@@ -724,10 +724,10 @@ def test_passive_impedance_superposition_and_parameter_updates():
     )
     robot = _spatial_pcs(actuators=(), passive_elements=(impedance,))
     q = jnp.linspace(-0.01, 0.02, robot.num_internal_dofs)
-    qd = jnp.linspace(0.02, -0.01, robot.num_internal_dofs)
+    v = jnp.linspace(0.02, -0.01, robot.num_internal_dofs)
 
     path_jacobian = jax.jacrev(lambda q_: impedance.path_lengths(robot, q_))(q)
-    assert_allclose(impedance.path_velocities(robot, q, qd), path_jacobian @ qd)
+    assert_allclose(impedance.path_velocities(robot, q, v), path_jacobian @ v)
     assert impedance.path_poses(robot, q, robot.length).shape == (1, 3)
 
     energy_gradient = jax.grad(robot.passive_elastic_energy)(q)
@@ -748,8 +748,8 @@ def test_pcs_analytical_state_jvp_covers_threadlike_actuation_and_impedance():
     actuator, passive = _threadlike_components()
     robot = _spatial_pcs(actuators=actuator, passive_elements=(passive,))
     q = jnp.linspace(-0.015, 0.02, robot.num_velocities)
-    qd = jnp.linspace(0.025, -0.01, robot.num_velocities)
-    y = jnp.concatenate((q, qd))
+    v = jnp.linspace(0.025, -0.01, robot.num_velocities)
+    y = jnp.concatenate((q, v))
     y_tangent = jnp.linspace(-0.2, 0.25, y.size)
     u = jnp.array([0.3, 0.2])
     tau_ext = jnp.linspace(-0.01, 0.015, robot.num_velocities)
@@ -780,8 +780,8 @@ def test_pcs_analytical_state_jvp_covers_threadlike_actuation_and_impedance():
         atol=1e-9,
     )
     assert_allclose(
-        robot.actuation_force_derivative_q(q, u, qd),
-        jax.jacfwd(lambda value: robot._actuation_force(value, u, qd))(q),
+        robot.actuation_force_derivative_q(q, u, v),
+        jax.jacfwd(lambda value: robot._actuation_force(value, u, v))(q),
         rtol=1e-7,
         atol=1e-9,
     )
@@ -791,7 +791,7 @@ def test_gvs_forward_dynamics_includes_passive_threadlike_damping():
     routing = _routing(count=1)
     base = _gvs(actuators=())
     q = jnp.zeros((base.num_internal_dofs,))
-    qd = jnp.array([0.4, -0.2, 0.3, -0.1])
+    v = jnp.array([0.4, -0.2, 0.3, -0.1])
     rest_length = base._threadlike_path_lengths(q, routing)
     impedance = ThreadlikeImpedance(
         routing=routing,
@@ -800,20 +800,20 @@ def test_gvs_forward_dynamics_includes_passive_threadlike_damping():
         rest_length=rest_length,
     )
     robot = _gvs(actuators=(), passive_elements=(impedance,))
-    y = jnp.concatenate((q, qd))
+    y = jnp.concatenate((q, v))
 
-    actual_qdd = robot.forward_dynamics(jnp.array(0.0), y)[robot.num_internal_dofs :]
-    inertia, coriolis_force, gravity_force = robot.dynamics_terms(q, qd)
-    expected_qdd = jnp.linalg.solve(
+    actual_a = robot.forward_dynamics(jnp.array(0.0), y)[robot.num_internal_dofs :]
+    inertia, coriolis_force, gravity_force = robot.dynamics_terms(q, v)
+    expected_a = jnp.linalg.solve(
         inertia,
         -coriolis_force
         - gravity_force
         - robot.elastic_force(q)
-        - robot.damping_matrix(q) @ qd,
+        - robot.damping_matrix(q) @ v,
     )
 
     assert jnp.linalg.norm(robot.passive_damping_matrix(q)) > 0.0
-    assert_allclose(actual_qdd, expected_qdd, rtol=1e-9, atol=1e-9)
+    assert_allclose(actual_a, expected_a, rtol=1e-9, atol=1e-9)
 
 
 def test_actuator_nested_update_and_topology_rejection():

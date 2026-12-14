@@ -240,7 +240,7 @@ dof = sum(robot.dofs_per_segment.reshape(-1))
 print("total dof:", dof)
 
 q0 = jnp.zeros((dof,))
-q0dot = jnp.zeros((dof,))
+v0 = jnp.zeros((robot.num_velocities,))
 L_cum = jax.device_get(robot.segment_end_positions)
 total_length = float(L_cum[-1])
 s_end = float(total_length)
@@ -252,7 +252,7 @@ K = robot.stiffness_matrix()
 F = robot.gravitational_force(q0)
 D = robot.damping_matrix(q0)
 B = robot.actuation_matrix(q0)
-C = robot.coriolis_matrix(q0, q0dot)
+C = robot.coriolis_matrix(q0, v0)
 
 u = MOTION_TENSIONS[0].astype(q0.dtype)
 tau = robot.actuation_force(q0, u)
@@ -276,7 +276,7 @@ print("g(s_end) SE(3):\n", g_end)
 # print("Actuation force (tau):", tau)
 # print("Actuation force shape:", tau.shape)
 
-# y = jnp.concatenate([q0, q0dot])
+# y = robot.pack_state(q0, v0)
 tau_ext = 0 * jnp.ones((dof,))
 
 l_tendons = robot.actuators[0].path_lengths(robot, q0)
@@ -340,7 +340,7 @@ save_dt = solver_dt * skip_step
 
 # Begin with stored elastic energy in a bent equilibrium. The time-dependent
 # controller supplies tensions only; all motion comes from the robot dynamics.
-initial_state = SystemState(t=t0, y=jnp.concatenate([q_stat, q0dot]))
+initial_state = SystemState(t=t0, y=robot.pack_state(q_stat, v0))
 trajectory = robot.rollout_closed_loop_to(
     initial_state=initial_state,
     controller=tendon_motion,
@@ -350,7 +350,7 @@ trajectory = robot.rollout_closed_loop_to(
     max_steps=None,
 )
 ts = trajectory.t
-q_ts, qd_ts = jnp.split(trajectory.y, 2, axis=1)
+q_ts, v_ts, _ = robot.split_state(trajectory.y)
 print(f"Simulation completed with {len(ts)} time steps.")
 
 # =====================================================

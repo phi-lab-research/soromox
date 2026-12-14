@@ -58,10 +58,10 @@ class _PlanarDefaultRobot(SoftRobot):
             dtype=q.dtype,
         )
 
-    def coriolis_matrix(self, q: Array, qd: Array) -> Array:
+    def coriolis_matrix(self, q: Array, v: Array) -> Array:
         dM = jax.jacfwd(self.inertia_matrix)(q)
         christoffel = dM + jnp.swapaxes(dM, 1, 2) - jnp.transpose(dM, (2, 0, 1))
-        return 0.5 * jnp.einsum("ijk,k->ij", christoffel, qd)
+        return 0.5 * jnp.einsum("ijk,k->ij", christoffel, v)
 
     def damping_matrix(self, q: Array) -> Array:
         return jnp.diag(jnp.array([0.1, 0.2], dtype=q.dtype))
@@ -115,10 +115,10 @@ class _DynamicsTermsEnergyJVPDefaultRobot(_PlanarDefaultRobot):
     def elastic_force(self, q: Array) -> Array:
         return jnp.array([-0.75, 0.5], dtype=q.dtype)
 
-    def dynamics_terms(self, q: Array, qd: Array) -> tuple[Array, Array, Array]:
+    def dynamics_terms(self, q: Array, v: Array) -> tuple[Array, Array, Array]:
         return (
             self.inertia_matrix(q),
-            self.coriolis_matrix(q, qd) @ qd,
+            self.coriolis_matrix(q, v) @ v,
             self._gravitational_force(q),
         )
 
@@ -256,7 +256,7 @@ def test_energy_jvp_skips_inactive_actions_and_evaluates_primal_once(
         raise AssertionError("inactive energy action was called")
 
     inactive_hook = (
-        "_kinetic_energy_qd_jvp_tangent"
+        "_kinetic_energy_v_jvp_tangent"
         if active == "q"
         else "_kinetic_energy_q_jvp_tangent"
     )
@@ -286,24 +286,24 @@ def test_energy_jvp_skips_inactive_actions_and_evaluates_primal_once(
 def test_public_custom_jvps_preserve_model_tangents(operation: str) -> None:
     robot = _ModelTangentDefaultRobot()
     q = jnp.array([0.2, -0.3], dtype=jnp.float64)
-    qd = jnp.array([0.7, -0.4], dtype=jnp.float64)
+    v = jnp.array([0.7, -0.4], dtype=jnp.float64)
     s = jnp.array(0.8, dtype=jnp.float64)
 
     public_outputs = {
         "jacobian": lambda model: model.jacobian(q, s),
-        "kinetic_energy": lambda model: model.kinetic_energy(q, qd),
+        "kinetic_energy": lambda model: model.kinetic_energy(q, v),
         "gravitational_energy": lambda model: model.gravitational_energy(q),
         "elastic_energy": lambda model: model.elastic_energy(q),
         "potential_energy": lambda model: model.potential_energy(q),
-        "total_energy": lambda model: model.total_energy(q, qd),
+        "total_energy": lambda model: model.total_energy(q, v),
     }
     protected_outputs = {
         "jacobian": lambda model: model._jacobian(q, s),
-        "kinetic_energy": lambda model: model._kinetic_energy(q, qd),
+        "kinetic_energy": lambda model: model._kinetic_energy(q, v),
         "gravitational_energy": lambda model: model._gravitational_energy(q),
         "elastic_energy": lambda model: model._elastic_energy(q),
         "potential_energy": lambda model: model._potential_energy(q),
-        "total_energy": lambda model: model._total_energy(q, qd),
+        "total_energy": lambda model: model._total_energy(q, v),
     }
 
     def output_sum(model_scale: Array, *, public: bool) -> Array:
@@ -345,14 +345,14 @@ def test_custom_jvp_toggle_controls_public_gravity_energy_grad() -> None:
 def test_default_planar_jacobians_and_tip_methods() -> None:
     robot = _PlanarDefaultRobot()
     q = jnp.array([0.2, -0.3], dtype=jnp.float64)
-    qd = jnp.array([0.7, -0.4], dtype=jnp.float64)
+    v = jnp.array([0.7, -0.4], dtype=jnp.float64)
     s = jnp.array(0.8, dtype=jnp.float64)
 
     J_expected = jax.jacfwd(lambda q_: robot.forward_kinematics(q_, s))(q)
     assert_allclose(robot.jacobian(q, s), J_expected, rtol=1e-12, atol=1e-12)
 
-    J, Jd = robot.jacobian_and_time_derivative(q, qd, s)
-    J_expected, Jd_expected = jax.jvp(lambda q_: robot.jacobian(q_, s), (q,), (qd,))
+    J, Jd = robot.jacobian_and_time_derivative(q, v, s)
+    J_expected, Jd_expected = jax.jvp(lambda q_: robot.jacobian(q_, s), (q,), (v,))
     assert_allclose(J, J_expected, rtol=1e-12, atol=1e-12)
     assert_allclose(Jd, Jd_expected, rtol=1e-12, atol=1e-12)
 
@@ -371,11 +371,11 @@ def test_default_planar_jacobians_and_tip_methods() -> None:
 def test_default_spatial_jacobian_converts_se3_pose_derivative() -> None:
     robot = _SpatialDefaultRobot()
     q = jnp.array([0.2, -0.3], dtype=jnp.float64)
-    qd = jnp.array([0.7, -0.4], dtype=jnp.float64)
+    v = jnp.array([0.7, -0.4], dtype=jnp.float64)
     s = jnp.array(0.8, dtype=jnp.float64)
 
     J = robot.jacobian(q, s)
-    g, gd = jax.jvp(lambda q_: robot.forward_kinematics(q_, s), (q,), (qd,))
+    g, gd = jax.jvp(lambda q_: robot.forward_kinematics(q_, s), (q,), (v,))
     omega_hat = gd[:3, :3] @ g[:3, :3].T
     omega = 0.5 * jnp.array(
         [
@@ -387,12 +387,12 @@ def test_default_spatial_jacobian_converts_se3_pose_derivative() -> None:
     twist_expected = jnp.concatenate([omega, gd[:3, 3]])
 
     assert J.shape == (6, 2)
-    assert_allclose(J @ qd, twist_expected, rtol=1e-12, atol=1e-12)
+    assert_allclose(J @ v, twist_expected, rtol=1e-12, atol=1e-12)
 
     J_body = robot.jacobian_bodyframe(q, s)
     R = g[:3, :3]
     body_twist_expected = jnp.concatenate([R.T @ omega, R.T @ gd[:3, 3]])
-    assert_allclose(J_body @ qd, body_twist_expected, rtol=1e-12, atol=1e-12)
+    assert_allclose(J_body @ v, body_twist_expected, rtol=1e-12, atol=1e-12)
 
     assert robot.forward_kinematics_tips(q).shape == (2, 4, 4)
     assert robot.jacobian_tips(q).shape == (2, 6, 2)
@@ -404,7 +404,7 @@ def test_default_custom_jvp_paths_are_finite_under_grad_of_vmap() -> None:
     robot = _PlanarDefaultRobot()
     q = jnp.zeros((2,), dtype=jnp.float64)
     q_batch = jnp.stack([q, jnp.array([0.3, -0.2], dtype=jnp.float64)])
-    qd = jnp.array([0.7, -0.4], dtype=jnp.float64)
+    v = jnp.array([0.7, -0.4], dtype=jnp.float64)
     s = jnp.asarray(0.8, dtype=jnp.float64)
     sd = jnp.asarray(0.13, dtype=jnp.float64)
 
@@ -414,15 +414,15 @@ def test_default_custom_jvp_paths_are_finite_under_grad_of_vmap() -> None:
             lambda q_: jnp.sum(robot.forward_kinematics(q_, s)),
         ),
         ("jacobian", lambda q_: jnp.sum(robot.jacobian(q_, s))),
-        ("kinetic_energy", lambda q_: robot.kinetic_energy(q_, qd)),
-        ("total_energy", lambda q_: robot.total_energy(q_, qd)),
+        ("kinetic_energy", lambda q_: robot.kinetic_energy(q_, v)),
+        ("total_energy", lambda q_: robot.total_energy(q_, v)),
         (
             "mixed_forward_kinematics_jvp",
             lambda q_: jnp.sum(
                 jax.jvp(
                     lambda q__, s__: robot.forward_kinematics(q__, s__),
                     (q_, s),
-                    (qd, sd),
+                    (v, sd),
                 )[1]
             ),
         ),
@@ -432,7 +432,7 @@ def test_default_custom_jvp_paths_are_finite_under_grad_of_vmap() -> None:
                 jax.jvp(
                     lambda q__, s__: robot.jacobian(q__, s__),
                     (q_, s),
-                    (qd, sd),
+                    (v, sd),
                 )[1]
             ),
         ),
@@ -494,9 +494,9 @@ def test_spatial_default_jacobian_custom_jvp_is_finite_under_grad_of_vmap() -> N
 def test_default_integration_kinematics_uses_bodyframe_samples() -> None:
     robot = _PlanarDefaultRobot()
     q = jnp.array([0.2, -0.3], dtype=jnp.float64)
-    qd = jnp.array([0.7, -0.4], dtype=jnp.float64)
+    v = jnp.array([0.7, -0.4], dtype=jnp.float64)
 
-    g_ps, J_ps, Jd_ps = robot.integration_kinematics(q, qd)
+    g_ps, J_ps, Jd_ps = robot.integration_kinematics(q, v)
 
     s_ps = jnp.array([[0.5], [2.0]], dtype=jnp.float64)
     s_flat = s_ps.reshape(-1)
@@ -504,7 +504,7 @@ def test_default_integration_kinematics_uses_bodyframe_samples() -> None:
         lambda s: poses.planar_pose_to_transform(robot.forward_kinematics(q, s))
     )(s_flat).reshape(2, 1, 3, 3)
     J_expected, Jd_expected = (
-        robot.jacobian_and_time_derivative_bodyframe_abscissa_batched(q, qd, s_flat)
+        robot.jacobian_and_time_derivative_bodyframe_abscissa_batched(q, v, s_flat)
     )
 
     assert g_ps.shape == (2, 1, 3, 3)
@@ -531,29 +531,29 @@ def test_default_integration_kinematics_uses_bodyframe_samples() -> None:
 def test_default_gravity_force_and_forward_dynamics() -> None:
     robot = _PlanarDefaultRobot()
     q = jnp.array([0.2, -0.3], dtype=jnp.float64)
-    qd = jnp.array([0.7, -0.4], dtype=jnp.float64)
+    v = jnp.array([0.7, -0.4], dtype=jnp.float64)
     u = jnp.array([1.5, -2.0], dtype=jnp.float64)
     tau_ext = jnp.array([0.25, -0.75], dtype=jnp.float64)
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
 
     G = robot.gravitational_force(q)
     assert_allclose(G, jnp.array([0.4, 3.0], dtype=jnp.float64))
-    M, Cqd, G_terms = robot.dynamics_terms(q, qd)
+    M, Cv, G_terms = robot.dynamics_terms(q, v)
     assert_allclose(M, robot.inertia_matrix(q), rtol=1e-12, atol=1e-12)
-    assert_allclose(Cqd, robot.coriolis_matrix(q, qd) @ qd, rtol=1e-12, atol=1e-12)
+    assert_allclose(Cv, robot.coriolis_matrix(q, v) @ v, rtol=1e-12, atol=1e-12)
     assert_allclose(G_terms, G, rtol=1e-12, atol=1e-12)
 
     rhs = (
         robot.actuation_matrix(q) @ u
         + tau_ext
-        - Cqd
+        - Cv
         - G
         - robot.elastic_force(q)
-        - robot.damping_matrix(q) @ qd
+        - robot.damping_matrix(q) @ v
     )
-    qdd = jnp.linalg.solve(robot.inertia_matrix(q), rhs)
+    a = jnp.linalg.solve(robot.inertia_matrix(q), rhs)
 
-    assert_allclose(robot.forward_dynamics(0.0, y, (u, tau_ext)), jnp.r_[qd, qdd])
+    assert_allclose(robot.forward_dynamics(0.0, y, (u, tau_ext)), jnp.r_[v, a])
 
 
 def test_default_potential_force_sums_conservative_forces() -> None:
@@ -574,10 +574,10 @@ def test_default_potential_force_sums_conservative_forces() -> None:
 def test_default_coriolis_matrix_is_energy_consistent() -> None:
     robot = _PlanarDefaultRobot()
     q = jnp.array([0.2, -0.3], dtype=jnp.float64)
-    qd = jnp.array([0.7, -0.4], dtype=jnp.float64)
+    v = jnp.array([0.7, -0.4], dtype=jnp.float64)
 
-    _, M_dot = jax.jvp(robot.inertia_matrix, (q,), (qd,))
-    C = robot.coriolis_matrix(q, qd)
+    _, M_dot = jax.jvp(robot.inertia_matrix, (q,), (v,))
+    C = robot.coriolis_matrix(q, v)
     skew = M_dot - 2.0 * C
 
     assert_allclose(skew + skew.T, jnp.zeros_like(skew), rtol=1e-12, atol=1e-12)
@@ -587,36 +587,34 @@ def test_default_coriolis_matrix_is_energy_consistent() -> None:
 def test_default_energy_custom_jvps_use_force_and_dynamics_terms() -> None:
     robot = _DynamicsTermsEnergyJVPDefaultRobot()
     q = jnp.array([0.2, -0.3], dtype=jnp.float64)
-    qd = jnp.array([0.7, -0.4], dtype=jnp.float64)
-    qd_tangent = jnp.array([-0.6, 0.25], dtype=jnp.float64)
-    qdd = jnp.array([0.15, -0.35], dtype=jnp.float64)
+    v = jnp.array([0.7, -0.4], dtype=jnp.float64)
+    dq = jnp.array([-0.6, 0.25], dtype=jnp.float64)
+    dv = jnp.array([0.15, -0.35], dtype=jnp.float64)
 
-    _, Ueld = jax.jvp(lambda q_: robot.elastic_energy(q_), (q,), (qd_tangent,))
-    elastic_expected = robot.elastic_force(q) @ qd_tangent
+    _, Ueld = jax.jvp(lambda q_: robot.elastic_energy(q_), (q,), (dq,))
+    elastic_expected = robot.elastic_force(q) @ dq
     assert_allclose(Ueld, elastic_expected, rtol=1e-12, atol=1e-12)
 
-    _, Ud = jax.jvp(lambda q_: robot.potential_energy(q_), (q,), (qd_tangent,))
-    potential_expected = (
-        robot.gravitational_force(q) + robot.elastic_force(q)
-    ) @ qd_tangent
+    _, Ud = jax.jvp(lambda q_: robot.potential_energy(q_), (q,), (dq,))
+    potential_expected = (robot.gravitational_force(q) + robot.elastic_force(q)) @ dq
     assert_allclose(Ud, potential_expected, rtol=1e-12, atol=1e-12)
 
     _, Td = jax.jvp(
-        lambda q_, qd_: robot.kinetic_energy(q_, qd_),
-        (q, qd),
-        (qd_tangent, qdd),
+        lambda q_, v_: robot.kinetic_energy(q_, v_),
+        (q, v),
+        (dq, dv),
     )
     _, kinetic_expected = jax.jvp(
-        lambda q_, qd_: robot._kinetic_energy(q_, qd_),
-        (q, qd),
-        (qd_tangent, qdd),
+        lambda q_, v_: robot._kinetic_energy(q_, v_),
+        (q, v),
+        (dq, dv),
     )
     assert_allclose(Td, kinetic_expected, rtol=1e-12, atol=1e-12)
 
     _, Ed = jax.jvp(
-        lambda q_, qd_: robot.total_energy(q_, qd_),
-        (q, qd),
-        (qd_tangent, qdd),
+        lambda q_, v_: robot.total_energy(q_, v_),
+        (q, v),
+        (dq, dv),
     )
     assert_allclose(
         Ed,
@@ -630,27 +628,27 @@ def test_default_energy_custom_jvps_use_force_and_dynamics_terms() -> None:
 def test_default_kinetic_energy_custom_jvp_uses_default_dynamics_terms() -> None:
     robot = _PlanarDefaultRobot()
     q = jnp.array([0.2, -0.3], dtype=jnp.float64)
-    qd = jnp.array([0.7, -0.4], dtype=jnp.float64)
-    qd_tangent = jnp.array([-0.6, 0.25], dtype=jnp.float64)
-    qdd = jnp.array([0.15, -0.35], dtype=jnp.float64)
+    v = jnp.array([0.7, -0.4], dtype=jnp.float64)
+    dq = jnp.array([-0.6, 0.25], dtype=jnp.float64)
+    dv = jnp.array([0.15, -0.35], dtype=jnp.float64)
 
     _, Td = jax.jvp(
-        lambda q_, qd_: robot.kinetic_energy(q_, qd_),
-        (q, qd),
-        (qd_tangent, qdd),
+        lambda q_, v_: robot.kinetic_energy(q_, v_),
+        (q, v),
+        (dq, dv),
     )
 
-    _, Cqdd = jax.jvp(
+    _, dCv = jax.jvp(
         lambda velocity: robot.dynamics_terms(q, velocity)[1],
-        (qd,),
-        (qd_tangent,),
+        (v,),
+        (dq,),
     )
-    expected_from_dynamics_terms = qd @ robot.inertia_matrix(q) @ qdd
-    expected_from_dynamics_terms = expected_from_dynamics_terms + 0.5 * qd @ Cqdd
+    expected_from_dynamics_terms = v @ robot.inertia_matrix(q) @ dv
+    expected_from_dynamics_terms = expected_from_dynamics_terms + 0.5 * v @ dCv
     _, expected = jax.jvp(
-        lambda q_, qd_: robot._kinetic_energy(q_, qd_),
-        (q, qd),
-        (qd_tangent, qdd),
+        lambda q_, v_: robot._kinetic_energy(q_, v_),
+        (q, v),
+        (dq, dv),
     )
     assert_allclose(expected_from_dynamics_terms, expected, rtol=1e-12, atol=1e-12)
     assert_allclose(Td, expected, rtol=1e-12, atol=1e-12)

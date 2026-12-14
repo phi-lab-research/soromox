@@ -219,7 +219,7 @@ def test_affine_generalized_coordinate_transmission_coordinates_jacobian_and_pow
     transmission = AffineGeneralizedCoordinateTransmission(params)
     robot = Pendulum(_body_params(), actuators=_actuator())
     q = jnp.array([0.25, -0.2, 0.15])
-    qd = jnp.array([0.4, -0.1, 0.3])
+    v = jnp.array([0.4, -0.1, 0.3])
     effort = jnp.array([12.0, 8.0])
 
     expected_coordinate = (
@@ -232,9 +232,9 @@ def test_affine_generalized_coordinate_transmission_coordinates_jacobian_and_pow
         rtol=1e-12,
         atol=1e-12,
     )
-    yad = transmission.velocities(robot, q, qd)
+    yad = transmission.velocities(robot, q, v)
     tau = transmission.actuation_matrix(robot, q) @ effort
-    assert_allclose(qd @ tau, yad @ effort, rtol=1e-12, atol=1e-12)
+    assert_allclose(v @ tau, yad @ effort, rtol=1e-12, atol=1e-12)
 
 
 def test_affine_generalized_coordinate_actuator_maps_signed_effort_without_clipping():
@@ -250,7 +250,7 @@ def test_affine_generalized_coordinate_actuator_maps_signed_effort_without_clipp
     )
     robot = Pendulum(_body_params(), actuators=actuator)
     q = jnp.array([0.4, 0.2, -0.1])
-    qd = jnp.array([0.5, -0.2, 0.3])
+    v = jnp.array([0.5, -0.2, 0.3])
     control_above_metadata_bound = jnp.array([5.0])
 
     expected_coordinate = (
@@ -259,7 +259,7 @@ def test_affine_generalized_coordinate_actuator_maps_signed_effort_without_clipp
     )
     expected_force = routing.T @ control_above_metadata_bound
     assert_allclose(robot.actuator_coordinates(q), expected_coordinate)
-    assert_allclose(robot.actuator_velocities(q, qd), routing @ qd)
+    assert_allclose(robot.actuator_velocities(q, v), routing @ v)
     assert_allclose(
         robot.actuation_force(q, control_above_metadata_bound), expected_force
     )
@@ -283,21 +283,21 @@ def test_pendulum_identity_unactuated_and_composed_construction():
     assert len(composed.passive_elements) == 1
 
 
-def test_direct_effort_is_independent_of_optional_qd():
+def test_direct_effort_is_independent_of_optional_v():
     robot = Pendulum(_body_params(), actuators=_actuator())
     q = jnp.array([0.2, -0.15, 0.1])
-    qd = jnp.array([1.1, -0.8, 0.5])
+    v = jnp.array([1.1, -0.8, 0.5])
     tension = jnp.array([15.0, 9.0])
 
     assert_allclose(
         robot.actuator_efforts(q, tension),
-        robot.actuator_efforts(q, tension, qd=qd),
+        robot.actuator_efforts(q, tension, v=v),
         rtol=0.0,
         atol=0.0,
     )
     assert_allclose(
         robot.actuation_force(q, tension),
-        robot.actuation_force(q, tension, qd=qd),
+        robot.actuation_force(q, tension, v=v),
         rtol=0.0,
         atol=0.0,
     )
@@ -307,14 +307,14 @@ def test_articulated_tendon_matches_legacy_joint_routing_formula():
     routing = _routing()
     robot = Pendulum(_body_params(), actuators=_actuator())
     q = jnp.array([-0.1, 0.2, -0.25])
-    qd = jnp.array([0.3, -0.4, 0.2])
+    v = jnp.array([0.3, -0.4, 0.2])
     tension = jnp.array([11.0, 7.0])
 
     assert_allclose(robot.actuation_matrix(q), routing.T, rtol=0.0, atol=0.0)
     assert_allclose(
         robot.actuation_force(q, tension), routing.T @ tension, rtol=0.0, atol=0.0
     )
-    assert_allclose(robot.actuator_velocities(q, qd), routing @ qd)
+    assert_allclose(robot.actuator_velocities(q, v), routing @ v)
 
 
 def test_passive_tendon_force_damping_energy_and_body_superposition():

@@ -424,16 +424,16 @@ Modify initial configurations and velocities:
 ```python
 # For pendulum systems
 q0 = jnp.array([jnp.pi/4, jnp.pi/6])  # Initial joint angles
-qd0 = jnp.zeros_like(q0)                # Initial velocities
+v0 = jnp.zeros_like(q0)                # Initial velocities
 
 # For articulated soft robot systems
 q0 = jnp.array([0.35, -0.45, 0.28, -0.20])  # Initial joint coordinates
-qd0 = jnp.zeros_like(q0)
+v0 = jnp.zeros_like(q0)
 
 # For PCS systems
 q0 = jnp.array([0.1, 0.0, 0.0,  # Segment 1 strains
                 0.2, 0.0, 0.0]) # Segment 2 strains
-qd0 = jnp.zeros_like(q0)
+v0 = jnp.zeros_like(q0)
 ```
 
 ### Control Parameters
@@ -517,7 +517,7 @@ if __name__ == "__main__":
     
     # Set initial conditions
     q0 = jnp.array([...])  # Initial configuration
-    qd0 = jnp.zeros_like(q0)  # Initial velocities
+    v0 = jnp.zeros((robot.num_velocities,))  # Initial velocities
     
     # Simulation parameters
     t0, t1 = 0.0, 5.0
@@ -525,7 +525,7 @@ if __name__ == "__main__":
     save_dt = 0.01
     
     # Run simulation
-    initial_state = SystemState(t=t0, y=jnp.concatenate([q0, qd0]))
+    initial_state = SystemState(t=t0, y=robot.pack_state(q0, v0))
     trajectory = robot.rollout_to(
         initial_state=initial_state,
         u=jnp.zeros_like(q0),  # Control inputs

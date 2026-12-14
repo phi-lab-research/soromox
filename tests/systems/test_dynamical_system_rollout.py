@@ -25,11 +25,11 @@ class PIDController(eqx.Module):
 
     def __call__(self, state: SystemState):
         q_len = self.target.shape[0]
-        q, qd = jnp.split(state.y, [q_len], axis=0)
+        q, v = jnp.split(state.y, [q_len], axis=0)
         integ = state.control_state
 
         error = self.target - q
-        d_error = -qd  # derivative of (target - q) when target is constant
+        d_error = -v  # derivative of (target - q) when target is constant
 
         u = self.kp * error + self.ki * integ + self.kd * d_error
         control_state_dot = error
@@ -159,8 +159,8 @@ def test_rollout_to_keeps_equilibrium():
     robot = Pendulum(_pendulum_params())
 
     q0 = jnp.zeros((2,))
-    qd0 = jnp.zeros_like(q0)
-    initial_state = SystemState(t=0.0, y=jnp.concatenate([q0, qd0]))
+    v0 = jnp.zeros_like(q0)
+    initial_state = SystemState(t=0.0, y=jnp.concatenate([q0, v0]))
 
     trajectory = robot.rollout_to(
         initial_state=initial_state,
@@ -178,9 +178,9 @@ def test_rollout_to_environment_model_matches_tau_ext():
     robot = Pendulum(_pendulum_params())
 
     q0 = jnp.zeros((2,))
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     tau_ext = jnp.array([0.2, -0.1])
-    initial_state = SystemState(t=0.0, y=jnp.concatenate([q0, qd0]))
+    initial_state = SystemState(t=0.0, y=jnp.concatenate([q0, v0]))
 
     trajectory_with_tau = robot.rollout_to(
         initial_state=initial_state,
@@ -207,11 +207,11 @@ def test_rollout_to_tracks_environment_state():
     robot = Pendulum(_pendulum_params())
 
     q0 = jnp.zeros((2,))
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     initial_clock = jnp.array(2.0)
     initial_state = SystemState(
         t=0.0,
-        y=jnp.concatenate([q0, qd0]),
+        y=jnp.concatenate([q0, v0]),
         environment_state={"clock": initial_clock},
     )
 
@@ -236,10 +236,10 @@ def test_rollout_closed_loop_to_tracks_target():
     robot = Pendulum(_pendulum_params())
 
     q0 = jnp.array([0.2, -0.1])
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     initial_state = SystemState(
         t=0.0,
-        y=jnp.concatenate([q0, qd0]),
+        y=jnp.concatenate([q0, v0]),
         u=jnp.zeros_like(q0),
         control_state=jnp.zeros_like(q0),  # integral term
     )
@@ -263,11 +263,11 @@ def test_rollout_closed_loop_to_environment_model_matches_tau_ext():
     robot = Pendulum(_pendulum_params())
 
     q0 = jnp.zeros((2,))
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     tau_ext = jnp.array([0.15, -0.05])
     initial_state = SystemState(
         t=0.0,
-        y=jnp.concatenate([q0, qd0]),
+        y=jnp.concatenate([q0, v0]),
         u=jnp.zeros_like(q0),
     )
     controller = ZeroController(num_actuators=q0.shape[0])
@@ -297,10 +297,10 @@ def test_rollout_discrete_closed_loop_to_tracks_target():
     robot = Pendulum(_pendulum_params())
 
     q0 = jnp.array([0.3, -0.2])
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     initial_state = SystemState(
         t=0.0,
-        y=jnp.concatenate([q0, qd0]),
+        y=jnp.concatenate([q0, v0]),
         u=jnp.zeros_like(q0),
         control_state=jnp.zeros_like(q0),
     )
@@ -325,11 +325,11 @@ def test_rollout_discrete_closed_loop_to_tracks_environment_state():
     robot = Pendulum(_pendulum_params())
 
     q0 = jnp.zeros((2,))
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     initial_clock = jnp.array(-1.0)
     initial_state = SystemState(
         t=0.0,
-        y=jnp.concatenate([q0, qd0]),
+        y=jnp.concatenate([q0, v0]),
         u=jnp.zeros_like(q0),
         environment_state={"clock": initial_clock},
     )
@@ -357,10 +357,10 @@ def test_rollout_discrete_closed_loop_to_is_jittable():
     robot = Pendulum(_pendulum_params())
 
     q0 = jnp.array([0.3, -0.2])
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     initial_state = SystemState(
         t=0.0,
-        y=jnp.concatenate([q0, qd0]),
+        y=jnp.concatenate([q0, v0]),
         u=jnp.zeros_like(q0),
         control_state=jnp.zeros_like(q0),
     )
@@ -390,10 +390,10 @@ def test_rollout_discrete_closed_loop_to_is_vmappable():
     controller = PIDController(kp=8.0, ki=2.5, kd=1.5, target=target)
 
     def run(q0: jnp.ndarray) -> jnp.ndarray:
-        qd0 = jnp.zeros_like(q0)
+        v0 = jnp.zeros_like(q0)
         init = SystemState(
             t=0.0,
-            y=jnp.concatenate([q0, qd0]),
+            y=jnp.concatenate([q0, v0]),
             u=jnp.zeros_like(q0),
             control_state=jnp.zeros_like(q0),
         )
@@ -417,10 +417,10 @@ def test_rollout_discrete_closed_loop_to_reverse_mode_grad_works():
     robot = Pendulum(_pendulum_params())
 
     q0 = jnp.array([0.3, -0.2])
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     initial_state = SystemState(
         t=0.0,
-        y=jnp.concatenate([q0, qd0]),
+        y=jnp.concatenate([q0, v0]),
         u=jnp.zeros_like(q0),
         control_state=jnp.zeros_like(q0),
     )
@@ -450,8 +450,8 @@ def test_rollout_to_environment_model_raises_without_initial_environment_state()
     robot = Pendulum(_pendulum_params())
 
     q0 = jnp.zeros((2,))
-    qd0 = jnp.zeros_like(q0)
-    initial_state = SystemState(t=0.0, y=jnp.concatenate([q0, qd0]))
+    v0 = jnp.zeros_like(q0)
+    initial_state = SystemState(t=0.0, y=jnp.concatenate([q0, v0]))
 
     with pytest.raises(ValueError, match="environment_state"):
         robot.rollout_to(
@@ -471,10 +471,10 @@ def test_rollout_closed_loop_to_environment_model_raises_without_initial_environ
     robot = Pendulum(_pendulum_params())
 
     q0 = jnp.zeros((2,))
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     initial_state = SystemState(
         t=0.0,
-        y=jnp.concatenate([q0, qd0]),
+        y=jnp.concatenate([q0, v0]),
         u=jnp.zeros_like(q0),
     )
     controller = ZeroController(num_actuators=q0.shape[0])
@@ -495,10 +495,10 @@ def test_rollout_discrete_control_and_save_steps():
     robot = Pendulum(_pendulum_params())
 
     q0 = jnp.array([0.1, -0.05])
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     initial_state = SystemState(
         t=0.0,
-        y=jnp.concatenate([q0, qd0]),
+        y=jnp.concatenate([q0, v0]),
         u=jnp.zeros_like(q0),
         control_state=jnp.zeros_like(q0),
     )
@@ -509,7 +509,7 @@ def test_rollout_discrete_control_and_save_steps():
 
         def __call__(self, state: SystemState):
             q_len = self.target.shape[0]
-            q, qd = jnp.split(state.y, [q_len], axis=0)
+            q, v = jnp.split(state.y, [q_len], axis=0)
 
             error = self.target - q
             u = self.kp * error

@@ -40,14 +40,14 @@ class MixedStateFeedbackTracker(PIDController):
 
     The control law is:
 
-        tau_model_y = M_y(q) @ ydd_des + eta_y(q, qd) @ yd_des
+        tau_model_y = M_y(q) @ ydd_des + eta_y(q, v) @ yd_des
                       + G_y(q) + tau_el_y(q_des) + D_y(q) @ yd_des
 
         tau = tau_model_y[:n_a] + tau_feedback
 
     where:
         - M_y(q) is the actuation-space inertia matrix at current configuration
-        - eta_y(q, qd) is the actuation-space Coriolis matrix at current state
+        - eta_y(q, v) is the actuation-space Coriolis matrix at current state
         - G_y(q) is the actuation-space gravitational force at current configuration
         - tau_el_y(q_des) is the actuation-space elastic force at desired configuration
         - D_y(q) is the actuation-space damping matrix at current configuration
@@ -169,7 +169,7 @@ class MixedStateFeedbackTracker(PIDController):
         """Emit a warning about Coriolis matrix derivation requirements."""
         warnings.warn(
             "MixedStateFeedbackTracker: For theoretical stability guarantees to hold, "
-            "the Coriolis matrix C(q, qd) must be derived using Christoffel symbols "
+            "the Coriolis matrix C(q, v) must be derived using Christoffel symbols "
             "of the first kind, ensuring that N = dM/dt - 2*C is skew-symmetric. "
             "If the robot's coriolis_matrix method uses a different derivation "
             "(e.g., direct Jacobian time derivatives), stability guarantees may not apply.",
@@ -190,7 +190,7 @@ class MixedStateFeedbackTracker(PIDController):
         Args:
             system_state: The current state of the system, containing:
                 - t: Current simulation time
-                - y: Robot state vector [q, qd] (configuration and velocity)
+                - y: Robot state vector [q, v] (configuration and velocity)
 
         Returns:
             tau_model: The model-based control input, shape (num_actuators,).
@@ -198,7 +198,7 @@ class MixedStateFeedbackTracker(PIDController):
         """
         t = system_state.t
         y = system_state.y
-        asd, q, qd = self._controller_dynamics_and_state(
+        asd, q, v = self._controller_dynamics_and_state(
             y, self.actuation_space_dynamics
         )
         n_a = asd.n_actuated
@@ -217,7 +217,7 @@ class MixedStateFeedbackTracker(PIDController):
 
         # Compute actuation-space dynamics matrices at CURRENT state
         M_y = asd.inertia_matrix(q)
-        eta_y = asd.coriolis_matrix(q, qd)  # Coriolis at current state
+        eta_y = asd.coriolis_matrix(q, v)  # Coriolis at current state
         G_y = asd.gravitational_force(q)
         D_y = asd.damping_matrix(q)
 

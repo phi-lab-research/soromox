@@ -33,7 +33,7 @@ class ImpedanceControlTracker(OperationalSpaceBaseController):
       For a moving reference, the local closed-loop error dynamics become
       ``Λ ë_x + D_x ė_x + K_x e_x = 0``.
     - ``"partial"`` cancels only the null-space Coriolis coupling
-      ``μ_x (I - J_bar J) q̇``. It preserves the natural task-space term
+      ``μ_x (I - J_bar J) v``. It preserves the natural task-space term
       ``μ_x J_bar ẋ`` instead of fully linearizing it.
 
     Historical provenance:
@@ -60,15 +60,15 @@ class ImpedanceControlTracker(OperationalSpaceBaseController):
     The control law is:
 
         τ = A^{-1}(q) [
-            J^T(q) J_bar^T(q) (τ_el(q) + D(q) q̇)     (Cancel elastic & damping forces on task)
+            J^T(q) J_bar^T(q) (τ_el(q) + D(q) v)     (Cancel elastic & damping forces on task)
             + G(q)                                    (Cancel gravity)
-            + J^T(q) f_μ(q,q̇)                        (Selected Coriolis cancellation)
+            + J^T(q) f_μ(q,v)                        (Selected Coriolis cancellation)
             + J^T(q) Λ(q) ẍ^d                         (Reference acceleration feedforward)
             + J^T(q) (K_x e_x + D_x (ẋ^d - ẋ))       (Desired task impedance)
         ]
 
-    where ``f_μ = μ_x q̇`` in full mode and
-    ``f_μ = μ_x (I - J_bar J) q̇`` in partial mode.
+    where ``f_μ = μ_x v`` in full mode and
+    ``f_μ = μ_x (I - J_bar J) v`` in partial mode.
 
     with:
         - A(q) is the actuation matrix (must be square and invertible)
@@ -78,7 +78,7 @@ class ImpedanceControlTracker(OperationalSpaceBaseController):
         - τ_el(q) is the configuration-space elastic force
         - D(q) is the configuration-space damping matrix
         - G(q) is the configuration-space gravitational force
-        - μ(q, q̇) is the operational space Coriolis matrix
+        - μ(q, v) is the operational space Coriolis matrix
         - K_x is the operational space stiffness gain matrix
         - D_x is the operational space damping gain matrix
         - x^d is the desired operational space position
@@ -250,7 +250,7 @@ class ImpedanceControlTracker(OperationalSpaceBaseController):
         Args:
             system_state: The current state of the system, containing:
                 - t: Current simulation time
-                - y: Robot state vector [q, qd] (configuration and velocity)
+                - y: Robot state vector [q, v] (configuration and velocity)
 
         Returns:
             u_control: The control input, shape (num_actuators,).
@@ -259,7 +259,7 @@ class ImpedanceControlTracker(OperationalSpaceBaseController):
         t = system_state.t
         y = system_state.y
 
-        osd, q, qd = self._controller_dynamics_and_state(
+        osd, q, v = self._controller_dynamics_and_state(
             y, self.operational_space_dynamics
         )
         # Get reference trajectory at current time
@@ -281,13 +281,13 @@ class ImpedanceControlTracker(OperationalSpaceBaseController):
         xdd_des = osd.B_task.T @ xdd_des_full
 
         # Compute operational space quantities
-        J, _ = osd.jacobian_and_time_derivative(q, qd)
+        J, _ = osd.jacobian_and_time_derivative(q, v)
         J_bar = osd.dynamically_consistent_pseudoinverse(q)
         Lambda = osd.inertia_matrix(q)
 
         # Current operational space FULL pose (for error computation) and task-selected velocity
         x_full = osd.operational_space_poses(q)
-        xd = J @ qd  # Task-selected velocity
+        xd = J @ v  # Task-selected velocity
 
         # Configuration-space forces
         robot = getattr(osd, "fixed_base_robot", osd.robot)
@@ -298,8 +298,8 @@ class ImpedanceControlTracker(OperationalSpaceBaseController):
         # 1. Cancel elastic and damping forces projected to task space
         # The elastic and damping forces in configuration space that couple to the task
         # are projected using J_bar^T: f_x = J_bar^T @ tau_config
-        # To cancel them, we apply: tau_cancel = J^T @ J_bar^T @ (tau_el + D @ qd)
-        tau_task_forces = robot.passive_force(q, qd)
+        # To cancel them, we apply: tau_cancel = J^T @ J_bar^T @ (tau_el + D @ v)
+        tau_task_forces = robot.passive_force(q, v)
         tau_cancel_task = J.T @ (J_bar.T @ tau_task_forces)
 
         # 2. Cancel gravity
@@ -308,13 +308,13 @@ class ImpedanceControlTracker(OperationalSpaceBaseController):
         # 3. Select the Coriolis/centrifugal cancellation. Partial feedback
         # linearization removes only the null-space velocity contribution,
         # whereas full feedback linearization removes the complete task force.
-        mu_x = osd.mu_x(q, qd)
+        mu_x = osd.mu_x(q, v)
         if self.feedback_linearization == "full":
-            qd_coriolis = qd
+            v_coriolis = v
         else:
             null_space_projector = jnp.eye(q.shape[0], dtype=q.dtype) - J_bar @ J
-            qd_coriolis = null_space_projector @ qd
-        tau_cancel_coriolis = J.T @ (mu_x @ qd_coriolis)
+            v_coriolis = null_space_projector @ v
+        tau_cancel_coriolis = J.T @ (mu_x @ v_coriolis)
 
         # 4. Feed forward the desired task acceleration.
         tau_feedforward = J.T @ (Lambda @ xdd_des)

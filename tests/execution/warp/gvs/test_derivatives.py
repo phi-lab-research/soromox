@@ -56,7 +56,7 @@ def test_directional_gvs_products_match_dense_jacobians(
             jnp.linspace(0.019, -0.017, model.num_internal_dofs),
         )
     )
-    qd = jnp.stack((0.37 * q[0], -0.43 * q[1]))
+    v = jnp.stack((0.37 * q[0], -0.43 * q[1]))
     total_length = float(np.sum(model.segment_lengths))
     boundary = float(model.segment_lengths[0])
     samples = np.asarray(
@@ -73,14 +73,14 @@ def test_directional_gvs_products_match_dense_jacobians(
 
     dynamics_operands = GVSOperands.from_model(model, block_dim=1)
     kinematics_operands = GVSKinematicsOperands.from_model(model, block_dim=1)
-    terms = _local_dynamics_terms(dynamics_operands, q, qd)
+    terms = _local_dynamics_terms(dynamics_operands, q, v)
     dof_count = model.num_internal_dofs
     max_dof = model.max_dof
     segment_count = model.num_segments
     cell_count_value = kinematics_operands.num_cells
 
     q_wp = _warp_array(wp, q, device=device)
-    qd_wp = _warp_array(wp, qd, device=device)
+    v_wp = _warp_array(wp, v, device=device)
     s_wp = _warp_array(wp, s, device=device)
     joint_adjoint = _warp_array(
         wp,
@@ -241,7 +241,7 @@ def test_directional_gvs_products_match_dense_jacobians(
     twists = wp.empty(shapes.twist_output(), dtype=wp.float64, device=device)
     launch_homogeneous_gvs_forward_kinematics_and_jvp(
         q_wp,
-        qd_wp,
+        v_wp,
         s_wp,
         joint_adjoint,
         joint_velocity,
@@ -269,7 +269,7 @@ def test_directional_gvs_products_match_dense_jacobians(
         strain_parameterization=field,
     )
     jacobian_host = jacobians.numpy()
-    expected_twists = np.einsum("bsij,bj->bsi", jacobian_host, np.asarray(qd))
+    expected_twists = np.einsum("bsij,bj->bsi", jacobian_host, np.asarray(v))
     assert_allclose(
         directional_poses.numpy(), dense_poses.numpy(), rtol=0.0, atol=3e-12
     )
@@ -306,7 +306,7 @@ def test_directional_gvs_products_match_dense_jacobians(
     assert_allclose(generalized_force.numpy(), expected_force, rtol=3e-11, atol=3e-12)
     assert_allclose(
         np.einsum("bsi,bsi->b", expected_twists, wrench_host),
-        np.einsum("bi,bi->b", np.asarray(qd), generalized_force.numpy()),
+        np.einsum("bi,bi->b", np.asarray(v), generalized_force.numpy()),
         rtol=3e-11,
         atol=3e-12,
     )

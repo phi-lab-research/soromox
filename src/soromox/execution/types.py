@@ -65,15 +65,15 @@ class DynamicsModel(Protocol):
     num_coordinates: int
     num_velocities: int
 
-    def _assemble_dynamics_terms(self, q: Array, qd: Array) -> DynamicsTerms:
+    def _assemble_dynamics_terms(self, q: Array, v: Array) -> DynamicsTerms:
         """Assemble differentiable dynamics terms with the JAX implementation.
 
         Args:
             q: Generalized coordinates for one environment.
-            qd: Generalized velocities for the same environment.
+            v: Generalized velocities for the same environment.
 
         Returns:
-            Inertia, Coriolis/centrifugal, and gravity terms ``(B, Cqd, G)``.
+            Inertia, Coriolis/centrifugal, and gravity terms ``(B, Cv, G)``.
         """
 
         ...
@@ -103,7 +103,7 @@ class ForwardDynamicsModel(DynamicsModel, Protocol):
 
         ...
 
-    def configuration_derivative(self, q: Array, qd: Array) -> Array:
+    def configuration_derivative(self, q: Array, v: Array) -> Array:
         """Map generalized velocity to the derivative of configuration storage."""
 
         ...
@@ -111,7 +111,7 @@ class ForwardDynamicsModel(DynamicsModel, Protocol):
     def dynamics_terms(
         self,
         q: Array,
-        qd: Array,
+        v: Array,
         *,
         backend: ExecutionBackend | None = None,
     ) -> DynamicsTerms:
@@ -119,21 +119,21 @@ class ForwardDynamicsModel(DynamicsModel, Protocol):
 
         Args:
             q: Generalized coordinates for one environment.
-            qd: Generalized velocities for the same environment.
+            v: Generalized velocities for the same environment.
             backend: Optional per-call backend override.
 
         Returns:
-            Inertia, Coriolis/centrifugal, and gravity terms ``(B, Cqd, G)``.
+            Inertia, Coriolis/centrifugal, and gravity terms ``(B, Cv, G)``.
         """
 
         ...
 
-    def passive_force(self, q: Array, qd: Array) -> Array:
+    def passive_force(self, q: Array, v: Array) -> Array:
         """Return total passive effort on the required-effort side of dynamics.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
-            qd: Generalized velocity, shape ``(num_velocities,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
             Elastic and damping effort, shape ``(num_velocities,)``.
@@ -146,7 +146,7 @@ class ForwardDynamicsModel(DynamicsModel, Protocol):
         q: Array,
         u: Array,
         *,
-        qd: Array,
+        v: Array,
         backend: ExecutionBackend | None = None,
     ) -> Array:
         """Return the generalized actuator force.
@@ -154,7 +154,7 @@ class ForwardDynamicsModel(DynamicsModel, Protocol):
         Args:
             q: Generalized coordinates for one environment.
             u: Actuator inputs.
-            qd: Generalized velocities for the same environment.
+            v: Generalized velocities for the same environment.
             backend: Optional per-call backend override.
 
         Returns:
@@ -163,7 +163,7 @@ class ForwardDynamicsModel(DynamicsModel, Protocol):
 
         ...
 
-    def _actuation_force(self, q: Array, u: Array, qd: Array) -> Array:
+    def _actuation_force(self, q: Array, u: Array, v: Array) -> Array:
         """Return the differentiable JAX generalized actuator force."""
 
         ...
@@ -191,16 +191,16 @@ class DynamicsEvaluator(Protocol):
     the model's differentiable JAX assembly.
     """
 
-    def __call__(self, model: DynamicsModel, q: Array, qd: Array) -> DynamicsTerms:
+    def __call__(self, model: DynamicsModel, q: Array, v: Array) -> DynamicsTerms:
         """Evaluate dynamics terms for one environment.
 
         Args:
             model: System model satisfying :class:`DynamicsModel`.
             q: Generalized coordinates for one environment.
-            qd: Generalized velocities for the same environment.
+            v: Generalized velocities for the same environment.
 
         Returns:
-            Inertia, Coriolis/centrifugal, and gravity terms ``(B, Cqd, G)``.
+            Inertia, Coriolis/centrifugal, and gravity terms ``(B, Cv, G)``.
         """
 
         ...
@@ -213,7 +213,7 @@ class DynamicsActuationEvaluator(Protocol):
         self,
         model: ForwardDynamicsModel,
         q: Array,
-        qd: Array,
+        v: Array,
         u: Array,
     ) -> DynamicsActuationTerms:
         """Evaluate inertia, convective, gravity, and actuator-force terms."""
@@ -319,7 +319,7 @@ class ActuationModel(Protocol):
 
         ...
 
-    def _actuation_force(self, q: Array, u: Array, qd: Array) -> Array:
+    def _actuation_force(self, q: Array, u: Array, v: Array) -> Array:
         """Return the differentiable scalar JAX generalized actuator force."""
 
         ...
@@ -337,7 +337,7 @@ class ActuationMatrixEvaluator(Protocol):
 class ActuationForceEvaluator(Protocol):
     """Scalar fused-force evaluator backed by one canonical batched executor."""
 
-    def __call__(self, model: ActuationModel, q: Array, u: Array, qd: Array) -> Array:
+    def __call__(self, model: ActuationModel, q: Array, u: Array, v: Array) -> Array:
         """Return one generalized actuator force with shape ``(D,)``."""
 
         ...

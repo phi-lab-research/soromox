@@ -210,7 +210,7 @@ Raw geometry is separate from the actuator coordinate and force map:
 ```python
 actuator = robot.actuators[0]
 lengths = actuator.path_lengths(robot, q)
-length_rates = actuator.path_velocities(robot, q, qd)
+length_rates = actuator.path_velocities(robot, q, v)
 path_length_jacobian = actuator.transmission.path_length_jacobian(robot, q)
 points = actuator.path_poses(robot, q, s)
 
@@ -222,7 +222,7 @@ actuation_matrix = robot.actuation_matrix(q)
 The two matrix contracts are
 
 \[
-\dot y_a=J_a(q)\dot q,
+\dot y_a=J_a(q)v,
 \qquad
 \tau_u=A(q)e,
 \]

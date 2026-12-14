@@ -39,7 +39,7 @@ def _assert_directional_products_match_dense(
             np.linspace(0.023, -0.019, dof_count),
         )
     )
-    qd_host = np.stack((0.41 * q_host[0], -0.37 * q_host[1]))
+    v_host = np.stack((0.41 * q_host[0], -0.37 * q_host[1]))
     segment_starts_host = np.asarray(operands.segment_starts)
     total_length = float(segment_starts_host[-1])
     boundary = float(segment_starts_host[1])
@@ -56,7 +56,7 @@ def _assert_directional_products_match_dense(
     s_host = np.stack((samples, samples[::-1]))
 
     q = _warp_array(wp, q_host, device=device)
-    qd = _warp_array(wp, qd_host, device=device)
+    v = _warp_array(wp, v_host, device=device)
     s = _warp_array(wp, s_host, device=device)
     active_indices = _warp_array(wp, operands.active_strain_indices, device=device)
     active_scales = _warp_array(wp, operands.active_strain_scales, device=device)
@@ -147,7 +147,7 @@ def _assert_directional_products_match_dense(
     twists = wp.empty(shapes.twist_output(), dtype=wp.float64, device=device)
     directional_common = (
         q,
-        qd,
+        v,
         s,
         active_indices,
         active_scales,
@@ -176,7 +176,7 @@ def _assert_directional_products_match_dense(
             twists,
         )
     jacobian_host = jacobians.numpy()
-    expected_twists = np.einsum("bsij,bj->bsi", jacobian_host, qd_host)
+    expected_twists = np.einsum("bsij,bj->bsi", jacobian_host, v_host)
     assert_allclose(
         directional_poses.numpy(), dense_poses.numpy(), rtol=0.0, atol=3e-12
     )
@@ -230,7 +230,7 @@ def _assert_directional_products_match_dense(
     assert_allclose(generalized_force.numpy(), expected_force, rtol=3e-11, atol=3e-12)
     assert_allclose(
         np.einsum("bsi,bsi->b", expected_twists, wrench_host),
-        np.einsum("bi,bi->b", qd_host, generalized_force.numpy()),
+        np.einsum("bi,bi->b", v_host, generalized_force.numpy()),
         rtol=3e-11,
         atol=3e-12,
     )

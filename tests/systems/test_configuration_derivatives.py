@@ -21,17 +21,17 @@ def _inputs(model, dtype=jnp.float64):
     if model.floating_base and not model.is_planar:
         # Non-unit, negative scalar: derivatives must not normalize this quaternion.
         q = q.at[:4].set(jnp.array([0.2, -0.3, 0.4, -1.2], dtype=dtype))
-    qd = jnp.linspace(-0.3, 0.4, model.num_velocities, dtype=dtype)
-    return q, qd
+    v = jnp.linspace(-0.3, 0.4, model.num_velocities, dtype=dtype)
+    return q, v
 
 
-def _reference(model, q, qd):
-    q, qd = broadcast_leading_axes(q, qd)
+def _reference(model, q, v):
+    q, v = broadcast_leading_axes(q, v)
     if not model.floating_base or model.is_planar:
-        return qd
-    omega = jnp.concatenate((qd[..., :3], jnp.zeros_like(qd[..., :1])), axis=-1)
+        return v
+    omega = jnp.concatenate((v[..., :3], jnp.zeros_like(v[..., :1])), axis=-1)
     return jnp.concatenate(
-        (0.5 * quaternion_multiply(omega, q[..., :4]), qd[..., 3:]), -1
+        (0.5 * quaternion_multiply(omega, q[..., :4]), v[..., 3:]), -1
     )
 
 
@@ -41,16 +41,16 @@ def _assert_tree(actual, expected, dtype=jnp.float64):
         assert_allclose(a, e, rtol=tol, atol=tol)
 
 
-def _products(fn, q, qd):
-    dq, dqd = 0.2 * q, -0.1 * qd
+def _products(fn, q, v):
+    dq, dv = 0.2 * q, -0.1 * v
     return (
-        jax.jvp(fn, (q, qd), (dq, dqd)),
-        jax.jvp(lambda q: fn(q, qd), (q,), (dq,)),
-        jax.jvp(lambda qd: fn(q, qd), (qd,), (dqd,)),
-        jax.vjp(fn, q, qd)[1](jnp.ones_like(fn(q, qd))),
-        jax.jacfwd(fn, argnums=(0, 1))(q, qd),
-        jax.jacrev(fn, argnums=(0, 1))(q, qd),
-        jax.jacfwd(jax.jacrev(fn, argnums=0), argnums=1)(q, qd),
+        jax.jvp(fn, (q, v), (dq, dv)),
+        jax.jvp(lambda q: fn(q, v), (q,), (dq,)),
+        jax.jvp(lambda v: fn(q, v), (v,), (dv,)),
+        jax.vjp(fn, q, v)[1](jnp.ones_like(fn(q, v))),
+        jax.jacfwd(fn, argnums=(0, 1))(q, v),
+        jax.jacrev(fn, argnums=(0, 1))(q, v),
+        jax.jacfwd(jax.jacrev(fn, argnums=0), argnums=1)(q, v),
     )
 
 
@@ -59,7 +59,7 @@ def _products(fn, q, qd):
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_products_blocks_and_broadcasting(family, floating, dtype, monkeypatch):
     model = _model(family, "floating" if floating else "standard")
-    q, qd = _inputs(model, dtype)
+    q, v = _inputs(model, dtype)
     calls = []
     original = _configuration.direction
 
@@ -69,27 +69,25 @@ def test_products_blocks_and_broadcasting(family, floating, dtype, monkeypatch):
 
     monkeypatch.setattr(_configuration, "direction", direction)
     with custom_jvp_mode(True):
-        actual = jax.jit(
-            lambda q, qd: _products(model.configuration_derivative, q, qd)
-        )(q, qd)
-        blocks = model._configuration_rate_jacobians(q, qd)
+        actual = jax.jit(lambda q, v: _products(model.configuration_derivative, q, v))(
+            q, v
+        )
+        blocks = model._configuration_rate_jacobians(q, v)
         qb = jnp.stack((q, -q))[:, None]
-        vb = jnp.stack((qd, -qd, 2 * qd))[None]
+        vb = jnp.stack((v, -v, 2 * v))[None]
         batched = jax.jit(
-            lambda q, qd: jax.jvp(
-                model.configuration_derivative, (q, qd), (0.2 * q, -0.1 * qd)
+            lambda q, v: jax.jvp(
+                model.configuration_derivative, (q, v), (0.2 * q, -0.1 * v)
             )
         )(qb, vb)
     expected = jax.jit(
-        lambda q, qd: _products(lambda q, qd: _reference(model, q, qd), q, qd)
-    )(q, qd)
+        lambda q, v: _products(lambda q, v: _reference(model, q, v), q, v)
+    )(q, v)
     _assert_tree(actual, expected, dtype)
     _assert_tree(blocks, expected[4], dtype)
     _assert_tree(
         batched,
-        jax.jvp(
-            lambda q, qd: _reference(model, q, qd), (qb, vb), (0.2 * qb, -0.1 * vb)
-        ),
+        jax.jvp(lambda q, v: _reference(model, q, v), (qb, vb), (0.2 * qb, -0.1 * vb)),
         dtype,
     )
     assert calls
@@ -100,15 +98,15 @@ def test_products_blocks_and_broadcasting(family, floating, dtype, monkeypatch):
 @pytest.mark.parametrize("floating", [False, True])
 def test_planar_rate_uses_identity(floating):
     model = _planar_robot(floating_base=floating)
-    q, qd = _inputs(model)
+    q, v = _inputs(model)
     with custom_jvp_mode(True):
         _assert_tree(
-            _products(model.configuration_derivative, q, qd),
-            _products(lambda q, qd: qd, q, qd),
+            _products(model.configuration_derivative, q, v),
+            _products(lambda q, v: v, q, v),
         )
-        kq, kqd = model._configuration_rate_jacobians(q, qd)
+        kq, kv = model._configuration_rate_jacobians(q, v)
     assert_allclose(kq, 0.0)
-    assert_allclose(kqd, jnp.eye(qd.size))
+    assert_allclose(kv, jnp.eye(v.size))
     jax.clear_caches()
 
 
@@ -116,11 +114,11 @@ def test_planar_rate_uses_identity(floating):
 @pytest.mark.parametrize("overridden", [False, True])
 def test_parameter_directions_and_override_fallback(family, overridden, monkeypatch):
     model = _model(family, "floating")
-    q, qd = _inputs(model)
+    q, v = _inputs(model)
     if overridden:
 
-        def law(self, q, qd):
-            return SoftRobot.configuration_derivative(self, q, qd) + 0.03 * (
+        def law(self, q, v):
+            return SoftRobot.configuration_derivative(self, q, v) + 0.03 * (
                 sum(segment.link.density for segment in self.params.segments)
                 if family == "gvs"
                 else self.params.link.density.sum()
@@ -128,7 +126,7 @@ def test_parameter_directions_and_override_fallback(family, overridden, monkeypa
 
         monkeypatch.setattr(type(model), "configuration_derivative", law)
 
-    def fn(scale, q, qd):
+    def fn(scale, q, v):
         if family == "gvs":
             updated = eqx.tree_at(
                 lambda m: tuple(s.link.density for s in m.params.segments),
@@ -141,17 +139,17 @@ def test_parameter_directions_and_override_fallback(family, overridden, monkeypa
                 model,
                 scale * model.params.link.density,
             )
-        return updated.configuration_derivative(q, qd)
+        return updated.configuration_derivative(q, v)
 
-    def evaluate(scale, q, qd):
+    def evaluate(scale, q, v):
         return (
-            jax.jvp(fn, (scale, q, qd), (jnp.array(0.2), 0.1 * q, -0.1 * qd)),
-            jax.grad(lambda scale: jnp.sum(fn(scale, q, qd)))(scale),
-            model._configuration_rate_jacobians(q, qd),
+            jax.jvp(fn, (scale, q, v), (jnp.array(0.2), 0.1 * q, -0.1 * v)),
+            jax.grad(lambda scale: jnp.sum(fn(scale, q, v)))(scale),
+            model._configuration_rate_jacobians(q, v),
         )
 
     with custom_jvp_mode(False):
-        expected = jax.jit(evaluate)(jnp.array(1.0), q, qd)
+        expected = jax.jit(evaluate)(jnp.array(1.0), q, v)
     jax.clear_caches()
     if overridden:
 
@@ -160,7 +158,7 @@ def test_parameter_directions_and_override_fallback(family, overridden, monkeypa
 
         monkeypatch.setattr(_configuration, "jacobians", forbidden)
     with custom_jvp_mode(True):
-        actual = jax.jit(evaluate)(jnp.array(1.0), q, qd)
+        actual = jax.jit(evaluate)(jnp.array(1.0), q, v)
     _assert_tree(actual, expected)
     assert (abs(float(actual[1])) > 0) is overridden
     jax.clear_caches()
@@ -169,7 +167,7 @@ def test_parameter_directions_and_override_fallback(family, overridden, monkeypa
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
 def test_disabled_mode_uses_ad(family, monkeypatch):
     model = _model(family, "floating")
-    q, qd = _inputs(model)
+    q, v = _inputs(model)
 
     def forbidden(*args):
         raise AssertionError(
@@ -180,12 +178,12 @@ def test_disabled_mode_uses_ad(family, monkeypatch):
     monkeypatch.setattr(_configuration, "jacobians", forbidden)
     with custom_jvp_mode(False):
         _assert_tree(
-            _products(model.configuration_derivative, q, qd),
-            _products(lambda q, qd: _reference(model, q, qd), q, qd),
+            _products(model.configuration_derivative, q, v),
+            _products(lambda q, v: _reference(model, q, v), q, v),
         )
         _assert_tree(
-            model._configuration_rate_jacobians(q, qd),
-            jax.jacfwd(lambda q, qd: _reference(model, q, qd), (0, 1))(q, qd),
+            model._configuration_rate_jacobians(q, v),
+            jax.jacfwd(lambda q, v: _reference(model, q, v), (0, 1))(q, v),
         )
     jax.clear_caches()
 
@@ -194,14 +192,14 @@ def test_disabled_mode_uses_ad(family, monkeypatch):
 @pytest.mark.parametrize("kind", ["standard", "floating", "override"])
 def test_full_dynamics_composition(family, kind, monkeypatch):
     model = _model(family, "standard" if kind == "standard" else "floating")
-    q, qd = _inputs(model)
-    y = model.pack_state(q, qd)
+    q, v = _inputs(model)
+    y = model.pack_state(q, v)
     u = jnp.full(model.num_actuators, 0.02)
     external = jnp.full(model.num_velocities, 0.01)
     if kind == "override":
 
-        def law(self, q, qd):
-            return SoftRobot.configuration_derivative(self, q, qd) + 0.1 * jnp.sin(q)
+        def law(self, q, v):
+            return SoftRobot.configuration_derivative(self, q, v) + 0.1 * jnp.sin(q)
 
         monkeypatch.setattr(type(model), "configuration_derivative", law)
 

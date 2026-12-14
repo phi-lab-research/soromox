@@ -111,7 +111,7 @@ if __name__ == "__main__":
     # Initial configuration
     q0 = jnp.zeros(robot.num_coordinates)
     # Initial velocities
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
 
     if Open3DRenderer is None:
         raise ImportError("Open3DRenderer is unavailable. Install open3d to run this.")
@@ -142,7 +142,7 @@ if __name__ == "__main__":
     skip_step = 100  # how many time steps to skip in between video frames
     save_dt = solver_dt * skip_step
 
-    initial_state = SystemState(t=t0, y=jnp.concatenate([q0, qd0]))
+    initial_state = SystemState(t=t0, y=robot.pack_state(q0, v0))
     trajectory = robot.rollout_to(
         initial_state=initial_state,
         u=u,
@@ -152,7 +152,7 @@ if __name__ == "__main__":
         max_steps=None,
     )
     ts = trajectory.t
-    q_ts, qd_ts = jnp.split(trajectory.y, 2, axis=1)
+    q_ts, v_ts, _ = robot.split_state(trajectory.y)
     print(f"Simulation completed with {len(ts)} time steps.")
 
     # =====================================================

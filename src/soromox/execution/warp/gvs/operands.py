@@ -318,7 +318,7 @@ class GVSPipelineShapes:
 
         Returns:
             Shape ``(batch_size * num_segments, max_dof)`` used by ``q_link``
-            and ``qd_link``.
+            and ``v_link``.
         """
 
         return self.batch_size * self.num_segments, self.max_dof
@@ -335,7 +335,7 @@ class GVSPipelineShapes:
             "adjoint": (rows, 6),
             "adjoint_dot": (rows, 6),
             "tangent_local": (rows, self.max_dof),
-            "tangent_dot_qd": (rows, 1),
+            "tangent_dot_v": (rows, 1),
             "joint_velocity": (rows, 1),
         }
 
@@ -361,7 +361,7 @@ class GVSPipelineShapes:
         Returns:
             Mapping from public persistent-chain output argument names to array
             shapes: three wrench histories followed by ``inertia``,
-            ``coriolis_qd`` and ``gravity_force``.
+            ``coriolis_v`` and ``gravity_force``.
         """
 
         rows = self.batch_size * 6
@@ -371,7 +371,7 @@ class GVSPipelineShapes:
             "velocity_wrenches": (history_rows, 1),
             "gravity_wrenches": (history_rows, 1),
             "inertia": (self.batch_size, self.num_dofs, self.num_dofs),
-            "coriolis_qd": (self.batch_size, self.num_dofs),
+            "coriolis_v": (self.batch_size, self.num_dofs),
             "gravity_force": (self.batch_size, self.num_dofs),
         }
 

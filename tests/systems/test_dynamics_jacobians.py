@@ -75,10 +75,10 @@ def test_full_jacobians_follow_mode_and_preserve_components(
     q = jnp.full(model.num_coordinates, 0.02)
     if model.floating_base:
         q = q.at[:4].set(jnp.array([0.12, -0.2, 0.1, 1.1]))
-    qd = jnp.full(model.num_velocities, 0.01)
+    v = jnp.full(model.num_velocities, 0.01)
     u = jnp.full(model.num_actuators, 0.03)
     external = jnp.full(model.num_velocities, 0.01)
-    y = model.pack_state(q, qd)
+    y = model.pack_state(q, v)
     with custom_jvp_mode(False):
         expected = jax.jit(
             jax.jacfwd(
@@ -200,25 +200,25 @@ def test_floating_inertia_blocks_directions_and_dynamics(family, custom, monkeyp
         .at[:4]
         .set(jnp.array([0.2, -0.3, 0.15, -1.1]))
     )
-    qd = jnp.linspace(-0.11, 0.08, model.num_velocities)
-    a = jnp.linspace(0.04, -0.03, qd.size)
+    v = jnp.linspace(-0.11, 0.08, model.num_velocities)
+    a = jnp.linspace(0.04, -0.03, v.size)
     dq = jnp.sin(jnp.arange(q.size * 3).reshape(q.size, 3)) * 0.02
-    dqd = jnp.cos(jnp.arange(qd.size * 3).reshape(qd.size, 3)) * 0.03
+    dv = jnp.cos(jnp.arange(v.size * 3).reshape(v.size, 3)) * 0.03
     u = jnp.linspace(0.01, 0.03, model.num_actuators)
-    state = model.pack_state(q, qd)
-    direction = model.pack_state(dq[:, 0], dqd[:, 0])
+    state = model.pack_state(q, v)
+    direction = model.pack_state(dq[:, 0], dv[:, 0])
 
-    def effort(q, qd):
-        m, c, g = model._assemble_dynamics_terms(q, qd)
+    def effort(q, v):
+        m, c, g = model._assemble_dynamics_terms(q, v)
         return m @ a + c + g
 
     with custom_jvp_mode(False):
-        expected = jax.jit(jax.jacfwd(effort, argnums=(0, 1)))(q, qd)
+        expected = jax.jit(jax.jacfwd(effort, argnums=(0, 1)))(q, v)
         terms, dterms = jax.jit(
-            lambda q, qd, dq, dqd: jax.jvp(
-                model._assemble_dynamics_terms, (q, qd), (dq, dqd)
+            lambda q, v, dq, dv: jax.jvp(
+                model._assemble_dynamics_terms, (q, v), (dq, dv)
             )
-        )(q, qd, dq[:, 0], dqd[:, 0])
+        )(q, v, dq[:, 0], dv[:, 0])
         full = jax.jit(
             jax.jacfwd(
                 lambda y, u, e: model._forward_dynamics(0.0, y, (u, e)),
@@ -232,19 +232,19 @@ def test_floating_inertia_blocks_directions_and_dynamics(family, custom, monkeyp
     monkeypatch.setattr(SoftRobot, "_inertial_force_jacobians", forbidden)
     with monkeypatch.context() as m:
         m.setattr(type(model), "_assemble_dynamics_terms", forbidden)
-        actual = model._inertial_force_jacobians(q, qd, a)
-        actions = model._inertial_force_state_pushforward(q, qd, a, dq, dqd)
+        actual = model._inertial_force_jacobians(q, v, a)
+        actions = model._inertial_force_state_pushforward(q, v, a, dq, dv)
     for result, reference in zip(actual, expected, strict=True):
         assert_allclose(result, reference, rtol=2e-7, atol=1e-8, equal_nan=False)
     assert_allclose(
         actions,
-        expected[0] @ dq + expected[1] @ dqd,
+        expected[0] @ dq + expected[1] @ dv,
         rtol=2e-7,
         atol=1e-8,
         equal_nan=False,
     )
     actual_terms = model._dynamics_terms_with_state_pushforward(
-        q, qd, dq[:, 0], dqd[:, 0]
+        q, v, dq[:, 0], dv[:, 0]
     )
     for result, reference in zip(actual_terms, (*terms, *dterms), strict=True):
         assert_allclose(result, reference, rtol=2e-7, atol=1e-8, equal_nan=False)
@@ -285,17 +285,17 @@ def test_root_motion_directions_include_quaternion_normalization(quaternion, dty
         .at[:4]
         .set(jnp.array(quaternion, dtype=dtype))
     )
-    qd = jnp.linspace(-0.3, 0.2, model.num_velocities, dtype=dtype)
-    a = -0.2 * qd
+    v = jnp.linspace(-0.3, 0.2, model.num_velocities, dtype=dtype)
+    a = -0.2 * v
     dq = jnp.linspace(0.1, -0.1, q.size, dtype=dtype)
-    dqd = 0.3 * qd
+    dv = 0.3 * v
 
-    def motion(q, qd):
-        base, bias, velocity, gravity = model._floating_base_body_kinematics(q, qd)
+    def motion(q, v):
+        base, bias, velocity, gravity = model._floating_base_body_kinematics(q, v)
         return jnp.concatenate((velocity, base @ a[:6] + bias, gravity))
 
-    expected, direction = jax.jvp(motion, (q, qd), (dq, dqd))
-    state, _, _ = root_state(model, q, qd, a, dq[:, None], dqd[:, None])
+    expected, direction = jax.jvp(motion, (q, v), (dq, dv))
+    state, _, _ = root_state(model, q, v, a, dq[:, None], dv[:, None])
     tol = 2e-6 if dtype == jnp.float32 else 1e-12
     assert_allclose(
         jnp.concatenate(state[:3]), expected, rtol=tol, atol=tol, equal_nan=False
@@ -306,7 +306,7 @@ def test_root_motion_directions_include_quaternion_normalization(quaternion, dty
     assert all(x.dtype == dtype for x in state)
     radial = jnp.zeros_like(q).at[:4].set(q[:4])
     state, _, rotation = root_state(
-        model, q, qd, a, radial[:, None], jnp.zeros_like(dqd[:, None])
+        model, q, v, a, radial[:, None], jnp.zeros_like(dv[:, None])
     )
     assert_allclose(rotation, 0.0, atol=tol)
     assert_allclose(jnp.concatenate(state[3:]), 0.0, atol=tol)
@@ -317,28 +317,28 @@ def test_rigid_floating_body_has_analytical_base_jacobians(family):
     model = _model(family, "rigid")
     assert model.num_internal_dofs == 0
     q = jnp.array([0.1, -0.2, 0.3, 0.9, 0.02, 0.01, -0.03])
-    qd = jnp.linspace(-0.1, 0.2, 6)
-    a = -0.1 * qd
+    v = jnp.linspace(-0.1, 0.2, 6)
+    a = -0.1 * v
     dq = jnp.linspace(0.02, -0.03, 7)
-    dqd = 0.2 * qd
+    dv = 0.2 * v
 
-    def effort(q, qd):
-        m, c, g = model._assemble_dynamics_terms(q, qd)
+    def effort(q, v):
+        m, c, g = model._assemble_dynamics_terms(q, v)
         return m @ a + c + g
 
-    blocks = model._inertial_force_jacobians(q, qd, a)
+    blocks = model._inertial_force_jacobians(q, v, a)
     step = 1e-5
     difference = (
-        effort(q + step * dq, qd + step * dqd) - effort(q - step * dq, qd - step * dqd)
+        effort(q + step * dq, v + step * dv) - effort(q - step * dq, v - step * dv)
     ) / (2 * step)
     assert_allclose(
-        blocks[0] @ dq + blocks[1] @ dqd,
+        blocks[0] @ dq + blocks[1] @ dv,
         difference,
         rtol=1e-6,
         atol=1e-9,
         equal_nan=False,
     )
-    y = model.pack_state(q, qd)
+    y = model.pack_state(q, v)
     with custom_jvp_mode(False):
         expected = jax.jacfwd(lambda y: model._forward_dynamics(0.0, y, (None, a)))(y)
     with custom_jvp_mode(True):
@@ -357,10 +357,10 @@ def test_velocity_only_terms_use_analytical_rule(family, monkeypatch):
         .at[:4]
         .set(jnp.array([0.1, -0.2, 0.1, 1.0]))
     )
-    qd = jnp.linspace(-0.1, 0.1, model.num_velocities)
+    v = jnp.linspace(-0.1, 0.1, model.num_velocities)
     with custom_jvp_mode(False):
         expected = jax.jvp(
-            lambda qd: model._assemble_dynamics_terms(q, qd), (qd,), (0.2 * qd,)
+            lambda v: model._assemble_dynamics_terms(q, v), (v,), (0.2 * v,)
         )[1]
 
     def forbidden(*args, **kwargs):
@@ -369,10 +369,8 @@ def test_velocity_only_terms_use_analytical_rule(family, monkeypatch):
     monkeypatch.setattr(_dynamics, "ad_terms_jvp", forbidden)
     with custom_jvp_mode(True):
         actual = jax.jit(
-            lambda qd: jax.jvp(
-                lambda qd: model.dynamics_terms(q, qd), (qd,), (0.2 * qd,)
-            )[1]
-        )(qd)
+            lambda v: jax.jvp(lambda v: model.dynamics_terms(q, v), (v,), (0.2 * v,))[1]
+        )(v)
     for a, e in zip(actual, expected, strict=True):
         assert_allclose(a, e, rtol=1e-7, atol=1e-9)
     jax.clear_caches()
@@ -423,13 +421,13 @@ def test_floating_products_share_motion_sweeps_without_mass_assembly(
     model = _floating_model(family, custom)
     q = jnp.linspace(-0.03, 0.04, model.num_coordinates)
     q = q.at[:4].set(jnp.array([0.2, -0.1, 0.3, -1.1]))
-    qd = jnp.linspace(0.03, -0.02, model.num_velocities)
-    qdd = jnp.linspace(-0.04, 0.06, model.num_velocities)
-    inputs = (q, qd, qdd)
+    v = jnp.linspace(0.03, -0.02, model.num_velocities)
+    a = jnp.linspace(-0.04, 0.06, model.num_velocities)
+    inputs = (q, v, a)
     tangents = tuple(jnp.sin(jnp.arange(x.size) + 0.2) * 0.03 for x in inputs)
 
-    def evaluate(q, qd, qdd):
-        return model.dynamics_terms(q, qd), model.inverse_dynamics(q, qd, qdd)
+    def evaluate(q, v, a):
+        return model.dynamics_terms(q, v), model.inverse_dynamics(q, v, a)
 
     def products(*point):
         value, tangent = jax.jvp(evaluate, point, tangents)
@@ -466,9 +464,9 @@ def test_inverse_mixed_parameter_state_and_acceleration_directions(family, monke
     model = _model(family, "floating")
     q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
     q = q.at[:4].set(jnp.array([0.1, -0.2, 0.05, 1.2]))
-    qd = jnp.linspace(-0.02, 0.04, model.num_velocities)
-    qdd = jnp.linspace(0.03, -0.05, model.num_velocities)
-    inputs = (jnp.array(1.0), q, qd, qdd)
+    v = jnp.linspace(-0.02, 0.04, model.num_velocities)
+    a = jnp.linspace(0.03, -0.05, model.num_velocities)
+    inputs = (jnp.array(1.0), q, v, a)
     tangents = tuple(jnp.full_like(x, 0.02) for x in inputs)
 
     density = (
@@ -477,9 +475,9 @@ def test_inverse_mixed_parameter_state_and_acceleration_directions(family, monke
         else model.params.link.density
     )
 
-    def inverse(scale, q, qd, qdd):
+    def inverse(scale, q, v, a):
         updated = model.update_link_params(density=scale * density)
-        return updated.inverse_dynamics(q, qd, qdd)
+        return updated.inverse_dynamics(q, v, a)
 
     evaluate = jax.jit(lambda *x: jax.jvp(inverse, x, tangents))
     with custom_jvp_mode(False):
@@ -530,14 +528,14 @@ def test_inertia_dispatch_separates_products_and_matrices(
     q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
     if model.floating_base:
         q = q.at[:4].set(jnp.array([0.2, -0.1, 0.3, 1.1]))
-    qd = jnp.linspace(-0.03, 0.04, model.num_velocities)
-    state = model.pack_state(q, qd)
+    v = jnp.linspace(-0.03, 0.04, model.num_velocities)
+    state = model.pack_state(q, v)
 
     def f(y):
         if operation == "forward":
             return model.forward_dynamics(0.0, y)
-        q, qd, _ = model.split_state(y)
-        return model.inverse_dynamics(q, qd, 0.2 * qd)
+        q, v, _ = model.split_state(y)
+        return model.inverse_dynamics(q, v, 0.2 * v)
 
     def query(y):
         if matrices:
@@ -590,14 +588,14 @@ def test_floating_direction_dispatch_float32(family, operation):
     )
     q = jnp.linspace(-0.02, 0.03, model.num_coordinates, dtype=jnp.float32)
     q = q.at[:4].set(jnp.array([0.2, -0.1, 0.3, 1.1], dtype=jnp.float32))
-    qd = jnp.linspace(-0.03, 0.04, model.num_velocities, dtype=jnp.float32)
-    y = model.pack_state(q, qd)
+    v = jnp.linspace(-0.03, 0.04, model.num_velocities, dtype=jnp.float32)
+    y = model.pack_state(q, v)
 
     def f(y):
         if operation == "forward":
             return model.forward_dynamics(0.0, y)
-        q, qd, _ = model.split_state(y)
-        return model.inverse_dynamics(q, qd, 0.2 * qd)
+        q, v, _ = model.split_state(y)
+        return model.inverse_dynamics(q, v, 0.2 * v)
 
     def evaluate(y):
         return (
@@ -630,8 +628,8 @@ def test_floating_state_batches_and_hessian_vectors(family, operation):
     model = _model(family, "floating")
     q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
     q = q.at[:4].set(jnp.array([0.2, -0.1, 0.3, 1.1]))
-    qd = jnp.linspace(-0.03, 0.04, model.num_velocities)
-    y = model.pack_state(q, qd)
+    v = jnp.linspace(-0.03, 0.04, model.num_velocities)
+    y = model.pack_state(q, v)
     weights = jnp.linspace(
         -0.02, 0.03, y.size if operation == "forward" else model.num_velocities
     )
@@ -640,8 +638,8 @@ def test_floating_state_batches_and_hessian_vectors(family, operation):
     def f(y):
         if operation == "forward":
             return model.forward_dynamics(0.0, y)
-        q, qd, _ = model.split_state(y)
-        return model.inverse_dynamics(q, qd, 0.2 * qd)
+        q, v, _ = model.split_state(y)
+        return model.inverse_dynamics(q, v, 0.2 * v)
 
     def query(y):
         matrices = jax.vmap(jax.jacfwd(f))(jnp.stack((y, y + direction)))
@@ -693,25 +691,25 @@ def test_dynamics_vjp_uses_shared_reverse_recurrence(
     q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
     if model.floating_base:
         q = q.at[:4].set(jnp.array([0.2, -0.1, 0.3, 1.1]))
-    qd = jnp.linspace(-0.03, 0.04, model.num_velocities)
-    qdd = 0.2 * qd
-    weights = jnp.sin(jnp.arange(qd.size) + 0.3)
+    v = jnp.linspace(-0.03, 0.04, model.num_velocities)
+    a = 0.2 * v
+    weights = jnp.sin(jnp.arange(v.size) + 0.3)
 
-    def evaluate(q, qd, qdd):
+    def evaluate(q, v, a):
         if operation == "forward":
-            y = model.pack_state(q, qd)
+            y = model.pack_state(q, v)
             u = jnp.full(model.num_actuators, 0.03)
 
             def forward(y, u, external):
                 return model.forward_dynamics(0.0, y, (u, external))
 
-            value, pullback = jax.vjp(forward, y, u, qdd)
+            value, pullback = jax.vjp(forward, y, u, a)
             return value, pullback(jnp.sin(jnp.arange(y.size) + 0.3))
-        value, pullback = jax.vjp(model.inverse_dynamics, q, qd, qdd)
+        value, pullback = jax.vjp(model.inverse_dynamics, q, v, a)
         return value, pullback(weights)
 
     with custom_jvp_mode(False):
-        expected = jax.jit(evaluate)(q, qd, qdd)
+        expected = jax.jit(evaluate)(q, v, a)
     jax.clear_caches()
 
     def forbidden(*args, **kwargs):
@@ -725,7 +723,7 @@ def test_dynamics_vjp_uses_shared_reverse_recurrence(
 
         monkeypatch.setattr(gvs_derivatives, "_prepared_state_action", forbidden)
     with custom_jvp_mode(True):
-        actual = jax.jit(evaluate)(q, qd, qdd)
+        actual = jax.jit(evaluate)(q, v, a)
     for result, reference in zip(
         jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
     ):

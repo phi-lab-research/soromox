@@ -15,8 +15,8 @@ The controllers differ in how they compute the model-based term:
 | Controller | Model-Based Term | Evaluation Point |
 |------------|------------------|------------------|
 | `PIDController` | None | - |
-| `ComputedTorqueTracker` | Full inverse dynamics | Current state (q, q̇) |
-| `FeedforwardCompensationTracker` | Full inverse dynamics | Desired state (q_d, q̇_d, q̈_d) |
+| `ComputedTorqueTracker` | Full inverse dynamics | Current state (q, v) |
+| `FeedforwardCompensationTracker` | Full inverse dynamics | Desired state (q_d, v_d, a_d) |
 | `MixedStateFeedbackTracker` | Mixed evaluation | Dynamic matrices at current, elastic at desired |
 | `GravityCancellationRegulator` | G(q) + τ_el(q_des) | Gravity at current, elastic at desired |
 | `PotentialCancellationRegulator` | G(q) + τ_el(q) | Both at current |
@@ -60,11 +60,11 @@ Computed torque (inverse dynamics) control achieves exact input-output lineariza
 The control law is:
 
 $$
-\ddot{q}_\mathrm{ref} = \ddot{q}_d + K_p e + K_i \int e \, dt + K_d \dot{e}
+a_\mathrm{ref} = a_d + K_p e + K_i \int e \, dt + K_d \dot{e}
 $$
 
 $$
-\tau = M(q) \ddot{q}_\mathrm{ref} + C(q, \dot{q}) \dot{q} + G(q) + \tau_\mathrm{el}(q) + D(q) \dot{q}
+\tau = M(q) a_\mathrm{ref} + C(q, v) v + G(q) + \tau_\mathrm{el}(q) + D(q) v
 $$
 
 $$
@@ -95,7 +95,7 @@ Feedforward compensation evaluates the complete inverse dynamics at the *desired
 The control law is:
 
 $$
-\tau_\mathrm{model} = M(q_d) \ddot{q}_d + C(q_d, \dot{q}_d) \dot{q}_d + G(q_d) + \tau_\mathrm{el}(q_d) + D(q_d) \dot{q}_d
+\tau_\mathrm{model} = M(q_d) a_d + C(q_d, v_d) v_d + G(q_d) + \tau_\mathrm{el}(q_d) + D(q_d) v_d
 $$
 
 $$
@@ -120,7 +120,7 @@ Mixed state feedback uses a hybrid evaluation strategy: dynamic matrices (inerti
 The control law is:
 
 $$
-\tau_\mathrm{model} = M(q) \ddot{q}_d + C(q, \dot{q}) \dot{q}_d + G(q) + \tau_\mathrm{el}(q_d) + D(q) \dot{q}_d
+\tau_\mathrm{model} = M(q) a_d + C(q, v) v_d + G(q) + \tau_\mathrm{el}(q_d) + D(q) v_d
 $$
 
 $$
@@ -130,7 +130,7 @@ $$
 This approach often provides better control performance than pure feedforward compensation since it uses the actual state for configuration-dependent matrices.
 
 !!! warning "Coriolis Matrix Requirements"
-    For theoretical stability guarantees, the Coriolis matrix \(C(q, \dot{q})\) must be derived using Christoffel symbols of the first kind, ensuring that \(N = \dot{M} - 2C\) is skew-symmetric.
+    For theoretical stability guarantees, the Coriolis matrix \(C(q, v)\) must be derived using Christoffel symbols of the first kind, ensuring that \(N = \dot{M} - 2C\) is skew-symmetric.
 
 ::: soromox.control.configuration_space.MixedStateFeedbackTracker
     options:

@@ -380,19 +380,19 @@ def test_native_strain_dynamics_and_recorded_gradients(
         q = model.normalize_configuration(
             q.at[:7].set(jnp.array([1.0, 0.02, -0.03, 0.04, 0.1, 0.2, 0.3]))
         )
-    qd = jnp.linspace(0.08, -0.06, model.num_velocities)
+    v = jnp.linspace(0.08, -0.06, model.num_velocities)
     operands = (GVSFloatingOperands if floating else GVSOperands).from_model(
         model, block_dim=1
     )
-    expected = model.dynamics_terms(q, qd, backend="jax")
-    actual = execute_dynamics_terms(operands, q[None], qd[None])
+    expected = model.dynamics_terms(q, v, backend="jax")
+    actual = execute_dynamics_terms(operands, q[None], v[None])
     for a, e in zip(actual, expected, strict=True):
         assert_allclose(a[0], e, rtol=3e-8, atol=3e-9)
     runner = DifferentiableGVSDynamics(
         operands, floating=floating, device=native_gvs_device
     )
     qw = wp.array(np.asarray(q)[None], dtype=wp.float64, requires_grad=True)
-    vw = wp.array(np.asarray(qd)[None], dtype=wp.float64, requires_grad=True)
+    vw = wp.array(np.asarray(v)[None], dtype=wp.float64, requires_grad=True)
     with wp.Tape() as tape:
         result = runner.evaluate(qw, vw)
         runner.evaluate(
@@ -427,16 +427,16 @@ def test_native_strain_dynamics_and_recorded_gradients(
             )
         )
 
-    dq, dv = jax.grad(objective, argnums=(0, 1))(q, qd)
+    dq, dv = jax.grad(objective, argnums=(0, 1))(q, v)
     assert_allclose(qw.grad.numpy()[0], dq, rtol=3e-7, atol=3e-8)
     assert_allclose(vw.grad.numpy()[0], dv, rtol=3e-7, atol=3e-8)
     direction_q = rng.normal(size=q.shape)
-    direction_v = rng.normal(size=qd.shape)
+    direction_v = rng.normal(size=v.shape)
     derivative = dq @ direction_q + dv @ direction_v
     for h in (2e-5, 1e-5):
         finite = (
-            objective(q + h * direction_q, qd + h * direction_v)
-            - objective(q - h * direction_q, qd - h * direction_v)
+            objective(q + h * direction_q, v + h * direction_v)
+            - objective(q - h * direction_q, v - h * direction_v)
         ) / (2 * h)
         assert_allclose(derivative, finite, rtol=2e-5, atol=2e-7)
 

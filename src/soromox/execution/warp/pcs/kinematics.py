@@ -137,7 +137,7 @@ def launch_forward_kinematics_and_jacobians(
 
 def launch_forward_kinematics_and_jvp(
     q: Any,
-    qd: Any,
+    v: Any,
     s: Any,
     *args: Any,
     is_planar: bool,
@@ -147,7 +147,7 @@ def launch_forward_kinematics_and_jvp(
 
     Args:
         q: Batched active configurations with shape ``(E, D)``.
-        qd: Batched generalized-velocity directions with shape ``(E, D)``.
+        v: Batched generalized-velocity directions with shape ``(E, D)``.
         s: Per-environment abscissae with shape ``(E, N)``.
         *args: Remaining dimension-specific positional arguments documented by
             the specialized JVP launchers.
@@ -158,7 +158,7 @@ def launch_forward_kinematics_and_jvp(
         None. Outputs are written in place.
     """
 
-    _selected_launcher(is_planar, "jvp")(q, qd, s, *args, **kwargs)
+    _selected_launcher(is_planar, "jvp")(q, v, s, *args, **kwargs)
 
 
 def launch_inertial_jacobian_vjp(

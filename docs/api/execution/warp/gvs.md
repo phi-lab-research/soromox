@@ -18,14 +18,14 @@ dynamics = rod.prepare_dynamics_terms()
 tip = rod.prepare_kinematics(material_points=[float(model.length)], outputs="pose")
 
 with wp.Tape() as tape:
-    terms = dynamics.record(joint_q, joint_qd, retain_kinematics=True)
+    terms = dynamics.record(joint_q, joint_v, retain_kinematics=True)
     samples = tip.record_from(terms)
 
 tape.backward(grads={samples.poses: pose_seed})
 ```
 
 Here `pose_seed` is the derivative of the loss with respect to `samples.poses`.
-For a loss on dynamics alone, call `dynamics.record(joint_q, joint_qd)`
+For a loss on dynamics alone, call `dynamics.record(joint_q, joint_v)`
 and seed the relevant dynamics terms directly.
 
 To differentiate physical parameters, call `validate()` on

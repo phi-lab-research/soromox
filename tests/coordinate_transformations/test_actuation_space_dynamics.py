@@ -412,8 +412,8 @@ class TestDynamicsMatrices:
         asd = ActuationSpaceDynamics(robot)
 
         q = jnp.array([0.1, 0.2, 0.3])
-        qd = jnp.array([0.01, 0.02, 0.03])
-        eta_y = asd.coriolis_matrix(q, qd)
+        v = jnp.array([0.01, 0.02, 0.03])
+        eta_y = asd.coriolis_matrix(q, v)
 
         assert eta_y.shape == (robot.num_internal_dofs, robot.num_internal_dofs)
 
@@ -466,17 +466,17 @@ class TestForces:
         assert_allclose(G_y, expected, rtol=1e-10)
 
     def test_damping_force_transformation(self, underactuated_pendulum):
-        """Test that tau_d_y = J^{-T} @ D @ qd."""
+        """Test that tau_d_y = J^{-T} @ D @ v."""
         robot = underactuated_pendulum
         asd = ActuationSpaceDynamics(robot)
 
         q = jnp.array([0.1, 0.2, 0.3])
-        qd = jnp.array([0.01, 0.02, 0.03])
+        v = jnp.array([0.01, 0.02, 0.03])
         J_inv = asd.jacobian_inverse(q)
         D = robot.damping_matrix(q)
-        tau_d_y = asd.damping_force(q, qd)
+        tau_d_y = asd.damping_force(q, v)
 
-        expected = J_inv.T @ D @ qd
+        expected = J_inv.T @ D @ v
         assert_allclose(tau_d_y, expected, rtol=1e-10)
 
     def test_potential_force_sums_conservative_forces(self, underactuated_pendulum):
@@ -564,11 +564,11 @@ class TestIntegration:
         asd = ActuationSpaceDynamics(robot)
 
         q = jnp.array([0.1, 0.2, 0.3])
-        qd = jnp.array([0.01, 0.02, 0.03])
+        v = jnp.array([0.01, 0.02, 0.03])
 
         # Compute all dynamics matrices
         M_y = asd.inertia_matrix(q)
-        eta_y = asd.coriolis_matrix(q, qd)
+        eta_y = asd.coriolis_matrix(q, v)
         D_y = asd.damping_matrix(q)
         G_y = asd.gravitational_force(q)
         tau_el_y = asd.elastic_force(q)
@@ -586,14 +586,14 @@ class TestIntegration:
         asd = ActuationSpaceDynamics(robot)
 
         q = jnp.array([0.1, 0.2, 0.3])
-        qd = jnp.array([0.01, 0.02, 0.03])
-        M_y, Cyd, G_y = asd.dynamics_terms(q, qd)
+        v = jnp.array([0.01, 0.02, 0.03])
+        M_y, Cyd, G_y = asd.dynamics_terms(q, v)
 
         assert M_y.shape == (3, 3)
         assert Cyd.shape == (3,)
         assert G_y.shape == (3,)
         assert_allclose(M_y, asd.inertia_matrix(q), rtol=1e-10)
-        assert_allclose(Cyd, asd.coriolis_force(q, qd), rtol=1e-10)
+        assert_allclose(Cyd, asd.coriolis_force(q, v), rtol=1e-10)
         assert_allclose(G_y, asd.gravitational_force(q), rtol=1e-10)
 
     def test_jit_compilation(self, underactuated_pendulum):
@@ -602,7 +602,7 @@ class TestIntegration:
         asd = ActuationSpaceDynamics(robot)
 
         q = jnp.array([0.1, 0.2, 0.3])
-        qd = jnp.array([0.01, 0.02, 0.03])
+        v = jnp.array([0.01, 0.02, 0.03])
 
         # These should all work (methods are decorated with @eqx.filter_jit)
         _ = asd.actuated_coordinates(q)
@@ -611,14 +611,14 @@ class TestIntegration:
         _ = asd.jacobian(q)
         _ = asd.jacobian_inverse(q)
         _ = asd.inertia_matrix(q)
-        _ = asd.coriolis_matrix(q, qd)
+        _ = asd.coriolis_matrix(q, v)
         _ = asd.damping_matrix(q)
         _ = asd.elastic_force(q)
         _ = asd.gravitational_force(q)
         _ = asd.potential_force(q)
-        _ = asd.damping_force(q, qd)
-        _ = asd.coriolis_force(q, qd)
-        _ = asd.dynamics_terms(q, qd)
+        _ = asd.damping_force(q, v)
+        _ = asd.coriolis_force(q, v)
+        _ = asd.dynamics_terms(q, v)
         _ = asd.actuation_matrix(q)
 
 
@@ -671,12 +671,12 @@ class TestReferenceTrajectoryConversion:
         assert ref_traj_actuation.x_des_ts.shape == (10, 3)
         assert ref_traj_actuation.xd_des_ts.shape == (10, 3)
 
-        # Check velocity transformation: yd = J(q) @ qd
+        # Check velocity transformation: yd = J(q) @ v
         for i in range(len(ts)):
             q = x_des_ts[i]
-            qd = xd_des_ts[i]
+            v = xd_des_ts[i]
             J = asd.jacobian(q)
-            yd_expected = J @ qd
+            yd_expected = J @ v
             assert_allclose(ref_traj_actuation.xd_des_ts[i], yd_expected, rtol=1e-10)
 
     def test_convert_trajectory_with_accelerations(self, underactuated_pendulum):
@@ -765,19 +765,19 @@ class TestReferenceTrajectoryConversion:
         def q_des_fn(t):
             return jnp.sin(t) * jnp.array([0.1, 0.2, 0.3])
 
-        def qd_des_fn(t):
+        def v_des_fn(t):
             return jnp.cos(t) * jnp.array([0.1, 0.2, 0.3])
 
         ts = jnp.linspace(0.0, 1.0, 10)
-        ref_traj = ReferenceTrajectory(ts=ts, x_des_fn=q_des_fn, xd_des_fn=qd_des_fn)
+        ref_traj = ReferenceTrajectory(ts=ts, x_des_fn=q_des_fn, xd_des_fn=v_des_fn)
         ref_traj_actuation = asd.convert_reference_trajectory(ref_traj)
 
         # Check velocity at a specific time
         t_test = jnp.array(0.5)
         q = q_des_fn(t_test)
-        qd = qd_des_fn(t_test)
+        v = v_des_fn(t_test)
         J = asd.jacobian(q)
-        yd_expected = J @ qd
+        yd_expected = J @ v
 
         assert ref_traj_actuation.xd_des_fn is not None
         yd_actual = ref_traj_actuation.xd_des_fn(t_test)
@@ -835,9 +835,9 @@ class TestActuationSpaceDynamicsSystemIndependent:
         """Fused dynamics agree for articulated and nonlinear PCS mappings."""
         asd = ActuationSpaceDynamics(robot)
         q = random_configuration(robot)
-        qd = random_configuration(robot, key=jax.random.PRNGKey(1))
+        v = random_configuration(robot, key=jax.random.PRNGKey(1))
 
-        M_y, Cyd, G_y = asd.dynamics_terms(q, qd)
+        M_y, Cyd, G_y = asd.dynamics_terms(q, v)
 
         # Only GPU PCS uses the fused Warp reduction whose accumulation order
         # differs from the individual JAX methods. Keep CPU/JAX and pendulum
@@ -849,7 +849,7 @@ class TestActuationSpaceDynamicsSystemIndependent:
         )
         rtol = 1e-7 if uses_gpu_warp else 1e-9
         assert_allclose(M_y, asd.inertia_matrix(q), rtol=rtol, atol=1e-12)
-        assert_allclose(Cyd, asd.coriolis_force(q, qd), rtol=rtol, atol=1e-12)
+        assert_allclose(Cyd, asd.coriolis_force(q, v), rtol=rtol, atol=1e-12)
         assert_allclose(G_y, asd.gravitational_force(q), rtol=rtol, atol=1e-12)
 
     def test_h_unactuated_shape(self, robot):
@@ -1008,9 +1008,9 @@ class TestActuationSpaceDynamicsSystemIndependent:
         """Test that Coriolis matrix has correct shape."""
         asd = ActuationSpaceDynamics(robot)
         q = random_configuration(robot)
-        qd = random_configuration(robot, key=jax.random.PRNGKey(1))
+        v = random_configuration(robot, key=jax.random.PRNGKey(1))
 
-        eta_y = asd.coriolis_matrix(q, qd)
+        eta_y = asd.coriolis_matrix(q, v)
 
         assert eta_y.shape == (robot.num_internal_dofs, robot.num_internal_dofs)
 
@@ -1055,16 +1055,16 @@ class TestActuationSpaceDynamicsSystemIndependent:
         assert_allclose(G_y, expected, rtol=1e-8)
 
     def test_damping_force_transformation_formula(self, robot):
-        """Test that tau_d_y = J^{-T} @ D @ qd."""
+        """Test that tau_d_y = J^{-T} @ D @ v."""
         asd = ActuationSpaceDynamics(robot)
         q = random_configuration(robot)
-        qd = random_configuration(robot, key=jax.random.PRNGKey(1))
+        v = random_configuration(robot, key=jax.random.PRNGKey(1))
 
         J_inv = asd.jacobian_inverse(q)
         D = robot.damping_matrix(q)
-        tau_d_y = asd.damping_force(q, qd)
+        tau_d_y = asd.damping_force(q, v)
 
-        expected = J_inv.T @ D @ qd
+        expected = J_inv.T @ D @ v
         assert_allclose(tau_d_y, expected, rtol=1e-8)
 
     # -----------------------
@@ -1148,13 +1148,13 @@ class TestActuationSpaceDynamicsSystemIndependent:
         ref_traj = ReferenceTrajectory(ts=ts, x_des_ts=x_des_ts, xd_des_ts=xd_des_ts)
         ref_traj_actuation = asd.convert_reference_trajectory(ref_traj)
 
-        # Check velocity transformation: yd = J(q) @ qd
+        # Check velocity transformation: yd = J(q) @ v
         assert ref_traj_actuation.xd_des_ts is not None
         for i in range(len(ts)):
             q = x_des_ts[i]
-            qd = xd_des_ts[i]
+            v = xd_des_ts[i]
             J = asd.jacobian(q)
-            yd_expected = J @ qd
+            yd_expected = J @ v
             # Use atol for near-zero values
             assert_allclose(
                 ref_traj_actuation.xd_des_ts[i], yd_expected, rtol=1e-10, atol=1e-15
@@ -1164,7 +1164,7 @@ class TestActuationSpaceDynamicsSystemIndependent:
         """Test acceleration conversion for reference trajectory.
 
         This test verifies the acceleration transformation formula:
-            ydd = J(q) @ qdd + Jd(q, qd) @ qd
+            ydd = J(q) @ a + Jd(q, v) @ v
 
         where Jd is the time derivative of the Jacobian. This is particularly
         important for systems with configuration-dependent actuation matrices
@@ -1174,11 +1174,11 @@ class TestActuationSpaceDynamicsSystemIndependent:
         n_dof = robot.num_internal_dofs
 
         # Create trajectory with non-zero velocity and acceleration
-        # to test the Jd @ qd term
+        # to test the Jd @ v term
         ts = jnp.linspace(0.0, 1.0, 10)
 
         # Use a sinusoidal trajectory for smooth, non-zero derivatives
-        # q(t) = A * sin(ω * t), qd(t) = A * ω * cos(ω * t), qdd(t) = -A * ω² * sin(ω * t)
+        # q(t) = A * sin(ω * t), v(t) = A * ω * cos(ω * t), a(t) = -A * ω² * sin(ω * t)
         omega = 2.0
         amplitude = 0.1 * jnp.ones(n_dof)
 
@@ -1191,27 +1191,27 @@ class TestActuationSpaceDynamicsSystemIndependent:
         )
         ref_traj_actuation = asd.convert_reference_trajectory(ref_traj)
 
-        # Check acceleration transformation: ydd = J @ qdd + Jd @ qd
+        # Check acceleration transformation: ydd = J @ a + Jd @ v
         assert ref_traj_actuation.xdd_des_ts is not None
         assert ref_traj_actuation.xdd_des_ts.shape == (10, n_dof)
 
         for i in range(len(ts)):
             q = x_des_ts[i]
-            qd = xd_des_ts[i]
-            qdd = xdd_des_ts[i]
+            v = xd_des_ts[i]
+            a = xdd_des_ts[i]
 
-            # Compute J @ qdd
+            # Compute J @ a
             J = asd.jacobian(q)
-            J_qdd = J @ qdd
+            J_a = J @ a
 
-            # Compute Jd @ qd using JVP (same method as the implementation)
-            def J_times_qd(q_inner, qd_current=qd):
-                return asd.jacobian(q_inner) @ qd_current
+            # Compute Jd @ v using JVP (same method as the implementation)
+            def J_times_v(q_inner, v_current=v):
+                return asd.jacobian(q_inner) @ v_current
 
-            Jd_qd = jax.jvp(J_times_qd, (q,), (qd,))[1]
+            Jdot_v = jax.jvp(J_times_v, (q,), (v,))[1]
 
             # Expected acceleration in actuation space
-            ydd_expected = J_qdd + Jd_qd
+            ydd_expected = J_a + Jdot_v
 
             # Use atol for near-zero values
             assert_allclose(
@@ -1247,7 +1247,7 @@ class TestActuationSpaceDynamicsSystemIndependent:
         """Test that all methods can be JIT compiled and executed."""
         asd = ActuationSpaceDynamics(robot)
         q = random_configuration(robot)
-        qd = random_configuration(robot, key=jax.random.PRNGKey(1))
+        v = random_configuration(robot, key=jax.random.PRNGKey(1))
 
         # These should all work (methods are decorated with @eqx.filter_jit)
         _ = asd.actuated_coordinates(q)
@@ -1256,30 +1256,30 @@ class TestActuationSpaceDynamicsSystemIndependent:
         _ = asd.jacobian(q)
         _ = asd.jacobian_inverse(q)
         _ = asd.inertia_matrix(q)
-        _ = asd.coriolis_matrix(q, qd)
+        _ = asd.coriolis_matrix(q, v)
         _ = asd.damping_matrix(q)
         _ = asd.elastic_force(q)
         _ = asd.gravitational_force(q)
         _ = asd.potential_force(q)
-        _ = asd.damping_force(q, qd)
-        _ = asd.coriolis_force(q, qd)
-        _ = asd.dynamics_terms(q, qd)
+        _ = asd.damping_force(q, v)
+        _ = asd.coriolis_force(q, v)
+        _ = asd.dynamics_terms(q, v)
         _ = asd.actuation_matrix(q)
 
     def test_dynamics_shapes_consistent(self, robot):
         """Test that all dynamics matrices and forces have consistent shapes."""
         asd = ActuationSpaceDynamics(robot)
         q = random_configuration(robot)
-        qd = random_configuration(robot, key=jax.random.PRNGKey(1))
+        v = random_configuration(robot, key=jax.random.PRNGKey(1))
         n_dof = robot.num_internal_dofs
 
         M_y = asd.inertia_matrix(q)
-        eta_y = asd.coriolis_matrix(q, qd)
+        eta_y = asd.coriolis_matrix(q, v)
         D_y = asd.damping_matrix(q)
         G_y = asd.gravitational_force(q)
         tau_el_y = asd.elastic_force(q)
         tau_pot_y = asd.potential_force(q)
-        M_terms, Cyd, G_terms = asd.dynamics_terms(q, qd)
+        M_terms, Cyd, G_terms = asd.dynamics_terms(q, v)
 
         assert M_y.shape == (n_dof, n_dof)
         assert eta_y.shape == (n_dof, n_dof)

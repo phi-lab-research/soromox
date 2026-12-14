@@ -43,7 +43,7 @@ wp.set_module_options({"enable_backward": False})
 
 def launch_planar_floating_dynamics_and_threadlike_actuation_force(
     q_internal: wp.array2d[wp.float64],
-    qd_internal: wp.array2d[wp.float64],
+    v_internal: wp.array2d[wp.float64],
     base_pose: wp.array2d[wp.float64],
     velocity: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
@@ -76,7 +76,7 @@ def launch_planar_floating_dynamics_and_threadlike_actuation_force(
     derivative_second: wp.array2d[wp.float64],
     gravity_second: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
-    coriolis_qd: wp.array2d[wp.float64],
+    coriolis_v: wp.array2d[wp.float64],
     gravity_force: wp.array2d[wp.float64],
     actuation_internal: wp.array2d[wp.float64],
     actuation_force: wp.array2d[wp.float64],
@@ -96,7 +96,7 @@ def launch_planar_floating_dynamics_and_threadlike_actuation_force(
         )
     launch_planar_local_operators(
         q_internal,
-        qd_internal,
+        v_internal,
         active_indices,
         active_scales,
         reference_strain,
@@ -129,7 +129,7 @@ def launch_planar_floating_dynamics_and_threadlike_actuation_force(
         derivative_second,
         gravity_second,
         inertia,
-        coriolis_qd,
+        coriolis_v,
         gravity_force,
     )
     force_launcher = _select_force_launcher(
@@ -160,7 +160,7 @@ def launch_planar_floating_dynamics_and_threadlike_actuation_force(
 
 def launch_spatial_floating_dynamics_and_threadlike_actuation_force(
     q_internal: wp.array2d[wp.float64],
-    qd_internal: wp.array2d[wp.float64],
+    v_internal: wp.array2d[wp.float64],
     base_pose: wp.array2d[wp.float64],
     velocity: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
@@ -195,7 +195,7 @@ def launch_spatial_floating_dynamics_and_threadlike_actuation_force(
     velocity_second: wp.array2d[wp.float64],
     gravity_second: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
-    coriolis_qd: wp.array2d[wp.float64],
+    coriolis_v: wp.array2d[wp.float64],
     gravity_force: wp.array2d[wp.float64],
     actuation_internal: wp.array2d[wp.float64],
     actuation_force: wp.array2d[wp.float64],
@@ -215,7 +215,7 @@ def launch_spatial_floating_dynamics_and_threadlike_actuation_force(
         )
     launch_spatial_local_operators(
         q_internal,
-        qd_internal,
+        v_internal,
         active_indices,
         active_scales,
         reference_strain,
@@ -249,7 +249,7 @@ def launch_spatial_floating_dynamics_and_threadlike_actuation_force(
         velocity_second,
         gravity_second,
         inertia,
-        coriolis_qd,
+        coriolis_v,
         gravity_force,
     )
     force_launcher = _select_force_launcher(

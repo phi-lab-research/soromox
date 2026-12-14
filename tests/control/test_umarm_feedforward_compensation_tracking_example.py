@@ -40,15 +40,15 @@ def test_reference_is_large_dynamic_and_starts_and_ends_at_rest():
 
     q0 = reference.x_des_fn(jnp.array(0.0))
     q1 = reference.x_des_fn(jnp.array(DEFAULT_DURATION))
-    qd0 = reference.xd_des_fn(jnp.array(0.0))
-    qd1 = reference.xd_des_fn(jnp.array(DEFAULT_DURATION))
+    v0 = reference.xd_des_fn(jnp.array(0.0))
+    v1 = reference.xd_des_fn(jnp.array(DEFAULT_DURATION))
     q_des = reference.x_des_ts
     assert q_des is not None
 
     assert_allclose(q0, jnp.zeros_like(q0), atol=1.0e-12)
     assert_allclose(q1, jnp.zeros_like(q1), atol=1.0e-12)
-    assert_allclose(qd0, jnp.zeros_like(qd0), atol=1.0e-12)
-    assert_allclose(qd1, jnp.zeros_like(qd1), atol=1.0e-12)
+    assert_allclose(v0, jnp.zeros_like(v0), atol=1.0e-12)
+    assert_allclose(v1, jnp.zeros_like(v1), atol=1.0e-12)
     assert float(jnp.max(jnp.abs(q_des))) > 0.20
     assert float(jnp.max(jnp.abs(reference.xd_des_ts))) > 0.5
     assert float(jnp.max(jnp.abs(reference.xdd_des_ts))) > 2.0
@@ -98,10 +98,10 @@ def test_reduced_model_includes_map_and_nominal_pressure_force(robot):
         rtol=1.0e-12,
         atol=1.0e-12,
     )
-    qd = jnp.linspace(-0.1, 0.1, robot.num_internal_dofs)
+    v = jnp.linspace(-0.1, 0.1, robot.num_internal_dofs)
     assert_allclose(
-        control_model.actuator_velocities(q, qd),
-        coordinate_jacobian @ qd,
+        control_model.actuator_velocities(q, v),
+        coordinate_jacobian @ v,
         rtol=1.0e-12,
         atol=1.0e-12,
     )
@@ -126,10 +126,10 @@ def test_reduced_model_forward_dynamics_matches_physical_pressure_expansion(robo
     reference = create_reference_trajectory()
     _, control_model, nominal_pressures = create_controller(robot, reference)
     q = jnp.linspace(-0.14, 0.16, robot.num_internal_dofs)
-    qd = jnp.linspace(0.08, -0.06, robot.num_internal_dofs)
+    v = jnp.linspace(0.08, -0.06, robot.num_internal_dofs)
     delta_pressure = jnp.linspace(-2.0e4, 2.0e4, control_model.num_actuators)
     physical_pressures = nominal_pressures + control_model.pressure_map @ delta_pressure
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
 
     reduced_yd = control_model.forward_dynamics(jnp.array(0.0), y, (delta_pressure,))
     physical_yd = robot.forward_dynamics(jnp.array(0.0), y, (physical_pressures,))
@@ -203,7 +203,7 @@ def test_default_dynamic_rollout_tracks_without_pressure_saturation(default_resu
     pressure_groups = default_result.pressures.reshape((-1, 6, 4))
 
     assert bool(jnp.all(jnp.isfinite(default_result.q)))
-    assert bool(jnp.all(jnp.isfinite(default_result.qd)))
+    assert bool(jnp.all(jnp.isfinite(default_result.v)))
     assert bool(jnp.all(jnp.isfinite(default_result.pressures)))
     assert float(metrics["overall_rmse"]) < 1.0e-8
     assert float(jnp.max(metrics["per_joint_rmse"])) < 1.0e-8

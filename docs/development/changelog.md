@@ -48,6 +48,13 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Breaking changes
 
+- Generalized velocities and accelerations now use `v` and `a`. Replace
+  `qd=` and `qdd=` with `v=` and `a=`, including in custom implementations.
+  Use `pack_velocity(v_internal=...)` and pass `joint_v=` to native Warp
+  dynamics. Positional argument order and the packed state layout are unchanged.
+  Use [`configuration_derivative(q, v)`](../user-guide/floating-base-systems.md#state-convention)
+  for the derivative of the stored configuration.
+
 - GVS parameters are grouped under `params.segments[i]`, with unpadded
   joint, link, and strain-parameterization leaves. Replace `StrainBasisSpec` and
   `GVSSegment(basis=...)` with `FixedBasisStrainParameterization` and the required

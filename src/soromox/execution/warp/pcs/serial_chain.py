@@ -49,7 +49,7 @@ def _planar_mass_action(masses: wp.array2d[wp.float64], item: int, value: wp.vec
 @wp.func
 def _planar_root(
     joint_q: wp.array2d[wp.float64],
-    joint_qd: wp.array2d[wp.float64],
+    joint_v: wp.array2d[wp.float64],
     gravity: wp.array[wp.float64],
     e: int,
     parent: wp.array2d[wp.float64],
@@ -58,7 +58,7 @@ def _planar_root(
 
     Args:
         joint_q: Configurations with the base angle first.
-        joint_qd: Velocities with the world base twist first.
+        joint_v: Velocities with the world base twist first.
         gravity: World gravity including its angular component.
         e: Rod index.
         parent: Entrance Jacobian receiving the base columns.
@@ -67,8 +67,8 @@ def _planar_root(
         Body velocity, rotating-frame bias acceleration and gravity.
     """
     rotation = wp.transpose(_rotation_matrix(joint_q[e, 0]))
-    omega = joint_qd[e, 0]
-    linear = rotation * wp.vec2d(joint_qd[e, 1], joint_qd[e, 2])
+    omega = joint_v[e, 0]
+    linear = rotation * wp.vec2d(joint_v[e, 1], joint_v[e, 2])
     g = rotation * wp.vec2d(gravity[1], gravity[2])
     start = e * 3
     parent[start, 0] = wp.float64(1.0)
@@ -173,7 +173,7 @@ def _make_serial_chain(planar: bool) -> wp.Kernel:
     @wp.kernel(enable_backward=False, module="unique")
     def serial_chain(
         joint_q: wp.array2d[wp.float64],
-        joint_qd: wp.array2d[wp.float64],
+        joint_v: wp.array2d[wp.float64],
         indices: wp.array2d[wp.int32],
         scales: wp.array2d[wp.float64],
         reference: wp.array2d[wp.float64],
@@ -193,7 +193,7 @@ def _make_serial_chain(planar: bool) -> wp.Kernel:
 
         Args:
             joint_q: Full configurations, one row per rod.
-            joint_qd: Generalized velocities in the same order.
+            joint_v: Generalized velocities in the same order.
             indices: Active internal coordinate for each strain, or -1.
             scales: Strain basis scales.
             reference: Reference strains by segment.
@@ -214,7 +214,7 @@ def _make_serial_chain(planar: bool) -> wp.Kernel:
         """
         e = wp.tid()
         start = e * d
-        n = joint_qd.shape[1]
+        n = joint_v.shape[1]
         segments = indices.shape[0]
         weights = masses.shape[0] // segments
         q_start = base + joint_q.shape[1] - n
@@ -231,11 +231,11 @@ def _make_serial_chain(planar: bool) -> wp.Kernel:
                 g[i] = gravity[i]
         elif wp.static(planar):
             velocity, acceleration, g = _planar_root(
-                joint_q, joint_qd, gravity, e, parent
+                joint_q, joint_v, gravity, e, parent
             )
         else:
             rotation = _root_rotation(joint_q, e)
-            velocity, acceleration = _root_motion(rotation, joint_qd, e)
+            velocity, acceleration = _root_motion(rotation, joint_v, e)
             g = _root_gravity(rotation, gravity)
             for col in range(6):
                 column = _root_jacobian_column(rotation, col)
@@ -252,7 +252,7 @@ def _make_serial_chain(planar: bool) -> wp.Kernel:
                 index = indices[segment, i]
                 if index >= 0:
                     xi[i] += scales[segment, i] * joint_q[e, q_start + index]
-                    xid[i] = scales[segment, i] * joint_qd[e, base + index]
+                    xid[i] = scales[segment, i] * joint_v[e, base + index]
 
             # Interior tips propagate the entrance state even without tip inertia.
             count = weights if segment == segments - 1 else points.shape[1]

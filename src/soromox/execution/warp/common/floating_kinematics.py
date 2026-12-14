@@ -466,7 +466,7 @@ def _compose_spatial_poses_and_twists_at(
     environment: int,
     sample: int,
     base_pose: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     relative_pose: wp.array4d[wp.float64],
     twists_internal: wp.array3d[wp.float64],
     poses: wp.array4d[wp.float64],
@@ -481,7 +481,7 @@ def _compose_spatial_poses_and_twists_at(
         environment: Batch row in the supplied arrays; use zero for a single-world view.
         sample: Sample index within the selected environment.
         base_pose: Runtime scalar-last base poses ``(E, 7)``.
-        qd: Batched generalized-velocity directions. The first six entries are
+        v: Batched generalized-velocity directions. The first six entries are
             the angular-linear world-frame base direction.
         relative_pose: Fixed-base relative sample poses ``(E, N, 4, 4)``.
         twists_internal: Base-frame internal-Jacobian products ``(E, N, 6)``.
@@ -509,10 +509,10 @@ def _compose_spatial_poses_and_twists_at(
         inner += 1
     world_offset = wp.vec3d(offset_x, offset_y, offset_z)
     base_angular_velocity = wp.vec3d(
-        qd[environment, 0], qd[environment, 1], qd[environment, 2]
+        v[environment, 0], v[environment, 1], v[environment, 2]
     )
     base_linear_velocity = wp.vec3d(
-        qd[environment, 3], qd[environment, 4], qd[environment, 5]
+        v[environment, 3], v[environment, 4], v[environment, 5]
     )
     row = int(0)
     while row < 3:
@@ -571,7 +571,7 @@ class SpatialPoseTwistCompositionData:
 
     Attributes:
         base_pose: Runtime scalar-last base poses ``(E, 7)``.
-        qd: Batched generalized-velocity directions. The first six entries are the
+        v: Batched generalized-velocity directions. The first six entries are the
             angular-linear world-frame base direction.
         relative_pose: Fixed-base relative sample poses ``(E, N, 4, 4)``.
         twists_internal: Base-frame internal-Jacobian products ``(E, N, 6)``.
@@ -580,7 +580,7 @@ class SpatialPoseTwistCompositionData:
     """
 
     base_pose: wp.array2d[wp.float64]
-    qd: wp.array2d[wp.float64]
+    v: wp.array2d[wp.float64]
     relative_pose: wp.array4d[wp.float64]
     twists_internal: wp.array3d[wp.float64]
     poses: wp.array4d[wp.float64]
@@ -613,7 +613,7 @@ def homogeneous_compose_spatial_poses_and_twists_kernel(
         environment,
         sample,
         data.base_pose,
-        data.qd,
+        data.v,
         data.relative_pose,
         data.twists_internal,
         data.poses,
@@ -650,7 +650,7 @@ def packed_compose_spatial_poses_and_twists_kernel(
         0,
         entry[1],
         data.base_pose,
-        data.qd,
+        data.v,
         data.relative_pose,
         data.twists_internal,
         data.poses,
@@ -946,7 +946,7 @@ def packed_assemble_floating_vjp_kernel(
 @wp.kernel(enable_backward=False)
 def _compose_planar_poses_and_twists_kernel(
     base_pose: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     relative_pose: wp.array3d[wp.float64],
     twists_internal: wp.array3d[wp.float64],
     poses: wp.array3d[wp.float64],
@@ -956,7 +956,7 @@ def _compose_planar_poses_and_twists_kernel(
 
     Args:
         base_pose: Runtime planar base poses ``(E, 3)``.
-        qd: Batched generalized-velocity directions. The first three entries
+        v: Batched generalized-velocity directions. The first three entries
             are the angular-linear world-frame base direction.
         relative_pose: Fixed-base relative sample poses ``(E, N, 3)``.
         twists_internal: Base-frame internal-Jacobian products ``(E, N, 3)``.
@@ -978,7 +978,7 @@ def _compose_planar_poses_and_twists_kernel(
         twists_internal[environment, sample, 1],
         twists_internal[environment, sample, 2],
     )
-    base_angular_velocity = qd[environment, 0]
+    base_angular_velocity = v[environment, 0]
     poses[environment, sample, 0] = theta + relative_pose[environment, sample, 0]
     poses[environment, sample, 1] = base_pose[environment, 1] + world_offset[0]
     poses[environment, sample, 2] = base_pose[environment, 2] + world_offset[1]
@@ -986,12 +986,12 @@ def _compose_planar_poses_and_twists_kernel(
         base_angular_velocity + twists_internal[environment, sample, 0]
     )
     twists[environment, sample, 1] = (
-        qd[environment, 1]
+        v[environment, 1]
         - base_angular_velocity * world_offset[1]
         + internal_linear_velocity[0]
     )
     twists[environment, sample, 2] = (
-        qd[environment, 2]
+        v[environment, 2]
         + base_angular_velocity * world_offset[0]
         + internal_linear_velocity[1]
     )
@@ -1268,7 +1268,7 @@ def launch_homogeneous_spatial_floating_kinematics_composition(
 
 def launch_homogeneous_spatial_floating_kinematics_jvp_composition(
     base_pose: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     relative_pose: wp.array4d[wp.float64],
     twists_internal: wp.array3d[wp.float64],
     poses: wp.array4d[wp.float64],
@@ -1287,7 +1287,7 @@ def launch_homogeneous_spatial_floating_kinematics_jvp_composition(
 
     Args:
         base_pose: Runtime scalar-last base poses ``(E, 7)``.
-        qd: Batched generalized-velocity directions. The first six entries are
+        v: Batched generalized-velocity directions. The first six entries are
             the angular-linear world-frame base direction.
         relative_pose: Fixed-base relative sample poses ``(E, N, 4, 4)``.
         twists_internal: Base-frame internal-Jacobian products ``(E, N, 6)``.
@@ -1300,7 +1300,7 @@ def launch_homogeneous_spatial_floating_kinematics_jvp_composition(
 
     data = SpatialPoseTwistCompositionData()
     data.base_pose = base_pose
-    data.qd = qd
+    data.v = v
     data.relative_pose = relative_pose
     data.twists_internal = twists_internal
     data.poses = poses
@@ -1394,17 +1394,17 @@ def launch_homogeneous_spatial_floating_vjp_assembly(
 
 def launch_planar_floating_kinematics_jvp_composition(
     base_pose: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     relative_pose: wp.array3d[wp.float64],
     twists_internal: wp.array3d[wp.float64],
     poses: wp.array3d[wp.float64],
     twists: wp.array3d[wp.float64],
 ):
-    """Compose planar poses and ``J @ qd`` without an augmented Jacobian.
+    """Compose planar poses and ``J @ v`` without an augmented Jacobian.
 
     Args:
         base_pose: Runtime planar base poses ``(E, 3)``.
-        qd: Batched generalized-velocity directions. The first three entries
+        v: Batched generalized-velocity directions. The first three entries
             are the angular-linear world-frame base direction.
         relative_pose: Fixed-base relative sample poses ``(E, N, 3)``.
         twists_internal: Base-frame internal-Jacobian products ``(E, N, 3)``.
@@ -1418,7 +1418,7 @@ def launch_planar_floating_kinematics_jvp_composition(
     wp.launch(
         _compose_planar_poses_and_twists_kernel,
         dim=(relative_pose.shape[0], relative_pose.shape[1]),
-        inputs=[base_pose, qd, relative_pose, twists_internal],
+        inputs=[base_pose, v, relative_pose, twists_internal],
         outputs=[poses, twists],
     )
 

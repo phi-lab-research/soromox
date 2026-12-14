@@ -959,13 +959,13 @@ class PlanarHSA(PlanarPCS):
 
     def _integration_jacobian_time_derivative_from_geometry(
         self,
-        qd: Array,
+        v: Array,
         geometry: tuple[Array, ...],
         convective_only_jd: bool = False,
     ) -> tuple[Array, Array]:
         """Compute ``Jdot`` while reusing geometry already built for ``q``."""
         _, _, _, _, J_bases, xi, s_local, _, _ = geometry
-        xid = (self.B_xi @ qd).reshape(self.num_segments, 3)
+        xid = (self.B_xi @ v).reshape(self.num_segments, 3)
         Jd_bases, Jd_tips = self._segment_jacobian_time_derivatives(xi, xid, J_bases)
 
         def segment_derivative(
@@ -1102,11 +1102,11 @@ class PlanarHSA(PlanarPCS):
         return values
 
     def _body_kinematics_at(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array, Array, Array]:
         """Evaluate pose, body Jacobian, and time derivative at one ``s``."""
         xi = self.strain(q)
-        xid = self.B_xi @ qd
+        xid = self.B_xi @ v
         segment_idx, s_local = self.classify_segment(s)
         g_bases, J_bases, Jd_bases, _, _, _ = self._segment_bases_and_jacobians(xi, xid)
         xi_rows = xi.reshape(self.num_segments, 3)
@@ -1203,20 +1203,20 @@ class PlanarHSA(PlanarPCS):
         return J_pose[jnp.array([1, 2, 0])]
 
     def jacobian_and_time_derivative_end_effector(
-        self, q: Array, qd: Array
+        self, q: Array, v: Array
     ) -> tuple[Array, Array]:
         """Return the end-effector Jacobian and its time derivative.
 
         Args:
             q: Active generalized coordinates with shape ``(num_dofs,)``.
-            qd: Generalized velocities with shape ``(num_dofs,)``.
+            v: Generalized velocities with shape ``(num_dofs,)``.
 
         Returns:
             A pair ``(J, Jd)``.  Both arrays have shape ``(3, num_dofs)`` and
-            ``Jd`` is the convective time derivative evaluated at ``(q, qd)``.
+            ``Jd`` is the convective time derivative evaluated at ``(q, v)``.
         """
         g_tip, J_tip_local, Jd_tip_local, _ = self._body_kinematics_at(
-            q, qd, self.length
+            q, v, self.length
         )
         last = self.num_segments - 1
         h = self._translation_transform(
@@ -1229,7 +1229,7 @@ class PlanarHSA(PlanarPCS):
         Jd_ee_local = Ad_h_inv @ Jd_tip_local
         chi_ee = poses.planar_pose_from_transform(g_ee, eps=self.global_eps)
         Ad_rot = self._rotation_adjoint_from_pose(chi_ee)
-        eta = J_ee_local @ qd
+        eta = J_ee_local @ v
         Ad_rot_dot = Ad_rot @ se2.small_adjoint(
             jnp.array([eta[0], 0.0, 0.0], dtype=eta.dtype)
         )
@@ -1241,13 +1241,13 @@ class PlanarHSA(PlanarPCS):
         )
 
     def _jacobian_and_time_derivative(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array]:
         """Return a point Jacobian and analytic time derivative together."""
-        g, J_local, Jd_local, _ = self._body_kinematics_at(q, qd, s)
+        g, J_local, Jd_local, _ = self._body_kinematics_at(q, v, s)
         chi = poses.planar_pose_from_transform(g, eps=self.global_eps)
         Ad_rot = self._rotation_adjoint_from_pose(chi)
-        eta = J_local @ qd
+        eta = J_local @ v
         eta_rot = jnp.array([eta[0], 0.0, 0.0], dtype=eta.dtype)
         Ad_rot_dot = Ad_rot @ se2.small_adjoint(eta_rot)
         return (
@@ -1392,7 +1392,7 @@ class PlanarHSA(PlanarPCS):
     def _integration_kinematics_full(
         self,
         q: Array,
-        qd: Array,
+        v: Array,
         convective_only_jd: bool = False,
         return_tips: bool = False,
     ) -> tuple[Array, ...]:
@@ -1403,7 +1403,7 @@ class PlanarHSA(PlanarPCS):
         assembly can reuse them without another scan.
         """
         xi = self.strain(q).reshape(self.num_segments, 3)
-        xid = (self.B_xi @ qd).reshape(self.num_segments, 3)
+        xid = (self.B_xi @ v).reshape(self.num_segments, 3)
         Xs_scaled, Ws_scaled = vmap(
             scale_interior_gaussian_quadrature, in_axes=(None, None, 0, 0)
         )(
@@ -1474,11 +1474,11 @@ class PlanarHSA(PlanarPCS):
         return Ws_scaled, g_ps, J_ps, Jd_ps
 
     def _integration_kinematics(
-        self, q: Array, qd: Array, convective_only_jd: bool = False
+        self, q: Array, v: Array, convective_only_jd: bool = False
     ) -> tuple[Array, Array, Array, Array]:
         """Return quadrature kinematics projected to active coordinates."""
         Ws_scaled, g_ps, J_full, Jd_full = self._integration_kinematics_full(
-            q, qd, convective_only_jd
+            q, v, convective_only_jd
         )
         return (
             Ws_scaled,
@@ -1487,7 +1487,7 @@ class PlanarHSA(PlanarPCS):
             jnp.einsum("sqab,bd->sqad", Jd_full, self.B_xi),
         )
 
-    def integration_kinematics(self, q: Array, qd: Array) -> tuple[Array, Array, Array]:
+    def integration_kinematics(self, q: Array, v: Array) -> tuple[Array, Array, Array]:
         """Return quadrature poses, Jacobians, and Jacobian derivatives.
 
         The returned quantities are assembled over the interior fixed
@@ -1496,20 +1496,20 @@ class PlanarHSA(PlanarPCS):
 
         Args:
             q: Active generalized coordinates with shape ``(num_dofs,)``.
-            qd: Generalized velocities with shape ``(num_dofs,)``.
+            v: Generalized velocities with shape ``(num_dofs,)``.
 
         Returns:
             ``(g_ps, J_ps, Jd_ps)`` where ``g_ps`` has shape
             ``(num_segments, num_gauss_points, 3, 3)`` and both Jacobian
             arrays have shape ``(num_segments, num_gauss_points, 3, num_dofs)``.
         """
-        _, g_ps, J_ps, Jd_ps = self._integration_kinematics(q, qd)
+        _, g_ps, J_ps, Jd_ps = self._integration_kinematics(q, v)
         return g_ps, J_ps, Jd_ps
 
     def _mass_properties_kinematics(
         self,
         q: Array,
-        qd: Array,
+        v: Array,
         convective_only_jd: bool = False,
         full: bool = False,
     ) -> tuple[Array, ...]:
@@ -1523,7 +1523,7 @@ class PlanarHSA(PlanarPCS):
             J_tips,
             Jd_tips,
         ) = self._integration_kinematics_full(
-            q, qd, convective_only_jd, return_tips=True
+            q, v, convective_only_jd, return_tips=True
         )
         basis = jnp.eye(self.num_strains, dtype=J_full.dtype) if full else self.B_xi
         J_ps = jnp.einsum("sqab,bd->sqad", J_full, basis)
@@ -1600,7 +1600,7 @@ class PlanarHSA(PlanarPCS):
     def _inertia_sample_kinematics(
         self,
         q: Array,
-        qd: Array,
+        v: Array,
         *,
         full: bool = False,
         convective_only_jd: bool = False,
@@ -1609,11 +1609,11 @@ class PlanarHSA(PlanarPCS):
 
         Args:
             q: Active internal coordinates, shape ``(num_internal_dofs,)``.
-            qd: Active internal velocities, shape ``(num_internal_dofs,)``.
+            v: Active internal velocities, shape ``(num_internal_dofs,)``.
             full: Keep all virtual strain columns when true; otherwise project
                 onto the active internal strain basis.
             convective_only_jd: Use the simplified derivative expression needed
-                for the velocity product Jdot @ qd. Use false when the complete
+                for the velocity product Jdot @ v. Use false when the complete
                 derivative matrix is needed.
 
         Returns:
@@ -1627,7 +1627,7 @@ class PlanarHSA(PlanarPCS):
         """
         _, points, jacobians, derivatives, tips, tip_jacobians, tip_derivatives = (
             self._integration_kinematics_full(
-                q, qd, convective_only_jd, return_tips=True
+                q, v, convective_only_jd, return_tips=True
             )
         )
         indices = jnp.arange(self.num_segments)
@@ -1649,7 +1649,7 @@ class PlanarHSA(PlanarPCS):
     def _assemble_dynamics_terms(
         self,
         q: Array,
-        qd: Array,
+        v: Array,
         *,
         convective_only_jd: bool = False,
         full: bool = False,
@@ -1660,12 +1660,12 @@ class PlanarHSA(PlanarPCS):
         Args:
             q: Configuration, shape ``(num_coordinates,)``, including the base
                 pose for floating-base models.
-            qd: Generalized velocity, shape ``(num_velocities,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
             convective_only_jd: Use Jacobian derivatives simplified for the
                 velocity-bias product. Set false when requesting a full
                 Coriolis matrix. Floating-base assembly uses the product form.
             full: Assemble in all virtual strain coordinates for fixed-base
-                models. The input q and qd still use active internal coordinates.
+                models. The input q and v still use active internal coordinates.
             return_matrix: Return a Coriolis matrix for a fixed-base model;
                 otherwise return the velocity-dependent force vector.
 
@@ -1685,12 +1685,12 @@ class PlanarHSA(PlanarPCS):
                 raise ValueError(
                     "Full-strain and matrix-valued Coriolis assembly require fixed-base HSA."
                 )
-            return self._assemble_floating_dynamics_terms_impl(q, qd)
+            return self._assemble_floating_dynamics_terms_impl(q, v)
         transforms, jacobians, derivatives = self._inertia_sample_kinematics(
-            q, qd, full=full, convective_only_jd=convective_only_jd
+            q, v, full=full, convective_only_jd=convective_only_jd
         )
         gravity_local = vmap(vmap(se2.adjoint_inverse))(transforms) @ self.g
-        velocity = self.B_xi @ qd if full else qd
+        velocity = self.B_xi @ v if full else v
         return assemble_inertia_terms(
             self.weighted_inertias,
             jacobians,
@@ -1708,8 +1708,8 @@ class PlanarHSA(PlanarPCS):
         Args:
             q: Floating-base configuration, shape ``(num_coordinates,)``.
                 Includes the planar base pose and active internal coordinates.
-            v: Generalized velocity, shape ``(num_velocities,)``, with base body
-                velocity followed by active internal velocities.
+            v: Generalized velocity, shape ``(num_velocities,)``, with base velocity
+                in the world frame followed by active internal velocities.
 
         Returns:
             Tuple ``(M, bias, G)`` with shapes ``(num_velocities, num_velocities)``,
@@ -1914,28 +1914,28 @@ class PlanarHSA(PlanarPCS):
             -1,
         )
 
-    def coriolis_matrix(self, q: Array, qd: Array) -> Array:
+    def coriolis_matrix(self, q: Array, v: Array) -> Array:
         """Return the Christoffel-consistent Coriolis matrix.
 
         The matrix is constructed analytically from the configuration
         derivative of the inertia matrix.  It satisfies the convention used
-        by :class:`SoftRobot`, namely that ``C(q, qd) @ qd`` is the convective
+        by :class:`SoftRobot`, namely that ``C(q, v) @ v`` is the convective
         generalized force.
 
         Args:
-            q: Active generalized coordinates with shape ``(num_dofs,)``.
-            qd: Generalized velocities with shape ``(num_dofs,)``.
+            q: Configuration, shape ``(num_coordinates,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
-            Coriolis matrix with shape ``(num_dofs, num_dofs)``.
+            Coriolis matrix, shape ``(num_velocities, num_velocities)``.
         """
         if self.floating_base:
-            return self._floating_coriolis_matrix(q, qd)
+            return self._floating_coriolis_matrix(q, v)
         dB = self._inertia_derivative_matrix(q)
         return 0.5 * jnp.einsum(
             "abk,k->ab",
             dB + jnp.swapaxes(dB, 1, 2) - jnp.transpose(dB, (2, 1, 0)),
-            qd,
+            v,
         )
 
     def _gravitational_force(self, q: Array) -> Array:
@@ -2087,7 +2087,7 @@ class PlanarHSA(PlanarPCS):
         )
         return jnp.sum(rod_force_virtual, axis=1).reshape(self.num_strains)
 
-    def actuation_force(self, q: Array, phi: Array, qd: Array | None = None) -> Array:
+    def actuation_force(self, q: Array, phi: Array, v: Array | None = None) -> Array:
         """Return generalized forces generated by HSA actuation.
 
         With underactuation disabled, ``phi`` is interpreted directly as an
@@ -2099,13 +2099,13 @@ class PlanarHSA(PlanarPCS):
             q: Active generalized coordinates with shape ``(num_dofs,)``.
             phi: Motor rotations or direct generalized forces, depending on
                 ``consider_underactuation``.
-            qd: Generalized velocities. Accepted for the common actuation API;
+            v: Generalized velocities. Accepted for the common actuation API;
                 HSA actuation is velocity independent.
 
         Returns:
             Generalized actuation force with shape ``(num_dofs,)``.
         """
-        del qd
+        del v
         q_internal = q
         if self.floating_base:
             _, q_internal = self.split_configuration(q)
@@ -2134,21 +2134,21 @@ class PlanarHSA(PlanarPCS):
     def dynamics_terms(
         self,
         q: Array,
-        qd: Array,
+        v: Array,
         *,
         backend: ExecutionBackend | None = None,
     ) -> tuple[Array, Array, Array]:
         """Return inertia, convective, and gravitational dynamics terms.
 
         Args:
-            q: Active generalized coordinates with shape ``(num_dofs,)``.
-            qd: Generalized velocities with shape ``(num_dofs,)``.
+            q: Configuration, shape ``(num_coordinates,)``.
+            v: Generalized velocities with shape ``(num_velocities,)``.
             backend: Optional backend override. PlanarHSA currently supports
                 JAX execution only.
 
         Returns:
-            A tuple ``(B, Cqd, G)`` with shapes ``(num_dofs, num_dofs)``,
-            ``(num_dofs,)``, and ``(num_dofs,)`` respectively.
+            A tuple ``(B, Cv, G)`` with shapes ``(num_velocities, num_velocities)``,
+            ``(num_velocities,)``, and ``(num_velocities,)`` respectively.
 
         Raises:
             NotImplementedError: If Warp execution is requested.
@@ -2156,8 +2156,8 @@ class PlanarHSA(PlanarPCS):
         if backend not in (None, "auto", "jax"):
             raise NotImplementedError("PlanarHSA dynamics support JAX execution only.")
         if self.floating_base:
-            return self._assemble_dynamics_terms(q, qd)
-        return self._assemble_dynamics_terms(q, qd, convective_only_jd=True)
+            return self._assemble_dynamics_terms(q, v)
+        return self._assemble_dynamics_terms(q, v, convective_only_jd=True)
 
     @eqx.filter_jit
     def forward_dynamics(
@@ -2165,15 +2165,14 @@ class PlanarHSA(PlanarPCS):
     ) -> Array:
         """Compute the HSA first-order state derivative.
 
-        The state is ``[q, qd]`` without hysteresis and ``[q, qd, z]`` when
+        The state is ``[q, v]`` without hysteresis and ``[q, v, z]`` when
         hysteresis is enabled.  The supplied actuation tuple may contain the
         motor/direct-force input and optionally an external generalized force.
 
         Args:
             t: Simulation time. HSA dynamics are autonomous, so this argument
                 is accepted but not used explicitly.
-            y: State vector with shape ``(2 * num_dofs,)`` or
-                ``(2 * num_dofs + num_hysteresis,)``.
+            y: Packed state vector with shape ``(state_size,)``.
             actuation_args: ``None``, ``(u,)``, or ``(u, tau_ext)``.
 
         Returns:
@@ -2193,27 +2192,27 @@ class PlanarHSA(PlanarPCS):
             raise ValueError("actuation_args must be a tuple of length 1 or 2.")
         if u is None:
             u = jnp.zeros((self.num_actuators,), dtype=y.dtype)
-        q, qd, z = self.split_state(y)
+        q, v, z = self.split_state(y)
         _, q_internal = self.split_configuration(q)
-        _, qd_internal = self.split_velocity(qd)
+        _, v_internal = self.split_velocity(v)
         if tau_ext is None:
             tau_ext = jnp.zeros((self.num_velocities,), dtype=y.dtype)
         if self.consider_hysteresis:
             hysteresis_basis_active = self.B_xi.T @ self.hysteresis_basis
-            zd = (hysteresis_basis_active.T @ qd_internal) * (
+            zd = (hysteresis_basis_active.T @ v_internal) * (
                 self.hysteresis_A
                 - jnp.abs(z) ** self.hysteresis_n
                 * (
                     self.hysteresis_gamma
                     + self.hysteresis_beta
-                    * jnp.sign((hysteresis_basis_active.T @ qd_internal) * z)
+                    * jnp.sign((hysteresis_basis_active.T @ v_internal) * z)
                 )
             )
         else:
             z = jnp.zeros((0,), dtype=y.dtype)
             zd = z
 
-        tau_u = self.actuation_force(q, u, qd=qd)
+        tau_u = self.actuation_force(q, u, v=v)
         if self.consider_hysteresis:
             tau_el_full = self._stiffness_full_vector(q_internal)
             tau_hyst_full = self.K_full @ (self.hysteresis_basis @ z)
@@ -2228,11 +2227,11 @@ class PlanarHSA(PlanarPCS):
             )
         else:
             tau_el = self.elastic_force(q)
-        B, Cqd, G = self.dynamics_terms(q, qd)
-        qdd = jnp.linalg.solve(
-            B, tau_u + tau_ext - Cqd - G - tau_el - self.damping_matrix(q) @ qd
+        B, Cv, G = self.dynamics_terms(q, v)
+        a = jnp.linalg.solve(
+            B, tau_u + tau_ext - Cv - G - tau_el - self.damping_matrix(q) @ v
         )
-        qdot = self.configuration_derivative(q, qd)
+        qdot = self.configuration_derivative(q, v)
         if not self.consider_hysteresis:
-            return jnp.concatenate((qdot, qdd))
-        return jnp.concatenate((qdot, qdd, zd))
+            return jnp.concatenate((qdot, a))
+        return jnp.concatenate((qdot, a, zd))

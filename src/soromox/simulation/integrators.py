@@ -18,15 +18,15 @@ from soromox.systems.soft_robot import SoftRobot
 
 
 class SemiImplicitEuler(AbstractSolver):
-    """Kick-drift Euler for a Soromox ``[q, qd, auxiliary]`` state.
+    """Kick-drift Euler for a Soromox ``[q, v, auxiliary]`` state.
 
     Diffrax's generic :class:`diffrax.SemiImplicitEuler` requires a separable
     two-term vector field. Soromox dynamics generally include
     velocity-dependent forces, so this solver evaluates the full state
-    derivative at ``(q_n, qd_n)`` and applies
+    derivative at ``(q_n, v_n)`` and applies
 
-    ``qd_{n+1} = qd_n + dt * qdd_n`` and
-    ``q_{n+1} = retract(q_n, dt * qd_{n+1})``.
+    ``v_{n+1} = v_n + dt * a_n`` and
+    ``q_{n+1} = retract(q_n, dt * v_{n+1})``.
 
     The solver is intended for :class:`soromox.systems.SoftRobot`
     rollouts. It uses the supplied system's state helpers rather than splitting
@@ -119,12 +119,12 @@ class SemiImplicitEuler(AbstractSolver):
             is_leaf=lambda value: value is None,
         )
 
-        q0, qd0, auxiliary0 = self.system.split_state(y0.y)
-        _, qd_increment, auxiliary_increment = self.system.split_state(increment.y)
-        qd1 = qd0 + qd_increment
-        q1 = self.system.retract_configuration(q0, (t1 - t0) * qd1)
+        q0, v0, auxiliary0 = self.system.split_state(y0.y)
+        _, v_increment, auxiliary_increment = self.system.split_state(increment.y)
+        v1 = v0 + v_increment
+        q1 = self.system.retract_configuration(q0, (t1 - t0) * v1)
         auxiliary1 = auxiliary0 + auxiliary_increment
-        primary_state1 = self.system.pack_state(q1, qd1, auxiliary1)
+        primary_state1 = self.system.pack_state(q1, v1, auxiliary1)
         y1 = dataclasses.replace(y1, y=primary_state1)
 
         dense_info = {"y0": y0, "y1": y1}

@@ -457,13 +457,13 @@ def inertial(model, q, s):
     return g, model._body_jacobian_to_inertial(g, body)
 
 
-def jacobian_rate(model, q, qd, s, *, body=False):
+def jacobian_rate(model, q, v, s, *, body=False):
     """Geometric Jacobian and its time derivative along the supplied generalized velocity.
 
     Args:
         model: GVS model with resolved layout, physical parameters, and prepared arrays.
         q: Configuration coordinates in the ordering expected by this operation.
-        qd: Generalized velocities corresponding to the configuration.
+        v: Generalized velocities corresponding to the configuration.
         s: Backbone abscissa at which to evaluate the requested quantity.
         body: Whether to express the geometric Jacobian in the body frame.
 
@@ -471,7 +471,7 @@ def jacobian_rate(model, q, qd, s, *, body=False):
         Geometric Jacobian and its time derivative along the supplied generalized
         velocity.
     """
-    qdot = model.configuration_derivative(q, qd)
+    qdot = model.configuration_derivative(q, v)
     fn = (
         (lambda q: pose(model, q, s, linearize=True)[1])
         if body

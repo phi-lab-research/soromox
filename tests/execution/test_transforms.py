@@ -44,32 +44,32 @@ class _TransformProbe(eqx.Module):
             y[self.num_coordinates + self.num_velocities :],
         )
 
-    def configuration_derivative(self, q: Array, qd: Array) -> Array:
+    def configuration_derivative(self, q: Array, v: Array) -> Array:
         """Map probe velocities directly to coordinate derivatives."""
 
         del q
-        return qd
+        return v
 
-    def _assemble_dynamics_terms(self, q: Array, qd: Array) -> DynamicsTerms:
+    def _assemble_dynamics_terms(self, q: Array, v: Array) -> DynamicsTerms:
         """Return nonlinear terms so both tangent paths are observable."""
 
         inertia = self.scale * jnp.eye(self.num_velocities, dtype=q.dtype) + jnp.outer(
             q, q
         )
-        coriolis_qd = self.scale * q * qd
+        coriolis_v = self.scale * q * v
         gravity = jnp.sin(q) + self.scale
-        return inertia, coriolis_qd, gravity
+        return inertia, coriolis_v, gravity
 
     def dynamics_terms(
         self,
         q: Array,
-        qd: Array,
+        v: Array,
         *,
         backend: ExecutionBackend | None = None,
     ) -> DynamicsTerms:
         """Expose which backend the outer differentiation boundary selected."""
 
-        del qd
+        del v
         factor = self.scale if backend == "jax" else 10.0 * self.scale
         return jnp.eye(self.num_velocities), factor * jnp.sin(q), jnp.zeros_like(q)
 
@@ -83,20 +83,20 @@ class _TransformProbe(eqx.Module):
 
         return jnp.zeros((q.size, q.size), dtype=q.dtype)
 
-    def passive_force(self, q: Array, qd: Array) -> Array:
-        return self.elastic_force(q) + self.damping_matrix(q) @ qd
+    def passive_force(self, q: Array, v: Array) -> Array:
+        return self.elastic_force(q) + self.damping_matrix(q) @ v
 
     def actuation_force(
         self,
         q: Array,
         u: Array,
         *,
-        qd: Array,
+        v: Array,
         backend: ExecutionBackend | None = None,
     ) -> Array:
         """Expose automatic actuation routing in the primal calculation."""
 
-        del u, qd
+        del u, v
         factor = 2.0 if backend == "auto" else 0.0
         return factor * jnp.ones_like(q)
 
@@ -126,14 +126,14 @@ class _KinematicsTransformProbe(eqx.Module):
     ) -> tuple[Array, Array] | None:
         """Differentiate the probe's model and state inputs."""
         _, q, s = primals
-        model_tangent, qd, sd = tangents
+        model_tangent, v, sd = tangents
 
-        qd = jnp.zeros_like(q) if qd is None else qd
+        v = jnp.zeros_like(q) if v is None else v
         sd = jnp.zeros_like(s) if sd is None else sd
         pose, pose_tangent = jax.jvp(
             lambda q_, s_: self._absolute_forward_kinematics(q_, s_),
             (q, s),
-            (qd, sd),
+            (v, sd),
         )
         if model_tangent is not None and any(
             eqx.is_inexact_array(leaf) for leaf in jax.tree.leaves(model_tangent)
@@ -160,11 +160,11 @@ def test_dynamics_evaluator_uses_jax_for_forward_and_reverse_derivatives() -> No
 
     model = _TransformProbe(scale=jnp.asarray(2.0, dtype=jnp.float64))
     q = jnp.asarray([0.1, -0.2, 0.3], dtype=jnp.float64)
-    qd = jnp.asarray([-0.4, 0.5, 0.6], dtype=jnp.float64)
+    v = jnp.asarray([-0.4, 0.5, 0.6], dtype=jnp.float64)
     tangent = jnp.asarray([0.7, -0.8, 0.9], dtype=jnp.float64)
 
-    def execute_batch(model: _TransformProbe, q: Array, qd: Array) -> DynamicsTerms:
-        del qd
+    def execute_batch(model: _TransformProbe, q: Array, v: Array) -> DynamicsTerms:
+        del v
         batch_size = q.shape[0]
         return (
             jnp.ones((batch_size, model.num_velocities, model.num_velocities)),
@@ -174,21 +174,21 @@ def test_dynamics_evaluator_uses_jax_for_forward_and_reverse_derivatives() -> No
 
     evaluate = make_dynamics_evaluator(execute_batch, family_name="test")
     expected_jvp = jax.jvp(
-        lambda q_: model._assemble_dynamics_terms(q_, qd),
+        lambda q_: model._assemble_dynamics_terms(q_, v),
         (q,),
         (tangent,),
     )
-    actual_jvp = jax.jvp(lambda q_: evaluate(model, q_, qd), (q,), (tangent,))
+    actual_jvp = jax.jvp(lambda q_: evaluate(model, q_, v), (q,), (tangent,))
     _assert_terms_close(actual_jvp[0], expected_jvp[0])
     _assert_terms_close(actual_jvp[1], expected_jvp[1])
 
     expected_gradient = jax.grad(
         lambda q_: sum(
-            jnp.sum(value) for value in model._assemble_dynamics_terms(q_, qd)
+            jnp.sum(value) for value in model._assemble_dynamics_terms(q_, v)
         )
     )(q)
     actual_gradient = jax.grad(
-        lambda q_: sum(jnp.sum(value) for value in evaluate(model, q_, qd))
+        lambda q_: sum(jnp.sum(value) for value in evaluate(model, q_, v))
     )(q)
     assert_allclose(actual_gradient, expected_gradient, rtol=1e-12, atol=1e-12)
 

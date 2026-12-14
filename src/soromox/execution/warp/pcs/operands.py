@@ -317,7 +317,7 @@ class PCSPipelineShapes:
         outputs.update(
             {
                 "inertia": (self.batch_size, self.num_dofs, self.num_dofs),
-                "coriolis_qd": (self.batch_size, self.num_dofs),
+                "coriolis_v": (self.batch_size, self.num_dofs),
                 "gravity_force": (self.batch_size, self.num_dofs),
             }
         )

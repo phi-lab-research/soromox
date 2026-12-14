@@ -50,22 +50,20 @@ def _root_jacobian_column(rotation: wp.mat33d, column: int) -> Vec6d:
 
 
 @wp.func
-def _root_motion(rotation: wp.mat33d, qd: wp.array2d[wp.float64], environment: int):
+def _root_motion(rotation: wp.mat33d, v: wp.array2d[wp.float64], environment: int):
     """Return the body velocity and the bias from the rotating base frame.
 
     Args:
         rotation: Rotation mapping world vectors into the base frame.
-        qd: Generalized velocities with world angular and linear velocities first.
+        v: Generalized velocities with world angular and linear velocities first.
         environment: Index of the rod in the batch.
 
     Returns:
         Body velocity and bias acceleration in angular then linear order.
     """
-    omega = rotation * wp.vec3d(
-        qd[environment, 0], qd[environment, 1], qd[environment, 2]
-    )
+    omega = rotation * wp.vec3d(v[environment, 0], v[environment, 1], v[environment, 2])
     linear = rotation * wp.vec3d(
-        qd[environment, 3], qd[environment, 4], qd[environment, 5]
+        v[environment, 3], v[environment, 4], v[environment, 5]
     )
     bias = -wp.cross(omega, linear)
     velocity = Vec6d(omega[0], omega[1], omega[2], linear[0], linear[1], linear[2])

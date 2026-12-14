@@ -227,7 +227,7 @@ def test_component_order_is_preserved_through_dynamics_and_gradients(scaled, exp
     )
     order = jnp.array([0, 3, 4, 1, 2])  # joint, sigma_x, kappa_y
     q = jnp.linspace(-0.02, 0.03, old.num_coordinates)
-    qd = jnp.linspace(0.03, -0.01, old.num_velocities)
+    v = jnp.linspace(0.03, -0.01, old.num_velocities)
     assert_allclose(
         new.forward_kinematics(q[order], 0.17),
         old.forward_kinematics(q, 0.17),
@@ -240,7 +240,7 @@ def test_component_order_is_preserved_through_dynamics_and_gradients(scaled, exp
             new_matrix, old_matrix[order[:, None], order[None, :]], atol=1e-12
         )
 
-    state = old.pack_state(q, qd)
+    state = old.pack_state(q, v)
     state_order = jnp.concatenate((order, order + q.size))
     direction = jnp.linspace(-0.1, 0.12, state.size)
     cotangent = jnp.linspace(0.08, -0.13, state.size)
@@ -355,9 +355,9 @@ def test_linear_evaluation_does_not_repack_parameters(monkeypatch):
 
     monkeypatch.setattr(type(model.params), "_pack", forbidden)
     q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
-    qd = 0.1 * q
+    v = 0.1 * q
     model.forward_kinematics(q, 0.17).block_until_ready()
-    model.forward_dynamics(0.0, model.pack_state(q, qd)).block_until_ready()
+    model.forward_dynamics(0.0, model.pack_state(q, v)).block_until_ready()
     operands = GVSOperands.from_model(model, block_dim=1)
     assert operands.link_basis_z1_values is model.scaled_B_Z1_values
 
@@ -377,16 +377,16 @@ def test_reordered_coordinates_with_a_floating_base():
         .at[:4]
         .set(jnp.array([0.0, 0.0, 0.0, 1.0]))
     )
-    qd = jnp.linspace(-0.01, 0.02, canonical.num_velocities)
+    v = jnp.linspace(-0.01, 0.02, canonical.num_velocities)
     q_order = jnp.array([*range(7), 9, 10, 7, 8])
-    qd_order = jnp.array([*range(6), 8, 9, 6, 7])
-    expected = canonical.dynamics_terms(q, qd)
-    actual = reordered.dynamics_terms(q[q_order], qd[qd_order])
+    v_order = jnp.array([*range(6), 8, 9, 6, 7])
+    expected = canonical.dynamics_terms(q, v)
+    actual = reordered.dynamics_terms(q[q_order], v[v_order])
     assert_allclose(
-        actual[0], expected[0][qd_order[:, None], qd_order[None, :]], atol=1e-12
+        actual[0], expected[0][v_order[:, None], v_order[None, :]], atol=1e-12
     )
     for value, reference in zip(actual[1:], expected[1:], strict=True):
-        assert_allclose(value, reference[qd_order], atol=1e-12)
+        assert_allclose(value, reference[v_order], atol=1e-12)
 
 
 def test_forward_dynamics_parameter_gradient_with_concrete_state():

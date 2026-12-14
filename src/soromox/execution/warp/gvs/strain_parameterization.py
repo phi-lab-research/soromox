@@ -170,7 +170,7 @@ def _strain_term_motion(
     kind: int,
     s: wp.float64,
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     item: int,
 ):
     """Evaluate one scalar term's motion and coordinate gradient analytically.
@@ -184,7 +184,7 @@ def _strain_term_motion(
             the caller.
         s: Normalized reference-link abscissa in ``[0, 1]``.
         q: Configuration coordinates in the ordering expected by this operation.
-        qd: Generalized velocities corresponding to the configuration.
+        v: Generalized velocities corresponding to the configuration.
         item: Flattened simulation/segment/cell work-item index.
 
     Returns:
@@ -194,7 +194,7 @@ def _strain_term_motion(
     ia = data.coordinates[segment, term, 0]
     a, av = (
         strain_coordinate(data, q, segment, item, ia),
-        strain_coordinate(data, qd, segment, item, ia),
+        strain_coordinate(data, v, segment, item, ia),
     )
     value, rate, bias = wp.float64(0.0), wp.float64(0.0), wp.float64(0.0)
     if kind == 1:
@@ -216,8 +216,8 @@ def _strain_term_motion(
             strain_coordinate(data, q, segment, item, ic),
         )
         bv, cv = (
-            strain_coordinate(data, qd, segment, item, ib),
-            strain_coordinate(data, qd, segment, item, ic),
+            strain_coordinate(data, v, segment, item, ib),
+            strain_coordinate(data, v, segment, item, ic),
         )
         distance = s - c
         z, zd, zdd = (
@@ -239,7 +239,7 @@ def strain_sample(
     segment: int,
     s: wp.float64,
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     item: int,
     length: wp.float64,
 ) -> StrainSample:
@@ -251,7 +251,7 @@ def strain_sample(
         segment: Segment index or resolved segment parameters for this operation.
         s: Normalized reference-link abscissa in ``[0, 1]``.
         q: Configuration coordinates in the ordering expected by this operation.
-        qd: Generalized velocities corresponding to the configuration.
+        v: Generalized velocities corresponding to the configuration.
         item: Flattened simulation/segment/cell work-item index.
         length: Physical reference link length in metres.
 
@@ -263,7 +263,7 @@ def strain_sample(
         kind = data.kinds[segment, term]
         if kind != 0:
             motion, gradient = _strain_term_motion(
-                data, segment, term, kind, s, q, qd, item
+                data, segment, term, kind, s, q, v, item
             )
             for row in range(6):
                 weight = data.weights[segment, term, row]
@@ -281,7 +281,7 @@ def strain_sample_with_derivatives(
     segment: int,
     s: wp.float64,
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     item: int,
     length: wp.float64,
     derivative_cache: wp.array3d[wp.float64],
@@ -296,7 +296,7 @@ def strain_sample_with_derivatives(
         segment: Segment index or resolved segment parameters for this operation.
         s: Normalized reference-link abscissa in ``[0, 1]``.
         q: Configuration coordinates in the ordering expected by this operation.
-        qd: Generalized velocities corresponding to the configuration.
+        v: Generalized velocities corresponding to the configuration.
         item: Flattened simulation/segment/cell work-item index.
         length: Physical reference link length in metres.
         derivative_cache: Caller-owned nodal strain-gradient cache, indexed by cell,
@@ -314,7 +314,7 @@ def strain_sample_with_derivatives(
         gradient = wp.vec3d()
         if kind != 0:
             motion, gradient = _strain_term_motion(
-                data, segment, term, kind, s, q, qd, item
+                data, segment, term, kind, s, q, v, item
             )
             for row in range(6):
                 weight = data.weights[segment, term, row]

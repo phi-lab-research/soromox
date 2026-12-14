@@ -178,7 +178,7 @@ def dispatch_actuation_force(
     model: ActuationModel,
     q: Array,
     u: Array,
-    qd: Array | None,
+    v: Array | None,
     *,
     backend: ExecutionBackend | None,
     capabilities: ActuationCapabilities,
@@ -193,13 +193,13 @@ def dispatch_actuation_force(
         )
     if u.shape != (model.num_actuators,):
         raise ValueError(f"u must have shape ({model.num_actuators},), got {u.shape}.")
-    if qd is None:
-        qd = jnp.zeros((model.num_velocities,), dtype=q.dtype)
+    if v is None:
+        v = jnp.zeros((model.num_velocities,), dtype=q.dtype)
     else:
-        qd = jnp.asarray(qd)
-        expected_qd_shape = (model.num_velocities,)
-        if qd.shape != expected_qd_shape:
-            raise ValueError(f"qd must have shape {expected_qd_shape}, got {qd.shape}.")
+        v = jnp.asarray(v)
+        expected_v_shape = (model.num_velocities,)
+        if v.shape != expected_v_shape:
+            raise ValueError(f"v must have shape {expected_v_shape}, got {v.shape}.")
 
     eligible = supports_linear_threadlike_force(model)
     configured = _explicit_backend(model, backend)
@@ -222,15 +222,15 @@ def dispatch_actuation_force(
         warp_supported=eligible and capabilities.force_enabled,
     )
     if selected == "jax":
-        return evaluate_actuation_force(model, q, u, qd)
+        return evaluate_actuation_force(model, q, u, v)
     evaluator = get_actuation_evaluator(capabilities.warp_executor, "force")
-    return evaluator(model, q, u, qd)  # type: ignore[operator]
+    return evaluator(model, q, u, v)  # type: ignore[operator]
 
 
 def dispatch_fused_dynamics_actuation_force(
     model: ForwardDynamicsModel,
     q: Array,
-    qd: Array,
+    v: Array,
     u: Array,
     *,
     backend: ExecutionBackend | None,
@@ -256,13 +256,13 @@ def dispatch_fused_dynamics_actuation_force(
     if selected != "warp":
         return None
     evaluator = get_dynamics_actuation_evaluator(capabilities.warp_executor)
-    return evaluator(model, q, qd, u)
+    return evaluator(model, q, v, u)
 
 
 def dispatch_dynamics_terms(
     model: DynamicsModel,
     q: Array,
-    qd: Array,
+    v: Array,
     *,
     backend: ExecutionBackend | None,
     capabilities: DynamicsCapabilities,
@@ -280,7 +280,7 @@ def dispatch_dynamics_terms(
         model: System implementing the neutral :class:`DynamicsModel` contract.
         q: Generalized coordinates with shape ``(num_coordinates,)`` or
             ``(batch_size, num_coordinates)``.
-        qd: Generalized velocities with shape ``(num_velocities,)`` or
+        v: Generalized velocities with shape ``(num_velocities,)`` or
             ``(batch_size, num_velocities)`` and the same dtype as ``q``.
         backend: Optional per-call backend override. ``None`` uses the model's
             configured backend.
@@ -290,7 +290,7 @@ def dispatch_dynamics_terms(
             arbitrary subclass with different equations.
 
     Returns:
-        A tuple ``(B, Cqd, G)``. Each result has the same optional leading batch
+        A tuple ``(B, Cv, G)``. Each result has the same optional leading batch
         dimension as the inputs.
 
     Raises:
@@ -304,7 +304,7 @@ def dispatch_dynamics_terms(
     """
 
     q = jnp.asarray(q)
-    qd = jnp.asarray(qd)
+    v = jnp.asarray(v)
     if q.ndim not in (1, 2) or q.shape[-1:] != (model.num_coordinates,):
         raise ValueError(
             "q must have shape (num_coordinates,) or "
@@ -312,10 +312,8 @@ def dispatch_dynamics_terms(
             f"expected (..., {model.num_coordinates}), got {q.shape}."
         )
     expected_velocity_shape = (*q.shape[:-1], model.num_velocities)
-    if qd.shape != expected_velocity_shape:
-        raise ValueError(
-            f"qd must have shape {expected_velocity_shape}, got {qd.shape}."
-        )
+    if v.shape != expected_velocity_shape:
+        raise ValueError(f"v must have shape {expected_velocity_shape}, got {v.shape}.")
 
     selected = _select_backend(
         model,
@@ -325,12 +323,12 @@ def dispatch_dynamics_terms(
     )
     if selected == "jax":
         if q.ndim == 1:
-            return evaluate_dynamics_terms(model, q, qd)
-        return jax.vmap(evaluate_dynamics_terms, in_axes=(None, 0, 0))(model, q, qd)
+            return evaluate_dynamics_terms(model, q, v)
+        return jax.vmap(evaluate_dynamics_terms, in_axes=(None, 0, 0))(model, q, v)
     warp_evaluator = get_dynamics_evaluator(capabilities.warp_executor)
     if q.ndim == 1:
-        return warp_evaluator(model, q, qd)
-    return jax.vmap(warp_evaluator, in_axes=(None, 0, 0))(model, q, qd)
+        return warp_evaluator(model, q, v)
+    return jax.vmap(warp_evaluator, in_axes=(None, 0, 0))(model, q, v)
 
 
 def _kinematics_result(

@@ -117,7 +117,7 @@ class SynergisticController(PIDController):
         Args:
             system_state: The current state of the system, containing:
                 - t: Current simulation time
-                - y: Robot state vector [q, qd] (configuration and velocity)
+                - y: Robot state vector [q, v] (configuration and velocity)
 
         Returns:
             tau_control: The control input, shape (num_actuators,).

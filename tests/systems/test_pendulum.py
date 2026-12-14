@@ -276,16 +276,16 @@ def test_jacobian_match_autodiff(N):
 def test_tip_jacobian_time_derivative_matches_jvp(N):
     robot = make_pendulum(N)
     q = jnp.linspace(-0.3, 0.4, N)
-    qd = jnp.linspace(0.6, -0.5, N)
+    v = jnp.linspace(0.6, -0.5, N)
 
     # Closed-form J and Jdot at tips
-    J_closed, Jd_closed = robot.jacobian_and_time_derivatives_tips(q, qd)
+    J_closed, Jd_closed = robot.jacobian_and_time_derivatives_tips(q, v)
 
     # Jdot via directional derivative with JAX JVP
     def J_of_q(q_):
         return robot.jacobian_tips(q_)
 
-    _, Jdot_dir = jax.jvp(J_of_q, (q,), (qd,))
+    _, Jdot_dir = jax.jvp(J_of_q, (q,), (v,))
 
     assert_allclose(
         Jd_closed,
@@ -297,17 +297,17 @@ def test_tip_jacobian_time_derivative_matches_jvp(N):
 
 @pytest.mark.parametrize("N", [2, 3])
 def test_tip_jacobian_time_derivative_autodiff_contraction(N):
-    """Verify Jdot at tips using dJ/dq contracted with qd (autodiff)."""
+    """Verify Jdot at tips using dJ/dq contracted with v (autodiff)."""
     robot = make_pendulum(N)
     q = jnp.linspace(-0.2, 0.3, N)
-    qd = jnp.linspace(0.7, -0.4, N)
+    v = jnp.linspace(0.7, -0.4, N)
 
     J_tips = robot.jacobian_tips(q)
-    J_tips_closed, Jd_tips_closed = robot.jacobian_and_time_derivatives_tips(q, qd)
+    J_tips_closed, Jd_tips_closed = robot.jacobian_and_time_derivatives_tips(q, v)
 
-    # dJ/dq via autodiff, then Jdot = (dJ/dq) · qd
+    # dJ/dq via autodiff, then Jdot = (dJ/dq) · v
     dJdq_tips = jax.jacrev(robot.jacobian_tips)(q)  # (N,3,N,N)
-    Jd_tips_auto = jnp.einsum("ijkl,l->ijk", dJdq_tips, qd)
+    Jd_tips_auto = jnp.einsum("ijkl,l->ijk", dJdq_tips, v)
 
     # J returned by jacobian_and_time_derivatives_tips matches jacobian_tips
     assert_allclose(
@@ -363,15 +363,15 @@ def test_inertia_matrix_at_zero_config_matches_closed_form(N):
 def test_coriolis_christoffel_identity(N):
     robot = make_pendulum(N)
     q = jnp.linspace(-0.3, 0.4, N)
-    qd = jnp.linspace(0.6, -0.5, N)
+    v = jnp.linspace(0.6, -0.5, N)
 
-    C = robot.coriolis_matrix(q, qd)
+    C = robot.coriolis_matrix(q, v)
 
-    # Bdot via directional derivative B'(q)·qd
+    # Bdot via directional derivative B'(q)·v
     def B_of_q(q_):
         return robot.inertia_matrix(q_)
 
-    _, Bdot = jax.jvp(B_of_q, (q,), (qd,))
+    _, Bdot = jax.jvp(B_of_q, (q,), (v,))
 
     # Identity: Bdot - (C + C^T) == 0 (equivalently, Bdot - 2C is skew-symmetric)
     sym_resid = Bdot - (C + C.T)
@@ -421,15 +421,15 @@ def test_forward_dynamics_rest_with_zero_forces(N):
     )
 
     q = jnp.zeros((N,))
-    qd = jnp.zeros((N,))
+    v = jnp.zeros((N,))
     u = jnp.zeros((N,))
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
     yd = robot.forward_dynamics(jnp.zeros(()), y, (u,))
-    qd_out, qdd_out = jnp.split(yd, 2)
+    v_out, a_out = jnp.split(yd, 2)
 
-    assert_allclose(qd_out, qd, rtol=Tolerance.rtol(), atol=Tolerance.atol())
+    assert_allclose(v_out, v, rtol=Tolerance.rtol(), atol=Tolerance.atol())
     assert_allclose(
-        qdd_out, jnp.zeros_like(qd), rtol=Tolerance.rtol(), atol=Tolerance.atol()
+        a_out, jnp.zeros_like(v), rtol=Tolerance.rtol(), atol=Tolerance.atol()
     )
 
 
@@ -571,16 +571,16 @@ def test_jacobian_and_time_derivative_at_tips(N):
     """Test jacobian_and_time_derivative at tips matches jacobian_and_time_derivatives_tips."""
     robot = make_pendulum(N)
     q = jnp.linspace(-0.3, 0.4, N)
-    qd = jnp.linspace(0.6, -0.5, N)
+    v = jnp.linspace(0.6, -0.5, N)
 
     # Get from tips method
-    J_tips_direct, Jd_tips_direct = robot.jacobian_and_time_derivatives_tips(q, qd)
+    J_tips_direct, Jd_tips_direct = robot.jacobian_and_time_derivatives_tips(q, v)
 
     # Get using arc-length method
     L_cum = onp.array(robot.L_cum)
     for i in range(N):
         s_tip = L_cum[i + 1]
-        J_s, Jd_s = robot.jacobian_and_time_derivative(q, qd, jnp.array(s_tip))
+        J_s, Jd_s = robot.jacobian_and_time_derivative(q, v, jnp.array(s_tip))
         assert_allclose(
             J_s, J_tips_direct[i], rtol=Tolerance.rtol(), atol=Tolerance.atol()
         )
@@ -594,7 +594,7 @@ def test_arc_length_jacobian_time_derivative_matches_jvp(N):
     """Test that Jacobian time derivative matches JVP."""
     robot = make_pendulum(N)
     q = jnp.linspace(-0.3, 0.4, N)
-    qd = jnp.linspace(0.6, -0.5, N)
+    v = jnp.linspace(0.6, -0.5, N)
 
     L_cum = onp.array(robot.L_cum)
     total_len = L_cum[-1]
@@ -604,13 +604,13 @@ def test_arc_length_jacobian_time_derivative_matches_jvp(N):
         s_arr = jnp.array(s)
 
         # Closed-form
-        J_closed, Jd_closed = robot.jacobian_and_time_derivative(q, qd, s_arr)
+        J_closed, Jd_closed = robot.jacobian_and_time_derivative(q, v, s_arr)
 
         # JVP
         def J_of_q(q_, s_current=s_arr):
             return robot.jacobian(q_, s_current)
 
-        _, Jd_jvp = jax.jvp(J_of_q, (q,), (qd,))
+        _, Jd_jvp = jax.jvp(J_of_q, (q,), (v,))
 
         assert_allclose(Jd_closed, Jd_jvp, rtol=Tolerance.rtol(), atol=Tolerance.atol())
 
@@ -620,7 +620,7 @@ def test_batched_methods(N):
     """Test that batched methods work correctly."""
     robot = make_pendulum(N)
     q = jnp.linspace(-0.3, 0.4, N)
-    qd = jnp.linspace(0.6, -0.5, N)
+    v = jnp.linspace(0.6, -0.5, N)
 
     L_cum = onp.array(robot.L_cum)
     s_ps = jnp.array(L_cum[1:])  # all tip positions
@@ -637,8 +637,8 @@ def test_batched_methods(N):
 
     # Jacobian and derivative batched
     J_batched, Jd_batched = robot.jacobian_and_time_derivative_abscissa_batched(
-        q, qd, s_ps
+        q, v, s_ps
     )
-    J_tips, Jd_tips = robot.jacobian_and_time_derivatives_tips(q, qd)
+    J_tips, Jd_tips = robot.jacobian_and_time_derivatives_tips(q, v)
     assert_allclose(J_batched, J_tips, rtol=Tolerance.rtol(), atol=Tolerance.atol())
     assert_allclose(Jd_batched, Jd_tips, rtol=Tolerance.rtol(), atol=Tolerance.atol())

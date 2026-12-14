@@ -59,14 +59,14 @@ def magnus_linearization(physical_cell_length, sample_1, sample_2):
     return MagnusLinearization(magnus_value(h, x, y), jacobian)
 
 
-def magnus_motion(physical_cell_length, sample_1, sample_2, qd_link):
+def magnus_motion(physical_cell_length, sample_1, sample_2, v_link):
     """Twist, coordinate Jacobian, rate, and bias at zero coordinate acceleration.
 
     Args:
         physical_cell_length: Physical integration interval length in metres.
         sample_1: Strain value and derivative operands at the first Magnus node.
         sample_2: Strain value and derivative operands at the second Magnus node.
-        qd_link: Link coordinate rates, shape ``(n,)``.
+        v_link: Link coordinate rates, shape ``(n,)``.
 
     Returns:
         Integrated twist, coordinate Jacobian, twist rate, and contracted acceleration
@@ -77,12 +77,12 @@ def magnus_motion(physical_cell_length, sample_1, sample_2, qd_link):
     x, g1, gd1 = sample_1
     y, g2, gd2 = sample_2
     jacobian_rate = h / 2 * (gd1 + gd2) + jnp.sqrt(3.0) * h**2 / 12 * (
-        se3.small_adjoint(g1 @ qd_link) @ g2
+        se3.small_adjoint(g1 @ v_link) @ g2
         + se3.small_adjoint(x) @ gd2
-        - se3.small_adjoint(g2 @ qd_link) @ g1
+        - se3.small_adjoint(g2 @ v_link) @ g1
         - se3.small_adjoint(y) @ gd1
     )
-    return MagnusMotion(twist, jacobian, jacobian @ qd_link, jacobian_rate @ qd_link)
+    return MagnusMotion(twist, jacobian, jacobian @ v_link, jacobian_rate @ v_link)
 
 
 def magnus_kinematics(physical_cell_length, sample_1, sample_2):
@@ -117,7 +117,7 @@ def magnus_kinematics(physical_cell_length, sample_1, sample_2):
 def fixed_basis_kinematics(
     physical_cell_length,
     q_link,
-    qd_link,
+    v_link,
     basis_rows,
     values_1,
     values_2,
@@ -133,7 +133,7 @@ def fixed_basis_kinematics(
     Args:
         physical_cell_length: Physical integration interval length in metres.
         q_link: Padded link coordinates, shape ``(n,)``.
-        qd_link: Padded link coordinate rates, shape ``(n,)``.
+        v_link: Padded link coordinate rates, shape ``(n,)``.
         basis_rows: Strain row per column, shape ``(n,)``; ``-1`` marks padding.
         values_1: Cached, length-scaled basis values at the first node, shape ``(n,)``.
         values_2: Cached, length-scaled basis values at the second node, shape ``(n,)``.
@@ -151,8 +151,8 @@ def fixed_basis_kinematics(
     selectors = nn.one_hot(rows, 6, dtype=q_link.dtype).T * active[None, :]
     x = selectors @ (first * q_link) + reference_1
     y = selectors @ (second * q_link) + reference_2
-    xv = selectors @ (first * qd_link)
-    yv = selectors @ (second * qd_link)
+    xv = selectors @ (first * v_link)
+    yv = selectors @ (second * v_link)
     h = physical_cell_length
     coefficient = jnp.sqrt(3.0) * h**2 / 12
     action = se3.small_adjoint_action
@@ -161,12 +161,12 @@ def fixed_basis_kinematics(
         se3.small_adjoint(x)[:, rows] * second[None, :]
         - se3.small_adjoint(y)[:, rows] * first[None, :]
     )
-    rate = jacobian @ qd_link
+    rate = jacobian @ v_link
     bias = 2 * coefficient * action(xv, yv)
     return MagnusMotion(twist, jacobian, rate, bias)
 
 
-def magnus_operators_jvp(h, sample_1, sample_2, direction_1, direction_2, qd, dqd):
+def magnus_operators_jvp(h, sample_1, sample_2, direction_1, direction_2, v, dv):
     """Twist, Jacobian, Jacobian rate and directions, at fixed physical cell length.
 
     Args:
@@ -175,8 +175,8 @@ def magnus_operators_jvp(h, sample_1, sample_2, direction_1, direction_2, qd, dq
         sample_2: Strain value and derivative operands at the second Magnus node.
         direction_1: Directional changes of the first nodal sample operands.
         direction_2: Directional changes of the second nodal sample operands.
-        qd: Generalized velocities corresponding to the configuration.
-        dqd: Velocity direction with the same shape as ``qd``.
+        v: Generalized velocities corresponding to the configuration.
+        dv: Velocity direction with the same shape as ``v``.
 
     Returns:
         Twist/Jacobian/Jacobian-rate tuple and its matching directional derivative
@@ -193,8 +193,8 @@ def magnus_operators_jvp(h, sample_1, sample_2, direction_1, direction_2, qd, dq
     dbasis = h / 2 * (dg1 + dg2) + coefficient * (
         ad(dx) @ g2 + ad(x) @ dg2 - ad(dy) @ g1 - ad(y) @ dg1
     )
-    xv, yv = g1 @ qd, g2 @ qd
-    dxv, dyv = dg1 @ qd + g1 @ dqd, dg2 @ qd + g2 @ dqd
+    xv, yv = g1 @ v, g2 @ v
+    dxv, dyv = dg1 @ v + g1 @ dv, dg2 @ v + g2 @ dv
     rate = h / 2 * (gd1 + gd2) + coefficient * (
         ad(xv) @ g2 + ad(x) @ gd2 - ad(yv) @ g1 - ad(y) @ gd1
     )

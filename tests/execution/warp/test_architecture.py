@@ -214,7 +214,7 @@ def test_public_gvs_launch_functions_have_documented_warp_contracts() -> None:
         assert len(inspect.signature(launcher).parameters) >= 10
     assert tuple(
         inspect.signature(launch_homogeneous_gvs_forward_kinematics_and_jvp).parameters
-    )[:3] == ("q", "qd", "s")
+    )[:3] == ("q", "v", "s")
     assert tuple(
         inspect.signature(launch_homogeneous_gvs_inertial_jacobian_vjp).parameters
     )[:3] == ("q", "s", "inertial_wrenches")
@@ -505,7 +505,7 @@ def test_public_pcs_launch_functions_have_documented_warp_contracts() -> None:
         assert parameters[:2] == ("q", "s")
     assert tuple(inspect.signature(launch_forward_kinematics_and_jvp).parameters)[
         :3
-    ] == ("q", "qd", "s")
+    ] == ("q", "v", "s")
     assert tuple(inspect.signature(launch_inertial_jacobian_vjp).parameters)[:3] == (
         "q",
         "s",
@@ -560,7 +560,7 @@ def test_public_pcs_launch_functions_have_documented_warp_contracts() -> None:
         parameters = tuple(inspect.signature(launcher).parameters)
         assert parameters[:8] == (
             "q",
-            "qd",
+            "v",
             "s",
             "active_indices",
             "active_scales",

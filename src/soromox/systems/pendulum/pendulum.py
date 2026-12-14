@@ -26,7 +26,7 @@ class Pendulum(SoftRobot):
     By providing non-zero joint stiffness `K` and/or damping `D`, the model can be
     used as a planar articulated soft robot with linear elastic and viscous joints.
     In this "soft-joint" mode, additional joint torques act as
-        τ_el = K q,   τ_d = D qd,
+        τ_el = K q,   τ_d = D v,
     which endow the otherwise rigid chain with distributed elasticity and dissipation.
 
     Modeling Overview
@@ -45,14 +45,14 @@ class Pendulum(SoftRobot):
 
     Gravity is applied as a planar acceleration vector g = [g_x, g_y]. Optional linear
     joint stiffness K and viscous damping D can be supplied to model elastic and damping
-    torques (τ_el = K q, τ_d = D qd).
+    torques (τ_el = K q, τ_d = D v).
 
     Dynamics Formulation
     --------------------
     Using standard rigid-body aggregation, the generalized inertia (mass) matrix is:
         B(q) = Σ_i ( m_i Jv_i^T Jv_i + I_i Jw_i^T Jw_i )
     where Jv_i (2×N) is the linear velocity Jacobian of COM i, and Jw_i (N,) the angular
-    velocity Jacobian (planar => binary pattern). Coriolis/centrifugal matrix C(q, qd)
+    velocity Jacobian (planar => binary pattern). Coriolis/centrifugal matrix C(q, v)
     is obtained from the Christoffel symbols of B(q). Gravity vector:
         G(q) = Σ_i Jv_i^T ( m_i g ).
 
@@ -62,7 +62,7 @@ class Pendulum(SoftRobot):
     State Convention
     ----------------
     - q ∈ R^N: joint angles (relative)
-    - qd ∈ R^N: joint angular velocities
+    - v ∈ R^N: joint angular velocities
 
     Attributes:
         num_links: Number of links / DoFs.
@@ -420,7 +420,7 @@ class Pendulum(SoftRobot):
 
         Returns:
             Jv_coms (Array): Linear velocity Jacobians, shape (N, 2, N)
-                   Jv_coms[i, :, j] = ∂(COM_i position)/∂qd[j]
+                   Jv_coms[i, :, j] = ∂(COM_i position)/∂v[j]
                    Axis order: (link, cartesian_component, joint)
         """
         n = self.num_links
@@ -467,7 +467,7 @@ class Pendulum(SoftRobot):
 
         Returns:
             Jw_links (Array): Angular velocity Jacobians, shape (N, N)
-                   Jw_links[i,j] = ∂(link_i angular velocity)/∂qd[j]
+                   Jw_links[i,j] = ∂(link_i angular velocity)/∂v[j]
         """
         # Jw_i for planar: ones for joints <= i else 0. Shape (n, n)
         n = self.num_links
@@ -521,7 +521,7 @@ class Pendulum(SoftRobot):
 
     @eqx.filter_jit
     def jacobian_and_time_derivatives_tips(
-        self, q: Array, qd: Array
+        self, q: Array, v: Array
     ) -> tuple[Array, Array]:
         """
         Spatial Jacobians and their time-derivatives at all link tips.
@@ -535,7 +535,7 @@ class Pendulum(SoftRobot):
 
         Args:
             q (Array): Joint angles, shape (N,) [rad]
-            qd (Array): Joint velocities, shape (N,) [rad/s]
+            v (Array): Joint velocities, shape (N,) [rad/s]
 
         Returns:
             J_tips (Array): Spatial Jacobians at tips, shape (N, 3, N)
@@ -554,8 +554,8 @@ class Pendulum(SoftRobot):
         Jv_joints = J_joints[:, 1:, :]
 
         # Linear velocities of tips and joints
-        v_tips = jnp.einsum("icj,j->ic", Jv_tips, qd)  # (N,2)
-        v_joints = jnp.einsum("icj,j->ic", Jv_joints, qd)  # (N,2)
+        v_tips = jnp.einsum("icj,j->ic", Jv_tips, v)  # (N,2)
+        v_joints = jnp.einsum("icj,j->ic", Jv_joints, v)  # (N,2)
 
         # Time derivative of linear Jacobians columns via z × (Δv)
         dv = v_tips[:, None, :] - v_joints[None, :, :]  # (N,N,2) as (i,j,xy)
@@ -730,14 +730,14 @@ class Pendulum(SoftRobot):
 
     @eqx.filter_jit
     def _jacobian_and_time_derivative(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array]:
         """
         Compute the Jacobian and its time derivative at arc-length position s.
 
         Args:
             q: Joint angles, shape (N,) [rad].
-            qd: Joint velocities, shape (N,) [rad/s].
+            v: Joint velocities, shape (N,) [rad/s].
             s: Arc-length position in [0, total_length] (units: m).
 
         Returns:
@@ -757,11 +757,11 @@ class Pendulum(SoftRobot):
         # Joint positions and velocities
         J_joints = self.jacobian_joints(q)  # (N, 3, N)
         Jv_joints = J_joints[:, 1:, :]  # (N, 2, N) linear part
-        v_joints = jnp.einsum("icj,j->ic", Jv_joints, qd)  # (N, 2)
+        v_joints = jnp.einsum("icj,j->ic", Jv_joints, v)  # (N, 2)
 
         # Velocity at point s
         J_s_linear = J[1:, :]  # (2, N)
-        v_s = J_s_linear @ qd  # (2,)
+        v_s = J_s_linear @ v  # (2,)
 
         # Time derivative of linear Jacobian
         # d/dt(J_v[:, j]) = z × (v_s - v_joint[j]) for j <= link_idx
@@ -778,21 +778,21 @@ class Pendulum(SoftRobot):
 
     @eqx.filter_jit
     def jacobian_and_time_derivative_abscissa_batched(
-        self, q: Array, qd: Array, s_ps: Array
+        self, q: Array, v: Array, s_ps: Array
     ) -> tuple[Array, Array]:
         """
         Compute Jacobians and their time derivatives at multiple arc-length positions.
 
         Args:
             q: Joint angles, shape (N,) [rad].
-            qd: Joint velocities, shape (N,) [rad/s].
+            v: Joint velocities, shape (N,) [rad/s].
             s_ps: Arc-length positions, shape (M,) [m].
 
         Returns:
             J_ps: Jacobians at all positions, shape (M, 3, N).
             Jd_ps: Jacobian time derivatives at all positions, shape (M, 3, N).
         """
-        return vmap(lambda s: self.jacobian_and_time_derivative(q, qd, s))(s_ps)
+        return vmap(lambda s: self.jacobian_and_time_derivative(q, v, s))(s_ps)
 
     # -------------------------------
     # Standardized dynamics interface
@@ -813,7 +813,7 @@ class Pendulum(SoftRobot):
             Tuple ``(M, Cv, G)`` in total generalized velocities.
         """
         _, q_internal = self.split_configuration(q)
-        base_velocity, qd_internal = self.split_velocity(v)
+        base_velocity, v_internal = self.split_velocity(v)
         assert base_velocity is not None
         relative_positions = self._com_positions(q_internal)
         linear_jacobians_internal = self._linear_jacobian_coms(q_internal)
@@ -824,10 +824,10 @@ class Pendulum(SoftRobot):
             linear_jacobians_tips[:-1]
         )
         relative_com_velocities = jnp.einsum(
-            "nij,j->ni", linear_jacobians_internal, qd_internal
+            "nij,j->ni", linear_jacobians_internal, v_internal
         )
         relative_joint_velocities = jnp.einsum(
-            "nij,j->ni", linear_jacobians_joints, qd_internal
+            "nij,j->ni", linear_jacobians_joints, v_internal
         )
         relative_velocity_differences = (
             relative_com_velocities[:, None, :] - relative_joint_velocities[None, :, :]
@@ -841,7 +841,7 @@ class Pendulum(SoftRobot):
             axis=1,
         )
         relative_bias = jnp.einsum(
-            "nij,j->ni", linear_jacobian_dot_internal, qd_internal
+            "nij,j->ni", linear_jacobian_dot_internal, v_internal
         )
 
         transform = self.base_transform_from_configuration(q)
@@ -922,7 +922,7 @@ class Pendulum(SoftRobot):
         return B
 
     @eqx.filter_jit
-    def coriolis_matrix(self, q: Array, qd: Array) -> Array:
+    def coriolis_matrix(self, q: Array, v: Array) -> Array:
         """
         Closed-form Coriolis/centrifugal matrix using Jacobian time derivatives.
 
@@ -932,19 +932,19 @@ class Pendulum(SoftRobot):
           - Angular Jacobians are constant (Jw does not depend on q), hence d/dt Jw = 0
 
         The Coriolis/centrifugal matrix C is defined such that
-            C(q, qd) @ qd = Σ_i m_i Jv_i(q)^T (d/dt Jv_i(q) @ qd)
+            C(q, v) @ v = Σ_i m_i Jv_i(q)^T (d/dt Jv_i(q) @ v)
         and we return one valid matrix realization:
-            C(q, qd) = Σ_i m_i Jv_i(q)^T d/dt Jv_i(q)
+            C(q, v) = Σ_i m_i Jv_i(q)^T d/dt Jv_i(q)
 
         Args:
-            q (Array): Joint angles, shape (N,) [rad]
-            qd (Array): Joint velocities, shape (N,) [rad/s]
+            q: Configuration, shape ``(num_coordinates,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
-            C (Array): Coriolis/centrifugal matrix, shape (N, N)
+            Coriolis matrix, shape ``(num_velocities, num_velocities)``.
         """
         if self.floating_base:
-            return self._floating_coriolis_matrix(q, qd)
+            return self._floating_coriolis_matrix(q, v)
         N = self.num_links
         # Linear Jacobians at COMs and at joints (proximal ends)
         Jv = self._linear_jacobian_coms(q)  # (N, 2, N) for COMs
@@ -954,8 +954,8 @@ class Pendulum(SoftRobot):
         Jv_joints = Jv_joints.at[1:].set(Jv_tip[:-1])  # (N, 2, N)
 
         # COM and joint linear velocities
-        v_com = jnp.einsum("icj,j->ic", Jv, qd)  # (N, 2)
-        v_joint = jnp.einsum("icj,j->ic", Jv_joints, qd)  # (N, 2)
+        v_com = jnp.einsum("icj,j->ic", Jv, v)  # (N, 2)
+        v_joint = jnp.einsum("icj,j->ic", Jv_joints, v)  # (N, 2)
 
         # Time derivative of linear Jacobians columns: d/dt Jv_i[:, j]
         # For j <= i: z × (v_com_i - v_joint_j); else 0
@@ -1069,26 +1069,23 @@ class Pendulum(SoftRobot):
         """
         Compute forward dynamics for the pendulum system in state space form.
 
-        Solves the equation of motion: B(q) qdd + C(q,qd) qd + G(q) + K q + D qd = τ_u + τ_ext
-        and returns the state derivative yd = [qd, qdd].
+        Solves the equation of motion: B(q) a + C(q,v) v + G(q) + K q + D v = τ_u + τ_ext
+        and returns the state derivative yd = [qdot, a].
 
         Args:
             t (Array): Current time, shape () [s] (unused in autonomous system)
-            y (Array): State vector [q, qd], shape (2N,) where N = num_links
-                      q: joint angles [rad], qd: joint velocities [rad/s]
+            y (Array): State vector [q, v], shape (state_size,).
             actuation_args (Optional[Tuple]): Actuation specification:
                 - None: u=0, tau_ext=0 (free motion)
                 - (u,): control torques u, tau_ext=0
                 - (u, tau_ext): both control and external torques
 
         Returns:
-            yd (Array): State derivative yd = [qd, qdd], shape (2N,)
-                   qd: joint velocities [rad/s]
-                   qdd: joint accelerations [rad/s²]
+            yd (Array): State derivative yd = [qdot, a], shape (state_size,).
         """
         if self.floating_base:
             return SoftRobot.forward_dynamics(self, t, y, actuation_args)
-        q, qd = jnp.split(y, 2)
+        q, v = jnp.split(y, 2)
 
         if actuation_args is None:
             u, tau_ext = None, None
@@ -1105,14 +1102,14 @@ class Pendulum(SoftRobot):
             tau_ext = jnp.zeros((self.num_links,))
 
         B = self.inertia_matrix(q)
-        C = self.coriolis_matrix(q, qd)
+        C = self.coriolis_matrix(q, v)
         G = self._gravitational_force(q)
         D = self.damping_matrix(q)
         tau_el = self.elastic_force(q)
-        tau_u = self.actuation_force(q, u, qd=qd)
-        rhs = tau_u + tau_ext - C @ qd - G - tau_el - D @ qd
-        qdd = jnp.linalg.solve(B, rhs)
-        return jnp.concatenate([qd, qdd])
+        tau_u = self.actuation_force(q, u, v=v)
+        rhs = tau_u + tau_ext - C @ v - G - tau_el - D @ v
+        a = jnp.linalg.solve(B, rhs)
+        return jnp.concatenate([v, a])
 
     # ---------------------
     # Energy methods

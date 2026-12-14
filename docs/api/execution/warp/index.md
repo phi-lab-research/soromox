@@ -7,7 +7,7 @@ for ordinary SoRoMoX simulations. If your simulation already uses Warp arrays,
 ## Evaluate a rod
 
 Pass the configuration and velocity as contiguous FP64 Warp arrays on the
-same device. For one rod, `joint_q` and `joint_qd` each have one row, including
+same device. For one rod, `joint_q` and `joint_v` each have one row, including
 any floating base coordinates or velocities.
 
 ```python
@@ -20,7 +20,7 @@ terms = dynamics.allocate_outputs()
 samples = kinematics.allocate_outputs()
 
 # Repeat these calls after updating the state.
-dynamics.launch(joint_q, joint_qd, outputs=terms)
+dynamics.launch(joint_q, joint_v, outputs=terms)
 kinematics.launch(joint_q, outputs=samples)
 ```
 

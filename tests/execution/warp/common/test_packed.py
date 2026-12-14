@@ -32,7 +32,7 @@ def test_packed_cells() -> None:
     rng = np.random.default_rng(847)
     fields = (
         "q_link",
-        "qd_link",
+        "v_link",
         "basis_z1",
         "basis_z2",
         "basis_rows",

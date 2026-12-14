@@ -42,7 +42,7 @@ class BaseController(eqx.Module, ABC):
         Args:
             y: Complete system state with trailing dimension
                 ``robot.state_size``. Legacy controller test doubles may still
-                provide a two-block ``[q, qd]`` state.
+                provide a two-block ``[q, v]`` state.
 
         Returns:
             The fixed-base robot mounted at the current base pose, followed by
@@ -51,11 +51,11 @@ class BaseController(eqx.Module, ABC):
         if isinstance(self.robot, SoftRobot):
             q, v, _ = self.robot.split_state(y)
             base_pose, q_internal = self.robot.split_configuration(q)
-            _, qd_internal = self.robot.split_velocity(v)
+            _, v_internal = self.robot.split_velocity(v)
             fixed_base_robot = self.robot._fixed_base_robot_at_pose(base_pose)
-            return fixed_base_robot, q_internal, qd_internal
-        q, qd = jnp.split(y, 2)
-        return self.robot, q, qd
+            return fixed_base_robot, q_internal, v_internal
+        q, v = jnp.split(y, 2)
+        return self.robot, q, v
 
     def _controller_dynamics_and_state(
         self, y: Array, dynamics: Any
@@ -73,7 +73,7 @@ class BaseController(eqx.Module, ABC):
             The dynamics object with ``fixed_base_robot`` mounted at the
             current base pose, followed by internal coordinates and velocities.
         """
-        fixed_base_robot, q_internal, qd_internal = self._controller_robot_and_state(y)
+        fixed_base_robot, q_internal, v_internal = self._controller_robot_and_state(y)
         if (
             hasattr(dynamics, "fixed_base_robot")
             and dynamics.fixed_base_robot is not fixed_base_robot
@@ -83,7 +83,7 @@ class BaseController(eqx.Module, ABC):
                 dynamics,
                 fixed_base_robot,
             )
-        return dynamics, q_internal, qd_internal
+        return dynamics, q_internal, v_internal
 
     @staticmethod
     def _apply_gain(gain: Array, x: Array) -> Array:

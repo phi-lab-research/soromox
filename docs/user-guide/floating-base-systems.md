@@ -31,7 +31,7 @@ Spatial floating systems use
 
 ```text
 q = [qx, qy, qz, qw, px, py, pz, q_internal...]
-v = [wx, wy, wz, vx, vy, vz, qd_internal...]
+v = [wx, wy, wz, vx, vy, vz, v_internal...]
 ```
 
 The quaternion is SoRoMoX's scalar-last Hamilton quaternion. Both angular and
@@ -40,7 +40,7 @@ the base-frame origin. Planar systems use
 
 ```text
 q = [theta, px, py, q_internal...]
-v = [omega_z, vx, vy, qd_internal...]
+v = [omega_z, vx, vy, v_internal...]
 ```
 
 The flat first-order state is always `y = [q, v, auxiliary...]`. Use
@@ -48,7 +48,10 @@ The flat first-order state is always `y = [q, v, auxiliary...]`. Use
 `pack_state`, and `split_state` instead of splitting a state in half. These
 helpers preserve arbitrary broadcast-compatible leading batch axes.
 
-For spatial systems,
+Generalized acceleration `a` is the time derivative of `v`. The state
+derivative is `[qdot, a, auxiliary_dot]`. Compute `qdot` with
+`robot.configuration_derivative(q, v)`. For a spatial base, the quaternion
+rate depends on both orientation and angular velocity.
 
 ```text
 qdot_quaternion = 0.5 [omega_world, 0] * q_quaternion

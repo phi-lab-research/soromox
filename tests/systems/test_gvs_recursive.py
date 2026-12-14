@@ -153,7 +153,7 @@ def test_recursive_general_models(floating, full, scaled):
         assert_allclose(actual[0], actual[0].T, rtol=2.0e-9, atol=2.0e-11)
         acceleration = 0.03 * jnp.sin(jnp.arange(model.num_velocities))
         assert_allclose(
-            _dynamics.inverse_dynamics(model, q=qi, qd=vi, qdd=acceleration),
+            _dynamics.inverse_dynamics(model, q=qi, v=vi, a=acceleration),
             expected[0] @ acceleration + expected[1] + expected[2],
             rtol=2.0e-9,
             atol=2.0e-11,
@@ -317,7 +317,7 @@ def test_forward_dynamics_and_external_forces():
         applied = (
             jnp.zeros_like(v)
             if args is None
-            else model.actuation_force(q, args[0], qd=v, backend="jax")
+            else model.actuation_force(q, args[0], v=v, backend="jax")
         )
         if args is not None and len(args) == 2:
             applied = applied + args[1]

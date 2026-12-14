@@ -141,7 +141,7 @@ error.
 
 The selected dynamics backend is used by:
 
-- `dynamics_terms(q, qd)`, which returns `(B, Cqd, G)`;
+- `dynamics_terms(q, v)`, which returns `(B, Cv, G)`;
 - `forward_dynamics(t, y, actuation_args)`;
 - `rollout_to(...)` and `rollout_closed_loop_to(...)`, through their calls to
   `forward_dynamics`.
@@ -198,7 +198,7 @@ The constructor setting controls normal use:
 
 ```python
 robot = PlanarPCS.from_links(links, backend="auto")
-B, Cqd, G = robot.dynamics_terms(q, qd)
+B, Cv, G = robot.dynamics_terms(q, v)
 yd = robot.forward_dynamics(t, y)
 trajectory = robot.rollout_to(initial_state, t1=1.0)
 ```
@@ -208,8 +208,8 @@ overrides. This is useful for validation and benchmarking without constructing
 another model:
 
 ```python
-B_jax, Cqd_jax, G_jax = robot.dynamics_terms(q, qd, backend="jax")
-B_warp, Cqd_warp, G_warp = robot.dynamics_terms(q, qd, backend="warp")
+B_jax, Cv_jax, G_jax = robot.dynamics_terms(q, v, backend="jax")
+B_warp, Cv_warp, G_warp = robot.dynamics_terms(q, v, backend="warp")
 yd_jax = robot.forward_dynamics(t, y, backend="jax")
 yd_warp = robot.forward_dynamics(t, y, backend="warp")
 pose_jax = robot.forward_kinematics(q, s, backend="jax")
@@ -224,8 +224,8 @@ integration follows one consistent policy.
 `dynamics_terms` accepts either one state or a leading environment batch:
 
 ```python
-B, Cqd, G = robot.dynamics_terms(q, qd)
-B_batch, Cqd_batch, G_batch = robot.dynamics_terms(q_batch, qd_batch)
+B, Cv, G = robot.dynamics_terms(q, v)
+B_batch, Cv_batch, G_batch = robot.dynamics_terms(q_batch, v_batch)
 ```
 
 Normal JAX vectorization has the same batched Warp behavior:
@@ -233,7 +233,7 @@ Normal JAX vectorization has the same batched Warp behavior:
 ```python
 import jax
 
-B_batch, Cqd_batch, G_batch = jax.vmap(robot.dynamics_terms)(q_batch, qd_batch)
+B_batch, Cv_batch, G_batch = jax.vmap(robot.dynamics_terms)(q_batch, v_batch)
 ```
 
 The mapped call is combined into one batch-shaped Warp pipeline. It does not

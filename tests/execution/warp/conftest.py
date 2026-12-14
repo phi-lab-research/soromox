@@ -301,8 +301,8 @@ def state_batch() -> Callable[[Any], tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray
                 jnp.linspace(0.012, -0.016, model.num_internal_dofs, dtype=jnp.float64),
             )
         )
-        qd = jnp.stack((0.35 * q[0], -0.45 * q[1]))
-        return q, qd, jnp.concatenate((q, qd), axis=1)
+        v = jnp.stack((0.35 * q[0], -0.45 * q[1]))
+        return q, v, jnp.concatenate((q, v), axis=1)
 
     return make
 

@@ -124,9 +124,9 @@ def test_planar_pcs_public_dynamics_apis_match_jax_on_gpu(
     monkeypatch.setenv("WARP_CACHE_PATH", str(tmp_path / "planar-pcs-warp-cache"))
     jax_model = make_planar_pcs_model("jax")
     warp_model = make_planar_pcs_model("warp")
-    q, qd, y = state_batch(jax_model)
+    q, v, y = state_batch(jax_model)
 
-    assert_backend_equivalence(jax_model, warp_model, q, qd, y)
+    assert_backend_equivalence(jax_model, warp_model, q, v, y)
 
 
 @pytest.mark.parametrize("num_gauss_points", [1, 3, 7, 9])
@@ -148,10 +148,10 @@ def test_planar_pcs_runtime_quadrature_counts_match_jax_on_gpu(
     )
     jax_model = make_planar_pcs_model("jax", num_gauss_points=num_gauss_points)
     warp_model = make_planar_pcs_model("warp", num_gauss_points=num_gauss_points)
-    q, qd, _y = state_batch(jax_model)
+    q, v, _y = state_batch(jax_model)
 
-    expected = jax.vmap(jax_model._assemble_dynamics_terms)(q, qd)
-    actual = warp_model.dynamics_terms(q, qd)
+    expected = jax.vmap(jax_model._assemble_dynamics_terms)(q, v)
+    actual = warp_model.dynamics_terms(q, v)
 
     for actual_term, expected_term in zip(actual, expected, strict=True):
         assert_allclose(actual_term, expected_term, rtol=2e-8, atol=2e-10)

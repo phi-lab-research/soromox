@@ -85,10 +85,10 @@ def simulate(
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Roll out the articulated robot from a displaced compliant-joint state."""
     q0 = jnp.array([0.35, -0.45, 0.28, -0.20])
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
     u = jnp.zeros((robot.num_actuators,))
 
-    initial_state = SystemState(t=0.0, y=jnp.concatenate([q0, qd0]))
+    initial_state = SystemState(t=0.0, y=robot.pack_state(q0, v0))
     trajectory = robot.rollout_to(
         initial_state=initial_state,
         u=u,
@@ -97,8 +97,8 @@ def simulate(
         save_dt=save_dt,
         max_steps=None,
     )
-    q_ts, qd_ts = jnp.split(trajectory.y, 2, axis=1)
-    return trajectory.t, q_ts, qd_ts
+    q_ts, v_ts, _ = robot.split_state(trajectory.y)
+    return trajectory.t, q_ts, v_ts
 
 
 def end_effector_positions(robot: ArticulatedSoftRobot, q_ts: jax.Array) -> jax.Array:
@@ -111,7 +111,7 @@ def plot_results(
     robot: ArticulatedSoftRobot,
     ts: jax.Array,
     q_ts: jax.Array,
-    qd_ts: jax.Array,
+    v_ts: jax.Array,
 ) -> None:
     """Plot joint states, end-effector path, and energies."""
     p_ee_ts = end_effector_positions(robot, q_ts)
@@ -156,7 +156,7 @@ def plot_results(
     plt.show()
 
     U_ts = jax.vmap(robot.potential_energy)(q_ts)
-    T_ts = jax.vmap(robot.kinetic_energy)(q_ts, qd_ts)
+    T_ts = jax.vmap(robot.kinetic_energy)(q_ts, v_ts)
 
     plt.figure()
     plt.plot(ts, U_ts, label="Potential energy")
@@ -308,7 +308,7 @@ def main() -> None:
     if args.record is not None and not args.record.is_absolute():
         args.record = Path(__file__).resolve().parent / args.record
     robot = build_robot()
-    ts, q_ts, qd_ts = simulate(robot, t1=args.t1)
+    ts, q_ts, v_ts = simulate(robot, t1=args.t1)
 
     print("Final configuration:")
     print(q_ts[-1])
@@ -316,7 +316,7 @@ def main() -> None:
     print(end_effector_positions(robot, q_ts)[-1])
 
     if not args.no_plots:
-        plot_results(robot, ts, q_ts, qd_ts)
+        plot_results(robot, ts, q_ts, v_ts)
     if args.render != "none":
         render_robot(robot, ts, q_ts, backend=args.render, record_path=args.record)
 

@@ -173,7 +173,7 @@ def _dense_forward_dynamics(
 ) -> Array:
     """Compute forward dynamics by explicitly assembling dense matrix terms."""
     del t
-    q, qd = jnp.split(y, 2)
+    q, v = jnp.split(y, 2)
     if actuation_args is None:
         u, tau_ext = None, None
     elif len(actuation_args) == 1:
@@ -189,19 +189,19 @@ def _dense_forward_dynamics(
         tau_ext = jnp.zeros((system.num_velocities,), dtype=y.dtype)
 
     M = system.inertia_matrix(q)
-    C = system.coriolis_matrix(q, qd)
+    C = system.coriolis_matrix(q, v)
     G = system.gravitational_force(q)
     D = system.damping_matrix(q)
     rhs = (
         system.actuation_force(q, u)
         + tau_ext
-        - C @ qd
+        - C @ v
         - G
         - system.elastic_force(q)
-        - D @ qd
+        - D @ v
     )
-    qdd = jnp.linalg.solve(M, rhs)
-    return jnp.concatenate([qd, qdd])
+    a = jnp.linalg.solve(M, rhs)
+    return jnp.concatenate([v, a])
 
 
 def _measure_jitted_call(
@@ -277,7 +277,7 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
             description="Tip Jacobians and their time derivatives",
             builder=lambda sys, ctx, _: (
                 sys.jacobian_and_time_derivatives_tips,
-                (ctx["q"], ctx["qd"]),
+                (ctx["q"], ctx["v"]),
             ),
         ),
         BenchmarkCase(
@@ -289,13 +289,13 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
         ),
         BenchmarkCase(
             name="total_energy",
-            builder=lambda sys, ctx, _: (sys.total_energy, (ctx["q"], ctx["qd"])),
+            builder=lambda sys, ctx, _: (sys.total_energy, (ctx["q"], ctx["v"])),
         ),
         BenchmarkCase(
             name="rollout_to",
             builder=lambda sys, ctx, runtime: (
-                lambda q0, qd0, u, tau, t0, t1, solver_dt, save_dt: sys.rollout_to(
-                    initial_state=SystemState(t=t0, y=jnp.concatenate([q0, qd0])),
+                lambda q0, v0, u, tau, t0, t1, solver_dt, save_dt: sys.rollout_to(
+                    initial_state=SystemState(t=t0, y=jnp.concatenate([q0, v0])),
                     u=u,
                     tau_ext=tau,
                     t1=t1,
@@ -304,7 +304,7 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
                 ),
                 (
                     ctx["q"],
-                    ctx["qd"],
+                    ctx["v"],
                     ctx["u"],
                     ctx["tau_ext"],
                     0.0,
@@ -332,7 +332,7 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
             description="Tip Jacobians and their time derivatives",
             builder=lambda sys, ctx, _: (
                 sys.jacobian_and_time_derivatives_tips,
-                (ctx["q"], ctx["qd"]),
+                (ctx["q"], ctx["v"]),
             ),
         ),
         BenchmarkCase(
@@ -353,13 +353,13 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
         ),
         BenchmarkCase(
             name="total_energy",
-            builder=lambda sys, ctx, _: (sys.total_energy, (ctx["q"], ctx["qd"])),
+            builder=lambda sys, ctx, _: (sys.total_energy, (ctx["q"], ctx["v"])),
         ),
         BenchmarkCase(
             name="rollout_to",
             builder=lambda sys, ctx, runtime: (
-                lambda q0, qd0, u, tau, t0, t1, solver_dt, save_dt: sys.rollout_to(
-                    initial_state=SystemState(t=t0, y=jnp.concatenate([q0, qd0])),
+                lambda q0, v0, u, tau, t0, t1, solver_dt, save_dt: sys.rollout_to(
+                    initial_state=SystemState(t=t0, y=jnp.concatenate([q0, v0])),
                     u=u,
                     tau_ext=tau,
                     t1=t1,
@@ -368,7 +368,7 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
                 ),
                 (
                     ctx["q"],
-                    ctx["qd"],
+                    ctx["v"],
                     ctx["u"],
                     ctx["tau_ext"],
                     0.0,
@@ -445,7 +445,7 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
             name="jacobian_and_time_derivative",
             builder=lambda sys, ctx, _: (
                 sys.jacobian_and_time_derivative,
-                (ctx["q"], ctx["qd"], ctx["s_tip"]),
+                (ctx["q"], ctx["v"], ctx["s_tip"]),
             ),
         ),
         BenchmarkCase(
@@ -457,13 +457,13 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
         ),
         BenchmarkCase(
             name="total_energy",
-            builder=lambda sys, ctx, _: (sys.total_energy, (ctx["q"], ctx["qd"])),
+            builder=lambda sys, ctx, _: (sys.total_energy, (ctx["q"], ctx["v"])),
         ),
         BenchmarkCase(
             name="rollout_to",
             builder=lambda sys, ctx, runtime: (
-                lambda q0, qd0, u, tau, t0, t1, solver_dt, save_dt: sys.rollout_to(
-                    initial_state=SystemState(t=t0, y=jnp.concatenate([q0, qd0])),
+                lambda q0, v0, u, tau, t0, t1, solver_dt, save_dt: sys.rollout_to(
+                    initial_state=SystemState(t=t0, y=jnp.concatenate([q0, v0])),
                     u=u,
                     tau_ext=tau,
                     t1=t1,
@@ -472,7 +472,7 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
                 ),
                 (
                     ctx["q"],
-                    ctx["qd"],
+                    ctx["v"],
                     ctx["u"],
                     ctx["tau_ext"],
                     0.0,
@@ -540,15 +540,15 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
             name="jacobian_and_time_derivative",
             builder=lambda sys, ctx, _: (
                 sys.jacobian_and_time_derivative,
-                (ctx["q"], ctx["qd"], ctx["s_tip"]),
+                (ctx["q"], ctx["v"], ctx["s_tip"]),
             ),
         ),
         BenchmarkCase(
             name="dynamics_terms",
-            description="Fused M, C @ qd, and G path",
+            description="Fused M, C @ v, and G path",
             builder=lambda sys, ctx, _: (
                 sys.dynamics_terms,
-                (ctx["q"], ctx["qd"]),
+                (ctx["q"], ctx["v"]),
             ),
         ),
         BenchmarkCase(
@@ -560,13 +560,13 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
         ),
         BenchmarkCase(
             name="total_energy",
-            builder=lambda sys, ctx, _: (sys.total_energy, (ctx["q"], ctx["qd"])),
+            builder=lambda sys, ctx, _: (sys.total_energy, (ctx["q"], ctx["v"])),
         ),
         BenchmarkCase(
             name="rollout_to",
             builder=lambda sys, ctx, runtime: (
-                lambda q0, qd0, u, tau, t0, t1, solver_dt, save_n: sys.rollout_to(
-                    initial_state=SystemState(t=t0, y=jnp.concatenate([q0, qd0])),
+                lambda q0, v0, u, tau, t0, t1, solver_dt, save_n: sys.rollout_to(
+                    initial_state=SystemState(t=t0, y=jnp.concatenate([q0, v0])),
                     u=u,
                     tau_ext=tau,
                     t1=t1,
@@ -575,7 +575,7 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
                 ),
                 (
                     ctx["q"],
-                    ctx["qd"],
+                    ctx["v"],
                     ctx["u"],
                     ctx["tau_ext"],
                     0.0,
@@ -650,14 +650,14 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
             name="jacobian_and_time_derivative_bodyframe",
             builder=lambda sys, ctx, _: (
                 sys.jacobian_and_time_derivative_bodyframe,
-                (ctx["q"], ctx["qd"], ctx["s_tip"]),
+                (ctx["q"], ctx["v"], ctx["s_tip"]),
             ),
         ),
         BenchmarkCase(
             name="jacobian_and_time_derivative_inertialframe",
             builder=lambda sys, ctx, _: (
                 sys.jacobian_and_time_derivative_inertialframe,
-                (ctx["q"], ctx["qd"], ctx["s_tip"]),
+                (ctx["q"], ctx["v"], ctx["s_tip"]),
             ),
         ),
         BenchmarkCase(
@@ -666,7 +666,7 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
         ),
         BenchmarkCase(
             name="coriolis_matrix",
-            builder=lambda sys, ctx, _: (sys.coriolis_matrix, (ctx["q"], ctx["qd"])),
+            builder=lambda sys, ctx, _: (sys.coriolis_matrix, (ctx["q"], ctx["v"])),
         ),
         BenchmarkCase(
             name="gravitational_force",
@@ -674,10 +674,10 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
         ),
         BenchmarkCase(
             name="dynamics_terms",
-            description="Fused M, C @ qd, and G path",
+            description="Fused M, C @ v, and G path",
             builder=lambda sys, ctx, _: (
                 sys.dynamics_terms,
-                (ctx["q"], ctx["qd"]),
+                (ctx["q"], ctx["v"]),
             ),
         ),
         BenchmarkCase(
@@ -689,13 +689,13 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
         ),
         BenchmarkCase(
             name="total_energy",
-            builder=lambda sys, ctx, _: (sys.total_energy, (ctx["q"], ctx["qd"])),
+            builder=lambda sys, ctx, _: (sys.total_energy, (ctx["q"], ctx["v"])),
         ),
         BenchmarkCase(
             name="rollout_to",
             builder=lambda sys, ctx, runtime: (
-                lambda q0, qd0, u, tau, t0, t1, solver_dt, save_dt: sys.rollout_to(
-                    initial_state=SystemState(t=t0, y=jnp.concatenate([q0, qd0])),
+                lambda q0, v0, u, tau, t0, t1, solver_dt, save_dt: sys.rollout_to(
+                    initial_state=SystemState(t=t0, y=jnp.concatenate([q0, v0])),
                     u=u,
                     tau_ext=tau,
                     t1=t1,
@@ -704,7 +704,7 @@ def _build_system_registry() -> Mapping[str, SystemBenchmark]:
                 ),
                 (
                     ctx["q"],
-                    ctx["qd"],
+                    ctx["v"],
                     ctx["u"],
                     ctx["tau_ext"],
                     0.0,

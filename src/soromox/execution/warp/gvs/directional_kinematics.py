@@ -253,7 +253,7 @@ def gvs_pose_twist_samples_at(
     environment: int,
     sample: int,
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     link_local_to_global: wp.array2d[wp.int32],
     link_basis_rows: wp.array2d[wp.int32],
@@ -274,7 +274,7 @@ def gvs_pose_twist_samples_at(
     poses: wp.array4d[wp.float64],
     twists: wp.array3d[wp.float64],
 ):
-    """Evaluate poses and inertial twists ``J(q, s) @ qd`` at samples.
+    """Evaluate poses and inertial twists ``J(q, s) @ v`` at samples.
 
     Explicit indices address the supplied array views. Homogeneous wrappers pass the
     full batch; packed wrappers pass one world's views and local indices.
@@ -284,7 +284,7 @@ def gvs_pose_twist_samples_at(
         environment: Batch row in the supplied arrays; use zero for a single-world view.
         sample: Sample index within the selected environment.
         q: Batched active configurations ``(E, D)``.
-        qd: Batched generalized-velocity directions ``(E, D)``.
+        v: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         link_local_to_global: Padded link-local to active-coordinate map.
         link_basis_rows: Spatial row occupied by every local basis column.
@@ -347,8 +347,8 @@ def gvs_pose_twist_samples_at(
     x1 = x_base + magnus_points[0] * width
     x2 = x_base + magnus_points[1] * width
     if strain.kinds.shape[0] > 0:
-        first = strain_sample(strain, segment, x1, q, qd, environment, length)
-        second = strain_sample(strain, segment, x2, q, qd, environment, length)
+        first = strain_sample(strain, segment, x1, q, v, environment, length)
+        second = strain_sample(strain, segment, x2, q, v, environment, length)
         xi1, xid1 = first[0], first[1]
         xi2, xid2 = second[0], second[1]
     else:
@@ -358,7 +358,7 @@ def gvs_pose_twist_samples_at(
             velocity = wp.float64(0.0)
             if global_index >= 0:
                 coordinate = q[environment, global_index]
-                velocity = qd[environment, global_index]
+                velocity = v[environment, global_index]
             basis_row = link_basis_rows[segment, local]
             if basis_row >= 0:
                 basis_value_z1 = _basis_column_value(
@@ -440,7 +440,7 @@ class GVSPoseTwistSamplesData:
 
     Attributes:
         q: Batched active configurations ``(E, D)``.
-        qd: Batched generalized-velocity directions ``(E, D)``.
+        v: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         link_local_to_global: Padded link-local to active-coordinate map.
         link_basis_rows: Spatial row occupied by every local basis column.
@@ -464,7 +464,7 @@ class GVSPoseTwistSamplesData:
 
     strain: GVSStrainData
     q: wp.array2d[wp.float64]
-    qd: wp.array2d[wp.float64]
+    v: wp.array2d[wp.float64]
     s: wp.array2d[wp.float64]
     link_local_to_global: wp.array2d[wp.int32]
     link_basis_rows: wp.array2d[wp.int32]
@@ -518,7 +518,7 @@ def homogeneous_gvs_pose_twist_samples_kernel(data: GVSPoseTwistSamplesData):
         environment,
         sample,
         data.q,
-        data.qd,
+        data.v,
         data.s,
         data.link_local_to_global,
         data.link_basis_rows,
@@ -546,7 +546,7 @@ def packed_gvs_pose_twist_samples_kernel(
     world_data: wp.array[GVSPoseTwistSamplesData],
     work_items: wp.array[wp.vec3i],
 ):
-    """Evaluate poses and inertial twists ``J(q, s) @ qd`` at samples using packed world data.
+    """Evaluate poses and inertial twists ``J(q, s) @ v`` at samples using packed world data.
 
     Each selected descriptor contains one world (E = 1). Structure and numerical
     model parameters may differ between worlds. Descriptors may share allocations
@@ -571,7 +571,7 @@ def packed_gvs_pose_twist_samples_kernel(
         0,
         entry[1],
         data.q,
-        data.qd,
+        data.v,
         data.s,
         data.link_local_to_global,
         data.link_basis_rows,
@@ -1400,7 +1400,7 @@ def packed_gvs_cooperative_node_vjp_kernel(
 
 def launch_homogeneous_gvs_forward_kinematics_and_jvp(
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     joint_adjoint: wp.array2d[wp.float64],
     joint_velocity: wp.array2d[wp.float64],
@@ -1449,12 +1449,12 @@ def launch_homogeneous_gvs_forward_kinematics_and_jvp(
     Args:
         strain_parameterization: Optional native strain descriptors for general parameterizations.
         q: Batched active configurations ``(E, D)``.
-        qd: Batched generalized-velocity directions ``(E, D)``.
+        v: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         joint_adjoint: Flattened inverse adjoints for every joint.
-        joint_velocity: Joint tangent products for ``qd``.
+        joint_velocity: Joint tangent products for ``v``.
         cell_adjoint: Flattened inverse adjoints for every full link cell.
-        cell_link_velocity: Cell tangent products for ``qd`` before adjoint propagation.
+        cell_link_velocity: Cell tangent products for ``v`` before adjoint propagation.
         base_transform: Absolute fixed-base transform.
         link_local_to_global: Padded link-local to active-coordinate map.
         link_basis_rows: Spatial row occupied by every local basis column.
@@ -1473,7 +1473,7 @@ def launch_homogeneous_gvs_forward_kinematics_and_jvp(
         node_pose: Caller-owned node-pose workspace.
         node_twist: Caller-owned six-vector node workspace.
         poses: Caller-owned sample pose output ``(E, N, 4, 4)``.
-        twists: Caller-owned output ``J(q, s) @ qd`` with shape ``(E, N, 6)``.
+        twists: Caller-owned output ``J(q, s) @ v`` with shape ``(E, N, 6)``.
 
     Returns:
         None. The node and sample kernels are enqueued on the active Warp
@@ -1499,7 +1499,7 @@ def launch_homogeneous_gvs_forward_kinematics_and_jvp(
     if strain_parameterization is not None:
         data.strain = strain_parameterization
     data.q = q
-    data.qd = qd
+    data.v = v
     data.s = s
     data.link_local_to_global = link_local_to_global
     data.link_basis_rows = link_basis_rows
@@ -1727,7 +1727,7 @@ def packed_gvs_pose_twist_samples_warp_kernel(
     world_data: wp.array[GVSPoseTwistSamplesData],
     work_items: wp.array[wp.vec3i],
 ):
-    """Evaluate poses and inertial twists ``J(q, s) @ qd`` at samples using packed world data.
+    """Evaluate poses and inertial twists ``J(q, s) @ v`` at samples using packed world data.
 
     Each selected descriptor contains one world (E = 1). Structure and numerical
     model parameters may differ between worlds. Descriptors may share allocations
@@ -1756,7 +1756,7 @@ def packed_gvs_pose_twist_samples_warp_kernel(
             0,
             sample,
             data.q,
-            data.qd,
+            data.v,
             data.s,
             data.link_local_to_global,
             data.link_basis_rows,

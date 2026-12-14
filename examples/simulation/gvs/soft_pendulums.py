@@ -529,7 +529,7 @@ def sip_tip_torque_generalized_force(torque: float | Array) -> Array:
 
 
 def split_state(y: Array, num_coordinates: int) -> tuple[Array, Array]:
-    """Split a state with trailing layout ``[q, qd]``."""
+    """Split a state with trailing layout ``[q, v]``."""
     expected_size = 2 * num_coordinates
     if y.ndim == 0 or y.shape[-1] != expected_size:
         raise ValueError(
@@ -564,7 +564,10 @@ def simulate_open_loop(
             raise ValueError(f"control must have shape ({robot.num_actuators},).")
     if external_force is None:
         external_force = jnp.zeros((robot.num_internal_dofs,), dtype=q0.dtype)
-    initial_state = SystemState(t=0.0, y=jnp.concatenate([q0, jnp.zeros_like(q0)]))
+    initial_state = SystemState(
+        t=0.0,
+        y=robot.pack_state(q0, jnp.zeros((robot.num_velocities,), dtype=q0.dtype)),
+    )
     return robot.rollout_to(
         initial_state=initial_state,
         u=u,

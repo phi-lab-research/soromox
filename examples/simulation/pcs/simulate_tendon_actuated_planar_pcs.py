@@ -96,7 +96,7 @@ if __name__ == "__main__":
     # cv2.destroyAllWindows()
 
     # Initial velocities
-    qd0 = jnp.zeros_like(q0)
+    v0 = jnp.zeros_like(q0)
 
     # Actuation parameters
     # u = jnp.zeros((robot.num_actuators,))  # no actuation
@@ -140,7 +140,7 @@ if __name__ == "__main__":
     # Solver
     solver = Tsit5()  # Runge-Kutta 5(4) method
 
-    initial_state = SystemState(t=t0, y=jnp.concatenate([q0, qd0]))
+    initial_state = SystemState(t=t0, y=robot.pack_state(q0, v0))
     trajectory = robot.rollout_to(
         initial_state=initial_state,
         u=u,
@@ -151,7 +151,7 @@ if __name__ == "__main__":
         max_steps=None,
     )
     ts = trajectory.t
-    q_ts, qd_ts = jnp.split(trajectory.y, 2, axis=1)
+    q_ts, v_ts, _ = robot.split_state(trajectory.y)
     print("Final configuration q(t1) =\n", q_ts[-1])
 
     # =====================================================
@@ -226,7 +226,7 @@ if __name__ == "__main__":
     # Energy computation upon time
     # =====================================================
     U_ts = jax.vmap(jax.jit(partial(robot.potential_energy)))(q_ts)
-    T_ts = jax.vmap(jax.jit(partial(robot.kinetic_energy)))(q_ts, qd_ts)
+    T_ts = jax.vmap(jax.jit(partial(robot.kinetic_energy)))(q_ts, v_ts)
 
     plt.figure()
     plt.plot(ts, U_ts, label="Potential Energy")

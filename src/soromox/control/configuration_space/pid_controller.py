@@ -32,7 +32,7 @@ class PIDController(ClosedFormModelBasedController):
 
     where:
         - e = q_des - q is the configuration error
-        - ed = qd_des - qd is the velocity error
+        - ed = v_des - v is the velocity error
         - integral_error = integral of sat(e) over time
         - sat() is an optional saturation function for anti-windup
         - A(q) is the state-dependent actuation matrix of the robot
@@ -130,7 +130,7 @@ class PIDController(ClosedFormModelBasedController):
         Args:
             system_state: The current state of the system, containing:
                 - t: Current simulation time
-                - y: Robot state vector [q, qd] (configuration and velocity)
+                - y: Robot state vector [q, v] (configuration and velocity)
                 - control_state: PIDControllerState containing integral error,
                     or None if not using integral control.
 
@@ -143,17 +143,17 @@ class PIDController(ClosedFormModelBasedController):
         y = system_state.y
 
         # Split state into configuration and velocity
-        robot, q, qd = self._controller_robot_and_state(y)
+        robot, q, v = self._controller_robot_and_state(y)
 
         # Get reference trajectory at current time
         assert self.reference_trajectory.x_des_fn is not None
         assert self.reference_trajectory.xd_des_fn is not None
         q_des = self.reference_trajectory.x_des_fn(t)
-        qd_des = self.reference_trajectory.xd_des_fn(t)
+        v_des = self.reference_trajectory.xd_des_fn(t)
 
         # Compute tracking errors
         e = q_des - q  # Configuration error
-        ed = qd_des - qd  # Velocity error
+        ed = v_des - v  # Velocity error
 
         # Get integral error from control state (or zeros if not tracking)
         control_state: PIDControllerState | None = system_state.control_state

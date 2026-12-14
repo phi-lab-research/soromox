@@ -30,10 +30,10 @@ def execute_dynamics_and_threadlike_actuation_force(
     dynamics: PCSOperands | PCSFloatingOperands,
     actuation: PCSThreadlikeOperands,
     q: Array,
-    qd: Array,
+    v: Array,
     controls: Array,
 ) -> DynamicsActuationTerms:
-    """Return batched ``(B, Cqd, G, tau_u)`` for either PCS dimension."""
+    """Return batched ``(B, Cv, G, tau_u)`` for either PCS dimension."""
 
     batch_size = q.shape[0]
     num_segments = dynamics.num_segments
@@ -61,10 +61,10 @@ def execute_dynamics_and_threadlike_actuation_force(
         output_dims["actuation_force"] = actuation_shapes.force_output()
     routing = actuation.routing
     q_internal = q[:, 3 if dynamics.is_planar else 7 :] if floating else q
-    qd_internal = qd[:, 3 if dynamics.is_planar else 6 :] if floating else qd
+    v_internal = v[:, 3 if dynamics.is_planar else 6 :] if floating else v
     common = (
         q_internal,
-        qd_internal,
+        v_internal,
         controls,
         dynamics.active_strain_indices,
         dynamics.active_strain_scales,
@@ -102,7 +102,7 @@ def execute_dynamics_and_threadlike_actuation_force(
             common[0],
             common[1],
             q[:, : 3 if dynamics.is_planar else 7],
-            qd,
+            v,
             *common[2:],
             dynamics.gravity_world,
             dynamics.block_dim,

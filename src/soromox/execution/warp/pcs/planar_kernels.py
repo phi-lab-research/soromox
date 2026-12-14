@@ -25,7 +25,7 @@ SPATIAL_DIM = 3
 @wp.kernel(enable_backward=False)
 def planar_local_operators_kernel(
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -40,7 +40,7 @@ def planar_local_operators_kernel(
 
     Args:
         q: Batched active generalized coordinates.
-        qd: Batched active generalized velocities.
+        v: Batched active generalized velocities.
         active_indices: Active-coordinate index of each strain component.
         active_scales: Scale applied to each active strain component.
         reference_strain: Segment reference strains.
@@ -73,7 +73,7 @@ def planar_local_operators_kernel(
         if global_index >= 0:
             scale = active_scales[segment, local]
             xi[local] += scale * q[environment, global_index]
-            xid[local] = scale * qd[environment, global_index]
+            xid[local] = scale * v[environment, global_index]
         local += 1
     (
         adjoint_inverse_value,
@@ -108,7 +108,7 @@ def planar_local_operators_kernel(
 
 def launch_planar_local_operators(
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -127,7 +127,7 @@ def launch_planar_local_operators(
 
     Args:
         q: FP64 active coordinates with shape ``(batch_size, num_dofs)``.
-        qd: FP64 active velocities with the same shape as ``q``.
+        v: FP64 active velocities with the same shape as ``q``.
         active_indices: Active-coordinate index of each planar strain row.
         active_scales: Length-normalization scale of each strain row.
         reference_strain: Reference strain with shape ``(num_segments, 3)``.
@@ -149,7 +149,7 @@ def launch_planar_local_operators(
         dim=q.shape[0] * active_indices.shape[0] * operator_points.shape[1],
         inputs=[
             q,
-            qd,
+            v,
             active_indices,
             active_scales,
             reference_strain,
@@ -178,7 +178,7 @@ def planar_persistent_chain_kernel(
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     active_dof_ends: wp.array[wp.int32],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     inertia_upper_rows: wp.array[wp.int32],
     inertia_upper_columns: wp.array[wp.int32],
     weighted_masses: wp.array2d[wp.float64],
@@ -191,7 +191,7 @@ def planar_persistent_chain_kernel(
     derivative_second: wp.array2d[wp.float64],
     gravity_second: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
-    coriolis_qd: wp.array2d[wp.float64],
+    coriolis_v: wp.array2d[wp.float64],
     gravity_force: wp.array2d[wp.float64],
 ):
     """Traverse one planar PCS chain per persistent cooperative block.
@@ -204,7 +204,7 @@ def planar_persistent_chain_kernel(
         active_indices: Active-coordinate index of each strain component.
         active_scales: Scale applied to each active strain component.
         active_dof_ends: Cumulative active coordinate count by segment.
-        qd: Batched generalized velocities.
+        v: Batched generalized velocities.
         inertia_upper_rows: Packed upper-inertia row indices.
         inertia_upper_columns: Packed upper-inertia column indices.
         weighted_masses: Quadrature-weighted diagonal planar inertias.
@@ -217,18 +217,18 @@ def planar_persistent_chain_kernel(
         derivative_second: Second derivative-action workspace.
         gravity_second: Second local-gravity workspace.
         inertia: Batched inertia output.
-        coriolis_qd: Batched convective-force output.
+        coriolis_v: Batched convective-force output.
         gravity_force: Batched generalized-gravity output.
 
     Returns:
         None. Workspaces and outputs are updated in place.
     """
     environment, lane = wp.tid()
-    num_dofs = qd.shape[1]
+    num_dofs = v.shape[1]
     num_segments = active_indices.shape[0]
     num_quadrature = weighted_masses.shape[0] // num_segments
     points_per_segment = adjoint_inverse.shape[0] // (
-        qd.shape[0] * num_segments * SPATIAL_DIM
+        v.shape[0] * num_segments * SPATIAL_DIM
     )
     lane_stride = block_dim
     state_base_row = environment * SPATIAL_DIM
@@ -265,7 +265,7 @@ def planar_persistent_chain_kernel(
         entry += lane_stride
     column = lane
     while column < num_dofs:
-        coriolis_qd[environment, column] = wp.float64(0.0)
+        coriolis_v[environment, column] = wp.float64(0.0)
         gravity_force[environment, column] = wp.float64(0.0)
         column += lane_stride
     wp.tile_scatter_masked(barrier, 0, int(0), lane == 0)
@@ -288,7 +288,7 @@ def planar_persistent_chain_kernel(
                         row,
                         column,
                     )
-                    * qd[environment, column]
+                    * v[environment, column]
                 )
                 column += 1
         wp.tile_scatter_masked(
@@ -534,7 +534,7 @@ def planar_persistent_chain_kernel(
                         state_base_row,
                     )
                     spatial += 1
-                coriolis_qd[environment, column] += coriolis_value
+                coriolis_v[environment, column] += coriolis_value
                 gravity_force[environment, column] += gravity_value
                 column += lane_stride
             wp.tile_scatter_masked(barrier, 0, int(0), lane == 0)
@@ -689,7 +689,7 @@ def launch_planar_persistent_chain(
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     active_dof_ends: wp.array[wp.int32],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     inertia_upper_rows: wp.array[wp.int32],
     inertia_upper_columns: wp.array[wp.int32],
     weighted_masses: wp.array2d[wp.float64],
@@ -702,7 +702,7 @@ def launch_planar_persistent_chain(
     derivative_second: wp.array2d[wp.float64],
     gravity_second: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
-    coriolis_qd: wp.array2d[wp.float64],
+    coriolis_v: wp.array2d[wp.float64],
     gravity_force: wp.array2d[wp.float64],
 ):
     """Launch one persistent PlanarPCS chain block per environment.
@@ -716,7 +716,7 @@ def launch_planar_persistent_chain(
         active_indices: Active-coordinate index of each planar strain row.
         active_scales: Length-normalization scale of each strain row.
         active_dof_ends: Cumulative active coordinate count after each segment.
-        qd: FP64 active velocities with shape ``(batch_size, num_dofs)``.
+        v: FP64 active velocities with shape ``(batch_size, num_dofs)``.
         inertia_upper_rows: Packed upper-inertia row indices.
         inertia_upper_columns: Packed upper-inertia column indices.
         weighted_masses: Quadrature-weighted planar mass diagonals.
@@ -729,7 +729,7 @@ def launch_planar_persistent_chain(
         derivative_second: Second ping-pong derivative buffer.
         gravity_second: Second ping-pong local-gravity buffer.
         inertia: Preallocated batched inertia output.
-        coriolis_qd: Preallocated batched convective-force output.
+        coriolis_v: Preallocated batched convective-force output.
         gravity_force: Preallocated batched generalized-gravity output.
 
     Returns:
@@ -738,7 +738,7 @@ def launch_planar_persistent_chain(
 
     wp.launch_tiled(
         planar_persistent_chain_kernel,
-        dim=qd.shape[0],
+        dim=v.shape[0],
         inputs=[
             adjoint_inverse,
             transported_tangent,
@@ -747,7 +747,7 @@ def launch_planar_persistent_chain(
             active_indices,
             active_scales,
             active_dof_ends,
-            qd,
+            v,
             inertia_upper_rows,
             inertia_upper_columns,
             weighted_masses,
@@ -762,7 +762,7 @@ def launch_planar_persistent_chain(
             derivative_second,
             gravity_second,
             inertia,
-            coriolis_qd,
+            coriolis_v,
             gravity_force,
         ],
         block_dim=block_dim,

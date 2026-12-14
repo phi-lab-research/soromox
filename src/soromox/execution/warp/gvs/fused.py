@@ -15,7 +15,7 @@ wp.set_module_options({"enable_backward": False})
 
 def launch_homogeneous_gvs_dynamics_and_threadlike_actuation_force(
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     controls: wp.array2d[wp.float64],
     link_global_to_local: wp.array2d[wp.int32],
     active_dofs: wp.array[wp.int32],
@@ -24,7 +24,7 @@ def launch_homogeneous_gvs_dynamics_and_threadlike_actuation_force(
     joint_adjoint: wp.array2d[wp.float64],
     joint_adjoint_dot: wp.array2d[wp.float64],
     joint_tangent: wp.array2d[wp.float64],
-    joint_tangent_dot_qd: wp.array2d[wp.float64],
+    joint_tangent_dot_v: wp.array2d[wp.float64],
     joint_velocity: wp.array2d[wp.float64],
     cell_adjoint: wp.array2d[wp.float64],
     cell_tangent_local: wp.array2d[wp.float64],
@@ -49,7 +49,7 @@ def launch_homogeneous_gvs_dynamics_and_threadlike_actuation_force(
     velocity_wrenches: wp.array2d[wp.float64],
     gravity_wrenches: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
-    coriolis_qd: wp.array2d[wp.float64],
+    coriolis_v: wp.array2d[wp.float64],
     gravity_force: wp.array2d[wp.float64],
     strain_workspace: wp.array4d[wp.float64],
     actuation_force: wp.array2d[wp.float64],
@@ -61,12 +61,12 @@ def launch_homogeneous_gvs_dynamics_and_threadlike_actuation_force(
 
     Args:
         q: Internal configurations, shape ``(E, D_internal)``.
-        qd: Generalized velocities, shape ``(E, D)``; floating worlds include six base
+        v: Generalized velocities, shape ``(E, D)``; floating worlds include six base
             entries.
         controls: Batched direct-effort controls ``(E, A)``.
         link_global_to_local: Per-segment map from active internal to local link
             coordinates.
-        active_dofs: Cumulative internal qd count after each segment.
+        active_dofs: Cumulative internal v count after each segment.
         weighted_masses: Weighted spatial inertias, with 6 diagonal or 36 row-major
             entries per item.
         gravity_base: Six-component gravity expressed in the fixed base frame, or world
@@ -74,7 +74,7 @@ def launch_homogeneous_gvs_dynamics_and_threadlike_actuation_force(
         joint_adjoint: Stacked joint inverse adjoints, six rows per joint and world.
         joint_adjoint_dot: Time derivatives of the stacked joint inverse adjoints.
         joint_tangent: Joint tangent columns in active internal coordinates.
-        joint_tangent_dot_qd: Joint tangent-derivative actions, six rows per joint.
+        joint_tangent_dot_v: Joint tangent-derivative actions, six rows per joint.
         joint_velocity: Joint relative spatial velocities, six rows per joint.
         cell_adjoint: Stacked cell inverse adjoints, six rows per cell and world.
         cell_tangent_local: Cell tangent columns in padded local coordinates.
@@ -100,7 +100,7 @@ def launch_homogeneous_gvs_dynamics_and_threadlike_actuation_force(
         gravity_wrenches: Node gravity-wrench history.
         inertia: Writable mass matrices, shape ``(worlds, num_velocities,
             num_velocities)``.
-        coriolis_qd: Writable convective forces, shape ``(worlds, num_velocities)``.
+        coriolis_v: Writable convective forces, shape ``(worlds, num_velocities)``.
         gravity_force: Writable gravity forces, shape ``(worlds, num_velocities)``.
         strain_workspace: Caller-owned workspace ``(E, S, Q, 6)``.
         actuation_force: Writable generalized actuator efforts, shape ``(E, D)``.
@@ -110,7 +110,7 @@ def launch_homogeneous_gvs_dynamics_and_threadlike_actuation_force(
     """
 
     launch_homogeneous_persistent_chain(
-        qd,
+        v,
         link_global_to_local,
         active_dofs,
         weighted_masses,
@@ -118,7 +118,7 @@ def launch_homogeneous_gvs_dynamics_and_threadlike_actuation_force(
         joint_adjoint,
         joint_adjoint_dot,
         joint_tangent,
-        joint_tangent_dot_qd,
+        joint_tangent_dot_v,
         joint_velocity,
         cell_adjoint,
         cell_tangent_local,
@@ -132,7 +132,7 @@ def launch_homogeneous_gvs_dynamics_and_threadlike_actuation_force(
         velocity_wrenches,
         gravity_wrenches,
         inertia,
-        coriolis_qd,
+        coriolis_v,
         gravity_force,
     )
     launch_homogeneous_gvs_threadlike_actuation_force(

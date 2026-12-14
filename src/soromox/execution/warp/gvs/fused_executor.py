@@ -37,7 +37,7 @@ def execute_dynamics_and_threadlike_actuation_force(
     dynamics: GVSOperands | GVSFloatingOperands,
     actuation: GVSThreadlikeOperands,
     q: Array,
-    qd: Array,
+    v: Array,
     controls: Array,
 ) -> DynamicsActuationTerms:
     """Assemble batched dynamics and threadlike actuator efforts.
@@ -46,7 +46,7 @@ def execute_dynamics_and_threadlike_actuation_force(
         dynamics: Fixed- or floating-base GVS dynamics operands.
         actuation: Threadlike routing and quadrature operands.
         q: Batched configurations, shape ``(E, num_coordinates)``.
-        qd: Batched generalized velocities, shape ``(E, num_velocities)``.
+        v: Batched generalized velocities, shape ``(E, num_velocities)``.
         controls: Actuator inputs, shape ``(E, num_actuators)``.
 
     Returns:
@@ -55,16 +55,16 @@ def execute_dynamics_and_threadlike_actuation_force(
 
     floating = isinstance(dynamics, GVSFloatingOperands)
     q_internal = q[:, 7:] if floating else q
-    qd_internal = qd[:, 6:] if floating else qd
+    v_internal = v[:, 6:] if floating else v
     if dynamics.strain_parameterization is not None:
-        inertia, coriolis, gravity = execute_dynamics_terms(dynamics, q, qd)
+        inertia, coriolis, gravity = execute_dynamics_terms(dynamics, q, v)
         force = execute_actuation_force(actuation, q_internal, controls)
         if floating:
             force = jnp.pad(force, ((0, 0), (6, 0)))
         return inertia, coriolis, gravity, force
     joint = _evaluate_joint_terms(
         q_internal,
-        qd_internal,
+        v_internal,
         dynamics.joint_basis,
         dynamics.joint_reference,
         dynamics.joint_local_to_global,
@@ -72,8 +72,8 @@ def execute_dynamics_and_threadlike_actuation_force(
         cooperative=dynamics.block_dim > 1,
     )
     q_link = _gather_local(q_internal, dynamics.link_local_to_global)
-    qd_link = _gather_local(qd_internal, dynamics.link_local_to_global)
-    cell = _cell_terms(dynamics, q_link, qd_link)
+    v_link = _gather_local(v_internal, dynamics.link_local_to_global)
+    cell = _cell_terms(dynamics, q_link, v_link)
 
     batch_size = q.shape[0]
     num_segments = dynamics.num_segments
@@ -103,7 +103,7 @@ def execute_dynamics_and_threadlike_actuation_force(
     routing = actuation.routing
     common = (
         q_internal,
-        qd,
+        v,
         controls,
         dynamics.link_global_to_local,
         dynamics.active_dofs_per_segment,

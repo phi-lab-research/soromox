@@ -318,5 +318,5 @@ def test_short_zero_and_bounded_input_rollouts_are_finite(
     )
     assert trajectory.y.shape == (2, 2 * robot.num_internal_dofs)
     assert jnp.all(jnp.isfinite(trajectory.y))
-    q_ts, qd_ts = split_state(trajectory.y, robot.num_internal_dofs)
-    assert q_ts.shape == qd_ts.shape == (2, robot.num_internal_dofs)
+    q_ts, v_ts = split_state(trajectory.y, robot.num_internal_dofs)
+    assert q_ts.shape == v_ts.shape == (2, robot.num_internal_dofs)

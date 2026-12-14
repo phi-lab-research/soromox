@@ -33,7 +33,7 @@ wp.set_module_options({"enable_backward": False})
 
 
 def validate_history_shapes(
-    joint_adjoint, cell_adjoint, qd, mass_wrenches, velocity_wrenches, gravity_wrenches
+    joint_adjoint, cell_adjoint, v, mass_wrenches, velocity_wrenches, gravity_wrenches
 ):
     """Check native workspace shapes before a dynamics launch.
 
@@ -43,7 +43,7 @@ def validate_history_shapes(
     Args:
         joint_adjoint: Stacked joint adjoints for all worlds.
         cell_adjoint: Stacked cell adjoints for all worlds.
-        qd: Generalized velocities, shape ``(worlds, num_velocities)``.
+        v: Generalized velocities, shape ``(worlds, num_velocities)``.
         mass_wrenches: Node mass-wrench columns.
         velocity_wrenches: Node convective-wrench history.
         gravity_wrenches: Node gravity-wrench history.
@@ -54,8 +54,8 @@ def validate_history_shapes(
     Raises:
         ValueError: If a history has an incorrect shape.
     """
-    rows = joint_adjoint.shape[0] + cell_adjoint.shape[0] + qd.shape[0] * 6
-    expected = ((rows, qd.shape[1]), *((rows, 1),) * 2)
+    rows = joint_adjoint.shape[0] + cell_adjoint.shape[0] + v.shape[0] * 6
+    expected = ((rows, v.shape[1]), *((rows, 1),) * 2)
     history = (mass_wrenches, velocity_wrenches, gravity_wrenches)
     if tuple(array.shape for array in history) != expected:
         raise ValueError(
@@ -97,7 +97,7 @@ def make_chain_sweep(
         lane: int,
         floating_root: bool,
         base_pose: wp.array2d[wp.float64],
-        qd: wp.array2d[wp.float64],
+        v: wp.array2d[wp.float64],
         global_to_local: wp.array2d[wp.int32],
         active_dofs: wp.array[wp.int32],
         weighted_masses: wp.array2d[wp.float64],
@@ -105,7 +105,7 @@ def make_chain_sweep(
         joint_adjoint: wp.array2d[wp.float64],
         joint_adjoint_dot: wp.array2d[wp.float64],
         joint_tangent: wp.array2d[wp.float64],
-        joint_tangent_dot_qd: wp.array2d[wp.float64],
+        joint_tangent_dot_v: wp.array2d[wp.float64],
         joint_velocity: wp.array2d[wp.float64],
         cell_adjoint: wp.array2d[wp.float64],
         cell_tangent_local: wp.array2d[wp.float64],
@@ -118,7 +118,7 @@ def make_chain_sweep(
         velocity_wrenches: wp.array2d[wp.float64],
         gravity_wrenches: wp.array2d[wp.float64],
         inertia: wp.array3d[wp.float64],
-        coriolis_qd: wp.array2d[wp.float64],
+        coriolis_v: wp.array2d[wp.float64],
         gravity_force: wp.array2d[wp.float64],
     ):
         """Propagate one lane of mass and force columns through a serial chain.
@@ -128,7 +128,7 @@ def make_chain_sweep(
             lane: Cooperative lane index assigned to this sweep.
             floating_root: Runtime root kind, used when static_floating is None.
             base_pose: Root poses in ``[qx, qy, qz, qw, x, y, z]`` order.
-            qd: Generalized velocities, shape ``(worlds, num_velocities)``.
+            v: Generalized velocities, shape ``(worlds, num_velocities)``.
             global_to_local: Active-to-local link-coordinate map; negative entries identify
                 joints.
             active_dofs: Cumulative internal velocity count after each segment.
@@ -139,7 +139,7 @@ def make_chain_sweep(
             joint_adjoint: Stacked joint inverse adjoints, six rows per joint and world.
             joint_adjoint_dot: Time derivatives of the stacked joint inverse adjoints.
             joint_tangent: Joint tangent columns in active internal coordinates.
-            joint_tangent_dot_qd: Joint tangent-derivative actions, six rows per joint.
+            joint_tangent_dot_v: Joint tangent-derivative actions, six rows per joint.
             joint_velocity: Joint relative spatial velocities, six rows per joint.
             cell_adjoint: Stacked cell inverse adjoints, six rows per cell and world.
             cell_tangent_local: Cell tangent columns in padded local coordinates.
@@ -154,7 +154,7 @@ def make_chain_sweep(
             gravity_wrenches: Node gravity-wrench history.
             inertia: Writable mass matrices, shape ``(worlds, num_velocities,
                 num_velocities)``.
-            coriolis_qd: Writable convective forces, shape ``(worlds, num_velocities)``.
+            coriolis_v: Writable convective forces, shape ``(worlds, num_velocities)``.
             gravity_force: Writable gravity forces, shape ``(worlds, num_velocities)``.
 
         Returns:
@@ -165,7 +165,7 @@ def make_chain_sweep(
         floating = floating_root
         if wp.static(static_floating is not None):
             floating = wp.static(static_floating)
-        n = qd.shape[1]
+        n = v.shape[1]
         cells = num_cells_array[0]
         segments = active_dofs.shape[0]
         nodes = segments * (cells + 1)
@@ -188,8 +188,8 @@ def make_chain_sweep(
         if wp.static(homogeneous):
             # Small batches can use spare lanes to isolate the force branches.
             # Packed descriptors expose only one world's array size, so they
-            # must not infer the launch's batch size from qd.shape[0].
-            if stride >= n + 32 and qd.shape[0] <= 64:
+            # must not infer the launch's batch size from v.shape[0].
+            if stride >= n + 32 and v.shape[0] <= 64:
                 padding = 30
                 end_slot += padding
         while slot < end_slot:
@@ -211,7 +211,7 @@ def make_chain_sweep(
                         if row <= column:
                             inertia[environment, row, column] = wp.float64(0.0)
                     elif column == n:
-                        coriolis_qd[environment, row] = wp.float64(0.0)
+                        coriolis_v[environment, row] = wp.float64(0.0)
                     else:
                         gravity_force[environment, row] = wp.float64(0.0)
             if floating:
@@ -221,7 +221,7 @@ def make_chain_sweep(
                     )
                 elif column == n:
                     velocity, motion = _root_motion(
-                        _root_rotation(base_pose, environment), qd, environment
+                        _root_rotation(base_pose, environment), v, environment
                     )
                 elif column == n + 1:
                     motion = _root_gravity(
@@ -285,7 +285,7 @@ def make_chain_sweep(
                                 velocity,
                                 motion,
                                 _column_vector(joint_velocity, joint_row, 0),
-                                _column_vector(joint_tangent_dot_qd, joint_row, 0),
+                                _column_vector(joint_tangent_dot_v, joint_row, 0),
                             )
                         else:
                             velocity, motion = transport_cell_motion(
@@ -381,7 +381,7 @@ def make_chain_sweep(
                             if column < n:
                                 inertia[environment, offset + internal, column] += value
                             elif column == n:
-                                coriolis_qd[environment, offset + internal] += value
+                                coriolis_v[environment, offset + internal] += value
                             else:
                                 gravity_force[environment, offset + internal] += value
                             internal += 1
@@ -411,7 +411,7 @@ def make_chain_sweep(
                         if column < n:
                             inertia[environment, row, column] = value
                         elif column == n:
-                            coriolis_qd[environment, row] = value
+                            coriolis_v[environment, row] = value
                         else:
                             gravity_force[environment, row] = value
                 if column < n:
@@ -565,7 +565,7 @@ def make_projection_at(data_type, floating: bool) -> wp.Function:
             data.inertia[environment, row, column] = value
             data.inertia[environment, column, row] = value
         elif column == n:
-            data.coriolis_qd[environment, row] = value
+            data.coriolis_v[environment, row] = value
         else:
             data.gravity_force[environment, row] = value
 

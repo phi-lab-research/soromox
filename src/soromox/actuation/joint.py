@@ -255,11 +255,11 @@ class AffineGeneralizedCoordinateActuator(Actuator):
     ``q_ref``, and coordinate offset ``y_a0``, its work-conjugate actuator
     coordinates and velocities are
 
-    ``y_a = R @ (q - q_ref) + y_a0`` and ``yd_a = R @ qd``.
+    ``y_a = R @ (q - q_ref) + y_a0`` and ``yd_a = R @ v``.
 
     A user control is interpreted directly as the signed effort conjugate to
     ``y_a``. The generalized force is therefore ``tau = R.T @ control`` and
-    satisfies the power identity ``qd.T @ tau = yd_a.T @ control``. This makes
+    satisfies the power identity ``v.T @ tau = yd_a.T @ control``. This makes
     the class suitable for direct joint torques, prismatic forces, selected
     generalized-coordinate efforts, or fixed linear combinations of them. It
     imposes no tendon-specific positivity, serial-routing, or host restrictions.
@@ -678,8 +678,8 @@ class ArticulatedTendonImpedance(PassiveElement):
     def coordinates(self, robot, q: Array) -> Array:
         return self.transmission.coordinates(robot, q)
 
-    def velocities(self, robot, q: Array, qd: Array) -> Array:
-        return self.transmission.velocities(robot, q, qd)
+    def velocities(self, robot, q: Array, v: Array) -> Array:
+        return self.transmission.velocities(robot, q, v)
 
     def elastic_force(self, robot, q: Array) -> Array:
         """Return generalized elastic force from the routed joint tendons."""

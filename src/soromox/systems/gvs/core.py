@@ -1787,7 +1787,7 @@ class GVS(SoftRobot):
         ``+ c * (ad(xi_Z1) @ B_Z2 - ad(xi_Z2) @ B_Z1)``
 
         The returned ``B_Magnus`` maps padded link coordinate rates to the
-        Magnus increment rate: ``Magnusd = B_Magnus @ qd_i``.
+        Magnus increment rate: ``Magnusd = B_Magnus @ v_i``.
 
         Args:
             length: Physical length of the current link. Shape ``()``.
@@ -1885,7 +1885,7 @@ class GVS(SoftRobot):
         length: Array,
         H: Array,
         q_i: Array,
-        qd_i: Array,
+        v_i: Array,
         B_Z1: Array,
         B_Z2: Array,
         xi_ref_Z1: Array,
@@ -1899,7 +1899,7 @@ class GVS(SoftRobot):
         ``_magnus_jacobian_step_terms`` and additionally computes the tangent-map
         derivative and the time derivative of the Magnus basis Jacobian.
 
-        With ``xid_Zk = B_Zk @ qd_i`` and
+        With ``xid_Zk = B_Zk @ v_i`` and
         ``c = sqrt(3) * length**2 * H**2 / 12``, the basis-Jacobian time derivative is:
 
         ``B_Magnus_dot = c * (ad(xid_Z1) @ B_Z2 - ad(xid_Z2) @ B_Z1)``
@@ -1921,7 +1921,7 @@ class GVS(SoftRobot):
                 cell width. Shape ``()``.
             q_i: Padded generalized coordinates for the current link strain
                 basis, shape ``(self.max_dof,)``.
-            qd_i: Padded generalized velocities for the current link strain
+            v_i: Padded generalized velocities for the current link strain
                 basis, shape ``(self.max_dof,)``.
             B_Z1: Link strain basis at the first Magnus quadrature point, shape
                 ``(6, self.max_dof)``.
@@ -1942,8 +1942,8 @@ class GVS(SoftRobot):
         B_Z1, B_Z2 = self._scaled_link_basis_pair(length, B_Z1, B_Z2)
         xi_Z1 = B_Z1 @ q_i + xi_ref_Z1
         xi_Z2 = B_Z2 @ q_i + xi_ref_Z2
-        xid_Z1 = B_Z1 @ qd_i
-        xid_Z2 = B_Z2 @ qd_i
+        xid_Z1 = B_Z1 @ v_i
+        xid_Z2 = B_Z2 @ v_i
 
         Magnus, B_Magnus, comm_coeff = self._magnus_and_basis_from_strains(
             length, H, xi_Z1, xi_Z2, B_Z1, B_Z2
@@ -1951,7 +1951,7 @@ class GVS(SoftRobot):
         B_Magnus_dot = comm_coeff * (
             se3.small_adjoint(xid_Z1) @ B_Z2 - se3.small_adjoint(xid_Z2) @ B_Z1
         )
-        Magnusd = B_Magnus @ qd_i
+        Magnusd = B_Magnus @ v_i
 
         g_step, T_step, Td_step = (
             se3._exp_with_left_jacobian_and_directional_derivative(
@@ -2069,7 +2069,7 @@ class GVS(SoftRobot):
         return g_joint, se3.adjoint_inverse(g_joint), T_joint @ B_joint
 
     def _joint_jacobian_time_derivative_step_terms(
-        self, B_joint: Array, xi_ref_joint: Array, q_joint: Array, qd_joint: Array
+        self, B_joint: Array, xi_ref_joint: Array, q_joint: Array, v_joint: Array
     ) -> tuple[Array, Array, Array, Array, Array, Array]:
         """
         Compute joint-local terms for coupled ``J`` and ``Jdot`` propagation.
@@ -2088,7 +2088,7 @@ class GVS(SoftRobot):
             xi_ref_joint: Reference joint strain, shape ``(6,)``.
             q_joint: Padded generalized joint coordinates for the segment,
                 shape ``(self.max_dof,)``.
-            qd_joint: Padded generalized joint velocities for the segment,
+            v_joint: Padded generalized joint velocities for the segment,
                 shape ``(self.max_dof,)``.
 
         Returns:
@@ -2097,17 +2097,17 @@ class GVS(SoftRobot):
             ``Ad_joint_inv`` and ``Ad_joint_inv_dot`` have shape ``(6, 6)``;
             ``T_joint_B`` and ``Td_joint_B`` have shape
             ``(6, self.max_dof)``; ``joint_velocity`` is
-            ``T_joint_B @ qd_joint`` with shape ``(6,)``.
+            ``T_joint_B @ v_joint`` with shape ``(6,)``.
         """
         xi_joint = B_joint @ q_joint + xi_ref_joint
-        xid_joint = B_joint @ qd_joint
+        xid_joint = B_joint @ v_joint
         g_joint, T_joint, Td_joint = (
             se3._exp_with_left_jacobian_and_directional_derivative(
                 xi_joint, xid_joint, self.global_eps, self.tangent_eps
             )
         )
         T_joint_B = T_joint @ B_joint
-        joint_velocity = T_joint_B @ qd_joint
+        joint_velocity = T_joint_B @ v_joint
         Ad_joint_inv = se3.adjoint_inverse(g_joint)
         eta_joint_step = Ad_joint_inv @ joint_velocity
         Ad_joint_inv_dot = -se3.small_adjoint(eta_joint_step) @ Ad_joint_inv
@@ -2192,13 +2192,13 @@ class GVS(SoftRobot):
         return self._rotation_adjoint_from_pose(g) @ J_body
 
     def _body_jacobian_time_derivative_to_inertial(
-        self, g: Array, J_body: Array, Jd_body: Array, qd: Array
+        self, g: Array, J_body: Array, Jd_body: Array, v: Array
     ) -> tuple[Array, Array]:
         """
         Rotate body-frame ``J`` and ``Jdot`` into the inertial frame.
 
         The derivative includes the time derivative of the rotation-only
-        adjoint, computed from the angular part of ``J_body @ qd``.
+        adjoint, computed from the angular part of ``J_body @ v``.
 
         Args:
             g: Homogeneous SE(3) pose at the Jacobian evaluation point, shape
@@ -2206,7 +2206,7 @@ class GVS(SoftRobot):
             J_body: Body-frame Jacobian, shape ``(6, self.num_internal_dofs)``.
             Jd_body: Body-frame Jacobian time derivative, shape
                 ``(6, self.num_internal_dofs)``.
-            qd: Active generalized velocities, shape
+            v: Active generalized velocities, shape
                 ``(self.num_internal_dofs,)``.
 
         Returns:
@@ -2214,7 +2214,7 @@ class GVS(SoftRobot):
             ``(6, self.num_internal_dofs)``.
         """
         Ad_g = self._rotation_adjoint_from_pose(g)
-        eta_body = J_body @ qd
+        eta_body = J_body @ v
         eta_rot = jnp.concatenate([eta_body[:3], jnp.zeros(3, dtype=eta_body.dtype)])
         Ad_g_dot = Ad_g @ se3.small_adjoint(eta_rot)
         return Ad_g @ J_body, Ad_g @ Jd_body + Ad_g_dot @ J_body
@@ -2259,7 +2259,7 @@ class GVS(SoftRobot):
         return weight * (J.T @ M @ J)
 
     def _coriolis_matrix_integrand(
-        self, weight: Array, J: Array, Jd: Array, M: Array, qd: Array
+        self, weight: Array, J: Array, Jd: Array, M: Array, v: Array
     ) -> Array:
         """
         Compute one quadrature contribution to the Coriolis matrix.
@@ -2272,43 +2272,43 @@ class GVS(SoftRobot):
                 ``(6, self.num_internal_dofs)``.
             M: Local spatial mass matrix at the quadrature node, shape
                 ``(6, 6)``.
-            qd: Active generalized velocities, shape
+            v: Active generalized velocities, shape
                 ``(self.num_internal_dofs,)``.
 
         Returns:
             C_ij: Coriolis matrix contribution, shape
             ``(self.num_internal_dofs, self.num_internal_dofs)``.
         """
-        eta = J @ qd
+        eta = J @ v
         return weight * (J.T @ (M @ Jd + se3.coadjoint(eta) @ M @ J))
 
     def _coriolis_force_integrand(
-        self, weight: Array, J: Array, Jd_qd: Array, M: Array, qd: Array
+        self, weight: Array, J: Array, Jdot_v: Array, M: Array, v: Array
     ) -> Array:
         """
         Compute one quadrature contribution to the convective force vector.
 
-        This is the direct ``C(q, qd) @ qd`` integrand used by the optimized
+        This is the direct ``C(q, v) @ v`` integrand used by the optimized
         forward-dynamics path. It avoids materializing the full Coriolis matrix
-        when only its product with ``qd`` is required.
+        when only its product with ``v`` is required.
 
         Args:
             weight: Length-scaled quadrature weight, shape ``()``.
             J: Body-frame Jacobian at the quadrature node, shape
                 ``(6, self.num_internal_dofs)``.
-            Jd_qd: Contracted body-frame Jacobian time derivative at the
+            Jdot_v: Contracted body-frame Jacobian time derivative at the
                 quadrature node, shape ``(6,)``.
             M: Local spatial mass matrix at the quadrature node, shape
                 ``(6, 6)``.
-            qd: Active generalized velocities, shape
+            v: Active generalized velocities, shape
                 ``(self.num_internal_dofs,)``.
 
         Returns:
-            Cqd_ij: Convective force contribution, shape
+            Cv_ij: Convective force contribution, shape
             ``(self.num_internal_dofs,)``.
         """
-        eta = J @ qd
-        return weight * (J.T @ (M @ Jd_qd + se3.coadjoint(eta) @ M @ eta))
+        eta = J @ v
+        return weight * (J.T @ (M @ Jdot_v + se3.coadjoint(eta) @ M @ eta))
 
     # =========================================================================
     @eqx.filter_jit
@@ -3750,14 +3750,14 @@ class GVS(SoftRobot):
 
     @eqx.filter_jit
     def jacobian_and_time_derivative_bodyframe_abscissa_batched(
-        self, q: Array, qd: Array, s_ps: Array
+        self, q: Array, v: Array, s_ps: Array
     ) -> tuple[Array, Array]:
         """
         Compute body-frame Jacobians and time derivatives at multiple arclength locations.
 
         Args:
             q (Array): generalized coordinates of shape (num_active_strains,).
-            qd (Array): generalized velocities of shape (num_active_strains,).
+            v (Array): generalized velocities of shape (num_active_strains,).
             s_ps (Array): points along the backbone in [0, L], shape (N,).
 
         Returns:
@@ -3766,12 +3766,12 @@ class GVS(SoftRobot):
         """
         if not self._uses_fixed_strain_basis:
             return vmap(
-                lambda s: general_kinematics.jacobian_rate(self, q, qd, s, body=True)
+                lambda s: general_kinematics.jacobian_rate(self, q, v, s, body=True)
             )(s_ps)
         q_gathered = self._min_size_gathered(q)
-        qd_gathered = self._min_size_gathered(qd)
+        v_gathered = self._min_size_gathered(v)
         J_gauss_full = self._jacobian_gauss(q_gathered)
-        Jd_gauss_full = self._jacobian_time_derivative_gauss(q_gathered, qd_gathered)
+        Jd_gauss_full = self._jacobian_time_derivative_gauss(q_gathered, v_gathered)
 
         s_flat = jnp.asarray(s_ps).reshape(-1)
 
@@ -3790,7 +3790,7 @@ class GVS(SoftRobot):
             J_nodes = J_gauss_full[i]
             Jd_nodes = Jd_gauss_full[i]
             q_link = q_gathered[i, 1]
-            qd_link = qd_gathered[i, 1]
+            v_link = v_gathered[i, 1]
             xi_ref_Z1_i = self.xi_ref_Z1[i]
             xi_ref_Z2_i = self.xi_ref_Z2[i]
 
@@ -3828,7 +3828,7 @@ class GVS(SoftRobot):
                     length_i,
                     Hp,
                     q_link,
-                    qd_link,
+                    v_link,
                     Bp[0],
                     Bp[1],
                     xi_ref_Z1_i[cell_idx],
@@ -3842,7 +3842,7 @@ class GVS(SoftRobot):
                     .set(Td_step @ B_Magnus + T_step @ B_Magnus_dot)
                 )
 
-                eta_step = Ad_step_inv @ (T_step @ B_Magnus @ qd_link)
+                eta_step = Ad_step_inv @ (T_step @ B_Magnus @ v_link)
                 Ad_step_inv_dot = -se3.small_adjoint(eta_step) @ Ad_step_inv
 
                 J_blocks = jnp.einsum(
@@ -4198,7 +4198,7 @@ class GVS(SoftRobot):
 
     @eqx.filter_jit
     def _jacobian_time_derivative_gauss(
-        self, q_gathered: Array, qd_gathered: Array
+        self, q_gathered: Array, v_gathered: Array
     ) -> Array:
         """
         Compute the Jacobian time derivative matrices at all significant points of the robot.
@@ -4207,7 +4207,7 @@ class GVS(SoftRobot):
             q_gathered (Array): shape (num_segments, 2, max_dof) JAX array
                 Joint coordinates.
 
-            qd_gathered (Array): shape (num_segments, 2, max_dof) JAX array
+            v_gathered (Array): shape (num_segments, 2, max_dof) JAX array
                 Joint velocities.
 
         Returns:
@@ -4225,7 +4225,7 @@ class GVS(SoftRobot):
             B_joint_i = self.B_joint[i_segment]
             xi_ref_joint_i = self.xi_ref_joint[i_segment]
             q_joint_i = q_gathered[i_segment, 0]
-            qd_joint_i = qd_gathered[i_segment, 0]
+            v_joint_i = v_gathered[i_segment, 0]
 
             (
                 g_joint_i,
@@ -4235,7 +4235,7 @@ class GVS(SoftRobot):
                 Td_joint_B_i,
                 joint_velocity_i,
             ) = self._joint_jacobian_time_derivative_step_terms(
-                B_joint_i, xi_ref_joint_i, q_joint_i, qd_joint_i
+                B_joint_i, xi_ref_joint_i, q_joint_i, v_joint_i
             )
 
             T_g_joint_B_joint_i = (
@@ -4272,7 +4272,7 @@ class GVS(SoftRobot):
             B_Z2_i = self.B_Z2[i_segment]
 
             q_i = q_gathered[i_segment, 1]
-            qd_i = qd_gathered[i_segment, 1]
+            v_i = v_gathered[i_segment, 1]
 
             def body_eval_points(
                 carry: tuple[Array, Array, Array, Array], j_eval: Array
@@ -4292,7 +4292,7 @@ class GVS(SoftRobot):
                     length_i,
                     H,
                     q_i,
-                    qd_i,
+                    v_i,
                     B_Z1_i[j_eval],
                     B_Z2_i[j_eval],
                     xi_ref_Z1_i[j_eval],
@@ -4310,8 +4310,8 @@ class GVS(SoftRobot):
                     .set(Td_step @ B_Magnus_j + T_step @ B_Magnus_dot_j)
                 )
 
-                eta_step = Ad_step_inv @ (T_step @ B_Magnus_j @ qd_i)
-                eta_next = Ad_step_inv @ (eta_prev + T_step @ B_Magnus_j @ qd_i)
+                eta_step = Ad_step_inv @ (T_step @ B_Magnus_j @ v_i)
+                eta_next = Ad_step_inv @ (eta_prev + T_step @ B_Magnus_j @ v_i)
                 Ad_step_inv_dot = -se3.small_adjoint(eta_step) @ Ad_step_inv
 
                 g_next = g_prev @ g_step
@@ -4351,13 +4351,13 @@ class GVS(SoftRobot):
 
     @eqx.filter_jit
     def _jacobian_and_time_derivative_bodyframe_terms(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array, Array]:
         """
         Compute pose, body-frame Jacobian, and time derivative at ``s``.
         Args:
             q (Array): generalized coordinates of shape (num_dofs,).
-            qd (Array): generalized velocities of shape (num_dofs,).
+            v (Array): generalized velocities of shape (num_dofs,).
             s (Array): point coordinate along the robot in the interval [0, L].
 
         Returns:
@@ -4365,10 +4365,10 @@ class GVS(SoftRobot):
             Jd_local (Array): Jacobian time derivative of the forward kinematics at point s in the body frame, shape (6, num_active_strains)
         """
         if not self._uses_fixed_strain_basis:
-            jacobian, rate = general_kinematics.jacobian_rate(self, q, qd, s, body=True)
+            jacobian, rate = general_kinematics.jacobian_rate(self, q, v, s, body=True)
             return general_kinematics.pose(self, q, s), jacobian, rate
         q_gathered = self._min_size_gathered(q)
-        qd_gathered = self._min_size_gathered(qd)
+        v_gathered = self._min_size_gathered(v)
 
         # Segment containing s and its local arclength.
         segment_idx, s_local = self.classify_segment(s)
@@ -4395,7 +4395,7 @@ class GVS(SoftRobot):
             B_joint_i = self.B_joint[i_segment]  # (6, max_dof)
             xi_ref_joint_i = self.xi_ref_joint[i_segment]  # (6,)
             q_joint_i = q_gathered[i_segment, 0]  # (max_dof,)
-            qd_joint_i = qd_gathered[i_segment, 0]  # (max_dof,)
+            v_joint_i = v_gathered[i_segment, 0]  # (max_dof,)
 
             (
                 g_joint_i,
@@ -4405,7 +4405,7 @@ class GVS(SoftRobot):
                 Td_joint_B_i,
                 joint_velocity_i,
             ) = self._joint_jacobian_time_derivative_step_terms(
-                B_joint_i, xi_ref_joint_i, q_joint_i, qd_joint_i
+                B_joint_i, xi_ref_joint_i, q_joint_i, v_joint_i
             )
 
             # contribution of this joint to its own block
@@ -4448,7 +4448,7 @@ class GVS(SoftRobot):
             B_Z2_i = self.B_Z2[i_segment]  # (max_num_integration_points-1,6,max_dof)
 
             q_i = q_gathered[i_segment, 1]
-            qd_i = qd_gathered[i_segment, 1]
+            v_i = v_gathered[i_segment, 1]
 
             def full_cell(
                 carry: tuple[Array, Array, Array, Array], j_eval: Array
@@ -4476,7 +4476,7 @@ class GVS(SoftRobot):
                     length_i,
                     H,
                     q_i,
-                    qd_i,
+                    v_i,
                     B_Z1_i[j_eval],
                     B_Z2_i[j_eval],
                     xi_ref_Z1_i[j_eval],
@@ -4497,8 +4497,8 @@ class GVS(SoftRobot):
 
                 g_next = g_prev @ g_step
                 J_next = jnp.einsum("ij,nmjk->nmik", Ad_step_inv, (J_prev + T_block))
-                eta_step = Ad_step_inv @ (T_step @ B_Magnus_j @ qd_i)
-                eta_next = Ad_step_inv @ (eta_prev + T_step @ B_Magnus_j @ qd_i)
+                eta_step = Ad_step_inv @ (T_step @ B_Magnus_j @ v_i)
+                eta_next = Ad_step_inv @ (eta_prev + T_step @ B_Magnus_j @ v_i)
 
                 # compute the bodyframe Jacobian time derivative
                 Ad_step_inv_dot = -se3.small_adjoint(eta_step) @ Ad_step_inv
@@ -4580,7 +4580,7 @@ class GVS(SoftRobot):
                     length_i,
                     Hp,
                     q_i,
-                    qd_i,
+                    v_i,
                     Bp[0],
                     Bp[1],
                     xi_ref_Z1_i[j],
@@ -4600,8 +4600,8 @@ class GVS(SoftRobot):
 
                 g_out = g_in @ g_step
                 J_out = jnp.einsum("ij,nmjk->nmik", Ad_step_inv, (J_in + T_block))
-                eta_step = Ad_step_inv @ (T_step @ B_Magnus_p @ qd_i)
-                eta_out = Ad_step_inv @ (eta_in + T_step @ B_Magnus_p @ qd_i)
+                eta_step = Ad_step_inv @ (T_step @ B_Magnus_p @ v_i)
+                eta_out = Ad_step_inv @ (eta_in + T_step @ B_Magnus_p @ v_i)
 
                 # compute the bodyframe Jacobian time derivative
                 Ad_step_inv_dot = -se3.small_adjoint(eta_step) @ Ad_step_inv
@@ -4656,13 +4656,13 @@ class GVS(SoftRobot):
 
     @eqx.filter_jit
     def jacobian_and_time_derivative_bodyframe(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array]:
         """Compute a body-frame Jacobian and its time derivative.
 
         Args:
             q: Active generalized coordinates with shape ``(num_dofs,)``.
-            qd: Active generalized velocities with shape ``(num_dofs,)``.
+            v: Active generalized velocities with shape ``(num_dofs,)``.
             s: Scalar global backbone coordinate.
 
         Returns:
@@ -4670,20 +4670,20 @@ class GVS(SoftRobot):
             time derivative. Both arrays have shape ``(6, num_dofs)``.
         """
         _, J_local, Jd_local = self._jacobian_and_time_derivative_bodyframe_terms(
-            q, qd, s
+            q, v, s
         )
         return J_local, Jd_local
 
     @eqx.filter_jit
     def jacobian_and_time_derivative_inertialframe(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array]:
         """
         Compute the Jacobian and its time-derivative for the forward kinematics at a point s along the robot in the inertial frame.
 
         Args:
             q (Array): generalized coordinates of shape (num_active_configurations,).
-            qd (Array): time-derivative of the generalized coordinates of shape (num_active_configurations,).
+            v (Array): generalized velocities of shape (num_active_configurations,).
             s (Array): point coordinate along the robot in the interval [0, L].
 
         Returns:
@@ -4691,24 +4691,24 @@ class GVS(SoftRobot):
             Jd_global (Array): Time-derivative of the Jacobian at point s in the inertial frame, shape (6, num_active_configurations)
         """
         if not self._uses_fixed_strain_basis:
-            return general_kinematics.jacobian_rate(self, q, qd, s)
+            return general_kinematics.jacobian_rate(self, q, v, s)
         g_s, J_local, Jd_local = self._jacobian_and_time_derivative_bodyframe_terms(
-            q, qd, s
+            q, v, s
         )
         return self._body_jacobian_time_derivative_to_inertial(
-            g_s, J_local, Jd_local, qd
+            g_s, J_local, Jd_local, v
         )
 
     @eqx.filter_jit
     def jacobian_and_time_derivative_inertialframe_abscissa_batched(
-        self, q: Array, qd: Array, s_ps: Array
+        self, q: Array, v: Array, s_ps: Array
     ) -> tuple[Array, Array]:
         """
         Compute inertial-frame Jacobians and time derivatives at multiple arclengths.
 
         Args:
             q (Array): generalized coordinates of shape (num_active_strains,).
-            qd (Array): generalized velocities of shape (num_active_strains,).
+            v (Array): generalized velocities of shape (num_active_strains,).
             s_ps (Array): points along the backbone in [0, L], shape (N,).
 
         Returns:
@@ -4716,39 +4716,37 @@ class GVS(SoftRobot):
             (N, 6, num_active_strains).
         """
         if not self._uses_fixed_strain_basis:
-            return vmap(lambda s: general_kinematics.jacobian_rate(self, q, qd, s))(
-                s_ps
-            )
+            return vmap(lambda s: general_kinematics.jacobian_rate(self, q, v, s))(s_ps)
         J_body, Jd_body = self.jacobian_and_time_derivative_bodyframe_abscissa_batched(
-            q, qd, s_ps
+            q, v, s_ps
         )
         g_ps = self._forward_kinematics_abscissa_batched(q, s_ps)
 
         return vmap(
             self._body_jacobian_time_derivative_to_inertial, in_axes=(0, 0, 0, None)
-        )(g_ps, J_body, Jd_body, qd)
+        )(g_ps, J_body, Jd_body, v)
 
     @eqx.filter_jit
     def _jacobian_and_time_derivative(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array]:
         """
         Compute the Jacobian and its time derivative at a point s along the robot.
 
         Args:
             q (Array): generalized coordinates of shape (num_dofs,).
-            qd (Array): generalized velocities of shape (num_dofs,).
+            v (Array): generalized velocities of shape (num_dofs,).
             s (Array): point coordinate along the robot in the interval [0, L].
 
         Returns:
             J (Array): Jacobian matrix of shape (6, num_dofs).
             Jd (Array): Time derivative of the Jacobian, shape (6, num_dofs).
         """
-        return self.jacobian_and_time_derivative_inertialframe(q, qd, s)
+        return self.jacobian_and_time_derivative_inertialframe(q, v, s)
 
     @eqx.filter_jit
     def jacobian_and_time_derivative_abscissa_batched(
-        self, q: Array, qd: Array, s_ps: Array
+        self, q: Array, v: Array, s_ps: Array
     ) -> tuple[Array, Array]:
         """
         Compute inertial-frame Jacobians and time derivatives at multiple points.
@@ -4759,7 +4757,7 @@ class GVS(SoftRobot):
         Args:
             q (Array): generalized coordinates of shape
                 ``(num_active_strains,)``.
-            qd (Array): generalized velocities of shape
+            v (Array): generalized velocities of shape
                 ``(num_active_strains,)``.
             s_ps (Array): arclength locations in ``[0, self.segment_lengths]``, shape
                 ``(N,)``.
@@ -4769,14 +4767,14 @@ class GVS(SoftRobot):
             Each array has shape ``(N, 6, num_active_strains)``.
         """
         if self.floating_base:
-            qdot = self.configuration_derivative(q, qd)
+            qdot = self.configuration_derivative(q, v)
             return jax.jvp(
                 lambda q_value: self.jacobian_abscissa_batched(q_value, s_ps),
                 (q,),
                 (qdot,),
             )
         return self.jacobian_and_time_derivative_inertialframe_abscissa_batched(
-            q, qd, s_ps
+            q, v, s_ps
         )
 
     def _active_selector_blocks(self) -> Array:
@@ -4957,7 +4955,7 @@ class GVS(SoftRobot):
         return weights, g_quads, J_quads
 
     @eqx.filter_jit
-    def integration_kinematics(self, q: Array, qd: Array) -> tuple[Array, Array, Array]:
+    def integration_kinematics(self, q: Array, v: Array) -> tuple[Array, Array, Array]:
         """
         Return integration-point kinematics in active generalized coordinates.
 
@@ -4968,7 +4966,7 @@ class GVS(SoftRobot):
 
         Args:
             q: Active generalized coordinates, shape ``(self.num_internal_dofs,)``.
-            qd: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
+            v: Active generalized velocities, shape ``(self.num_internal_dofs,)``.
 
         Returns:
             Tuple ``(g_quads, J_quads, Jd_quads)``. ``g_quads`` contains SE(3)
@@ -4981,14 +4979,14 @@ class GVS(SoftRobot):
             ``Jd_quads`` contains their time derivatives with the same shape as
             ``J_quads``.
         """
-        _, g_quads, J_quads, Jd_quads = self._integration_kinematics(q, qd)
+        _, g_quads, J_quads, Jd_quads = self._integration_kinematics(q, v)
         return g_quads, J_quads, Jd_quads
 
     @eqx.filter_jit
     def _integration_kinematics(
         self,
         q: Array,
-        qd: Array,
+        v: Array,
         convective_only_jd: bool = False,
         *,
         include_tip: bool = False,
@@ -5001,16 +4999,16 @@ class GVS(SoftRobot):
         projects local joint/link contributions into active coordinates as they
         are assembled, and drops zero-weight endpoint outputs. When
         ``convective_only_jd`` is true, it propagates the exact contraction
-        ``Jd @ qd`` directly instead of materializing the full Jacobian time
+        ``Jd @ v`` directly instead of materializing the full Jacobian time
         derivative required by public kinematic methods.
 
         Args:
             include_tip: Whether to retain endpoint samples for attached tip inertias.
             q: Active generalized coordinates, shape
                 ``(self.num_internal_dofs,)``.
-            qd: Active generalized velocities, shape
+            v: Active generalized velocities, shape
                 ``(self.num_internal_dofs,)``.
-            convective_only_jd: If true, return ``Jd @ qd`` directly instead
+            convective_only_jd: If true, return ``Jd @ v`` directly instead
                 of the complete Jacobian time derivative.
 
         Returns:
@@ -5027,7 +5025,7 @@ class GVS(SoftRobot):
             weights, g, jacobian = general_kinematics.quadrature(
                 self, q, include_tip=include_tip
             )
-            qdot = self.configuration_derivative(q, qd)
+            qdot = self.configuration_derivative(q, v)
             rate = jax.jvp(
                 lambda q: general_kinematics.quadrature(
                     self, q, include_tip=include_tip
@@ -5036,23 +5034,23 @@ class GVS(SoftRobot):
                 (qdot,),
             )[1]
             if convective_only_jd:
-                rate = rate @ qd
+                rate = rate @ v
             return weights, g, jacobian, rate
         count = self.max_num_integration_points - (1 if include_tip else 2)
         q_gathered = self._min_size_gathered(q)
-        qd_gathered = self._min_size_gathered(qd)
+        v_gathered = self._min_size_gathered(v)
         selector_blocks = self._active_selector_blocks()
         weights = self._inner_quadrature_weights()
 
         def body_segment_i(
             carry: tuple[Array, Array, Array, Array], i_segment: Array
         ) -> tuple[tuple[Array, Array, Array, Array], tuple[Array, Array, Array]]:
-            g_tip, J_tip, Jd_or_Jd_qd_tip, eta_tip = carry
+            g_tip, J_tip, Jdot_or_Jdot_v_tip, eta_tip = carry
 
             B_joint_i = self.B_joint[i_segment]
             xi_ref_joint_i = self.xi_ref_joint[i_segment]
             q_joint_i = q_gathered[i_segment, 0]
-            qd_joint_i = qd_gathered[i_segment, 0]
+            v_joint_i = v_gathered[i_segment, 0]
             selector_joint_i = selector_blocks[i_segment, 0]
 
             (
@@ -5063,7 +5061,7 @@ class GVS(SoftRobot):
                 Td_joint_B_i,
                 joint_velocity,
             ) = self._joint_jacobian_time_derivative_step_terms(
-                B_joint_i, xi_ref_joint_i, q_joint_i, qd_joint_i
+                B_joint_i, xi_ref_joint_i, q_joint_i, v_joint_i
             )
             eta_j = Ad_g_joint_inv @ (eta_tip + joint_velocity)
 
@@ -5073,20 +5071,20 @@ class GVS(SoftRobot):
             J_j = Ad_g_joint_inv @ (J_tip + T_joint_active)
             if convective_only_jd:
                 # Contract before propagation. The omitted local term is
-                # Ad_g_joint_inv_dot @ (T_joint_active @ qd), which vanishes:
-                # T_joint_active @ qd = joint_velocity and the helper builds
+                # Ad_g_joint_inv_dot @ (T_joint_active @ v), which vanishes:
+                # T_joint_active @ v = joint_velocity and the helper builds
                 # Ad_dot from eta_joint = Ad_inv @ joint_velocity, so the term
                 # reduces to -ad_eta_joint @ eta_joint = 0.
-                Jd_qd_j = Ad_g_joint_inv @ (
-                    Jd_or_Jd_qd_tip + Td_joint_B_i @ qd_joint_i
-                ) + Ad_g_joint_inv_dot @ (J_tip @ qd)
-                Jd_or_Jd_qd_j = Jd_qd_j
+                Jdot_v_j = Ad_g_joint_inv @ (
+                    Jdot_or_Jdot_v_tip + Td_joint_B_i @ v_joint_i
+                ) + Ad_g_joint_inv_dot @ (J_tip @ v)
+                Jdot_or_Jdot_v_j = Jdot_v_j
             else:
                 Td_joint_active = Td_joint_B_i @ selector_joint_i
                 Jd_j = Ad_g_joint_inv @ (
-                    Jd_or_Jd_qd_tip + Td_joint_active
+                    Jdot_or_Jdot_v_tip + Td_joint_active
                 ) + Ad_g_joint_inv_dot @ (J_tip + T_joint_active)
-                Jd_or_Jd_qd_j = Jd_j
+                Jdot_or_Jdot_v_j = Jd_j
 
             Xs_i = self.integration_points[i_segment]
             xi_ref_Z1_i = self.xi_ref_Z1[i_segment]
@@ -5095,13 +5093,13 @@ class GVS(SoftRobot):
             B_Z1_i = self.B_Z1[i_segment]
             B_Z2_i = self.B_Z2[i_segment]
             q_i = q_gathered[i_segment, 1]
-            qd_i = qd_gathered[i_segment, 1]
+            v_i = v_gathered[i_segment, 1]
             selector_link_i = selector_blocks[i_segment, 1]
 
             def body_eval_point(
                 carry_link: tuple[Array, Array, Array, Array], j_eval: Array
             ) -> tuple[tuple[Array, Array, Array, Array], tuple[Array, Array, Array]]:
-                g_prev, J_prev, Jd_or_Jd_qd_prev, eta_prev = carry_link
+                g_prev, J_prev, Jdot_or_Jdot_v_prev, eta_prev = carry_link
                 H = Xs_i[j_eval + 1] - Xs_i[j_eval]
 
                 (
@@ -5115,14 +5113,14 @@ class GVS(SoftRobot):
                     length_i,
                     H,
                     q_i,
-                    qd_i,
+                    v_i,
                     B_Z1_i[j_eval],
                     B_Z2_i[j_eval],
                     xi_ref_Z1_i[j_eval],
                     xi_ref_Z2_i[j_eval],
                 )
 
-                link_velocity = T_step @ B_Magnus_j @ qd_i
+                link_velocity = T_step @ B_Magnus_j @ v_i
                 eta_step = Ad_step_inv @ link_velocity
                 eta_next = Ad_step_inv @ (eta_prev + link_velocity)
                 Ad_step_inv_dot = -se3.small_adjoint(eta_step) @ Ad_step_inv
@@ -5133,66 +5131,66 @@ class GVS(SoftRobot):
                 if convective_only_jd:
                     tangent_velocity_dot = (
                         Td_step @ B_Magnus_j + T_step @ B_Magnus_dot_j
-                    ) @ qd_i
+                    ) @ v_i
                     # As at the joint, the omitted
-                    # Ad_step_inv_dot @ (T_active @ qd) term is
+                    # Ad_step_inv_dot @ (T_active @ v) term is
                     # -ad_eta_step @ eta_step and therefore exactly zero.
-                    Jd_qd_next = Ad_step_inv @ (
-                        Jd_or_Jd_qd_prev + tangent_velocity_dot
-                    ) + Ad_step_inv_dot @ (J_prev @ qd)
-                    Jd_or_Jd_qd_next = Jd_qd_next
+                    Jdot_v_next = Ad_step_inv @ (
+                        Jdot_or_Jdot_v_prev + tangent_velocity_dot
+                    ) + Ad_step_inv_dot @ (J_prev @ v)
+                    Jdot_or_Jdot_v_next = Jdot_v_next
                 else:
                     Td_active = (
                         Td_step @ B_Magnus_j + T_step @ B_Magnus_dot_j
                     ) @ selector_link_i
                     Jd_next = Ad_step_inv @ (
-                        Jd_or_Jd_qd_prev + Td_active
+                        Jdot_or_Jdot_v_prev + Td_active
                     ) + Ad_step_inv_dot @ (J_prev + T_active)
-                    Jd_or_Jd_qd_next = Jd_next
+                    Jdot_or_Jdot_v_next = Jd_next
 
-                return (g_next, J_next, Jd_or_Jd_qd_next, eta_next), (
+                return (g_next, J_next, Jdot_or_Jdot_v_next, eta_next), (
                     g_next,
                     J_next,
-                    Jd_or_Jd_qd_next,
+                    Jdot_or_Jdot_v_next,
                 )
 
             (
                 (
                     g_tip_link,
                     J_tip_link,
-                    Jd_or_Jd_qd_tip_link,
+                    Jdot_or_Jdot_v_tip_link,
                     eta_tip_link,
                 ),
-                (g_link_nodes, J_link_nodes, Jd_or_Jd_qd_link_nodes),
+                (g_link_nodes, J_link_nodes, Jdot_or_Jdot_v_link_nodes),
             ) = lax.scan(
                 body_eval_point,
-                (g_j, J_j, Jd_or_Jd_qd_j, eta_j),
+                (g_j, J_j, Jdot_or_Jdot_v_j, eta_j),
                 jnp.arange(self.max_num_integration_points - 1),
             )
 
-            return (g_tip_link, J_tip_link, Jd_or_Jd_qd_tip_link, eta_tip_link), (
+            return (g_tip_link, J_tip_link, Jdot_or_Jdot_v_tip_link, eta_tip_link), (
                 g_link_nodes[:count],
                 J_link_nodes[:count],
-                Jd_or_Jd_qd_link_nodes[:count],
+                Jdot_or_Jdot_v_link_nodes[:count],
             )
 
         J_init = jnp.zeros((6, self.num_internal_dofs), dtype=self.active_dof_map.dtype)
         if convective_only_jd:
-            Jd_or_Jd_qd_init = jnp.zeros((6,), dtype=self.active_dof_map.dtype)
+            Jdot_or_Jdot_v_init = jnp.zeros((6,), dtype=self.active_dof_map.dtype)
         else:
-            Jd_or_Jd_qd_init = jnp.zeros(
+            Jdot_or_Jdot_v_init = jnp.zeros(
                 (6, self.num_internal_dofs), dtype=self.active_dof_map.dtype
             )
         eta_init = jnp.zeros((6,), dtype=self.active_dof_map.dtype)
-        (_, _, _, _), (g_quads, J_quads, Jd_or_Jd_qd_quads) = lax.scan(
+        (_, _, _, _), (g_quads, J_quads, Jdot_or_Jdot_v_quads) = lax.scan(
             body_segment_i,
-            (self.g0, J_init, Jd_or_Jd_qd_init, eta_init),
+            (self.g0, J_init, Jdot_or_Jdot_v_init, eta_init),
             jnp.arange(self.num_segments),
         )
 
         if include_tip:
             weights = jnp.concatenate((weights, jnp.ones_like(weights[:, :1])), axis=1)
-        return weights, g_quads, J_quads, Jd_or_Jd_qd_quads
+        return weights, g_quads, J_quads, Jdot_or_Jdot_v_quads
 
     # The selected implementations own their JIT boundaries. Keeping this
     # transform-aware dispatcher outside ``filter_jit`` lets JVP and transpose
@@ -5200,7 +5198,7 @@ class GVS(SoftRobot):
     def dynamics_terms(
         self,
         q: Array,
-        qd: Array,
+        v: Array,
         *,
         backend: ExecutionBackend | None = None,
     ) -> tuple[Array, Array, Array]:
@@ -5210,7 +5208,7 @@ class GVS(SoftRobot):
         are prepared by runtime-shaped kernels. One persistent cooperative block
         per environment propagates motion forward and composite wrenches
         backward, projecting local joint and rod coordinates to assemble ``B``,
-        ``C @ qd``, and ``G``.
+        ``C @ v``, and ``G``.
         Generated Warp source is independent of the batch size, number of
         segments, basis order, quadrature count, and supported joint family.
 
@@ -5228,13 +5226,13 @@ class GVS(SoftRobot):
         Args:
             q: Configuration with shape ``(num_coordinates,)`` or
                 ``(batch_size, num_coordinates)``.
-            qd: Generalized velocities with shape ``(num_velocities,)`` or
+            v: Generalized velocities with shape ``(num_velocities,)`` or
                 ``(batch_size, num_velocities)``, matching the batch of ``q``.
             backend: Optional per-call override: ``"auto"``, ``"jax"``, or
                 ``"warp"``.
 
         Returns:
-            ``(B, Cqd, G)`` with the same optional leading batch dimension as
+            ``(B, Cv, G)`` with the same optional leading batch dimension as
             the inputs.
 
         Raises:
@@ -5245,18 +5243,18 @@ class GVS(SoftRobot):
         """
         if not self._supports_warp_strain:
             _gvs_dynamics.validate_strain_backend(self, backend)
-            q, qd = jnp.asarray(q), jnp.asarray(qd)
-            if q.ndim == 2 and qd.ndim == 2:
-                if q.shape[0] != qd.shape[0]:
-                    raise ValueError("q and qd batch sizes must agree.")
-                return vmap(lambda qi, vi: evaluate_dynamics_terms(self, qi, vi))(q, qd)
-            if q.shape != (self.num_coordinates,) or qd.shape != (self.num_velocities,):
+            q, v = jnp.asarray(q), jnp.asarray(v)
+            if q.ndim == 2 and v.ndim == 2:
+                if q.shape[0] != v.shape[0]:
+                    raise ValueError("q and v batch sizes must agree.")
+                return vmap(lambda qi, vi: evaluate_dynamics_terms(self, qi, vi))(q, v)
+            if q.shape != (self.num_coordinates,) or v.shape != (self.num_velocities,):
                 raise ValueError("Invalid configuration or velocity shape.")
-            return evaluate_dynamics_terms(self, q, qd)
+            return evaluate_dynamics_terms(self, q, v)
         return dispatch_dynamics_terms(
             self,
             q,
-            qd,
+            v,
             backend=backend,
             capabilities=GVS_DYNAMICS,
         )
@@ -5288,7 +5286,7 @@ class GVS(SoftRobot):
 
         Args:
             t: Integration time; it does not affect the autonomous GVS dynamics.
-            y: State ``[q, qd, auxiliary]`` with shape ``(state_size,)``.
+            y: State ``[q, v, auxiliary]`` with shape ``(state_size,)``.
             actuation_args: Optional tuple containing the actuation input ``u``
                 and, optionally, an external generalized force ``tau_ext``. A
                 one-element tuple is interpreted as ``(u,)`` and a two-element
@@ -5388,7 +5386,7 @@ class GVS(SoftRobot):
 
     @eqx.filter_jit
     def _assemble_dynamics_terms(
-        self, q: Array, qd: Array
+        self, q: Array, v: Array
     ) -> tuple[Array, Array, Array]:
         """Assemble inertial, convective and gravitational terms using JAX.
 
@@ -5398,46 +5396,44 @@ class GVS(SoftRobot):
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
-            qd: Generalized velocity, shape ``(num_velocities,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
             Mass matrix ``B`` of shape ``(num_velocities, num_velocities)``,
-            convective force ``C @ qd`` and gravity force ``G``, each of shape
+            convective force ``C @ v`` and gravity force ``G``, each of shape
             ``(num_velocities,)``. Passive and applied forces are excluded.
         """
-        return _gvs_dynamics.assemble_dynamics_terms(self, q, qd)
+        return _gvs_dynamics.assemble_dynamics_terms(self, q, v)
 
     def _assemble_floating_dynamics_terms(
-        self, q: Array, qd: Array
+        self, q: Array, v: Array
     ) -> tuple[Array, Array, Array]:
         """Assemble dynamics including the six floating-base velocity coordinates.
 
         Args:
             q: Floating-base configuration, shape ``(num_coordinates,)``.
-            qd: Generalized velocity, shape ``(num_velocities,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
             Mass matrix of shape ``(num_velocities, num_velocities)``, convective
             force and gravity force, each of shape ``(num_velocities,)``.
         """
-        return self._assemble_dynamics_terms(q, qd)
+        return self._assemble_dynamics_terms(q, v)
 
     @eqx.filter_jit
-    def _inverse_dynamics(self, q: Array, qd: Array, qdd: Array) -> Array:
+    def _inverse_dynamics(self, q: Array, v: Array, a: Array) -> Array:
         """Compute required generalized effort with a spatial wrench sweep.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
-            qd: Generalized velocity, shape ``(num_velocities,)``.
-            qdd: Generalized acceleration, shape ``(num_velocities,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
+            a: Generalized acceleration, shape ``(num_velocities,)``.
 
         Returns:
-            Required effort ``B @ qdd + C @ qd + G + passive_force(q, qd)``,
+            Required effort ``B @ a + C @ v + G + passive_force(q, v)``,
             shape ``(num_velocities,)``.
         """
-        return _gvs_dynamics.inverse_dynamics(self, q, qd, qdd) + self.passive_force(
-            q, qd
-        )
+        return _gvs_dynamics.inverse_dynamics(self, q, v, a) + self.passive_force(q, v)
 
     def _analytical_inverse_dynamics_jvp(self, primals, tangents):
         """Compose the model's state recurrence with inverse dynamics derivatives.
@@ -5458,12 +5454,12 @@ class GVS(SoftRobot):
         """Report spatial inertia solver support, independently of AD mode."""
         return type(self) is GVS
 
-    def _passive_force_jacobians(self, q, qd, *, damping_only):
+    def _passive_force_jacobians(self, q, v, *, damping_only):
         """Compose material tangents and attachment derivatives in velocity coordinates.
 
         Args:
             q: Configuration coordinates in the ordering expected by this operation.
-            qd: Generalized velocities corresponding to the configuration.
+            v: Generalized velocities corresponding to the configuration.
             damping_only: Whether to omit the elastic contribution and differentiate
                 viscous effort only.
 
@@ -5471,24 +5467,24 @@ class GVS(SoftRobot):
             Configuration and velocity derivatives of positive resisting passive effort.
         """
         if self._uses_fixed_strain_basis or not custom_jvp_enabled():
-            return super()._passive_force_jacobians(q, qd, damping_only=damping_only)
+            return super()._passive_force_jacobians(q, v, damping_only=damping_only)
         if self.floating_base:
             _, internal = self.split_configuration(q)
             nbq, nbv = self.num_base_coordinates, self.num_base_velocities
-            dq, dqd = self._fixed_base_robot_at_pose()._passive_force_jacobians(
-                internal, qd[nbv:], damping_only=damping_only
+            dq, dv = self._fixed_base_robot_at_pose()._passive_force_jacobians(
+                internal, v[nbv:], damping_only=damping_only
             )
-            return jnp.pad(dq, ((nbv, 0), (nbq, 0))), jnp.pad(dqd, ((nbv, 0), (nbv, 0)))
-        dq, dqd = _constitutive.force_jacobians(self, q, qd, damping_only=damping_only)
+            return jnp.pad(dq, ((nbv, 0), (nbq, 0))), jnp.pad(dv, ((nbv, 0), (nbv, 0)))
+        dq, dv = _constitutive.force_jacobians(self, q, v, damping_only=damping_only)
         for element in self.passive_elements:
             derivative = (
                 element.damping_force_jacobians
                 if damping_only
                 else element.force_jacobians
             )
-            eq, ev = derivative(self, q, qd)
-            dq, dqd = dq + eq, dqd + ev
-        return dq, dqd
+            eq, ev = derivative(self, q, v)
+            dq, dv = dq + eq, dv + ev
+        return dq, dv
 
     def _supports_analytical_inertia(self) -> bool:
         """Report support for analytical serial-chain inertia derivatives.
@@ -5509,27 +5505,27 @@ class GVS(SoftRobot):
 
     @eqx.filter_jit
     def _dynamics_terms_with_state_pushforward(
-        self, q: Array, qd: Array, q_direction: Array, qd_direction: Array
+        self, q: Array, v: Array, q_direction: Array, v_direction: Array
     ) -> tuple[Array, Array, Array, Array, Array, Array]:
         """Return dynamics terms and their state directional derivatives.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
-            qd: Generalized velocity, shape ``(num_velocities,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
             q_direction: Configuration direction, shape ``(num_coordinates,)``.
-            qd_direction: Velocity direction, shape ``(num_velocities,)``.
+            v_direction: Velocity direction, shape ``(num_velocities,)``.
 
         Returns:
-            ``M, Cqd, G, dM, dCqd, dG``. Inertia and its direction have shape
+            ``M, Cv, G, dM, dCv, dG``. Inertia and its direction have shape
             ``(nv, nv)``; the remaining effort vectors have shape ``(nv,)``.
         """
         if not self._supports_analytical_inertia():
             values, directions = jax.jvp(
-                self._assemble_dynamics_terms, (q, qd), (q_direction, qd_direction)
+                self._assemble_dynamics_terms, (q, v), (q_direction, v_direction)
             )
             return (*values, *directions)
         values, directions = self._recursive_dynamics_state_pushforward(
-            q, qd, q_direction, qd_direction
+            q, v, q_direction, v_direction
         )
         return (
             values[:, :-2],
@@ -5544,88 +5540,88 @@ class GVS(SoftRobot):
     def _inertial_force_state_pushforward(
         self,
         q: Array,
-        qd: Array,
-        qdd: Array,
+        v: Array,
+        a: Array,
         q_directions: Array,
-        qd_directions: Array,
+        v_directions: Array,
     ) -> Array:
         """Apply the state derivative of inertial effort to direction columns.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
-            qd: Generalized velocity, shape ``(num_velocities,)``.
-            qdd: Fixed generalized acceleration, shape ``(num_velocities,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
+            a: Fixed generalized acceleration, shape ``(num_velocities,)``.
             q_directions: Configuration directions, shape ``(nq, k)``.
-            qd_directions: Velocity directions, shape ``(nv, k)``.
+            v_directions: Velocity directions, shape ``(nv, k)``.
 
         Returns:
-            Direction columns of ``M @ qdd + Cqd + G``, shape ``(nv, k)``.
+            Direction columns of ``M @ a + Cv + G``, shape ``(nv, k)``.
         """
 
         if self._supports_analytical_inertia():
             return _inertia_derivatives.inertial_state_directions(
-                self, q, qd, qdd, q_directions, qd_directions
+                self, q, v, a, q_directions, v_directions
             )
 
         def effort(position, velocity):
             mass, bias, gravity = self._assemble_dynamics_terms(position, velocity)
-            return mass @ qdd + bias + gravity
+            return mass @ a + bias + gravity
 
-        def direction(dq, dqd):
-            return jax.jvp(effort, (q, qd), (dq, dqd))[1]
+        def direction(dq, dv):
+            return jax.jvp(effort, (q, v), (dq, dv))[1]
 
-        return vmap(direction, in_axes=(1, 1), out_axes=1)(q_directions, qd_directions)
+        return vmap(direction, in_axes=(1, 1), out_axes=1)(q_directions, v_directions)
 
     @eqx.filter_jit
     def _inertial_force_jacobians(
         self,
         q: Array,
-        qd: Array,
-        qdd: Array,
+        v: Array,
+        a: Array,
     ) -> tuple[Array, Array]:
         """Return state Jacobians of inertial effort at fixed acceleration.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
-            qd: Generalized velocity, shape ``(num_velocities,)``.
-            qdd: Fixed generalized acceleration, shape ``(num_velocities,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
+            a: Fixed generalized acceleration, shape ``(num_velocities,)``.
 
         Returns:
-            Configuration and velocity blocks of ``M @ qdd + Cqd + G``, with
+            Configuration and velocity blocks of ``M @ a + Cv + G``, with
             shapes ``(nv, nq)`` and ``(nv, nv)``. The acceleration block is ``M``.
         """
         if not self._supports_analytical_inertia():
-            return super()._inertial_force_jacobians(q, qd, qdd)
-        return _inertia_derivatives.inertial_force_jacobians(self, q, qd, qdd)
+            return super()._inertial_force_jacobians(q, v, a)
+        return _inertia_derivatives.inertial_force_jacobians(self, q, v, a)
 
     def _recursive_dynamics_state_pushforward(
-        self, q: Array, qd: Array, dq: Array, dqd: Array, qdd: Array | None = None
+        self, q: Array, v: Array, dq: Array, dv: Array, a: Array | None = None
     ) -> tuple[Array, Array]:
         """Apply the shared motion/wrench recurrence to state directions.
 
         Args:
             q: Configuration, shape ``(nq,)``.
-            qd: Velocity, shape ``(nv,)``.
+            v: Velocity, shape ``(nv,)``.
             dq: Configuration direction, shape ``(nq,)``.
-            dqd: Velocity direction, shape ``(nv,)``.
-            qdd: Optional fixed acceleration, shape ``(nv,)``.
+            dv: Velocity direction, shape ``(nv,)``.
+            a: Optional fixed acceleration, shape ``(nv,)``.
 
         Returns:
             Inertial terms and directions as columns, or one inertial-effort
             column when acceleration is supplied.
         """
-        return _inertia_derivatives.dynamics_pushforward(self, q, qd, dq, dqd, qdd)
+        return _inertia_derivatives.dynamics_pushforward(self, q, v, dq, dv, a)
 
     def _recursive_state_pushforward_nodes(
-        self, q: Array, qd: Array, dq: Array, dqd: Array
+        self, q: Array, v: Array, dq: Array, dv: Array
     ):
         """Prepare body-frame node operators and their state directions.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
-            qd: Generalized velocity, shape ``(num_velocities,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
             dq: Configuration direction, shape ``(num_coordinates,)``.
-            dqd: Velocity direction, shape ``(num_velocities,)``.
+            dv: Velocity direction, shape ``(num_velocities,)``.
 
         Returns:
             Stacked inverse adjoints, body pose variations, and paired local
@@ -5634,14 +5630,14 @@ class GVS(SoftRobot):
             follow the joint/cell traversal used by the primal dynamics.
         """
         if not self._uses_fixed_strain_basis:
-            return _derivatives.pushforward_nodes(self, q, qd, dq, dqd)
+            return _derivatives.pushforward_nodes(self, q, v, dq, dv)
         qb, vb, dqb, dvb = (
             self._min_size_gathered(value)
             for value in (
                 self.split_configuration(q)[1],
-                self.split_velocity(qd)[1],
+                self.split_velocity(v)[1],
                 self.split_configuration(dq)[1],
-                self.split_velocity(dqd)[1],
+                self.split_velocity(dv)[1],
             )
         )
         ji, ci, ck, order, indices, inertias = _gvs_dynamics._node_layout(self, q.dtype)
@@ -5692,17 +5688,17 @@ class GVS(SoftRobot):
         """
         if self._uses_fixed_strain_basis:
             return None
-        return lambda q, qd, local, totals, dq, local_dq: (
-            _derivatives.projection_directions(self, q, qd, totals, dq)
+        return lambda q, v, local, totals, dq, local_dq: (
+            _derivatives.projection_directions(self, q, v, totals, dq)
         )
 
-    def _inertial_derivative_nodes(self, q, qd, qdd):
+    def _inertial_derivative_nodes(self, q, v, a):
         """Prepare joint and Magnus-cell operators for shared inertia derivatives.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
-            qd: Generalized velocity, shape ``(num_velocities,)``.
-            qdd: Fixed acceleration, shape ``(num_velocities,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
+            a: Fixed acceleration, shape ``(num_velocities,)``.
 
         Returns:
             Stacked local motion/derivative operators, padded global velocity
@@ -5710,24 +5706,24 @@ class GVS(SoftRobot):
             Padding uses the out-of-range index ``num_velocities``.
         """
         if not self._uses_fixed_strain_basis:
-            return _derivatives.derivative_nodes(self, q, qd, qdd)
+            return _derivatives.derivative_nodes(self, q, v, a)
         _, internal_q = self.split_configuration(q)
-        _, internal_qd = self.split_velocity(qd)
-        _, internal_a = self.split_velocity(qdd)
+        _, internal_v = self.split_velocity(v)
+        _, internal_a = self.split_velocity(a)
         qb, vb, ab = (
             self._min_size_gathered(value)
-            for value in (internal_q, internal_qd, internal_a)
+            for value in (internal_q, internal_v, internal_a)
         )
         ji, ci, ck, order, indices, inertias = _gvs_dynamics._node_layout(self, q.dtype)
 
-        def operators(omega, basis, b1, b2, coefficient, qd, a):
+        def operators(omega, basis, b1, b2, coefficient, v, a):
             return _inertia_derivatives.local_operators(
                 omega,
                 basis,
                 b1,
                 b2,
                 coefficient,
-                qd,
+                v,
                 a,
                 eps=self.global_eps,
                 tangent_eps=self.tangent_eps,
@@ -5771,9 +5767,9 @@ class GVS(SoftRobot):
         length: Array,
         H: Array,
         q_i: Array,
-        qd_i: Array,
+        v_i: Array,
         q_direction_i: Array,
-        qd_direction_i: Array,
+        v_direction_i: Array,
         B_Z1: Array,
         B_Z2: Array,
         xi_ref_Z1: Array,
@@ -5785,9 +5781,9 @@ class GVS(SoftRobot):
             length: Physical segment length.
             H: Cell length in normalized segment coordinates.
             q_i: Local configuration, shape ``(max_dof,)``.
-            qd_i: Local velocity, shape ``(max_dof,)``.
+            v_i: Local velocity, shape ``(max_dof,)``.
             q_direction_i: Local configuration direction, shape ``(max_dof,)``.
-            qd_direction_i: Local velocity direction, shape ``(max_dof,)``.
+            v_direction_i: Local velocity direction, shape ``(max_dof,)``.
             B_Z1: Strain basis at the first integration station, shape ``(6, max_dof)``.
             B_Z2: Strain basis at the second station, same shape.
             xi_ref_Z1: Reference strain at the first station, shape ``(6,)``.
@@ -5812,17 +5808,17 @@ class GVS(SoftRobot):
             )
 
         # The integrated twist is quadratic in q. Its basis is affine in q,
-        # so the variation of its time derivative depends only on dqd.
+        # so the variation of its time derivative depends only on dv.
         return _inertia_derivatives.local_operators_pushforward(
             self,
             Magnus,
             B_Magnus,
-            basis_derivative(qd_i),
+            basis_derivative(v_i),
             B_Magnus @ q_direction_i,
             basis_derivative(q_direction_i),
-            basis_derivative(qd_direction_i),
-            qd_i,
-            qd_direction_i,
+            basis_derivative(v_direction_i),
+            v_i,
+            v_direction_i,
         )
 
     def _project_inertial_wrenches(self, subspaces, totals, root, base_j, indices):
@@ -5856,18 +5852,17 @@ class GVS(SoftRobot):
         )[0]
 
     @eqx.filter_jit
-    def coriolis_matrix(self, q: Array, qd: Array) -> Array:
+    def coriolis_matrix(self, q: Array, v: Array) -> Array:
         """Compute the generalized Coriolis matrix.
 
         Args:
             q: Configuration, shape ``(num_coordinates,)``.
-            qd: Generalized velocity, shape ``(num_velocities,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
-            Coriolis matrix, shape ``(num_velocities, num_velocities)``, whose
-            product with ``qd`` equals the convective force.
+            Coriolis matrix, shape ``(num_velocities, num_velocities)``.
         """
-        return _gvs_dynamics.coriolis_matrix(self, q, qd)
+        return _gvs_dynamics.coriolis_matrix(self, q, v)
 
     def _gravity_quadrature_kinematics(
         self, q: Array, *, with_jacobians: bool
@@ -5979,12 +5974,12 @@ class GVS(SoftRobot):
             return jnp.pad(internal, (self.num_base_velocities, 0))
         return self.K @ q + self.passive_elastic_force(q)
 
-    def _passive_force(self, q: Array, qd: Array) -> Array:
+    def _passive_force(self, q: Array, v: Array) -> Array:
         """Project combined material stress directly for general JAX strain fields.
 
         Args:
             q: Configuration coordinates in the ordering expected by this operation.
-            qd: Generalized velocities corresponding to the configuration.
+            v: Generalized velocities corresponding to the configuration.
 
         Returns:
             Combined positive resisting elastic and viscous generalized effort.
@@ -5994,11 +5989,11 @@ class GVS(SoftRobot):
             or _constitutive.uses_warp_material(self)
             or type(self) is not GVS
         ):
-            return super()._passive_force(q, qd)
+            return super()._passive_force(q, v)
         return (
-            _constitutive._material_response_jax(self, q, kind="passive", qd=qd)
+            _constitutive._material_response_jax(self, q, kind="passive", v=v)
             + self.passive_elastic_force(q)
-            + self.passive_damping_matrix(q) @ qd
+            + self.passive_damping_matrix(q) @ v
         )
 
     @eqx.filter_jit
@@ -6177,7 +6172,7 @@ class GVS(SoftRobot):
         self,
         q: Array,
         u: Array,
-        qd: Array | None = None,
+        v: Array | None = None,
         *,
         backend: ExecutionBackend | None = None,
     ) -> Array:
@@ -6186,7 +6181,7 @@ class GVS(SoftRobot):
         Args:
             q: Configuration coordinates in the ordering expected by this operation.
             u: Actuator control vector.
-            qd: Generalized velocities corresponding to the configuration.
+            v: Generalized velocities corresponding to the configuration.
             backend: Execution backend selection: ``"auto"``, ``"jax"``, or ``"warp"``.
 
         Returns:
@@ -6194,22 +6189,22 @@ class GVS(SoftRobot):
         """
         if not self._supports_warp_strain:
             _gvs_dynamics.validate_strain_backend(self, backend)
-            return self._actuation_force(q, u, qd)
+            return self._actuation_force(q, u, v)
 
         if self.floating_base:
             _, q_internal = self.split_configuration(q)
-            qd_internal = None
-            if qd is not None:
-                _, qd_internal = self.split_velocity(qd)
+            v_internal = None
+            if v is not None:
+                _, v_internal = self.split_velocity(v)
             internal = self._fixed_base_robot_at_pose().actuation_force(
-                q_internal, u, qd_internal, backend=backend
+                q_internal, u, v_internal, backend=backend
             )
             return jnp.pad(internal, (self.num_base_velocities, 0))
         return dispatch_actuation_force(
             self,
             q,
             u,
-            qd,
+            v,
             backend=backend,
             capabilities=self._actuation_execution_capabilities(backend),
         )
@@ -6880,7 +6875,7 @@ class GVS(SoftRobot):
             J_l: Path-length Jacobian with shape
                 ``(routing.num_paths, self.num_internal_dofs)``. It maps
                 generalized velocity to unscaled path-length rates as
-                ``path_velocity = J_l @ qd``.
+                ``path_velocity = J_l @ v``.
         """
         return self._threadlike_actuation_matrix(q, routing).T
 

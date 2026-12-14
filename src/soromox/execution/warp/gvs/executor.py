@@ -45,7 +45,7 @@ def _gather_local(values: Array, local_to_global: Array) -> Array:
 def _cell_terms(
     operands: GVSOperands | GVSFloatingOperands,
     q_link: Array,
-    qd_link: Array,
+    v_link: Array,
 ) -> tuple[Array, Array, Array, Array, Array]:
     """Evaluate spatially varying link-cell Lie terms in local coordinates.
 
@@ -53,7 +53,7 @@ def _cell_terms(
         operands: GVS runtime operand bundle.
         q_link: Batched padded link coordinates with shape
             ``(batch_size, num_segments, max_dof)``.
-        qd_link: Link velocities with the same shape as ``q_link``.
+        v_link: Link velocities with the same shape as ``q_link``.
 
     Returns:
         Cell adjoints, local tangents, link velocities, step velocities, and
@@ -88,7 +88,7 @@ def _cell_terms(
             """
             return parameterized_cell_terms(
                 q_link.reshape(batch_size * num_segments, max_dof),
-                qd_link.reshape(batch_size * num_segments, max_dof),
+                v_link.reshape(batch_size * num_segments, max_dof),
                 field.kinds,
                 field.coordinates,
                 field.basis,
@@ -119,7 +119,7 @@ def _cell_terms(
     else:
         outputs = scalable_cell_terms(
             q_link.reshape(batch_size * num_segments, max_dof),
-            qd_link.reshape(batch_size * num_segments, max_dof),
+            v_link.reshape(batch_size * num_segments, max_dof),
             operands.link_basis_z1_values.reshape(num_segments * num_cells, max_dof),
             operands.link_basis_z2_values.reshape(num_segments * num_cells, max_dof),
             operands.link_basis_rows,
@@ -144,21 +144,21 @@ def _cell_terms(
 def _local_dynamics_terms(
     operands: GVSOperands | GVSFloatingOperands,
     q_internal: Array,
-    qd_internal: Array,
+    v_internal: Array,
 ) -> tuple[Array, ...]:
     """Evaluate the shared joint and link-cell operators once.
 
     Args:
         operands: Fixed or floating GVS runtime operands.
         q_internal: Batched internal generalized coordinates.
-        qd_internal: Batched internal generalized velocities.
+        v_internal: Batched internal generalized velocities.
 
     Returns:
         Joint operators followed by cell operators in chain-kernel order.
     """
     joint_terms = _evaluate_joint_terms(
         q_internal,
-        qd_internal,
+        v_internal,
         operands.joint_basis,
         operands.joint_reference,
         operands.joint_local_to_global,
@@ -166,12 +166,12 @@ def _local_dynamics_terms(
         cooperative=operands.block_dim > 1,
     )
     q_link = _gather_local(q_internal, operands.link_local_to_global)
-    qd_link = _gather_local(qd_internal, operands.link_local_to_global)
-    return (*joint_terms, *_cell_terms(operands, q_link, qd_link))
+    v_link = _gather_local(v_internal, operands.link_local_to_global)
+    return (*joint_terms, *_cell_terms(operands, q_link, v_link))
 
 
 def execute_dynamics_terms(
-    operands: GVSOperands | GVSFloatingOperands, q: Array, qd: Array
+    operands: GVSOperands | GVSFloatingOperands, q: Array, v: Array
 ) -> tuple[Array, Array, Array]:
     """Assemble batched fixed or floating GVS dynamics in Warp.
 
@@ -182,26 +182,26 @@ def execute_dynamics_terms(
     Args:
         operands: Fixed or floating shape-generic GVS runtime operands.
         q: FP64 generalized coordinates in the model's storage layout.
-        qd: FP64 generalized velocities in the model's velocity layout.
+        v: FP64 generalized velocities in the model's velocity layout.
 
     Returns:
         Batched inertia, convective-force, and gravity-force terms.
     """
     floating = isinstance(operands, GVSFloatingOperands)
     q_internal = q[:, 7:] if floating else q
-    qd_internal = qd[:, 6:] if floating else qd
+    v_internal = v[:, 6:] if floating else v
     (
         joint_adjoint,
         joint_adjoint_dot,
         joint_tangent,
-        joint_tangent_dot_qd,
+        joint_tangent_dot_v,
         joint_velocity,
         cell_adjoint,
         cell_tangent_local,
         cell_link_velocity,
         cell_step_velocity,
         cell_tangent_velocity_dot,
-    ) = _local_dynamics_terms(operands, q_internal, qd_internal)
+    ) = _local_dynamics_terms(operands, q_internal, v_internal)
 
     batch_size = q.shape[0]
     num_segments = operands.num_segments
@@ -222,7 +222,7 @@ def execute_dynamics_terms(
         joint_adjoint.reshape(joint_rows, SPATIAL_DIM),
         joint_adjoint_dot.reshape(joint_rows, SPATIAL_DIM),
         joint_tangent.reshape(joint_rows, num_internal_dofs),
-        joint_tangent_dot_qd.reshape(joint_rows, 1),
+        joint_tangent_dot_v.reshape(joint_rows, 1),
         joint_velocity.reshape(joint_rows, 1),
         cell_adjoint.reshape(cell_rows, SPATIAL_DIM),
         cell_tangent_local.reshape(cell_rows, max_dof),
@@ -235,10 +235,10 @@ def execute_dynamics_terms(
     )
     if floating:
         outputs = scalable_floating_persistent_chain(
-            q[:, :7], qd, *common, output_dims=output_dims
+            q[:, :7], v, *common, output_dims=output_dims
         )
     else:
-        outputs = scalable_persistent_chain(qd, *common, output_dims=output_dims)
+        outputs = scalable_persistent_chain(v, *common, output_dims=output_dims)
     return outputs[-3], outputs[-2], outputs[-1]
 
 

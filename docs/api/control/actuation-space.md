@@ -137,7 +137,7 @@ Feedforward compensation evaluates the complete inverse dynamics at the *desired
 The control law is:
 
 $$
-\tau_\mathrm{model} = M_y(q_\mathrm{des}) \ddot{y}_\mathrm{des} + \eta_y(q_\mathrm{des}, \dot{q}_\mathrm{des}) \dot{y}_\mathrm{des} + G_y(q_\mathrm{des}) + \tau_{\mathrm{el},y}(q_\mathrm{des}) + D_y(q_\mathrm{des}) \dot{y}_\mathrm{des}
+\tau_\mathrm{model} = M_y(q_\mathrm{des}) \ddot{y}_\mathrm{des} + \eta_y(q_\mathrm{des}, v_\mathrm{des}) \dot{y}_\mathrm{des} + G_y(q_\mathrm{des}) + \tau_{\mathrm{el},y}(q_\mathrm{des}) + D_y(q_\mathrm{des}) \dot{y}_\mathrm{des}
 $$
 
 $$
@@ -167,7 +167,7 @@ Mixed state feedback uses a hybrid evaluation strategy: dynamical matrices (iner
 The control law is:
 
 $$
-\tau_\mathrm{model} = M_y(q) \ddot{y}_\mathrm{des} + \eta_y(q, \dot{q}) \dot{y}_\mathrm{des} + G_y(q) + \tau_{\mathrm{el},y}(q_\mathrm{des}) + D_y(q) \dot{y}_\mathrm{des}
+\tau_\mathrm{model} = M_y(q) \ddot{y}_\mathrm{des} + \eta_y(q, v) \dot{y}_\mathrm{des} + G_y(q) + \tau_{\mathrm{el},y}(q_\mathrm{des}) + D_y(q) \dot{y}_\mathrm{des}
 $$
 
 $$
@@ -177,7 +177,7 @@ $$
 This approach often provides better control performance than pure feedforward compensation since it uses the actual state for configuration-dependent matrices.
 
 !!! warning "Coriolis Matrix Requirements"
-    For theoretical stability guarantees, the Coriolis matrix $C(q, \dot{q})$ must be derived using Christoffel symbols of the first kind, ensuring that $N = \dot{M} - 2C$ is skew-symmetric.
+    For theoretical stability guarantees, the Coriolis matrix $C(q, v)$ must be derived using Christoffel symbols of the first kind, ensuring that $N = \dot{M} - 2C$ is skew-symmetric.
 
 ::: soromox.control.actuation_space.MixedStateFeedbackTracker
     options:

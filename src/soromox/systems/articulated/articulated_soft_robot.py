@@ -36,11 +36,11 @@ class ArticulatedSoftRobot(SoftRobot):
     public matrix-valued methods use a dense Jacobian-energy formulation:
     link COM Jacobians map generalized velocities to spatial twists, kinetic
     energy is assembled as `T = 0.5 * sum_i V_i.T @ I_i @ V_i`, and the dense
-    inertia matrix follows from the quadratic form in `qd`. Gravity is computed
+    inertia matrix follows from the quadratic form in `v`. Gravity is computed
     as the gradient of gravitational potential energy, while the Coriolis matrix
     is assembled from Christoffel symbols of `M(q)`. This path is intentionally
     explicit and dense because model-based controllers, coordinate
-    transformations, and diagnostics often need `M(q)`, `C(q, qd)`, `G(q)`,
+    transformations, and diagnostics often need `M(q)`, `C(q, v)`, `G(q)`,
     elastic forces, and damping as standalone arrays. Readers interested in the
     Lagrangian formulation and dense direct-dynamics construction should start
     with Hollerbach (1980) and Walker & Orin (1982).
@@ -48,7 +48,7 @@ class ArticulatedSoftRobot(SoftRobot):
     Forward dynamics uses an articulated-body algorithm (ABA) instead of solving
     the dense equations at every call. ABA performs a forward velocity pass, a
     backward articulated-inertia pass, and a final forward acceleration pass to
-    compute `qdd` directly in linear time for a serial chain. The recursion uses
+    compute `a` directly in linear time for a serial chain. The recursion uses
     spatial inertias, motion transforms, and joint motion subspaces, and includes
     gravity, actuation, external generalized forces, joint elasticity, and joint
     damping. The implementation uses `jax.lax.scan` for the serial recurrences
@@ -57,7 +57,7 @@ class ArticulatedSoftRobot(SoftRobot):
     (1983).
 
     Both paths represent the same equations of motion:
-    `M(q) qdd + C(q, qd) qd + G(q) + elastic_force(q) + D(q) qd = tau`.
+    `M(q) a + C(q, v) v + G(q) + elastic_force(q) + D(q) v = tau`.
     Tests validate the ABA result against the dense solve. Keeping the dense
     Jacobian-energy assembly separate from ABA makes the controller-facing API
     easy to inspect while preserving a faster default `forward_dynamics` path.
@@ -322,19 +322,19 @@ class ArticulatedSoftRobot(SoftRobot):
             link_idxs, p_worlds
         )
 
-    def _world_joint_screw_derivatives(self, screws: Array, qd: Array) -> Array:
+    def _world_joint_screw_derivatives(self, screws: Array, v: Array) -> Array:
         """Return time derivatives of world-frame joint screw axes."""
 
         def _step(eta_parent: Array, inputs: tuple[Array, Array]):
-            screw_i, qd_i = inputs
+            screw_i, joint_velocity = inputs
             screw_dot_i = se3.small_adjoint(eta_parent) @ screw_i
-            eta_next = eta_parent + screw_i * qd_i
+            eta_next = eta_parent + screw_i * joint_velocity
             return eta_next, screw_dot_i
 
         _, screw_dots = lax.scan(
             _step,
             jnp.zeros((6,), dtype=screws.dtype),
-            (screws, qd),
+            (screws, v),
         )
         return screw_dots
 
@@ -344,7 +344,7 @@ class ArticulatedSoftRobot(SoftRobot):
         screw_dots: Array,
         link_idx: Array,
         p_world: Array,
-        qd: Array,
+        v: Array,
     ) -> tuple[Array, Array]:
         """Compute a point Jacobian and derivative from world-frame screw data."""
         idxs = jnp.arange(self.num_links)
@@ -356,7 +356,7 @@ class ArticulatedSoftRobot(SoftRobot):
         J_cols = jnp.concatenate([omega, v_point], axis=1) * mask[:, None]
         J = J_cols.T
 
-        p_world_dot = J[3:, :] @ qd
+        p_world_dot = J[3:, :] @ v
         omega_dot = screw_dots[:, :3]
         v_origin_dot = screw_dots[:, 3:]
         v_point_dot = (
@@ -375,12 +375,12 @@ class ArticulatedSoftRobot(SoftRobot):
         screw_dots: Array,
         link_idxs: Array,
         p_worlds: Array,
-        qd: Array,
+        v: Array,
     ) -> tuple[Array, Array]:
         """Compute point Jacobians and derivatives from world-frame screw data."""
         return vmap(
             lambda i, p: self._jacobian_and_time_derivative_for_point_from_screws(
-                screws, screw_dots, i, p, qd
+                screws, screw_dots, i, p, v
             )
         )(link_idxs, p_worlds)
 
@@ -597,37 +597,37 @@ class ArticulatedSoftRobot(SoftRobot):
 
     @eqx.filter_jit
     def jacobian_and_time_derivatives_tips(
-        self, q: Array, qd: Array
+        self, q: Array, v: Array
     ) -> tuple[Array, Array]:
         """
         Compute tip Jacobians and their time derivatives.
 
         Args:
             q: Joint coordinates, shape `(num_links,)`.
-            qd: Joint velocities, shape `(num_links,)`.
+            v: Joint velocities, shape `(num_links,)`.
 
         Returns:
             Tuple `(J, Jd)`, both with shape `(num_links, 6, num_links)`.
         """
         g_joints, _, _, g_tips = self._kinematic_frames(q)
         screws = self._world_joint_screws_from_joint_frames(g_joints)
-        screw_dots = self._world_joint_screw_derivatives(screws, qd)
+        screw_dots = self._world_joint_screw_derivatives(screws, v)
         idxs = jnp.arange(self.num_links)
         positions = g_tips[:, :3, 3]
         return self._jacobian_and_time_derivative_for_points_from_screws(
-            screws, screw_dots, idxs, positions, qd
+            screws, screw_dots, idxs, positions, v
         )
 
     @eqx.filter_jit
     def _jacobian_and_time_derivative(
-        self, q: Array, qd: Array, s: Array
+        self, q: Array, v: Array, s: Array
     ) -> tuple[Array, Array]:
         """
         Compute the Jacobian and time derivative at an arc-length position.
 
         Args:
             q: Joint coordinates, shape `(num_links,)`.
-            qd: Joint velocities, shape `(num_links,)`.
+            v: Joint velocities, shape `(num_links,)`.
             s: Arc-length position along the chain.
 
         Returns:
@@ -649,9 +649,9 @@ class ArticulatedSoftRobot(SoftRobot):
         )
         g_s = g_links[link_idx] @ self._translation(displacement)
         screws = self._world_joint_screws_from_joint_frames(g_joints)
-        screw_dots = self._world_joint_screw_derivatives(screws, qd)
+        screw_dots = self._world_joint_screw_derivatives(screws, v)
         return self._jacobian_and_time_derivative_for_point_from_screws(
-            screws, screw_dots, link_idx, g_s[:3, 3], qd
+            screws, screw_dots, link_idx, g_s[:3, 3], v
         )
 
     @eqx.filter_jit
@@ -671,16 +671,16 @@ class ArticulatedSoftRobot(SoftRobot):
         """
         q = self.normalize_configuration(q)
         _, q_internal = self.split_configuration(q)
-        _, qd_internal = self.split_velocity(v)
+        _, v_internal = self.split_velocity(v)
         _, com_frames, screws = self._com_chain_kinematics(q_internal)
-        screw_derivatives = self._world_joint_screw_derivatives(screws, qd_internal)
+        screw_derivatives = self._world_joint_screw_derivatives(screws, v_internal)
         jacobians_world, jacobian_derivatives_world = (
             self._jacobian_and_time_derivative_for_points_from_screws(
                 screws,
                 screw_derivatives,
                 jnp.arange(self.num_links),
                 com_frames[:, :3, 3],
-                qd_internal,
+                v_internal,
             )
         )
         rotations_transposed = com_frames[:, :3, :3].swapaxes(-1, -2)
@@ -700,10 +700,10 @@ class ArticulatedSoftRobot(SoftRobot):
             axis=1,
         )
         velocities_body_internal = jnp.einsum(
-            "nij,j->ni", jacobians_body_internal, qd_internal
+            "nij,j->ni", jacobians_body_internal, v_internal
         )
         jacobian_dot_velocity_world = jnp.einsum(
-            "nij,j->ni", jacobian_derivatives_world, qd_internal
+            "nij,j->ni", jacobian_derivatives_world, v_internal
         )
         jacobian_dot_velocity_body_internal = jnp.concatenate(
             [
@@ -780,22 +780,22 @@ class ArticulatedSoftRobot(SoftRobot):
         return angular + linear
 
     @eqx.filter_jit
-    def coriolis_matrix(self, q: Array, qd: Array) -> Array:
+    def coriolis_matrix(self, q: Array, v: Array) -> Array:
         """
         Compute a Christoffel-consistent dense Coriolis matrix.
 
         Args:
-            q: Joint coordinates, shape `(num_links,)`.
-            qd: Joint velocities, shape `(num_links,)`.
+            q: Configuration, shape ``(num_coordinates,)``.
+            v: Generalized velocity, shape ``(num_velocities,)``.
 
         Returns:
-            Coriolis matrix, shape `(num_links, num_links)`.
+            Coriolis matrix, shape ``(num_velocities, num_velocities)``.
         """
         if self.floating_base:
-            return self._floating_coriolis_matrix(q, qd)
+            return self._floating_coriolis_matrix(q, v)
         dM = jax.jacfwd(self.inertia_matrix)(q)
         christoffel = dM + jnp.swapaxes(dM, 1, 2) - jnp.transpose(dM, (2, 0, 1))
-        return 0.5 * jnp.einsum("ijk,k->ij", christoffel, qd)
+        return 0.5 * jnp.einsum("ijk,k->ij", christoffel, v)
 
     @eqx.filter_jit
     def _gravitational_energy(self, q: Array) -> Array:
@@ -950,13 +950,13 @@ class ArticulatedSoftRobot(SoftRobot):
         """Restrict joint armature to the material-coordinate block."""
         return jnp.diag(self._joint_armature(q_internal))
 
-    def _aba_forward_accelerations(self, q: Array, qd: Array, tau: Array) -> Array:
+    def _aba_forward_accelerations(self, q: Array, v: Array, tau: Array) -> Array:
         """
         Compute joint accelerations with the articulated-body algorithm.
 
         Args:
             q: Joint coordinates, shape `(num_links,)`.
-            qd: Joint velocities, shape `(num_links,)`.
+            v: Joint velocities, shape `(num_links,)`.
             tau: Total applied generalized forces after actuation and external
                 forces, shape `(num_links,)`.
 
@@ -965,7 +965,7 @@ class ArticulatedSoftRobot(SoftRobot):
         """
         tau_el = self.elastic_force(q)
         D = self.damping_matrix(q)
-        tau_total = tau - tau_el - D @ qd
+        tau_total = tau - tau_el - D @ v
 
         Xup = self._link_motion_transforms(q)
         spatial_inertias = self._spatial_inertias()
@@ -975,8 +975,8 @@ class ArticulatedSoftRobot(SoftRobot):
         def _velocity_step(
             v_parent: Array, inputs: tuple[Array, Array, Array, Array]
         ) -> tuple[Array, tuple[Array, Array, Array]]:
-            Xup_i, S_i, inertia_i, qd_i = inputs
-            vJ = S_i * qd_i
+            Xup_i, S_i, inertia_i, joint_velocity = inputs
+            vJ = S_i * joint_velocity
             v_i = Xup_i @ v_parent + vJ
             c_i = self._motion_cross(v_i) @ vJ
             pA_i = self._force_cross(v_i) @ inertia_i @ v_i
@@ -985,7 +985,7 @@ class ArticulatedSoftRobot(SoftRobot):
         _, (_, c, pA_base) = lax.scan(
             _velocity_step,
             jnp.zeros((6,), dtype=q.dtype),
-            (Xup, S, spatial_inertias, qd),
+            (Xup, S, spatial_inertias, v),
         )
 
         def _backward_step(
@@ -1030,8 +1030,8 @@ class ArticulatedSoftRobot(SoftRobot):
         ) -> tuple[Array, Array]:
             Xup_i, S_i, c_i, U_i, d_i, u_i = inputs
             a_i = Xup_i @ a_parent + c_i
-            qdd_i = (u_i - U_i @ a_i) / d_i
-            return a_i + S_i * qdd_i, qdd_i
+            joint_acceleration = (u_i - U_i @ a_i) / d_i
+            return a_i + S_i * joint_acceleration, joint_acceleration
 
         # The ABA recursion is expressed in the robot's mounting frame, whereas
         # ``self.g`` follows the world-frame convention used by gravitational
@@ -1040,13 +1040,13 @@ class ArticulatedSoftRobot(SoftRobot):
         # Translation does not affect a uniform gravity field.
         gravity_base = self.base_transform[:3, :3].T @ self.g
 
-        _, qdd = lax.scan(
+        _, a = lax.scan(
             _acceleration_step,
             jnp.concatenate([jnp.zeros(3, dtype=q.dtype), -gravity_base]),
             (Xup, S, c, U, d, u),
         )
 
-        return qdd
+        return a
 
     @eqx.filter_jit
     def forward_dynamics(
@@ -1058,14 +1058,14 @@ class ArticulatedSoftRobot(SoftRobot):
         Args:
             t: Current time, shape `()`. The model is autonomous, so this value is
                 unused.
-            y: State vector `[q, qd]`, shape `(2 * num_links,)`.
+            y: State vector `[q, v]`, shape `(state_size,)`.
             actuation_args: Optional actuation tuple:
                 - `None`: zero actuation and zero external force.
                 - `(u,)`: joint inputs only.
                 - `(u, tau_ext)`: joint inputs and external generalized forces.
 
         Returns:
-            State derivative `[qd, qdd]`, shape `(2 * num_links,)`.
+            State derivative `[qdot, a]`, shape `(state_size,)`.
 
         Raises:
             ValueError: If `actuation_args` has an unsupported length.
@@ -1073,7 +1073,7 @@ class ArticulatedSoftRobot(SoftRobot):
         if self.floating_base:
             return SoftRobot.forward_dynamics(self, t, y, actuation_args)
         del t
-        q, qd = jnp.split(y, 2)
+        q, v = jnp.split(y, 2)
 
         if actuation_args is None:
             u, tau_ext = None, None
@@ -1089,9 +1089,9 @@ class ArticulatedSoftRobot(SoftRobot):
         if tau_ext is None:
             tau_ext = jnp.zeros((self.num_internal_dofs,), dtype=y.dtype)
 
-        tau = self.actuation_force(q, u, qd=qd) + tau_ext
-        qdd = self._aba_forward_accelerations(q, qd, tau)
-        return jnp.concatenate([qd, qdd])
+        tau = self.actuation_force(q, u, v=v) + tau_ext
+        a = self._aba_forward_accelerations(q, v, tau)
+        return jnp.concatenate([v, a])
 
     def _validated_param_arrays(
         self, params: ArticulatedSoftRobotParams

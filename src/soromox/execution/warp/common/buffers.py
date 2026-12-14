@@ -89,6 +89,6 @@ def chain_workspace(shapes, device, *, jacobians_only=False):
     if jacobians_only:
         scratch = {key: scratch[key] for key in ("jacobian_first", "jacobian_second")}
     else:
-        for key in ("inertia", "coriolis_qd", "gravity_force"):
+        for key in ("inertia", "coriolis_v", "gravity_force"):
             del scratch[key]
     return workspace(scratch, device)

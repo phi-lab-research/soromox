@@ -385,14 +385,14 @@ class DynamicsEvaluator:
     def launch(
         self,
         joint_q: _Rows,
-        joint_qd: _Rows,
+        joint_v: _Rows,
         outputs: DynamicsTerms | Sequence[DynamicsTerms],
     ) -> None:
         """Write dynamics terms using the reusable forward workspace.
 
         Args:
             joint_q: Configurations (E, Nq) or ordered one-row arrays.
-            joint_qd: Velocities (E, Nv) or ordered one-row arrays.
+            joint_v: Velocities (E, Nv) or ordered one-row arrays.
             outputs: Buffers matching allocate_outputs().
 
         Returns:
@@ -414,27 +414,27 @@ class DynamicsEvaluator:
             return
         if self.owner._rods:
             for c, q, v, out in zip(
-                self._children, joint_q, joint_qd, outputs, strict=True
+                self._children, joint_q, joint_v, outputs, strict=True
             ):
                 c.launch(q, v, out)
             return
         device = self.owner.device
         _check_array(joint_q, self._q, device)
-        _check_array(joint_qd, self._v, device)
+        _check_array(joint_v, self._v, device)
         _check_array(outputs.inertia, self._matrix, device)
         _check_array(outputs.bias, self._v, device)
         _check_array(outputs.gravity, self._v, device)
         buffers = (outputs.inertia, outputs.bias, outputs.gravity)
         if wp.get_device() is device:
-            self._launch(joint_q, joint_qd, buffers)
+            self._launch(joint_q, joint_v, buffers)
         else:
             with wp.ScopedDevice(device):
-                self._launch(joint_q, joint_qd, buffers)
+                self._launch(joint_q, joint_v, buffers)
 
     def record(
         self,
         joint_q: _Rows,
-        joint_qd: _Rows,
+        joint_v: _Rows,
         *,
         parameters: PreparedGVSParameters
         | Sequence[PreparedGVSParameters | None]
@@ -448,7 +448,7 @@ class DynamicsEvaluator:
 
         Args:
             joint_q: Configurations (E, Nq) or ordered one-row arrays.
-            joint_qd: Velocities (E, Nv) or ordered one-row arrays.
+            joint_v: Velocities (E, Nv) or ordered one-row arrays.
             parameters: A shared bundle for a dense batch or one entry per model
                 for `from_models`. Use `None` for the original model parameters.
             retain_kinematics: Save node states for `record_from()`.
@@ -464,17 +464,17 @@ class DynamicsEvaluator:
             raise RuntimeError("record requires an active wp.Tape")
         n = owner.batch_size
         if owner._rods:
-            q, v = tuple(joint_q), tuple(joint_qd)
+            q, v = tuple(joint_q), tuple(joint_v)
             params = (None,) * n if parameters is None else tuple(parameters)
         else:
             _check_array(joint_q, self._q, owner.device)
-            _check_array(joint_qd, self._v, owner.device)
+            _check_array(joint_v, self._v, owner.device)
             if n == 1:
-                q, v = (joint_q,), (joint_qd,)
+                q, v = (joint_q,), (joint_v,)
             else:
-                q_rows, qd_rows = self._input_views
+                q_rows, v_rows = self._input_views
                 q = q_rows.bind(joint_q, references=True)
-                v = qd_rows.bind(joint_qd, references=True)
+                v = v_rows.bind(joint_v, references=True)
             params = (parameters,) * n
         if retain_kinematics not in self._batches:
             batch_type = (

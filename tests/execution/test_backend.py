@@ -32,19 +32,19 @@ class _DispatchProbe(eqx.Module):
     num_gauss_points: int = eqx.field(static=True, default=5)
 
     def _assemble_dynamics_terms(
-        self, q: Array, qd: Array
+        self, q: Array, v: Array
     ) -> tuple[Array, Array, Array]:
         """Return differentiable terms with the production output shapes."""
 
         inertia = self.scale * jnp.eye(self.num_velocities, dtype=q.dtype) + jnp.outer(
             q, q
         )
-        return inertia, self.scale * qd, q + self.scale
+        return inertia, self.scale * v, q + self.scale
 
     def dynamics_terms(
         self,
         q: Array,
-        qd: Array,
+        v: Array,
         *,
         backend: ExecutionBackend | None = None,
     ) -> tuple[Array, Array, Array]:
@@ -53,7 +53,7 @@ class _DispatchProbe(eqx.Module):
         return dispatch_dynamics_terms(
             self,
             q,
-            qd,
+            v,
             backend=backend,
             capabilities=GVS_DYNAMICS,
         )
@@ -111,12 +111,12 @@ class _KinematicsProbe(eqx.Module):
     ) -> tuple[Array, Array] | None:
         """Differentiate the probe's scalar pose implementation."""
         _, q, s = primals
-        model_tangent, qd, sd = tangents
+        model_tangent, v, sd = tangents
 
         del model_tangent
-        qd = jnp.zeros_like(q) if qd is None else qd
+        v = jnp.zeros_like(q) if v is None else v
         sd = jnp.zeros_like(s) if sd is None else sd
-        return jax.jvp(self._forward_kinematics, (q, s), (qd, sd))
+        return jax.jvp(self._forward_kinematics, (q, s), (v, sd))
 
     def _jacobian_inertialframe(self, q: Array, s: Array) -> Array:
         """Return a scalar-path inertial Jacobian."""
@@ -216,23 +216,23 @@ class _KinematicsProbe(eqx.Module):
 
 
 @pytest.mark.parametrize(
-    ("q_shape", "qd_shape", "message"),
+    ("q_shape", "v_shape", "message"),
     [
         ((2,), (2,), "q must have shape"),
         ((1, 2, 3), (1, 2, 3), "q must have shape"),
-        ((3,), (1, 3), "qd must have shape"),
+        ((3,), (1, 3), "v must have shape"),
     ],
 )
 def test_dispatch_validates_state_shapes(
     q_shape: tuple[int, ...],
-    qd_shape: tuple[int, ...],
+    v_shape: tuple[int, ...],
     message: str,
 ) -> None:
     """Reject states that do not follow the scalar-or-one-batch contract."""
 
     model = _probe()
     with pytest.raises(ValueError, match=message):
-        model.dynamics_terms(jnp.zeros(q_shape), jnp.zeros(qd_shape))
+        model.dynamics_terms(jnp.zeros(q_shape), jnp.zeros(v_shape))
 
 
 def test_dispatch_rejects_unknown_backend() -> None:
@@ -253,13 +253,13 @@ def test_direct_vmap_reaches_one_batched_warp_execution(
 
     model = _probe(backend="warp")
     q = jnp.arange(12, dtype=jnp.float64).reshape(4, 3) / 10.0
-    qd = -0.5 * q
+    v = -0.5 * q
     observed_batches: list[int] = []
 
     def fake_batch(
-        model: _DispatchProbe, q: Array, qd: Array
+        model: _DispatchProbe, q: Array, v: Array
     ) -> tuple[Array, Array, Array]:
-        del qd
+        del v
         batch_size = q.shape[0]
         jax.debug.callback(
             lambda value: observed_batches.append(int(value)),
@@ -278,7 +278,7 @@ def test_direct_vmap_reaches_one_batched_warp_execution(
         lambda: "gpu",
     )
 
-    mapped = jax.vmap(model.dynamics_terms)(q, qd)
+    mapped = jax.vmap(model.dynamics_terms)(q, v)
 
     assert observed_batches == [4]
     assert_allclose(mapped[0], jnp.full((4, 3, 3), 4.0), rtol=0.0, atol=0.0)
@@ -296,9 +296,9 @@ def test_explicit_batch_reaches_one_batched_warp_execution(
     observed_batches: list[int] = []
 
     def fake_batch(
-        model: _DispatchProbe, q: Array, qd: Array
+        model: _DispatchProbe, q: Array, v: Array
     ) -> tuple[Array, Array, Array]:
-        del qd
+        del v
         batch_size = q.shape[0]
         jax.debug.callback(
             lambda value: observed_batches.append(int(value)),
@@ -435,8 +435,8 @@ def test_pcs_dispatch_accepts_runtime_quadrature_counts(
     model = _probe(backend=configured_backend, gauss_points=gauss_points)
     state = jnp.zeros((model.num_velocities,), dtype=jnp.float64)
 
-    def fake_batch(model_, q, qd):
-        del qd
+    def fake_batch(model_, q, v):
+        del v
         batch_size = q.shape[0]
         marker = jnp.asarray(model_.num_gauss_points, dtype=q.dtype)
         return (

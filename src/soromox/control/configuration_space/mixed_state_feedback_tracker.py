@@ -20,7 +20,7 @@ class MixedStateFeedbackTracker(PIDController):
 
     This controller extends the PIDController by adding a model-based feedforward
     term that uses a hybrid evaluation strategy: the dynamical matrices (inertia,
-    Coriolis, gravitational, damping) are evaluated at the *current* state (q, qd),
+    Coriolis, gravitational, damping) are evaluated at the *current* state (q, v),
     while the desired acceleration and velocity are used for computing the inertial,
     Coriolis, and damping forces. Only the elastic forces are evaluated at the
     *desired* configuration.
@@ -31,18 +31,18 @@ class MixedStateFeedbackTracker(PIDController):
     velocities and accelerations.
 
     The control law is:
-        tau_model = B(q) @ qdd_des + C(q, qd) @ qd_des + G(q) + tau_el(q_des) + D(q) @ qd_des
+        tau_model = B(q) @ a_des + C(q, v) @ v_des + G(q) + tau_el(q_des) + D(q) @ v_des
         u_model = inv(A(q)) @ tau_model  (or pinv if A is not square)
         u_control = u_model + u_feedback
 
     where:
         - B(q) is the inertia matrix at the current configuration
-        - C(q, qd) is the Coriolis matrix at the current configuration and current velocity
+        - C(q, v) is the Coriolis matrix at the current configuration and current velocity
         - G(q) is the gravitational force at the current configuration
         - tau_el(q_des) is the elastic force at the desired configuration
         - D(q) is the damping matrix at the current configuration
-        - qd_des is the desired velocity
-        - qdd_des is the desired acceleration
+        - v_des is the desired velocity
+        - a_des is the desired acceleration
         - A(q) is the state-dependent actuation matrix of the robot
         - inv(A(q)) is the inverse of A(q) if square, otherwise the pseudo-inverse
         - u_feedback is the PID feedback term from the parent class
@@ -50,10 +50,10 @@ class MixedStateFeedbackTracker(PIDController):
     Note:
         The key difference from FeedforwardCompensationTracker is that the inertia,
         Coriolis, gravitational, and damping matrices are evaluated at the current
-        state (q, qd), providing state feedback through the dynamical matrices.
+        state (q, v), providing state feedback through the dynamical matrices.
         Only the elastic forces use the desired configuration to provide the
-        correct equilibrium point. The Coriolis term C(q, qd) @ qd_des and the
-        damping term D(q) @ qd_des mix current state evaluation with desired velocity.
+        correct equilibrium point. The Coriolis term C(q, v) @ v_des and the
+        damping term D(q) @ v_des mix current state evaluation with desired velocity.
 
     Warning:
         For full theoretical guarantees, the actuation matrix should be
@@ -62,7 +62,7 @@ class MixedStateFeedbackTracker(PIDController):
         actuation-space controllers.
 
         For the theoretical stability guarantees to hold, the Coriolis matrix
-        C(q, qd) must be derived using the Christoffel symbols of the first kind,
+        C(q, v) must be derived using the Christoffel symbols of the first kind,
         ensuring that the matrix N = dB/dt - 2*C is skew-symmetric. This property
         is essential for the passivity-based stability proofs. If the Coriolis
         matrix is computed using other methods (e.g., direct Jacobian time
@@ -96,7 +96,7 @@ class MixedStateFeedbackTracker(PIDController):
         Args:
             robot: The soft robot system to be controlled.
                 Must have `actuation_matrix(q)`, `inertia_matrix(q)`,
-                `coriolis_matrix(q, qd)`, `gravitational_force(q)`,
+                `coriolis_matrix(q, v)`, `gravitational_force(q)`,
                 `elastic_force(q)`, and `damping_matrix(q)` methods.
             reference_trajectory: The desired trajectory to track.
                 Must provide x_des_fn (desired configuration), xd_des_fn
@@ -130,7 +130,7 @@ class MixedStateFeedbackTracker(PIDController):
         """Emit a warning about Coriolis matrix derivation requirements."""
         warnings.warn(
             "MixedStateFeedbackTracker: For theoretical stability guarantees to hold, "
-            "the Coriolis matrix C(q, qd) must be derived using Christoffel symbols "
+            "the Coriolis matrix C(q, v) must be derived using Christoffel symbols "
             "of the first kind, ensuring that N = dB/dt - 2*C is skew-symmetric. "
             "If the robot's coriolis_matrix method uses a different derivation "
             "(e.g., direct Jacobian time derivatives), stability guarantees may not apply.",
@@ -143,14 +143,14 @@ class MixedStateFeedbackTracker(PIDController):
         Compute the model-based feedforward control term for trajectory tracking.
 
         This method computes the control input using a mixed evaluation strategy:
-        - Dynamical matrices (B, C, G, D) are evaluated at the current state (q, qd)
+        - Dynamical matrices (B, C, G, D) are evaluated at the current state (q, v)
         - The desired acceleration and velocity are used for inertial/Coriolis/damping forces
         - Elastic forces are evaluated at the desired configuration
 
         Args:
             system_state: The current state of the system, containing:
                 - t: Current simulation time
-                - y: Robot state vector [q, qd] (configuration and velocity)
+                - y: Robot state vector [q, v] (configuration and velocity)
 
         Returns:
             u_model: The model-based control input, shape (num_actuators,).
@@ -160,20 +160,20 @@ class MixedStateFeedbackTracker(PIDController):
         y = system_state.y
 
         # Get current configuration and velocity
-        robot, q, qd = self._controller_robot_and_state(y)
+        robot, q, v = self._controller_robot_and_state(y)
 
         # Get desired trajectory at current time
         assert self.reference_trajectory.x_des_fn is not None
         assert self.reference_trajectory.xd_des_fn is not None
         assert self.reference_trajectory.xdd_des_fn is not None
         q_des = self.reference_trajectory.x_des_fn(t)
-        qd_des = self.reference_trajectory.xd_des_fn(t)
-        qdd_des = self.reference_trajectory.xdd_des_fn(t)
+        v_des = self.reference_trajectory.xd_des_fn(t)
+        a_des = self.reference_trajectory.xdd_des_fn(t)
 
-        # Compute dynamics matrices at CURRENT state (q, qd)
+        # Compute dynamics matrices at CURRENT state (q, v)
         B = robot.inertia_matrix(q)
         # Coriolis matrix at current configuration and CURRENT velocity
-        C = robot.coriolis_matrix(q, qd)
+        C = robot.coriolis_matrix(q, v)
         # Gravitational force at current configuration
         G = robot.gravitational_force(q)
         # Damping matrix at current configuration
@@ -185,7 +185,7 @@ class MixedStateFeedbackTracker(PIDController):
         # Compute the model-based torque
         # Inertial, Coriolis, and damping use current matrices with desired velocity/acceleration
         # Elastic force is evaluated at desired configuration
-        tau_model = B @ qdd_des + C @ qd_des + G + tau_el_des + D @ qd_des
+        tau_model = B @ a_des + C @ v_des + G + tau_el_des + D @ v_des
 
         # Get the actuation matrix at current configuration
         A = robot.actuation_matrix(q)

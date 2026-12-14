@@ -78,8 +78,8 @@ class SoftRobot(DynamicalSystem):
         """Mass/inertia matrix M(q)."""
         ...
 
-    def coriolis_matrix(self, q, qd):
-        """Coriolis/centrifugal matrix C(q, qd)."""
+    def coriolis_matrix(self, q, v):
+        """Coriolis/centrifugal matrix C(q, v)."""
         ...
 
     def elastic_force(self, q):
@@ -191,7 +191,7 @@ def jacobian(self, q: jax.Array, s: float) -> jax.Array:
         s: Arc length
 
     Returns:
-        Jacobian matrix J(q,s) mapping qd to spatial velocity
+        Jacobian matrix J(q,s) mapping v to spatial velocity
         Shape: (3, num_velocities) for 2D or (6, num_velocities) for 3D
     """
     # Typically computed via automatic differentiation
@@ -199,7 +199,7 @@ def jacobian(self, q: jax.Array, s: float) -> jax.Array:
     ...
 
 def jacobian_and_time_derivative(
-    self, q: jax.Array, qd: jax.Array, s: float
+    self, q: jax.Array, v: jax.Array, s: float
 ) -> tuple[jax.Array, jax.Array]:
     """
     Compute Jacobian and its time derivative at arc length s.
@@ -208,22 +208,26 @@ def jacobian_and_time_derivative(
 
     Args:
         q: Configuration vector
-        qd: Configuration velocity
+        v: Configuration velocity
         s: Arc length
 
     Returns:
         J: Jacobian matrix
         Jd: Time derivative of Jacobian
     """
-    # Can use JAX automatic differentiation:
-    # J = self.jacobian(q, s)
-    # Jd = jax.jacfwd(lambda q: self.jacobian(q, s))(q) @ qd
-    ...
+    qdot = self.configuration_derivative(q, v)
+    return jax.jvp(lambda q_: self.jacobian(q_, s), (q,), (qdot,))
 ```
 
 #### 5. Implement Dynamics
 
-Soft robot dynamics follow the equation: **M(q)q̈ + C(q,q̇)q̇ + τ_elastic(q) + τ_gravity(q) + D(q)q̇ = τ_actuation(q,u) + τ_external**
+Use `v` for generalized velocity and `a` for its time derivative. Both have
+`num_velocities` entries. The configuration derivative `qdot` has
+`num_coordinates` entries. The equations of motion are
+
+```text
+M(q) a + C(q, v) v + τ_elastic(q) + τ_gravity(q) + D(q) v = τ_actuation(q, u, v) + τ_external
+```
 
 ```python
 def inertia_matrix(self, q: jax.Array) -> jax.Array:
@@ -240,13 +244,13 @@ def inertia_matrix(self, q: jax.Array) -> jax.Array:
     # M = sum over integration points of (m_i * J_i^T @ J_i)
     ...
 
-def coriolis_matrix(self, q: jax.Array, qd: jax.Array) -> jax.Array:
+def coriolis_matrix(self, q: jax.Array, v: jax.Array) -> jax.Array:
     """
-    Coriolis/centrifugal matrix C(q, qd).
+    Coriolis/centrifugal matrix C(q, v).
 
     Should use the Christoffel/energy-consistent convention associated
-    with inertia_matrix(q): C(q, qd) @ qd is the convective force and
-    M_dot(q, qd) - 2 * C(q, qd) is skew-symmetric.
+    with inertia_matrix(q): C(q, v) @ v is the convective force and
+    M_dot(q, v) - 2 * C(q, v) is skew-symmetric.
 
     Returns:
         C: Coriolis matrix (num_velocities, num_velocities)
@@ -301,27 +305,27 @@ def actuation_matrix(self, q: jax.Array) -> jax.Array:
     """
     ...
 
-def _assemble_dynamics_terms(self, q, qd):
+def _assemble_dynamics_terms(self, q, v):
     """Return the shared JAX equations for forward and inverse dynamics."""
     return (
         self.inertia_matrix(q),
-        self.coriolis_matrix(q, qd) @ qd,
+        self.coriolis_matrix(q, v) @ v,
         self.gravitational_force(q),
     )
 ```
 
-**Energy and control consistency:** `coriolis_matrix(q, qd)` must be consistent
+**Energy and control consistency:** `coriolis_matrix(q, v)` must be consistent
 with the same `inertia_matrix(q)` used by the model dynamics. In the standard
 Christoffel convention, `C` itself is not generally skew-symmetric; instead
-`M_dot(q, qd) - 2 * C(q, qd)` is skew-symmetric. This structure is important for
+`M_dot(q, v) - 2 * C(q, v)` is skew-symmetric. This structure is important for
 the mechanical energy balance, passivity arguments, and model-based control. It
 also keeps derivative-based APIs consistent. If you override an optimized
-`dynamics_terms(q, qd)` method, its returned `Cqd` vector must equal the
-convective force `C(q, qd) @ qd` for this same convention.
+`dynamics_terms(q, v)` method, its returned `Cv` vector must equal the
+convective force `C(q, v) @ v` for this same convention.
 
-`passive_force(q, qd)` supplies the total elastic and damping effort to both
+`passive_force(q, v)` supplies the total elastic and damping effort to both
 forward and inverse dynamics. Override it when adding a combined passive law.
-Implement optimized JAX dynamics terms in `_assemble_dynamics_terms(q, qd)` so
+Implement optimized JAX dynamics terms in `_assemble_dynamics_terms(q, v)` so
 forward dynamics, inverse dynamics, and their derivatives share the same equations.
 
 #### 6. Implement Energy Methods (Optional but Recommended)
@@ -329,15 +333,15 @@ forward dynamics, inverse dynamics, and their derivatives share the same equatio
 Energy methods are useful for analysis and energy-based control:
 
 ```python
-def kinetic_energy(self, q: jax.Array, qd: jax.Array) -> jax.Array:
+def kinetic_energy(self, q: jax.Array, v: jax.Array) -> jax.Array:
     """
-    Compute kinetic energy: T = 0.5 * qd^T @ M(q) @ qd
+    Compute kinetic energy: T = 0.5 * v^T @ M(q) @ v
 
     Returns:
         T: Kinetic energy (scalar)
     """
     M = self.inertia_matrix(q)
-    return 0.5 * qd.T @ M @ qd
+    return 0.5 * v.T @ M @ v
 
 def elastic_energy(self, q: jax.Array) -> jax.Array:
     """
@@ -377,7 +381,7 @@ def potential_energy(self, q: jax.Array) -> jax.Array:
     U = U_el + U_g
     return U
 
-def total_energy(self, q: jax.Array, qd: jax.Array) -> jax.Array:
+def total_energy(self, q: jax.Array, v: jax.Array) -> jax.Array:
     """
     Total mechanical energy: E = T + U_elastic + U_gravity
 
@@ -386,7 +390,7 @@ def total_energy(self, q: jax.Array, qd: jax.Array) -> jax.Array:
     Returns:
         E: Total energy (scalar)
     """
-    T = self.kinetic_energy(q, qd)
+    T = self.kinetic_energy(q, v)
     U = self.potential_energy(q)
     E = T + U
     return E
@@ -432,8 +436,8 @@ Public dynamics and force Jacobian methods follow the same mode setting.
 For explicit dynamics matrices, `SoftRobot` assembles force blocks and reuses
 inertia factors. Public `actuation_force_jacobians` and `passive_force_jacobians`
 expose the individual force blocks. Override component
-`Actuator.force_jacobians(robot, q, qd, u)` or
-`PassiveElement.force_jacobians(robot, q, qd)` for specialized laws. Passive
+`Actuator.force_jacobians(robot, q, v, u)` or
+`PassiveElement.force_jacobians(robot, q, v)` for specialized laws. Passive
 Jacobians describe positive required effort; the net-force assembler subtracts
 them. `PassiveElement.damping_force_jacobians` supplies damping-only blocks without
 subtracting elastic terms, which may have a much larger scale.
@@ -496,9 +500,9 @@ def _forward_kinematics_arc_length_derivative(self, q, s):
     return g @ se3.hat(xi_i)
 
 
-def _jacobian_and_time_derivative(self, q, qd, s):
+def _jacobian_and_time_derivative(self, q, v, s):
     J = self._jacobian(q, s)
-    Jd = self._jacobian_time_derivative_recurrence(q, qd, s)
+    Jd = self._jacobian_time_derivative_recurrence(q, v, s)
     return J, Jd
 
 
@@ -527,7 +531,7 @@ def _forward_kinematics_arc_length_derivative(self, q, s):
 ```
 
 When custom derivatives are enabled, the Jacobian dispatch is split by tangent
-type. A configuration-only tangent uses `jacobian_and_time_derivative(q, qd, s)`. An
+type. A configuration-only tangent uses `jacobian_and_time_derivative(q, v, s)`. An
 arc-length-only tangent uses `jacobian_and_arc_length_derivative(q, s)`. A mixed
 `q` and `s` tangent falls back to JAX autodiff through `_jacobian`; higher-order
 benchmarks showed that maintaining a fused mixed custom-JVP path was not worth
@@ -557,7 +561,7 @@ let the shared execution adapters provide the custom-JVP wrappers:
 | `_forward_kinematics_arc_length_derivative(q, s)` | Analytical `d pose / ds` |
 | `_forward_kinematics_and_arc_length_derivative(q, s)` | Optional fused pose and `d pose / ds` |
 | `_jacobian(q, s)` | Primal Jacobian computation |
-| `_jacobian_and_time_derivative(q, qd, s)` | Analytical `J` and `dJ/dq @ qd` |
+| `_jacobian_and_time_derivative(q, v, s)` | Analytical `J` and `dJ/dq @ qdot` |
 | `_jacobian_and_arc_length_derivative(q, s)` | Optional fused `J` and `dJ/ds` |
 | `_gravitational_energy(q)` | Primal gravitational potential energy |
 | `_gravitational_force(q)` | Analytical gradient of gravitational energy |
@@ -586,21 +590,21 @@ Equinox modules are automatically registered as JAX PyTrees. Ensure:
 | **Kinematics** | | |
 | `forward_kinematics(q, s)` | Yes | Pose at arc length s |
 | `jacobian(q, s)` | Yes | Jacobian at arc length s |
-| `jacobian_and_time_derivative(q, qd, s)` | Recommended | Jacobian and time derivative |
+| `jacobian_and_time_derivative(q, v, s)` | Recommended | Jacobian and time derivative |
 | **Dynamics** | | |
 | `inertia_matrix(q)` | Yes | Mass/inertia matrix M(q) |
-| `coriolis_matrix(q, qd)` | Yes | Coriolis matrix C(q,qd) |
+| `coriolis_matrix(q, v)` | Yes | Coriolis matrix C(q,v) |
 | `elastic_force(q)` | Yes | Elastic restoring force |
 | `gravitational_force(q)` | Yes | Gravitational force |
 | `damping_matrix(q)` | Recommended | Damping matrix D(q) |
 | `actuation_matrix(q)` | Yes | Actuation mapping A(q) |
 | `forward_dynamics(...)` | Yes | State derivatives |
 | **Energy Methods** | | |
-| `kinetic_energy(q, qd)` | Recommended | Kinetic energy T |
+| `kinetic_energy(q, v)` | Recommended | Kinetic energy T |
 | `elastic_energy(q)` | Recommended | Elastic potential energy |
 | `gravitational_energy(q)` | Recommended | Gravitational potential energy |
 | `potential_energy(q)` | Recommended | Total potential energy |
-| `total_energy(q, qd)` | Recommended | Total mechanical energy |
+| `total_energy(q, v)` | Recommended | Total mechanical energy |
 | **Optional** | | |
 | `stiffness_matrix()` | Optional | Linear stiffness matrix K |
 
@@ -840,7 +844,7 @@ class BaseController(eqx.Module):
         Args:
             system_state: Current state of the system containing:
                 - t (Array): Current simulation time
-                - y (Array): Robot state [q, qd] concatenated
+                - y (Array): Robot state [q, v] concatenated
                 - u (Optional[Array]): Previous actuation input
                 - control_state (Optional[Any]): Internal controller state
 
@@ -882,7 +886,7 @@ class ClosedFormModelBasedController(BaseController):
         Args:
             system_state: Current system state containing:
                 - t (Array): Current simulation time
-                - y (Array): Robot state [q, qd] concatenated
+                - y (Array): Robot state [q, v] concatenated
                 - u (Optional[Array]): Previous actuation input
                 - control_state (Optional[Any]): Internal controller state
 
@@ -972,17 +976,17 @@ def model_based_term(
     t = system_state.t
     y = system_state.y
     num_dofs = self.robot.num_internal_dofs
-    q, qd = y[:num_dofs], y[num_dofs:]
+    q, v = y[:num_dofs], y[num_dofs:]
 
     # Get desired trajectory from reference
-    q_des, qd_des, qdd_des = self.reference_trajectory.get_state(t)
+    q_des, v_des, a_des = self.reference_trajectory.get_state(t)
 
     # Compute inverse dynamics
-    M, Cqd, G = self.robot.dynamics_terms(q_des, qd_des)
+    M, Cv, G = self.robot.dynamics_terms(q_des, v_des)
     tau_el = self.robot.elastic_force(q_des)
 
     # Feedforward torque
-    tau_ff = M @ qdd_des + Cqd + G + tau_el
+    tau_ff = M @ a_des + Cv + G + tau_el
 
     # Map to actuation space
     A = self.robot.actuation_matrix(q_des)
@@ -1002,14 +1006,14 @@ def error_based_feedback_term(
     t = system_state.t
     y = system_state.y
     num_dofs = self.robot.num_internal_dofs
-    q, qd = y[:num_dofs], y[num_dofs:]
+    q, v = y[:num_dofs], y[num_dofs:]
 
     # Get desired trajectory
-    q_des, qd_des, _ = self.reference_trajectory.get_state(t)
+    q_des, v_des, _ = self.reference_trajectory.get_state(t)
 
     # Compute errors
     e = q_des - q
-    ed = qd_des - qd
+    ed = v_des - v
 
     # PD feedback torque
     tau_fb = self._apply_gain(self.K_p, e) + self._apply_gain(self.K_d, ed)
@@ -1071,7 +1075,7 @@ class ConfigurationSpaceController(ClosedFormModelBasedController):
     def model_based_term(self, system_state: SystemState):
         # Extract state
         num_dofs = self.robot.num_internal_dofs
-        q, qd = system_state.y[:num_dofs], system_state.y[num_dofs:]
+        q, v = system_state.y[:num_dofs], system_state.y[num_dofs:]
 
         # Compute in configuration space
         tau = ...  # Your control law
@@ -1093,7 +1097,7 @@ class OperationalSpaceController(ClosedFormModelBasedController):
     def model_based_term(self, system_state: SystemState):
         # Extract state
         num_dofs = self.robot.num_internal_dofs
-        q, qd = system_state.y[:num_dofs], system_state.y[num_dofs:]
+        q, v = system_state.y[:num_dofs], system_state.y[num_dofs:]
 
         # Get task-space state
         chi = self.robot.forward_kinematics(q, s=self.s)

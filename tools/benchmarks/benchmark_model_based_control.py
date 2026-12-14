@@ -79,13 +79,13 @@ class BenchmarkCase:
 def _reference_trajectory(context: Mapping[str, Array]) -> ReferenceTrajectory:
     """Build a deterministic smooth-state reference for controller timing."""
     q_des = 0.5 * context["q"]
-    qd_des = 0.5 * context["qd"]
-    qdd_des = -0.5 * context["qd"]
+    v_des = 0.5 * context["v"]
+    a_des = -0.5 * context["v"]
     return ReferenceTrajectory(
         ts=jnp.array([0.0, 1.0]),
         x_des_fn=lambda t: q_des,
-        xd_des_fn=lambda t: qd_des,
-        xdd_des_fn=lambda t: qdd_des,
+        xd_des_fn=lambda t: v_des,
+        xdd_des_fn=lambda t: a_des,
     )
 
 
@@ -130,7 +130,7 @@ def _build_actuation_feedforward_case(system: Any, context: Mapping[str, Array])
 
 def _build_operational_dynamics_case(system: Any, context: Mapping[str, Array]):
     dynamics = OperationalSpaceDynamics(system, jnp.atleast_1d(context["s_tip"]))
-    return dynamics.dynamics_terms, (context["q"], context["qd"])
+    return dynamics.dynamics_terms, (context["q"], context["v"])
 
 
 def _benchmark_cases() -> tuple[BenchmarkCase, ...]:

@@ -25,7 +25,7 @@ PLANAR_DIM = 3
 @wp.kernel(enable_backward=False)
 def planar_segment_pose_twist_kernel(
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -40,7 +40,7 @@ def planar_segment_pose_twist_kernel(
 
     Args:
         q: Batched active coordinates ``(E, D)``.
-        qd: Batched generalized-velocity directions ``(E, D)``.
+        v: Batched generalized-velocity directions ``(E, D)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
         reference_strain: Reference strain ``(S, 3)``.
@@ -76,7 +76,7 @@ def planar_segment_pose_twist_kernel(
             if active >= 0:
                 scale = active_scales[segment, row]
                 xi[row] += scale * q[environment, active]
-                xid[row] = scale * qd[environment, active]
+                xid[row] = scale * v[environment, active]
             segment_strain[environment, segment, row] = xi[row]
             row += 1
         length = segment_lengths[segment]
@@ -116,7 +116,7 @@ def planar_segment_pose_twist_kernel(
 
 @wp.kernel(enable_backward=False)
 def planar_pose_twist_samples_kernel(
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -131,7 +131,7 @@ def planar_pose_twist_samples_kernel(
     """Evaluate PlanarPCS poses and inertial JVPs at runtime samples.
 
     Args:
-        qd: Batched generalized-velocity directions ``(E, D)``.
+        v: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
@@ -168,7 +168,7 @@ def planar_pose_twist_samples_kernel(
     while row < PLANAR_DIM:
         active = active_indices[segment, row]
         if active >= 0:
-            xid[row] = active_scales[segment, row] * qd[environment, active]
+            xid[row] = active_scales[segment, row] * v[environment, active]
         row += 1
     pose = planar_pose_step(
         segment_pose[environment, segment, 0],
@@ -376,7 +376,7 @@ def planar_segment_vjp_kernel(
 
 def launch_planar_forward_kinematics_and_jvp(
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -395,7 +395,7 @@ def launch_planar_forward_kinematics_and_jvp(
 
     Args:
         q: Batched active coordinates ``(E, D)``.
-        qd: Batched generalized-velocity directions ``(E, D)``.
+        v: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
@@ -420,7 +420,7 @@ def launch_planar_forward_kinematics_and_jvp(
         dim=q.shape[0],
         inputs=[
             q,
-            qd,
+            v,
             active_indices,
             active_scales,
             reference_strain,
@@ -434,7 +434,7 @@ def launch_planar_forward_kinematics_and_jvp(
         planar_pose_twist_samples_kernel,
         dim=(q.shape[0], s.shape[1]),
         inputs=[
-            qd,
+            v,
             s,
             active_indices,
             active_scales,

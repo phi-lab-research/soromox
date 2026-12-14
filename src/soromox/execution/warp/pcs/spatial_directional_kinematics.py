@@ -33,7 +33,7 @@ SPATIAL_DIM = 6
 @wp.kernel(enable_backward=False)
 def spatial_segment_pose_twist_kernel(
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
     reference_strain: wp.array2d[wp.float64],
@@ -47,7 +47,7 @@ def spatial_segment_pose_twist_kernel(
 
     Args:
         q: Batched active coordinates ``(E, D)``.
-        qd: Batched generalized-velocity directions ``(E, D)``.
+        v: Batched generalized-velocity directions ``(E, D)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
         reference_strain: Reference strain ``(S, 6)``.
@@ -85,7 +85,7 @@ def spatial_segment_pose_twist_kernel(
             if active >= 0:
                 scale = active_scales[segment, local]
                 xi[local] += scale * q[environment, active]
-                xid[local] = scale * qd[environment, active]
+                xid[local] = scale * v[environment, active]
             segment_strain[environment, segment, local] = xi[local]
             local += 1
         length = segment_lengths[segment]
@@ -133,7 +133,7 @@ def spatial_segment_pose_twist_kernel(
 
 @wp.kernel(enable_backward=False)
 def spatial_pose_twist_samples_kernel(
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -147,7 +147,7 @@ def spatial_pose_twist_samples_kernel(
     """Evaluate spatial PCS poses and inertial JVPs at runtime samples.
 
     Args:
-        qd: Batched generalized-velocity directions ``(E, D)``.
+        v: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
@@ -180,7 +180,7 @@ def spatial_pose_twist_samples_kernel(
         xi[row] = segment_strain[environment, segment, row]
         active = active_indices[segment, row]
         if active >= 0:
-            xid[row] = active_scales[segment, row] * qd[environment, active]
+            xid[row] = active_scales[segment, row] * v[environment, active]
         row += 1
     accumulated = local_s * xi
     accumulated_dot = local_s * xid
@@ -474,7 +474,7 @@ def spatial_cooperative_segment_vjp_kernel(
 
 def launch_spatial_forward_kinematics_and_jvp(
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     s: wp.array2d[wp.float64],
     active_indices: wp.array2d[wp.int32],
     active_scales: wp.array2d[wp.float64],
@@ -492,7 +492,7 @@ def launch_spatial_forward_kinematics_and_jvp(
 
     Args:
         q: Batched active coordinates ``(E, D)``.
-        qd: Batched generalized-velocity directions ``(E, D)``.
+        v: Batched generalized-velocity directions ``(E, D)``.
         s: Per-environment sample abscissae ``(E, N)``.
         active_indices: Active coordinate index for each strain row.
         active_scales: Scale applied to each active strain row.
@@ -516,7 +516,7 @@ def launch_spatial_forward_kinematics_and_jvp(
         dim=q.shape[0],
         inputs=[
             q,
-            qd,
+            v,
             active_indices,
             active_scales,
             reference_strain,
@@ -529,7 +529,7 @@ def launch_spatial_forward_kinematics_and_jvp(
         spatial_pose_twist_samples_kernel,
         dim=(q.shape[0], s.shape[1]),
         inputs=[
-            qd,
+            v,
             s,
             active_indices,
             active_scales,

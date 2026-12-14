@@ -239,11 +239,11 @@ def test_tip_linear_jacobian_match_autodiff(num_links):
 def test_jacobian_time_derivative_matches_jvp(num_links):
     robot = make_articulated_robot(num_links)
     q = jnp.linspace(-0.3, 0.4, num_links)
-    qd = jnp.linspace(0.6, -0.5, num_links)
+    v = jnp.linspace(0.6, -0.5, num_links)
 
-    J, Jd = robot.jacobian_and_time_derivatives_tips(q, qd)
+    J, Jd = robot.jacobian_and_time_derivatives_tips(q, v)
     J_direct = robot.jacobian_tips(q)
-    _, Jd_jvp = jax.jvp(robot.jacobian_tips, (q,), (qd,))
+    _, Jd_jvp = jax.jvp(robot.jacobian_tips, (q,), (v,))
 
     assert_allclose(J, J_direct, rtol=Tolerance.rtol(), atol=Tolerance.atol())
     assert_allclose(Jd, Jd_jvp, rtol=Tolerance.rtol(), atol=Tolerance.atol())
@@ -252,11 +252,11 @@ def test_jacobian_time_derivative_matches_jvp(num_links):
 def test_spatial_jacobian_time_derivative_matches_jvp():
     robot = make_spatial_robot()
     q = jnp.array([0.2, -0.3, 0.4])
-    qd = jnp.array([0.5, -0.2, 0.3])
+    v = jnp.array([0.5, -0.2, 0.3])
 
-    J_tips, Jd_tips = robot.jacobian_and_time_derivatives_tips(q, qd)
+    J_tips, Jd_tips = robot.jacobian_and_time_derivatives_tips(q, v)
     J_tips_direct = robot.jacobian_tips(q)
-    _, Jd_tips_jvp = jax.jvp(robot.jacobian_tips, (q,), (qd,))
+    _, Jd_tips_jvp = jax.jvp(robot.jacobian_tips, (q,), (v,))
 
     assert_allclose(J_tips, J_tips_direct, rtol=Tolerance.rtol(), atol=Tolerance.atol())
     assert_allclose(Jd_tips, Jd_tips_jvp, rtol=Tolerance.rtol(), atol=Tolerance.atol())
@@ -269,9 +269,9 @@ def test_spatial_jacobian_time_derivative_matches_jvp():
         ]
     )
     for s in s_points:
-        J, Jd = robot._jacobian_and_time_derivative(q, qd, s)
+        J, Jd = robot._jacobian_and_time_derivative(q, v, s)
         J_direct = robot._jacobian(q, s)
-        _, Jd_jvp = jax.jvp(lambda q_, s=s: robot._jacobian(q_, s), (q,), (qd,))
+        _, Jd_jvp = jax.jvp(lambda q_, s=s: robot._jacobian(q_, s), (q,), (v,))
 
         assert_allclose(J, J_direct, rtol=Tolerance.rtol(), atol=Tolerance.atol())
         assert_allclose(Jd, Jd_jvp, rtol=Tolerance.rtol(), atol=Tolerance.atol())
@@ -303,10 +303,10 @@ def test_gravity_matches_potential_gradient(num_links):
 def test_coriolis_christoffel_identity(num_links):
     robot = make_articulated_robot(num_links)
     q = jnp.linspace(-0.3, 0.4, num_links)
-    qd = jnp.linspace(0.6, -0.5, num_links)
+    v = jnp.linspace(0.6, -0.5, num_links)
 
-    C = robot.coriolis_matrix(q, qd)
-    _, Mdot = jax.jvp(robot.inertia_matrix, (q,), (qd,))
+    C = robot.coriolis_matrix(q, v)
+    _, Mdot = jax.jvp(robot.inertia_matrix, (q,), (v,))
 
     sym_resid = Mdot - (C + C.T)
     assert_allclose(
@@ -318,55 +318,55 @@ def test_coriolis_christoffel_identity(num_links):
 def test_forward_dynamics_matches_dense_matrix_equation(num_links):
     robot = make_articulated_robot(num_links)
     q = jnp.linspace(-0.2, 0.3, num_links)
-    qd = jnp.linspace(0.5, -0.4, num_links)
+    v = jnp.linspace(0.5, -0.4, num_links)
     u = jnp.linspace(0.2, -0.1, num_links)
     tau_ext = jnp.linspace(-0.05, 0.07, num_links)
 
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
     yd = robot.forward_dynamics(jnp.array(0.0), y, (u, tau_ext))
-    _, qdd = jnp.split(yd, 2)
+    _, a = jnp.split(yd, 2)
 
     M = robot.inertia_matrix(q)
-    C = robot.coriolis_matrix(q, qd)
+    C = robot.coriolis_matrix(q, v)
     G = robot.gravitational_force(q)
     D = robot.damping_matrix(q)
     rhs = (
         robot.actuation_force(q, u)
         + tau_ext
-        - C @ qd
+        - C @ v
         - G
         - robot.elastic_force(q)
-        - D @ qd
+        - D @ v
     )
-    qdd_dense = jnp.linalg.solve(M, rhs)
+    a_dense = jnp.linalg.solve(M, rhs)
 
-    assert_allclose(qdd, qdd_dense, rtol=Tolerance.rtol(), atol=Tolerance.atol())
+    assert_allclose(a, a_dense, rtol=Tolerance.rtol(), atol=Tolerance.atol())
 
 
 def test_spatial_mixed_axis_chain_matches_dense_matrix_equation():
     robot = make_spatial_robot()
     q = jnp.array([0.2, -0.3, 0.4])
-    qd = jnp.array([0.5, -0.2, 0.3])
+    v = jnp.array([0.5, -0.2, 0.3])
     u = jnp.array([0.1, -0.05, 0.2])
     tau_ext = jnp.array([0.02, 0.01, -0.03])
 
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
     yd = robot.forward_dynamics(jnp.array(0.0), y, (u, tau_ext))
-    _, qdd = jnp.split(yd, 2)
+    _, a = jnp.split(yd, 2)
 
     rhs = (
         robot.actuation_force(q, u)
         + tau_ext
-        - robot.coriolis_matrix(q, qd) @ qd
+        - robot.coriolis_matrix(q, v) @ v
         - robot.gravitational_force(q)
         - robot.elastic_force(q)
-        - robot.damping_matrix(q) @ qd
+        - robot.damping_matrix(q) @ v
     )
-    qdd_dense = jnp.linalg.solve(robot.inertia_matrix(q), rhs)
+    a_dense = jnp.linalg.solve(robot.inertia_matrix(q), rhs)
 
     assert robot.forward_kinematics_tips(q).shape == (3, 4, 4)
     assert robot.jacobian_tips(q).shape == (3, 6, 3)
-    assert_allclose(qdd, qdd_dense, rtol=Tolerance.rtol(), atol=Tolerance.atol())
+    assert_allclose(a, a_dense, rtol=Tolerance.rtol(), atol=Tolerance.atol())
 
 
 def test_rotated_fixed_base_forward_dynamics_matches_dense_matrix_equation():
@@ -374,34 +374,34 @@ def test_rotated_fixed_base_forward_dynamics_matches_dense_matrix_equation():
         jnp.array([0.0, 2**-0.5, 0.0, 2**-0.5, 0.2, -0.1, 0.7])
     )
     q = jnp.array([0.2, -0.3, 0.4])
-    qd = jnp.array([0.5, -0.2, 0.3])
+    v = jnp.array([0.5, -0.2, 0.3])
     u = jnp.array([0.1, -0.05, 0.2])
     tau_ext = jnp.array([0.02, 0.01, -0.03])
 
-    y = jnp.concatenate([q, qd])
-    _, qdd = jnp.split(
+    y = jnp.concatenate([q, v])
+    _, a = jnp.split(
         robot.forward_dynamics(jnp.array(0.0), y, (u, tau_ext)),
         2,
     )
-    inertia, coriolis_velocity, gravity = robot.dynamics_terms(q, qd)
+    inertia, coriolis_velocity, gravity = robot.dynamics_terms(q, v)
     rhs = (
         robot.actuation_force(q, u)
         + tau_ext
         - coriolis_velocity
         - gravity
         - robot.elastic_force(q)
-        - robot.damping_matrix(q) @ qd
+        - robot.damping_matrix(q) @ v
     )
-    qdd_dense = jnp.linalg.solve(inertia, rhs)
+    a_dense = jnp.linalg.solve(inertia, rhs)
 
-    assert_allclose(qdd, qdd_dense, rtol=Tolerance.rtol(), atol=Tolerance.atol())
+    assert_allclose(a, a_dense, rtol=Tolerance.rtol(), atol=Tolerance.atol())
 
 
 @pytest.mark.parametrize("num_links", [2, 3])
 def test_batched_kinematics_and_jacobian_match_pointwise_evaluation(num_links):
     robot = make_articulated_robot(num_links)
     q = jnp.linspace(-0.3, 0.4, num_links)
-    qd = jnp.linspace(0.6, -0.5, num_links)
+    v = jnp.linspace(0.6, -0.5, num_links)
     s_ps = robot.L_cum[1:]
 
     g_batched = robot.forward_kinematics_abscissa_batched(q, s_ps)
@@ -413,9 +413,9 @@ def test_batched_kinematics_and_jacobian_match_pointwise_evaluation(num_links):
     assert_allclose(J_batched, J_expected, rtol=Tolerance.rtol(), atol=Tolerance.atol())
 
     J_batched, Jd_batched = robot.jacobian_and_time_derivative_abscissa_batched(
-        q, qd, s_ps
+        q, v, s_ps
     )
-    J_expected, Jd_expected = robot.jacobian_and_time_derivatives_tips(q, qd)
+    J_expected, Jd_expected = robot.jacobian_and_time_derivatives_tips(q, v)
     assert_allclose(J_batched, J_expected, rtol=Tolerance.rtol(), atol=Tolerance.atol())
     assert_allclose(
         Jd_batched, Jd_expected, rtol=Tolerance.rtol(), atol=Tolerance.atol()
@@ -426,22 +426,22 @@ def test_batched_kinematics_and_jacobian_match_pointwise_evaluation(num_links):
 def test_forward_mode_automatic_differentiability_at_zero_configuration(num_links):
     robot = make_articulated_robot(num_links)
     q = jnp.zeros((robot.num_internal_dofs,), dtype=jnp.float64)
-    qd = jnp.zeros((robot.num_internal_dofs,), dtype=jnp.float64)
+    v = jnp.zeros((robot.num_internal_dofs,), dtype=jnp.float64)
     u = jnp.zeros((robot.num_actuators,), dtype=jnp.float64)
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
     s = robot.total_length
 
     dg_dq = jax.jacfwd(robot.forward_kinematics, argnums=0)(q, s)
     dJ_dq = jax.jacfwd(robot.jacobian, argnums=0)(q, s)
-    _, dJd_dq = jax.jacfwd(robot.jacobian_and_time_derivative, argnums=0)(q, qd, s)
+    _, dJd_dq = jax.jacfwd(robot.jacobian_and_time_derivative, argnums=0)(q, v, s)
 
     assert_finite(dg_dq, "dg/dq")
     assert_finite(dJ_dq, "dJ/dq")
     assert_finite(dJd_dq, "dJd/dq")
 
     dM_dq = jax.jacfwd(robot.inertia_matrix)(q)
-    dC_dq = jax.jacfwd(robot.coriolis_matrix, argnums=0)(q, qd)
-    dC_dqd = jax.jacfwd(robot.coriolis_matrix, argnums=1)(q, qd)
+    dC_dq = jax.jacfwd(robot.coriolis_matrix, argnums=0)(q, v)
+    dC_dv = jax.jacfwd(robot.coriolis_matrix, argnums=1)(q, v)
     dG_dq = jax.jacfwd(robot.gravitational_force)(q)
     dtau_el_dq = jax.jacfwd(robot.elastic_force)(q)
     dtau_u_dq = jax.jacfwd(robot.actuation_force, argnums=0)(q, u)
@@ -451,7 +451,7 @@ def test_forward_mode_automatic_differentiability_at_zero_configuration(num_link
 
     assert_finite(dM_dq, "dM/dq")
     assert_finite(dC_dq, "dC/dq")
-    assert_finite(dC_dqd, "dC/dqd")
+    assert_finite(dC_dv, "dC/dv")
     assert_finite(dG_dq, "dG/dq")
     assert_finite(dtau_el_dq, "dtau_el/dq")
     assert_finite(dtau_u_dq, "dtau_u/dq")
@@ -459,40 +459,40 @@ def test_forward_mode_automatic_differentiability_at_zero_configuration(num_link
     assert_finite(dy_dy, "dy/dy")
     assert_finite(dy_du, "dy/du")
 
-    dT_dq = jax.jacfwd(robot.kinetic_energy, argnums=0)(q, qd)
-    dT_dqd = jax.jacfwd(robot.kinetic_energy, argnums=1)(q, qd)
+    dT_dq = jax.jacfwd(robot.kinetic_energy, argnums=0)(q, v)
+    dT_dv = jax.jacfwd(robot.kinetic_energy, argnums=1)(q, v)
     dU_G_dq = jax.jacfwd(robot.gravitational_energy)(q)
     dU_dq = jax.jacfwd(robot.potential_energy)(q)
-    dE_dq = jax.jacfwd(robot.total_energy, argnums=0)(q, qd)
-    dE_dqd = jax.jacfwd(robot.total_energy, argnums=1)(q, qd)
+    dE_dq = jax.jacfwd(robot.total_energy, argnums=0)(q, v)
+    dE_dv = jax.jacfwd(robot.total_energy, argnums=1)(q, v)
 
     assert_finite(dT_dq, "dT/dq")
-    assert_finite(dT_dqd, "dT/dqd")
+    assert_finite(dT_dv, "dT/dv")
     assert_finite(dU_G_dq, "dU_G/dq")
     assert_finite(dU_dq, "dU/dq")
     assert_finite(dE_dq, "dE/dq")
-    assert_finite(dE_dqd, "dE/dqd")
+    assert_finite(dE_dv, "dE/dv")
 
 
 def test_reverse_mode_automatic_differentiability_at_zero_configuration():
     robot = make_spatial_robot()
     q = jnp.zeros((robot.num_internal_dofs,), dtype=jnp.float64)
-    qd = jnp.zeros((robot.num_internal_dofs,), dtype=jnp.float64)
+    v = jnp.zeros((robot.num_internal_dofs,), dtype=jnp.float64)
     u = jnp.zeros((robot.num_actuators,), dtype=jnp.float64)
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
     s = robot.total_length
 
     dg_dq = jax.jacrev(robot.forward_kinematics, argnums=0)(q, s)
     dJ_dq = jax.jacrev(robot.jacobian, argnums=0)(q, s)
-    _, dJd_dq = jax.jacrev(robot.jacobian_and_time_derivative, argnums=0)(q, qd, s)
+    _, dJd_dq = jax.jacrev(robot.jacobian_and_time_derivative, argnums=0)(q, v, s)
 
     assert_finite(dg_dq, "dg/dq")
     assert_finite(dJ_dq, "dJ/dq")
     assert_finite(dJd_dq, "dJd/dq")
 
     dM_dq = jax.jacrev(robot.inertia_matrix)(q)
-    dC_dq = jax.jacrev(robot.coriolis_matrix, argnums=0)(q, qd)
-    dC_dqd = jax.jacrev(robot.coriolis_matrix, argnums=1)(q, qd)
+    dC_dq = jax.jacrev(robot.coriolis_matrix, argnums=0)(q, v)
+    dC_dv = jax.jacrev(robot.coriolis_matrix, argnums=1)(q, v)
     dG_dq = jax.jacrev(robot.gravitational_force)(q)
     dtau_el_dq = jax.jacrev(robot.elastic_force)(q)
     dtau_u_dq = jax.jacrev(robot.actuation_force, argnums=0)(q, u)
@@ -502,7 +502,7 @@ def test_reverse_mode_automatic_differentiability_at_zero_configuration():
 
     assert_finite(dM_dq, "dM/dq")
     assert_finite(dC_dq, "dC/dq")
-    assert_finite(dC_dqd, "dC/dqd")
+    assert_finite(dC_dv, "dC/dv")
     assert_finite(dG_dq, "dG/dq")
     assert_finite(dtau_el_dq, "dtau_el/dq")
     assert_finite(dtau_u_dq, "dtau_u/dq")
@@ -510,19 +510,19 @@ def test_reverse_mode_automatic_differentiability_at_zero_configuration():
     assert_finite(dy_dy, "dy/dy")
     assert_finite(dy_du, "dy/du")
 
-    dT_dq = jax.jacrev(robot.kinetic_energy, argnums=0)(q, qd)
-    dT_dqd = jax.jacrev(robot.kinetic_energy, argnums=1)(q, qd)
+    dT_dq = jax.jacrev(robot.kinetic_energy, argnums=0)(q, v)
+    dT_dv = jax.jacrev(robot.kinetic_energy, argnums=1)(q, v)
     dU_G_dq = jax.jacrev(robot.gravitational_energy)(q)
     dU_dq = jax.jacrev(robot.potential_energy)(q)
-    dE_dq = jax.jacrev(robot.total_energy, argnums=0)(q, qd)
-    dE_dqd = jax.jacrev(robot.total_energy, argnums=1)(q, qd)
+    dE_dq = jax.jacrev(robot.total_energy, argnums=0)(q, v)
+    dE_dv = jax.jacrev(robot.total_energy, argnums=1)(q, v)
 
     assert_finite(dT_dq, "dT/dq")
-    assert_finite(dT_dqd, "dT/dqd")
+    assert_finite(dT_dv, "dT/dv")
     assert_finite(dU_G_dq, "dU_G/dq")
     assert_finite(dU_dq, "dU/dq")
     assert_finite(dE_dq, "dE/dq")
-    assert_finite(dE_dqd, "dE/dqd")
+    assert_finite(dE_dv, "dE/dv")
 
 
 @pytest.mark.parametrize("num_links", [2, 3])
@@ -530,7 +530,7 @@ def test_planar_case_matches_pendulum(num_links):
     articulated = make_articulated_robot(num_links)
     pendulum = make_matching_pendulum(num_links)
     q = jnp.linspace(-0.3, 0.4, num_links)
-    qd = jnp.linspace(0.6, -0.5, num_links)
+    v = jnp.linspace(0.6, -0.5, num_links)
     u = jnp.linspace(0.2, -0.1, num_links)
 
     g_tips = articulated.forward_kinematics_tips(q)
@@ -556,7 +556,7 @@ def test_planar_case_matches_pendulum(num_links):
         atol=Tolerance.atol(),
     )
 
-    y = jnp.concatenate([q, qd])
+    y = jnp.concatenate([q, v])
     yd_articulated = articulated.forward_dynamics(jnp.array(0.0), y, (u,))
     yd_pendulum = pendulum.forward_dynamics(jnp.array(0.0), y, (u,))
     assert_allclose(

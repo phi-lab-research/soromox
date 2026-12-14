@@ -42,14 +42,14 @@ class FeedforwardCompensationTracker(PIDController):
 
     The control law is:
 
-        tau_model_y = M_y(q_des) @ ydd_des + eta_y(q_des, qd_des) @ yd_des
+        tau_model_y = M_y(q_des) @ ydd_des + eta_y(q_des, v_des) @ yd_des
                       + G_y(q_des) + tau_el_y(q_des) + D_y(q_des) @ yd_des
 
         tau = tau_model_y[:n_a] + tau_feedback
 
     where:
         - M_y is the actuation-space inertia matrix evaluated at q_des
-        - eta_y is the actuation-space Coriolis matrix evaluated at (q_des, qd_des)
+        - eta_y is the actuation-space Coriolis matrix evaluated at (q_des, v_des)
         - G_y is the actuation-space gravitational force evaluated at q_des
         - tau_el_y is the actuation-space elastic force evaluated at q_des
         - D_y is the actuation-space damping matrix evaluated at q_des
@@ -166,7 +166,7 @@ class FeedforwardCompensationTracker(PIDController):
         Args:
             system_state: The current state of the system, containing:
                 - t: Current simulation time
-                - y: Robot state vector [q, qd] (configuration and velocity)
+                - y: Robot state vector [q, v] (configuration and velocity)
 
         Returns:
             tau_model: The model-based control input, shape (num_actuators,).
@@ -186,7 +186,7 @@ class FeedforwardCompensationTracker(PIDController):
         assert ref_config.xd_des_fn is not None
         assert ref_config.xdd_des_fn is not None
         q_des = ref_config.x_des_fn(t)
-        qd_des = ref_config.xd_des_fn(t)
+        v_des = ref_config.xd_des_fn(t)
 
         # Get desired trajectory in actuation space at current time
         assert self.reference_trajectory.xd_des_fn is not None
@@ -196,8 +196,8 @@ class FeedforwardCompensationTracker(PIDController):
 
         # Compute the coupled actuation-space dynamics at the desired state.
         # The returned Coriolis term is already contracted with yd_des because
-        # yd_des = J(q_des) @ qd_des for the converted reference trajectory.
-        M_y_des, Cyd_des, G_y_des = asd.dynamics_terms(q_des, qd_des)
+        # yd_des = J(q_des) @ v_des for the converted reference trajectory.
+        M_y_des, Cyd_des, G_y_des = asd.dynamics_terms(q_des, v_des)
         tau_el_y_des = asd.elastic_force(q_des)
         D_y_des = asd.damping_matrix(q_des)
 

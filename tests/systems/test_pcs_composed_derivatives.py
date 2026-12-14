@@ -91,19 +91,19 @@ def test_fused_dynamics_state_pushforward_matches_direct_jax_autodiff(
 ) -> None:
     model = cases.build_model(setup, num_segments=2, gauss_points=5)
     inputs = cases.build_inputs(model)
-    q, qd = jnp.split(inputs.y, 2)
-    q_direction, qd_direction = jnp.split(inputs.y_direction, 2)
+    q, v = jnp.split(inputs.y, 2)
+    q_direction, v_direction = jnp.split(inputs.y_direction, 2)
 
     expected_primal, expected_direction = jax.jvp(
         model.dynamics_terms,
-        (q, qd),
-        (q_direction, qd_direction),
+        (q, v),
+        (q_direction, v_direction),
     )
     actual = model._dynamics_terms_with_state_pushforward(
         q,
-        qd,
+        v,
         q_direction,
-        qd_direction,
+        v_direction,
     )
     actual_primal = actual[:3]
     actual_direction = actual[3:]

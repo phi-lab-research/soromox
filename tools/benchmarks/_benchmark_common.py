@@ -144,13 +144,13 @@ def _pendulum_factory(num_links: int) -> Pendulum:
 def _pendulum_context(system: Pendulum) -> MutableMapping[str, Array]:
     n = system.num_links
     q = jnp.linspace(-0.15, 0.15, n)
-    qd = jnp.linspace(0.2, -0.2, n)
+    v = jnp.linspace(0.2, -0.2, n)
     ctx: MutableMapping[str, Array] = {
         "q": q,
-        "qd": qd,
+        "v": v,
         "u": jnp.zeros((system.num_actuators,)),
         "tau_ext": jnp.zeros((n,)),
-        "y": jnp.concatenate([q, qd]),
+        "y": jnp.concatenate([q, v]),
         "t": jnp.array(0.0),
     }
     return ctx
@@ -208,13 +208,13 @@ def _articulated_soft_robot_context(
 ) -> MutableMapping[str, Array]:
     n = system.num_links
     q = jnp.linspace(-0.15, 0.15, n)
-    qd = jnp.linspace(0.2, -0.2, n)
+    v = jnp.linspace(0.2, -0.2, n)
     ctx: MutableMapping[str, Array] = {
         "q": q,
-        "qd": qd,
+        "v": v,
         "u": jnp.zeros((system.num_actuators,)),
         "tau_ext": jnp.zeros((n,)),
-        "y": jnp.concatenate([q, qd]),
+        "y": jnp.concatenate([q, v]),
         "t": jnp.array(0.0),
         "s_tip": system.total_length,
         "g_tips": system.forward_kinematics_tips(q),
@@ -255,7 +255,7 @@ def _planar_pcs_factory(
 def _planar_pcs_context(system: PlanarPCS) -> MutableMapping[str, Array]:
     dof = system.num_actuators
     q = jnp.linspace(-0.2, 0.2, dof)
-    qd = jnp.linspace(0.25, -0.25, dof)
+    v = jnp.linspace(0.25, -0.25, dof)
     s_vals = system.L_cum[1:]
 
     def _forward_kinematics_at_s(s):
@@ -264,10 +264,10 @@ def _planar_pcs_context(system: PlanarPCS) -> MutableMapping[str, Array]:
     chi_tips = jax.vmap(_forward_kinematics_at_s)(s_vals)
     ctx: MutableMapping[str, Array] = {
         "q": q,
-        "qd": qd,
+        "v": v,
         "u": jnp.zeros((system.num_actuators,)),
         "tau_ext": jnp.zeros((dof,)),
-        "y": jnp.concatenate([q, qd]),
+        "y": jnp.concatenate([q, v]),
         "t": jnp.array(0.0),
         "s_tip": jnp.sum(system.L),
         "chi_tips": chi_tips,
@@ -308,7 +308,7 @@ def _pcs_factory(
 def _pcs_context(system: PCS) -> MutableMapping[str, Array]:
     dof = system.num_actuators
     q = jnp.linspace(-0.15, 0.15, dof)
-    qd = jnp.linspace(0.18, -0.18, dof)
+    v = jnp.linspace(0.18, -0.18, dof)
     s_vals = system.L_cum[1:]
     g_tips = jax.vmap(lambda s: system.forward_kinematics(q, s))(s_vals)
     midpoints = system.L_cum[:-1] + 0.5 * system.L
@@ -317,10 +317,10 @@ def _pcs_context(system: PCS) -> MutableMapping[str, Array]:
     )
     ctx: MutableMapping[str, Array] = {
         "q": q,
-        "qd": qd,
+        "v": v,
         "u": jnp.zeros((system.num_actuators,)),
         "tau_ext": jnp.zeros((dof,)),
-        "y": jnp.concatenate([q, qd]),
+        "y": jnp.concatenate([q, v]),
         "t": jnp.array(0.0),
         "s_tip": jnp.sum(system.L),
         "g_tips": g_tips,
@@ -416,13 +416,13 @@ def get_gvs_basis_order_system_config() -> SystemConfig:
 def _gvs_context(system: GVS) -> MutableMapping[str, Array]:
     dof = system.num_internal_dofs
     q = jnp.linspace(-0.12, 0.12, dof)
-    qd = jnp.linspace(0.16, -0.16, dof)
+    v = jnp.linspace(0.16, -0.16, dof)
     ctx: MutableMapping[str, Array] = {
         "q": q,
-        "qd": qd,
+        "v": v,
         "u": jnp.zeros((system.num_actuators,)),
         "tau_ext": jnp.zeros((dof,)),
-        "y": jnp.concatenate([q, qd]),
+        "y": jnp.concatenate([q, v]),
         "t": jnp.array(0.0),
         "s_tip": jnp.sum(system.segment_lengths),
     }
@@ -529,8 +529,8 @@ def _gvs_strain_context(system):
     """
     ctx = _gvs_context(system)
     q = gvs_strain_coordinates(system)
-    qd = jnp.linspace(0.01, -0.02, system.num_velocities)
-    ctx.update(q=q, qd=qd, y=system.pack_state(q, qd))
+    v = jnp.linspace(0.01, -0.02, system.num_velocities)
+    ctx.update(q=q, v=v, y=system.pack_state(q, v))
     return ctx
 
 

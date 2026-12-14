@@ -28,14 +28,14 @@ from soromox.execution.warp.pcs.spatial_kernels import (
 
 
 def _planar_dynamics_terms(
-    operands: PCSOperands, q: Array, qd: Array
+    operands: PCSOperands, q: Array, v: Array
 ) -> tuple[Array, Array, Array]:
     """Execute the staged constant-strain SE(2) dynamics pipeline.
 
     Args:
         operands: PlanarPCS runtime operands.
         q: FP64 active coordinates with shape ``(batch_size, num_dofs)``.
-        qd: FP64 active velocities with the same shape as ``q``.
+        v: FP64 active velocities with the same shape as ``q``.
 
     Returns:
         Batched planar inertia, convective-force, and gravity-force terms.
@@ -46,7 +46,7 @@ def _planar_dynamics_terms(
     shapes = PCSPipelineShapes.from_operands(operands, batch_size=batch_size)
     operators = planar_local_operators(
         q,
-        qd,
+        v,
         operands.active_strain_indices,
         operands.active_strain_scales,
         operands.reference_strain.reshape(num_segments, 3),
@@ -59,7 +59,7 @@ def _planar_dynamics_terms(
         operands.active_strain_indices,
         operands.active_strain_scales,
         operands.active_dof_ends,
-        qd,
+        v,
         operands.inertia_upper_rows,
         operands.inertia_upper_columns,
         operands.weighted_inertias.reshape(-1, operands.weighted_inertias.shape[-1]),
@@ -73,13 +73,13 @@ def _planar_dynamics_terms(
 def execute_dynamics_terms(
     operands: PCSOperands | PCSFloatingOperands,
     q: Array,
-    qd: Array,
+    v: Array,
 ) -> tuple[Array, Array, Array]:
     """Execute the planar or spatial runtime-shaped PCS Warp pipeline.
 
     Both variants evaluate independent local constant-strain operators in a
     first launch. A persistent block per environment then advances the serial
-    segment recurrence and cooperatively assembles only ``B``, ``C @ qd``, and
+    segment recurrence and cooperatively assembles only ``B``, ``C @ v``, and
     ``G``. Planar and spatial systems share the operand and orchestration layer
     but retain dimension-specialized Lie operators and chain kernels.
 
@@ -87,24 +87,24 @@ def execute_dynamics_terms(
         operands: PlanarPCS or PCS runtime operands. ``operands.is_planar``
             selects the dimension-specific pipeline.
         q: FP64 active coordinates with shape ``(batch_size, num_dofs)``.
-        qd: FP64 active velocities with the same shape as ``q``.
+        v: FP64 active velocities with the same shape as ``q``.
 
     Returns:
-        Tuple ``(B, Cqd, G)`` with shapes
+        Tuple ``(B, Cv, G)`` with shapes
         ``(batch_size, num_dofs, num_dofs)``,
         ``(batch_size, num_dofs)``, and ``(batch_size, num_dofs)``.
     """
 
     if isinstance(operands, PCSFloatingOperands):
-        return execute_floating_dynamics_terms(operands, q, qd)
+        return execute_floating_dynamics_terms(operands, q, v)
     if operands.is_planar:
-        return _planar_dynamics_terms(operands, q, qd)
+        return _planar_dynamics_terms(operands, q, v)
     batch_size = q.shape[0]
     num_segments = operands.num_segments
     shapes = PCSPipelineShapes.from_operands(operands, batch_size=batch_size)
     operators = spatial_local_operators(
         q,
-        qd,
+        v,
         operands.active_strain_indices,
         operands.active_strain_scales,
         operands.reference_strain.reshape(num_segments, 6),
@@ -116,7 +116,7 @@ def execute_dynamics_terms(
         operands.active_strain_indices,
         operands.active_strain_scales,
         operands.active_dof_ends,
-        qd,
+        v,
         operands.inertia_upper_rows,
         operands.inertia_upper_columns,
         operands.weighted_inertias.reshape(-1, operands.weighted_inertias.shape[-1]),

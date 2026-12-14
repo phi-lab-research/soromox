@@ -210,8 +210,8 @@ def main(
     # Simulation Setup
     # =========================================================================
     # Initial conditions
-    qd0 = jnp.zeros((num_dofs,))  # Zero initial velocity
-    y0 = jnp.concatenate([q0, qd0])
+    v0 = jnp.zeros((num_dofs,))  # Zero initial velocity
+    y0 = robot.pack_state(q0, v0)
 
     # Create initial system state
     initial_state = SystemState(
@@ -240,7 +240,7 @@ def main(
 
     # Extract results
     t_traj = trajectory.t
-    q_traj, qd_traj = jnp.split(trajectory.y, 2, axis=1)
+    q_traj, v_traj, _ = robot.split_state(trajectory.y)
     assert trajectory.u is not None
     u_traj = trajectory.u
 
@@ -350,9 +350,7 @@ def main(
     ax2 = axes2[1]
     for i in range(num_dofs_to_plot):
         color = colors[i % len(colors)]
-        ax2.plot(
-            t_traj, qd_traj[:, i], color=color, label=f"$\\dot{{q}}_{i}$", linewidth=2
-        )
+        ax2.plot(t_traj, v_traj[:, i], color=color, label=f"$v_{i}$", linewidth=2)
     ax2.set_xlabel("Time [s]")
     ax2.set_ylabel("Velocity")
     ax2.set_title("Configuration Space Velocities")

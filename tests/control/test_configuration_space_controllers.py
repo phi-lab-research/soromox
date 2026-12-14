@@ -28,13 +28,13 @@ def test_computed_torque_model_based_term_uses_inverse_dynamics_and_actuation_in
 
     u_model, control_state_dot = controller.model_based_term(state)
 
-    q, qd = jnp.split(state.y, 2)
+    q, v = jnp.split(state.y, 2)
     tau_model = (
         robot.inertia_matrix(q) @ reference.xdd_des_fn(state.t)
-        + robot.coriolis_matrix(q, qd) @ qd
+        + robot.coriolis_matrix(q, v) @ v
         + robot.gravitational_force(q)
         + robot.elastic_force(q)
-        + robot.damping_matrix(q) @ qd
+        + robot.damping_matrix(q) @ v
     )
     expected = jnp.linalg.inv(robot.actuation_matrix(q)) @ tau_model
     assert jnp.allclose(u_model, expected)
@@ -62,12 +62,12 @@ def test_computed_torque_feedback_term_maps_pid_acceleration_through_dynamics(
 
     u_feedback, control_state_dot = controller.error_based_feedback_term(state)
 
-    q, qd = jnp.split(state.y, 2)
+    q, v = jnp.split(state.y, 2)
     e = reference.x_des_fn(state.t) - q
-    ed = reference.xd_des_fn(state.t) - qd
-    qdd_feedback, expected_integral_dot = pid(e, ed, control_state.integral_error)
+    ed = reference.xd_des_fn(state.t) - v
+    a_feedback, expected_integral_dot = pid(e, ed, control_state.integral_error)
     expected = jnp.linalg.inv(robot.actuation_matrix(q)) @ (
-        robot.inertia_matrix(q) @ qdd_feedback
+        robot.inertia_matrix(q) @ a_feedback
     )
     assert jnp.allclose(u_feedback, expected)
     assert jnp.allclose(control_state_dot.integral_error, expected_integral_dot)
@@ -88,13 +88,13 @@ def test_computed_torque_supports_overactuated_pseudoinverse_and_rejects_underac
 
     state = SystemState(t=jnp.array(0.0), y=jnp.array([0.0, 0.0, 0.0, 0.0]))
     u_model, _ = controller.model_based_term(state)
-    q, qd = jnp.split(state.y, 2)
+    q, v = jnp.split(state.y, 2)
     tau_model = (
         overactuated_robot.inertia_matrix(q) @ reference.xdd_des_fn(state.t)
-        + overactuated_robot.coriolis_matrix(q, qd) @ qd
+        + overactuated_robot.coriolis_matrix(q, v) @ v
         + overactuated_robot.gravitational_force(q)
         + overactuated_robot.elastic_force(q)
-        + overactuated_robot.damping_matrix(q) @ qd
+        + overactuated_robot.damping_matrix(q) @ v
     )
     assert jnp.allclose(
         u_model, jnp.linalg.pinv(overactuated_robot.actuation_matrix(q)) @ tau_model
@@ -129,9 +129,9 @@ def test_configuration_space_pid_maps_generalized_pid_force_through_actuation_tr
 
     u_feedback, control_state_dot = controller.error_based_feedback_term(state)
 
-    q, qd = jnp.split(state.y, 2)
+    q, v = jnp.split(state.y, 2)
     e = reference.x_des_fn(state.t) - q
-    ed = reference.xd_des_fn(state.t) - qd
+    ed = reference.xd_des_fn(state.t) - v
     tau, expected_integral_dot = pid(e, ed, control_state.integral_error)
     expected = robot.actuation_matrix(q).T @ tau
     assert jnp.allclose(u_feedback, expected)
@@ -162,29 +162,29 @@ def test_configuration_space_pid_warns_for_singular_and_underactuated_systems(
 def expected_full_inverse_dynamics(robot, reference, state):
     q, _ = jnp.split(state.y, 2)
     q_des = reference.x_des_fn(state.t)
-    qd_des = reference.xd_des_fn(state.t)
-    qdd_des = reference.xdd_des_fn(state.t)
+    v_des = reference.xd_des_fn(state.t)
+    a_des = reference.xdd_des_fn(state.t)
     tau_model = (
-        robot.inertia_matrix(q_des) @ qdd_des
-        + robot.coriolis_matrix(q_des, qd_des) @ qd_des
+        robot.inertia_matrix(q_des) @ a_des
+        + robot.coriolis_matrix(q_des, v_des) @ v_des
         + robot.gravitational_force(q_des)
         + robot.elastic_force(q_des)
-        + robot.damping_matrix(q_des) @ qd_des
+        + robot.damping_matrix(q_des) @ v_des
     )
     return jnp.linalg.inv(robot.actuation_matrix(q)) @ tau_model
 
 
 def expected_mixed_state_dynamics(robot, reference, state):
-    q, qd = jnp.split(state.y, 2)
+    q, v = jnp.split(state.y, 2)
     q_des = reference.x_des_fn(state.t)
-    qd_des = reference.xd_des_fn(state.t)
-    qdd_des = reference.xdd_des_fn(state.t)
+    v_des = reference.xd_des_fn(state.t)
+    a_des = reference.xdd_des_fn(state.t)
     tau_model = (
-        robot.inertia_matrix(q) @ qdd_des
-        + robot.coriolis_matrix(q, qd) @ qd_des
+        robot.inertia_matrix(q) @ a_des
+        + robot.coriolis_matrix(q, v) @ v_des
         + robot.gravitational_force(q)
         + robot.elastic_force(q_des)
-        + robot.damping_matrix(q) @ qd_des
+        + robot.damping_matrix(q) @ v_des
     )
     return jnp.linalg.inv(robot.actuation_matrix(q)) @ tau_model
 

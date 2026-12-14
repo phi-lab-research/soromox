@@ -234,7 +234,7 @@ The library development CLIs share `tools/benchmarks/_benchmark_common.py`.
 To add a new system:
 
 1. Implement a factory that builds the system for a requested segment/link count.
-2. Provide a context builder returning representative `q`, `qd`, `u`, `tau_ext`, and
+2. Provide a context builder returning representative `q`, `v`, `u`, `tau_ext`, and
    any auxiliary data required by the benchmarking cases.
 3. Register the new entry in the shared registry so it automatically becomes available
    to every benchmarking tool.

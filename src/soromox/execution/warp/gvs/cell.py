@@ -227,7 +227,7 @@ def cell_kinematics_from_samples(
 @wp.func
 def evaluate_cell_kinematics(
     q_link: wp.array2d[wp.float64],
-    qd_link: wp.array2d[wp.float64],
+    v_link: wp.array2d[wp.float64],
     basis_z1: wp.array2d[wp.float64],
     basis_z2: wp.array2d[wp.float64],
     basis_rows: wp.array2d[wp.int32],
@@ -245,7 +245,7 @@ def evaluate_cell_kinematics(
     Args:
         q_link: Padded segment-local coordinates, indexed by flattened
             environment/segment row.
-        qd_link: Velocities with the same row and local-column layout as q_link.
+        v_link: Velocities with the same row and local-column layout as q_link.
         basis_z1: Sparse basis values at first cell endpoints, shaped (cells, local
             columns).
         basis_z2: Sparse basis values at second cell endpoints in the same layout.
@@ -268,7 +268,7 @@ def evaluate_cell_kinematics(
         basis_z1, basis_rows, reference_z1, q_link, cell_item, segment, coordinate_item
     )
     xid1 = _dynamic_strain_rate(
-        basis_z1, basis_rows, qd_link, cell_item, segment, coordinate_item
+        basis_z1, basis_rows, v_link, cell_item, segment, coordinate_item
     )
     xi2, xid2 = xi1, xid1
     if order_zero[0] == 0:
@@ -282,7 +282,7 @@ def evaluate_cell_kinematics(
             coordinate_item,
         )
         xid2 = _dynamic_strain_rate(
-            basis_z2, basis_rows, qd_link, cell_item, segment, coordinate_item
+            basis_z2, basis_rows, v_link, cell_item, segment, coordinate_item
         )
     return cell_kinematics_from_samples(
         xi1,
@@ -371,12 +371,12 @@ def cell_tangent_column(
 
 
 @wp.func
-def cell_velocity_from_bias(state: CellKinematics, magnus_basis_dot_qd: Vec6d):
+def cell_velocity_from_bias(state: CellKinematics, magnus_basis_dot_v: Vec6d):
     """Tangent velocity and bias for either fixed or configuration-dependent fields.
 
     Args:
         state: Prepared cell Lie operators and tangent-map coefficients.
-        magnus_basis_dot_qd: Integrated-twist acceleration bias contracted with the
+        magnus_basis_dot_v: Integrated-twist acceleration bias contracted with the
             local rates.
 
     Returns:
@@ -414,7 +414,7 @@ def cell_velocity_from_bias(state: CellKinematics, magnus_basis_dot_qd: Vec6d):
         state[_MAGNUS],
         state[_MAGNUS_DOT],
         state[_MAGNUS_DOT],
-        magnus_basis_dot_qd,
+        magnus_basis_dot_v,
         wp.vec4d(
             state[_LEFT_COEFFICIENTS, 0],
             state[_LEFT_COEFFICIENTS, 1],
@@ -435,18 +435,18 @@ def cell_velocity_terms(state: CellKinematics):
 
     Returns:
         result (tuple[Vec6d, Vec6d, Vec6d]): Tuple (link_velocity, step_velocity,
-            tangent_dot_qd) of spatial six-vectors. The step velocity is transported
+            tangent_dot_v) of spatial six-vectors. The step velocity is transported
             by the cell inverse adjoint; the last term is the time derivative of the
             tangent acting on velocity.
     """
-    magnus_basis_dot_qd = Vec6d()
+    magnus_basis_dot_v = Vec6d()
     if state[_ORDER_ZERO, 0] == 0:
-        magnus_basis_dot_qd = (
+        magnus_basis_dot_v = (
             wp.float64(2.0)
             * state[_COMMUTATOR, 0]
             * _ad_action(state[_XID1], state[_XID2])
         )
-    return cell_velocity_from_bias(state, magnus_basis_dot_qd)
+    return cell_velocity_from_bias(state, magnus_basis_dot_v)
 
 
 @wp.struct
@@ -461,7 +461,7 @@ class GVSCellTermsData:
 
     Attributes:
         q_link: Batched padded segment-local coordinates.
-        qd_link: Batched padded segment-local velocities.
+        v_link: Batched padded segment-local velocities.
         basis_z1: Sparse basis values at the first Magnus node.
         basis_z2: Sparse basis values at the second Magnus node.
         basis_rows: Spatial row occupied by each sparse basis column.
@@ -480,7 +480,7 @@ class GVSCellTermsData:
 
     strain: GVSStrainData
     q_link: wp.array2d[wp.float64]
-    qd_link: wp.array2d[wp.float64]
+    v_link: wp.array2d[wp.float64]
     basis_z1: wp.array2d[wp.float64]
     basis_z2: wp.array2d[wp.float64]
     basis_rows: wp.array2d[wp.int32]
@@ -558,7 +558,7 @@ def _prepare_affine_cell(data: GVSCellTermsData, item: int):
     cell = item % (data.segment_lengths.shape[0] * data.num_cells[0])
     state = evaluate_cell_kinematics(
         data.q_link,
-        data.qd_link,
+        data.v_link,
         data.basis_z1,
         data.basis_z2,
         data.basis_rows,
@@ -701,10 +701,10 @@ def _prepare_parameterized_cell(data: GVSCellTermsData, item: int):
         _parameterized_cell_geometry(data, item)
     )
     first = strain_sample(
-        data.strain, segment, z1, data.q_link, data.qd_link, coordinate, length
+        data.strain, segment, z1, data.q_link, data.v_link, coordinate, length
     )
     second = strain_sample(
-        data.strain, segment, z2, data.q_link, data.qd_link, coordinate, length
+        data.strain, segment, z2, data.q_link, data.v_link, coordinate, length
     )
     first, second, state = _complete_parameterized_cell(
         data, local_item, first, second, length, width
@@ -1031,7 +1031,7 @@ def packed_cooperative_cell_terms_kernel(
 
 def launch_homogeneous_cell_terms(
     q_link: wp.array2d[wp.float64],
-    qd_link: wp.array2d[wp.float64],
+    v_link: wp.array2d[wp.float64],
     basis_z1: wp.array2d[wp.float64],
     basis_z2: wp.array2d[wp.float64],
     basis_rows: wp.array2d[wp.int32],
@@ -1065,7 +1065,7 @@ def launch_homogeneous_cell_terms(
     Args:
         q_link: Padded FP64 link coordinates with shape
             ``(batch_size * num_segments, max_dof)``.
-        qd_link: Padded link velocities with the same shape as ``q_link``.
+        v_link: Padded link velocities with the same shape as ``q_link``.
         basis_z1: Sparse basis values at the first Magnus node.
         basis_z2: Sparse basis values at the second Magnus node.
         basis_rows: Spatial row index for each sparse local basis column.
@@ -1089,7 +1089,7 @@ def launch_homogeneous_cell_terms(
     cooperative = q_link.device.is_cuda
     data = GVSCellTermsData()
     data.q_link = q_link
-    data.qd_link = qd_link
+    data.v_link = v_link
     data.basis_z1 = basis_z1
     data.basis_z2 = basis_z2
     data.basis_rows = basis_rows
@@ -1303,7 +1303,7 @@ def _prepare_parameterized_cell_with_derivatives(
         segment,
         z1,
         data.q_link,
-        data.qd_link,
+        data.v_link,
         coordinate,
         length,
         derivative_cache,
@@ -1315,7 +1315,7 @@ def _prepare_parameterized_cell_with_derivatives(
         segment,
         z2,
         data.q_link,
-        data.qd_link,
+        data.v_link,
         coordinate,
         length,
         derivative_cache,
@@ -1534,7 +1534,7 @@ def project_parameterized_cell_columns_kernel(
 
 def launch_parameterized_cell_terms(
     q_link: wp.array2d[wp.float64],
-    qd_link: wp.array2d[wp.float64],
+    v_link: wp.array2d[wp.float64],
     kinds: wp.array2d[wp.int32],
     coordinates: wp.array3d[wp.int32],
     basis: wp.array3d[wp.int32],
@@ -1568,7 +1568,7 @@ def launch_parameterized_cell_terms(
     Args:
         q_link: Active link coordinates in public parameterization order, shape
             ``(n,)``.
-        qd_link: Link coordinate rates, shape ``(n,)``.
+        v_link: Link coordinate rates, shape ``(n,)``.
         kinds: Native strain term tags: padding, fixed basis, sigmoid, or Gaussian
             pulse.
         coordinates: Native term-to-local-coordinate index table.
@@ -1596,7 +1596,7 @@ def launch_parameterized_cell_terms(
         None. Writes the results into the caller-owned native output arrays.
     """
     data = GVSCellTermsData()
-    data.q_link, data.qd_link = q_link, qd_link
+    data.q_link, data.v_link = q_link, v_link
     data.strain.kinds, data.strain.coordinates, data.strain.basis = (
         kinds,
         coordinates,

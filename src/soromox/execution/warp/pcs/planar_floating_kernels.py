@@ -45,7 +45,7 @@ def planar_floating_persistent_chain_kernel(
     derivative_second: wp.array2d[wp.float64],
     gravity_second: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
-    coriolis_qd: wp.array2d[wp.float64],
+    coriolis_v: wp.array2d[wp.float64],
     gravity_force: wp.array2d[wp.float64],
 ):
     """Traverse one augmented floating planar PCS chain per block.
@@ -76,7 +76,7 @@ def planar_floating_persistent_chain_kernel(
         derivative_second: Second derivative-action workspace.
         gravity_second: Second local-gravity workspace.
         inertia: Batched augmented inertia output.
-        coriolis_qd: Batched augmented convective-force output.
+        coriolis_v: Batched augmented convective-force output.
         gravity_force: Batched augmented generalized-gravity output.
 
     Returns:
@@ -150,7 +150,7 @@ def planar_floating_persistent_chain_kernel(
         entry += lane_stride
     column = lane
     while column < num_dofs:
-        coriolis_qd[environment, column] = wp.float64(0.0)
+        coriolis_v[environment, column] = wp.float64(0.0)
         gravity_force[environment, column] = wp.float64(0.0)
         column += lane_stride
     wp.tile_scatter_masked(barrier, 0, int(0), lane == 0)
@@ -430,7 +430,7 @@ def planar_floating_persistent_chain_kernel(
                         state_base_row,
                     )
                     spatial += 1
-                coriolis_qd[environment, column] += coriolis_value
+                coriolis_v[environment, column] += coriolis_value
                 gravity_force[environment, column] += gravity_value
                 column += lane_stride
             wp.tile_scatter_masked(barrier, 0, int(0), lane == 0)
@@ -599,7 +599,7 @@ def launch_planar_floating_persistent_chain(
     derivative_second: wp.array2d[wp.float64],
     gravity_second: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
-    coriolis_qd: wp.array2d[wp.float64],
+    coriolis_v: wp.array2d[wp.float64],
     gravity_force: wp.array2d[wp.float64],
 ):
     """Launch one persistent augmented PlanarPCS block per environment.
@@ -626,7 +626,7 @@ def launch_planar_floating_persistent_chain(
         derivative_second: Second derivative-action workspace.
         gravity_second: Second local-gravity workspace.
         inertia: Batched augmented inertia output.
-        coriolis_qd: Batched augmented convective-force output.
+        coriolis_v: Batched augmented convective-force output.
         gravity_force: Batched augmented gravity-force output.
 
     Returns:
@@ -659,7 +659,7 @@ def launch_planar_floating_persistent_chain(
             derivative_second,
             gravity_second,
             inertia,
-            coriolis_qd,
+            coriolis_v,
             gravity_force,
         ],
         block_dim=block_dim,

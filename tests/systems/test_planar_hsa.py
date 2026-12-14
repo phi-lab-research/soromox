@@ -324,14 +324,14 @@ def test_jacobian_and_time_derivative(seed: int = 0):
     for _ in range(5):
         rng, q = _sample_configuration(rng, num_segments)
         rng, subrng = random.split(rng)
-        qd = random.normal(subrng, shape=q.shape) * 0.1
+        v = random.normal(subrng, shape=q.shape) * 0.1
 
         rng, subrng = random.split(rng)
         s = random.uniform(
             subrng, (), minval=0.1 * robot.length, maxval=0.9 * robot.length
         )
 
-        J, Jd = robot.jacobian_and_time_derivative(q, qd, s)
+        J, Jd = robot.jacobian_and_time_derivative(q, v, s)
 
         # Verify J matches the Jacobian method
         J_direct = robot.jacobian(q, s)
@@ -341,7 +341,7 @@ def test_jacobian_and_time_derivative(seed: int = 0):
 
         # Verify Jd by numerical differentiation
         eps_t = 1e-6
-        q_plus = q + eps_t * qd
+        q_plus = q + eps_t * v
         J_plus = robot.jacobian(q_plus, s)
         Jd_numerical = (J_plus - J) / eps_t
 
@@ -362,12 +362,12 @@ def test_jacobian_and_time_derivative_matches_analytic_hook(seed: int = 0):
     rng = random.PRNGKey(seed)
     rng, q = _sample_configuration(rng, num_segments)
     rng, subrng = random.split(rng)
-    qd = random.normal(subrng, shape=q.shape) * 0.1
+    v = random.normal(subrng, shape=q.shape) * 0.1
     rng, subrng = random.split(rng)
     s = random.uniform(subrng, (), minval=0.0, maxval=robot.length)
 
-    J1, Jd1 = robot.jacobian_and_time_derivative(q, qd, s)
-    J2, Jd2 = robot._jacobian_and_time_derivative(q, qd, s)
+    J1, Jd1 = robot.jacobian_and_time_derivative(q, v, s)
+    J2, Jd2 = robot._jacobian_and_time_derivative(q, v, s)
 
     assert jnp.allclose(J1, J2, atol=1e-12), (
         "jacobian_and_time_derivative J should match"
@@ -425,14 +425,14 @@ def test_kinetic_energy(seed: int = 0):
     for _ in range(5):
         rng, q = _sample_configuration(rng, num_segments)
         rng, subrng = random.split(rng)
-        qd = random.normal(subrng, shape=q.shape) * 0.1
+        v = random.normal(subrng, shape=q.shape) * 0.1
 
         # Compute kinetic energy
-        T = robot.kinetic_energy(q, qd)
+        T = robot.kinetic_energy(q, v)
 
-        # Verify T = 0.5 * qd^T @ B @ qd
+        # Verify T = 0.5 * v^T @ B @ v
         B = robot.inertia_matrix(q)
-        T_expected = 0.5 * qd.T @ B @ qd
+        T_expected = 0.5 * v.T @ B @ v
 
         assert jnp.allclose(T, T_expected, atol=1e-10), "Kinetic energy mismatch"
 
@@ -440,7 +440,7 @@ def test_kinetic_energy(seed: int = 0):
         assert T >= 0.0, "Kinetic energy should be non-negative"
 
         # Zero velocity should give zero kinetic energy
-        T_zero = robot.kinetic_energy(q, jnp.zeros_like(qd))
+        T_zero = robot.kinetic_energy(q, jnp.zeros_like(v))
         assert jnp.abs(T_zero) < 1e-15, (
             "Kinetic energy with zero velocity should be zero"
         )
@@ -547,10 +547,10 @@ def test_total_energy(seed: int = 0):
     for _ in range(5):
         rng, q = _sample_configuration(rng, num_segments)
         rng, subrng = random.split(rng)
-        qd = random.normal(subrng, shape=q.shape) * 0.1
+        v = random.normal(subrng, shape=q.shape) * 0.1
 
-        E = robot.total_energy(q, qd)
-        T = robot.kinetic_energy(q, qd)
+        E = robot.total_energy(q, v)
+        T = robot.kinetic_energy(q, v)
         U = robot.potential_energy(q)
 
         assert jnp.allclose(E, T + U, atol=1e-10), "Total energy should be T + U"

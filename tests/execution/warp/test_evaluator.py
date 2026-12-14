@@ -51,19 +51,19 @@ def test_forward(request, factory, floating, native_warp_device):
     q = rng.uniform(-0.12, 0.12, (2, model.num_coordinates))
     if floating and not model.is_planar:
         q[:, :4] /= np.linalg.norm(q[:, :4], axis=1, keepdims=True)
-    qd = rng.normal(size=(2, model.num_velocities))
+    v = rng.normal(size=(2, model.num_velocities))
     s = np.array([[0.17, 0.06, 0.0], [0.02, 0.09, 0.16]])
     device = native_warp_device
     rod = WarpEvaluator(model, device=device, batch_size=2)
     dyn = rod.prepare_dynamics_terms()
     terms = dyn.allocate_outputs()
-    joint_q, joint_qd, distances = (
-        wp.array(x, dtype=wp.float64, device=device) for x in (q, qd, s)
+    joint_q, joint_v, distances = (
+        wp.array(x, dtype=wp.float64, device=device) for x in (q, v, s)
     )
-    dyn.launch(joint_q, joint_qd, outputs=terms)
-    dyn.launch(joint_q, joint_qd, outputs=terms)
+    dyn.launch(joint_q, joint_v, outputs=terms)
+    dyn.launch(joint_q, joint_v, outputs=terms)
     for i in range(2):
-        ref = model.dynamics_terms(jnp.asarray(q[i]), jnp.asarray(qd[i]), backend="jax")
+        ref = model.dynamics_terms(jnp.asarray(q[i]), jnp.asarray(v[i]), backend="jax")
         for value, expected in zip(
             (terms.inertia, terms.bias, terms.gravity), ref, strict=True
         ):
@@ -133,7 +133,7 @@ def test_dense_gvs_recording(make_gvs_model, native_warp_device, strain):
     points = [0.08, 0.17]
     kin = rod.prepare_kinematics(material_points=points)
     rng = np.random.default_rng(43)
-    q, qd = (
+    q, v = (
         wp.array(
             rng.uniform(-0.05, 0.05, (2, model.num_coordinates)),
             dtype=wp.float64,
@@ -151,10 +151,10 @@ def test_dense_gvs_recording(make_gvs_model, native_warp_device, strain):
     )
     forward = dyn.allocate_outputs()
     samples = kin.allocate_outputs()
-    dyn.launch(q, qd, outputs=forward)
+    dyn.launch(q, v, outputs=forward)
     kin.launch(q, outputs=samples)
     with wp.Tape() as tape:
-        result = dyn.record(q, qd, parameters=design.prepare(), retain_kinematics=True)
+        result = dyn.record(q, v, parameters=design.prepare(), retain_kinematics=True)
         captured = kin.record_from(result)
     values = (result.inertia, result.bias, result.gravity, *captured)
     for a, b in zip(
@@ -166,7 +166,7 @@ def test_dense_gvs_recording(make_gvs_model, native_warp_device, strain):
         for x in values
     ]
     tape.backward(grads=dict(zip(values, seeds, strict=True)))
-    variables = (q, qd, design.length, design.density)
+    variables = (q, v, design.length, design.density)
     actual = [x.grad.numpy().copy() for x in variables]
     tape.zero()
     single = DifferentiableGVSDynamics(
@@ -179,7 +179,7 @@ def test_dense_gvs_recording(make_gvs_model, native_warp_device, strain):
     rows = [q[:1], q[1:]]
     with wp.Tape() as reference:
         params = [design.prepare()] * 2
-        terms = batch.evaluate(rows, [qd[:1], qd[1:]], parameters=params)
+        terms = batch.evaluate(rows, [v[:1], v[1:]], parameters=params)
         sampled = sampler.evaluate(rows, [t[3:] for t in terms], parameters=params)
     reference.backward(
         grads={
@@ -374,12 +374,12 @@ def test_single_gvs_graph(make_gvs_model, native_warp_device):
         requires_grad=True,
         device=device,
     )
-    qd = wp.zeros_like(q)
+    v = wp.zeros_like(q)
     with wp.Tape() as tape:
-        missing = dyn.record(q, qd)
+        missing = dyn.record(q, v)
         with pytest.raises(ValueError, match="retain_kinematics"):
             kin.record_from(missing)
-        old = dyn.record(q, qd, retain_kinematics=True)
+        old = dyn.record(q, v, retain_kinematics=True)
         other = WarpEvaluator(model, device=device).prepare_kinematics(
             material_points=[0.0], outputs="pose"
         )
@@ -389,7 +389,7 @@ def test_single_gvs_graph(make_gvs_model, native_warp_device):
     with tape:
         with pytest.raises(ValueError, match="tape"):
             kin.record_from(old)
-        terms = dyn.record(q, qd, retain_kinematics=True)
+        terms = dyn.record(q, v, retain_kinematics=True)
         poses = kin.record_from(terms).poses
     seeds = {poses: wp.ones_like(poses), terms.gravity: wp.ones_like(terms.gravity)}
     tape.backward(grads=seeds)
@@ -398,9 +398,9 @@ def test_single_gvs_graph(make_gvs_model, native_warp_device):
         with wp.ScopedDevice(device):
             graph = RecordedGraph(tape, grads=seeds)
             out = dyn.allocate_outputs()
-            dyn.launch(q, qd, out)
+            dyn.launch(q, v, out)
             with wp.ScopedCapture() as capture:
-                dyn.launch(q, qd, out)
+                dyn.launch(q, v, out)
             q.fill_(0.04)
             wp.capture_launch(capture.graph)
             graph.launch()
@@ -408,7 +408,7 @@ def test_single_gvs_graph(make_gvs_model, native_warp_device):
             assert_allclose(out.gravity.numpy(), terms.gravity.numpy(), atol=1e-10)
             tape.zero()
             with wp.Tape() as fresh:
-                ref = dyn.record(q, qd, retain_kinematics=True)
+                ref = dyn.record(q, v, retain_kinematics=True)
                 samples = kin.record_from(ref)
             fresh.backward(
                 grads={samples.poses: seeds[poses], ref.gravity: seeds[terms.gravity]}
@@ -444,19 +444,19 @@ def test_pcs_full_inertia(request, factory, floating, native_warp_device):
     q = np.linspace(-0.1, 0.2, model.num_coordinates)
     if floating and not model.is_planar:
         q[:4] /= np.linalg.norm(q[:4])
-    qd = np.linspace(-0.1, 0.45, model.num_velocities)
+    v = np.linspace(-0.1, 0.45, model.num_velocities)
     straight = q.copy()
     straight[-model.num_internal_dofs :] = 0.0
     for state in (q, straight):
         dyn.launch(
             *(
                 wp.array(a[None], dtype=wp.float64, device=native_warp_device)
-                for a in (state, qd)
+                for a in (state, v)
             ),
             outputs=terms,
         )
         reference = model.dynamics_terms(
-            jnp.asarray(state), jnp.asarray(qd), backend="jax"
+            jnp.asarray(state), jnp.asarray(v), backend="jax"
         )
         for actual, expected in zip(
             (terms.inertia, terms.bias, terms.gravity), reference, strict=True
@@ -485,13 +485,13 @@ def test_pcs_passive_segment(request, factory):
     dyn = WarpEvaluator(model, device="cpu").prepare_dynamics_terms()
     terms = dyn.allocate_outputs()
     q = np.linspace(0.01, 0.24, d)
-    qd = np.linspace(-0.12, 0.17, d)
+    v = np.linspace(-0.12, 0.17, d)
     dyn.launch(
         wp.array(q[None], dtype=wp.float64, device="cpu"),
-        wp.array(qd[None], dtype=wp.float64, device="cpu"),
+        wp.array(v[None], dtype=wp.float64, device="cpu"),
         outputs=terms,
     )
-    reference = model.dynamics_terms(jnp.asarray(q), jnp.asarray(qd), backend="jax")
+    reference = model.dynamics_terms(jnp.asarray(q), jnp.asarray(v), backend="jax")
     for actual, expected in zip(
         (terms.inertia, terms.bias, terms.gravity), reference, strict=True
     ):

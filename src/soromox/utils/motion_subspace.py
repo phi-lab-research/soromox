@@ -14,8 +14,8 @@ from soromox.utils.lie_algebra import se3
 def motion_subspace_with_derivatives(
     omega: Array,
     basis: Array,
-    qd: Array,
-    qdd: Array,
+    v: Array,
+    a: Array,
     *,
     eps: float | Array,
     tangent_eps: float | Array | None = None,
@@ -29,24 +29,24 @@ def motion_subspace_with_derivatives(
     General integrated twists supply the contracted third derivative through
     ``basis_curvature``. All spatial vectors use the proximal frame
     and angular-first ordering. With ``T = J_l(omega)``, the local velocity is
-    ``eta = S @ qd`` and acceleration is ``etad = S @ qdd + Sd @ qd``.
-    Configuration derivatives hold ``qd`` and ``qdd`` fixed.
+    ``eta = S @ v`` and acceleration is ``etad = S @ a + Sd @ v``.
+    Configuration derivatives hold ``v`` and ``a`` fixed.
 
     Args:
         omega: Integrated twist, shape ``(6,)``, including any interval scaling.
         basis: Coordinate Jacobian ``d(omega)/dq``, shape ``(6, n)``.
             Includes the same integration scaling as ``omega``.
-        qd: Local coordinate velocities, shape ``(n,)``.
-        qdd: Local coordinate accelerations, shape ``(n,)``.
+        v: Local coordinate velocities, shape ``(n,)``.
+        a: Local coordinate accelerations, shape ``(n,)``.
         eps: Small-angle threshold for the SE(3) exponential. Also used for
             the dtype-aware tangent-map coefficient series unless overridden.
         tangent_eps: Optional separate threshold for the tangent-map series.
             Defaults to ``eps``; a dtype-aware threshold also applies.
-        basis_dot: Contraction ``D(basis)[qd]``, shape ``(6, n)``.
+        basis_dot: Contraction ``D(basis)[v]``, shape ``(6, n)``.
             Omit for a constant basis; otherwise supply this contraction.
-        basis_acceleration: Contraction ``D(basis)[qdd]``, shape ``(6, n)``.
+        basis_acceleration: Contraction ``D(basis)[a]``, shape ``(6, n)``.
             Omit for a constant basis; otherwise supply this contraction.
-        basis_curvature: Contraction ``D²(basis)[qd, qd]``, shape ``(6, n)``.
+        basis_curvature: Contraction ``D²(basis)[v, v]``, shape ``(6, n)``.
             Required for general twists; zero for affine or quadratic twists.
             Together with ``basis_acceleration`` this is the second time
             derivative of the basis. No dense third derivative is needed.
@@ -63,24 +63,24 @@ def motion_subspace_with_derivatives(
     """
     tangent_eps = eps if tangent_eps is None else tangent_eps
     if basis_dot is None and basis_acceleration is None and basis_curvature is None:
-        g, S, Sd, deta_dq, dS_qdd_dq, dSd_qd_dq = _integrated_twist_derivative_blocks(
+        g, S, Sd, deta_dq, dS_a_dq, dSd_v_dq = _integrated_twist_derivative_blocks(
             omega,
             basis,
-            basis @ qd,
-            basis @ qdd,
+            basis @ v,
+            basis @ a,
             tangent_eps,
             q_directions,
             pose_eps=eps,
         )
-        detad_dq = dS_qdd_dq + dSd_qd_dq
+        detad_dq = dS_a_dq + dSd_v_dq
         return g, S, Sd, deta_dq, detad_dq
     basis_dot = jnp.zeros_like(basis) if basis_dot is None else basis_dot
     basis_acceleration = (
         jnp.zeros_like(basis) if basis_acceleration is None else basis_acceleration
     )
     eye = jnp.eye(6, dtype=omega.dtype)
-    omega_dot = basis @ qd
-    omega_ddot = basis @ qdd + basis_dot @ qd
+    omega_dot = basis @ v
+    omega_ddot = basis @ a + basis_dot @ v
     g, T, Td, deta_domega, dT_omega_ddot_domega, dTd_omega_dot_domega = (
         _integrated_twist_derivative_blocks(
             omega,

@@ -36,7 +36,7 @@ class StrainKinematics(NamedTuple):
     acceleration_bias: Array
 
 
-def strain_kinematics(field, reference, s, q_link, qd_link, *, angular_scale=1.0):
+def strain_kinematics(field, reference, s, q_link, v_link, *, angular_scale=1.0):
     """Physical strain motion with the second derivative already contracted.
 
     Args:
@@ -45,14 +45,14 @@ def strain_kinematics(field, reference, s, q_link, qd_link, *, angular_scale=1.0
         s: Normalized reference-link abscissa in ``[0, 1]``.
         q_link: Active link coordinates in public parameterization order, shape
             ``(n,)``.
-        qd_link: Link coordinate rates, shape ``(n,)``.
+        v_link: Link coordinate rates, shape ``(n,)``.
         angular_scale: Scale applied to the first three strain components; usually one
             or inverse link length.
 
     Returns:
         Physical strain, coordinate Jacobian, strain rate, and zero-acceleration bias.
     """
-    values = increment_kinematics(field, s, q_link, qd_link)
+    values = increment_kinematics(field, s, q_link, v_link)
     value, gradient, velocity, bias = (v.at[:3].multiply(angular_scale) for v in values)
     return StrainKinematics(reference + value, gradient, velocity, bias)
 
@@ -116,12 +116,12 @@ def strain_motion_jvp(
     reference,
     s_normalized,
     q_link,
-    qd_link,
+    v_link,
     parameterization_direction,
     reference_direction,
     s_normalized_direction,
     q_link_direction,
-    qd_link_direction,
+    v_link_direction,
     *,
     angular_scale=1.0,
     angular_scale_direction=0.0,
@@ -134,13 +134,13 @@ def strain_motion_jvp(
         s_normalized: Reference link abscissa divided by link length, in ``[0, 1]``.
         q_link: Active link coordinates in public parameterization order, shape
             ``(n,)``.
-        qd_link: Link coordinate rates, shape ``(n,)``.
+        v_link: Link coordinate rates, shape ``(n,)``.
         parameterization_direction: Optional PyTree direction in the strain
             parameterization.
         reference_direction: Direction in the physical reference strain, shape ``(6,)``.
         s_normalized_direction: Direction in normalized link abscissa.
         q_link_direction: Direction in the active link coordinates, shape ``(n,)``.
-        qd_link_direction: Direction in link coordinate rates, shape ``(n,)``.
+        v_link_direction: Direction in link coordinate rates, shape ``(n,)``.
         angular_scale: Scale applied to the first three strain components; usually one
             or inverse link length.
         angular_scale_direction: Direction in the angular strain scale.
@@ -153,10 +153,10 @@ def strain_motion_jvp(
         parameterization,
         s_normalized,
         q_link,
-        qd_link,
+        v_link,
         s_normalized_direction,
         q_link_direction,
-        qd_link_direction,
+        v_link_direction,
         parameterization_direction,
     )
     directions = tuple(
@@ -282,9 +282,9 @@ def linearize_strain(
 
 
 def evaluate_strain_motion(
-    parameterization, reference, s_normalized, q_link, qd_link, *, angular_scale=1.0
+    parameterization, reference, s_normalized, q_link, v_link, *, angular_scale=1.0
 ):
-    """Include DG(q_link)[qd_link], holding reference abscissa and length fixed.
+    """Include DG(q_link)[v_link], holding reference abscissa and length fixed.
 
     Args:
         parameterization: Executable strain-increment parameterization.
@@ -292,7 +292,7 @@ def evaluate_strain_motion(
         s_normalized: Reference link abscissa divided by link length, in ``[0, 1]``.
         q_link: Active link coordinates in public parameterization order, shape
             ``(n,)``.
-        qd_link: Link coordinate rates, shape ``(n,)``.
+        v_link: Link coordinate rates, shape ``(n,)``.
         angular_scale: Scale applied to the first three strain components; usually one
             or inverse link length.
 
@@ -308,12 +308,12 @@ def evaluate_strain_motion(
             reference,
             s_normalized,
             q_link,
-            qd_link,
+            v_link,
             None,
             jnp.zeros_like(reference),
             jnp.zeros_like(s_normalized),
             jnp.zeros_like(q_link),
-            jnp.zeros_like(qd_link),
+            jnp.zeros_like(v_link),
             angular_scale=angular_scale,
         )[0]
     value, jacobian = linearize_strain(
@@ -333,7 +333,7 @@ def evaluate_strain_motion(
                 ).jacobian
             ),
             (q_link,),
-            (qd_link,),
+            (v_link,),
         )[1]
     return StrainMotion(value, jacobian, rate)
 

@@ -226,7 +226,7 @@ class ThreadlikeTransmission(Transmission):
         """Return the scaled path-coordinate Jacobian.
 
         The Jacobian maps generalized velocity to actuator-coordinate velocity
-        as ``yd_a = J_a(q) @ qd``.
+        as ``yd_a = J_a(q) @ v``.
 
         Args:
             robot: Continuum robot hosting the routing.
@@ -287,19 +287,19 @@ class ThreadlikeTransmission(Transmission):
         """
         return self.routing.path_velocity_jacobian(robot, q)
 
-    def path_velocities(self, robot: SoftRobot, q: Array, qd: Array) -> Array:
+    def path_velocities(self, robot: SoftRobot, q: Array, v: Array) -> Array:
         """Return unscaled physical path-length rates.
 
         Args:
             robot: Continuum robot hosting the routing.
             q: Generalized coordinates with shape
                 ``(robot.num_coordinates,)``.
-            qd: Generalized velocities with shape ``(robot.num_velocities,)``.
+            v: Generalized velocities with shape ``(robot.num_velocities,)``.
 
         Returns:
             Path-length rates with shape ``(self.num_channels,)``.
         """
-        return self.path_length_jacobian(robot, q) @ qd
+        return self.path_length_jacobian(robot, q) @ v
 
     def path_poses(self, robot: SoftRobot, q: Array, s: Array) -> Array:
         """Return routed-path positions at a backbone abscissa.
@@ -642,14 +642,14 @@ class ThreadlikeActuator(Actuator):
         )
 
     def force_jacobians(
-        self, robot: SoftRobot, q: Array, qd: Array, u: Array
+        self, robot: SoftRobot, q: Array, v: Array, u: Array
     ) -> tuple[Array, Array, Array]:
         """Return state and control Jacobians of the routed actuator force.
 
         Args:
             robot: Fixed-base host robot.
             q: Configuration, shape ``(nq,)``.
-            qd: Generalized velocity, shape ``(nv,)``.
+            v: Generalized velocity, shape ``(nv,)``.
             u: Controls, shape ``(num_channels,)``.
 
         Returns:
@@ -671,7 +671,7 @@ class ThreadlikeActuator(Actuator):
             )
             if result is not None:
                 return result
-        return super().force_jacobians(robot, q, qd, u)
+        return super().force_jacobians(robot, q, v, u)
 
     def validate_structure_for_robot(self, robot: SoftRobot) -> None:
         """Validate routing and friction structure for the host robot."""
@@ -702,19 +702,19 @@ class ThreadlikeActuator(Actuator):
         """
         return self.transmission.path_lengths(robot, q)
 
-    def path_velocities(self, robot: SoftRobot, q: Array, qd: Array) -> Array:
+    def path_velocities(self, robot: SoftRobot, q: Array, v: Array) -> Array:
         """Return physical routed-path length rates.
 
         Args:
             robot: Continuum robot hosting the routing.
             q: Generalized coordinates with shape
                 ``(robot.num_coordinates,)``.
-            qd: Generalized velocities with shape ``(robot.num_velocities,)``.
+            v: Generalized velocities with shape ``(robot.num_velocities,)``.
 
         Returns:
             Path-length rates with shape ``(self.num_channels,)``.
         """
-        return self.transmission.path_velocities(robot, q, qd)
+        return self.transmission.path_velocities(robot, q, v)
 
     def path_poses(self, robot: SoftRobot, q: Array, s: Array) -> Array:
         """Return routed-path positions at a backbone abscissa.
@@ -878,19 +878,19 @@ class ThreadlikeImpedance(PassiveElement):
         """
         return self.routing.path_velocity_jacobian(robot, q)
 
-    def path_velocities(self, robot: SoftRobot, q: Array, qd: Array) -> Array:
+    def path_velocities(self, robot: SoftRobot, q: Array, v: Array) -> Array:
         """Return the raw length rates of the passive routed paths.
 
         Args:
             robot: Continuum robot hosting the routing.
             q: Generalized coordinates with shape
                 ``(robot.num_coordinates,)``.
-            qd: Generalized velocities with shape ``(robot.num_velocities,)``.
+            v: Generalized velocities with shape ``(robot.num_velocities,)``.
 
         Returns:
             Path-length rates with shape ``(self.routing.num_paths,)``.
         """
-        return self.path_length_jacobian(robot, q) @ qd
+        return self.path_length_jacobian(robot, q) @ v
 
     def path_poses(self, robot: SoftRobot, q: Array, s: Array) -> Array:
         """Return passive routed-path positions at a backbone abscissa.
@@ -921,14 +921,14 @@ class ThreadlikeImpedance(PassiveElement):
         return jacobian.T @ (self.params.damping[:, None] * jacobian)
 
     def force_jacobians(
-        self, robot: SoftRobot, q: Array, qd: Array
+        self, robot: SoftRobot, q: Array, v: Array
     ) -> tuple[Array, Array]:
         """Return state Jacobians of routed spring and damping effort.
 
         Args:
             robot: Host robot.
             q: Configuration, shape ``(nq,)``.
-            qd: Generalized velocity, shape ``(nv,)``.
+            v: Generalized velocity, shape ``(nv,)``.
 
         Returns:
             Configuration and velocity Jacobians of required passive effort,
@@ -936,29 +936,29 @@ class ThreadlikeImpedance(PassiveElement):
             routing strategies, and unsupported hosts use this component's
             autodiff fallback.
         """
-        return self._force_jacobians(robot, q, qd, damping_only=False)
+        return self._force_jacobians(robot, q, v, damping_only=False)
 
-    def damping_force_jacobians(self, robot, q, qd):
+    def damping_force_jacobians(self, robot, q, v):
         """Return analytical damping-force blocks for supported routing.
 
         Args:
             robot: Host robot.
             q: Configuration, shape ``(nq,)``.
-            qd: Velocity, shape ``(nv,)``.
+            v: Velocity, shape ``(nv,)``.
 
         Returns:
             Configuration and velocity Jacobians, shapes ``(nv, nq)`` and
             ``(nv, nv)``. Unsupported laws use component AD of damping alone.
         """
-        return self._force_jacobians(robot, q, qd, damping_only=True)
+        return self._force_jacobians(robot, q, v, damping_only=True)
 
-    def _force_jacobians(self, robot, q, qd, *, damping_only):
+    def _force_jacobians(self, robot, q, v, *, damping_only):
         """Select shared routing derivatives for total passive or damping effort.
 
         Args:
             robot: Host robot.
             q: Configuration, shape ``(nq,)``.
-            qd: Velocity, shape ``(nv,)``.
+            v: Velocity, shape ``(nv,)``.
             damping_only: Exclude the elastic contribution.
 
         Returns:
@@ -969,14 +969,14 @@ class ThreadlikeImpedance(PassiveElement):
             StraightSpanRouting,
         ):
             result = impedance_force_jacobians(
-                robot, q, qd, self, damping_only=damping_only
+                robot, q, v, self, damping_only=damping_only
             )
             if result is not None:
                 return result
         fallback = (
             super().damping_force_jacobians if damping_only else super().force_jacobians
         )
-        return fallback(robot, q, qd)
+        return fallback(robot, q, v)
 
     def elastic_energy(self, robot: SoftRobot, q: Array) -> Array:
         """Return elastic energy stored in the routed springs."""

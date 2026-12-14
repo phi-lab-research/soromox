@@ -124,8 +124,8 @@ def build_inputs(model: PCS) -> DerivativeInputs:
         State, controls, external effort, material parameters, and directions.
     """
     q = jnp.linspace(-0.025, 0.035, model.num_velocities)
-    qd = jnp.linspace(0.04, -0.03, model.num_velocities)
-    y = jnp.concatenate([q, qd])
+    v = jnp.linspace(0.04, -0.03, model.num_velocities)
+    y = jnp.concatenate([q, v])
     y_direction = jnp.linspace(-0.2, 0.25, 2 * model.num_velocities)
     u = jnp.linspace(0.05, 0.1, model.num_actuators)
     u_direction = jnp.linspace(-0.15, 0.2, model.num_actuators)
@@ -206,11 +206,11 @@ def rollout_final_position(
             yd = model.forward_dynamics(t, y_value, (u, tau_ext))
         else:
             yd = model._forward_dynamics(t, y_value, (u, tau_ext))
-        q, qd = jnp.split(y_value, 2)
-        _, qdd = jnp.split(yd, 2)
-        qd_next = qd + dt * qdd
-        q_next = q + dt * qd_next
-        return jnp.concatenate([q_next, qd_next]), None
+        q, v = jnp.split(y_value, 2)
+        _, a = jnp.split(yd, 2)
+        v_next = v + dt * a
+        q_next = q + dt * v_next
+        return jnp.concatenate([q_next, v_next]), None
 
     final_y, _ = jax.lax.scan(
         jax.checkpoint(step) if checkpoint else step,

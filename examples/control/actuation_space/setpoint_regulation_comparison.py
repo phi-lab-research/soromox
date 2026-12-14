@@ -147,8 +147,8 @@ def find_steady_state_configuration(
 
     # Start from rest configuration
     q0 = jnp.zeros((num_dofs,))
-    qd0 = jnp.zeros((num_dofs,))
-    y0 = jnp.concatenate([q0, qd0])
+    v0 = jnp.zeros((num_dofs,))
+    y0 = robot.pack_state(q0, v0)
 
     initial_state = SystemState(t=jnp.array(0.0), y=y0)
 
@@ -162,10 +162,10 @@ def find_steady_state_configuration(
     )
 
     # Extract final state
-    q_final, qd_final = jnp.split(trajectory.y[-1], 2)
+    q_final, v_final, _ = robot.split_state(trajectory.y[-1])
 
     # Check that velocities are small (steady-state reached)
-    velocity_norm = jnp.linalg.norm(qd_final)
+    velocity_norm = jnp.linalg.norm(v_final)
     print(f"  Final velocity norm: {velocity_norm:.2e}")
     if velocity_norm > 1e-3:
         print(
@@ -244,8 +244,8 @@ def run_simulation(
 
     # Initial conditions: start from rest configuration
     q0 = jnp.zeros((num_dofs,))
-    qd0 = jnp.zeros((num_dofs,))
-    y0 = jnp.concatenate([q0, qd0])
+    v0 = jnp.zeros((num_dofs,))
+    y0 = robot.pack_state(q0, v0)
 
     # Initial control state (sized for actuated coordinates)
     control_state_0 = PIDControllerState.zero(num_actuators)
@@ -269,12 +269,12 @@ def run_simulation(
 
     # Extract results
     t_traj = trajectory.t
-    q_traj, qd_traj = jnp.split(trajectory.y, 2, axis=1)
+    q_traj, v_traj, _ = robot.split_state(trajectory.y)
 
     return {
         "t": t_traj,
         "q": q_traj,
-        "qd": qd_traj,
+        "v": v_traj,
         "u": trajectory.u,
     }
 

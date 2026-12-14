@@ -15,7 +15,7 @@ for the complete collection. Use a compatible
 when adaptive stepping is desired.
 
 Standard Diffrax solvers operate on the complete first-order Soromox state, so
-they support `[q, qd, auxiliary]` layouts, including unequal spatial
+they support `[q, v, auxiliary]` layouts, including unequal spatial
 floating-base configuration and velocity dimensions. Before every dynamics
 evaluation and on saved output, Soromox projects the state through the system's
 `project_state` hook. Spatial floating-base robots therefore present a
@@ -47,16 +47,16 @@ trajectory = robot.rollout_to(
 Soromox systems whose state is ordered as
 
 \[
-y = \begin{bmatrix}q & qd & auxiliary\end{bmatrix}^{\mathsf T}.
+y = \begin{bmatrix}q & v & auxiliary\end{bmatrix}^{\mathsf T}.
 \]
 
 For a fixed step \(h\), it evaluates the complete forward dynamics at the old
 state and updates velocity before configuration:
 
 \[
-qd_{n+1} = qd_n + h\,qdd(q_n, qd_n),
+v_{n+1} = v_n + h\,a(q_n, v_n),
 \qquad
-q_{n+1} = \operatorname{retract}(q_n, h\,qd_{n+1}).
+q_{n+1} = \operatorname{retract}(q_n, h\,v_{n+1}).
 \]
 
 This kick–drift ordering is generally more stable for oscillatory mechanical
@@ -78,7 +78,7 @@ trajectory = robot.rollout_to(
 ```
 
 !!! warning "Soromox-specific state and dynamics contract"
-    The primary integrated state must follow the system's `[q, qd, auxiliary]`
+    The primary integrated state must follow the system's `[q, v, auxiliary]`
     contract. The solver calls the system's state and retraction helpers, which
     support unequal floating-base configuration and velocity dimensions and
     preserve spatial quaternion geometry. It is not a general-purpose
@@ -86,7 +86,7 @@ trajectory = robot.rollout_to(
     `diffrax.SemiImplicitEuler`, which requires a separable two-term vector
     field, the Soromox implementation evaluates the full derivative because its
     acceleration can depend on both configuration and velocity. It then applies
-    the mechanical kick--drift update to the `[q, qd, auxiliary]` leaf. Optional
+    the mechanical kick--drift update to the `[q, v, auxiliary]` leaf. Optional
     Diffrax-level control and environment states are advanced with forward Euler.
 
 ::: soromox.simulation.SemiImplicitEuler

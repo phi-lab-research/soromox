@@ -88,12 +88,12 @@ def dynamics(model, batch_size, device):
             *chain_workspace(shapes, device, jacobians_only=True),
         )
 
-        def fused(joint_q, joint_qd, outputs):
+        def fused(joint_q, joint_v, outputs):
             """Evaluate operators in the chain without storing the quadrature grid.
 
             Args:
                 joint_q: Full configurations.
-                joint_qd: Generalized velocities.
+                joint_v: Generalized velocities.
                 outputs: Inertia, velocity bias and gravity buffers.
 
             Returns:
@@ -102,7 +102,7 @@ def dynamics(model, batch_size, device):
             wp.launch(
                 kernel,
                 batch_size,
-                inputs=[joint_q, joint_qd, *args],
+                inputs=[joint_q, joint_v, *args],
                 outputs=list(outputs),
             )
 
@@ -133,23 +133,23 @@ def dynamics(model, batch_size, device):
         *chain_workspace(shapes, device),
     )
 
-    def launch(joint_q, joint_qd, outputs):
+    def launch(joint_q, joint_v, outputs):
         """Run local operators followed by the chain sweep.
 
         Args:
             joint_q: Full configurations.
-            joint_qd: Generalized velocities.
+            joint_v: Generalized velocities.
             outputs: Three dynamics buffers.
 
         Returns:
             None. Writes the supplied buffers.
         """
         if floating:
-            local(joint_q[:, nq:], joint_qd[:, nv:], *local_args)
-            chain(*prefix, joint_q[:, :nq], joint_qd, *suffix, *outputs)
+            local(joint_q[:, nq:], joint_v[:, nv:], *local_args)
+            chain(*prefix, joint_q[:, :nq], joint_v, *suffix, *outputs)
         else:
-            local(joint_q, joint_qd, *local_args)
-            chain(*prefix, joint_qd, *suffix, *outputs)
+            local(joint_q, joint_v, *local_args)
+            chain(*prefix, joint_v, *suffix, *outputs)
 
     return launch
 

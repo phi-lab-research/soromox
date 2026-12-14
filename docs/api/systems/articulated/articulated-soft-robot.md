@@ -52,13 +52,13 @@ params = ArticulatedSoftRobotParams(
 
 robot = ArticulatedSoftRobot(params=params)
 q = jnp.array([0.2, -0.1])
-qd = jnp.array([0.0, 0.0])
+v = jnp.array([0.0, 0.0])
 
 g_tips = robot.forward_kinematics_tips(q)
 J_tip = robot.jacobians_tips(q)[-1]
 
 M = robot.inertia_matrix(q)
-C = robot.coriolis_matrix(q, qd)
+C = robot.coriolis_matrix(q, v)
 G = robot.gravitational_force(q)
 ```
 

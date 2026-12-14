@@ -32,14 +32,14 @@ def cooperative_joint_terms_at(
     work_item: int,
     lane: int,
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     basis: wp.array2d[wp.float64],
     reference: wp.array2d[wp.float64],
     local_to_global: wp.array2d[wp.int32],
     adjoint: wp.array2d[wp.float64],
     adjoint_dot: wp.array2d[wp.float64],
     tangent_local: wp.array2d[wp.float64],
-    tangent_dot_qd: wp.array2d[wp.float64],
+    tangent_dot_v: wp.array2d[wp.float64],
     joint_velocity: wp.array2d[wp.float64],
 ):
     """Evaluate one general joint cooperatively per warp-sized block.
@@ -51,14 +51,14 @@ def cooperative_joint_terms_at(
         work_item: Flattened environment-segment index in the supplied arrays.
         lane: Thread index within the cooperative work item.
         q: Batched active generalized coordinates.
-        qd: Batched active generalized velocities.
+        v: Batched active generalized velocities.
         basis: Flattened padded joint bases.
         reference: Reference joint strains.
         local_to_global: Padded local-to-active coordinate map.
         adjoint: Caller-owned inverse-adjoint output.
         adjoint_dot: Caller-owned inverse-adjoint derivative output.
         tangent_local: Caller-owned local-tangent output.
-        tangent_dot_qd: Caller-owned tangent-derivative action output.
+        tangent_dot_v: Caller-owned tangent-derivative action output.
         joint_velocity: Caller-owned joint-velocity output.
 
     Returns:
@@ -91,7 +91,7 @@ def cooperative_joint_terms_at(
                 )
                 xid_value += (
                     basis[segment * SPATIAL_DIM + component, local_column]
-                    * qd[environment, global_column]
+                    * v[environment, global_column]
                 )
             local_column += 1
     wp.tile_scatter_masked(xi_shared, component, xi_value, component < SPATIAL_DIM)
@@ -162,7 +162,7 @@ def cooperative_joint_terms_at(
         )
         row = int(0)
         while row < SPATIAL_DIM:
-            tangent_dot_qd[output_base_row + row, 0] = derivative_velocity[row]
+            tangent_dot_v[output_base_row + row, 0] = derivative_velocity[row]
             joint_velocity[output_base_row + row, 0] = velocity[row]
             row += 1
     wp.tile_scatter_masked(barrier, 0, int(0), lane == 0)
@@ -271,14 +271,14 @@ def homogeneous_cooperative_joint_terms_kernel(data: JointTermsData):
         work_item,
         lane,
         data.q,
-        data.qd,
+        data.v,
         data.basis,
         data.reference,
         data.local_to_global,
         data.adjoint,
         data.adjoint_dot,
         data.tangent_local,
-        data.tangent_dot_qd,
+        data.tangent_dot_v,
         data.joint_velocity,
     )
 
@@ -312,28 +312,28 @@ def packed_cooperative_joint_terms_kernel(
         entry[1],
         lane,
         data.q,
-        data.qd,
+        data.v,
         data.basis,
         data.reference,
         data.local_to_global,
         data.adjoint,
         data.adjoint_dot,
         data.tangent_local,
-        data.tangent_dot_qd,
+        data.tangent_dot_v,
         data.joint_velocity,
     )
 
 
 def launch_homogeneous_cooperative_joint_terms(
     q: wp.array2d[wp.float64],
-    qd: wp.array2d[wp.float64],
+    v: wp.array2d[wp.float64],
     basis: wp.array2d[wp.float64],
     reference: wp.array2d[wp.float64],
     local_to_global: wp.array2d[wp.int32],
     adjoint: wp.array2d[wp.float64],
     adjoint_dot: wp.array2d[wp.float64],
     tangent_local: wp.array2d[wp.float64],
-    tangent_dot_qd: wp.array2d[wp.float64],
+    tangent_dot_v: wp.array2d[wp.float64],
     joint_velocity: wp.array2d[wp.float64],
 ):
     """Launch cooperative joint terms for a homogeneous batch.
@@ -355,7 +355,7 @@ def launch_homogeneous_cooperative_joint_terms(
 
     Args:
         q: FP64 active coordinates with shape ``(batch_size, num_dofs)``.
-        qd: FP64 active velocities with the same shape as ``q``.
+        v: FP64 active velocities with the same shape as ``q``.
         basis: Flattened joint bases with shape
             ``(num_segments * 6, max_dof)``.
         reference: Reference joint strains with shape ``(num_segments, 6)``.
@@ -363,7 +363,7 @@ def launch_homogeneous_cooperative_joint_terms(
         adjoint: Preallocated flattened joint-adjoint output.
         adjoint_dot: Preallocated flattened joint-adjoint derivative output.
         tangent_local: Preallocated flattened local tangent output.
-        tangent_dot_qd: Preallocated flattened tangent-derivative action.
+        tangent_dot_v: Preallocated flattened tangent-derivative action.
         joint_velocity: Preallocated flattened joint-velocity output.
 
     Returns:
@@ -372,14 +372,14 @@ def launch_homogeneous_cooperative_joint_terms(
 
     data = JointTermsData()
     data.q = q
-    data.qd = qd
+    data.v = v
     data.basis = basis
     data.reference = reference
     data.local_to_global = local_to_global
     data.adjoint = adjoint
     data.adjoint_dot = adjoint_dot
     data.tangent_local = tangent_local
-    data.tangent_dot_qd = tangent_dot_qd
+    data.tangent_dot_v = tangent_dot_v
     data.joint_velocity = joint_velocity
     wp.launch_tiled(
         homogeneous_cooperative_joint_terms_kernel,

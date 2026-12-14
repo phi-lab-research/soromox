@@ -209,22 +209,22 @@ def test_higher_order_projection_and_inactive_padding():
 def test_platform_and_distributed_mechanics():
     model = build()
     q = jnp.array([0.2, -0.4, 0.3, 0.01, -0.01, 0.02])
-    qd = jnp.array([-0.1, 0.2, -0.3, 0.02, 0.01, -0.01])
+    v = jnp.array([-0.1, 0.2, -0.3, 0.02, 0.01, -0.01])
     unloaded = model.update_link_params(tip_inertia=jnp.zeros((1, 6, 6)))
 
     def position(coordinates):
         return model.forward_kinematics_tips(coordinates)[0, :3, 3]
 
     jacobian = jax.jacfwd(position)(q)
-    derivative = jax.jvp(jax.jacfwd(position), (q,), (qd,))[1]
+    derivative = jax.jvp(jax.jacfwd(position), (q,), (v,))[1]
     assert_allclose(
         model.inertia_matrix(q) - unloaded.inertia_matrix(q),
         0.04 * jacobian.T @ jacobian,
         atol=1e-11,
     )
     assert_allclose(
-        (model.coriolis_matrix(q, qd) - unloaded.coriolis_matrix(q, qd)) @ qd,
-        0.04 * jacobian.T @ derivative @ qd,
+        (model.coriolis_matrix(q, v) - unloaded.coriolis_matrix(q, v)) @ v,
+        0.04 * jacobian.T @ derivative @ v,
         atol=1e-11,
     )
     assert_allclose(
@@ -233,13 +233,13 @@ def test_platform_and_distributed_mechanics():
         rtol=1e-9,
         atol=1e-10,
     )
-    mass, bias, gravity = model.dynamics_terms(q, qd)
+    mass, bias, gravity = model.dynamics_terms(q, v)
     assert_allclose(mass, model.inertia_matrix(q), rtol=1e-9, atol=1e-11)
-    assert_allclose(bias, model.coriolis_matrix(q, qd) @ qd, rtol=1e-9, atol=1e-11)
+    assert_allclose(bias, model.coriolis_matrix(q, v) @ v, rtol=1e-9, atol=1e-11)
     assert_allclose(gravity, model.gravitational_force(q), rtol=1e-9, atol=1e-10)
     if jax.default_backend() == "gpu":
         for actual, expected in zip(
-            model.dynamics_terms(q, qd, backend="warp"), (mass, bias, gravity)
+            model.dynamics_terms(q, v, backend="warp"), (mass, bias, gravity)
         ):
             assert_allclose(actual, expected, rtol=2e-8, atol=2e-11)
 
@@ -248,17 +248,17 @@ def test_platform_and_distributed_mechanics():
         return 0.5 * velocity @ model.inertia_matrix(coordinates) @ velocity
 
     momentum_derivative = jax.jvp(
-        lambda coordinates: jax.grad(kinetic, 1)(coordinates, qd), (q,), (qd,)
+        lambda coordinates: jax.grad(kinetic, 1)(coordinates, v), (q,), (v,)
     )[1]
     assert_allclose(
-        bias, momentum_derivative - jax.grad(kinetic)(q, qd), rtol=1e-8, atol=1e-10
+        bias, momentum_derivative - jax.grad(kinetic)(q, v), rtol=1e-8, atol=1e-10
     )
     assert np.linalg.eigvalsh(mass).min() > 0
-    derivative = model.forward_dynamics(0.0, jnp.concatenate((q, qd)))
-    assert_allclose(derivative[:6], qd)
+    derivative = model.forward_dynamics(0.0, jnp.concatenate((q, v)))
+    assert_allclose(derivative[:6], v)
     assert_allclose(
         mass @ derivative[6:],
-        -bias - gravity - model.K @ q - model.D_active @ qd,
+        -bias - gravity - model.K @ q - model.D_active @ v,
         rtol=1e-9,
         atol=1e-10,
     )

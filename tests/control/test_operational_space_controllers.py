@@ -12,7 +12,7 @@ class FakeOperationalSpaceDynamics:
         self.robot = robot
         self.B_task = jnp.eye(2)
 
-    def jacobian_and_time_derivative(self, q, qd):
+    def jacobian_and_time_derivative(self, q, v):
         return jnp.eye(2), jnp.zeros((2, 2))
 
     def dynamically_consistent_pseudoinverse(self, q):
@@ -27,7 +27,7 @@ class FakeOperationalSpaceDynamics:
     def compute_task_pose_error(self, x_full, x_des_full):
         return x_des_full - x_full
 
-    def mu_x(self, q, qd):
+    def mu_x(self, q, v):
         return jnp.array([[0.0, 1.0], [-1.0, 0.0]])
 
 
@@ -57,21 +57,21 @@ def test_impedance_control_tracker_computes_operational_space_control(
     state = SystemState(t=jnp.array(0.0), y=jnp.array([0.2, -0.1, 0.5, -0.25]))
     u_control, control_state_dot = controller(state)
 
-    q, qd = jnp.split(state.y, 2)
-    J, _ = osd.jacobian_and_time_derivative(q, qd)
+    q, v = jnp.split(state.y, 2)
+    J, _ = osd.jacobian_and_time_derivative(q, v)
     J_bar = osd.dynamically_consistent_pseudoinverse(q)
-    tau_task_forces = robot.elastic_force(q) + robot.damping_matrix(q) @ qd
+    tau_task_forces = robot.elastic_force(q) + robot.damping_matrix(q) @ v
     tau_cancel_task = J.T @ (J_bar.T @ tau_task_forces)
     if feedback_linearization == "full":
-        qd_coriolis = qd
+        v_coriolis = v
     else:
         null_space_projector = jnp.eye(robot.num_internal_dofs) - J_bar @ J
-        qd_coriolis = null_space_projector @ qd
-    tau_cancel_coriolis = J.T @ (osd.mu_x(q, qd) @ qd_coriolis)
+        v_coriolis = null_space_projector @ v
+    tau_cancel_coriolis = J.T @ (osd.mu_x(q, v) @ v_coriolis)
     xdd_des = osd.B_task.T @ reference.xdd_des_fn(state.t)
     tau_feedforward = J.T @ (osd.inertia_matrix(q) @ xdd_des)
     e_x = osd.compute_task_pose_error(q, reference.x_des_fn(state.t))
-    ed_x = reference.xd_des_fn(state.t) - J @ qd
+    ed_x = reference.xd_des_fn(state.t) - J @ v
     tau_pd = J.T @ (
         controller._apply_gain(controller.K_x, e_x)
         + controller._apply_gain(controller.D_x, ed_x)
