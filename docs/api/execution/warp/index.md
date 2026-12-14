@@ -36,12 +36,10 @@ For rods that share a model, set `batch_size` to the number of rows in each
 input array. For different models, use `WarpEvaluator.from_models(models)`
 with one array per rod in model order. Group PCS and GVS models separately.
 
-A GVS batch can mix fixed and floating bases, different segment counts, and
-fixed or configuration-dependent strain parameterizations. The first forward
-launch binds the batch to a shared sequence of kernels. Update inputs in place
-and reuse outputs to avoid rebuilding these bindings. Before capturing a CUDA
-graph, warm up with the same input and output arrays and keep the operation
-alive through replay.
+## Capture a CUDA graph
+
+Before capturing a CUDA graph, run the prepared operation once with the same
+input and output arrays and keep it alive throughout replay.
 
 ## Differentiate an evaluation
 
