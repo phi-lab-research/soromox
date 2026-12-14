@@ -198,8 +198,8 @@ def write_sample_jacobian(
     magnus_points: wp.array[wp.float64],
     scale_rotations_array: wp.array[wp.int32],
     constant_strain: bool,
-    lane: int,
-    lanes: int,
+    column_start: int,
+    column_stride: int,
     node_jacobian: wp.array2d[wp.float64],
     jacobians: wp.array4d[wp.float64],
 ):
@@ -228,8 +228,8 @@ def write_sample_jacobian(
         magnus_points: Two normalized Gauss points within a partial cell.
         scale_rotations_array: One-entry rotational-basis scaling flag.
         constant_strain: Use the constant basis and omit commutators.
-        lane: First Jacobian column assigned to the current thread.
-        lanes: Stride between successive columns on this thread.
+        column_start: First Jacobian column assigned to the current thread.
+        column_stride: Stride between successive columns on this thread.
         node_jacobian: Precomputed flattened boundary body Jacobians.
         jacobians: Caller-owned inertial-Jacobian output.
 
@@ -248,7 +248,7 @@ def write_sample_jacobian(
     x2 = s_normalized_base + magnus_points[1] * width
     # Retained floating histories also contain the six base velocity columns.
     base_columns = node_jacobian.shape[1] - jacobians.shape[3]
-    for column in range(lane, jacobians.shape[3], lanes):
+    for column in range(column_start, jacobians.shape[3], column_stride):
         tangent = Vec6d()
         local = link_global_to_local[segment, column]
         if local >= 0:
@@ -535,8 +535,8 @@ def sample_cell_at(
     cell: int,
     s_normalized: wp.float64,
     constant_strain: bool,
-    lane: int,
-    lanes: int,
+    column_start: int,
+    column_stride: int,
 ):
     """Evaluate the requested material outputs at a known cell coordinate.
 
@@ -548,8 +548,8 @@ def sample_cell_at(
         cell: Cell containing the point within the segment.
         s_normalized: Material fraction of the current segment length.
         constant_strain: Use one spatial strain evaluation for a constant segment.
-        lane: Thread index within the sample. Lane zero writes the pose.
-        lanes: Number of threads sharing the sample Jacobian.
+        column_start: First Jacobian column for this thread. The thread starting at zero writes the pose.
+        column_stride: Step between columns, equal to the number of threads per sample.
 
     Returns:
         None. Writes the pose and, when requested, its inertial Jacobian.
@@ -594,7 +594,7 @@ def sample_cell_at(
         ) + commutator_coefficient * _ad_action(xi1, xi2)
     relative = _exponential_transform(magnus)
     pose = base_pose * relative
-    if lane == 0:
+    if column_start == 0:
         for row in range(4):
             for column in range(4):
                 data.poses[environment, sample, row, column] = pose[row, column]
@@ -622,8 +622,8 @@ def sample_cell_at(
             data.magnus_points,
             data.scale_rotations_array,
             constant_strain,
-            lane,
-            lanes,
+            column_start,
+            column_stride,
             data.node_jacobian,
             data.jacobians,
         )
