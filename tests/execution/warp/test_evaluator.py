@@ -564,20 +564,29 @@ def test_pcs_passive_segment(request, factory):
 @pytest.mark.parametrize(
     "factory", ["make_planar_pcs_model", "make_pcs_model", "make_gvs_model"]
 )
-def test_recording_adapters(request, factory):
+@pytest.mark.parametrize("floating", [False, True])
+def test_recording_adapters(request, factory, floating):
     """Check that each family prepares the same recorders only when requested.
 
     Args:
         request: Fixture resolver for the model builder.
         factory: PlanarPCS, PCS or GVS fixture name.
+        floating: Whether to include a floating base.
 
     Returns:
-        None. Verifies lazy preparation and shared bindings across a dense batch.
+        None. Checks lazy preparation, shared bindings and the cell integration mode.
     """
     from soromox.execution.warp.recording.dynamics import RecordedDynamics
     from soromox.execution.warp.recording.kinematics import RecordedKinematics
 
-    model = request.getfixturevalue(factory)("jax")
+    make = request.getfixturevalue(factory)
+    model = make("jax")
+    if floating:
+        model = (
+            make("jax", floating_base=True)
+            if factory == "make_gvs_model"
+            else type(model)(model.params, floating_base=True)
+        )
     evaluator = WarpEvaluator(model, device="cpu", batch_size=2)
     evaluator.prepare_dynamics_terms()
     samples = evaluator.prepare_kinematics(material_points=[0.0, float(model.length)])
@@ -589,6 +598,11 @@ def test_recording_adapters(request, factory):
     assert first is second
     assert type(first.dynamics) is RecordedDynamics
     assert first.dynamics is evaluator._recorders[0] is evaluator._recorders[1]
+    constant_strain = factory != "make_gvs_model"
+    assert first.dynamics.constant_strain is constant_strain
+    np.testing.assert_array_equal(
+        first.dynamics.order_zero.numpy(), [int(constant_strain)]
+    )
 
 
 @pytest.mark.parametrize(

@@ -640,7 +640,15 @@ class RecordedDynamics:
     RecordedDynamicsBatch for heterogeneous packed evaluation.
     """
 
-    def __init__(self, operands, *, device="cpu", floating=False, strain=None):
+    def __init__(
+        self,
+        operands,
+        *,
+        device="cpu",
+        floating=False,
+        strain=None,
+        constant_strain=False,
+    ):
         """Prepare immutable model arrays and a single-rod launch schedule.
 
         Construct outside the Tape. Model conversion may read host/JAX arrays;
@@ -652,6 +660,8 @@ class RecordedDynamics:
                 evaluation.
             floating (bool): Whether operands and input states include a spatial floating base.
             strain: Native spatial strain terms or None for a fixed basis.
+            constant_strain: Whether the model guarantees constant reference strain
+                and one constant basis per active strain component on each segment.
 
         Returns:
             result (None): Copies model constants to the device and caches workspace shapes.
@@ -717,7 +727,11 @@ class RecordedDynamics:
         self.strain = RodStrainData() if strain is None else strain
         self.cell_lanes = 1 if self.device.is_cpu else max(6, self.local)
         self.cell_count = wp.array([self.cells], dtype=wp.int32, device=self.device)
-        self.order_zero = wp.zeros(1, dtype=wp.int32, device=self.device)
+        # PCS has identical strain and strain rate at both Magnus nodes.
+        self.constant_strain = constant_strain
+        self.order_zero = wp.array(
+            [int(constant_strain)], dtype=wp.int32, device=self.device
+        )
 
         nodes, rows = (
             self.segments * (self.cells + 1) + 1,

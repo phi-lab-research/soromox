@@ -49,7 +49,7 @@ class RecordedKinematics:
         self.dynamics = dynamics
         self.device = dynamics.device
         self.floating_base = dynamics.floating
-        self.constant_strain = operands.constant_strain
+        self.constant_strain = dynamics.constant_strain
         lengths = np.asarray(dynamics.operands.segment_lengths)
         starts = np.concatenate(([0.0], np.cumsum(lengths)))
         samples = validate_material_points(material_points, starts[-1])
