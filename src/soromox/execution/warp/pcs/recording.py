@@ -1,10 +1,13 @@
-"""Prepare shared spatial recorders for PlanarPCS or PCS models."""
+"""Prepare planar and shared spatial recorders for PCS models."""
 
 import warp as wp
 
 from ..recording.dynamics import RecordedDynamics
 from ..recording.kinematics import RecordedKinematics
 from .operands import recorded_dynamics_operands, recorded_kinematics_operands
+from .planar_recording import PlanarRecording
+
+__all__ = ["PlanarRecording", "dynamics", "kinematics"]
 
 
 def dynamics(model, device) -> RecordedDynamics:

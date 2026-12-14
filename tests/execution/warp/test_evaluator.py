@@ -631,8 +631,12 @@ def test_retained_samples(request, factory, floating, native_warp_device):
         result = both.record_from(state)
         only = pose.record_from(state)
     assert only.inertial_jacobians is None
-    assert "relative_jacobians" not in pose._sampler.shapes[0]
-    assert "node_jacobian" not in both._sampler.shapes[0]
+    if model.is_planar and not floating:
+        assert "_recorders" not in vars(evaluator)
+        assert "_sampler" not in vars(pose)
+    else:
+        assert "relative_jacobians" not in pose._sampler.shapes[0]
+        assert "node_jacobian" not in both._sampler.shapes[0]
     assert_allclose(only.poses.numpy(), result.poses.numpy(), atol=1e-12)
     tape.backward(grads={a: wp.ones_like(a) for a in (*result, only.poses)})
     actual = q.grad.numpy().copy()
@@ -646,3 +650,57 @@ def test_retained_samples(request, factory, floating, native_warp_device):
         }
     )
     assert_allclose(actual, q.grad.numpy(), atol=2e-9, rtol=2e-8)
+
+
+def test_planar_recursion(make_planar_pcs_model, native_warp_device):
+    """Compare native planar recursion with the spatial path for grouped rods.
+
+    Args:
+        make_planar_pcs_model: Factory for a fixed planar rod.
+        native_warp_device: Warp CPU or CUDA device.
+
+    Returns:
+        None. Checks values and both state gradients for asymmetric seeds.
+    """
+    model = make_planar_pcs_model("jax")
+    device = native_warp_device
+    points = [float(model.length), 0.0, float(model.L[0]), 0.073]
+    rng = np.random.default_rng(218)
+    states = [
+        rng.normal(size=(1, n)) for n in (model.num_coordinates, model.num_velocities)
+    ]
+    seeds = None
+    expected = None
+    for grouped in (False, True):
+        evaluator = (
+            WarpEvaluator.from_models([model], device=device)
+            if grouped
+            else WarpEvaluator(model, device=device)
+        )
+        dyn = evaluator.prepare_dynamics_terms()
+        kin = evaluator.prepare_kinematics(
+            material_points=[points] if grouped else points
+        )
+        q, v = (
+            wp.array(x, dtype=wp.float64, device=device, requires_grad=True)
+            for x in states
+        )
+        with wp.Tape() as tape:
+            args = ([q], [v]) if grouped else (q, v)
+            terms = dyn.record(*args, retain_kinematics=True)
+            samples = kin.record_from(terms)
+        if grouped:
+            terms, samples = terms[0], samples[0]
+        outputs = (terms.inertia, terms.bias, terms.gravity, *samples)
+        if seeds is None:
+            seeds = [
+                wp.array(rng.normal(size=x.shape), dtype=wp.float64, device=device)
+                for x in outputs
+            ]
+        tape.backward(grads=dict(zip(outputs, seeds, strict=True)))
+        values = tuple(x.numpy().copy() for x in (*outputs, q.grad, v.grad))
+        if grouped:
+            for native, spatial in zip(expected, values, strict=True):
+                assert_allclose(native, spatial, atol=2e-9, rtol=2e-8)
+        else:
+            expected = values

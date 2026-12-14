@@ -76,7 +76,7 @@ class _KinematicsHistory(NamedTuple):
         q: Configuration inputs in model coordinates, in the caller's batch layout.
         q_rows: Configuration rows used by the spatial sampler after any base conversion.
         parameters: Physical parameter bindings in model order.
-        nodes: Retained spatial node states for each rod.
+        nodes: Retained segment data for planar or spatial sampling.
     """
 
     owner: WarpEvaluator
@@ -86,7 +86,7 @@ class _KinematicsHistory(NamedTuple):
     q: _Rows
     q_rows: Sequence
     parameters: tuple
-    nodes: list
+    nodes: list | tuple
 
     @staticmethod
     def from_results(owner: WarpEvaluator, dynamics) -> _KinematicsHistory:
@@ -250,6 +250,22 @@ class WarpEvaluator:
             True for PlanarPCS, PCS and GVS.
         """
         return True
+
+    @cached_property
+    def _planar_recording(self):
+        """Prepare native planar recursion for dense rods with a fixed mount.
+
+        Returns:
+            A shared planar recorder or None for the spatial batch schedule.
+        """
+        if (
+            self._rods
+            or self._is_gvs
+            or not self.model.is_planar
+            or self.model.floating_base
+        ):
+            return None
+        return pcs_recording.PlanarRecording(self.model, self.device)
 
     @cached_property
     def _recorders(self) -> tuple[RecordedDynamics, ...]:
@@ -513,31 +529,11 @@ class DynamicsEvaluator:
             raise ValueError("Physical parameter recording requires GVS")
         if owner._rods:
             q = tuple(q)
-            if owner._is_gvs:
-                q_rows, v_rows = q, tuple(v)
-            else:
-                states = [
-                    child._record_state(qi, vi)
-                    for child, qi, vi in zip(self._children, q, v, strict=True)
-                ]
-                q_rows, v_rows = zip(*states, strict=True)
+        if owner._planar_recording is not None:
+            results = owner._planar_recording.record(*self._record_state(q, v))
+            q_rows = ()
         else:
-            q_spatial, v_spatial = self._record_state(q, v)
-            if n == 1:
-                q_rows, v_rows = (q_spatial,), (v_spatial,)
-            else:
-                q_views, v_views = self._input_views
-                q_rows = q_views.bind(q_spatial, references=True)
-                v_rows = v_views.bind(v_spatial, references=True)
-        if retain_kinematics not in self._batches:
-            batch_type = RecordedDynamicsBatch if owner._rods else DenseDynamicsBatch
-            self._batches[retain_kinematics] = batch_type(
-                owner._recorders, retain_kinematics=retain_kinematics
-            )
-        batch = self._batches[retain_kinematics]
-        results = batch.evaluate(
-            q_rows, v_rows, parameters=params, output_references=True
-        )
+            results, q_rows = self._record_spatial(q, v, params, retain_kinematics)
         history = None
         if retain_kinematics:
             nodes = [row[3:] for row in results] if owner._rods else results[1]
@@ -560,6 +556,48 @@ class DynamicsEvaluator:
             ]
         terms, _ = results
         return self._record_terms(terms, history)
+
+    def _record_spatial(self, q, v, params, retain_kinematics):
+        """Bind the shared spatial recording schedule for dense or grouped rods.
+
+        Args:
+            q: Dense spatial configurations or per-model configurations.
+            v: Dense spatial velocities or per-model velocities.
+            params: Per-rod physical parameter bindings.
+            retain_kinematics: Save node data for sampling on this tape.
+
+        Returns:
+            Recorded dynamics results and the row views used by the spatial sampler.
+        """
+        owner = self.owner
+        n = owner.batch_size
+        if owner._rods:
+            if owner._is_gvs:
+                q_rows, v_rows = q, tuple(v)
+            else:
+                states = [
+                    child._record_state(qi, vi)
+                    for child, qi, vi in zip(self._children, q, v, strict=True)
+                ]
+                q_rows, v_rows = zip(*states, strict=True)
+        else:
+            q, v = self._record_state(q, v)
+            if n == 1:
+                q_rows, v_rows = (q,), (v,)
+            else:
+                q_views, v_views = self._input_views
+                q_rows = q_views.bind(q, references=True)
+                v_rows = v_views.bind(v, references=True)
+        if retain_kinematics not in self._batches:
+            batch_type = RecordedDynamicsBatch if owner._rods else DenseDynamicsBatch
+            self._batches[retain_kinematics] = batch_type(
+                owner._recorders, retain_kinematics=retain_kinematics
+            )
+        batch = self._batches[retain_kinematics]
+        results = batch.evaluate(
+            q_rows, v_rows, parameters=params, output_references=True
+        )
+        return results, q_rows
 
 
 class KinematicsEvaluator:
@@ -739,6 +777,15 @@ class KinematicsEvaluator:
             [sampler] * owner.batch_size, pose_only=self._operation == "pose"
         )
 
+    @cached_property
+    def _planar_locations(self):
+        """Locate the fixed samples on the reference centerline.
+
+        Returns:
+            Device arrays of segment indices and distances from each entrance.
+        """
+        return self.owner._planar_recording.locations(self._points)
+
     def record_from(
         self, dynamics: DynamicsTerms | Sequence[DynamicsTerms]
     ) -> Kinematics | list[Kinematics]:
@@ -756,6 +803,14 @@ class KinematicsEvaluator:
         if not self.supports_recording:
             raise NotImplementedError("Recording requires fixed material points")
         history = _KinematicsHistory.from_results(self.owner, dynamics)
+        if self.owner._planar_recording is not None:
+            return self._selected_outputs(
+                *self.owner._planar_recording.sample(
+                    history.nodes,
+                    self._planar_locations,
+                    pose_only=self._operation == "pose",
+                )
+            )
         samples = self._sampler.evaluate(
             history.q_rows, history.nodes, parameters=history.parameters
         )
