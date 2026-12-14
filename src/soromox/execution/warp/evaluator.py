@@ -66,14 +66,25 @@ class Kinematics(NamedTuple):
 
 
 class _KinematicsHistory(NamedTuple):
-    """Configuration, parameter and node bindings of a particular tape evaluation."""
+    """State retained by one dynamics recording for subsequent material sampling.
+
+    Attributes:
+        owner: Evaluator that recorded the dynamics.
+        tape: Warp tape containing the recording.
+        launch_index: Index of the final dynamics launch on the tape.
+        launch: Launch object used to detect a reset of the tape.
+        q: Configuration inputs in model coordinates, in the caller's batch layout.
+        q_rows: Configuration rows used by the spatial sampler after any base conversion.
+        parameters: Physical parameter bindings in model order.
+        nodes: Retained spatial node states for each rod.
+    """
 
     owner: WarpEvaluator
     tape: wp.Tape
     launch_index: int
     launch: object
-    q: Sequence
-    original_q: _Rows
+    q: _Rows
+    q_rows: Sequence
     parameters: tuple
     nodes: list
 
@@ -503,7 +514,6 @@ class DynamicsEvaluator:
         if tape is None:
             raise RuntimeError("record requires an active wp.Tape")
         n = owner.batch_size
-        original_q = tuple(q) if owner._rods else q
         params = (
             tuple(parameters)
             if owner._rods and parameters is not None
@@ -512,22 +522,23 @@ class DynamicsEvaluator:
         if not owner._is_gvs and any(p is not None for p in params):
             raise ValueError("Physical parameter recording requires GVS")
         if owner._rods:
+            q = tuple(q)
             if owner._is_gvs:
-                q_rows, v_rows = original_q, tuple(v)
+                q_rows, v_rows = q, tuple(v)
             else:
                 states = [
                     child._record_state(qi, vi)
-                    for child, qi, vi in zip(self._children, original_q, v, strict=True)
+                    for child, qi, vi in zip(self._children, q, v, strict=True)
                 ]
                 q_rows, v_rows = zip(*states, strict=True)
         else:
-            q, v = self._record_state(q, v)
+            q_spatial, v_spatial = self._record_state(q, v)
             if n == 1:
-                q_rows, v_rows = (q,), (v,)
+                q_rows, v_rows = (q_spatial,), (v_spatial,)
             else:
                 q_views, v_views = self._input_views
-                q_rows = q_views.bind(q, references=True)
-                v_rows = v_views.bind(v, references=True)
+                q_rows = q_views.bind(q_spatial, references=True)
+                v_rows = v_views.bind(v_spatial, references=True)
         if retain_kinematics not in self._batches:
             batch_type = RecordedDynamicsBatch if owner._rods else DenseDynamicsBatch
             self._batches[retain_kinematics] = batch_type(
@@ -545,8 +556,8 @@ class DynamicsEvaluator:
                 tape,
                 len(tape.launches) - 1,
                 tape.launches[-1],
+                q,
                 q_rows,
-                original_q,
                 params,
                 nodes,
             )
@@ -753,16 +764,16 @@ class KinematicsEvaluator:
             raise NotImplementedError("Recording requires fixed material points")
         history = _KinematicsHistory.from_results(self.owner, dynamics)
         samples = self._sampler.evaluate(
-            history.q, history.nodes, parameters=history.parameters
+            history.q_rows, history.nodes, parameters=history.parameters
         )
         if self.owner._rods:
             return [
                 child._recorded_outputs(q, *row)
                 for child, q, row in zip(
-                    self._children, history.original_q, samples, strict=True
+                    self._children, history.q, samples, strict=True
                 )
             ]
-        return self._recorded_outputs(history.original_q, *samples)
+        return self._recorded_outputs(history.q, *samples)
 
     @cached_property
     def _angles(self):
@@ -779,7 +790,7 @@ class KinematicsEvaluator:
         """Convert spatial samples to the model's public pose and Jacobian format.
 
         Args:
-            q: Original model configurations.
+            q: Configuration inputs in model coordinates.
             poses: Recorded spatial transforms.
             jacobians: Recorded spatial inertial Jacobians.
 
