@@ -16,15 +16,25 @@ from soromox.execution.warp.common.recorded import RecordedGraph
 
 
 @pytest.mark.parametrize(
-    "factory", ["make_planar_pcs_model", "make_pcs_model", "make_gvs_model"]
+    "factory, constant_segments",
+    [
+        ("make_planar_pcs_model", ()),
+        ("make_pcs_model", ()),
+        ("make_gvs_model", ()),
+        pytest.param("make_gvs_model", (0, 1), id="gvs-constant"),
+        pytest.param("make_gvs_model", (0,), id="gvs-mixed"),
+    ],
 )
 @pytest.mark.parametrize("floating", [False, True])
-def test_recorded_state(request, factory, floating, native_warp_device):
+def test_recorded_state(
+    request, factory, constant_segments, floating, native_warp_device
+):
     """Compare Warp and JAX with identical cotangents on all five outputs.
 
     Args:
         request: Fixture resolver.
         factory: Model factory name.
+        constant_segments: GVS links with order zero on every active row.
         floating: Include base coordinates and velocities.
         native_warp_device: CPU or CUDA device for the Warp evaluation.
 
@@ -32,13 +42,12 @@ def test_recorded_state(request, factory, floating, native_warp_device):
         None. Checks the full configuration and velocity gradients of both rows.
     """
     make = request.getfixturevalue(factory)
-    model = make("jax")
-    if floating:
-        model = (
-            make("jax", floating_base=True)
-            if factory == "make_gvs_model"
-            else type(model)(model.params, floating_base=True)
-        )
+    if factory == "make_gvs_model":
+        model = make("jax", floating_base=floating, constant_segments=constant_segments)
+    else:
+        model = make("jax")
+        if floating:
+            model = type(model)(model.params, floating_base=True)
     device = native_warp_device
     rng = np.random.default_rng(125)
     q = rng.uniform(-0.21, 0.23, (2, model.num_coordinates))
@@ -63,6 +72,11 @@ def test_recorded_state(request, factory, floating, native_warp_device):
         terms = dyn.record(*inputs, retain_kinematics=True)
         samples = kin.record_from(terms)
     outputs = (terms.inertia, terms.bias, terms.gravity, *samples)
+    if factory == "make_gvs_model":
+        mask = rod._recorders[0].arrays["constant_strain"]
+        np.testing.assert_array_equal(
+            mask.numpy(), np.isin(np.arange(model.num_segments), constant_segments)
+        )
     seeds = tuple(rng.normal(size=x.shape) for x in outputs)
     cotangents = {
         x: wp.array(seed, dtype=wp.float64, device=device)

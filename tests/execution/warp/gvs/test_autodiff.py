@@ -253,7 +253,7 @@ def test_heterogeneous_recorded_samples(make_gvs_model, shared, native_gvs_devic
     """
     device = native_gvs_device
     models = [
-        make_gvs_model("jax"),
+        make_gvs_model("jax", constant_segments=(0,)),
         make_gvs_model("jax", floating_base=True, strain="mixed"),
     ]
     models = models + models

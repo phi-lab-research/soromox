@@ -202,9 +202,10 @@ def test_directional_gvs_products_match_dense_jacobians(
         kinematics_operands.strain_parameterization, device=device
     )
     field.mapping, field.global_coordinates = link_local_to_global, 1
+    mask = _warp_array(wp, kinematics_operands.constant_strain, device=device)
     if strain == "linear":
         launch_homogeneous_gvs_kinematics(
-            *common, 1, dense_node_pose, node_jacobian, dense_poses, jacobians
+            *common, mask, 1, dense_node_pose, node_jacobian, dense_poses, jacobians
         )
     else:
         from soromox.execution.warp.gvs.kinematics import (
@@ -213,6 +214,7 @@ def test_directional_gvs_products_match_dense_jacobians(
 
         launch_parameterized_gvs_kinematics(
             *common,
+            mask,
             1,
             field.angular_scaling,
             field.kinds,

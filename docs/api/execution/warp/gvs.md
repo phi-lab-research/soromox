@@ -16,6 +16,22 @@ For a floating base, omit the base pose from this input. For repeated gradients,
 `soromox.execution.warp.common.recorded` provides `RecordedSeeds` for
 reusing output seeds and `RecordedGraph` for CUDA graph replay.
 
+## Constant strain
+
+For a rod with fixed strain bases, Warp checks the order of every active
+strain component on each segment. With order zero throughout a segment,
+both Magnus nodes have the same strain and strain rate. The full cell and
+material sample kernels evaluate one node and omit the Lie brackets.
+Higher orders and rods with configuration-dependent strain fields use both
+nodes, even when the current deformation is zero.
+
+For direct launches, pass the `constant_strain` array from `GVSOperands` or
+`GVSKinematicsOperands` after `num_cells` in the cell and dense sampling
+launchers. This replaces the single `order_zero` entry for cells. The array
+contains one INT32 flag per segment. Use zero when supplying independent
+basis or reference values at the two nodes. The evaluator binds these
+flags automatically for both forward calls and recordings.
+
 ## Batch layouts and naming
 
 The evaluator takes full `q` and `v` arrays. Kernels that operate on the

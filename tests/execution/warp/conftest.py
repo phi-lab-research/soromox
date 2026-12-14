@@ -111,6 +111,7 @@ def make_gvs_model() -> ModelFactory:
         *,
         floating_base: bool = False,
         alternate_orders: bool = False,
+        constant_segments: tuple[int, ...] = (),
         strain: str = "linear",
         num_segments: int = 2,
         actuators=None,
@@ -121,6 +122,7 @@ def make_gvs_model() -> ModelFactory:
             backend: Execution backend for the returned model.
             floating_base: Whether the rod has a free spatial base.
             alternate_orders: Whether to reverse the polynomial orders within each basis.
+            constant_segments: Indices of links with order zero on every active row.
             strain: Strain parameterization used to build the model.
             num_segments: Use the first segment alone or both segments.
             actuators: Actuator groups to attach to the model.
@@ -130,7 +132,7 @@ def make_gvs_model() -> ModelFactory:
         """
 
         model_segments = segments[:num_segments]
-        if alternate_orders:
+        if alternate_orders or constant_segments:
             model_segments = tuple(
                 GVSSegment(
                     joint=segment.joint,
@@ -138,11 +140,17 @@ def make_gvs_model() -> ModelFactory:
                     strain_parameterization=FixedBasisStrainParameterization(
                         family=segment.strain_parameterization.family,
                         strain_components=segment.strain_parameterization.strain_components,
-                        order=segment.strain_parameterization.order[::-1],
+                        order=0
+                        if i in constant_segments
+                        else (
+                            segment.strain_parameterization.order[::-1]
+                            if alternate_orders
+                            else segment.strain_parameterization.order
+                        ),
                     ),
                     num_gauss_points=segment.num_gauss_points,
                 )
-                for segment in model_segments
+                for i, segment in enumerate(model_segments)
             )
         if strain != "linear":
             fields = {

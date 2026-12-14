@@ -22,9 +22,7 @@ def dynamics(model, device) -> RecordedDynamics:
     """
     device = wp.get_device(device)
     operands = recorded_dynamics_operands(model, device)
-    return RecordedDynamics(
-        operands, device=device, floating=model.floating_base, constant_strain=True
-    )
+    return RecordedDynamics(operands, device=device, floating=model.floating_base)
 
 
 def kinematics(model, material_points, dynamics) -> RecordedKinematics:

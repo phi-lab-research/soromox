@@ -432,6 +432,7 @@ class RodSamplesData:
 
     Attributes:
         num_cells_array: One-entry array containing the padded cell count.
+        constant_strain: INT32 flags for constant strain, one per segment.
         segment_lengths: Physical link lengths.
         segment_starts: Cumulative link-start positions.
         integration_points: Normalized cell-boundary coordinates.
@@ -456,6 +457,7 @@ class RodSamplesData:
     """
 
     num_cells_array: wp.array[wp.int32]
+    constant_strain: wp.array[wp.int32]
     segment_lengths: wp.array[wp.float64]
     segment_starts: wp.array[wp.float64]
     integration_points: wp.array2d[wp.float64]
@@ -534,7 +536,6 @@ def sample_cell_at(
     segment: int,
     cell: int,
     s_normalized: wp.float64,
-    constant_strain: bool,
     column_start: int,
     column_stride: int,
 ):
@@ -547,7 +548,6 @@ def sample_cell_at(
         segment: Segment containing the material point.
         cell: Cell containing the point within the segment.
         s_normalized: Material fraction of the current segment length.
-        constant_strain: Use one spatial strain evaluation for a constant segment.
         column_start: First Jacobian column for this thread. The thread starting at zero writes the pose.
         column_stride: Step between columns, equal to the number of threads per sample.
 
@@ -566,6 +566,7 @@ def sample_cell_at(
     xi1 = Vec6d()
     xi2 = Vec6d()
     magnus = Vec6d()
+    constant_strain = data.constant_strain[segment] != 0
     if constant_strain:
         # Lie brackets of identical strains vanish, including their total derivative.
         xi1 = _sample_strain_at(data, environment, segment, s_normalized_base)
@@ -594,7 +595,7 @@ def sample_cell_at(
         ) + commutator_coefficient * _ad_action(xi1, xi2)
     relative = _exponential_transform(magnus)
     pose = base_pose * relative
-    if column_start == 0:
+    if column_start == 0 and data.poses.shape[3] > 0:
         for row in range(4):
             for column in range(4):
                 data.poses[environment, sample, row, column] = pose[row, column]
@@ -654,4 +655,4 @@ def rod_samples_at(data: RodSamplesData, environment: int, sample: int):
             wp.float64(1.0),
         )
     cell = _sample_cell(s_normalized, data.integration_points, segment, num_cells)
-    sample_cell_at(data, environment, sample, segment, cell, s_normalized, False, 0, 1)
+    sample_cell_at(data, environment, sample, segment, cell, s_normalized, 0, 1)

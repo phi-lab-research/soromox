@@ -173,6 +173,7 @@ def _stage_worlds() -> list[dict]:
                 "basis_type_index",
                 "basis_active_params",
                 "basis_order_params",
+                "constant_strain",
                 "magnus_points",
             ):
                 values[name] = getattr(kop, name)

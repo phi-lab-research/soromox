@@ -49,7 +49,6 @@ class RecordedKinematics:
         self.dynamics = dynamics
         self.device = dynamics.device
         self.floating_base = dynamics.floating
-        self.constant_strain = dynamics.constant_strain
         lengths = np.asarray(dynamics.operands.segment_lengths)
         starts = np.concatenate(([0.0], np.cumsum(lengths)))
         samples = validate_material_points(material_points, starts[-1])
@@ -149,7 +148,6 @@ class _KinematicsData:
     Attributes:
         q: Full generalized configuration (1, Nq).
         floating_base: Whether q includes a floating base.
-        constant_strain: Whether the full strain is constant on each segment.
         lanes_per_sample: Number of threads sharing one sample Jacobian.
         base_transform: Fixed base transform (4, 4).
         joint_adjoint: Inverse adjoints at joints from the dynamics evaluation.
@@ -165,7 +163,6 @@ class _KinematicsData:
 
     q: wp.array2d[wp.float64]
     floating_base: bool
-    constant_strain: bool
     lanes_per_sample: int
     base_transform: wp.array2d[wp.float64]
     joint_adjoint: wp.array2d[wp.float64]
@@ -233,7 +230,6 @@ def _sample_kinematics(frame: _KinematicsData, index: int):
         frame.sample_segments[sample],
         frame.sample_cells[sample],
         frame.sample_fractions[sample],
-        frame.constant_strain,
         column_start,
         frame.lanes_per_sample,
     )
@@ -407,7 +403,6 @@ class RecordedKinematicsBatch:
                     else data.jacobians
                 )
             frame.lanes_per_sample = self.lanes_per_sample[i]
-            frame.constant_strain = evaluator.constant_strain
             frame.sample_cells = evaluator.sample_cells
             frame.samples = data
             frame.base_transform = evaluator.constants["base_transform"]

@@ -75,6 +75,22 @@ class GVSOperandSource(Protocol):
     tangent_eps: float
 
 
+def _constant_strain(model: GVSOperandSource) -> Array:
+    """Identify GVS segments with a spatially constant strain and tangent basis.
+
+    Args:
+        model: GVS model with one reference strain vector per segment.
+
+    Returns:
+        One INT32 flag per segment. Every active fixed basis row must have
+        order zero. General strain fields use their own derivative kernels.
+    """
+    if not model._uses_fixed_strain_basis:
+        return jnp.zeros(model.num_segments, dtype=jnp.int32)
+    active = model.basis_active_params != 0
+    return jnp.all(~active | (model.basis_order_params == 0), axis=1).astype(jnp.int32)
+
+
 class GVSOperands(RodOperands):
     """Minimal shape-generic data passed to the GVS Warp executor.
 
@@ -85,7 +101,7 @@ class GVSOperands(RodOperands):
 
     External Warp-native integrations may use this object as the authoritative
     bridge from a Soromox :class:`GVS` model to the public GVS launch functions.
-    Its arrays are JAX arrays owned by the model; obtain zero-copy Warp views
+    Its JAX arrays include the per-segment integration flags. Obtain Warp views
     with :func:`warp.from_jax` once during solver construction, then retain the
     views and caller-owned output buffers for steady-state stepping.
 
@@ -108,6 +124,7 @@ class GVSOperands(RodOperands):
         link_basis_rows: Spatial row occupied by every sparse basis column.
         link_basis_z1_values: Sparse link basis values at first Magnus nodes.
         link_basis_z2_values: Sparse link basis values at second Magnus nodes.
+        constant_strain: One flag per segment selecting single point integration.
         link_reference_z1: Reference strains at first Magnus nodes.
         link_reference_z2: Reference strains at second Magnus nodes.
         weighted_inertias: Weighted diagonal inertia, or row-major full
@@ -128,14 +145,14 @@ class GVSOperands(RodOperands):
                 lane for Warp CPU execution.
 
         Returns:
-            Operand bundle referencing the model's existing JAX arrays. No
-            numerical preprocessing or array copy is performed here.
+            Model arrays and the per-segment integration flags.
         """
         if model.floating_base:
             raise ValueError("Fixed GVS Warp operands require a fixed-base model.")
         return cls(
             num_segments=model.num_segments,
             num_cells=model.max_num_integration_points - 1,
+            constant_strain=_constant_strain(model),
             num_dofs=model.num_internal_dofs,
             max_dof=model.max_dof,
             block_dim=block_dim,
@@ -193,6 +210,7 @@ class GVSFloatingOperands(FloatingRodOperands):
         return cls(
             num_segments=model.num_segments,
             num_cells=model.max_num_integration_points - 1,
+            constant_strain=_constant_strain(model),
             num_internal_dofs=model.num_internal_dofs,
             num_velocities=model.num_velocities,
             max_dof=model.max_dof,
@@ -396,6 +414,7 @@ class GVSKinematicsOperands(eqx.Module):
         link_basis_z1_values: Sparse full-cell basis at first Magnus nodes.
         link_basis_z2_values: Sparse full-cell basis at second Magnus nodes.
         link_basis_rows: Spatial row occupied by every local basis column.
+        constant_strain: One flag per segment selecting single point integration.
         link_reference_z1: Reference strain at first Magnus nodes.
         link_reference_z2: Reference strain at second Magnus nodes.
         segment_lengths: Physical link lengths.
@@ -432,6 +451,7 @@ class GVSKinematicsOperands(eqx.Module):
     segment_starts: Array
     integration_points: Array
     cell_widths: Array
+    constant_strain: Array
     basis_type_index: Array
     basis_active_params: Array
     basis_order_params: Array
@@ -462,6 +482,7 @@ class GVSKinematicsOperands(eqx.Module):
             num_dofs=model.num_internal_dofs,
             max_dof=model.max_dof,
             num_cells=model.max_num_integration_points - 1,
+            constant_strain=_constant_strain(model),
             block_dim=block_dim,
             scale_rotational_basis_by_length=model.scale_rotational_basis_by_length,
             base_transform=model.g0,

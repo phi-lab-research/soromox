@@ -143,7 +143,7 @@ _LEFT_COEFFICIENTS = wp.constant(11)
 _OMEGA = wp.constant(12)
 _EXP_COEFFICIENTS = wp.constant(13)
 _TRANSLATION = wp.constant(14)
-_ORDER_ZERO = wp.constant(15)
+_CONSTANT_STRAIN = wp.constant(15)
 CellKinematics = wp.types.matrix(shape=(16, 6), dtype=wp.float64)
 
 
@@ -155,7 +155,7 @@ def cell_kinematics_from_samples(
     xid2: Vec6d,
     length: wp.float64,
     width: wp.float64,
-    order_zero: int,
+    constant_strain: int,
 ) -> CellKinematics:
     """Shared Magnus/exponential algebra for sampled strains and their rates.
 
@@ -166,7 +166,7 @@ def cell_kinematics_from_samples(
         xid2: Strain rate at the second Magnus node.
         length: Physical reference link length in metres.
         width: Normalized cell width along the reference link.
-        order_zero: Whether constant strain permits the commutator-free cell shortcut.
+        constant_strain: Whether constant strain permits the commutator-free cell shortcut.
 
     Returns:
         Prepared native cell geometry, tangent coefficients, and velocity operands.
@@ -177,7 +177,7 @@ def cell_kinematics_from_samples(
     )
     magnus = length * width * xi1
     magnus_dot = length * width * xid1
-    if order_zero == 0:
+    if constant_strain == 0:
         magnus = alpha * (xi1 + xi2) + commutator_coefficient * _ad_action(xi1, xi2)
         magnus_dot = alpha * (xid1 + xid2) + commutator_coefficient * (
             _ad_action(xid1, xi2) + _ad_action(xi1, xid2)
@@ -213,7 +213,7 @@ def cell_kinematics_from_samples(
     result[_TRANSLATION, 0] = translation[0]
     result[_TRANSLATION, 1] = translation[1]
     result[_TRANSLATION, 2] = translation[2]
-    result[_ORDER_ZERO, 0] = wp.float64(order_zero)
+    result[_CONSTANT_STRAIN, 0] = wp.float64(constant_strain)
     return result
 
 
@@ -228,7 +228,7 @@ def evaluate_cell_kinematics(
     reference_z2: wp.array2d[wp.float64],
     segment_lengths: wp.array[wp.float64],
     cell_widths: wp.array[wp.float64],
-    order_zero: wp.array[wp.int32],
+    constant_strain: int,
     cell_item: int,
     segment: int,
     coordinate_item: int,
@@ -248,7 +248,7 @@ def evaluate_cell_kinematics(
         reference_z2: Second-endpoint reference strains (cells, 6).
         segment_lengths: Physical segment lengths [m].
         cell_widths: Normalized cell widths, indexed by flattened cell.
-        order_zero: One-element INT32 flag enabling constant-strain integration.
+        constant_strain: Whether this segment has spatially constant strain.
         cell_item: Flattened segment/cell index.
         segment: Segment index for lengths and basis row mappings.
         coordinate_item: Flattened environment/segment row in local state arrays.
@@ -264,7 +264,7 @@ def evaluate_cell_kinematics(
         basis_z1, basis_rows, v_link, cell_item, segment, coordinate_item
     )
     xi2, xid2 = xi1, xid1
-    if order_zero[0] == 0:
+    if constant_strain == 0:
         xi2 = _dynamic_strain(
             basis_z2,
             basis_rows,
@@ -284,7 +284,7 @@ def evaluate_cell_kinematics(
         xid2,
         segment_lengths[segment],
         cell_widths[cell_item],
-        order_zero[0],
+        constant_strain,
     )
 
 
@@ -344,7 +344,7 @@ def cell_tangent_column(
     """
     basis1 = _load_sparse_column(basis_z1, basis_rows, cell_item, segment, local_column)
     magnus_basis = state[_LENGTH, 0] * state[_WIDTH, 0] * basis1
-    if state[_ORDER_ZERO, 0] == 0:
+    if state[_CONSTANT_STRAIN, 0] == 0:
         basis2 = _load_sparse_column(
             basis_z2, basis_rows, cell_item, segment, local_column
         )
@@ -433,7 +433,7 @@ def cell_velocity_terms(state: CellKinematics):
             tangent acting on velocity.
     """
     magnus_basis_dot_v = Vec6d()
-    if state[_ORDER_ZERO, 0] == 0:
+    if state[_CONSTANT_STRAIN, 0] == 0:
         magnus_basis_dot_v = (
             wp.float64(2.0)
             * state[_COMMUTATOR, 0]
@@ -456,7 +456,7 @@ class RodCellTermsData:
         num_cells: One-entry array containing cells per segment.
         segment_lengths: Physical segment lengths.
         cell_widths: Normalized integration-cell widths.
-        order_zero: One-entry flag selecting the constant-strain shortcut.
+        constant_strain: INT32 flags for constant strain, one per segment.
         basis_rows: Spatial row occupied by each sparse basis column.
         basis_z1: Sparse basis values at the first Magnus node.
         basis_z2: Sparse basis values at the second Magnus node.
@@ -476,7 +476,7 @@ class RodCellTermsData:
     segment_lengths: wp.array[wp.float64]
     cell_widths: wp.array[wp.float64]
 
-    order_zero: wp.array[wp.int32]
+    constant_strain: wp.array[wp.int32]
     basis_rows: wp.array2d[wp.int32]
     basis_z1: wp.array2d[wp.float64]
     basis_z2: wp.array2d[wp.float64]
@@ -563,7 +563,7 @@ def _prepare_affine_cell(data: RodCellTermsData, item: int):
         data.reference_z2,
         data.segment_lengths,
         data.cell_widths,
-        data.order_zero,
+        data.constant_strain[segment],
         cell,
         segment,
         coordinate,

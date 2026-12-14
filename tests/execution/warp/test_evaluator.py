@@ -23,15 +23,23 @@ from soromox.systems import PCSStructure, PlanarPCSStructure
 
 
 @pytest.mark.parametrize(
-    "factory", ["make_planar_pcs_model", "make_pcs_model", "make_gvs_model"]
+    "factory, constant_segments",
+    [
+        ("make_planar_pcs_model", ()),
+        ("make_pcs_model", ()),
+        ("make_gvs_model", ()),
+        pytest.param("make_gvs_model", (0, 1), id="gvs-constant"),
+        pytest.param("make_gvs_model", (1,), id="gvs-mixed"),
+    ],
 )
 @pytest.mark.parametrize("floating", [False, True])
-def test_forward(request, factory, floating, native_warp_device):
+def test_forward(request, factory, constant_segments, floating, native_warp_device):
     """Compare dense native launches with JAX, including reduced outputs.
 
     Args:
         request: Fixture resolver.
         factory: Model factory name.
+        constant_segments: GVS links with order zero on every active row.
         floating: Include the base configuration and velocity.
         native_warp_device: CPU or CUDA device.
 
@@ -39,13 +47,12 @@ def test_forward(request, factory, floating, native_warp_device):
         None. Checks both rows, runtime samples and repeated launches.
     """
     make = request.getfixturevalue(factory)
-    model = make("jax")
-    if floating:
-        model = (
-            make("jax", floating_base=True)
-            if factory == "make_gvs_model"
-            else type(model)(model.params, floating_base=True)
-        )
+    if factory == "make_gvs_model":
+        model = make("jax", floating_base=floating, constant_segments=constant_segments)
+    else:
+        model = make("jax")
+        if floating:
+            model = type(model)(model.params, floating_base=True)
     rng = np.random.default_rng(17)
     q = rng.uniform(-0.12, 0.12, (2, model.num_coordinates))
     if floating and not model.is_planar:
@@ -598,10 +605,10 @@ def test_recording_adapters(request, factory, floating):
     assert first is second
     assert type(first.dynamics) is RecordedDynamics
     assert first.dynamics is evaluator._recorders[0] is evaluator._recorders[1]
-    constant_strain = factory != "make_gvs_model"
-    assert first.dynamics.constant_strain is constant_strain
+    mask = first.dynamics.arrays["constant_strain"]
+    assert first.constants["constant_strain"] is mask
     np.testing.assert_array_equal(
-        first.dynamics.order_zero.numpy(), [int(constant_strain)]
+        mask.numpy(), np.full(first.dynamics.segments, factory != "make_gvs_model")
     )
 
 

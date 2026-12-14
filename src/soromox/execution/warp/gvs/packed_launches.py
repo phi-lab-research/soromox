@@ -480,6 +480,7 @@ class PackedGVSLaunches(PackedLaunches):
                     basis_type_index=array(op.basis_type_index, self.device),
                     basis_active_params=array(op.basis_active_params, self.device),
                     basis_order_params=array(op.basis_order_params, self.device),
+                    constant_strain=local.constant_strain,
                     magnus_points=array(op.magnus_points, self.device),
                     scale_rotations_array=array(
                         [int(op.scale_rotational_basis_by_length)], self.device

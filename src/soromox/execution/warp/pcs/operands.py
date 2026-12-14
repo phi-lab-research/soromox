@@ -744,6 +744,7 @@ def recorded_dynamics_operands(model, device) -> RodOperands | FloatingRodOperan
         "max_dof": width,
         "block_dim": 1,
         "segment_lengths": lengths,
+        "constant_strain": np.ones(count, dtype=np.int32),
         "cell_widths": np.diff(points, axis=1, prepend=0.0),
         "joint_local_to_global": np.full_like(mapping, -1),
         "joint_global_to_local": np.full_like(inverse, -1),

@@ -55,7 +55,7 @@ def homogeneous_cell_terms_kernel(data: RodCellTermsData):
 
     Shared across worlds: ``basis_z1``, ``basis_z2``, ``basis_rows``,
     ``reference_z1``, ``reference_z2``, ``segment_lengths``, ``cell_widths``,
-    ``num_cells``, ``order_zero``.
+    ``num_cells``, ``constant_strain``.
 
     State, computed operator, workspace and output arrays carry the world axis,
     either explicitly or flattened as documented by the struct. Values may differ by
@@ -83,7 +83,7 @@ def homogeneous_cooperative_cell_terms_kernel(data: RodCellTermsData):
 
     Shared across worlds: ``basis_z1``, ``basis_z2``, ``basis_rows``,
     ``reference_z1``, ``reference_z2``, ``segment_lengths``, ``cell_widths``,
-    ``num_cells``, ``order_zero``.
+    ``num_cells``, ``constant_strain``.
 
     State, computed operator, workspace and output arrays carry the world axis,
     either explicitly or flattened as documented by the struct. Values may differ by
@@ -180,7 +180,7 @@ def launch_homogeneous_cell_terms(
     segment_lengths: wp.array[wp.float64],
     cell_widths: wp.array[wp.float64],
     num_cells: wp.array[wp.int32],
-    order_zero: wp.array[wp.int32],
+    constant_strain: wp.array[wp.int32],
     adjoint: wp.array2d[wp.float64],
     tangent_local: wp.array2d[wp.float64],
     link_velocity: wp.array2d[wp.float64],
@@ -193,7 +193,7 @@ def launch_homogeneous_cell_terms(
 
     Shared across worlds: ``basis_z1``, ``basis_z2``, ``basis_rows``,
     ``reference_z1``, ``reference_z2``, ``segment_lengths``, ``cell_widths``,
-    ``num_cells``, ``order_zero``.
+    ``num_cells``, ``constant_strain``.
 
     State, computed operator, workspace and output arrays carry the world axis,
     either explicitly or flattened as documented in Args. Their values may differ by
@@ -214,8 +214,7 @@ def launch_homogeneous_cell_terms(
         segment_lengths: FP64 length of every segment.
         cell_widths: Flattened width of every integration cell.
         num_cells: One-entry INT32 array containing cells per segment.
-        order_zero: Reserved one-entry INT32 array used by the shape-generic
-            JAX/Warp call contract.
+        constant_strain: INT32 flags for constant strain, one per segment.
         adjoint: Preallocated flattened cell-adjoint output.
         tangent_local: Preallocated flattened local-tangent output.
         link_velocity: Preallocated flattened link-velocity output.
@@ -224,8 +223,13 @@ def launch_homogeneous_cell_terms(
 
     Returns:
         None. Outputs are written in place.
+
+    Raises:
+        ValueError: If the mask does not contain one entry per segment.
     """
     work_items = q_link.shape[0] * reference_z1.shape[0] // segment_lengths.shape[0]
+    if constant_strain.shape != segment_lengths.shape:
+        raise ValueError("constant_strain requires one flag per segment")
     cooperative = q_link.device.is_cuda
     data = RodCellTermsData()
     data.q_link = q_link
@@ -238,7 +242,7 @@ def launch_homogeneous_cell_terms(
     data.segment_lengths = segment_lengths
     data.cell_widths = cell_widths
     data.num_cells = num_cells
-    data.order_zero = order_zero
+    data.constant_strain = constant_strain
     data.adjoint = adjoint
     data.tangent_local = tangent_local
     data.link_velocity = link_velocity

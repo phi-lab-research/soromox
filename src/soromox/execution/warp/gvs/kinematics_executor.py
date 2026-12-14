@@ -153,6 +153,7 @@ def execute_kinematics(
         jnp.asarray([operands.scale_rotational_basis_by_length], dtype=jnp.int32),
         jnp.asarray([operands.global_eps, operands.tangent_eps], dtype=jnp.float64),
         jnp.asarray([operands.num_cells], dtype=jnp.int32),
+        operands.constant_strain,
     )
     field = operands.strain_parameterization
     if field is not None:

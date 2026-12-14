@@ -640,15 +640,7 @@ class RecordedDynamics:
     RecordedDynamicsBatch for heterogeneous packed evaluation.
     """
 
-    def __init__(
-        self,
-        operands,
-        *,
-        device="cpu",
-        floating=False,
-        strain=None,
-        constant_strain=False,
-    ):
+    def __init__(self, operands, *, device="cpu", floating=False, strain=None):
         """Prepare immutable model arrays and a single-rod launch schedule.
 
         Construct outside the Tape. Model conversion may read host/JAX arrays;
@@ -660,8 +652,6 @@ class RecordedDynamics:
                 evaluation.
             floating (bool): Whether operands and input states include a spatial floating base.
             strain: Native spatial strain terms or None for a fixed basis.
-            constant_strain: Whether the model guarantees constant reference strain
-                and one constant basis per active strain component on each segment.
 
         Returns:
             result (None): Copies model constants to the device and caches workspace shapes.
@@ -701,6 +691,7 @@ class RecordedDynamics:
             "link_reference_z2": (self.segments * self.cells, 6),
             "segment_lengths": None,
             "cell_widths": (self.segments * self.cells,),
+            "constant_strain": None,
         }
         for name, shape in names.items():
             value = np.asarray(getattr(operands, name))
@@ -727,11 +718,6 @@ class RecordedDynamics:
         self.strain = RodStrainData() if strain is None else strain
         self.cell_lanes = 1 if self.device.is_cpu else max(6, self.local)
         self.cell_count = wp.array([self.cells], dtype=wp.int32, device=self.device)
-        # PCS has identical strain and strain rate at both Magnus nodes.
-        self.constant_strain = constant_strain
-        self.order_zero = wp.array(
-            [int(constant_strain)], dtype=wp.int32, device=self.device
-        )
 
         nodes, rows = (
             self.segments * (self.cells + 1) + 1,
@@ -832,9 +818,10 @@ class RecordedDynamics:
             ("reference_z2", "link_reference_z2"),
             ("segment_lengths", "segment_lengths"),
             ("cell_widths", "cell_widths"),
+            ("constant_strain", "constant_strain"),
         ]:
             setattr(cell, field, a[name])
-        cell.num_cells, cell.order_zero = self.cell_count, self.order_zero
+        cell.num_cells = self.cell_count
         cell.adjoint, cell.tangent_local = buffers["ca"], buffers["ct"]
         cell.link_velocity, cell.step_velocity, cell.tangent_velocity_dot = (
             buffers["cv"],
