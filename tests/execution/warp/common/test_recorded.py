@@ -950,6 +950,7 @@ def test_short_recorded_ranges(native_warp_device):
     counts = [0, 1, 3, 5] * 16
     work = RecordedWork(counts, device=native_warp_device)
     assert work.width == (32 if native_warp_device.is_cuda else 5)
+    assert RecordedWork(counts * 16, device=native_warp_device).width == 5
     np.testing.assert_array_equal(
         work.items.numpy(),
         [(i, 0, n) for i, n in enumerate(counts) if n],
