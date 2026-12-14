@@ -37,6 +37,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
+- `WarpEvaluator.from_models` batches forward dynamics and kinematics for GVS
+  rods with fixed strain bases, including mixed sizes and floating bases.
+
 - Fixed-basis JAX GPU forward dynamics is 7.1× faster than the PR base for
   32 segments; sigmoid forward dynamics takes about 3% longer than fixed Legendre
   at that size (FP64, 9 Gauss points, RTX 5090). See [PR #280](https://github.com/phi-lab-research/soromox/pull/280)

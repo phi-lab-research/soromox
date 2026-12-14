@@ -36,6 +36,12 @@ For rods that share a model, set `batch_size` to the number of rows in each
 input array. For different models, use `WarpEvaluator.from_models(models)`
 with one array per rod in model order. Group PCS and GVS models separately.
 
+For GVS rods with fixed strain bases, the first forward launch binds all rods
+to a shared sequence of kernels. Update the input arrays in place and reuse
+the outputs to avoid rebuilding these bindings. Before capturing a CUDA graph,
+warm up with the same input and output arrays and keep the operation alive
+through replay.
+
 ## Differentiate an evaluation
 
 Use [JAX transformations](../../../user-guide/differentiation.md) on the

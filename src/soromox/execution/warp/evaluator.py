@@ -185,6 +185,7 @@ class WarpEvaluator:
         self.device = wp.get_device(device)
         self.batch_size = batch_size
         self._rods = None
+        self._packed = False
 
     @classmethod
     def from_models(
@@ -213,6 +214,9 @@ class WarpEvaluator:
         if any(r._launches is not group._launches for r in group._rods):
             raise ValueError("Group PCS and GVS models separately")
         group.batch_size = len(models)
+        group._packed = group._is_gvs and all(
+            model._uses_fixed_strain_basis for model in models
+        )
         return group
 
     @property
@@ -277,14 +281,39 @@ class WarpEvaluator:
         return KinematicsEvaluator(self, material_points, num_samples, outputs)
 
 
+def _bind_group(owner, group, rows, operation=None):
+    """Bind one packed GVS command sequence outside graph capture.
+
+    Args:
+        owner: Group evaluator.
+        group: Existing prepared sequence or None on first use.
+        rows: Input and output arrays in model order.
+        operation: Requested samples, or None for dynamics.
+
+    Returns:
+        Commands retaining the bound arrays.
+    """
+    from .gvs.packed_launches import PackedLaunches
+
+    if owner.device.is_capturing:
+        raise RuntimeError(
+            "Warm up the group with the same arrays before graph capture"
+        )
+    if group is None:
+        group = PackedLaunches([r.model for r in owner._rods], owner.device, operation)
+    group.bind(*rows)
+    return group
+
+
 class DynamicsEvaluator:
     """Prepared native dynamics operation."""
 
-    def __init__(self, owner: WarpEvaluator) -> None:
+    def __init__(self, owner: WarpEvaluator, *, packed=False) -> None:
         """Allocate a reusable forward pipeline.
 
         Args:
             owner: Parent WarpEvaluator.
+            packed: Only prepare the row layout for a packed launch.
 
         Returns:
             None. Recording layouts are cached on first use.
@@ -292,13 +321,17 @@ class DynamicsEvaluator:
         self.owner = owner
         self._batches = {}
         if owner._rods:
-            self._children = [r.prepare_dynamics_terms() for r in owner._rods]
+            self._children = [
+                DynamicsEvaluator(r, packed=owner._packed) for r in owner._rods
+            ]
+            self._group = None
             return
         model, n = owner.model, owner.batch_size
         self._q = (n, model.num_coordinates)
         self._v = (n, model.num_velocities)
         self._matrix = (*self._v, model.num_velocities)
-        self._launch = owner._launches.dynamics(model, n, owner.device)
+        if not packed:
+            self._launch = owner._launches.dynamics(model, n, owner.device)
 
     @cached_property
     def _input_views(self):
@@ -358,6 +391,19 @@ class DynamicsEvaluator:
             None. Enqueues work on the current stream of the bound device.
         """
         _require_forward_mode()
+        if self.owner._packed:
+            rows = (tuple(joint_q), tuple(joint_qd), tuple(outputs))
+            if self._group is None or self._group.binding != rows:
+                device = self.owner.device
+                for c, q, v, out in zip(self._children, *rows, strict=True):
+                    _check_array(q, c._q, device)
+                    _check_array(v, c._v, device)
+                    _check_array(out.inertia, c._matrix, device)
+                    _check_array(out.bias, c._v, device)
+                    _check_array(out.gravity, c._v, device)
+                self._group = _bind_group(self.owner, self._group, rows)
+            self._group.launch()
+            return
         if self.owner._rods:
             for c, q, v, out in zip(
                 self._children, joint_q, joint_qd, outputs, strict=True
@@ -460,6 +506,8 @@ class KinematicsEvaluator:
         points: ArrayLike | Sequence[ArrayLike] | None,
         count: int | None,
         operation: KinematicsOperation,
+        *,
+        packed=False,
     ) -> None:
         """Prepare the requested sample topology.
 
@@ -468,6 +516,7 @@ class KinematicsEvaluator:
             points: Fixed reference distances or None.
             count: Number of runtime samples or None.
             operation: Pose, Jacobian or both.
+            packed: Only prepare the row layout for a packed launch.
 
         Returns:
             None. Allocates reusable forward workspaces.
@@ -476,9 +525,10 @@ class KinematicsEvaluator:
         self._operation = operation
         self._points = points
         if owner._rods:
+            self._group = None
             sets = [None] * owner.batch_size if points is None else points
             self._children = [
-                KinematicsEvaluator(r, p, count, operation)
+                KinematicsEvaluator(r, p, count, operation, packed=owner._packed)
                 for r, p in zip(owner._rods, sets, strict=True)
             ]
             return
@@ -497,7 +547,10 @@ class KinematicsEvaluator:
         self._samples = (n, count)
         self._poses = (n, count, 3) if planar else (n, count, 4, 4)
         self._jac = (n, count, 3 if planar else 6, model.num_velocities)
-        self._launch = owner._launches.kinematics(model, n, device, count, operation)
+        if not packed:
+            self._launch = owner._launches.kinematics(
+                model, n, device, count, operation
+            )
 
     def allocate_outputs(self) -> Kinematics | list[Kinematics]:
         """Allocate only the requested public sample arrays.
@@ -535,6 +588,25 @@ class KinematicsEvaluator:
             None. Writes the requested outputs on the current stream.
         """
         _require_forward_mode()
+        if self.owner._packed:
+            if self._points is not None and s is not None:
+                raise ValueError("Material points are already specified")
+            distances = tuple(c._s for c in self._children) if s is None else tuple(s)
+            rows = (tuple(joint_q), distances, tuple(outputs))
+            if self._group is None or self._group.binding != rows:
+                device = self.owner.device
+                for c, q, points, out in zip(self._children, *rows, strict=True):
+                    _check_array(q, c._q, device)
+                    _check_array(points, c._samples, device)
+                    if self._operation != "jacobian":
+                        _check_array(out.poses, c._poses, device)
+                    if self._operation != "pose":
+                        _check_array(out.inertial_jacobians, c._jac, device)
+                self._group = _bind_group(
+                    self.owner, self._group, rows, self._operation
+                )
+            self._group.launch()
+            return
         if self.owner._rods:
             samples = [None] * len(self._children) if s is None else s
             for c, q, out, distances in zip(

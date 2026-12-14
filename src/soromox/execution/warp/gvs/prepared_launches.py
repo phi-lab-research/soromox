@@ -123,12 +123,13 @@ class _LocalTerms:
             else launch_homogeneous_joint_terms
         )
         joint = named_workspace(shapes.joint_outputs(), device)
-        self.joint_args = (
-            array(op.joint_basis.reshape(-1, op.max_dof), device),
-            array(op.joint_reference, device),
-            array(op.joint_local_to_global, device),
-            *joint.values(),
-        )
+        self.joint_inputs = {
+            "basis": array(op.joint_basis.reshape(-1, op.max_dof), device),
+            "reference": array(op.joint_reference, device),
+            "local_to_global": array(op.joint_local_to_global, device),
+        }
+        self.joint_args = (*self.joint_inputs.values(), *joint.values())
+        self.joint_outputs = joint.copy()
         self.local_tangent = joint["tangent_local"]
         self.active_tangent = wp.empty(
             (self.local_tangent.shape[0], dofs), dtype=wp.float64, device=device
@@ -141,20 +142,27 @@ class _LocalTerms:
             array(op.segment_lengths, device),
         )
         cell = named_workspace(shapes.cell_outputs(), device)
+        self.cell_outputs = cell
         widths = array(op.cell_widths.reshape(-1), device)
         self.strain = None
         if op.strain_parameterization is None:
             self.cell = launch_homogeneous_cell_terms
-            self.cell_args = (
-                array(op.link_basis_z1_values.reshape(-1, op.max_dof), device),
-                array(op.link_basis_z2_values.reshape(-1, op.max_dof), device),
-                self.rows,
-                *self.geometry,
-                widths,
-                self.count,
-                array([0], device),
-                *cell.values(),
-            )
+            self.cell_inputs = {
+                "basis_z1": array(
+                    op.link_basis_z1_values.reshape(-1, op.max_dof), device
+                ),
+                "basis_z2": array(
+                    op.link_basis_z2_values.reshape(-1, op.max_dof), device
+                ),
+                "basis_rows": self.rows,
+                "reference_z1": self.geometry[0],
+                "reference_z2": self.geometry[1],
+                "segment_lengths": self.geometry[2],
+                "cell_widths": widths,
+                "num_cells": self.count,
+                "order_zero": array([0], device),
+            }
+            self.cell_args = (*self.cell_inputs.values(), *cell.values())
         else:
             self.cell = launch_parameterized_cell_terms
             field = self.strain = native_strain_data(

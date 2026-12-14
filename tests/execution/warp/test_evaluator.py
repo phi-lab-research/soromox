@@ -189,6 +189,92 @@ def test_dense_gvs_recording(make_gvs_model, native_warp_device, strain):
         assert_allclose(got, x.grad.numpy(), rtol=2e-8, atol=2e-9)
 
 
+@pytest.mark.parametrize("mode", ["pose", "jacobian", "both"])
+def test_group_forward(make_gvs_model, native_warp_device, mode):
+    """Compare mixed rods with dense launches before and after rebinding.
+
+    Args:
+        make_gvs_model: Rod factory with active joints.
+        native_warp_device: CPU or CUDA device.
+        mode: Requested kinematics outputs.
+
+    Returns:
+        None. Checks dynamics, samples, validation and captured buffer lifetimes.
+    """
+    device = native_warp_device
+    fixed = make_gvs_model("jax")
+    models = (fixed, make_gvs_model("jax", floating_base=True), fixed)
+    group = WarpEvaluator.from_models(models, device=device)
+    dynamics = group.prepare_dynamics_terms()
+    kin = group.prepare_kinematics(num_samples=2, outputs=mode)
+    rng = np.random.default_rng(42)
+    q, v, s = [], [], []
+    for model in models:
+        x = rng.normal(0, 0.02, (1, model.num_coordinates))
+        if model.floating_base:
+            x[0, :4] /= np.linalg.norm(x[0, :4])
+        q.append(wp.array(x, dtype=wp.float64, device=device))
+        v.append(
+            wp.array(
+                rng.normal(size=(1, model.num_velocities)),
+                dtype=wp.float64,
+                device=device,
+            )
+        )
+        s.append(wp.array([[0.03, 0.17]], dtype=wp.float64, device=device))
+    terms = dynamics.allocate_outputs()
+    samples = kin.allocate_outputs()
+    with pytest.raises(ValueError):
+        dynamics.launch(q[:-1], v, terms)
+    with pytest.raises(ValueError, match="FP64"):
+        kin.launch(q, samples, s=[*s[:2], v[-1]])
+
+    dynamics.launch(q, v, terms)
+    kin.launch(q, samples, s=s)
+    if device.is_cuda:
+        with wp.ScopedCapture(device=device) as cap:
+            dynamics.launch(q, v, terms)
+            kin.launch(q, samples, s=s)
+
+    other = [wp.clone(row) for row in q]
+    other[0].fill_(0.08)
+    new_terms = dynamics.allocate_outputs()
+    new_samples = kin.allocate_outputs()
+    dynamics.launch(other, v, new_terms)
+    kin.launch(other, new_samples, s=s)
+    if device.is_cuda:
+        terms[0].inertia.zero_()
+        for value in samples[0]:
+            if value is not None:
+                value.zero_()
+        wp.capture_launch(cap.graph)
+
+    for i, model in enumerate(models):
+        single = WarpEvaluator(model, device=device)
+        dyn = single.prepare_dynamics_terms()
+        sampler = single.prepare_kinematics(num_samples=2, outputs=mode)
+        expected = dyn.allocate_outputs()
+        points = sampler.allocate_outputs()
+        for x, actual, observed in (
+            (q[i], terms[i], samples[i]),
+            (other[i], new_terms[i], new_samples[i]),
+        ):
+            dyn.launch(x, v[i], expected)
+            sampler.launch(x, points, s=s[i])
+            for name in ("inertia", "bias", "gravity"):
+                assert_allclose(
+                    getattr(actual, name).numpy(),
+                    getattr(expected, name).numpy(),
+                    atol=1e-10,
+                    rtol=1e-10,
+                )
+            for got, want in zip(observed, points, strict=True):
+                if want is None:
+                    assert got is None
+                else:
+                    assert_allclose(got.numpy(), want.numpy(), atol=1e-10, rtol=1e-10)
+
+
 def test_recording_history(make_gvs_model, native_warp_device):
     """Use two independent histories and reject stale or incompatible results.
 
