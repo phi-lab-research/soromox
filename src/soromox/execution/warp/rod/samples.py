@@ -362,11 +362,11 @@ def material_sample_at(
 
 
 @wp.func
-def _sample_interval(abscissa: wp.float64, starts: wp.array[wp.float64], count: int):
+def _sample_interval(s: wp.float64, starts: wp.array[wp.float64], count: int):
     """Find the clamped segment index for a material sample.
 
     Args:
-        abscissa: Physical sample coordinate [m].
+        s: Physical sample abscissa [m].
         starts: Cumulative segment starts, including the terminal boundary.
         count: Number of segments.
 
@@ -375,7 +375,7 @@ def _sample_interval(abscissa: wp.float64, starts: wp.array[wp.float64], count: 
     """
     segment = int(0)
     for i in range(count + 1):
-        if abscissa > starts[i]:
+        if s > starts[i]:
             segment = i
     return wp.max(0, wp.min(segment, count - 1))
 
@@ -521,13 +521,13 @@ def rod_samples_at(data: RodSamplesData, environment: int, sample: int):
     """
     num_segments = data.segment_lengths.shape[0]
     num_cells = data.num_cells_array[0]
-    abscissa = data.s[environment, sample]
-    segment = _sample_interval(abscissa, data.segment_starts, num_segments)
+    s = data.s[environment, sample]
+    segment = _sample_interval(s, data.segment_starts, num_segments)
     length = data.segment_lengths[segment]
     s_normalized = wp.float64(0.0)
     if wp.abs(length) >= data.epsilons[0]:
         s_normalized = wp.clamp(
-            (abscissa - data.segment_starts[segment]) / length,
+            (s - data.segment_starts[segment]) / length,
             wp.float64(0.0),
             wp.float64(1.0),
         )
