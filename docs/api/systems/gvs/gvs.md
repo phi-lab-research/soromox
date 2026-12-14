@@ -79,10 +79,13 @@ constructing a robot, use `GVS.params_from_segments(...)`.
 - `SumStrainParameterization`: composition of parameterizations; its strain Jacobian depends on configuration when any child has configuration-dependent shape coordinates.
 - `GVSSegment`: combines one link, one preceding joint, one strain parameterization, and `num_gauss_points`; arguments are keyword-only.
 
-The sigmoid and pulse names specify their spatial shape. Their slope/width and
-center are entries of `q`, so the basis changes with configuration. In contrast,
-`FixedBasisStrainParameterization(family="gaussian")` has fixed centers and widths;
-only its expansion coefficients belong to `q`.
+The sigmoid follows Equation (45) in
+[Mathew et al. (2025, Section 4)](https://doi.org/10.1177/02783649241262333).
+Their Gaussian pulse in Equation (44) has a center prescribed by time.
+In SoRoMoX, the center of both profiles is a coordinate in `q`, as are the
+sigmoid slope and Gaussian width. With
+`FixedBasisStrainParameterization(family="gaussian")`, the centers and
+widths are fixed and only the expansion coefficients belong to `q`.
 
 ## Basis And Joint Names
 
