@@ -8,12 +8,14 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
+from soromox.systems._strain_components import SPATIAL
+
 from .composition import SumStrainParameterization
 from .configuration_dependent import (
     GaussianPulseStrainParameterization,
     SigmoidStrainParameterization,
 )
-from .fixed_basis import COMPONENTS, FixedBasisStrainParameterization
+from .fixed_basis import FixedBasisStrainParameterization
 
 
 def increment_kinematics(field, s, q, v):
@@ -64,7 +66,9 @@ def increment_kinematics(field, s, q, v):
     za = -2 * bv * cv
     f, f1, f2, _ = _shape_profile(field, z)
     gradient = jnp.stack((f, a * f1 * distance, -a * f1 * b), axis=-1)
-    rows = jnp.asarray([COMPONENTS.index(c) for c in field.components], dtype=jnp.int32)
+    rows = jnp.asarray(
+        [SPATIAL.index(c) for c in field.strain_components], dtype=jnp.int32
+    )
     columns = jnp.arange(q.size).reshape(-1, 3)
     jacobian = (
         jnp.zeros((6, q.size), dtype=q.dtype)
@@ -286,7 +290,9 @@ def increment_motion_jvp(field, s, q, v, ds, dq, dv, dfield=None):
         + col(da * f1 + a * f2 * dz) * zgv
         + col(a * f1) * dzgv
     )
-    rows = jnp.asarray([COMPONENTS.index(c) for c in field.components], dtype=jnp.int32)
+    rows = jnp.asarray(
+        [SPATIAL.index(c) for c in field.strain_components], dtype=jnp.int32
+    )
     columns = jnp.arange(q.size).reshape(-1, 3)
 
     def assemble(matrix):

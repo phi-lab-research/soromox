@@ -9,6 +9,77 @@ from typing import Any
 
 import equinox as eqx
 from jax import Array
+from jax import numpy as jnp
+
+from soromox.systems._strain_components import (
+    PLANAR,
+    SPATIAL,
+    validate_strain_components,
+)
+
+StrainComponents = tuple[str, ...] | tuple[tuple[str, ...], ...]
+
+
+def _validate_selection(
+    selection: StrainComponents | None, allowed: tuple[str, ...]
+) -> None:
+    """Check either one shared tuple or a tuple for each segment.
+
+    Args:
+        selection: Shared or individual component names, or all components.
+        allowed: Physical strain names in canonical order.
+    """
+    if selection is None:
+        return
+    if isinstance(selection, tuple) and selection and isinstance(selection[0], tuple):
+        for names in selection:
+            validate_strain_components(names, allowed)
+    else:
+        validate_strain_components(selection, allowed)
+
+
+def segment_components(
+    selection: StrainComponents | None, count: int, allowed: tuple[str, ...]
+) -> tuple[tuple[str, ...], ...]:
+    """Expand a validated selection once the number of PCS segments is known.
+
+    Args:
+        selection: Component names from the structure.
+        count: Number of constant strain segments.
+        allowed: Physical strain names in canonical order.
+
+    Returns:
+        One tuple of active components per segment.
+    """
+    if selection is None:
+        return (allowed,) * count
+    if not selection or isinstance(selection[0], str):
+        return (selection,) * count
+    if len(selection) != count:
+        raise ValueError(
+            f"strain_components must specify one tuple per PCS segment. Expected {count}, got {len(selection)}."
+        )
+    return selection
+
+
+def strain_mask(
+    selection: StrainComponents | None, count: int, *, planar: bool
+) -> Array:
+    """Build the flattened Boolean mask used by the PCS basis.
+
+    Args:
+        selection: Component names from the structure.
+        count: Number of constant strain segments.
+        planar: Whether to use the three planar strain rows.
+
+    Returns:
+        Active strain rows in segment order.
+    """
+    allowed = PLANAR if planar else SPATIAL
+    groups = segment_components(selection, count, allowed)
+    return jnp.asarray(
+        [name in group for group in groups for name in allowed], dtype=bool
+    )
 
 
 def _tolist(value: Any) -> Any:
@@ -53,15 +124,19 @@ class PCSStructure(eqx.Module):
 
     Attributes:
         num_gauss_points: Number of Gauss points per constant-strain link.
-        strain_selector: Optional boolean selector with six entries per link.
-            ``None`` activates every strain coordinate.
+        strain_components: Canonical names shared by all segments or one tuple
+            per segment. ``None`` activates all components and ``()`` fixes the strain.
         scale_rotational_basis_by_length: Whether rotational strain coordinates
             are normalized by their link length.
     """
 
     num_gauss_points: int = eqx.field(static=True, default=5)
-    strain_selector: Array | None = None
+    strain_components: StrainComponents | None = eqx.field(static=True, default=None)
     scale_rotational_basis_by_length: bool = eqx.field(static=True, default=False)
+
+    def __check_init__(self) -> None:
+        """Validate the strain layout before constructing a robot."""
+        _validate_selection(self.strain_components, SPATIAL)
 
 
 class PlanarPCSStructure(eqx.Module):
@@ -69,25 +144,33 @@ class PlanarPCSStructure(eqx.Module):
 
     Attributes:
         num_gauss_points: Number of Gauss points per constant-strain link.
-        strain_selector: Optional boolean selector with three entries per link.
-            ``None`` activates every strain coordinate.
+        strain_components: Canonical names shared by all segments or one tuple
+            per segment. ``None`` activates all components and ``()`` fixes the strain.
         scale_rotational_basis_by_length: Whether the rotational strain
             coordinate is normalized by its link length.
     """
 
     num_gauss_points: int = eqx.field(static=True, default=5)
-    strain_selector: Array | None = None
+    strain_components: StrainComponents | None = eqx.field(static=True, default=None)
     scale_rotational_basis_by_length: bool = eqx.field(static=True, default=False)
+
+    def __check_init__(self) -> None:
+        """Validate the strain layout before constructing a robot."""
+        _validate_selection(self.strain_components, PLANAR)
 
 
 class PlanarHSAStructure(eqx.Module):
     """Static numerical layout choices for planar HSA PCS systems."""
 
     num_gauss_points: int = eqx.field(static=True, default=5)
-    strain_selector: Array | None = None
+    strain_components: StrainComponents | None = eqx.field(static=True, default=None)
     consider_underactuation: bool = eqx.field(static=True, default=True)
     consider_hysteresis: bool = eqx.field(static=True, default=False)
     eps: float = eqx.field(static=True, default=1e-6)
+
+    def __check_init__(self) -> None:
+        """Validate the strain layout before constructing a robot."""
+        _validate_selection(self.strain_components, PLANAR)
 
 
 class ISupportStructure(PCSStructure):
@@ -101,8 +184,8 @@ class ISupportStructure(PCSStructure):
     ``rigid_segment_selector`` has one entry per physical segment in
     ``ISupportParams``. ``True`` marks a rigid segment and ``False`` a pneumatic
     segment. When omitted, segment types alternate from a rigid segment at index
-    zero. If ``strain_selector`` is provided, it is interpreted on the expanded
-    PCS layout; rigid-segment strains are always deactivated.
+    zero. The ``strain_components`` selection applies to the expanded PCS layout.
+    Rigid connectors always have zero active strain components.
 
     Attributes:
         pcs_segment_counts: Optional number of PCS subdivisions for each

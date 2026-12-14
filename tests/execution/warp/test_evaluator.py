@@ -479,10 +479,15 @@ def test_pcs_passive_segment(request, factory):
     """
     original = request.getfixturevalue(factory)("jax")
     structure = PlanarPCSStructure if original.is_planar else PCSStructure
-    d = 3 if original.is_planar else 6
+    names = (
+        ("kappa_z", "sigma_x", "sigma_y")
+        if original.is_planar
+        else ("kappa_x", "kappa_y", "kappa_z", "sigma_x", "sigma_y", "sigma_z")
+    )
+    d = len(names)
     model = type(original)(
         original.params,
-        structure=structure(strain_selector=[True] * d + [False] * d),
+        structure=structure(strain_components=(names, ())),
     )
     dyn = WarpEvaluator(model, device="cpu").prepare_dynamics_terms()
     terms = dyn.allocate_outputs()

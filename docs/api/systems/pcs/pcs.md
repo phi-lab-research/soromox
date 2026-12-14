@@ -2,6 +2,9 @@
 
 The general Piecewise Constant Strain (PCS) implementation provides the core modeling framework for continuum soft robots, based on the discrete Cosserat approach proposed by Renda et al. (2018).
 
+See [Selecting strain components](../continuum-components.md#selecting-strain-components)
+for shared and individual segment selections.
+
 ## Overview
 
 This module contains the fundamental PCS implementation that serves as the foundation for more specialized PCS variants. It provides the core mathematical framework for modeling continuum robots using piecewise constant strain assumptions, following the discrete Cosserat approach for multisection soft manipulator dynamics.

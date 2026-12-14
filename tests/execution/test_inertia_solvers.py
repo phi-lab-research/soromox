@@ -56,7 +56,7 @@ def model(family, solver="auto", *, backend="jax", floating=False):
                 link=link,
                 joint=JointSpec(type="fixed"),
                 strain_parameterization=FixedBasisStrainParameterization(
-                    family="legendre", components=("kappa_z", "sigma_x"), order=1
+                    family="legendre", strain_components=("kappa_z", "sigma_x"), order=1
                 ),
                 num_gauss_points=5,
             )

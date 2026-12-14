@@ -337,7 +337,7 @@ def test_gvs_routing_and_geometry_parameter_derivatives():
         joint=JointSpec(type="fixed"),
         strain_parameterization=FixedBasisStrainParameterization(
             family="monomial",
-            components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"),
+            strain_components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"),
             order=0,
         ),
         num_gauss_points=5,

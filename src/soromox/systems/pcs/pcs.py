@@ -54,7 +54,7 @@ from soromox.systems.components.materials import sectional_material_operators
 from soromox.systems.pcs import _derivatives, _spatial
 from soromox.systems.pcs.kinematics import constant_strain_segment_kinematics
 from soromox.systems.pcs.params import PCSParams
-from soromox.systems.pcs.structures import PCSStructure
+from soromox.systems.pcs.structures import PCSStructure, strain_mask
 from soromox.systems.soft_robot import SoftRobot
 from soromox.utils.array_math import blk_diag
 from soromox.utils.dof import build_active_dof_basis
@@ -89,7 +89,7 @@ class PCS(SoftRobot):
             [0, 0, 0, g_x, g_y, g_z]
         L, r, E, G, rho: Physical properties of each segment. ``r`` is the
             radius of the assumed solid circular cross-section.
-        num_active_strains: Number of active strain components (based on strain_selector).
+        num_active_strains: Number of active strain components.
         num_strains: Total number of strain components (6 * num_segments).
         B_xi: Basis matrix for projecting active strains (6 * num_segments, num_active_strains).
         scale_rotational_basis_by_length: If True, rotational strain-basis rows
@@ -459,31 +459,16 @@ class PCS(SoftRobot):
 
         # ================================================================
         # Strain basis matrix
-        strain_selector = structure.strain_selector
-        if strain_selector is None:
-            strain_selector = jnp.ones(num_strains, dtype=bool)
-        else:
-            if not isinstance(strain_selector, (list, jnp.ndarray)):
-                raise TypeError(
-                    f"strain_selector must be a list or an array, got {type(strain_selector).__name__}"
-                )
-            strain_selector = jnp.asarray(strain_selector)
-            if not jnp.issubdtype(strain_selector.dtype, jnp.bool_):
-                raise TypeError(
-                    f"strain_selector must be a boolean array, got {strain_selector.dtype}"
-                )
-            if strain_selector.size != num_strains:
-                raise ValueError(
-                    f"strain_selector must have {num_strains} elements, got {strain_selector.size}"
-                )
-            strain_selector = strain_selector.reshape(num_strains)
-        self.B_xi_unscaled = build_active_dof_basis(strain_selector)
+        selector = strain_mask(
+            structure.strain_components, self.num_segments, planar=False
+        )
+        self.B_xi_unscaled = build_active_dof_basis(selector)
         self.B_xi = self._scaled_strain_basis(self.B_xi_unscaled)
 
-        self.num_active_strains = jnp.sum(strain_selector)
+        self.num_active_strains = jnp.sum(selector)
         self.num_internal_dofs = int(self.num_active_strains.item())
         active_dofs_per_segment = jnp.sum(
-            strain_selector.reshape(self.num_segments, 6), axis=1
+            selector.reshape(self.num_segments, 6), axis=1
         )
         self._segment_dof_ends = tuple(
             int(value) for value in jnp.cumsum(active_dofs_per_segment).tolist()

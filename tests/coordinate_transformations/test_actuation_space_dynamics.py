@@ -107,16 +107,7 @@ def fully_actuated_pcs():
     )
     # Select only bending strains (kappa_y, kappa_z = 2 DOFs total)
     # Strain components per segment: [kappa_x, kappa_y, kappa_z, sigma_x, sigma_y, sigma_z]
-    strain_selector = jnp.array(
-        [
-            False,
-            True,
-            True,
-            False,
-            False,
-            False,  # Segment 0: select kappa_y, kappa_z
-        ]
-    )
+    strain_components = ("kappa_y", "kappa_z")
     # 2 tendons for 2 DOFs (fully actuated bending)
     # Tendon at +y creates moment around z (affects kappa_z)
     # Tendon at +z creates moment around y (affects kappa_y)
@@ -128,7 +119,7 @@ def fully_actuated_pcs():
     )
     return PCS(
         body,
-        structure=PCSStructure(strain_selector=strain_selector),
+        structure=PCSStructure(strain_components=strain_components),
         actuators=ThreadlikeActuator.tendons(tendon_routing),
     )
 
@@ -148,22 +139,7 @@ def underactuated_pcs():
         damping_matrix=jnp.eye(12) * 0.01,  # Full strain space (6 strains x 2 segments)
     )
     # Select only bending strains (kappa_y, kappa_z per segment = 4 DOFs total)
-    strain_selector = jnp.array(
-        [
-            False,
-            True,
-            True,
-            False,
-            False,
-            False,  # Segment 0
-            False,
-            True,
-            True,
-            False,
-            False,
-            False,  # Segment 1
-        ]
-    )
+    strain_components = (("kappa_y", "kappa_z"), ("kappa_y", "kappa_z"))
     # 2 tendons for 4 DOFs (underactuated)
     # Use tendons at different offsets to ensure non-singular actuation matrix
     tendon_routing = ThreadlikeRouting.linear(
@@ -174,7 +150,7 @@ def underactuated_pcs():
     )
     return PCS(
         body,
-        structure=PCSStructure(strain_selector=strain_selector),
+        structure=PCSStructure(strain_components=strain_components),
         actuators=ThreadlikeActuator.tendons(tendon_routing),
     )
 

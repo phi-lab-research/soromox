@@ -66,14 +66,14 @@ def test_configuration_dependent_accelerations_and_trajectories_match_jax(
 
 def _check_accelerations_and_trajectories(kind, floating):
     field = (
-        SigmoidStrainParameterization(components=("kappa_z",))
+        SigmoidStrainParameterization(strain_components=("kappa_z",))
         if kind == "sigmoid"
-        else GaussianPulseStrainParameterization(components=("kappa_z",))
+        else GaussianPulseStrainParameterization(strain_components=("kappa_z",))
     )
     internal = jnp.array([0.8, 5.0, 0.4])
     if kind == "sum":
         field = SumStrainParameterization(
-            FixedBasisStrainParameterization(components=("sigma_x",)), field
+            FixedBasisStrainParameterization(strain_components=("sigma_x",)), field
         )
         internal = jnp.concatenate((jnp.array([0.02]), internal))
     routing = ThreadlikeRouting.linear(
@@ -208,7 +208,7 @@ def _check_degenerate_and_localized_strain_states(
         SigmoidStrainParameterization
         if kind == "sigmoid"
         else GaussianPulseStrainParameterization
-    )(components=("kappa_z",))
+    )(strain_components=("kappa_z",))
     field = SumStrainParameterization(child, child) if overlapping else child
     model = _model(field)
     runner = DifferentiableGVSDynamics(

@@ -35,7 +35,7 @@ def make_planar_pcs(
     xi_ref: Array | None = None,
     total_length: float | None = None,
     num_gauss_points: int = 5,
-    strain_selector: Array | None = None,
+    strain_components: tuple[str, ...] | tuple[tuple[str, ...], ...] | None = None,
     scale_rotational_basis_by_length: bool = False,
 ):
     """
@@ -68,7 +68,7 @@ def make_planar_pcs(
         base_pose=planar_base_pose(th0),
         structure=PlanarPCSStructure(
             num_gauss_points=num_gauss_points,
-            strain_selector=strain_selector,
+            strain_components=strain_components,
             scale_rotational_basis_by_length=scale_rotational_basis_by_length,
         ),
     )
@@ -727,14 +727,12 @@ def test_inverse_kinematics_with_deactivated_strains(num_segments):
     components are deactivated (e.g., shear strain is turned off).
     """
     # Test case 1: Deactivate shear strains (sigma_y)
-    strain_selector = jnp.tile(
-        jnp.array([True, True, False]), num_segments
-    )  # [kappa, sigma_x, sigma_y] per segment
+    strain_components = ("kappa_z", "sigma_x")  # [kappa, sigma_x, sigma_y] per segment
 
     model, params = make_planar_pcs(num_segments=num_segments)
     model_reduced = PlanarPCS(
         params=params,
-        structure=PlanarPCSStructure(strain_selector=strain_selector),
+        structure=PlanarPCSStructure(strain_components=strain_components),
     )
 
     # Test with multiple random configurations
@@ -779,13 +777,11 @@ def test_inverse_kinematics_with_deactivated_strains(num_segments):
         )
 
     # Test case 2: Deactivate curvature strains (kappa_z)
-    strain_selector_no_curvature = jnp.tile(
-        jnp.array([False, True, True]), num_segments
-    )
+    strain_components_no_curvature = ("sigma_x", "sigma_y")
 
     model_no_curvature = PlanarPCS(
         params=params,
-        structure=PlanarPCSStructure(strain_selector=strain_selector_no_curvature),
+        structure=PlanarPCSStructure(strain_components=strain_components_no_curvature),
     )
 
     # Test one configuration with no curvature model
@@ -806,7 +802,7 @@ def test_inverse_kinematics_with_deactivated_strains(num_segments):
     )
 
 
-def test_inverse_kinematics_strain_selector_edge_cases():
+def test_inverse_kinematics_strain_components_edge_cases():
     """
     Test inverse kinematics with edge cases of strain selection.
     """
@@ -814,12 +810,12 @@ def test_inverse_kinematics_strain_selector_edge_cases():
     model, params = make_planar_pcs(num_segments=num_segments)
 
     # Edge case 1: Only curvature strains active
-    strain_selector_curvature_only = jnp.tile(
-        jnp.array([True, False, False]), num_segments
-    )
+    strain_components_curvature_only = ("kappa_z",)
     model_curvature_only = PlanarPCS(
         params=params,
-        structure=PlanarPCSStructure(strain_selector=strain_selector_curvature_only),
+        structure=PlanarPCSStructure(
+            strain_components=strain_components_curvature_only
+        ),
     )
 
     # Test with a simple configuration
@@ -840,12 +836,12 @@ def test_inverse_kinematics_strain_selector_edge_cases():
     )
 
     # Edge case 2: Only extension strains active (sigma_x)
-    strain_selector_extension_only = jnp.tile(
-        jnp.array([False, True, False]), num_segments
-    )
+    strain_components_extension_only = ("sigma_x",)
     model_extension_only = PlanarPCS(
         params=params,
-        structure=PlanarPCSStructure(strain_selector=strain_selector_extension_only),
+        structure=PlanarPCSStructure(
+            strain_components=strain_components_extension_only
+        ),
     )
 
     q_test2 = random_q(model_extension_only, key=jax.random.PRNGKey(222), scale=0.05)
@@ -865,30 +861,19 @@ def test_inverse_kinematics_strain_selector_edge_cases():
 
 
 @pytest.mark.parametrize(
-    "strain_selector",
+    "strain_components",
     [
-        jnp.array(
-            [
-                True,
-                True,
-                False,
-                False,
-                False,
-                False,
-                True,
-                False,
-                True,
-            ],
-            dtype=bool,
-        ),
-        jnp.zeros((6,), dtype=bool),
+        (("kappa_z", "sigma_x"), (), ("kappa_z", "sigma_y")),
+        ((), ()),
     ],
     ids=["segment-specific-inactive-strains", "all-strains-inactive"],
 )
-def test_inverse_kinematics_with_inactive_strain_segments(strain_selector: Array):
-    num_segments = int(strain_selector.size // 3)
+def test_inverse_kinematics_with_inactive_strain_segments(
+    strain_components: tuple[tuple[str, ...], ...],
+):
+    num_segments = len(strain_components)
     model, _ = make_planar_pcs(
-        num_segments=num_segments, th0=0.0, strain_selector=strain_selector
+        num_segments=num_segments, th0=0.0, strain_components=strain_components
     )
 
     q = random_q(model, key=jax.random.PRNGKey(333), scale=0.08)
@@ -1588,25 +1573,20 @@ def test_forward_dynamics_matches_manual_computation(num_segments: int):
 
 @pytest.mark.parametrize("num_segments", [1, 3])
 @pytest.mark.parametrize(
-    "selector_per_segment",
+    "strain_components",
     [
         None,
-        (True, True, False),
-        (False, True, False),
+        ("kappa_z", "sigma_x"),
+        ("sigma_x",),
     ],
 )
 def test_integration_kinematics_matches_existing_batched_path_planar(
-    num_segments: int, selector_per_segment: tuple[bool, ...] | None
+    num_segments: int, strain_components: tuple[str, ...] | None
 ):
     base_model, params = make_planar_pcs(num_segments=num_segments)
-    strain_selector = (
-        None
-        if selector_per_segment is None
-        else jnp.tile(jnp.asarray(selector_per_segment, dtype=bool), num_segments)
-    )
     model = PlanarPCS(
         params=params,
-        structure=PlanarPCSStructure(strain_selector=strain_selector),
+        structure=PlanarPCSStructure(strain_components=strain_components),
     )
     dof = int(model.num_active_strains.item())
 
@@ -1653,25 +1633,20 @@ def test_integration_kinematics_matches_existing_batched_path_planar(
 
 @pytest.mark.parametrize("num_segments", [1, 3])
 @pytest.mark.parametrize(
-    "selector_per_segment",
+    "strain_components",
     [
         None,
-        (True, True, False),
-        (False, True, False),
+        ("kappa_z", "sigma_x"),
+        ("sigma_x",),
     ],
 )
 def test_dynamics_terms_match_public_matrices_planar(
-    num_segments: int, selector_per_segment: tuple[bool, ...] | None
+    num_segments: int, strain_components: tuple[str, ...] | None
 ):
     base_model, params = make_planar_pcs(num_segments=num_segments)
-    strain_selector = (
-        None
-        if selector_per_segment is None
-        else jnp.tile(jnp.asarray(selector_per_segment, dtype=bool), num_segments)
-    )
     model = PlanarPCS(
         params=params,
-        structure=PlanarPCSStructure(strain_selector=strain_selector),
+        structure=PlanarPCSStructure(strain_components=strain_components),
     )
     dof = int(model.num_active_strains.item())
 
@@ -1701,11 +1676,11 @@ def test_dynamics_terms_match_public_matrices_planar(
 
 
 def test_cached_constant_matrices_refresh_after_update_params_planar():
-    selector_per_segment = jnp.array([True, True, False], dtype=bool)
+    strain_components = ("kappa_z", "sigma_x")
     base_model, params = make_planar_pcs(num_segments=2)
     model = PlanarPCS(
         params=params,
-        structure=PlanarPCSStructure(strain_selector=jnp.tile(selector_per_segment, 2)),
+        structure=PlanarPCSStructure(strain_components=strain_components),
     )
 
     updated = model.update_link_params(
@@ -1890,14 +1865,12 @@ def test_reverse_mode_automatic_differentiability_at_zero_configuration() -> Non
 # ======================================================================================
 
 
-def test_strain_basis_creation_matches_selector_order_planar():
+def test_strain_basis_creation_matches_canonical_order_planar():
     base_model, params = make_planar_pcs(num_segments=3)
-    strain_selector = jnp.array(
-        [True, False, True, False, True, False, True, True, False], dtype=bool
-    )
+    strain_components = (("kappa_z", "sigma_y"), ("sigma_x",), ("kappa_z", "sigma_x"))
     model = PlanarPCS(
         params=params,
-        structure=PlanarPCSStructure(strain_selector=strain_selector),
+        structure=PlanarPCSStructure(strain_components=strain_components),
     )
 
     expected_B = expected_selection_basis(9, (0, 2, 4, 6, 7))
@@ -2045,18 +2018,19 @@ def test_scaled_strain_basis_tracks_dynamic_segment_length_updates_planar():
         assert_allclose(actual_array, expected_array, rtol=RTOL, atol=ATOL)
 
 
-def _make_full_and_reduced_planar(num_segments: int, selector_per_segment: Array):
-    strain_selector = jnp.tile(selector_per_segment, num_segments)
+def _make_full_and_reduced_planar(
+    num_segments: int, strain_components: tuple[str, ...]
+):
 
     # Build a base model and copy its params for both full and reduced variants
     base_model, params = make_planar_pcs(num_segments=num_segments)
     full_model = PlanarPCS(
         params=params,
-        structure=PlanarPCSStructure(strain_selector=None),
+        structure=PlanarPCSStructure(strain_components=None),
     )
     reduced_model = PlanarPCS(
         params=params,
-        structure=PlanarPCSStructure(strain_selector=strain_selector),
+        structure=PlanarPCSStructure(strain_components=strain_components),
     )
     return full_model, reduced_model, reduced_model.B_xi
 
@@ -2064,8 +2038,8 @@ def _make_full_and_reduced_planar(num_segments: int, selector_per_segment: Array
 @pytest.mark.parametrize("num_segments", [1, 2])
 def test_strain_basis_consistency_strain_and_kinematics_planar(num_segments: int):
     # Select [kappa_z, sigma_x] (activate bending + axial)
-    selector_per_segment = jnp.array([True, True, False], dtype=bool)
-    full, reduced, B = _make_full_and_reduced_planar(num_segments, selector_per_segment)
+    strain_components = ("kappa_z", "sigma_x")
+    full, reduced, B = _make_full_and_reduced_planar(num_segments, strain_components)
 
     key_q = jax.random.PRNGKey(1101)
     q_small = random_q(reduced, key_q, scale=0.05)
@@ -2106,8 +2080,8 @@ def test_strain_basis_consistency_strain_and_kinematics_planar(num_segments: int
 def test_strain_basis_consistency_jacobians_and_time_derivatives_planar(
     num_segments: int,
 ):
-    selector_per_segment = jnp.array([True, True, False], dtype=bool)
-    full, reduced, B = _make_full_and_reduced_planar(num_segments, selector_per_segment)
+    strain_components = ("kappa_z", "sigma_x")
+    full, reduced, B = _make_full_and_reduced_planar(num_segments, strain_components)
 
     key = jax.random.PRNGKey(1202)
     key_q, key_v = jax.random.split(key)
@@ -2222,8 +2196,8 @@ def test_strain_basis_consistency_jacobians_and_time_derivatives_planar(
 
 @pytest.mark.parametrize("num_segments", [1, 2])
 def test_strain_basis_consistency_dynamics_and_forces_planar(num_segments: int):
-    selector_per_segment = jnp.array([True, True, False], dtype=bool)
-    full, reduced, B = _make_full_and_reduced_planar(num_segments, selector_per_segment)
+    strain_components = ("kappa_z", "sigma_x")
+    full, reduced, B = _make_full_and_reduced_planar(num_segments, strain_components)
 
     key = jax.random.PRNGKey(1303)
     key_q, key_v, key_u = jax.random.split(key, 3)

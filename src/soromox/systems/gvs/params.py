@@ -32,7 +32,6 @@ from soromox.systems.gvs.strain_parameterization import (
     StrainParameterization,
 )
 from soromox.systems.gvs.strain_parameterization._layout import (
-    coordinate_order,
     parameterization_layout,
 )
 from soromox.systems.gvs.structures import GVSStructure
@@ -617,14 +616,14 @@ class GVSParams(BaseSoftRobotParams):
                 )
 
         def matrices(owner: str, name: str) -> Array:
-            """Stacked, permuted, and padded matrices for the requested component field.
+            """Stacked and padded matrices for the requested component field.
 
             Args:
                 owner: Component owner, either ``"link"`` or ``"joint"``.
                 name: Parameter field name.
 
             Returns:
-                Stacked, permuted, and padded matrices for the requested component
+                Stacked and padded matrices for the requested component
                 field.
             """
             result = []
@@ -634,12 +633,6 @@ class GVSParams(BaseSoftRobotParams):
                     if owner == "link" and index in material_matrices
                     else getattr(getattr(segment, owner), name)
                 )
-                if owner == "link":
-                    field = segment.strain_parameterization
-                    order = coordinate_order(field)
-                    if order != tuple(range(field.num_coordinates)):
-                        inverse = jnp.asarray(np.argsort(order), dtype=jnp.int32)
-                        matrix = matrix[inverse[:, None], inverse[None, :]]
                 padding = width - matrix.shape[0]
                 result.append(jnp.pad(matrix, ((0, padding), (0, padding))))
             return jnp.stack(result)
@@ -745,7 +738,7 @@ class GVSParams(BaseSoftRobotParams):
         for i, (field, joint_dof, count) in enumerate(
             zip(parameterizations, joint_dofs, coefficient_counts, strict=True)
         ):
-            columns = jnp.asarray(coordinate_order(field), dtype=jnp.int32)
+            n = field.num_coordinates
             link = packed.link
             segments.append(
                 GVSSegmentParams(
@@ -760,8 +753,8 @@ class GVSParams(BaseSoftRobotParams):
                         cross_section_coefficients=link.cross_section.coefficients[
                             i, :count
                         ],
-                        stiffness=link.stiffness[i][columns[:, None], columns[None, :]],
-                        damping=link.damping[i][columns[:, None], columns[None, :]],
+                        stiffness=link.stiffness[i, :n, :n],
+                        damping=link.damping[i, :n, :n],
                         **{
                             name: None
                             if getattr(link, name) is None

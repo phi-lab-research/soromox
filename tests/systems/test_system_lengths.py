@@ -113,7 +113,7 @@ def _segments():
             joint=JointSpec(type="fixed"),
             strain_parameterization=FixedBasisStrainParameterization(
                 family="monomial",
-                components=(
+                strain_components=(
                     "kappa_x",
                     "kappa_y",
                     "kappa_z",

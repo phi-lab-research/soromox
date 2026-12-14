@@ -519,23 +519,7 @@ def test_isupport_actuation_matrix_assembles_segments_block_diagonal():
 
 def test_isupport_actuation_matrix_projects_to_active_strains():
     params = make_isupport_params(num_segments=2)
-    strain_selector = jnp.array(
-        [
-            False,
-            True,
-            True,
-            True,
-            False,
-            False,
-            False,
-            True,
-            True,
-            True,
-            False,
-            False,
-        ],
-        dtype=bool,
-    )
+    strain_components = ("kappa_y", "kappa_z", "sigma_x")
     full_robot = ISupport(
         params=params,
         structure=make_pneumatic_isupport_structure(2, num_gauss_points=1),
@@ -545,7 +529,7 @@ def test_isupport_actuation_matrix_projects_to_active_strains():
         structure=make_pneumatic_isupport_structure(
             2,
             num_gauss_points=1,
-            strain_selector=strain_selector,
+            strain_components=strain_components,
         ),
     )
 
@@ -645,6 +629,21 @@ def test_isupport_expands_arbitrary_physical_layout_and_pneumatic_subdivision():
     assert routing_params.start_segment_index == (1, 1, 1, 4, 4, 4)
     assert routing_params.end_segment_index == (2, 2, 2, 4, 4, 4)
     assert robot.num_internal_dofs == 18
+
+
+def test_isupport_strain_components_use_expanded_segments_and_mask_rigid_connectors():
+    names = ("kappa_z", "sigma_x")
+    robot = ISupport(
+        make_mixed_isupport_params(),
+        structure=ISupportStructure(
+            num_gauss_points=1,
+            pcs_segment_counts=(2, 1),
+            rigid_segment_selector=(True, False, True, False, True),
+            strain_components=(names, names, (), names, ("sigma_x",), names),
+        ),
+    )
+    assert robot.num_internal_dofs == 3
+    assert jnp.array_equal(robot.B_xi, jnp.eye(36)[:, jnp.array([8, 9, 27])])
 
 
 def test_isupport_supports_adjacent_and_endpoint_pneumatic_segments():

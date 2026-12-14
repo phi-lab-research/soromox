@@ -38,6 +38,16 @@ def _create_robot():
     )
 
 
+def test_planar_hsa_strain_components():
+    robot = PlanarHSA(
+        params=typed_params,
+        structure=PlanarHSAStructure(strain_components=("kappa_z", "sigma_y")),
+        base_pose=jnp.zeros(3),
+    )
+    assert robot.num_internal_dofs == 2
+    assert_allclose(robot.B_xi, jnp.eye(3)[:, jnp.array([0, 2])])
+
+
 def _updated_typed_params():
     return typed_params.replace(
         gravity=typed_params.gravity.at[1].set(-9.7),

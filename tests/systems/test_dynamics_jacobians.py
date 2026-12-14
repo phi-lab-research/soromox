@@ -35,9 +35,7 @@ def _model(family, kind):
             [link],
             structure=PCSStructure(
                 num_gauss_points=5,
-                strain_selector=jnp.zeros(6, dtype=bool)
-                if kind == "rigid"
-                else jnp.array([False, False, True, True, False, False]),
+                strain_components=() if kind == "rigid" else ("kappa_z", "sigma_x"),
             ),
             floating_base=kind in ("floating", "rigid"),
             backend="jax",
@@ -50,7 +48,9 @@ def _model(family, kind):
                     joint=JointSpec.fixed(),
                     strain_parameterization=FixedBasisStrainParameterization(
                         family="legendre",
-                        components=() if kind == "rigid" else ("kappa_z", "sigma_x"),
+                        strain_components=()
+                        if kind == "rigid"
+                        else ("kappa_z", "sigma_x"),
                         order=0,
                     ),
                     num_gauss_points=5,
@@ -131,21 +131,9 @@ def _floating_model(family, custom):
             links,
             structure=PCSStructure(
                 num_gauss_points=5,
-                strain_selector=jnp.array(
-                    [
-                        False,
-                        True,
-                        True,
-                        True,
-                        False,
-                        False,
-                        False,
-                        False,
-                        True,
-                        True,
-                        False,
-                        False,
-                    ]
+                strain_components=(
+                    ("kappa_y", "kappa_z", "sigma_x"),
+                    ("kappa_z", "sigma_x"),
                 ),
             ),
             floating_base=True,
@@ -159,7 +147,7 @@ def _floating_model(family, custom):
                     joint=JointSpec.fixed() if i == 0 else JointSpec.spherical(),
                     strain_parameterization=FixedBasisStrainParameterization(
                         family="legendre",
-                        components=("kappa_z", "sigma_x"),
+                        strain_components=("kappa_z", "sigma_x"),
                         order=(
                             1,
                             0,

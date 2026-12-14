@@ -6,11 +6,11 @@ import equinox as eqx
 import jax.numpy as jnp
 from jax import Array
 
+from soromox.systems._strain_components import SPATIAL, validate_strain_components
 from soromox.systems.gvs import strain_bases
 
 from .core import StrainParameterization
 
-COMPONENTS = ("kappa_x", "kappa_y", "kappa_z", "sigma_x", "sigma_y", "sigma_z")
 _BASIS_FUNCTIONS = {
     "monomial": strain_bases.B_Monomial,
     "legendre": strain_bases.B_LegendrePolynomial,
@@ -28,27 +28,27 @@ class FixedBasisStrainParameterization(StrainParameterization):
     contain higher-order polynomials; the increment is ``B(s_normalized) @ q``.
 
     ``order`` is a nonnegative integer or one integer per selected component.
-    Components retain the supplied order. Each component contributes
+    Components must follow canonical strain order. Each component contributes
     ``order + 1`` coordinates (``2 * order + 1`` for Fourier, ordered constant,
     cos(1), sin(1), ...). Gaussian and IMQ centers and widths use fixed spatial centers and widths.
     """
 
     family: str = eqx.field(static=True)
-    components: tuple[str, ...] = eqx.field(static=True)
+    strain_components: tuple[str, ...] = eqx.field(static=True)
     order: tuple[int, ...] = eqx.field(static=True)
 
     def __init__(
         self,
         *,
         family: str = "legendre",
-        components: tuple[str, ...],
+        strain_components: tuple[str, ...],
         order: int | tuple[int, ...] = 0,
     ) -> None:
         """Construct the component from its physical and structural inputs.
 
         Args:
             family: Fixed basis family name.
-            components: Unique strain component names in public coordinate order.
+            strain_components: Unique strain component names in canonical order.
             order: Per-component basis order, or a scalar order broadcast to all
                 components.
 
@@ -56,17 +56,15 @@ class FixedBasisStrainParameterization(StrainParameterization):
             None. Initializes the instance and validates its static layout.
         """
         family = family.lower()
-        components = tuple(components)
         if family not in _BASIS_FUNCTIONS:
             raise ValueError(f"Unknown strain basis family {family!r}.")
-        if len(set(components)) != len(components) or any(
-            component not in COMPONENTS for component in components
-        ):
-            raise ValueError("components must contain unique strain component names.")
+        strain_components = validate_strain_components(strain_components)
         orders = (
-            (order,) * len(components) if isinstance(order, Integral) else tuple(order)
+            (order,) * len(strain_components)
+            if isinstance(order, Integral)
+            else tuple(order)
         )
-        if len(orders) != len(components) or any(
+        if len(orders) != len(strain_components) or any(
             isinstance(value, bool) or not isinstance(value, Integral) or value < 0
             for value in orders
         ):
@@ -74,7 +72,7 @@ class FixedBasisStrainParameterization(StrainParameterization):
                 "order must contain one nonnegative integer per component."
             )
         self.family = family
-        self.components = components
+        self.strain_components = strain_components
         self.order = tuple(int(value) for value in orders)
 
     @property
@@ -105,7 +103,9 @@ class FixedBasisStrainParameterization(StrainParameterization):
         """
         return tuple(
             f"{component}[{slot}]"
-            for component, width in zip(self.components, self.widths, strict=True)
+            for component, width in zip(
+                self.strain_components, self.widths, strict=True
+            )
             for slot in range(width)
         )
 
@@ -116,7 +116,7 @@ class FixedBasisStrainParameterization(StrainParameterization):
         Returns:
             Six-component boolean selector in angular-first strain order.
         """
-        return tuple(int(component in self.components) for component in COMPONENTS)
+        return tuple(int(component in self.strain_components) for component in SPATIAL)
 
     @property
     def basis_order(self) -> tuple[int, ...]:
@@ -125,26 +125,8 @@ class FixedBasisStrainParameterization(StrainParameterization):
         Returns:
             Per-strain-component basis order in angular-first order.
         """
-        orders = dict(zip(self.components, self.order, strict=True))
-        return tuple(orders.get(component, 0) for component in COMPONENTS)
-
-    @property
-    def column_order(self) -> tuple[int, ...]:
-        """Canonical basis column indices in the public coordinate order.
-
-        Returns:
-            Permutation from public coordinate order to the packed fixed-basis order.
-        """
-        widths = dict(zip(self.components, self.widths, strict=True))
-        columns = {}
-        offset = 0
-        for component in COMPONENTS:
-            width = widths.get(component, 0)
-            columns[component] = tuple(range(offset, offset + width))
-            offset += width
-        return tuple(
-            column for component in self.components for column in columns[component]
-        )
+        orders = dict(zip(self.strain_components, self.order, strict=True))
+        return tuple(orders.get(component, 0) for component in SPATIAL)
 
     def basis(self, s_normalized: Array) -> Array:
         """Return active basis columns in public order, without dynamic row loops.
@@ -203,7 +185,7 @@ class FixedBasisStrainParameterization(StrainParameterization):
         s_normalized = jnp.asarray(s_normalized, dtype=float)
         blocks, derivative_blocks = [], []
         for component, order, width in zip(
-            self.components, self.order, self.widths, strict=True
+            self.strain_components, self.order, self.widths, strict=True
         ):
             if self.family == "monomial":
                 pair = strain_bases._monomial_slots(s_normalized, width)
@@ -219,7 +201,7 @@ class FixedBasisStrainParameterization(StrainParameterization):
             else:
                 pair = strain_bases._imq_slots(s_normalized, order, width)
             values, derivatives = pair
-            row = COMPONENTS.index(component)
+            row = SPATIAL.index(component)
             blocks.append(jnp.zeros((6, width), dtype=values.dtype).at[row].set(values))
             derivative_blocks.append(
                 jnp.zeros((6, width), dtype=derivatives.dtype).at[row].set(derivatives)

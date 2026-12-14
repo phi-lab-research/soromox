@@ -282,7 +282,7 @@ def test_soft_robot_cross_sections_use_vectorized_mixed_profile_evaluation():
             link=link,
             joint=JointSpec(type="fixed"),
             strain_parameterization=FixedBasisStrainParameterization(
-                family="monomial", components=("kappa_x",), order=0
+                family="monomial", strain_components=("kappa_x",), order=0
             ),
             num_gauss_points=5,
         )

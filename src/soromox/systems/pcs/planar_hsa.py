@@ -20,7 +20,7 @@ from soromox.systems.components.inertia import (
 )
 from soromox.systems.pcs.params import PlanarHSAParams
 from soromox.systems.pcs.planar_pcs import PlanarPCS
-from soromox.systems.pcs.structures import PlanarHSAStructure
+from soromox.systems.pcs.structures import PlanarHSAStructure, strain_mask
 from soromox.systems.soft_robot import SoftRobot
 from soromox.utils.array_math import blk_diag
 from soromox.utils.dof import build_active_dof_basis
@@ -224,16 +224,9 @@ class PlanarHSA(PlanarPCS):
             self.num_integration_points,
         ) = gauss_quadrature(num_gauss_points)
 
-        selector = structure.strain_selector
-        if selector is None:
-            selector = jnp.ones((n_strains,), dtype=bool)
-        else:
-            selector = jnp.asarray(selector)
-            if selector.dtype != jnp.bool_ or selector.size != n_strains:
-                raise ValueError(
-                    f"strain_selector must be a boolean array with {n_strains} elements."
-                )
-            selector = selector.reshape((n_strains,))
+        selector = strain_mask(
+            structure.strain_components, self.num_segments, planar=True
+        )
         self.B_xi_unscaled = build_active_dof_basis(selector)
         self.B_xi = self.B_xi_unscaled
         self.num_active_strains = jnp.sum(selector)

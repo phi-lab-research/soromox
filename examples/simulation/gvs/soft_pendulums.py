@@ -245,13 +245,15 @@ class SoftSwingUpPendulumConfig:
 def _affine_basis(component: str) -> FixedBasisStrainParameterization:
     """Return a first-order monomial basis for one bending component."""
     return FixedBasisStrainParameterization(
-        family="monomial", components=(component,), order=1
+        family="monomial", strain_components=(component,), order=1
     )
 
 
 def _zero_strain_basis() -> FixedBasisStrainParameterization:
     """Return a basis with no elastic generalized coordinates."""
-    return FixedBasisStrainParameterization(family="monomial", components=(), order=0)
+    return FixedBasisStrainParameterization(
+        family="monomial", strain_components=(), order=0
+    )
 
 
 def _rigid_circular_segment(

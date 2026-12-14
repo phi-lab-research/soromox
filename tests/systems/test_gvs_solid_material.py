@@ -84,7 +84,7 @@ def test_gvs_solid_material_matrices_at_construction_and_after_updates(
                 joint=JointSpec(type="fixed"),
                 strain_parameterization=FixedBasisStrainParameterization(
                     family="monomial",
-                    components=(
+                    strain_components=(
                         "kappa_x",
                         "kappa_y",
                         "kappa_z",

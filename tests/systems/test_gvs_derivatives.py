@@ -63,7 +63,7 @@ def _model(kind="variable", *, scaled=False, fixed_joint=False):
             joint=JointSpec(type="fixed") if fixed_joint else JointSpec.spherical(),
             strain_parameterization=FixedBasisStrainParameterization(
                 family="legendre",
-                components=("kappa_y", "kappa_z", "sigma_x"),
+                strain_components=("kappa_y", "kappa_z", "sigma_x"),
                 order=(
                     1,
                     1,
@@ -88,7 +88,7 @@ def _model(kind="variable", *, scaled=False, fixed_joint=False):
                 ),
                 joint=JointSpec.prismatic(axis="x"),
                 strain_parameterization=FixedBasisStrainParameterization(
-                    family="monomial", components=("kappa_x", "sigma_y"), order=1
+                    family="monomial", strain_components=("kappa_x", "sigma_y"), order=1
                 ),
                 num_gauss_points=6,
             )
@@ -414,7 +414,7 @@ def test_constant_basis_state_derivatives_match_pcs():
                 joint=JointSpec.fixed(),
                 strain_parameterization=FixedBasisStrainParameterization(
                     family="monomial",
-                    components=(
+                    strain_components=(
                         "kappa_x",
                         "kappa_y",
                         "kappa_z",
@@ -532,7 +532,7 @@ def test_long_gvs_jacobians_against_extended_precision_reference():
         joint=JointSpec(type="fixed"),
         strain_parameterization=FixedBasisStrainParameterization(
             family="legendre",
-            components=(
+            strain_components=(
                 "kappa_x",
                 "kappa_y",
                 "kappa_z",
@@ -619,12 +619,14 @@ class _CustomStrain(StrainParameterization):
 @pytest.mark.parametrize("s", [0.0, 0.43, 1.0])
 def test_local_motion_actions(kind, s):
     fields = {
-        "sigmoid": SigmoidStrainParameterization(components=("sigma_x", "kappa_z")),
-        "gaussian": GaussianPulseStrainParameterization(components=("kappa_y",)),
+        "sigmoid": SigmoidStrainParameterization(
+            strain_components=("kappa_z", "sigma_x")
+        ),
+        "gaussian": GaussianPulseStrainParameterization(strain_components=("kappa_y",)),
         "sum": SumStrainParameterization(
-            FixedBasisStrainParameterization(components=("sigma_x",), order=1),
-            SigmoidStrainParameterization(components=("kappa_y",)),
-            GaussianPulseStrainParameterization(components=("kappa_y",)),
+            FixedBasisStrainParameterization(strain_components=("sigma_x",), order=1),
+            SigmoidStrainParameterization(strain_components=("kappa_y",)),
+            GaussianPulseStrainParameterization(strain_components=("kappa_y",)),
         ),
         "custom": _CustomStrain(jnp.array(0.7)),
     }
@@ -729,7 +731,7 @@ def test_local_motion_at_degenerate_and_localized_shapes(kind, name, coordinates
         if kind == "sigmoid"
         else GaussianPulseStrainParameterization
     )
-    child = field_type(components=("kappa_z",))
+    child = field_type(strain_components=("kappa_z",))
     rng = np.random.default_rng(391)
     field = SumStrainParameterization(child, child) if name == "overlapping" else child
     q = jnp.asarray(coordinates * (2 if name == "overlapping" else 1))
@@ -770,13 +772,15 @@ def _parameterized_model(
 ):
     """Exercise the normal GVS interface with amplitude and shape coordinates."""
     field = {
-        "fixed": FixedBasisStrainParameterization(components=("kappa_z",), order=2),
-        "sigmoid": SigmoidStrainParameterization(components=("kappa_z",)),
-        "gaussian": GaussianPulseStrainParameterization(components=("kappa_z",)),
+        "fixed": FixedBasisStrainParameterization(
+            strain_components=("kappa_z",), order=2
+        ),
+        "sigmoid": SigmoidStrainParameterization(strain_components=("kappa_z",)),
+        "gaussian": GaussianPulseStrainParameterization(strain_components=("kappa_z",)),
         "custom": _CustomStrain(jnp.array(0.7)),
         "sum": SumStrainParameterization(
-            FixedBasisStrainParameterization(components=("sigma_x",)),
-            GaussianPulseStrainParameterization(components=("kappa_z",)),
+            FixedBasisStrainParameterization(strain_components=("sigma_x",)),
+            GaussianPulseStrainParameterization(strain_components=("kappa_z",)),
         ),
     }[kind]
 
@@ -802,7 +806,9 @@ def _parameterized_model(
     if mixed:
         segments.append(
             segment(
-                FixedBasisStrainParameterization(components=("sigma_x", "kappa_y")),
+                FixedBasisStrainParameterization(
+                    strain_components=("kappa_y", "sigma_x")
+                ),
                 JointSpec.revolute(axis="z"),
                 6,
             )
@@ -1213,7 +1219,7 @@ def test_segment_sampling_preserves_numeric_parameters_and_directions(monkeypatc
     """Batched layouts retain each segment's parameters, ordering and derivatives."""
     fields = (
         _CustomStrain(jnp.array(0.7)),
-        SigmoidStrainParameterization(components=("kappa_z",)),
+        SigmoidStrainParameterization(strain_components=("kappa_z",)),
         _CustomStrain(jnp.array(1.3)),
         _CustomStrain(jnp.array(0.9)),
     )

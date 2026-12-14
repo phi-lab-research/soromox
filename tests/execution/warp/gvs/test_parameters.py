@@ -79,7 +79,7 @@ def make_design_model(geometry, scale):
             else JointSpec.fixed(),
             strain_parameterization=FixedBasisStrainParameterization(
                 family="legendre",
-                components=(
+                strain_components=(
                     "kappa_x",
                     "kappa_y",
                     "kappa_z",
@@ -781,7 +781,7 @@ def test_design_reuses_length_independent_basis(make_gvs_model, native_gvs_devic
                 ),
                 joint=JointSpec.fixed(),
                 strain_parameterization=SigmoidStrainParameterization(
-                    components=("sigma_y",)
+                    strain_components=("sigma_y",)
                 ),
                 num_gauss_points=7,
             )

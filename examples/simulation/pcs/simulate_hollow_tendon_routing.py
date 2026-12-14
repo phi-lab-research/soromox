@@ -101,7 +101,7 @@ def build_model(case="same-side", elements=6):
     robot = HollowPlanarPCS(
         params,
         PlanarPCSStructure(
-            strain_selector=jnp.array([True, False, False] * 2),
+            strain_components=("kappa_z",),
             scale_rotational_basis_by_length=True,
             num_gauss_points=7,
         ),

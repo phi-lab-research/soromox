@@ -86,7 +86,7 @@ def make_gvs_model() -> ModelFactory:
             link=_spatial_link(0.12),
             joint=JointSpec.revolute(axis="z", stiffness=[[0.2]], damping=[[0.01]]),
             strain_parameterization=FixedBasisStrainParameterization(
-                family="legendre", components=("kappa_y", "sigma_x"), order=1
+                family="legendre", strain_components=("kappa_y", "sigma_x"), order=1
             ),
             num_gauss_points=5,
         ),
@@ -95,7 +95,7 @@ def make_gvs_model() -> ModelFactory:
             joint=JointSpec.prismatic(axis="x", stiffness=[[0.3]], damping=[[0.015]]),
             strain_parameterization=FixedBasisStrainParameterization(
                 family="monomial",
-                components=("kappa_x", "sigma_x", "sigma_z"),
+                strain_components=("kappa_x", "sigma_x", "sigma_z"),
                 order=(
                     1,
                     0,
@@ -110,7 +110,7 @@ def make_gvs_model() -> ModelFactory:
         backend: ExecutionBackend,
         *,
         floating_base: bool = False,
-        reverse_components: bool = False,
+        alternate_orders: bool = False,
         strain: str = "linear",
         num_segments: int = 2,
         actuators=None,
@@ -120,8 +120,7 @@ def make_gvs_model() -> ModelFactory:
         Args:
             backend: Execution backend for the returned model.
             floating_base: Whether the rod has a free spatial base.
-            reverse_components: Whether to reverse the component and order lists in each
-                basis.
+            alternate_orders: Whether to reverse the polynomial orders within each basis.
             strain: Strain parameterization used to build the model.
             num_segments: Use the first segment alone or both segments.
             actuators: Actuator groups to attach to the model.
@@ -131,14 +130,14 @@ def make_gvs_model() -> ModelFactory:
         """
 
         model_segments = segments[:num_segments]
-        if reverse_components:
+        if alternate_orders:
             model_segments = tuple(
                 GVSSegment(
                     joint=segment.joint,
                     link=segment.link,
                     strain_parameterization=FixedBasisStrainParameterization(
                         family=segment.strain_parameterization.family,
-                        components=segment.strain_parameterization.components[::-1],
+                        strain_components=segment.strain_parameterization.strain_components,
                         order=segment.strain_parameterization.order[::-1],
                     ),
                     num_gauss_points=segment.num_gauss_points,
@@ -147,14 +146,16 @@ def make_gvs_model() -> ModelFactory:
             )
         if strain != "linear":
             fields = {
-                "sigmoid": SigmoidStrainParameterization(components=("kappa_z",)),
+                "sigmoid": SigmoidStrainParameterization(
+                    strain_components=("kappa_z",)
+                ),
                 "gaussian": GaussianPulseStrainParameterization(
-                    components=("kappa_y",)
+                    strain_components=("kappa_y",)
                 ),
                 "mixed": SumStrainParameterization(
-                    FixedBasisStrainParameterization(components=("sigma_x",)),
-                    SigmoidStrainParameterization(components=("kappa_z",)),
-                    GaussianPulseStrainParameterization(components=("kappa_z",)),
+                    FixedBasisStrainParameterization(strain_components=("sigma_x",)),
+                    SigmoidStrainParameterization(strain_components=("kappa_z",)),
+                    GaussianPulseStrainParameterization(strain_components=("kappa_z",)),
                 ),
             }
             model_segments = tuple(
@@ -203,10 +204,7 @@ def make_pcs_model() -> ModelFactory:
     """
 
     links = (_spatial_link(0.12), _spatial_link(0.09))
-    selector = jnp.tile(
-        jnp.asarray([True, False, True, True, False, True], dtype=bool),
-        2,
-    )
+    selector = ("kappa_x", "kappa_z", "sigma_x", "sigma_z")
 
     def make(backend: ExecutionBackend, *, num_gauss_points: int = 5) -> PCS:
         """Build a spatial PCS model with identical parameters for one backend.
@@ -228,7 +226,7 @@ def make_pcs_model() -> ModelFactory:
             gravity=jnp.asarray([0.2, -0.1, -9.81], dtype=jnp.float64),
             structure=PCSStructure(
                 num_gauss_points=num_gauss_points,
-                strain_selector=selector,
+                strain_components=selector,
                 scale_rotational_basis_by_length=True,
             ),
             backend=backend,
@@ -246,10 +244,7 @@ def make_planar_pcs_model() -> ModelFactory:
     """
 
     links = (_planar_link(0.12), _planar_link(0.09))
-    selector = jnp.tile(
-        jnp.asarray([True, False, True], dtype=bool),
-        2,
-    )
+    selector = ("kappa_z", "sigma_y")
 
     def make(backend: ExecutionBackend, *, num_gauss_points: int = 5) -> PlanarPCS:
         """Build a planar PCS model with identical parameters for one backend.
@@ -268,7 +263,7 @@ def make_planar_pcs_model() -> ModelFactory:
             gravity=jnp.asarray([0.2, -9.81], dtype=jnp.float64),
             structure=PlanarPCSStructure(
                 num_gauss_points=num_gauss_points,
-                strain_selector=selector,
+                strain_components=selector,
                 scale_rotational_basis_by_length=True,
             ),
             backend=backend,

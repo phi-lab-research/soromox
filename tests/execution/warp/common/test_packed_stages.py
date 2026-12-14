@@ -84,7 +84,7 @@ def _stage_worlds() -> list[dict]:
                         else JointSpec.prismatic(axis="x"),
                         strain_parameterization=FixedBasisStrainParameterization(
                             family="legendre",
-                            components=(
+                            strain_components=(
                                 "kappa_x",
                                 "kappa_y",
                                 "kappa_z",

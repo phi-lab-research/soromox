@@ -97,7 +97,7 @@ def _joint_robot(kind="revolute", floating=False, actuators=None):
         reference_strain=[0, 0, 0, 1, 0, 0],
     )
     basis = FixedBasisStrainParameterization(
-        family="monomial", components=("kappa_z",), order=0
+        family="monomial", strain_components=("kappa_z",), order=0
     )
     return GVS.from_segments(
         [
@@ -417,7 +417,7 @@ def test_variable_strain_basis_matches_configuration_derivative(scaled):
         joint=JointSpec.revolute(axis="z"),
         strain_parameterization=FixedBasisStrainParameterization(
             family="monomial",
-            components=("kappa_y", "kappa_z", "sigma_x"),
+            strain_components=("kappa_y", "kappa_z", "sigma_x"),
             order=(
                 1,
                 2,

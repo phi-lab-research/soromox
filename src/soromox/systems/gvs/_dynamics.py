@@ -21,7 +21,6 @@ from jax import Array, lax
 from soromox.systems.components.inertia import mass_first_moment, spatial_mass_action
 from soromox.systems.gvs import _articulated
 from soromox.systems.gvs.primitives import Joint
-from soromox.systems.gvs.strain_parameterization._layout import coordinate_order
 from soromox.utils.lie_algebra import se3
 
 from . import _kinematics, _magnus, _sampling
@@ -263,8 +262,6 @@ def _prepare_general(model, q, v):
         base_pose = model.g0
 
     def segment_terms(field, reference, length, q_link, v_link, points):
-        # All cells in a layout group share the same public-to-execution map.
-        inverse = jnp.argsort(jnp.asarray(coordinate_order(field), dtype=jnp.int32))
         padding = model.max_dof - q_link.size
         scale = 1 / length if model.scale_rotational_basis_by_length else 1.0
 
@@ -281,10 +278,10 @@ def _prepare_general(model, q, v):
             )
             return (
                 omega,
-                jnp.pad(gradient[:, inverse], ((0, 0), (0, padding))),
+                jnp.pad(gradient, ((0, 0), (0, padding))),
                 rate,
                 bias,
-                jnp.pad(v_link[inverse], (0, padding)),
+                jnp.pad(v_link, (0, padding)),
             )
 
         return jax.vmap(cell_terms)(points[:-1], jnp.diff(points))
@@ -608,9 +605,6 @@ def _project_wrenches(
             )
             composite = totals[node : node + count].reshape(count * 6, totals.shape[-1])
             force = link_subspaces.T @ composite
-            order = coordinate_order(model.params.segments[i].strain_parameterization)
-            if order != tuple(range(link_dofs)):
-                force = force[jnp.asarray(order, dtype=jnp.int32)]
             blocks.append(force)
         node += count
     return (

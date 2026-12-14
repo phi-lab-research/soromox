@@ -133,7 +133,7 @@ def _all_basis_family_model() -> GVS:
             ),
             joint=JointSpec(type="fixed"),
             strain_parameterization=FixedBasisStrainParameterization(
-                family=basis_type, components=("kappa_y",), order=6
+                family=basis_type, strain_components=("kappa_y",), order=6
             ),
             num_gauss_points=5 + index % 3,
         )
@@ -490,7 +490,7 @@ def test_recursive_columns_stride_and_symmetric_projection(
                 ),
                 strain_parameterization=FixedBasisStrainParameterization(
                     family="monomial",
-                    components=tuple(
+                    strain_components=tuple(
                         component
                         for component, active in zip(
                             (

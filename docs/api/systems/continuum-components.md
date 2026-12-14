@@ -6,6 +6,57 @@ ownership of those shared components. For construction, immutable replacement,
 and gradient-based identification workflows, see
 [Parameters and Optimization](../../user-guide/parameters-and-optimization.md).
 
+## Selecting strain components
+
+Use `strain_components` to choose which physical strains can vary. List each
+name once, in the order shown. An omitted strain stays at its reference value.
+
+| Model | Canonical order |
+| --- | --- |
+| Spatial PCS, I-SUPPORT, GVS | `kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, `sigma_z` |
+| Planar PCS, planar HSA | `kappa_z`, `sigma_x`, `sigma_y` |
+
+For example, to allow bending about the local z axis and axial extension
+along the local x axis, use `("kappa_z", "sigma_x")`. Reversing the names
+raises a `ValueError`.
+
+### PCS
+
+A flat tuple applies to every segment. A nested tuple must have one entry
+per segment. Use `None` (the default) for all components and `()` for none.
+
+```python
+from soromox.systems import PCSStructure, PlanarPCSStructure
+
+shared = PCSStructure(strain_components=("kappa_z", "sigma_x"))
+individual = PlanarPCSStructure(
+    strain_components=(("kappa_z", "sigma_x"), (), ("kappa_z",)),
+)
+```
+
+The planar example has three segments and three coordinates. The first
+segment bends and extends, the second stays at its reference strain, and the
+third bends. For I-SUPPORT, count the PCS segments after subdivision,
+including rigid connectors. Rigid connectors always stay rigid.
+
+### GVS
+
+Set `strain_components` on each link's strain parameterization. For a fixed
+basis, give one order for all selected components or one order per name.
+
+```python
+from soromox.systems import FixedBasisStrainParameterization
+
+field = FixedBasisStrainParameterization(
+    family="legendre", strain_components=("kappa_z", "sigma_x"), order=(2, 0)
+)
+```
+
+This link has three bending coefficients followed by one axial coefficient.
+Use `field.coordinate_names` to inspect their order. For a sum, each field
+follows canonical order internally and the coordinate blocks follow the
+order of the fields. See the [GVS guide](gvs/gvs.md#segment-specs).
+
 ## Model composition
 
 Continuum-system parameters use shallow composition:

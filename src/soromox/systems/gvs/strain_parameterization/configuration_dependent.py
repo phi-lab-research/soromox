@@ -5,28 +5,25 @@ import jax
 import jax.numpy as jnp
 from jax import Array
 
+from soromox.systems._strain_components import SPATIAL, validate_strain_components
+
 from .core import StrainParameterization
-from .fixed_basis import COMPONENTS
 
 
 class _ComponentStrain(StrainParameterization):
-    components: tuple[str, ...] = eqx.field(static=True)
+    strain_components: tuple[str, ...] = eqx.field(static=True)
 
-    def __init__(self, *, components: tuple[str, ...]):
+    def __init__(self, *, strain_components: tuple[str, ...]):
         """Construct the component from its physical and structural inputs.
 
         Args:
-            components: Unique strain component names in public coordinate order.
+            strain_components: Unique strain component names in canonical order.
 
         Returns:
             None. Initializes the instance and validates its static layout.
         """
-        components = tuple(components)
-        if len(set(components)) != len(components) or any(
-            c not in COMPONENTS for c in components
-        ):
-            raise ValueError("components must contain unique strain component names.")
-        self.components = components
+        strain_components = validate_strain_components(strain_components)
+        self.strain_components = strain_components
 
     @property
     def num_coordinates(self) -> int:
@@ -35,7 +32,7 @@ class _ComponentStrain(StrainParameterization):
         Returns:
             Static number of active link configuration coordinates.
         """
-        return 3 * len(self.components)
+        return 3 * len(self.strain_components)
 
     def _coordinates(self, q):
         """Unpack the three coordinates of each selected strain component.
@@ -49,7 +46,7 @@ class _ComponentStrain(StrainParameterization):
         q = jnp.asarray(q)
         if q.shape != (self.num_coordinates,):
             raise ValueError(f"q must have shape ({self.num_coordinates},).")
-        return q.reshape(len(self.components), 3).T
+        return q.reshape(len(self.strain_components), 3).T
 
     def _assemble(self, values):
         """Scatter selected component values into angular-first strain order.
@@ -61,7 +58,7 @@ class _ComponentStrain(StrainParameterization):
             Six-component strain vector with zeros in unselected rows.
         """
         rows = jnp.asarray(
-            [COMPONENTS.index(c) for c in self.components], dtype=jnp.int32
+            [SPATIAL.index(c) for c in self.strain_components], dtype=jnp.int32
         )
         return (
             jnp.zeros(6, dtype=values.dtype).at[rows].set(values, unique_indices=True)
@@ -73,7 +70,7 @@ class SigmoidStrainParameterization(_ComponentStrain):
 
     Each component is ``amplitude * sigmoid(-slope * (s_normalized - center))``.
 
-    Coordinates are (amplitude, slope, center), in supplied component order.
+    Coordinates are (amplitude, slope, center), in canonical component order.
     Slope and center are dimensionless; amplitude has the component's physical
     strain units. Zero amplitude or slope produces rank-deficient coordinates.
     Signed slopes are supported. Use a finite nonzero slope and amplitude when
@@ -89,7 +86,7 @@ class SigmoidStrainParameterization(_ComponentStrain):
         """
         return tuple(
             f"{c}.{name}"
-            for c in self.components
+            for c in self.strain_components
             for name in ("amplitude", "slope", "center")
         )
 
@@ -129,7 +126,7 @@ class GaussianPulseStrainParameterization(_ComponentStrain):
         """
         return tuple(
             f"{c}.{name}"
-            for c in self.components
+            for c in self.strain_components
             for name in ("amplitude", "width", "center")
         )
 

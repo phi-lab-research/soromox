@@ -21,17 +21,11 @@ from soromox.systems import (
 jax.config.update("jax_enable_x64", True)
 
 
-def _segment(*, family="legendre", reversed_components=False, explicit=False):
-    components = (
-        ("sigma_x", "kappa_y") if reversed_components else ("kappa_y", "sigma_x")
-    )
+def _segment(*, family="legendre", explicit=False, order=1):
     field = FixedBasisStrainParameterization(
-        family=family, components=components, order=1
+        family=family, strain_components=("kappa_y", "sigma_x"), order=order
     )
     matrix = np.diag(np.arange(1, field.num_coordinates + 1, dtype=float))
-    # Give both models the same physical constitutive law.
-    permutation = np.asarray(field.column_order)
-    matrix = matrix[permutation[:, None], permutation[None, :]]
     material = (
         {"stiffness": matrix, "damping": 0.02 * matrix}
         if explicit
@@ -57,20 +51,20 @@ def _segment(*, family="legendre", reversed_components=False, explicit=False):
 
 def test_linear_value_and_coordinate_metadata():
     field = FixedBasisStrainParameterization(
-        components=("sigma_x", "kappa_y"), order=(0, 2)
+        strain_components=("kappa_y", "sigma_x"), order=(2, 0)
     )
     assert field.num_coordinates == 4
     assert field.coordinate_names == (
-        "sigma_x[0]",
         "kappa_y[0]",
         "kappa_y[1]",
         "kappa_y[2]",
+        "sigma_x[0]",
     )
     q = jnp.array([0.1, 0.2, 0.3, 0.4])
     s_normalized = jnp.array(0.3)
     z = 2 * s_normalized - 1
     expected = jnp.array(
-        [0.0, q[1] + q[2] * z + q[3] * (3 * z**2 - 1) / 2, 0.0, q[0], 0.0, 0.0]
+        [0.0, q[0] + q[1] * z + q[2] * (3 * z**2 - 1) / 2, 0.0, q[3], 0.0, 0.0]
     )
     assert_allclose(jax.jit(field.increment)(s_normalized, q), expected)
     assert_allclose(
@@ -89,7 +83,7 @@ def _basis_reference(field, s, derivative):
     result = np.zeros((6, field.num_coordinates))
     offset = 0
     for component, order, width in zip(
-        field.components, field.order, field.widths, strict=True
+        field.strain_components, field.order, field.widths, strict=True
     ):
         for n in range(width):
             if field.family in ("legendre", "chebyshev"):
@@ -147,8 +141,8 @@ def test_fixed_basis_values_and_abscissa_derivatives(family):
     for order in (0, 2, 9):
         field = FixedBasisStrainParameterization(
             family=family,
-            components=("sigma_y", "kappa_z"),
-            order=(order, max(order - 1, 0)),
+            strain_components=("kappa_z", "sigma_y"),
+            order=(max(order - 1, 0), order),
         )
         points = jnp.array([0.0, 0.19, 0.5, 1.0])
         weights = (
@@ -189,7 +183,7 @@ def test_fixed_basis_values_and_abscissa_derivatives(family):
         assert_allclose(
             value, _basis_reference(field, float(point), 0), rtol=3e-11, atol=1e-9
         )
-    empty = FixedBasisStrainParameterization(family=family, components=())
+    empty = FixedBasisStrainParameterization(family=family, strain_components=())
     assert empty.basis(jnp.array(0.3)).shape == (6, 0)
     assert empty.basis_derivative(jnp.array(0.3)).shape == (6, 0)
     jax.clear_caches()
@@ -198,13 +192,13 @@ def test_fixed_basis_values_and_abscissa_derivatives(family):
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"components": ("kappa_y", "kappa_y")},
-        {"components": ("invalid",)},
-        {"components": ("kappa_y",), "order": -1},
-        {"components": ("kappa_y",), "order": 1.5},
-        {"components": ("kappa_y",), "order": True},
-        {"components": ("kappa_y",), "order": (1, 2)},
-        {"components": ("kappa_y",), "family": "unknown"},
+        {"strain_components": ("kappa_y", "kappa_y")},
+        {"strain_components": ("invalid",)},
+        {"strain_components": ("kappa_y",), "order": -1},
+        {"strain_components": ("kappa_y",), "order": 1.5},
+        {"strain_components": ("kappa_y",), "order": True},
+        {"strain_components": ("kappa_y",), "order": (1, 2)},
+        {"strain_components": ("kappa_y",), "family": "unknown"},
     ],
 )
 def test_invalid_parameterization_is_rejected(kwargs):
@@ -214,34 +208,20 @@ def test_invalid_parameterization_is_rejected(kwargs):
 
 @pytest.mark.parametrize("scaled", [False, True])
 @pytest.mark.parametrize("explicit", [False, True])
-def test_component_order_is_preserved_through_dynamics_and_gradients(scaled, explicit):
-    old = GVS.from_segments(
-        [_segment(explicit=explicit)],
+def test_canonical_order_through_dynamics_and_gradients(scaled, explicit):
+    model = GVS.from_segments(
+        [_segment(explicit=explicit, order=(2, 0))],
         backend="jax",
         scale_rotational_basis_by_length=scaled,
     )
-    new = GVS.from_segments(
-        [_segment(reversed_components=True, explicit=explicit)],
-        backend="jax",
-        scale_rotational_basis_by_length=scaled,
-    )
-    order = jnp.array([0, 3, 4, 1, 2])  # joint, sigma_x, kappa_y
-    q = jnp.linspace(-0.02, 0.03, old.num_coordinates)
-    v = jnp.linspace(0.03, -0.01, old.num_velocities)
-    assert_allclose(
-        new.forward_kinematics(q[order], 0.17),
-        old.forward_kinematics(q, 0.17),
-        atol=1e-11,
-    )
-    for name in ("K_full", "D_full"):
-        new_matrix = new.active_dof_map.T @ getattr(new, name) @ new.active_dof_map
-        old_matrix = old.active_dof_map.T @ getattr(old, name) @ old.active_dof_map
-        assert_allclose(
-            new_matrix, old_matrix[order[:, None], order[None, :]], atol=1e-12
-        )
+    q = jnp.linspace(-0.02, 0.03, model.num_coordinates)
+    v = jnp.linspace(0.03, -0.01, model.num_velocities)
+    for name, attr in (("K_full", "stiffness"), ("D_full", "damping")):
+        matrix = model.active_dof_map.T @ getattr(model, name) @ model.active_dof_map
+        expected = getattr(model.params.segments[0].link, attr)
+        assert_allclose(matrix[1:, 1:], expected, atol=1e-12)
 
-    state = old.pack_state(q, v)
-    state_order = jnp.concatenate((order, order + q.size))
+    state = model.pack_state(q, v)
     direction = jnp.linspace(-0.1, 0.12, state.size)
     cotangent = jnp.linspace(0.08, -0.13, state.size)
 
@@ -254,19 +234,11 @@ def test_component_order_is_preserved_through_dynamics_and_gradients(scaled, exp
         return value, tangent, pullback
 
     with custom_jvp_mode(False):
-        expected = jax.jit(lambda: evaluate(old, state, direction, cotangent))()
-    for analytical in (False, True):
-        with custom_jvp_mode(analytical):
-            actual = jax.jit(
-                lambda: evaluate(
-                    new,
-                    state[state_order],
-                    direction[state_order],
-                    cotangent[state_order],
-                )
-            )()
-        for value, reference in zip(actual, expected, strict=True):
-            assert_allclose(value, reference[state_order], rtol=2e-7, atol=2e-8)
+        expected = jax.jit(lambda: evaluate(model, state, direction, cotangent))()
+    with custom_jvp_mode(True):
+        actual = jax.jit(lambda: evaluate(model, state, direction, cotangent))()
+    for value, reference in zip(actual, expected, strict=True):
+        assert_allclose(value, reference, rtol=2e-7, atol=2e-8)
     jax.clear_caches()
 
 
@@ -309,9 +281,11 @@ def test_parameterization_layout_changes_require_reconstruction():
     model = GVS.from_segments([_segment()], backend="jax")
     segment = model.params.segments[0]
     for field in (
-        FixedBasisStrainParameterization(components=("sigma_x", "kappa_y"), order=1),
         FixedBasisStrainParameterization(
-            family="monomial", components=("kappa_y", "sigma_x"), order=1
+            strain_components=("kappa_z", "sigma_x"), order=1
+        ),
+        FixedBasisStrainParameterization(
+            family="monomial", strain_components=("kappa_y", "sigma_x"), order=1
         ),
     ):
         params = model.params.replace(
@@ -362,31 +336,19 @@ def test_linear_evaluation_does_not_repack_parameters(monkeypatch):
     assert operands.link_basis_z1_values is model.scaled_B_Z1_values
 
 
-def test_reordered_coordinates_with_a_floating_base():
-    canonical_segment = _segment()
-    reordered_segment = _segment(reversed_components=True)
-    canonical_segment.joint = reordered_segment.joint = JointSpec(type="fixed")
-    canonical = GVS.from_segments(
-        [canonical_segment], backend="jax", floating_base=True
+def test_canonical_coordinates_with_a_floating_base():
+    segment = _segment(order=(2, 0))
+    segment.joint = JointSpec.fixed()
+    robot = GVS.from_segments([segment], backend="jax", floating_base=True)
+    local = jnp.array([0.02, 0.03, -0.04, 0.05])
+    q = robot.pack_configuration(
+        local, base_pose=jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
     )
-    reordered = GVS.from_segments(
-        [reordered_segment], backend="jax", floating_base=True
-    )
-    q = (
-        jnp.linspace(-0.02, 0.03, canonical.num_coordinates)
-        .at[:4]
-        .set(jnp.array([0.0, 0.0, 0.0, 1.0]))
-    )
-    v = jnp.linspace(-0.01, 0.02, canonical.num_velocities)
-    q_order = jnp.array([*range(7), 9, 10, 7, 8])
-    v_order = jnp.array([*range(6), 8, 9, 6, 7])
-    expected = canonical.dynamics_terms(q, v)
-    actual = reordered.dynamics_terms(q[q_order], v[v_order])
-    assert_allclose(
-        actual[0], expected[0][v_order[:, None], v_order[None, :]], atol=1e-12
-    )
-    for value, reference in zip(actual[1:], expected[1:], strict=True):
-        assert_allclose(value, reference[v_order], atol=1e-12)
+    s = 0.12
+    expected = jnp.asarray(
+        segment.link.reference_strain
+    ) + segment.strain_parameterization.increment(s / segment.link.length, local)
+    assert_allclose(robot.strain(q, s), expected, atol=1e-12)
 
 
 def test_forward_dynamics_parameter_gradient_with_concrete_state():

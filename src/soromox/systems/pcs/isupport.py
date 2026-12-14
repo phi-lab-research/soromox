@@ -5,10 +5,15 @@ import jax.numpy as jnp
 from jax import Array, vmap
 
 from soromox.actuation import ThreadlikeActuator, ThreadlikeRouting
+from soromox.systems._strain_components import SPATIAL
 from soromox.systems.components import ContinuumLinkParams, CrossSectionParams
 from soromox.systems.params import _contains_tracer
 from soromox.systems.pcs.params import ISupportParams
-from soromox.systems.pcs.structures import ISupportStructure, PCSStructure
+from soromox.systems.pcs.structures import (
+    ISupportStructure,
+    PCSStructure,
+    segment_components,
+)
 
 from .pcs import PCS
 
@@ -154,7 +159,7 @@ def _normalize_structure_for_params(
         num_gauss_points=structure.num_gauss_points,
         pcs_segment_counts=pcs_segment_counts,
         rigid_segment_selector=rigid_segment_selector,
-        strain_selector=structure.strain_selector,
+        strain_components=structure.strain_components,
         scale_rotational_basis_by_length=structure.scale_rotational_basis_by_length,
     )
 
@@ -275,7 +280,6 @@ def _expand_isupport_layout(
     expanded_chamber_outer_radius: list[Array] = []
     expanded_chamber_distance: list[Array] = []
     expanded_chamber_azimuth_angles: list[Array] = []
-    default_strain_selector: list[Array] = []
     pcs_segment_to_pneumatic_segment: list[int] = []
     pcs_segment_is_rigid: list[bool] = []
 
@@ -300,14 +304,12 @@ def _expand_isupport_layout(
             expanded_reference_strain.append(reference_strain[source_index])
             expanded_stiffness.append(stiffness[source_index])
             expanded_damping_blocks.append(damping[source_index])
-            default_strain_selector.append(jnp.zeros((6,), dtype=bool))
             pcs_segment_to_pneumatic_segment.append(_RIGID_CONNECTOR_PARENT)
         else:
             length_scale = length / physical_lengths[source_index]
             expanded_reference_strain.append(reference_strain[source_index])
             expanded_stiffness.append(stiffness[source_index] * length_scale)
             expanded_damping_blocks.append(damping[source_index] * length_scale)
-            default_strain_selector.append(jnp.ones((6,), dtype=bool))
             pcs_segment_to_pneumatic_segment.append(pneumatic_index)
         pcs_segment_is_rigid.append(is_rigid)
 
@@ -330,21 +332,13 @@ def _expand_isupport_layout(
                 )
             pneumatic_index += 1
 
-    strain_selector = jnp.concatenate(default_strain_selector)
-    if structure.strain_selector is not None:
-        user_strain_selector = jnp.asarray(structure.strain_selector)
-        if not jnp.issubdtype(user_strain_selector.dtype, jnp.bool_):
-            raise TypeError(
-                f"strain_selector must be a boolean array, got {user_strain_selector.dtype}"
-            )
-        if user_strain_selector.size != strain_selector.size:
-            raise ValueError(
-                "strain_selector must have one boolean per expanded PCS strain; "
-                f"expected {strain_selector.size}, got {user_strain_selector.size}."
-            )
-        strain_selector = user_strain_selector.reshape(strain_selector.shape) & (
-            strain_selector
-        )
+    selections = segment_components(
+        structure.strain_components, len(pcs_segment_is_rigid), SPATIAL
+    )
+    active = tuple(
+        () if rigid else names
+        for rigid, names in zip(pcs_segment_is_rigid, selections, strict=True)
+    )
 
     # A physical link's attached body belongs to its final PCS subdivision.
     sources = jnp.asarray(expanded_sources, dtype=jnp.int32)
@@ -394,7 +388,7 @@ def _expand_isupport_layout(
     )
     pcs_structure = PCSStructure(
         num_gauss_points=structure.num_gauss_points,
-        strain_selector=strain_selector,
+        strain_components=active,
         scale_rotational_basis_by_length=structure.scale_rotational_basis_by_length,
     )
     return (
@@ -425,7 +419,7 @@ class ISupport(PCS):
             coordinates, cached as ``D_full``. It can be supplied directly or
             derived from a material damping coefficient in Pa*s. Matrix-entry
             units depend on the associated generalized strain coordinates.
-        num_active_strains: Number of active strain components (based on strain_selector).
+        num_active_strains: Number of active strain components.
         num_strains: Total number of strain components (6 * num_segments).
         B_xi: Basis matrix for projecting active strains (6 * num_segments, num_active_strains).
         xi_ref: Reference strain (reference configuration) of the robot.

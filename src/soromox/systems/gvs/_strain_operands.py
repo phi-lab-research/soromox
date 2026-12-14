@@ -3,13 +3,13 @@
 import jax.numpy as jnp
 
 from soromox.execution.types import GVSStrainOperands
+from soromox.systems._strain_components import SPATIAL
 from soromox.systems.gvs.strain_parameterization import (
     FixedBasisStrainParameterization,
     GaussianPulseStrainParameterization,
     SigmoidStrainParameterization,
     SumStrainParameterization,
 )
-from soromox.systems.gvs.strain_parameterization.fixed_basis import COMPONENTS
 
 
 def supports_strain_parameterization(field) -> bool:
@@ -70,9 +70,9 @@ def strain_operands(model):
             raise NotImplementedError(
                 f"Native Warp has no strain adapter for {type(field).__name__}."
             )
-        for i, component in enumerate(field.components):
+        for i, component in enumerate(field.strain_components):
             weight = jnp.eye(6, dtype=model.segment_lengths.dtype)[
-                COMPONENTS.index(component)
+                SPATIAL.index(component)
             ]
             if type(field) is FixedBasisStrainParameterization:
                 for slot in range(field.widths[i]):
@@ -97,16 +97,9 @@ def strain_operands(model):
                 offset += 3
         return terms
 
-    segments = []
-    for segment in model.params.segments:
-        field = segment.strain_parameterization
-        terms = lower(field)
-        if type(field) is FixedBasisStrainParameterization:
-            terms = [
-                (kind, (field.column_order[coords[0]], 0, 0), basis, weights)
-                for kind, coords, basis, weights in terms
-            ]
-        segments.append(terms)
+    segments = [
+        lower(segment.strain_parameterization) for segment in model.params.segments
+    ]
     width = max(1, *(len(x) for x in segments))
     kinds, coordinates, basis, weights = [], [], [], []
     for terms in segments:

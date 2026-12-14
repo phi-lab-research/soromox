@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import equinox as eqx
-import numpy as np
 from jax import Array, vmap
 from jax import numpy as jnp
 
@@ -21,7 +20,6 @@ from soromox.systems.gvs.params import GVSParams, _PackedGVSParams
 from soromox.systems.gvs.primitives import Joint
 from soromox.systems.gvs.specs import GVSSegment
 from soromox.systems.gvs.strain_parameterization._layout import (
-    coordinate_order,
     parameterization_layout,
 )
 from soromox.systems.gvs.strain_parameterization.fixed_basis import (
@@ -560,16 +558,6 @@ def params_and_structure_from_segments(
             )
         else:
             damping = jnp.zeros_like(damping_operator[index])
-        # Explicit matrices use the public component order; kernels use canonical rows.
-        inverse = jnp.asarray(
-            np.argsort(coordinate_order(segment.strain_parameterization)),
-            dtype=jnp.int32,
-        )
-        permutation = jnp.concatenate([inverse, jnp.arange(link_dof, layout_max_dof)])
-        if segment.link.stiffness is not None:
-            stiffness = stiffness[permutation[:, None], permutation[None, :]]
-        if segment.link.damping is not None:
-            damping = damping[permutation[:, None], permutation[None, :]]
         link_stiffness.append(stiffness)
         link_damping.append(damping)
     params = params.replace(

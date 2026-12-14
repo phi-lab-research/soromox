@@ -19,7 +19,6 @@ from soromox.utils.motion_subspace import (
 from soromox.utils.numerics import safe_divide, safe_norm, safe_normalize
 
 from . import _kinematics, _magnus, _sampling
-from .strain_parameterization._layout import coordinate_order
 
 
 def terms_jvp(
@@ -368,7 +367,6 @@ def local_twists(model, q, v, dq, dv):
         segment = model.params.segments[i]
         field, link = segment.strain_parameterization, segment.link
         scale = 1 / link.length if model.scale_rotational_basis_by_length else 1.0
-        inverse = jnp.argsort(jnp.asarray(coordinate_order(field), dtype=jnp.int32))
         count = model.structure.segments[i].num_gauss_points + 1
         if not model._has_custom_inertia and i == model.num_segments - 1:
             count -= 1
@@ -434,26 +432,7 @@ def local_twists(model, q, v, dq, dv):
                 dv_link,
             )
 
-            def reorder(parts, inverse=inverse):
-                """Sample values with Jacobian and Jacobian-rate columns permuted to
-                execution order.
-
-                Args:
-                    parts: Per-point or per-component intermediate results to combine.
-                    inverse: Permutation from public link columns to execution columns.
-
-                Returns:
-                    Sample values with Jacobian and Jacobian-rate columns permuted to
-                    execution order.
-                """
-                return parts[0], parts[1][:, inverse], parts[2][:, inverse]
-
-            yield (
-                reorder(values),
-                reorder(directions),
-                v_link[inverse],
-                dv_link[inverse],
-            )
+            yield values, directions, v_link, dv_link
 
 
 def pushforward_nodes(model, q, v, dq, dv):

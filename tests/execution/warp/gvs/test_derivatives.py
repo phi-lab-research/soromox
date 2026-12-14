@@ -24,10 +24,10 @@ def _warp_array(wp: Any, value: Any, *, device: Any) -> Any:
 
 
 @pytest.mark.parametrize("strain", ["linear", "sigmoid", "gaussian", "mixed"])
-@pytest.mark.parametrize("reverse_components", [False, True])
+@pytest.mark.parametrize("alternate_orders", [False, True])
 @pytest.mark.parametrize("device_alias", ["cpu", "cuda:0"])
 def test_directional_gvs_products_match_dense_jacobians(
-    reverse_components: bool,
+    alternate_orders: bool,
     strain: str,
     device_alias: str,
     make_gvs_model: Any,
@@ -46,7 +46,7 @@ def test_directional_gvs_products_match_dense_jacobians(
         launch_homogeneous_gvs_kinematics,
     )
 
-    model = make_gvs_model("jax", reverse_components=reverse_components, strain=strain)
+    model = make_gvs_model("jax", alternate_orders=alternate_orders, strain=strain)
     device = wp.get_device(device_alias)
     wp.set_device(device)
     batch_size = 2

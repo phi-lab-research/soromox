@@ -129,7 +129,7 @@ def make_model(helix, active=(True, True, True, True, False, False), **kwargs):
             joint=JointSpec(type="fixed"),
             strain_parameterization=FixedBasisStrainParameterization(
                 family="legendre",
-                components=tuple(
+                strain_components=tuple(
                     component
                     for component, active in zip(
                         (

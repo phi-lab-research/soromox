@@ -47,8 +47,6 @@ if __name__ == "__main__":
     num_segments = 1
     num_rods_per_segment = 2
 
-    # activate all strains (i.e. bending, shear, and axial)
-    strain_selector = jnp.ones((3 * num_segments,), dtype=bool)
     consider_hysteresis = True
 
     params = PlanarHSAParams.from_npz(_repo_hsa_params_path(consider_hysteresis))
@@ -65,7 +63,6 @@ if __name__ == "__main__":
     robot = PlanarHSA(
         params=params,
         structure=PlanarHSAStructure(
-            strain_selector=strain_selector,
             consider_underactuation=True,
             consider_hysteresis=consider_hysteresis,
         ),

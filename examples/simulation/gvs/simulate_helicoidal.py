@@ -147,7 +147,7 @@ def build_robot(
                 joint=JointSpec(type="fixed"),
                 strain_parameterization=FixedBasisStrainParameterization(
                     family="legendre",
-                    components=tuple(
+                    strain_components=tuple(
                         component
                         for component, active in zip(
                             (
@@ -272,15 +272,8 @@ def _square_root_damping(robot, links, laws):
 
     projected = project_sectional_matrices(robot.params, robot.structure, sectional)
     return tuple(
-        projected[i][
-            jnp.asarray(segment.strain_parameterization.column_order, dtype=int)[
-                :, None
-            ],
-            jnp.asarray(segment.strain_parameterization.column_order, dtype=int)[
-                None, :
-            ],
-        ]
-        for i, segment in enumerate(robot.params.segments)
+        projected[i, : segment.link_dof, : segment.link_dof]
+        for i, segment in enumerate(robot.structure.segments)
     )
 
 

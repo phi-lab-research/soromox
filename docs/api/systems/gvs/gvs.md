@@ -49,7 +49,7 @@ segment = GVSSegment(
     ),
     strain_parameterization=FixedBasisStrainParameterization(
         family="legendre",
-        components=("kappa_y", "sigma_x"),
+        strain_components=("kappa_y", "sigma_x"),
         order=1,
     ),
     num_gauss_points=5,
@@ -90,7 +90,8 @@ Basis names are lower-case strings: `monomial`, `legendre`, `chebyshev`, `fourie
 
 Joint names are lower-case strings: `fixed`, `revolute`, `prismatic`, `helical`, `cylindrical`, `planar`, `spherical`, and `free`.
 
-`FixedBasisStrainParameterization.components` takes ordered names: `kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, and `sigma_z`.
+For each link, pass [`strain_components`](../continuum-components.md#selecting-strain-components)
+to the fixed basis, sigmoid, or Gaussian pulse. Choose a subset in canonical order: `kappa_x`, `kappa_y`, `kappa_z`, `sigma_x`, `sigma_y`, and `sigma_z`.
 
 ## Runtime Arrays
 
@@ -139,8 +140,8 @@ A parameterization evaluates a six-component strain increment
 `increment(s_normalized, q_link)`; the link reference strain is added by GVS.
 Here `s_normalized` is the local backbone coordinate divided by link length.
 `coordinate_names` gives the order of link coordinates. Each segment contributes
-joint coordinates followed by link coordinates; fixed-basis components and
-`SumStrainParameterization` children retain their supplied order.
+joint coordinates followed by link coordinates. Within a sum, the coordinate
+blocks follow the order of the constituent parameterizations.
 
 For a configuration-dependent link, supply a physical material:
 
@@ -155,7 +156,7 @@ segment = GVSSegment(
         material=IsotropicMaterial(young_modulus=2000.0, shear_modulus=1000.0),
     ),
     strain_parameterization=SigmoidStrainParameterization(
-        components=("kappa_y", "kappa_z"),
+        strain_components=("kappa_y", "kappa_z"),
     ),
     num_gauss_points=9,
 )

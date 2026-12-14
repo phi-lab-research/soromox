@@ -55,7 +55,7 @@ def _model(helix, **kwargs):
                 joint=JointSpec(type="fixed"),
                 strain_parameterization=FixedBasisStrainParameterization(
                     family="legendre",
-                    components=tuple(
+                    strain_components=tuple(
                         component
                         for component, active in zip(
                             (

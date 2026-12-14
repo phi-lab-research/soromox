@@ -265,9 +265,7 @@ def test_warp_batches_rigid_hosts():
     template, routing = _model()
     robot = PlanarPCS(
         template.params,
-        PlanarPCSStructure(
-            strain_selector=jnp.zeros(3, dtype=bool), num_gauss_points=3
-        ),
+        PlanarPCSStructure(strain_components=(), num_gauss_points=3),
         base_pose=jnp.zeros(3),
     )
     solve = jax.jit(

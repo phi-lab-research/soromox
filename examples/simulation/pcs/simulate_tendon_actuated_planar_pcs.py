@@ -56,16 +56,13 @@ if __name__ == "__main__":
         ),
     )
 
-    # activate all strains (i.e. bending, shear, and axial)
-    strain_selector = jnp.ones((3 * num_segments,), dtype=bool)
-
     # ======================================================
     # Robot initialization
     # ======================================================
     robot = PlanarPCS(
         params=body,
         base_pose=poses.planar_mounting_pose("upright"),
-        structure=PlanarPCSStructure(strain_selector=strain_selector),
+        structure=PlanarPCSStructure(),
         actuators=ThreadlikeActuator.tendons(active_tendon_routing),
     )
 

@@ -146,7 +146,7 @@ def _build_system(
                 joint=JointSpec(type="fixed"),
                 strain_parameterization=FixedBasisStrainParameterization(
                     family="legendre",
-                    components=(
+                    strain_components=(
                         "kappa_x",
                         "kappa_y",
                         "kappa_z",
@@ -296,7 +296,7 @@ def _build_with_quadrature(family: str, count: int):
                 joint=JointSpec(type="fixed"),
                 strain_parameterization=FixedBasisStrainParameterization(
                     family="legendre",
-                    components=(
+                    strain_components=(
                         "kappa_x",
                         "kappa_y",
                         "kappa_z",
@@ -340,7 +340,7 @@ def _build_joint_gvs(num_paths: int = 4) -> GVS:
             else JointSpec.fixed(),
             strain_parameterization=FixedBasisStrainParameterization(
                 family="legendre",
-                components=(
+                strain_components=(
                     "kappa_x",
                     "kappa_y",
                     "kappa_z",

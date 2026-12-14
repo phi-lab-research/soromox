@@ -154,10 +154,12 @@ joint1 = JointSpec(type="fixed")
 joint2 = JointSpec(type="fixed")
 
 basis1 = FixedBasisStrainParameterization(
-    family="monomial", components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"), order=1
+    family="monomial",
+    strain_components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"),
+    order=1,
 )
 basis2 = FixedBasisStrainParameterization(
-    family="monomial", components=("kappa_y", "kappa_z"), order=0
+    family="monomial", strain_components=("kappa_y", "kappa_z"), order=0
 )
 
 

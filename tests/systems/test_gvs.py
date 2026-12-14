@@ -151,7 +151,7 @@ def build_matched_gvs_pcs(
             joint=JointSpec(type="fixed"),
             strain_parameterization=FixedBasisStrainParameterization(
                 family="monomial",
-                components=(
+                strain_components=(
                     "kappa_x",
                     "kappa_y",
                     "kappa_z",
@@ -185,7 +185,6 @@ def build_matched_gvs_pcs(
         gravity=g,
         structure=PCSStructure(
             num_gauss_points=n_gauss,
-            strain_selector=jnp.ones((6 * num_segments,), dtype=bool),
         ),
     )
 
@@ -362,7 +361,7 @@ def test_params_from_segments_stores_resolved_max_dof():
         joint=JointSpec(type="fixed"),
         strain_parameterization=FixedBasisStrainParameterization(
             family="monomial",
-            components=(
+            strain_components=(
                 "kappa_x",
                 "kappa_y",
                 "kappa_z",
@@ -409,7 +408,7 @@ def test_params_from_segments_uses_spatial_environment_defaults():
         joint=JointSpec(type="fixed"),
         strain_parameterization=FixedBasisStrainParameterization(
             family="monomial",
-            components=(
+            strain_components=(
                 "kappa_x",
                 "kappa_y",
                 "kappa_z",
@@ -516,7 +515,7 @@ def build_varied_basis_gvs(num_segments: int = 3) -> GVS:
         extra = repeat % 2
         return FixedBasisStrainParameterization(
             family="monomial",
-            components=("kappa_x", "kappa_y", "sigma_x"),
+            strain_components=("kappa_x", "kappa_y", "sigma_x"),
             order=(
                 2 + extra,
                 1 + (idx % 2),
@@ -528,7 +527,7 @@ def build_varied_basis_gvs(num_segments: int = 3) -> GVS:
         repeat = idx // pattern_count
         return FixedBasisStrainParameterization(
             family="legendre",
-            components=("kappa_y", "kappa_z", "sigma_y"),
+            strain_components=("kappa_y", "kappa_z", "sigma_y"),
             order=(
                 2 + (repeat % 2),
                 1 + ((idx + 1) % 2),
@@ -540,7 +539,7 @@ def build_varied_basis_gvs(num_segments: int = 3) -> GVS:
         repeat = idx // pattern_count
         return FixedBasisStrainParameterization(
             family="fourier",
-            components=("kappa_x", "kappa_z", "sigma_x", "sigma_z"),
+            strain_components=("kappa_x", "kappa_z", "sigma_x", "sigma_z"),
             order=(
                 1 + (idx % 2),
                 2 + (repeat % 2),
@@ -622,7 +621,7 @@ def build_constant_strain_gvs(
             joint=JointSpec(type="fixed"),
             strain_parameterization=FixedBasisStrainParameterization(
                 family="monomial",
-                components=tuple(
+                strain_components=tuple(
                     component
                     for component, active in zip(
                         (
@@ -805,7 +804,7 @@ def test_runtime_assembly_preserves_default_precision_with_float32_params():
         None. Assertions check padded arrays for fixed and revolute segments.
     """
     basis = FixedBasisStrainParameterization(
-        family="legendre", components=("kappa_y",), order=2
+        family="legendre", strain_components=("kappa_y",), order=2
     )
     segments = [
         _basis_test_segment(basis, JointSpec.fixed()),
@@ -854,7 +853,9 @@ def test_constructed_bases_match_analytic_values_and_changed_points(family):
         None. Assertions compare construction and JVPs with NumPy references.
     """
     basis = FixedBasisStrainParameterization(
-        family=family, components=("kappa_y",), order=1 if family == "fourier" else 2
+        family=family,
+        strain_components=("kappa_y",),
+        order=1 if family == "fourier" else 2,
     )
     robot = GVS.from_segments(
         [_basis_test_segment(basis, JointSpec.fixed())], max_dof=5
@@ -912,7 +913,7 @@ def test_constructed_joint_basis_matches_spatial_axes(joint):
         None. Assertions check joint basis columns and zero padding.
     """
     basis = FixedBasisStrainParameterization(
-        family="monomial", components=("kappa_y",), order=0
+        family="monomial", strain_components=("kappa_y",), order=0
     )
     spec = JointSpec(type=joint, axis="y", plane="xz", pitch=0.03)
     robot = GVS.from_segments([_basis_test_segment(basis, spec)], max_dof=6)
@@ -948,7 +949,7 @@ def test_gvs_segment_factories_match_explicit_constructor() -> None:
             joint=JointSpec(type="fixed"),
             strain_parameterization=FixedBasisStrainParameterization(
                 family="monomial",
-                components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"),
+                strain_components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"),
                 order=0,
             ),
             num_gauss_points=5,
@@ -967,7 +968,7 @@ def test_gvs_segment_factories_match_explicit_constructor() -> None:
             joint=JointSpec(type="revolute", axis="z", stiffness=jnp.array([[0.3]])),
             strain_parameterization=FixedBasisStrainParameterization(
                 family="legendre",
-                components=("kappa_y", "kappa_z"),
+                strain_components=("kappa_y", "kappa_z"),
                 order=1,
             ),
             num_gauss_points=6,
@@ -1018,7 +1019,7 @@ def test_gvs_structure_contains_only_static_segment_choices() -> None:
         joint=JointSpec(type="revolute", axis="z", stiffness=jnp.array([[0.3]])),
         strain_parameterization=FixedBasisStrainParameterization(
             family="monomial",
-            components=("kappa_x", "kappa_y"),
+            strain_components=("kappa_x", "kappa_y"),
             order=(
                 0,
                 1,
@@ -2604,7 +2605,7 @@ def test_scaled_rotational_basis_batched_partial_cells_match_scalar_paths(
         ),
         joint=JointSpec(type="fixed"),
         strain_parameterization=FixedBasisStrainParameterization(
-            family=basis_type, components=("kappa_x",), order=1
+            family=basis_type, strain_components=("kappa_x",), order=1
         ),
         num_gauss_points=5,
     )
@@ -3088,13 +3089,13 @@ def _field_robot(*segments, **kwargs):
     "kind", [SigmoidStrainParameterization, GaussianPulseStrainParameterization]
 )
 def test_fields_against_closed_form_derivatives(kind):
-    field = kind(components=("sigma_z", "kappa_y"))
+    field = kind(strain_components=("kappa_y", "sigma_z"))
     q = jnp.array([0.3, 4.0, 0.4, -0.2, 3.0, 0.6])
     x = 0.25
     values, gradient = _sampling.linearize_strain(field, jnp.zeros(6), x, q)
     expected = onp.zeros(6)
     jacobian = onp.zeros((6, 6))
-    for index, row in enumerate((5, 1)):
+    for index, row in enumerate((1, 5)):
         amplitude, shape, center = onp.asarray(q[3 * index : 3 * index + 3])
         delta = x - center
         if kind is SigmoidStrainParameterization:
@@ -3123,7 +3124,7 @@ def test_fields_against_closed_form_derivatives(kind):
         - _sampling.linearize_strain(field, jnp.zeros(6), x, q - eps * v).jacobian
     ) / (2 * eps)
     assert_allclose(motion.jacobian_rate, difference, atol=1e-10)
-    assert field.coordinate_names[0] == "sigma_z.amplitude"
+    assert field.coordinate_names[0] == "kappa_y.amplitude"
     assert field.num_coordinates == 6
     assert jnp.all(
         jnp.isfinite(jax.jacfwd(field.increment, argnums=1)(x, jnp.zeros_like(q)))
@@ -3132,9 +3133,9 @@ def test_fields_against_closed_form_derivatives(kind):
 
 def test_sum_and_magnus_motion_include_nonlinear_acceleration():
     field = SumStrainParameterization(
-        FixedBasisStrainParameterization(components=("kappa_z",), order=0),
-        SigmoidStrainParameterization(components=("kappa_y",)),
-        GaussianPulseStrainParameterization(components=("kappa_z",)),
+        FixedBasisStrainParameterization(strain_components=("kappa_z",), order=0),
+        SigmoidStrainParameterization(strain_components=("kappa_y",)),
+        GaussianPulseStrainParameterization(strain_components=("kappa_z",)),
     )
     q = jnp.array([0.2, 0.3, 4.0, 0.4, -0.2, 3.0, 0.6])
     v = jnp.linspace(-0.1, 0.2, q.size)
@@ -3185,14 +3186,14 @@ def test_mixed_chain_jacobians_rates_and_batches(floating):
     model = _field_robot(
         _field_segment(
             FixedBasisStrainParameterization(
-                components=("sigma_x", "kappa_z"), order=0
+                strain_components=("kappa_z", "sigma_x"), order=0
             ),
             joint=JointSpec.revolute(axis="y"),
         ),
         _field_segment(
             SumStrainParameterization(
-                SigmoidStrainParameterization(components=("kappa_y",)),
-                GaussianPulseStrainParameterization(components=("kappa_z",)),
+                SigmoidStrainParameterization(strain_components=("kappa_y",)),
+                GaussianPulseStrainParameterization(strain_components=("kappa_z",)),
             ),
             length=0.2,
             points=6,
@@ -3270,8 +3271,8 @@ def test_mixed_chain_jacobians_rates_and_batches(floating):
 def test_independent_ode_reference_and_quadrature_convergence():
     q = jnp.array([1.3, 8.0, 0.4, -0.8, 5.0, 0.65])
     field = SumStrainParameterization(
-        SigmoidStrainParameterization(components=("kappa_y",)),
-        GaussianPulseStrainParameterization(components=("kappa_z",)),
+        SigmoidStrainParameterization(strain_components=("kappa_y",)),
+        GaussianPulseStrainParameterization(strain_components=("kappa_z",)),
     )
     length = 0.4
 
@@ -3387,9 +3388,9 @@ def test_custom_numeric_parameters_and_length_update_are_differentiable():
 
 def test_boundaries_scaling_and_unimplemented_operations():
     model = _field_robot(
-        _field_segment(SigmoidStrainParameterization(components=("kappa_y",))),
+        _field_segment(SigmoidStrainParameterization(strain_components=("kappa_y",))),
         _field_segment(
-            GaussianPulseStrainParameterization(components=("sigma_x",)),
+            GaussianPulseStrainParameterization(strain_components=("sigma_x",)),
             joint=JointSpec.revolute(axis="z"),
         ),
         scale_rotational_basis_by_length=True,
@@ -3433,7 +3434,9 @@ def test_boundaries_scaling_and_unimplemented_operations():
 def test_existing_linear_path_does_not_enter_general_traversal(monkeypatch):
     model = _field_robot(
         _field_segment(
-            FixedBasisStrainParameterization(components=("kappa_y", "kappa_z"), order=1)
+            FixedBasisStrainParameterization(
+                strain_components=("kappa_y", "kappa_z"), order=1
+            )
         )
     )
 
@@ -3456,13 +3459,15 @@ def test_fixed_basis_pose_queries_match_general_integration(floating):
     model = _field_robot(
         _field_segment(
             FixedBasisStrainParameterization(
-                family="legendre", components=("sigma_x", "kappa_z"), order=(0, 2)
+                family="legendre",
+                strain_components=("kappa_z", "sigma_x"),
+                order=(2, 0),
             ),
             points=5,
             joint=JointSpec.revolute(axis="y"),
         ),
         _field_segment(
-            FixedBasisStrainParameterization(components=("kappa_y",), order=1),
+            FixedBasisStrainParameterization(strain_components=("kappa_y",), order=1),
             length=0.2,
             points=6,
         ),
@@ -3522,7 +3527,7 @@ def test_fixed_basis_tip_pose_derivatives(family, num_segments):
             _field_segment(
                 FixedBasisStrainParameterization(
                     family=family,
-                    components=("kappa_z", "kappa_y"),
+                    strain_components=("kappa_y", "kappa_z"),
                     order=2 if family == "legendre" else 1,
                 )
             )
@@ -3588,7 +3593,9 @@ def test_fixed_basis_tip_reuses_cached_samples(monkeypatch, num_segments):
     model = _field_robot(
         *[
             _field_segment(
-                FixedBasisStrainParameterization(components=("kappa_y",), order=2),
+                FixedBasisStrainParameterization(
+                    strain_components=("kappa_y",), order=2
+                ),
                 length=length,
                 points=5 + i,
             )
@@ -3630,10 +3637,10 @@ def test_fixed_basis_tip_reuses_cached_samples(monkeypatch, num_segments):
 def test_fixed_basis_tip_length_update_derivative():
     model = _field_robot(
         _field_segment(
-            FixedBasisStrainParameterization(components=("kappa_y",), order=2)
+            FixedBasisStrainParameterization(strain_components=("kappa_y",), order=2)
         ),
         _field_segment(
-            FixedBasisStrainParameterization(components=("kappa_z",), order=1),
+            FixedBasisStrainParameterization(strain_components=("kappa_z",), order=1),
             length=0.2,
             points=7,
         ),
@@ -3663,7 +3670,7 @@ def test_fixed_basis_tip_length_update_derivative():
 
 def test_lower_precision_coordinates_promote_with_model_arrays():
     model = _field_robot(
-        _field_segment(SigmoidStrainParameterization(components=("kappa_y",)))
+        _field_segment(SigmoidStrainParameterization(strain_components=("kappa_y",)))
     )
     q = jnp.array([0.3, 4.0, 0.4], dtype=jnp.float32)
     pose, jacobian = model.forward_kinematics_and_jacobian_inertialframe(q, 0.19)
@@ -3698,7 +3705,7 @@ class _GeneralLinearStrain(StrainParameterization):
 @pytest.mark.parametrize("scaled", [False, True])
 def test_general_traversal_matches_linear_kernels(scaled):
     field = FixedBasisStrainParameterization(
-        components=("sigma_x", "kappa_z", "kappa_y"), order=(0, 1, 0)
+        strain_components=("kappa_y", "kappa_z", "sigma_x"), order=(0, 1, 0)
     )
     kwargs = {"scale_rotational_basis_by_length": scaled}
     linear = _field_robot(_field_segment(field, points=5), **kwargs)
@@ -3778,7 +3785,7 @@ def _mechanics_model(
     passive_elements=(),
 ):
     linear = FixedBasisStrainParameterization(
-        components=("sigma_x", "kappa_z", "kappa_y"), order=0
+        strain_components=("kappa_y", "kappa_z", "sigma_x"), order=0
     )
     field = _ReparameterizedLinear(linear, jnp.array(0.4)) if nonlinear else linear
     if material is None:
@@ -4100,7 +4107,7 @@ def test_nonlinear_shapes_and_mixed_chain_quadrature(kind):
         SigmoidStrainParameterization
         if kind == "sigmoid"
         else GaussianPulseStrainParameterization
-    )(components=("kappa_y",))
+    )(strain_components=("kappa_y",))
 
     def link(length):
         return LinkSpec.circular(
@@ -4119,7 +4126,7 @@ def test_nonlinear_shapes_and_mixed_chain_quadrature(kind):
                 joint=JointSpec.fixed(),
                 link=link(0.2),
                 strain_parameterization=FixedBasisStrainParameterization(
-                    components=("sigma_x", "kappa_z")
+                    strain_components=("kappa_z", "sigma_x")
                 ),
                 num_gauss_points=5,
             ),
@@ -4294,7 +4301,7 @@ def test_fixed_basis_matrix_updates_and_optional_coordinate_impedance(update_api
                     damping=damping,
                 ),
                 strain_parameterization=FixedBasisStrainParameterization(
-                    components=("kappa_z", "kappa_y"), order=0
+                    strain_components=("kappa_y", "kappa_z"), order=0
                 ),
                 num_gauss_points=5,
             )
@@ -4387,13 +4394,13 @@ def _reference_bending_field(kind, x, q):
 def _reference_bending_model(kind, points=12, *, gravity=True, damping=0.03):
     fields = {
         "linear": FixedBasisStrainParameterization(
-            family="monomial", components=("kappa_y",), order=1
+            family="monomial", strain_components=("kappa_y",), order=1
         ),
-        "sigmoid": SigmoidStrainParameterization(components=("kappa_y",)),
-        "gaussian": GaussianPulseStrainParameterization(components=("kappa_y",)),
+        "sigmoid": SigmoidStrainParameterization(strain_components=("kappa_y",)),
+        "gaussian": GaussianPulseStrainParameterization(strain_components=("kappa_y",)),
         "sum": SumStrainParameterization(
-            FixedBasisStrainParameterization(components=("kappa_y",)),
-            GaussianPulseStrainParameterization(components=("kappa_y",)),
+            FixedBasisStrainParameterization(strain_components=("kappa_y",)),
+            GaussianPulseStrainParameterization(strain_components=("kappa_y",)),
         ),
     }
     return GVS.from_segments(
@@ -4650,7 +4657,7 @@ def test_parameterized_degenerate_coordinates_and_localized_shapes(kind):
         if kind == "sigmoid"
         else GaussianPulseStrainParameterization
     )
-    child = field_type(components=("kappa_y",))
+    child = field_type(strain_components=("kappa_y",))
     overlapping = _field_robot(_field_segment(SumStrainParameterization(child, child)))
     repeated = jnp.tile(jnp.array([0.8, 5.0, 0.4]), 2)
     mass = onp.asarray(overlapping.inertia_matrix(repeated))
@@ -4688,7 +4695,7 @@ class _CoupledCoordinateStrain(StrainParameterization):
 def test_coupled_coordinate_transform_in_a_moving_joint_chain(second_points):
     """Off-diagonal chart derivatives and acceleration bias compose across links."""
     linear = FixedBasisStrainParameterization(
-        components=("sigma_x", "kappa_y", "kappa_z")
+        strain_components=("kappa_y", "kappa_z", "sigma_x")
     )
     axis = jnp.array([0.3, 0.7, -0.4])
     field = _CoupledCoordinateStrain(linear, axis)

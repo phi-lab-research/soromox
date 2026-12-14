@@ -277,12 +277,9 @@ class Helicoidal(GVS):
         link_stiffness = [segment.link.stiffness for segment in self.params.segments]
         link_damping = [segment.link.damping for segment in self.params.segments]
         for i in laws:
-            # Rigid segments have no columns. Their empty index must still be integral.
-            field = self.params.segments[i].strain_parameterization
-            columns = jnp.asarray(field.column_order, dtype=jnp.int32)
-            indices = jnp.ix_(columns, columns)
-            link_stiffness[i] = stiffness[i][indices]
-            link_damping[i] = damping[i][indices]
+            n = self.params.segments[i].strain_parameterization.num_coordinates
+            link_stiffness[i] = stiffness[i, :n, :n]
+            link_damping[i] = damping[i, :n, :n]
         return self.update_link_params(
             stiffness=tuple(link_stiffness),
             damping=tuple(link_damping),

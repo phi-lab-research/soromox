@@ -264,7 +264,7 @@ def test_joint_bridge_and_floating_base_geometry(strategy, monkeypatch):
         reference_strain=[0, 0, 0, 1, 0, 0],
     )
     basis = FixedBasisStrainParameterization(
-        family="monomial", components=("kappa_z",), order=0
+        family="monomial", strain_components=("kappa_z",), order=0
     )
     robot = GVS.from_segments(
         [
@@ -422,7 +422,7 @@ def test_helicoidal_renderer_inherits_resolved_routing(monkeypatch):
                 ),
                 joint=JointSpec.fixed(),
                 strain_parameterization=FixedBasisStrainParameterization(
-                    family="monomial", components=("kappa_z",), order=0
+                    family="monomial", strain_components=("kappa_z",), order=0
                 ),
                 num_gauss_points=5,
             )
@@ -529,7 +529,7 @@ def fixed_case(robot, request):
             ),
             joint=JointSpec.fixed(),
             strain_parameterization=FixedBasisStrainParameterization(
-                family="monomial", components=("kappa_z",), order=0
+                family="monomial", strain_components=("kappa_z",), order=0
             ),
             num_gauss_points=5,
         )

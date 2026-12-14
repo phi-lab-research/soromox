@@ -36,7 +36,7 @@ def segment(length=0.2, active=(1, 1, 1, 1, 1, 1), order=(0,) * 6, gauss=8):
         joint=JointSpec(type="fixed"),
         strain_parameterization=FixedBasisStrainParameterization(
             family="legendre",
-            components=tuple(
+            strain_components=tuple(
                 component
                 for component, active in zip(
                     ("kappa_x", "kappa_y", "kappa_z", "sigma_x", "sigma_y", "sigma_z"),

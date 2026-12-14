@@ -104,7 +104,7 @@ def _gvs(*, actuators=None, basis_order=0) -> GVS:
         joint=JointSpec(type="fixed"),
         strain_parameterization=FixedBasisStrainParameterization(
             family="monomial",
-            components=("kappa_z", "sigma_x"),
+            strain_components=("kappa_z", "sigma_x"),
             order=(
                 basis_order,
                 0,

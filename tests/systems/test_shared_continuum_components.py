@@ -8,15 +8,21 @@ from soromox.systems import (
     PCS,
     CrossSectionGeometry,
     FixedBasisStrainParameterization,
+    GaussianPulseStrainParameterization,
     GVSSegment,
     GVSStructure,
     IsotropicMaterial,
     IsotropicMaterialParams,
+    ISupportStructure,
     JointSpec,
     LinearProfile,
     LinkSpec,
+    PCSStructure,
+    PlanarHSAStructure,
     PlanarPCS,
+    PlanarPCSStructure,
     SectionalLinearMaterial,
+    SigmoidStrainParameterization,
     shear_modulus_from_poisson_ratio,
 )
 from soromox.systems.components import section_properties
@@ -24,6 +30,81 @@ from soromox.systems.components import section_properties
 jax.config.update("jax_enable_x64", True)
 
 REFERENCE = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        PCSStructure,
+        PlanarPCSStructure,
+        PlanarHSAStructure,
+        ISupportStructure,
+        FixedBasisStrainParameterization,
+        SigmoidStrainParameterization,
+        GaussianPulseStrainParameterization,
+    ],
+)
+def test_strain_components_require_canonical_order(factory):
+    """Never silently permute coordinates, basis orders or material matrices."""
+    for names in (("sigma_x", "kappa_z"), ("sigma_x", "sigma_x"), ("invalid",)):
+        with pytest.raises(ValueError, match="canonical order"):
+            factory(strain_components=names)
+    with pytest.raises(TypeError, match="strain_components"):
+        factory(strain_components=(True, False, True))
+
+
+@pytest.mark.parametrize(
+    "structure",
+    [
+        PCSStructure,
+        PlanarPCSStructure,
+        PlanarHSAStructure,
+        ISupportStructure,
+    ],
+)
+def test_pcs_strain_components_validate_each_segment(structure):
+    with pytest.raises(TypeError, match="strain_selector"):
+        structure(strain_selector=[True] * 6)
+    with pytest.raises(ValueError, match="canonical order"):
+        structure(strain_components=((), ("sigma_x", "kappa_z")))
+    with pytest.raises(TypeError, match="strain_components"):
+        structure(strain_components=("kappa_z", ("sigma_x",)))
+
+
+@pytest.mark.parametrize("structure", [PlanarPCSStructure, PlanarHSAStructure])
+def test_planar_strain_components_exclude_spatial_rows(structure):
+    with pytest.raises(ValueError, match="canonical order"):
+        structure(strain_components=("kappa_y",))
+
+
+@pytest.mark.parametrize("planar", [False, True])
+def test_shared_and_individual_strain_components(planar):
+    """Compare the PCS embedding against independent physical row indices."""
+    cls, structure = (PlanarPCS, PlanarPCSStructure) if planar else (PCS, PCSStructure)
+    link = LinkSpec.circular(
+        length=0.2,
+        radius=0.012,
+        density=1000.0,
+        young_modulus=1.0e6,
+        shear_modulus=3.4e5,
+        reference_strain=[0.0, 1.0, 0.0] if planar else REFERENCE,
+    )
+
+    def make(selection):
+        return cls.from_links(
+            [link, link], structure=structure(strain_components=selection)
+        )
+
+    names = ("kappa_z", "sigma_x")
+    rows = (0, 1, 3, 4) if planar else (2, 3, 8, 9)
+    identity = jnp.eye(6 if planar else 12)
+    for selection in (names, (names, names)):
+        assert_allclose(make(selection).B_xi, identity[:, jnp.array(rows)])
+    assert_allclose(make(((), names)).B_xi, identity[:, jnp.array(rows[2:])])
+    assert_allclose(make(None).B_xi, identity)
+    assert make(()).num_internal_dofs == 0
+    with pytest.raises(ValueError, match="one tuple per PCS segment"):
+        make((names,))
 
 
 def _material(*, damping: bool = True) -> IsotropicMaterialParams:
@@ -94,7 +175,7 @@ def _gvs() -> GVS:
                     damping=jnp.array([[0.02]]),
                 ),
                 strain_parameterization=FixedBasisStrainParameterization(
-                    family="legendre", components=("kappa_y", "sigma_x"), order=1
+                    family="legendre", strain_components=("kappa_y", "sigma_x"), order=1
                 ),
                 num_gauss_points=7,
             )
@@ -464,7 +545,7 @@ def test_poisson_ratio_construction_and_omitted_damping_for_all_systems() -> Non
                 ),
                 joint=JointSpec.fixed(),
                 strain_parameterization=FixedBasisStrainParameterization(
-                    family="legendre", components=("kappa_y", "sigma_x"), order=1
+                    family="legendre", strain_components=("kappa_y", "sigma_x"), order=1
                 ),
                 num_gauss_points=5,
             )

@@ -3,22 +3,6 @@
 import jax
 from jax import Array
 
-from .fixed_basis import FixedBasisStrainParameterization
-
-
-def coordinate_order(parameterization):
-    """Execution columns in public order; general fields already use public order.
-
-    Args:
-        parameterization: Executable strain-increment parameterization.
-
-    Returns:
-        Public-to-execution coordinate permutation; general fields keep public order.
-    """
-    if type(parameterization) is FixedBasisStrainParameterization:
-        return parameterization.column_order
-    return tuple(range(parameterization.num_coordinates))
-
 
 def parameterization_layout(parameterization):
     """PyTree structure and array signatures, safe with traced numeric leaves.

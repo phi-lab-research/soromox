@@ -10,6 +10,9 @@ underactuation, and optional Bouc--Wen hysteresis.
   <figcaption>The specialized OpenCV renderer preserves the HSA platform and rod geometry in fast planar output.</figcaption>
 </figure>
 
+See [Selecting strain components](../continuum-components.md#selecting-strain-components)
+for shared and individual segment selections.
+
 ## API Reference
 
 ::: soromox.systems.pcs.planar_hsa.PlanarHSA

@@ -48,6 +48,12 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Breaking changes
 
+- Replace PCS, PlanarPCS, PlanarHSA, and I-SUPPORT `strain_selector` masks
+  with [`strain_components`](../api/systems/continuum-components.md#selecting-strain-components).
+  Use one tuple for all segments or one tuple per segment. GVS takes
+  `strain_components` on each link's strain parameterization. All models
+  require unique names in canonical strain order.
+
 - Generalized velocities and accelerations now use `v` and `a`. Replace
   `qd=` and `qdd=` with `v=` and `a=`, including in custom implementations.
   Use `pack_velocity(v_internal=...)`. The [Warp evaluator](../api/execution/warp/index.md)

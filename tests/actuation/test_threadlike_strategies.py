@@ -75,7 +75,9 @@ def _robot(kind="planar", *, actuators=(), passive_elements=(), floating=False):
                     ),
                     joint=JointSpec.fixed(),
                     strain_parameterization=FixedBasisStrainParameterization(
-                        family="monomial", components=("kappa_z", "sigma_x"), order=0
+                        family="monomial",
+                        strain_components=("kappa_z", "sigma_x"),
+                        order=0,
                     ),
                     num_gauss_points=5,
                 )
@@ -349,7 +351,7 @@ def sampling_robot(request):
                     if index == 1
                     else JointSpec.fixed(),
                     strain_parameterization=FixedBasisStrainParameterization(
-                        family="monomial", components=("kappa_z",), order=0
+                        family="monomial", strain_components=("kappa_z",), order=0
                     ),
                     num_gauss_points=5,
                 )

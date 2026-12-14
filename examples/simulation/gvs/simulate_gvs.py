@@ -59,7 +59,7 @@ if __name__ == "__main__":
     joint1 = JointSpec(type="fixed")
     joints.append(joint1)
     basis1 = FixedBasisStrainParameterization(
-        family="legendre", components=("kappa_y", "kappa_z"), order=0
+        family="legendre", strain_components=("kappa_y", "kappa_z"), order=0
     )
     bases.append(basis1)
     num_gauss_points.append(5)  # Number of Gauss points for the first link
@@ -78,7 +78,7 @@ if __name__ == "__main__":
     # joint2 = JointSpec(type='revolute', axis='z')
     joints.append(joint2)
     basis2 = FixedBasisStrainParameterization(
-        family="monomial", components=("kappa_x", "kappa_y"), order=0
+        family="monomial", strain_components=("kappa_x", "kappa_y"), order=0
     )
     bases.append(basis2)
     num_gauss_points.append(6)  # Number of Gauss points for the second link

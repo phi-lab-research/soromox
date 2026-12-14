@@ -67,7 +67,7 @@ def varied_model(floating=False, full=False, scaled=True):
             joint=JointSpec(type=joint, axis="y", plane="xz", pitch=0.02),
             strain_parameterization=FixedBasisStrainParameterization(
                 family=bases[i % 6],
-                components=tuple(
+                strain_components=tuple(
                     component
                     for component, active in zip(
                         (
@@ -186,7 +186,7 @@ def small_model():
                 joint=JointSpec(type="spherical"),
                 strain_parameterization=FixedBasisStrainParameterization(
                     family="legendre",
-                    components=(
+                    strain_components=(
                         "kappa_x",
                         "kappa_y",
                         "kappa_z",
@@ -345,7 +345,7 @@ def test_rigid_links_padding():
             ),
             joint=JointSpec(type=joint),
             strain_parameterization=FixedBasisStrainParameterization(
-                family="legendre", components=(), order=0
+                family="legendre", strain_components=(), order=0
             ),
             num_gauss_points=count,
         )

@@ -7,7 +7,6 @@ import jax.numpy as jnp
 
 from soromox.systems.gvs.params import GVSParams
 from soromox.systems.gvs.primitives import Basis, Joint
-from soromox.systems.gvs.strain_parameterization._layout import coordinate_order
 from soromox.systems.gvs.structures import GVSSegmentStructure, GVSStructure
 from soromox.systems.params import validate_quaternion_base_pose
 from soromox.utils.dof import build_active_dof_basis
@@ -233,19 +232,6 @@ def assign_gvs_runtime_arrays(
 
     active_selector = jnp.concatenate(strain_selector, axis=0)
     active_dof_map = build_active_dof_basis(active_selector)
-    permutation = []
-    offset = 0
-    for segment in model.params.segments:
-        joint_dof = segment.joint.stiffness.shape[0]
-        permutation.extend(range(offset, offset + joint_dof))
-        offset += joint_dof
-        permutation.extend(
-            offset + column
-            for column in coordinate_order(segment.strain_parameterization)
-        )
-        offset += segment.strain_parameterization.num_coordinates
-    if permutation != list(range(offset)):
-        active_dof_map = active_dof_map[:, jnp.asarray(permutation, dtype=jnp.int32)]
     _set_model_field(model, "active_dof_map", active_dof_map)
     _set_model_field(
         model,

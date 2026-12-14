@@ -40,7 +40,7 @@ def _model(kind="standard"):
         ],
         structure=PCSStructure(
             num_gauss_points=3,
-            strain_selector=jnp.array([False, False, True, True, False, False]),
+            strain_components=("kappa_z", "sigma_x"),
         ),
         actuators=actuators,
         floating_base=kind == "floating",

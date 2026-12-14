@@ -350,7 +350,7 @@ def _gvs_segment(strain_basis_order: int, gauss_points: int) -> GVSSegment:
         joint=JointSpec(type="fixed"),
         strain_parameterization=FixedBasisStrainParameterization(
             family="legendre",
-            components=(
+            strain_components=(
                 "kappa_x",
                 "kappa_y",
                 "kappa_z",
@@ -451,17 +451,19 @@ def _gvs_strain_factory(num_segments, gauss_points=9, *, backend="auto", kind):
     """
     field = {
         "gvs_fixed_basis": FixedBasisStrainParameterization(
-            family="legendre", components=("kappa_y", "kappa_z"), order=2
+            family="legendre", strain_components=("kappa_y", "kappa_z"), order=2
         ),
-        "gvs_sigmoid": SigmoidStrainParameterization(components=("kappa_y", "kappa_z")),
+        "gvs_sigmoid": SigmoidStrainParameterization(
+            strain_components=("kappa_y", "kappa_z")
+        ),
         "gvs_gaussian_pulse": GaussianPulseStrainParameterization(
-            components=("kappa_y", "kappa_z")
+            strain_components=("kappa_y", "kappa_z")
         ),
         "gvs_mixed": SumStrainParameterization(
             FixedBasisStrainParameterization(
-                family="legendre", components=("kappa_y",), order=2
+                family="legendre", strain_components=("kappa_y",), order=2
             ),
-            SigmoidStrainParameterization(components=("kappa_z",)),
+            SigmoidStrainParameterization(strain_components=("kappa_z",)),
         ),
     }[kind]
     segment = GVSSegment(
@@ -509,7 +511,7 @@ def gvs_strain_coordinates(system):
             )
         if isinstance(field, FixedBasisStrainParameterization):
             return jnp.linspace(0.15, -0.08, field.num_coordinates)
-        return jnp.tile(jnp.array([0.15, 3.0, 0.4]), len(field.components))
+        return jnp.tile(jnp.array([0.15, 3.0, 0.4]), len(field.strain_components))
 
     if system._uses_fixed_strain_basis:
         return jnp.linspace(-0.1, 0.2, system.num_internal_dofs)

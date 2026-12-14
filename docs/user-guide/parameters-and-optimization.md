@@ -79,7 +79,7 @@ gvs = GVS.from_segments([
         ),
         strain_parameterization=FixedBasisStrainParameterization(
             family="legendre",
-            components=("kappa_y", "sigma_x"),
+            strain_components=("kappa_y", "sigma_x"),
             order=1,
         ),
         num_gauss_points=7,

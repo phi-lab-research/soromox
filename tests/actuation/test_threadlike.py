@@ -92,7 +92,7 @@ def _gvs(*, actuators=None, passive_elements=()):
         joint=JointSpec(type="fixed"),
         strain_parameterization=FixedBasisStrainParameterization(
             family="monomial",
-            components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"),
+            strain_components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"),
             order=0,
         ),
         num_gauss_points=5,
@@ -689,7 +689,7 @@ def test_pcs_and_gvs_threadlike_transmissions_agree_for_constant_strain_basis():
         body,
         PCSStructure(
             num_gauss_points=5,
-            strain_selector=jnp.array([True, True, True, True, False, False]),
+            strain_components=("kappa_x", "kappa_y", "kappa_z", "sigma_x"),
         ),
         actuators=actuator,
     )

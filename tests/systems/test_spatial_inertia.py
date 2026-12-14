@@ -106,7 +106,7 @@ def make_model(family, floating=False):
                 joint=JointSpec(type="fixed"),
                 strain_parameterization=FixedBasisStrainParameterization(
                     family="legendre",
-                    components=(
+                    strain_components=(
                         "kappa_x",
                         "kappa_y",
                         "kappa_z",
@@ -280,7 +280,7 @@ def test_gvs_full_inertia_with_joint_rigid_link_and_quadrature_padding():
             joint=JointSpec(type="revolute", axis="z"),
             strain_parameterization=FixedBasisStrainParameterization(
                 family="legendre",
-                components=(
+                strain_components=(
                     "kappa_x",
                     "kappa_y",
                     "kappa_z",
@@ -296,7 +296,7 @@ def test_gvs_full_inertia_with_joint_rigid_link_and_quadrature_padding():
             link=link,
             joint=JointSpec(type="fixed"),
             strain_parameterization=FixedBasisStrainParameterization(
-                family="legendre", components=(), order=0
+                family="legendre", strain_components=(), order=0
             ),
             num_gauss_points=7,
         ),

@@ -46,7 +46,7 @@ def make_pcs(
     xi_ref: Array | None = None,
     total_length: float = PCS_TOTAL_LENGTH,
     num_gauss_points: int = 3,
-    strain_selector: Array | None = None,
+    strain_components: tuple[str, ...] | tuple[tuple[str, ...], ...] | None = None,
     scale_rotational_basis_by_length: bool = False,
 ):
     segment_length = total_length / num_segments
@@ -72,7 +72,7 @@ def make_pcs(
         base_pose=spatial_base_pose(),
         structure=PCSStructure(
             num_gauss_points=num_gauss_points,
-            strain_selector=strain_selector,
+            strain_components=strain_components,
             scale_rotational_basis_by_length=scale_rotational_basis_by_length,
         ),
     )
@@ -232,8 +232,6 @@ def test_constant_strain_call():
     D = 1e-3 * jnp.diag(
         (jnp.array([[1e0, 0.0, 0.0, 1e3, 0.0, 1e3]]) * L[:, None]).flatten()
     )
-    # activate all strains (i.e. bending, shear, and axial)
-    strain_selector = jnp.ones((6,), dtype=bool)
 
     xi_ref = jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
 
@@ -251,7 +249,7 @@ def test_constant_strain_call():
     robot = PCS(
         params=params,
         base_pose=spatial_base_pose(),
-        structure=PCSStructure(num_gauss_points=5, strain_selector=strain_selector),
+        structure=PCSStructure(num_gauss_points=5),
     )
 
     # ========================================
@@ -484,11 +482,8 @@ def test_inverse_kinematics_straight_configuration(num_segments: int):
 
 @pytest.mark.parametrize("num_segments", [1, 2])
 def test_inverse_kinematics_with_deactivated_strains(num_segments: int):
-    selector_per_segment = jnp.array(
-        [False, False, True, True, False, False], dtype=bool
-    )
-    strain_selector = jnp.tile(selector_per_segment, num_segments)
-    model, _ = make_pcs(num_segments=num_segments, strain_selector=strain_selector)
+    strain_components = ("kappa_z", "sigma_x")
+    model, _ = make_pcs(num_segments=num_segments, strain_components=strain_components)
 
     key = jax.random.PRNGKey(456)
     keys = jax.random.split(key, NUM_IK_SAMPLES)
@@ -502,38 +497,18 @@ def test_inverse_kinematics_with_deactivated_strains(num_segments: int):
 
 
 @pytest.mark.parametrize(
-    "strain_selector",
+    "strain_components",
     [
-        jnp.array(
-            [
-                False,
-                False,
-                True,
-                True,
-                False,
-                False,
-                False,
-                False,
-                False,
-                False,
-                False,
-                False,
-                False,
-                True,
-                False,
-                True,
-                False,
-                False,
-            ],
-            dtype=bool,
-        ),
-        jnp.zeros((12,), dtype=bool),
+        (("kappa_z", "sigma_x"), (), ("kappa_y", "sigma_x")),
+        ((), ()),
     ],
     ids=["segment-specific-inactive-strains", "all-strains-inactive"],
 )
-def test_inverse_kinematics_with_inactive_strain_segments(strain_selector: Array):
-    num_segments = int(strain_selector.size // 6)
-    model, _ = make_pcs(num_segments=num_segments, strain_selector=strain_selector)
+def test_inverse_kinematics_with_inactive_strain_segments(
+    strain_components: tuple[tuple[str, ...], ...],
+):
+    num_segments = len(strain_components)
+    model, _ = make_pcs(num_segments=num_segments, strain_components=strain_components)
 
     q = random_q(model, jax.random.PRNGKey(789), scale=0.05)
     g_tips = segment_tip_transforms(model, q)
@@ -1428,26 +1403,21 @@ def test_forward_dynamics_matches_manual_computation(num_segments: int):
 
 
 @pytest.mark.parametrize(
-    ("num_segments", "num_gauss_points", "selector_per_segment"),
+    ("num_segments", "num_gauss_points", "strain_components"),
     [
         (1, 5, None),
-        (2, 3, (False, False, True, True, False, False)),
+        (2, 3, ("kappa_z", "sigma_x")),
     ],
 )
 def test_inverse_dynamics_jacobian_passes_match_autodiff(
     num_segments: int,
     num_gauss_points: int,
-    selector_per_segment: tuple[bool, ...] | None,
+    strain_components: tuple[str, ...] | None,
 ) -> None:
-    strain_selector = (
-        None
-        if selector_per_segment is None
-        else jnp.tile(jnp.asarray(selector_per_segment, dtype=bool), num_segments)
-    )
     model, _ = make_pcs(
         num_segments=num_segments,
         num_gauss_points=num_gauss_points,
-        strain_selector=strain_selector,
+        strain_components=strain_components,
     )
 
     key_q, key_v, key_a, key_tau = jax.random.split(
@@ -1515,14 +1485,11 @@ def test_inverse_dynamics_jacobian_passes_match_autodiff(
 
 
 def test_forward_dynamics_jacobian_helpers_match_autodiff() -> None:
-    selector_per_segment = jnp.array(
-        [False, False, True, True, False, False],
-        dtype=bool,
-    )
+    strain_components = ("kappa_z", "sigma_x")
     model, _ = make_pcs(
         num_segments=2,
         num_gauss_points=5,
-        strain_selector=jnp.tile(selector_per_segment, 2),
+        strain_components=strain_components,
     )
     key_q, key_v, key_u, key_tau = jax.random.split(jax.random.PRNGKey(8241), 4)
     q = random_q(model, key_q, scale=0.04)
@@ -1563,11 +1530,11 @@ def test_forward_dynamics_jacobian_helpers_match_autodiff() -> None:
 def test_forward_dynamics_state_jacobian_accepts_optional_inputs(
     actuation_args: tuple | None,
 ) -> None:
-    selector = jnp.array([False, False, False, True, False, False], dtype=bool)
+    selector = ("sigma_x",)
     model, _ = make_pcs(
         num_segments=1,
         num_gauss_points=3,
-        strain_selector=selector,
+        strain_components=selector,
     )
     y = jnp.array([0.02, -0.03])
     t = jnp.array(0.0)
@@ -1603,11 +1570,11 @@ def test_forward_dynamics_state_jacobian_accepts_optional_inputs(
 
 
 def test_forward_dynamics_derivatives_default_input_matches_autodiff() -> None:
-    selector = jnp.array([False, False, False, True, False, False], dtype=bool)
+    selector = ("sigma_x",)
     model, _ = make_pcs(
         num_segments=1,
         num_gauss_points=3,
-        strain_selector=selector,
+        strain_components=selector,
     )
     q = jnp.array([0.02])
     v = jnp.array([-0.03])
@@ -1625,8 +1592,8 @@ def test_forward_dynamics_derivatives_default_input_matches_autodiff() -> None:
 
 
 def test_forward_dynamics_rejects_invalid_actuation_argument_length() -> None:
-    selector = jnp.array([False, False, False, True, False, False], dtype=bool)
-    model, _ = make_pcs(num_segments=1, strain_selector=selector)
+    selector = ("sigma_x",)
+    model, _ = make_pcs(num_segments=1, strain_components=selector)
     y = jnp.array([0.02, -0.03])
     invalid_args = (jnp.zeros(1), jnp.zeros(1), jnp.zeros(1))
 
@@ -1639,8 +1606,8 @@ def test_forward_dynamics_rejects_invalid_actuation_argument_length() -> None:
 
 
 def test_forward_dynamics_disabled_custom_jvp_uses_autodiff_primal() -> None:
-    selector = jnp.array([False, False, False, True, False, False], dtype=bool)
-    model, _ = make_pcs(num_segments=1, strain_selector=selector)
+    selector = ("sigma_x",)
+    model, _ = make_pcs(num_segments=1, strain_components=selector)
     y = jnp.array([0.02, -0.03])
     expected = model._forward_dynamics(jnp.array(0.0), y, None)
 
@@ -1654,11 +1621,11 @@ def test_forward_dynamics_disabled_custom_jvp_uses_autodiff_primal() -> None:
 
 @pytest.mark.usefixtures("analytical_derivatives")
 def test_forward_dynamics_custom_jvp_includes_model_parameter_tangent() -> None:
-    selector = jnp.array([False, False, False, True, False, False], dtype=bool)
+    selector = ("sigma_x",)
     model, _ = make_pcs(
         num_segments=1,
         num_gauss_points=5,
-        strain_selector=selector,
+        strain_components=selector,
     )
     y = jnp.array([0.02, -0.03])
     u = jnp.array([0.05])
@@ -1693,22 +1660,17 @@ def test_forward_dynamics_custom_jvp_includes_model_parameter_tangent() -> None:
 
 @pytest.mark.parametrize("num_segments", [1, 3])
 @pytest.mark.parametrize(
-    "selector_per_segment",
+    "strain_components",
     [
         None,
-        (False, False, True, True, False, False),
-        (False, False, False, True, False, False),
+        ("kappa_z", "sigma_x"),
+        ("sigma_x",),
     ],
 )
 def test_integration_kinematics_matches_existing_batched_path(
-    num_segments: int, selector_per_segment: tuple[bool, ...] | None
+    num_segments: int, strain_components: tuple[str, ...] | None
 ):
-    strain_selector = (
-        None
-        if selector_per_segment is None
-        else jnp.tile(jnp.asarray(selector_per_segment, dtype=bool), num_segments)
-    )
-    model, _ = make_pcs(num_segments=num_segments, strain_selector=strain_selector)
+    model, _ = make_pcs(num_segments=num_segments, strain_components=strain_components)
     dof = int(model.num_active_strains.item())
 
     key_q, key_v = jax.random.split(jax.random.PRNGKey(6123))
@@ -1753,22 +1715,17 @@ def test_integration_kinematics_matches_existing_batched_path(
 
 @pytest.mark.parametrize("num_segments", [1, 3])
 @pytest.mark.parametrize(
-    "selector_per_segment",
+    "strain_components",
     [
         None,
-        (False, False, True, True, False, False),
-        (False, False, False, True, False, False),
+        ("kappa_z", "sigma_x"),
+        ("sigma_x",),
     ],
 )
 def test_dynamics_terms_match_public_matrices(
-    num_segments: int, selector_per_segment: tuple[bool, ...] | None
+    num_segments: int, strain_components: tuple[str, ...] | None
 ):
-    strain_selector = (
-        None
-        if selector_per_segment is None
-        else jnp.tile(jnp.asarray(selector_per_segment, dtype=bool), num_segments)
-    )
-    model, _ = make_pcs(num_segments=num_segments, strain_selector=strain_selector)
+    model, _ = make_pcs(num_segments=num_segments, strain_components=strain_components)
     dof = int(model.num_active_strains.item())
 
     zero_q = jnp.zeros((dof,), dtype=jnp.float64)
@@ -1797,24 +1754,8 @@ def test_dynamics_terms_match_public_matrices(
 
 
 def test_dynamics_terms_support_leading_inactive_segment():
-    strain_selector = jnp.array(
-        [
-            False,
-            False,
-            False,
-            False,
-            False,
-            False,
-            False,
-            False,
-            True,
-            True,
-            False,
-            False,
-        ],
-        dtype=bool,
-    )
-    model, _ = make_pcs(num_segments=2, strain_selector=strain_selector)
+    strain_components = ((), ("kappa_z", "sigma_x"))
+    model, _ = make_pcs(num_segments=2, strain_components=strain_components)
     key_q, key_v = jax.random.split(jax.random.PRNGKey(6125))
     q = random_q(model, key_q, scale=0.05)
     v = random_q(model, key_v, scale=0.1)
@@ -1848,12 +1789,10 @@ def test_platform_inertia_solve_matches_generic_solve(num_segments: int):
 
 
 def test_cached_constant_matrices_refresh_after_update_params():
-    selector_per_segment = jnp.array(
-        [False, False, True, True, False, False], dtype=bool
-    )
+    strain_components = ("kappa_z", "sigma_x")
     model, _ = make_pcs(
         num_segments=2,
-        strain_selector=jnp.tile(selector_per_segment, 2),
+        strain_components=strain_components,
     )
 
     updated = model.update_link_params(
@@ -1913,25 +1852,9 @@ def test_cached_constant_matrices_refresh_after_update_params():
 # ======================================================================================
 
 
-def test_strain_basis_creation_matches_selector_order():
-    strain_selector = jnp.array(
-        [
-            True,
-            False,
-            True,
-            False,
-            False,
-            True,
-            False,
-            True,
-            False,
-            True,
-            False,
-            False,
-        ],
-        dtype=bool,
-    )
-    model, _ = make_pcs(num_segments=2, strain_selector=strain_selector)
+def test_strain_basis_creation_matches_canonical_order():
+    strain_components = (("kappa_x", "kappa_z", "sigma_z"), ("kappa_y", "sigma_x"))
+    model, _ = make_pcs(num_segments=2, strain_components=strain_components)
 
     expected_B = expected_selection_basis(12, (0, 2, 5, 7, 9))
 
@@ -2083,15 +2006,14 @@ def test_scaled_strain_basis_tracks_dynamic_segment_length_updates():
         assert_allclose(actual_array, expected_array, rtol=RTOL, atol=ATOL)
 
 
-def _make_full_and_reduced_pcs(num_segments: int, selector_per_segment: Array):
+def _make_full_and_reduced_pcs(num_segments: int, strain_components: tuple[str, ...]):
     """Utility to build a full-DOF PCS and a reduced-DOF PCS sharing parameters.
 
     Returns (full_model, reduced_model, B) where B is the reduced model's basis.
     """
-    strain_selector = jnp.tile(selector_per_segment, num_segments)
-    full_model, params = make_pcs(num_segments=num_segments, strain_selector=None)
+    full_model, params = make_pcs(num_segments=num_segments, strain_components=None)
     reduced_model, _ = make_pcs(
-        num_segments=num_segments, strain_selector=strain_selector
+        num_segments=num_segments, strain_components=strain_components
     )
     return full_model, reduced_model, reduced_model.B_xi
 
@@ -2099,10 +2021,8 @@ def _make_full_and_reduced_pcs(num_segments: int, selector_per_segment: Array):
 @pytest.mark.parametrize("num_segments", [1, 2])
 def test_strain_basis_consistency_strain_and_kinematics(num_segments: int):
     # Select [kappa_z, sigma_x] per segment for 3D PCS
-    selector_per_segment = jnp.array(
-        [False, False, True, True, False, False], dtype=bool
-    )
-    full, reduced, B = _make_full_and_reduced_pcs(num_segments, selector_per_segment)
+    strain_components = ("kappa_z", "sigma_x")
+    full, reduced, B = _make_full_and_reduced_pcs(num_segments, strain_components)
 
     key_q = jax.random.PRNGKey(101)
     q_small = random_q(reduced, key_q, scale=0.05)
@@ -2141,10 +2061,8 @@ def test_strain_basis_consistency_strain_and_kinematics(num_segments: int):
 
 @pytest.mark.parametrize("num_segments", [1, 2])
 def test_strain_basis_consistency_jacobians_and_time_derivatives(num_segments: int):
-    selector_per_segment = jnp.array(
-        [False, False, True, True, False, False], dtype=bool
-    )
-    full, reduced, B = _make_full_and_reduced_pcs(num_segments, selector_per_segment)
+    strain_components = ("kappa_z", "sigma_x")
+    full, reduced, B = _make_full_and_reduced_pcs(num_segments, strain_components)
 
     key = jax.random.PRNGKey(202)
     key_q, key_v = jax.random.split(key)
@@ -2260,10 +2178,8 @@ def test_strain_basis_consistency_jacobians_and_time_derivatives(num_segments: i
 
 @pytest.mark.parametrize("num_segments", [1, 2])
 def test_strain_basis_consistency_dynamics_and_forces(num_segments: int):
-    selector_per_segment = jnp.array(
-        [False, False, True, True, False, False], dtype=bool
-    )
-    full, reduced, B = _make_full_and_reduced_pcs(num_segments, selector_per_segment)
+    strain_components = ("kappa_z", "sigma_x")
+    full, reduced, B = _make_full_and_reduced_pcs(num_segments, strain_components)
 
     key = jax.random.PRNGKey(303)
     key_q, key_v, key_u = jax.random.split(key, 3)
@@ -2646,7 +2562,7 @@ def derivative_case(analytical_derivatives):
         gravity=jnp.array([0.0, 0.0, -9.81]),
         structure=PCSStructure(
             num_gauss_points=3,
-            strain_selector=jnp.array([False, False, True, True, False, False]),
+            strain_components=("kappa_z", "sigma_x"),
         ),
         actuators=ThreadlikeActuator.tendons(routing),
         backend="jax",

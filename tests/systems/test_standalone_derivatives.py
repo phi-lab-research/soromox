@@ -43,7 +43,7 @@ def _model(family, floating, kind):
             if family == "gvs"
             else PCSStructure(
                 num_gauss_points=5,
-                strain_selector=jnp.array([False, False, True, True, False, False]),
+                strain_components=("kappa_z", "sigma_x"),
             ),
             floating_base=floating,
             actuators=ThreadlikeActuator.tendons(routing),

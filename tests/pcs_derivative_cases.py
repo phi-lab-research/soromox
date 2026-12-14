@@ -32,25 +32,24 @@ class DerivativeInputs(NamedTuple):
     system_parameter_direction: Array
 
 
-def _strain_selector(setup: str, num_segments: int) -> Array | None:
+def _strain_components(setup: str) -> tuple[str, ...] | None:
     """Select the strain coordinates used by a regression model.
 
     Args:
         setup: Named physical configuration.
-        num_segments: Number of constant-strain sections.
 
     Returns:
-        Boolean strain mask, or None for all strains.
+        Canonical strain components, or None for all strains.
     """
     if setup == "full":
         return None
     if setup in {"bending_extension", "threadlike", "custom_inertia"}:
-        per_segment = jnp.array([False, False, True, True, False, False])
+        per_segment = ("kappa_z", "sigma_x")
     elif setup == "axial":
-        per_segment = jnp.array([False, False, False, True, False, False])
+        per_segment = ("sigma_x",)
     else:
         raise ValueError(f"Unknown setup: {setup}")
-    return jnp.tile(per_segment, num_segments)
+    return per_segment
 
 
 def _threadlike_actuator(num_segments: int) -> ThreadlikeActuator:
@@ -102,7 +101,7 @@ def build_model(setup: str, num_segments: int, gauss_points: int) -> PCS:
         gravity=jnp.array([0.0, 0.0, -9.81]),
         structure=PCSStructure(
             num_gauss_points=gauss_points,
-            strain_selector=_strain_selector(setup, num_segments),
+            strain_components=_strain_components(setup),
         ),
         actuators=actuators,
         backend="jax",

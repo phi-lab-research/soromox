@@ -93,7 +93,7 @@ def model(*links):
                 joint=JointSpec(type="fixed"),
                 strain_parameterization=FixedBasisStrainParameterization(
                     family="monomial",
-                    components=(
+                    strain_components=(
                         "kappa_x",
                         "kappa_y",
                         "kappa_z",
@@ -637,7 +637,7 @@ def _shear_model(*links):
                 joint=JointSpec.fixed(),
                 link=link,
                 strain_parameterization=SigmoidStrainParameterization(
-                    components=("sigma_y",)
+                    strain_components=("sigma_y",)
                 ),
                 num_gauss_points=5 + i,
             )
@@ -732,7 +732,7 @@ def test_parallel_section_update_preserves_mixed_orders_and_gradients(monkeypatc
                     joint=JointSpec.fixed(),
                     link=link_spec(kind, tapered=True, wall=wall),
                     strain_parameterization=SigmoidStrainParameterization(
-                        components=("sigma_y",)
+                        strain_components=("sigma_y",)
                     ),
                     num_gauss_points=n,
                 )

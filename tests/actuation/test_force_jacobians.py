@@ -109,21 +109,17 @@ def _build_model(
     elif kind == "empty":
         actuators, passive = (), ()
     if family == "pcs":
-        selector = (
-            None
-            if full
-            else jnp.tile(jnp.array([False, False, True, True, False, False]), segments)
-        )
+        selector = None if full else ("kappa_z", "sigma_x")
         model = PCS.from_links(
             links,
-            structure=PCSStructure(num_gauss_points=5, strain_selector=selector),
+            structure=PCSStructure(num_gauss_points=5, strain_components=selector),
             backend="jax",
             floating_base=floating,
             actuators=actuators,
             passive_elements=passive,
         )
     else:
-        strain_selector = (
+        strain_components = (
             ("kappa_x", "kappa_y", "kappa_z", "sigma_x", "sigma_y", "sigma_z")
             if full
             else ("kappa_z", "sigma_x")
@@ -137,10 +133,10 @@ def _build_model(
                     else JointSpec.fixed(),
                     strain_parameterization=FixedBasisStrainParameterization(
                         family="legendre",
-                        components=strain_selector,
+                        strain_components=strain_components,
                         order=tuple(
                             int(varying and component == "kappa_z")
-                            for component in strain_selector
+                            for component in strain_components
                         ),
                     ),
                     num_gauss_points=5 + 2 * (i % 2) if varying else 5,
@@ -394,9 +390,7 @@ def test_euclidean_force_jacobians(family, moving, monkeypatch):
         if family == "gvs"
         else PCSStructure(
             num_gauss_points=5,
-            strain_selector=jnp.tile(
-                jnp.array([False, False, True, True, False, False]), 2
-            ),
+            strain_components=("kappa_z", "sigma_x"),
         ),
         floating_base=moving,
         actuators=(actuator,),

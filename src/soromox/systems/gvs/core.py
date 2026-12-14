@@ -6,7 +6,6 @@ from typing import Any, Self
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-import numpy as np
 from jax import Array, lax, vmap
 
 from soromox.actuation.core import Actuator, PassiveElement
@@ -108,7 +107,6 @@ from soromox.systems.gvs.strain_bases import (
 )
 from soromox.systems.gvs.strain_parameterization import FixedBasisStrainParameterization
 from soromox.systems.gvs.strain_parameterization._layout import (
-    coordinate_order,
     parameterization_layout,
 )
 from soromox.systems.gvs.structures import (
@@ -989,13 +987,6 @@ class GVS(SoftRobot):
         start_indices_flat = jnp.cumsum(jnp.pad(dofs_flat, (1, 0)))[:-1]
         start_indices = start_indices_flat.reshape(self.num_segments, 2)
         gather_indices = start_indices[..., None] + jnp.arange(self.max_dof)
-        for index, segment in enumerate(self.params.segments):
-            order = coordinate_order(segment.strain_parameterization)
-            if order != tuple(range(len(order))):
-                inverse = jnp.asarray(np.argsort(order), dtype=jnp.int32)
-                gather_indices = gather_indices.at[index, 1, : len(order)].set(
-                    start_indices[index, 1] + inverse
-                )
         gather_mask = jnp.arange(self.max_dof) < self.dofs_per_segment[..., None]
         local_to_global = jnp.where(gather_mask, gather_indices, -1).astype(jnp.int32)
         global_columns = jnp.arange(self.num_internal_dofs, dtype=jnp.int32)[
@@ -1711,8 +1702,6 @@ class GVS(SoftRobot):
             field = self.params.segments[i_segment].strain_parameterization
             if type(field) is FixedBasisStrainParameterization:
                 derivatives = vmap(field.basis_derivative)(X)
-                canonical_order = jnp.argsort(jnp.asarray(field.column_order))
-                derivatives = derivatives[:, :, canonical_order]
                 return jnp.pad(
                     derivatives,
                     ((0, 0), (0, 0), (0, self.max_dof - field.num_coordinates)),
@@ -6565,9 +6554,6 @@ class GVS(SoftRobot):
                     """
                     n = segment.strain_parameterization.num_coordinates
                     local = q_link[:n]
-                    # Gathered linear coordinates are canonical; sampling expects public order.
-                    order = coordinate_order(segment.strain_parameterization)
-                    local = local[jnp.asarray(order, dtype=jnp.int32)]
                     xs = (
                         points - self.segment_end_positions[i]
                     ) / self.segment_lengths[i]
@@ -6576,8 +6562,6 @@ class GVS(SoftRobot):
                             self, i, x, local, linearize=True
                         )
                     )(xs)
-                    inverse = jnp.asarray(np.argsort(order), dtype=jnp.int32)
-                    gradients = gradients[:, :, inverse]
                     return values, jnp.pad(
                         gradients, ((0, 0), (0, 0), (0, self.max_dof - n))
                     )
