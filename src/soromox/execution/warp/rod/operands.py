@@ -18,7 +18,6 @@ class RodOperands(eqx.Module):
 
     segment_lengths: Array
     cell_widths: Array
-    constant_strain: Array
 
     joint_local_to_global: Array
     joint_global_to_local: Array
@@ -31,6 +30,7 @@ class RodOperands(eqx.Module):
     link_basis_rows: Array
     link_basis_z1_values: Array
     link_basis_z2_values: Array
+    link_constant_strain: Array
     link_reference_z1: Array
     link_reference_z2: Array
 
@@ -50,7 +50,6 @@ class FloatingRodOperands(eqx.Module):
 
     segment_lengths: Array
     cell_widths: Array
-    constant_strain: Array
 
     joint_local_to_global: Array
     joint_global_to_local: Array
@@ -63,6 +62,7 @@ class FloatingRodOperands(eqx.Module):
     link_basis_rows: Array
     link_basis_z1_values: Array
     link_basis_z2_values: Array
+    link_constant_strain: Array
     link_reference_z1: Array
     link_reference_z2: Array
 

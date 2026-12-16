@@ -128,7 +128,7 @@ def _cell_terms(
             operands.segment_lengths,
             operands.cell_widths.reshape(num_segments * num_cells),
             jnp.asarray([num_cells], dtype=jnp.int32),
-            operands.constant_strain,
+            operands.link_constant_strain,
             output_dims=output_dims,
         )
     leading = (batch_size, num_segments, num_cells, SPATIAL_DIM)

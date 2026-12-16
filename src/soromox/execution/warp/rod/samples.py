@@ -432,7 +432,6 @@ class RodSamplesData:
 
     Attributes:
         num_cells_array: One-entry array containing the padded cell count.
-        constant_strain: INT32 flags for constant strain, one per segment.
         segment_lengths: Physical link lengths.
         segment_starts: Cumulative link-start positions.
         integration_points: Normalized cell-boundary coordinates.
@@ -440,11 +439,12 @@ class RodSamplesData:
         link_local_to_global: Padded local-to-active link-coordinate map.
         link_global_to_local: Active-to-local link-coordinate map.
         link_basis_rows: Spatial row occupied by every local basis column.
+        link_constant_strain: INT32 flags for constant strain, one per segment.
+        link_reference_z1: Reference strain at first Magnus nodes.
+        link_reference_z2: Reference strain at second Magnus nodes.
         basis_type_index: Basis-family index for every segment.
         basis_active_params: Per-row basis activation parameters.
         basis_order_params: Per-row basis-order parameters.
-        link_reference_z1: Reference strain at first Magnus nodes.
-        link_reference_z2: Reference strain at second Magnus nodes.
         scale_rotations_array: One-entry rotational-basis scaling flag.
         strain: Native strain descriptor for configuration-dependent samples.
         epsilons: Exponential and tangent thresholds.
@@ -457,7 +457,6 @@ class RodSamplesData:
     """
 
     num_cells_array: wp.array[wp.int32]
-    constant_strain: wp.array[wp.int32]
     segment_lengths: wp.array[wp.float64]
     segment_starts: wp.array[wp.float64]
     integration_points: wp.array2d[wp.float64]
@@ -466,11 +465,12 @@ class RodSamplesData:
     link_local_to_global: wp.array2d[wp.int32]
     link_global_to_local: wp.array2d[wp.int32]
     link_basis_rows: wp.array2d[wp.int32]
+    link_constant_strain: wp.array[wp.int32]
+    link_reference_z1: wp.array2d[wp.float64]
+    link_reference_z2: wp.array2d[wp.float64]
     basis_type_index: wp.array[wp.int32]
     basis_active_params: wp.array2d[wp.float64]
     basis_order_params: wp.array2d[wp.float64]
-    link_reference_z1: wp.array2d[wp.float64]
-    link_reference_z2: wp.array2d[wp.float64]
     scale_rotations_array: wp.array[wp.int32]
     strain: RodStrainData
     epsilons: wp.array[wp.float64]
@@ -566,7 +566,7 @@ def sample_cell_at(
     xi1 = Vec6d()
     xi2 = Vec6d()
     magnus = Vec6d()
-    constant_strain = data.constant_strain[segment] != 0
+    constant_strain = data.link_constant_strain[segment] != 0
     if constant_strain:
         # Lie brackets of identical strains vanish, including their total derivative.
         xi1 = _sample_strain_at(data, environment, segment, s_normalized_base)

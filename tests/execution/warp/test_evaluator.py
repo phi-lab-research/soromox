@@ -605,8 +605,8 @@ def test_recording_adapters(request, factory, floating):
     assert first is second
     assert type(first.dynamics) is RecordedDynamics
     assert first.dynamics is evaluator._recorders[0] is evaluator._recorders[1]
-    mask = first.dynamics.arrays["constant_strain"]
-    assert first.constants["constant_strain"] is mask
+    mask = first.dynamics.arrays["link_constant_strain"]
+    assert first.constants["link_constant_strain"] is mask
     np.testing.assert_array_equal(
         mask.numpy(), np.full(first.dynamics.segments, factory != "make_gvs_model")
     )

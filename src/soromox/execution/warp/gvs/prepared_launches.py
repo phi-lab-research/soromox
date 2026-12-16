@@ -127,7 +127,7 @@ class _LocalTerms:
         )
         self.count = array([op.num_cells], device)
         self.rows = array(op.link_basis_rows, device)
-        self.constant_strain = array(op.constant_strain, device)
+        self.link_constant_strain = array(op.link_constant_strain, device)
         self.geometry = (
             array(op.link_reference_z1.reshape(-1, 6), device),
             array(op.link_reference_z2.reshape(-1, 6), device),
@@ -152,7 +152,7 @@ class _LocalTerms:
                 "segment_lengths": self.geometry[2],
                 "cell_widths": self.widths,
                 "num_cells": self.count,
-                "constant_strain": self.constant_strain,
+                "constant_strain": self.link_constant_strain,
             }
             self.cell_args = (*self.cell_inputs.values(), *cell.values())
         else:
@@ -304,7 +304,7 @@ def kinematics(model, batch_size, device, count, operation):
         array([int(op.scale_rotational_basis_by_length)], device),
         array([op.global_eps, op.tangent_eps], device),
         local.count,
-        local.constant_strain,
+        local.link_constant_strain,
     )
     base = array(op.base_transform, device)
     before, after = (), ()

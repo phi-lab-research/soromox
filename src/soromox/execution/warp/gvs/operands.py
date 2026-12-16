@@ -75,7 +75,7 @@ class GVSOperandSource(Protocol):
     tangent_eps: float
 
 
-def _constant_strain(model: GVSOperandSource) -> Array:
+def _link_constant_strain(model: GVSOperandSource) -> Array:
     """Identify GVS segments with a spatially constant strain and tangent basis.
 
     Args:
@@ -124,7 +124,7 @@ class GVSOperands(RodOperands):
         link_basis_rows: Spatial row occupied by every sparse basis column.
         link_basis_z1_values: Sparse link basis values at first Magnus nodes.
         link_basis_z2_values: Sparse link basis values at second Magnus nodes.
-        constant_strain: One flag per segment selecting single point integration.
+        link_constant_strain: Whether each link has spatially constant strain.
         link_reference_z1: Reference strains at first Magnus nodes.
         link_reference_z2: Reference strains at second Magnus nodes.
         weighted_inertias: Weighted diagonal inertia, or row-major full
@@ -152,7 +152,6 @@ class GVSOperands(RodOperands):
         return cls(
             num_segments=model.num_segments,
             num_cells=model.max_num_integration_points - 1,
-            constant_strain=_constant_strain(model),
             num_dofs=model.num_internal_dofs,
             max_dof=model.max_dof,
             block_dim=block_dim,
@@ -168,6 +167,7 @@ class GVSOperands(RodOperands):
             link_basis_rows=model.link_basis_rows,
             link_basis_z1_values=model.scaled_B_Z1_values,
             link_basis_z2_values=model.scaled_B_Z2_values,
+            link_constant_strain=_link_constant_strain(model),
             link_reference_z1=model.xi_ref_Z1,
             link_reference_z2=model.xi_ref_Z2,
             weighted_inertias=model.weighted_inertias,
@@ -210,7 +210,6 @@ class GVSFloatingOperands(FloatingRodOperands):
         return cls(
             num_segments=model.num_segments,
             num_cells=model.max_num_integration_points - 1,
-            constant_strain=_constant_strain(model),
             num_internal_dofs=model.num_internal_dofs,
             num_velocities=model.num_velocities,
             max_dof=model.max_dof,
@@ -227,6 +226,7 @@ class GVSFloatingOperands(FloatingRodOperands):
             link_basis_rows=model.link_basis_rows,
             link_basis_z1_values=model.scaled_B_Z1_values,
             link_basis_z2_values=model.scaled_B_Z2_values,
+            link_constant_strain=_link_constant_strain(model),
             link_reference_z1=model.xi_ref_Z1,
             link_reference_z2=model.xi_ref_Z2,
             weighted_inertias=model.weighted_inertias,
@@ -414,7 +414,7 @@ class GVSKinematicsOperands(eqx.Module):
         link_basis_z1_values: Sparse full-cell basis at first Magnus nodes.
         link_basis_z2_values: Sparse full-cell basis at second Magnus nodes.
         link_basis_rows: Spatial row occupied by every local basis column.
-        constant_strain: One flag per segment selecting single point integration.
+        link_constant_strain: Whether each link has spatially constant strain.
         link_reference_z1: Reference strain at first Magnus nodes.
         link_reference_z2: Reference strain at second Magnus nodes.
         segment_lengths: Physical link lengths.
@@ -445,13 +445,13 @@ class GVSKinematicsOperands(eqx.Module):
     link_basis_z1_values: Array
     link_basis_z2_values: Array
     link_basis_rows: Array
+    link_constant_strain: Array
     link_reference_z1: Array
     link_reference_z2: Array
     segment_lengths: Array
     segment_starts: Array
     integration_points: Array
     cell_widths: Array
-    constant_strain: Array
     basis_type_index: Array
     basis_active_params: Array
     basis_order_params: Array
@@ -482,7 +482,6 @@ class GVSKinematicsOperands(eqx.Module):
             num_dofs=model.num_internal_dofs,
             max_dof=model.max_dof,
             num_cells=model.max_num_integration_points - 1,
-            constant_strain=_constant_strain(model),
             block_dim=block_dim,
             scale_rotational_basis_by_length=model.scale_rotational_basis_by_length,
             base_transform=model.g0,
@@ -495,6 +494,7 @@ class GVSKinematicsOperands(eqx.Module):
             link_basis_z1_values=model.scaled_B_Z1_values,
             link_basis_z2_values=model.scaled_B_Z2_values,
             link_basis_rows=model.link_basis_rows,
+            link_constant_strain=_link_constant_strain(model),
             link_reference_z1=model.xi_ref_Z1,
             link_reference_z2=model.xi_ref_Z2,
             segment_lengths=model.segment_lengths,

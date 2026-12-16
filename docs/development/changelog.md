@@ -26,6 +26,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Breaking changes
 
+- For [direct GVS launches](../api/execution/warp/gvs.md#batch-layouts-and-naming),
+  replace the single `order_zero` flag with one flag per link. Pass the array
+  as `constant_strain` for cell integration and `link_constant_strain` for dense sampling.
 - Under `soromox.execution`, import `RodCellTermsData`, `RodSamplesData`
   and `RodStrainData` from `warp.rod.cell`, `warp.rod.samples` and
   `warp.rod.strain` respectively.

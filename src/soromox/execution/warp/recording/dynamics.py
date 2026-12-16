@@ -687,11 +687,11 @@ class RecordedDynamics:
             "link_basis_z1_values": (self.segments * self.cells, self.local),
             "link_basis_z2_values": (self.segments * self.cells, self.local),
             "link_basis_rows": None,
+            "link_constant_strain": None,
             "link_reference_z1": (self.segments * self.cells, 6),
             "link_reference_z2": (self.segments * self.cells, 6),
             "segment_lengths": None,
             "cell_widths": (self.segments * self.cells,),
-            "constant_strain": None,
         }
         for name, shape in names.items():
             value = np.asarray(getattr(operands, name))
@@ -818,7 +818,7 @@ class RecordedDynamics:
             ("reference_z2", "link_reference_z2"),
             ("segment_lengths", "segment_lengths"),
             ("cell_widths", "cell_widths"),
-            ("constant_strain", "constant_strain"),
+            ("constant_strain", "link_constant_strain"),
         ]:
             setattr(cell, field, a[name])
         cell.num_cells = self.cell_count

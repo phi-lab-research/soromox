@@ -73,7 +73,7 @@ def test_recorded_state(
         samples = kin.record_from(terms)
     outputs = (terms.inertia, terms.bias, terms.gravity, *samples)
     if factory == "make_gvs_model":
-        mask = rod._recorders[0].arrays["constant_strain"]
+        mask = rod._recorders[0].arrays["link_constant_strain"]
         np.testing.assert_array_equal(
             mask.numpy(), np.isin(np.arange(model.num_segments), constant_segments)
         )

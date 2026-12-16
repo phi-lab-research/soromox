@@ -472,6 +472,7 @@ class PackedGVSLaunches(PackedLaunches):
                     link_local_to_global=local.mapping,
                     link_global_to_local=local.inverse,
                     link_basis_rows=local.rows,
+                    link_constant_strain=local.link_constant_strain,
                     link_reference_z1=local.geometry[0],
                     link_reference_z2=local.geometry[1],
                     segment_lengths=local.geometry[2],
@@ -480,7 +481,6 @@ class PackedGVSLaunches(PackedLaunches):
                     basis_type_index=array(op.basis_type_index, self.device),
                     basis_active_params=array(op.basis_active_params, self.device),
                     basis_order_params=array(op.basis_order_params, self.device),
-                    constant_strain=local.constant_strain,
                     magnus_points=array(op.magnus_points, self.device),
                     scale_rotations_array=array(
                         [int(op.scale_rotational_basis_by_length)], self.device

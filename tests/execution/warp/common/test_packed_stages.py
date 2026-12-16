@@ -167,13 +167,13 @@ def _stage_worlds() -> list[dict]:
                 "link_local_to_global",
                 "link_global_to_local",
                 "link_basis_rows",
+                "link_constant_strain",
                 "segment_lengths",
                 "segment_starts",
                 "integration_points",
                 "basis_type_index",
                 "basis_active_params",
                 "basis_order_params",
-                "constant_strain",
                 "magnus_points",
             ):
                 values[name] = getattr(kop, name)

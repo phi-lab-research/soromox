@@ -202,7 +202,7 @@ def test_directional_gvs_products_match_dense_jacobians(
         kinematics_operands.strain_parameterization, device=device
     )
     field.mapping, field.global_coordinates = link_local_to_global, 1
-    mask = _warp_array(wp, kinematics_operands.constant_strain, device=device)
+    mask = _warp_array(wp, kinematics_operands.link_constant_strain, device=device)
     if strain == "linear":
         launch_homogeneous_gvs_kinematics(
             *common, mask, 1, dense_node_pose, node_jacobian, dense_poses, jacobians

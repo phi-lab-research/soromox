@@ -621,6 +621,7 @@ def _sample_inputs(data: Any) -> RodSamplesData:
     samples.s = data.s
     samples.link_local_to_global = data.link_local_to_global
     samples.link_basis_rows = data.link_basis_rows
+    samples.link_constant_strain = data.link_constant_strain
     samples.link_reference_z1 = data.link_reference_z1
     samples.link_reference_z2 = data.link_reference_z2
     samples.segment_lengths = data.segment_lengths
@@ -629,7 +630,6 @@ def _sample_inputs(data: Any) -> RodSamplesData:
     samples.basis_type_index = data.basis_type_index
     samples.basis_active_params = data.basis_active_params
     samples.basis_order_params = data.basis_order_params
-    samples.constant_strain = data.constant_strain
     samples.magnus_points = data.magnus_points
     samples.scale_rotations_array = data.scale_rotations_array
     samples.epsilons = data.epsilons
@@ -653,6 +653,7 @@ class GVSPoseSamplesData:
         s: Per-environment abscissae with shape ``(E, N)``.
         link_local_to_global: Padded local-to-active link-coordinate map.
         link_basis_rows: Spatial row occupied by every local basis column.
+        link_constant_strain: INT32 flags for constant strain, one per segment.
         link_reference_z1: Reference strain at first Magnus nodes.
         link_reference_z2: Reference strain at second Magnus nodes.
         segment_lengths: Physical link lengths.
@@ -661,7 +662,6 @@ class GVSPoseSamplesData:
         basis_type_index: Basis-family index for every segment.
         basis_active_params: Per-row basis activation parameters.
         basis_order_params: Per-row basis-order parameters.
-        constant_strain: INT32 flags for constant strain, one per segment.
         magnus_points: Two normalized Gauss points within a partial cell.
         scale_rotations_array: One-entry rotational-basis scaling flag.
         epsilons: Exponential and tangent thresholds.
@@ -675,6 +675,7 @@ class GVSPoseSamplesData:
     s: wp.array2d[wp.float64]
     link_local_to_global: wp.array2d[wp.int32]
     link_basis_rows: wp.array2d[wp.int32]
+    link_constant_strain: wp.array[wp.int32]
     link_reference_z1: wp.array2d[wp.float64]
     link_reference_z2: wp.array2d[wp.float64]
     segment_lengths: wp.array[wp.float64]
@@ -683,7 +684,6 @@ class GVSPoseSamplesData:
     basis_type_index: wp.array[wp.int32]
     basis_active_params: wp.array2d[wp.float64]
     basis_order_params: wp.array2d[wp.float64]
-    constant_strain: wp.array[wp.int32]
     magnus_points: wp.array[wp.float64]
     scale_rotations_array: wp.array[wp.int32]
     epsilons: wp.array[wp.float64]
@@ -700,10 +700,10 @@ def homogeneous_gvs_pose_samples_kernel(data: GVSPoseSamplesData):
     E = worlds, N = samples, D = coordinates.
 
     Shared across worlds: ``link_local_to_global``, ``link_basis_rows``,
-    ``link_reference_z1``, ``link_reference_z2``, ``segment_lengths``,
-    ``segment_starts``, ``integration_points``, ``basis_type_index``,
-    ``basis_active_params``, ``basis_order_params``, ``constant_strain``, ``magnus_points``,
-    ``scale_rotations_array``, ``epsilons``, ``num_cells_array``.
+    ``link_constant_strain``, ``link_reference_z1``, ``link_reference_z2``,
+    ``segment_lengths``, ``segment_starts``, ``integration_points``,
+    ``basis_type_index``, ``basis_active_params``, ``basis_order_params``,
+    ``magnus_points``, ``scale_rotations_array``, ``epsilons``, ``num_cells_array``.
 
     State, computed operator, workspace and output arrays carry the world axis,
     either explicitly or flattened as documented by the struct. Values may differ by
@@ -769,6 +769,7 @@ class GVSJacobianSamplesData:
         link_local_to_global: Padded local-to-active link-coordinate map.
         link_global_to_local: Active-to-local link-coordinate map.
         link_basis_rows: Spatial row occupied by every local basis column.
+        link_constant_strain: INT32 flags for constant strain, one per segment.
         link_reference_z1: Reference strain at first Magnus nodes.
         link_reference_z2: Reference strain at second Magnus nodes.
         segment_lengths: Physical link lengths.
@@ -777,7 +778,6 @@ class GVSJacobianSamplesData:
         basis_type_index: Basis-family index for every segment.
         basis_active_params: Per-row basis activation parameters.
         basis_order_params: Per-row basis-order parameters.
-        constant_strain: INT32 flags for constant strain, one per segment.
         magnus_points: Two normalized Gauss points within a partial cell.
         scale_rotations_array: One-entry rotational-basis scaling flag.
         epsilons: Exponential and tangent thresholds.
@@ -793,6 +793,7 @@ class GVSJacobianSamplesData:
     link_local_to_global: wp.array2d[wp.int32]
     link_global_to_local: wp.array2d[wp.int32]
     link_basis_rows: wp.array2d[wp.int32]
+    link_constant_strain: wp.array[wp.int32]
     link_reference_z1: wp.array2d[wp.float64]
     link_reference_z2: wp.array2d[wp.float64]
     segment_lengths: wp.array[wp.float64]
@@ -801,7 +802,6 @@ class GVSJacobianSamplesData:
     basis_type_index: wp.array[wp.int32]
     basis_active_params: wp.array2d[wp.float64]
     basis_order_params: wp.array2d[wp.float64]
-    constant_strain: wp.array[wp.int32]
     magnus_points: wp.array[wp.float64]
     scale_rotations_array: wp.array[wp.int32]
     epsilons: wp.array[wp.float64]
@@ -819,10 +819,11 @@ def homogeneous_gvs_jacobian_samples_kernel(data: GVSJacobianSamplesData):
     E = worlds, N = samples, D = coordinates.
 
     Shared across worlds: ``link_local_to_global``, ``link_global_to_local``,
-    ``link_basis_rows``, ``link_reference_z1``, ``link_reference_z2``,
-    ``segment_lengths``, ``segment_starts``, ``integration_points``,
-    ``basis_type_index``, ``basis_active_params``, ``basis_order_params``, ``constant_strain``,
-    ``magnus_points``, ``scale_rotations_array``, ``epsilons``, ``num_cells_array``.
+    ``link_basis_rows``, ``link_constant_strain``, ``link_reference_z1``,
+    ``link_reference_z2``, ``segment_lengths``, ``segment_starts``,
+    ``integration_points``, ``basis_type_index``, ``basis_active_params``,
+    ``basis_order_params``, ``magnus_points``, ``scale_rotations_array``,
+    ``epsilons``, ``num_cells_array``.
 
     State, computed operator, workspace and output arrays carry the world axis,
     either explicitly or flattened as documented by the struct. Values may differ by
@@ -885,10 +886,11 @@ def homogeneous_gvs_samples_kernel(data: RodSamplesData):
     E = worlds, N = samples, D = coordinates.
 
     Shared across worlds: ``link_local_to_global``, ``link_global_to_local``,
-    ``link_basis_rows``, ``link_reference_z1``, ``link_reference_z2``,
-    ``segment_lengths``, ``segment_starts``, ``integration_points``,
-    ``basis_type_index``, ``basis_active_params``, ``basis_order_params``, ``constant_strain``,
-    ``magnus_points``, ``scale_rotations_array``, ``epsilons``, ``num_cells_array``.
+    ``link_basis_rows``, ``link_constant_strain``, ``link_reference_z1``,
+    ``link_reference_z2``, ``segment_lengths``, ``segment_starts``,
+    ``integration_points``, ``basis_type_index``, ``basis_active_params``,
+    ``basis_order_params``, ``magnus_points``, ``scale_rotations_array``,
+    ``epsilons``, ``num_cells_array``.
 
     State, computed operator, workspace and output arrays carry the world axis,
     either explicitly or flattened as documented by the struct. Values may differ by
@@ -954,7 +956,7 @@ def launch_homogeneous_gvs_forward_kinematics(
     scale_rotations: wp.array[wp.int32],
     epsilons: wp.array[wp.float64],
     num_cells: wp.array[wp.int32],
-    constant_strain: wp.array[wp.int32],
+    link_constant_strain: wp.array[wp.int32],
     node_pose: wp.array2d[wp.float64],
     poses: wp.array4d[wp.float64],
 ):
@@ -967,7 +969,8 @@ def launch_homogeneous_gvs_forward_kinematics(
     ``link_basis_rows``, ``link_reference_z1``, ``link_reference_z2``,
     ``segment_lengths``, ``segment_starts``, ``integration_points``,
     ``basis_type_index``, ``basis_active_params``, ``basis_order_params``,
-    ``magnus_points``, ``scale_rotations``, ``epsilons``, ``num_cells``, ``constant_strain``.
+    ``magnus_points``, ``scale_rotations``, ``epsilons``, ``num_cells``,
+    ``link_constant_strain``.
 
     State, computed operator, workspace and output arrays carry the world axis,
     either explicitly or flattened as documented in Args. Their values may differ by
@@ -996,7 +999,7 @@ def launch_homogeneous_gvs_forward_kinematics(
         scale_rotations: One-entry flag for rotational basis scaling.
         epsilons: Exponential and tangent thresholds.
         num_cells: One-entry array containing the padded cell count.
-        constant_strain: INT32 flags for constant strain, one per segment.
+        link_constant_strain: INT32 flags for constant strain, one per segment.
         node_pose: Caller-owned flattened node-pose workspace.
         poses: Caller-owned SE(3) pose output.
 
@@ -1021,6 +1024,7 @@ def launch_homogeneous_gvs_forward_kinematics(
     data.s = s
     data.link_local_to_global = link_local_to_global
     data.link_basis_rows = link_basis_rows
+    data.link_constant_strain = link_constant_strain
     data.link_reference_z1 = link_reference_z1
     data.link_reference_z2 = link_reference_z2
     data.segment_lengths = segment_lengths
@@ -1029,7 +1033,6 @@ def launch_homogeneous_gvs_forward_kinematics(
     data.basis_type_index = basis_type_index
     data.basis_active_params = basis_active_params
     data.basis_order_params = basis_order_params
-    data.constant_strain = constant_strain
     data.magnus_points = magnus_points
     data.scale_rotations_array = scale_rotations
     data.epsilons = epsilons
@@ -1124,7 +1127,7 @@ def launch_homogeneous_gvs_inertial_jacobians(
     scale_rotations: wp.array[wp.int32],
     epsilons: wp.array[wp.float64],
     num_cells: wp.array[wp.int32],
-    constant_strain: wp.array[wp.int32],
+    link_constant_strain: wp.array[wp.int32],
     block_dim: int,
     node_pose: wp.array2d[wp.float64],
     node_jacobian: wp.array2d[wp.float64],
@@ -1140,7 +1143,7 @@ def launch_homogeneous_gvs_inertial_jacobians(
     ``link_reference_z2``, ``segment_lengths``, ``segment_starts``,
     ``integration_points``, ``basis_type_index``, ``basis_active_params``,
     ``basis_order_params``, ``magnus_points``, ``scale_rotations``, ``epsilons``,
-    ``num_cells``, ``constant_strain``, ``block_dim``.
+    ``num_cells``, ``link_constant_strain``, ``block_dim``.
 
     State, computed operator, workspace and output arrays carry the world axis,
     either explicitly or flattened as documented in Args. Their values may differ by
@@ -1172,7 +1175,7 @@ def launch_homogeneous_gvs_inertial_jacobians(
         scale_rotations: One-entry flag for rotational basis scaling.
         epsilons: Exponential and tangent thresholds.
         num_cells: One-entry array containing the padded cell count.
-        constant_strain: INT32 flags for constant strain, one per segment.
+        link_constant_strain: INT32 flags for constant strain, one per segment.
         block_dim: CUDA threads in each cooperative environment block.
         node_pose: Caller-owned flattened node-pose workspace.
         node_jacobian: Caller-owned flattened body-Jacobian workspace.
@@ -1201,6 +1204,7 @@ def launch_homogeneous_gvs_inertial_jacobians(
     data.link_local_to_global = link_local_to_global
     data.link_global_to_local = link_global_to_local
     data.link_basis_rows = link_basis_rows
+    data.link_constant_strain = link_constant_strain
     data.link_reference_z1 = link_reference_z1
     data.link_reference_z2 = link_reference_z2
     data.segment_lengths = segment_lengths
@@ -1209,7 +1213,6 @@ def launch_homogeneous_gvs_inertial_jacobians(
     data.basis_type_index = basis_type_index
     data.basis_active_params = basis_active_params
     data.basis_order_params = basis_order_params
-    data.constant_strain = constant_strain
     data.magnus_points = magnus_points
     data.scale_rotations_array = scale_rotations
     data.epsilons = epsilons
@@ -1248,7 +1251,7 @@ def launch_homogeneous_gvs_kinematics(
     scale_rotations: wp.array[wp.int32],
     epsilons: wp.array[wp.float64],
     num_cells: wp.array[wp.int32],
-    constant_strain: wp.array[wp.int32],
+    link_constant_strain: wp.array[wp.int32],
     block_dim: int,
     node_pose: wp.array2d[wp.float64],
     node_jacobian: wp.array2d[wp.float64],
@@ -1265,7 +1268,7 @@ def launch_homogeneous_gvs_kinematics(
     ``link_reference_z2``, ``segment_lengths``, ``segment_starts``,
     ``integration_points``, ``basis_type_index``, ``basis_active_params``,
     ``basis_order_params``, ``magnus_points``, ``scale_rotations``, ``epsilons``,
-    ``num_cells``, ``constant_strain``, ``block_dim``.
+    ``num_cells``, ``link_constant_strain``, ``block_dim``.
 
     State, computed operator, workspace and output arrays carry the world axis,
     either explicitly or flattened as documented in Args. Their values may differ by
@@ -1297,7 +1300,7 @@ def launch_homogeneous_gvs_kinematics(
         scale_rotations: One-entry flag for rotational basis scaling.
         epsilons: Exponential and tangent thresholds.
         num_cells: One-entry array containing the padded cell count.
-        constant_strain: INT32 flags for constant strain, one per segment.
+        link_constant_strain: INT32 flags for constant strain, one per segment.
         block_dim: CUDA threads in each cooperative environment block.
         node_pose: Caller-owned flattened node-pose workspace.
         node_jacobian: Caller-owned flattened body-Jacobian workspace.
@@ -1327,6 +1330,7 @@ def launch_homogeneous_gvs_kinematics(
     data.link_local_to_global = link_local_to_global
     data.link_global_to_local = link_global_to_local
     data.link_basis_rows = link_basis_rows
+    data.link_constant_strain = link_constant_strain
     data.link_reference_z1 = link_reference_z1
     data.link_reference_z2 = link_reference_z2
     data.segment_lengths = segment_lengths
@@ -1335,7 +1339,6 @@ def launch_homogeneous_gvs_kinematics(
     data.basis_type_index = basis_type_index
     data.basis_active_params = basis_active_params
     data.basis_order_params = basis_order_params
-    data.constant_strain = constant_strain
     data.magnus_points = magnus_points
     data.scale_rotations_array = scale_rotations
     data.epsilons = epsilons
@@ -1480,7 +1483,7 @@ def launch_parameterized_gvs_kinematics(
     scale_rotations: wp.array[wp.int32],
     epsilons: wp.array[wp.float64],
     num_cells: wp.array[wp.int32],
-    constant_strain: wp.array[wp.int32],
+    link_constant_strain: wp.array[wp.int32],
     block_dim: int,
     angular_scaling: int,
     kinds: wp.array2d[wp.int32],
@@ -1517,7 +1520,7 @@ def launch_parameterized_gvs_kinematics(
         scale_rotations: Whether rotational coordinates are normalized by link length.
         epsilons: Numerical tolerances for stable native norm and Lie-group evaluations.
         num_cells: Padded number of cells per segment.
-        constant_strain: INT32 flags for constant strain, one per segment.
+        link_constant_strain: INT32 flags for constant strain, one per segment.
         block_dim: CUDA threads per launch block.
         angular_scaling: Whether angular strain rows use inverse-link-length scaling.
         kinds: Native strain term tags: padding, fixed basis, sigmoid, or Gaussian
@@ -1559,6 +1562,7 @@ def launch_parameterized_gvs_kinematics(
     data.link_local_to_global = link_local_to_global
     data.link_global_to_local = link_global_to_local
     data.link_basis_rows = link_basis_rows
+    data.link_constant_strain = link_constant_strain
     data.link_reference_z1 = link_reference_z1
     data.link_reference_z2 = link_reference_z2
     data.segment_lengths = segment_lengths
@@ -1567,7 +1571,6 @@ def launch_parameterized_gvs_kinematics(
     data.basis_type_index = basis_type_index
     data.basis_active_params = basis_active_params
     data.basis_order_params = basis_order_params
-    data.constant_strain = constant_strain
     data.magnus_points = magnus_points
     data.scale_rotations_array = scale_rotations
     data.epsilons = epsilons
