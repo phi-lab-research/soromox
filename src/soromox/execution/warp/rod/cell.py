@@ -456,7 +456,7 @@ class RodCellTermsData:
         num_cells: One-entry array containing cells per segment.
         segment_lengths: Physical segment lengths.
         cell_widths: Normalized integration-cell widths.
-        constant_strain: INT32 flags for constant strain, one per segment.
+        link_constant_strain: INT32 flags for constant strain, one per segment.
         basis_rows: Spatial row occupied by each sparse basis column.
         basis_z1: Sparse basis values at the first Magnus node.
         basis_z2: Sparse basis values at the second Magnus node.
@@ -476,7 +476,7 @@ class RodCellTermsData:
     segment_lengths: wp.array[wp.float64]
     cell_widths: wp.array[wp.float64]
 
-    constant_strain: wp.array[wp.int32]
+    link_constant_strain: wp.array[wp.int32]
     basis_rows: wp.array2d[wp.int32]
     basis_z1: wp.array2d[wp.float64]
     basis_z2: wp.array2d[wp.float64]
@@ -563,7 +563,7 @@ def _prepare_affine_cell(data: RodCellTermsData, item: int):
         data.reference_z2,
         data.segment_lengths,
         data.cell_widths,
-        data.constant_strain[segment],
+        data.link_constant_strain[segment],
         cell,
         segment,
         coordinate,

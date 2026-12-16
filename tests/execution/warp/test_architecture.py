@@ -150,6 +150,7 @@ def test_public_gvs_launch_functions_have_documented_warp_contracts() -> None:
         launch_homogeneous_gvs_threadlike_actuation_matrix,
         launch_homogeneous_joint_terms,
         launch_homogeneous_persistent_chain,
+        launch_parameterized_gvs_kinematics,
     )
 
     launchers = (
@@ -213,6 +214,15 @@ def test_public_gvs_launch_functions_have_documented_warp_contracts() -> None:
             "q_internal",
             "v_internal",
         )
+    for launcher in (
+        launch_homogeneous_cell_terms,
+        launch_homogeneous_gvs_forward_kinematics,
+        launch_homogeneous_gvs_inertial_jacobians,
+        launch_homogeneous_gvs_kinematics,
+        launch_parameterized_gvs_kinematics,
+    ):
+        parameters = tuple(inspect.signature(launcher).parameters)
+        assert parameters[parameters.index("num_cells") + 1] == "link_constant_strain"
     assert tuple(inspect.signature(launch_homogeneous_cell_terms).parameters)[:2] == (
         "q_link",
         "v_link",

@@ -45,7 +45,7 @@ def test_packed_cells() -> None:
         "segment_lengths",
         "cell_widths",
         "num_cells",
-        "constant_strain",
+        "link_constant_strain",
         "adjoint",
         "tangent_local",
         "link_velocity",

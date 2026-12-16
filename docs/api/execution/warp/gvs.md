@@ -26,9 +26,9 @@ joint coordinates and link strain coefficients, or their rates.
 `soromox.execution.warp.rod.cell` takes the padded arrays `q_link` and
 `v_link` gathered for each link.
 
-For fixed bases, `link_constant_strain` marks links where every active strain
-component has order zero. Sampling launchers use this name directly. Cell
-launchers take the same array as `constant_strain`.
+Cell integration and dense sampling share `link_constant_strain`, one INT32
+flag per link. For fixed bases, the flag is set when every active strain
+component has order zero.
 
 Kernels named `homogeneous_*` take one `*Data` struct for a batch with a common
 coordinate layout. Arrays with a world axis can vary by rod. The remaining

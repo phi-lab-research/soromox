@@ -22,13 +22,18 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
+- Warp skips the second Magnus node on GVS links with constant strain.
+  In the [PR #302 benchmark](https://github.com/phi-lab-research/soromox/pull/302),
+  replaying the forward and backward passes for 64 GVS rods with two order-zero
+  segments took 12.8% less time on CPU and 14.7% less on CUDA than at `07b2d308`.
+
 ### Deprecated
 
 ### Breaking changes
 
 - For [direct GVS launches](../api/execution/warp/gvs.md#batch-layouts-and-naming),
-  replace the single `order_zero` flag with one flag per link. Pass the array
-  as `constant_strain` for cell integration and `link_constant_strain` for dense sampling.
+  replace `order_zero` with `link_constant_strain` (one flag per link) and
+  pass the same array to dense sampling.
 - Under `soromox.execution`, import `RodCellTermsData`, `RodSamplesData`
   and `RodStrainData` from `warp.rod.cell`, `warp.rod.samples` and
   `warp.rod.strain` respectively.

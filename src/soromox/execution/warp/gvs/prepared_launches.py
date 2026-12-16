@@ -152,7 +152,7 @@ class _LocalTerms:
                 "segment_lengths": self.geometry[2],
                 "cell_widths": self.widths,
                 "num_cells": self.count,
-                "constant_strain": self.link_constant_strain,
+                "link_constant_strain": self.link_constant_strain,
             }
             self.cell_args = (*self.cell_inputs.values(), *cell.values())
         else:

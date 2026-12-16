@@ -818,7 +818,7 @@ class RecordedDynamics:
             ("reference_z2", "link_reference_z2"),
             ("segment_lengths", "segment_lengths"),
             ("cell_widths", "cell_widths"),
-            ("constant_strain", "link_constant_strain"),
+            ("link_constant_strain", "link_constant_strain"),
         ]:
             setattr(cell, field, a[name])
         cell.num_cells = self.cell_count
