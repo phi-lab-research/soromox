@@ -14,11 +14,37 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
-- [WarpEvaluator](../api/execution/warp/index.md#differentiate-an-evaluation)
+### Changed
+
+### Performance
+
+### Deprecated
+
+### Breaking changes
+
+### Fixed
+
+### Documentation
+
+### Contributors
+
+## [0.8.1] - 2026-12-16
+
+SoRoMoX extends Warp autodiff to PlanarPCS and PCS and fixes synergistic
+control for robots with a floating base. If you call Warp kernels or recording
+classes directly, see the migration steps under **Breaking changes**.
+See the [full changes since v0.8.0](https://github.com/phi-lab-research/soromox/compare/v0.8.0...v0.8.1).
+
+### Added
+
+- [WarpEvaluator](https://phi-lab-research.github.io/soromox/api/execution/warp/#differentiate-an-evaluation)
   now records PlanarPCS and PCS dynamics, poses and inertial Jacobians on
   a single Warp tape for gradients with respect to configuration and velocity.
 
 ### Changed
+
+- The package metadata now credits all 13 software authors and lists the
+  development status as Beta ([PR #294](https://github.com/phi-lab-research/soromox/pull/294)).
 
 ### Performance
 
@@ -27,11 +53,9 @@ Describe the delta from the last release, not intermediate development changes.
   replaying the forward and backward passes for 64 GVS rods with two order-zero
   segments took 12.8% less time on CPU and 14.7% less on CUDA than at `07b2d308`.
 
-### Deprecated
-
 ### Breaking changes
 
-- For [direct GVS launches](../api/execution/warp/gvs.md#batch-layouts-and-naming),
+- For [direct GVS launches](https://phi-lab-research.github.io/soromox/api/execution/warp/gvs/#batch-layouts-and-naming),
   replace `order_zero` with `link_constant_strain` (one flag per link) and
   pass the same array to dense sampling.
 - Under `soromox.execution`, import `RodCellTermsData`, `RodSamplesData`
@@ -48,11 +72,9 @@ Describe the delta from the last release, not intermediate development changes.
 ### Fixed
 
 - Fixed a configuration size error in `SynergisticController` for robots with a
-  floating base.
-
-### Documentation
-
-### Contributors
+  floating base. The controller evaluates the internal dynamics at the current
+  base pose and neglects base motion
+  ([PR #295](https://github.com/phi-lab-research/soromox/pull/295)).
 
 ## [0.8.0] - 2026-12-14
 
