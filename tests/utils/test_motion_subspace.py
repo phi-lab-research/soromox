@@ -405,10 +405,12 @@ def _matrix_series_reference(h, basis, reference, q, velocity, acceleration, wre
     k = adjoint(omega)
     rate_k = adjoint(omega_rate)
     direction_k = np.stack([adjoint(column) for column in z.T])
-    term = np.eye(6)
-    rate = np.zeros((6, 6))
-    partial = np.zeros_like(direction_k)
-    mixed = np.zeros_like(direction_k)
+    # Preserve imaginary perturbations for independent complex step checks.
+    dtype = np.result_type(k, rate_k, float)
+    term = np.eye(6, dtype=dtype)
+    rate = np.zeros_like(term)
+    partial = np.zeros_like(direction_k, dtype=dtype)
+    mixed = np.zeros_like(partial)
     tangent, tangent_rate = term.copy(), rate.copy()
     tangent_partial, tangent_mixed = partial.copy(), mixed.copy()
     # J_l = sum(ad_omega**degree / (degree + 1)!). Differentiate each
@@ -425,7 +427,7 @@ def _matrix_series_reference(h, basis, reference, q, velocity, acceleration, wre
         tangent_rate += rate
         tangent_partial += partial
         tangent_mixed += mixed
-    hat = np.zeros((4, 4))
+    hat = np.zeros((4, 4), dtype=dtype)
     hat[:3, :3] = skew(omega[:3])
     hat[:3, 3] = omega[3:]
     return (
