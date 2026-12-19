@@ -523,6 +523,18 @@ def left_jacobian(xi: Array, eps: float | Array) -> Array:
     return jnp.block([[diagonal, jnp.zeros_like(diagonal)], [lower, diagonal]])
 
 
+def _left_jacobian_powers(xi: Array, xid: Array) -> tuple[list[Array], list[Array]]:
+    """Keep float32 accuracy when CUDA batches the 6 by 6 matrix products.
+
+    Reduced precision products (TF32) lose significant digits even for
+    the first power, which multiplies the adjoint by the identity.
+    """
+    with jax.default_matmul_precision("highest"):
+        return _matrix_polynomials.powers_and_directional_derivatives(
+            small_adjoint(xi), small_adjoint(xid), _REDUCED_POLYNOMIAL_DEGREE
+        )
+
+
 def left_jacobian_directional_derivative(
     xi: Array, xid: Array, eps: float | Array
 ) -> Array:
@@ -552,11 +564,7 @@ def left_jacobian_directional_derivative(
     xid = jnp.asarray(xid).reshape(-1)
     angle_sq = jnp.dot(xi[:3], xi[:3])
     angle_sq_dot = 2.0 * jnp.dot(xi[:3], xid[:3])
-    powers, power_directions = _matrix_polynomials.powers_and_directional_derivatives(
-        small_adjoint(xi),
-        small_adjoint(xid),
-        _REDUCED_POLYNOMIAL_DEGREE,
-    )
+    powers, power_directions = _left_jacobian_powers(xi, xid)
     coefficients, derivatives = _left_jacobian_coefficients_and_x_derivatives(
         angle_sq, eps
     )
@@ -595,11 +603,7 @@ def left_jacobian_and_directional_derivative(
     xid = jnp.asarray(xid).reshape(-1)
     angle_sq = jnp.dot(xi[:3], xi[:3])
     angle_sq_dot = 2.0 * jnp.dot(xi[:3], xid[:3])
-    powers, power_directions = _matrix_polynomials.powers_and_directional_derivatives(
-        small_adjoint(xi),
-        small_adjoint(xid),
-        _REDUCED_POLYNOMIAL_DEGREE,
-    )
+    powers, power_directions = _left_jacobian_powers(xi, xid)
     coefficients, derivatives = _left_jacobian_coefficients_and_x_derivatives(
         angle_sq, eps
     )

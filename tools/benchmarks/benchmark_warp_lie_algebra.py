@@ -3,6 +3,8 @@
 Run this file against each source tree with the same device and batch size.
 The angular components are Gaussian with the reported standard deviation.
 Each sample times three launches followed by device synchronization.
+With --backward, time only the adjoint launches with fixed output seeds.
+Gradients accumulate in the input buffers between launches.
 """
 
 import argparse
@@ -58,6 +60,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--batch-size", type=int, default=32768)
+    parser.add_argument("--backward", action="store_true", help="Time the reverse pass")
     args = parser.parse_args()
     wp.init()
     for op, typ, dim in [(_planar, wp.vec3d, 3), (_spatial, Vec6d, 6)]:
@@ -70,6 +73,20 @@ def main():
                 for values in (x, rng.normal(size=x.shape))
             ]
             out = wp.empty(args.batch_size, dtype=typ, device=args.device)
+            options = {}
+            if args.backward:
+                wp.launch(
+                    op,
+                    dim=args.batch_size,
+                    inputs=inputs,
+                    outputs=[out],
+                    device=args.device,
+                )
+                options = {
+                    "adjoint": True,
+                    "adj_inputs": [wp.zeros_like(a) for a in inputs],
+                    "adj_outputs": [wp.ones_like(out)],
+                }
             times = []
             for _ in range(38):
                 start = time.perf_counter()
@@ -80,11 +97,13 @@ def main():
                         inputs=inputs,
                         outputs=[out],
                         device=args.device,
+                        **options,
                     )
                 wp.synchronize_device(args.device)
                 times.append((time.perf_counter() - start) * 1e6 / 3)
-            if not np.isfinite(out.numpy()).all():
-                raise ValueError("Motion kernel produced nonfinite values")
+            for result in [out, *options.get("adj_inputs", [])]:
+                if not np.isfinite(result.numpy()).all():
+                    raise ValueError("Motion kernel produced nonfinite values")
             q1, median, q3 = np.percentile(times[5:], [25, 50, 75])
             print(
                 f"{dim}D sigma={magnitude} median={median:.2f} us IQR=[{q1:.2f}, {q3:.2f}]"
