@@ -7,14 +7,26 @@ __all__ = [
     "motion_subspace_wrench_jacobian",
 ]
 
+from types import ModuleType
+
 import jax.numpy as jnp
 from jax import Array
 
 from . import se2, se3
 
 
-def _operators(omega: Array):
-    """Select the Lie group at trace time from the twist dimension."""
+def _operators_for_twist(omega: Array) -> ModuleType:
+    """Select planar or spatial motion operations from the twist dimension.
+
+    Args:
+        omega: Integrated twist of shape (3,) or (6,).
+
+    Returns:
+        The module implementing planar or spatial motion derivatives.
+
+    Raises:
+        ValueError: If the twist has neither three nor six components.
+    """
     if omega.shape[0] == 3:
         return se2
     if omega.shape[0] == 6:
@@ -55,16 +67,16 @@ def motion_subspace_with_derivatives(
         tangent_eps: Optional separate threshold for the tangent-map series.
             Defaults to ``eps`` and uses the Jacobian series limits.
         basis_dot: Contraction ``D(basis)[v]``, shape ``(m, n)``.
-            Omit for a constant basis; otherwise supply this contraction.
+            Omit for a constant basis.
         basis_acceleration: Contraction ``D(basis)[a]``, shape ``(m, n)``.
-            Omit for a constant basis; otherwise supply this contraction.
+            Omit for a constant basis.
         basis_curvature: Contraction ``D²(basis)[v, v]``, shape ``(m, n)``.
-            Required for general twists; zero for affine or quadratic twists.
+            This vanishes for affine and quadratic twists.
             Together with ``basis_acceleration`` this is the second time
             derivative of the basis. No dense third derivative is needed.
         q_directions: Optional configuration directions, shape ``(n, k)``.
-            Contracts the last two outputs; for a constant basis this happens
-            inside the derivative kernel without forming full Jacobians.
+            For a constant basis the last two outputs are evaluated directly
+            along these directions.
 
     Returns:
         Tuple ``(g, S, Sd, deta_dq, detad_dq)``. ``g = exp(omega)`` has shape
@@ -73,8 +85,11 @@ def motion_subspace_with_derivatives(
         ``deta_dq`` and ``detad_dq`` are the configuration Jacobians
         of the local velocity and acceleration, each with shape ``(m, n)``,
         or their products with ``q_directions``, each with shape ``(m, k)``.
+
+    Raises:
+        ValueError: If the twist has neither three nor six components.
     """
-    ops = _operators(omega)
+    ops = _operators_for_twist(omega)
     tangent_eps = eps if tangent_eps is None else tangent_eps
     if basis_dot is None and basis_acceleration is None and basis_curvature is None:
         g, S, Sd, deta_dq, dS_a_dq, dSd_v_dq = ops.integrated_twist_derivative_blocks(
@@ -82,8 +97,8 @@ def motion_subspace_with_derivatives(
             basis,
             basis @ v,
             basis @ a,
-            tangent_eps,
-            q_directions,
+            basis if q_directions is None else basis @ q_directions,
+            eps=tangent_eps,
             pose_eps=eps,
         )
         detad_dq = dS_a_dq + dSd_v_dq
@@ -101,7 +116,8 @@ def motion_subspace_with_derivatives(
             eye,
             omega_dot,
             omega_ddot,
-            tangent_eps,
+            eye,
+            eps=tangent_eps,
             pose_eps=eps,
         )
     )
@@ -143,7 +159,7 @@ def motion_subspace_wrench_jacobian(
         omega: Integrated twist, shape ``(m,)``, including any interval scaling.
         basis: Coordinate Jacobian ``d(omega)/dq``, shape ``(m, n)``.
         wrench: Proximal spatial wrench ``[moment, force]``, shape ``(m,)``.
-        eps: Minimum small-angle threshold for the Jacobian coefficients.
+        eps: Requested Jacobian series cutoff in radians, bounded to [2, 3].
         hessian_factors: Optional tuple ``(c, B1, B2)`` for an increment whose
             quadratic term is ``c * [xi1(q), xi2(q)]``, where the bracket is
             the Lie bracket. The twist fields ``xi1`` and ``xi2`` are
@@ -162,7 +178,11 @@ def motion_subspace_wrench_jacobian(
     Returns:
         Configuration Jacobian of projected effort, shape ``(n, n)``, or its
         product with ``q_directions``, shape ``(n, k)``. Rows index generalized
-        effort; columns index configuration coordinates or directions.
+        effort. Columns index configuration coordinates or directions.
+
+    Raises:
+        ValueError: If the twist dimension is unsupported, the direction inputs
+            overlap, or the basis derivative inputs are incompatible.
     """
     if twist_directions is not None and q_directions is not None:
         raise ValueError("Supply coordinate directions or twist directions, not both.")
@@ -170,9 +190,11 @@ def motion_subspace_wrench_jacobian(
         raise ValueError("Quadratic factors require coordinate directions.")
     if basis_wrench_directions is not None and hessian_factors is not None:
         raise ValueError("Supply general basis actions or quadratic factors, not both.")
-    ops = _operators(omega)
+    ops = _operators_for_twist(omega)
+    if twist_directions is None:
+        twist_directions = basis if q_directions is None else basis @ q_directions
     wrench_jacobian = ops.integrated_wrench_projection_jacobian(
-        omega, basis, wrench, eps, q_directions, twist_directions=twist_directions
+        omega, basis, wrench, twist_directions, eps=eps
     )
     if basis_wrench_directions is not None:
         return wrench_jacobian + basis_wrench_directions

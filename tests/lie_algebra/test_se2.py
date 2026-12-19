@@ -283,39 +283,6 @@ def test_small_adjoint_se2_matches_closed_form():
     assert_allclose(result, expected, rtol=RTOL, atol=ATOL)
 
 
-def test_left_jacobian_se2_matches_exponential_series():
-    xi = jnp.array([0.4, -0.7, 0.3])
-    ad_xi = se2.small_adjoint(xi)
-    expected = jnp.eye(3)
-    power = expected
-    factorial = 1.0
-    for order in range(1, 24):
-        power = power @ ad_xi
-        factorial *= order + 1
-        expected = expected + power / factorial
-
-    actual = se2.left_jacobian(xi, EPS)
-
-    assert_allclose(actual, expected, rtol=RTOL, atol=ATOL)
-
-
-def test_left_jacobian_se2_directional_derivative_matches_autodiff():
-    xi = jnp.array([0.4, -0.7, 0.3])
-    xid = jnp.array([-0.2, 0.1, 0.5])
-    expected = jax.jvp(lambda value: se2.left_jacobian(value, EPS), (xi,), (xid,))[1]
-
-    jacobian, actual = se2.left_jacobian_and_directional_derivative(xi, xid, EPS)
-
-    assert_allclose(jacobian, se2.left_jacobian(xi, EPS), rtol=RTOL, atol=ATOL)
-    assert_allclose(actual, expected, rtol=RTOL, atol=ATOL)
-    assert_allclose(
-        actual,
-        se2.left_jacobian_directional_derivative(xi, xid, EPS),
-        rtol=RTOL,
-        atol=ATOL,
-    )
-
-
 def test_coadjoint_se2_matches_closed_form():
     vec = jnp.array([0.5, 2.0, -1.0])
     v1, v2 = vec[1], vec[2]
@@ -342,6 +309,18 @@ def test_coadjoint_action_se2_matches_matrix_product():
     assert_allclose(result, se2.coadjoint(xi) @ dual, rtol=RTOL, atol=ATOL)
     assert_allclose(se2.coadjoint(xi), -se2.small_adjoint(xi).T, atol=ATOL)
     assert_allclose(xi @ result, 0.0, atol=ATOL)
+
+
+def test_coadjoint_bar_se2_matches_twist_jacobian() -> None:
+    """Verify the planar wrench map against the derivative of the coadjoint action.
+
+    Returns:
+        None. Checks the twist Jacobian for a fixed wrench.
+    """
+    xi = jnp.array([0.3, -0.5, 0.7])
+    wrench = jnp.array([-0.2, 0.4, -0.6])
+    expected = jax.jacfwd(lambda x: se2.coadjoint_action(x, wrench))(xi)
+    assert_allclose(se2.coadjoint_bar(wrench), expected, rtol=RTOL, atol=ATOL)
 
 
 @pytest.mark.parametrize("xi", [(0.0, 0.7, -0.4), (0.6, 0.0, 0.0), (-0.3, 0.5, 0.8)])

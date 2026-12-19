@@ -1,22 +1,214 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
-from scipy.linalg import expm
 
 from soromox.systems._inertia_derivatives import local_operators_pushforward
-from soromox.utils.lie_algebra import se3
+from soromox.utils.lie_algebra import se2, se3
 from soromox.utils.motion_subspace import (
     motion_subspace_with_derivatives,
     motion_subspace_wrench_jacobian,
 )
+from soromox.utils.motion_subspace import se2 as planar
+from soromox.utils.motion_subspace import se3 as spatial
+from tests.lie_algebra.references import (
+    matrix_series_reference,
+    motion_derivative_cases,
+)
 
 jax.config.update("jax_enable_x64", True)
+
+
+@pytest.mark.parametrize("dim,ops", [(3, planar), (6, spatial)])
+def test_motion_derivative_pullback(dim: int, ops: ModuleType) -> None:
+    """Check differentiation through the motion and wrench derivatives.
+
+    Args:
+        dim: Number of twist components.
+        ops: Planar or spatial motion subspace operations.
+
+    Returns:
+        None. Compares the derivatives and their pullbacks with a matrix series.
+    """
+    data, perturbation, seed, expected, expected_slope = motion_derivative_cases(dim)
+
+    def evaluate(row: jax.Array) -> jax.Array:
+        """Evaluate the four directional derivatives for one sample.
+
+        Args:
+            row: Five vectors holding the twist, rates, wrench and direction.
+
+        Returns:
+            The four directional derivatives stacked by row.
+        """
+        omega, v, a, w, d = row
+        basis = jnp.eye(dim, dtype=row.dtype)
+        *_, velocity, acceleration, bias = ops.integrated_twist_derivative_blocks(
+            omega, basis, v, a, d[:, None], eps=0.0
+        )
+        projection = ops.integrated_wrench_projection_jacobian(
+            omega, basis, w, d[:, None], eps=0.0
+        )
+        return jnp.stack((velocity, acceleration, bias, projection))[:, :, 0]
+
+    def pullback(row: jax.Array, cotangent: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """Differentiate the motion and wrench derivatives in reverse mode.
+
+        Args:
+            row: Inputs for one sample.
+            cotangent: Seed array matching the four directional derivatives.
+
+        Returns:
+            Directional derivatives and the corresponding input cotangents.
+        """
+        result, backward = jax.vjp(evaluate, row)
+        return result, backward(cotangent)[0]
+
+    with jax.enable_x64(True):
+        actual, gradient = jax.jit(jax.vmap(pullback))(
+            jnp.asarray(data), jnp.asarray(seed)
+        )
+    assert_allclose(actual, expected, atol=2e-12, rtol=2e-12)
+    slope = (np.asarray(gradient) * perturbation).sum(axis=(1, 2))
+    assert_allclose(slope, expected_slope, atol=3e-12, rtol=3e-12)
+
+
+@pytest.mark.parametrize("theta", [0.0, -0.0763, 1.999, 2.001])
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_planar_motion_subspace(theta: float, dtype: type) -> None:
+    """Compare non-square bases and directional contractions with autodiff.
+
+    Args:
+        theta: Signed reference rotation in radians.
+        dtype: Floating point type for the JAX calculation.
+
+    Returns:
+        None. Compares the analytical outputs with JAX differentiation.
+    """
+    with jax.enable_x64(True):
+        B = jnp.array([[1.0, 0.3], [0.2, -0.1], [-0.6, 0.7]], dtype=dtype)
+        q = jnp.zeros(2, dtype=dtype)
+        v = jnp.array([0.5, -0.1], dtype=dtype)
+        a = jnp.array([-0.2, 0.6], dtype=dtype)
+        wrench = jnp.array([1.0, 0.3, -0.5], dtype=dtype)
+        omega = jnp.array([theta, 0.7, -0.2], dtype=dtype)
+        seeds = jnp.stack([a, v, -a], axis=1)
+
+        def subspace(position: jax.Array) -> jax.Array:
+            """Evaluate the motion subspace for an affine twist.
+
+            Args:
+                position: Generalized coordinates of shape (2,).
+
+            Returns:
+                The planar Jacobian applied to the constant basis.
+            """
+            return se2.left_jacobian(omega + B @ position, 0.0) @ B
+
+        def rate(position: jax.Array) -> jax.Array:
+            """Differentiate the subspace along the prescribed velocity.
+
+            Args:
+                position: Generalized coordinates of shape (2,).
+
+            Returns:
+                Time derivative of the motion subspace.
+            """
+            return jax.jvp(subspace, (position,), (v,))[1]
+
+        g, s, sd, dv, da = motion_subspace_with_derivatives(
+            omega, B, v, a, eps=0.0, q_directions=seeds
+        )
+        projection = motion_subspace_wrench_jacobian(
+            omega, B, wrench, eps=0.0, twist_directions=B @ seeds
+        )
+        expected = (
+            se2.exp(omega, 0.0),
+            subspace(q),
+            rate(q),
+            jax.jacfwd(lambda x: subspace(x) @ v)(q) @ seeds,
+            jax.jacfwd(lambda x: subspace(x) @ a + rate(x) @ v)(q) @ seeds,
+            jax.jacfwd(lambda x: subspace(x).T @ wrench)(q) @ seeds,
+        )
+        tol = 3e-6 if dtype == jnp.float32 else 1e-12
+        for actual, ref in zip((g, s, sd, dv, da, projection), expected, strict=True):
+            assert actual.dtype == dtype
+            assert_allclose(actual, ref, rtol=tol, atol=tol)
+
+
+def test_planar_changing_basis() -> None:
+    """Exercise the mixed derivative and bracket contribution to effort.
+
+    Returns:
+        None. Checks acceleration and wrench derivatives for a varying basis.
+    """
+    with jax.enable_x64(True):
+        b1 = jnp.array([[1.0, -0.3], [0.8, 0.1], [-0.5, 0.7]])
+        b2 = jnp.array([[-0.2, 0.1], [0.4, -0.3], [0.9, 0.7]])
+        q = jnp.array([0.3, -0.5])
+        v = jnp.array([0.15, -0.4])
+        a = jnp.array([0.06, 0.3])
+        w = jnp.array([0.55, -0.2, 0.8])
+
+        def twist(x: jax.Array) -> jax.Array:
+            """Evaluate a quadratic planar twist.
+
+            Args:
+                x: Generalized coordinates of shape (2,).
+
+            Returns:
+                Integrated twist including the Lie bracket term.
+            """
+            return b1 @ x + 0.3 * se2.small_adjoint(b1 @ x) @ (b2 @ x)
+
+        basis = jax.jacfwd(twist)
+
+        def subspace(x: jax.Array) -> jax.Array:
+            """Evaluate the subspace for the quadratic twist.
+
+            Args:
+                x: Generalized coordinates of shape (2,).
+
+            Returns:
+                The planar Jacobian applied to the varying basis.
+            """
+            return se2.left_jacobian(twist(x), 0.0) @ basis(x)
+
+        def acceleration(x: jax.Array) -> jax.Array:
+            """Evaluate local acceleration along the prescribed motion.
+
+            Args:
+                x: Generalized coordinates of shape (2,).
+
+            Returns:
+                The sum of direct and convective acceleration.
+            """
+            return subspace(x) @ a + jax.jvp(subspace, (x,), (v,))[1] @ v
+
+        result = motion_subspace_with_derivatives(
+            twist(q),
+            basis(q),
+            v,
+            a,
+            eps=0.0,
+            basis_dot=jax.jvp(basis, (q,), (v,))[1],
+            basis_acceleration=jax.jvp(basis, (q,), (a,))[1],
+        )
+        projection = motion_subspace_wrench_jacobian(
+            twist(q), basis(q), w, eps=0.0, hessian_factors=(0.3, b1, b2)
+        )
+        assert_allclose(result[-1], jax.jacfwd(acceleration)(q), atol=1e-12, rtol=1e-12)
+        assert_allclose(
+            projection,
+            jax.jacfwd(lambda x: subspace(x).T @ w)(q),
+            atol=1e-12,
+            rtol=1e-12,
+        )
 
 
 def test_constant_basis_fast_path_matches_zero_basis_rates():
@@ -388,62 +580,17 @@ def test_motion_subspace_derivatives_preserve_precision_near_series_cutoffs(
             assert_allclose(value, reference_value, rtol=rtol, atol=atol)
 
 
-def _matrix_series_reference(h, basis, reference, q, velocity, acceleration, wrench):
-    """Differentiate an unreduced matrix series without scalar SE(3) coefficients."""
-
-    def skew(value):
-        x, y, z = value
-        return np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
-
-    def adjoint(value):
-        zero = np.zeros((3, 3))
-        return np.block([[skew(value[:3]), zero], [skew(value[3:]), skew(value[:3])]])
-
-    z = h * basis
-    omega = h * (basis @ q + reference)
-    omega_rate = z @ velocity
-    k = adjoint(omega)
-    rate_k = adjoint(omega_rate)
-    direction_k = np.stack([adjoint(column) for column in z.T])
-    # Preserve imaginary perturbations for independent complex step checks.
-    dtype = np.result_type(k, rate_k, float)
-    term = np.eye(6, dtype=dtype)
-    rate = np.zeros_like(term)
-    partial = np.zeros_like(direction_k, dtype=dtype)
-    mixed = np.zeros_like(partial)
-    tangent, tangent_rate = term.copy(), rate.copy()
-    tangent_partial, tangent_mixed = partial.copy(), mixed.copy()
-    # J_l = sum(ad_omega**degree / (degree + 1)!). Differentiate each
-    # matrix product directly, independently of the reduced polynomial.
-    for degree in range(1, 81):
-        denominator = degree + 1
-        term, rate, partial, mixed = (
-            term @ k / denominator,
-            (rate @ k + term @ rate_k) / denominator,
-            (partial @ k + term @ direction_k) / denominator,
-            (mixed @ k + partial @ rate_k + rate @ direction_k) / denominator,
-        )
-        tangent += term
-        tangent_rate += rate
-        tangent_partial += partial
-        tangent_mixed += mixed
-    hat = np.zeros((4, 4), dtype=dtype)
-    hat[:3, :3] = skew(omega[:3])
-    hat[:3, 3] = omega[3:]
-    return (
-        expm(hat),
-        tangent @ z,
-        tangent_rate @ z,
-        np.einsum("nij,j->in", tangent_partial, omega_rate),
-        np.einsum("nij,j->in", tangent_partial, z @ acceleration),
-        np.einsum("nij,j->in", tangent_mixed, omega_rate),
-        np.einsum("nij,jm,i->mn", tangent_partial, z, wrench),
-    )
-
-
 @pytest.mark.parametrize("num_dofs, h", [(2, 0.07), (5, 0.7), (6, 1.3)])
 def test_motion_subspace_derivatives_match_independent_matrix_series(num_dofs, h):
-    """Validate dense bases, nonzero reference curvature, and large rotations."""
+    """Validate dense bases, nonzero reference curvature, and large rotations.
+
+    Args:
+        num_dofs: Number of generalized coordinates.
+        h: Integration length.
+
+    Returns:
+        None. Compares motion and projected wrench derivatives with the matrix series.
+    """
     rng = np.random.default_rng(85133 + num_dofs)
     basis = rng.normal(size=(6, num_dofs)) * 0.6
     samples, expected = [], []
@@ -458,7 +605,7 @@ def test_motion_subspace_derivatives_match_independent_matrix_series(num_dofs, h
         reference[:3] = axis * angle / h - (basis @ q)[:3]
         samples.append((q, reference, velocity, acceleration, wrench))
         expected.append(
-            _matrix_series_reference(
+            matrix_series_reference(
                 h, basis, reference, q, velocity, acceleration, wrench
             )
         )

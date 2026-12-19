@@ -7,27 +7,31 @@ from soromox.utils.lie_algebra import se3 as algebra
 
 
 def integrated_twist_derivative_blocks(
-    omega, basis, omega_dot, omega_ddot, eps, q_directions=None, *, pose_eps=None
+    omega: Array,
+    basis: Array,
+    omega_dot: Array,
+    omega_ddot: Array,
+    twist_directions: Array,
+    *,
+    eps: float | Array,
+    pose_eps: float | Array | None = None,
 ) -> tuple[Array, ...]:
-    """Evaluate tangent-map derivative blocks with a fixed coordinate map.
+    """Evaluate spatial motion derivatives with the basis and twist rates fixed.
 
     Args:
-        omega: Integrated twist, shape ``(6,)``.
-        basis: Fixed coordinate map, shape ``(6, n)``.
-        omega_dot: Integrated-twist velocity, shape ``(6,)``.
-        omega_ddot: Integrated-twist acceleration, shape ``(6,)``.
-        eps: Minimum threshold for dtype-aware tangent-map coefficient series.
-        q_directions: Optional coordinate directions, shape ``(n, k)``.
-        pose_eps: Optional exponential threshold; defaults to ``eps``.
+        omega: Integrated spatial twist of shape (6,).
+        basis: Fixed coordinate basis of shape (6, n).
+        omega_dot: Integrated twist velocity of shape (6,).
+        omega_ddot: Integrated twist acceleration of shape (6,).
+        twist_directions: Integrated twist directions of shape (6, k). Use the basis for
+            all coordinate directions.
+        eps: Requested Taylor cutoff in radians, bounded to [2, 3].
+        pose_eps: Optional cutoff for the exponential map. Defaults to ``eps``.
 
     Returns:
-        Tuple ``(g, S, Sd, velocity_q, acceleration_q, convective_q)``.
-        The pose has shape ``(4, 4)`` and ``S, Sd`` have shape ``(6, n)``.
-        The last three blocks differentiate ``T @ omega_dot``,
-        ``T @ omega_ddot``, and ``Td @ omega_dot`` through ``omega`` while
-        holding the twist rates fixed. Their shapes are ``(6, n)`` or
-        ``(6, k)`` when contracted with ``q_directions``. The caller adds
-        changing-basis contributions for the integrated twist.
+        The pose of shape (4, 4), the subspace and its rate of shape (6, n), then the
+        directional derivatives of velocity, acceleration without bias and convective
+        acceleration, each of shape (6, k).
     """
 
     # Coefficient derivatives are with respect to x = ||omega[:3]||**2.
@@ -38,55 +42,41 @@ def integrated_twist_derivative_blocks(
         algebra._left_jacobian_coefficients_with_x_derivatives(angle_sq, eps)
     )
 
-    ad_omega = algebra.small_adjoint(omega)
-    ad_omega_p2 = ad_omega @ ad_omega
-    ad_omega_p3 = ad_omega_p2 @ ad_omega
-    ad_omega_p4 = ad_omega_p3 @ ad_omega
-    ad_omega_p = jnp.stack((ad_omega, ad_omega_p2, ad_omega_p3, ad_omega_p4))
-
-    ad_omega_dot = algebra.small_adjoint(omega_dot)
-    ad_omega_p2d = ad_omega_dot @ ad_omega + ad_omega @ ad_omega_dot
-    ad_omega_p3d = ad_omega_p2d @ ad_omega + ad_omega_p2 @ ad_omega_dot
-    ad_omega_p4d = ad_omega_p3d @ ad_omega + ad_omega_p3 @ ad_omega_dot
-    ad_omega_pd = jnp.stack((ad_omega_dot, ad_omega_p2d, ad_omega_p3d, ad_omega_p4d))
-
-    identity = jnp.eye(6, dtype=omega.dtype)
+    powers, power_rates = algebra._left_jacobian_powers(omega, omega_dot)
+    ad_omega, ad_omega_dot = powers[1], power_rates[1]
     g = algebra.exp(omega, eps=eps if pose_eps is None else pose_eps)
-    T = identity + sum(coefficients[r] * ad_omega_p[r] for r in range(4))
-    Td = sum(
-        coefficient_x_derivatives[r] * angle_sq_rate * ad_omega_p[r]
-        + coefficients[r] * ad_omega_pd[r]
-        for r in range(4)
+    T = algebra._left_jacobian_from_powers(powers, coefficients)
+    Td = algebra._left_jacobian_directional_derivative_from_powers(
+        powers, power_rates, coefficients, coefficient_x_derivatives, angle_sq_rate
     )
     S = T @ basis
     Sd = Td @ basis
-    Z_derivative = basis if q_directions is None else basis @ q_directions
-    angle_sq_directions = 2.0 * (omega[:3] @ Z_derivative[:3])
-    angle_sq_rate_directions = 2.0 * (omega_dot[:3] @ Z_derivative[:3])
+    angle_sq_directions = 2.0 * (omega[:3] @ twist_directions[:3])
+    angle_sq_rate_directions = 2.0 * (omega_dot[:3] @ twist_directions[:3])
 
     # Differentiate A**r @ w recursively: D(A @ z) = -ad(z) @ Z + A @ Dz.
     # The mixed block also propagates the time derivative of this recurrence.
     velocity_power, acceleration_power = omega_dot, omega_ddot
     rate_power = jnp.zeros_like(omega_dot)
-    velocity_q = jnp.zeros_like(Z_derivative)
-    acceleration_q = jnp.zeros_like(Z_derivative)
-    rate_q = jnp.zeros_like(Z_derivative)
-    deta = jnp.zeros_like(Z_derivative)
-    dacceleration = jnp.zeros_like(Z_derivative)
-    dconvective = jnp.zeros_like(Z_derivative)
+    velocity_q = jnp.zeros_like(twist_directions)
+    acceleration_q = jnp.zeros_like(twist_directions)
+    rate_q = jnp.zeros_like(twist_directions)
+    deta = jnp.zeros_like(twist_directions)
+    dacceleration = jnp.zeros_like(twist_directions)
+    dconvective = jnp.zeros_like(twist_directions)
     for r in range(4):
         rate_q = (
             ad_omega_dot @ velocity_q
-            - algebra.small_adjoint(rate_power) @ Z_derivative
+            - algebra.small_adjoint(rate_power) @ twist_directions
             + ad_omega @ rate_q
         )
         rate_power = ad_omega_dot @ velocity_power + ad_omega @ rate_power
         velocity_q = (
-            -algebra.small_adjoint(velocity_power) @ Z_derivative
+            -algebra.small_adjoint(velocity_power) @ twist_directions
             + ad_omega @ velocity_q
         )
         acceleration_q = (
-            -algebra.small_adjoint(acceleration_power) @ Z_derivative
+            -algebra.small_adjoint(acceleration_power) @ twist_directions
             + ad_omega @ acceleration_q
         )
         velocity_power = ad_omega @ velocity_power
@@ -117,27 +107,27 @@ def integrated_twist_derivative_blocks(
 
 
 def integrated_wrench_projection_jacobian(
-    omega, basis, wrench, eps, q_directions=None, *, twist_directions=None
+    omega: Array,
+    basis: Array,
+    wrench: Array,
+    twist_directions: Array,
+    *,
+    eps: float | Array,
 ) -> Array:
-    """Contract the tangent-map derivative with a fixed basis and wrench.
+    """Differentiate the projected spatial wrench with the basis held fixed.
 
     Args:
-        twist_directions: Precontracted integrated-twist directions, shape ``(6, k)``.
-        omega: Integrated twist, shape ``(6,)``.
-        basis: Fixed coordinate map, shape ``(6, n)``.
-        wrench: Proximal spatial wrench, shape ``(6,)``.
-        eps: Minimum threshold for dtype-aware tangent-map coefficient series.
-        q_directions: Optional coordinate directions, shape ``(n, k)``.
+        omega: Integrated spatial twist of shape (6,).
+        basis: Fixed coordinate basis of shape (6, n).
+        wrench: Fixed spatial wrench of shape (6,) in moment then force order.
+        twist_directions: Integrated twist directions of shape (6, k). Use the basis for
+            all coordinate directions.
+        eps: Requested Taylor cutoff in radians, bounded to [2, 3].
 
     Returns:
-        Derivative of ``(J_l(omega) @ basis).T @ wrench`` through ``omega``,
-        shape ``(n, n)`` or ``(n, k)`` when directions are supplied.
+        Directional derivatives of the projected wrench, shape (n, k).
+        Each column differentiates ``(J_l(omega) @ basis).T @ wrench``.
     """
-    direction_twists = (
-        (basis if q_directions is None else basis @ q_directions)
-        if twist_directions is None
-        else twist_directions
-    )
     angle_sq = jnp.dot(omega[:3], omega[:3])
     coefficients, coefficient_x_derivatives = (
         algebra._left_jacobian_coefficients_and_x_derivatives(angle_sq, eps)
@@ -158,4 +148,4 @@ def integrated_wrench_projection_jacobian(
         derivative = (
             derivative + c * power_derivative + cx * jnp.outer(power, angle_gradient)
         )
-    return basis.T @ derivative @ direction_twists
+    return basis.T @ derivative @ twist_directions

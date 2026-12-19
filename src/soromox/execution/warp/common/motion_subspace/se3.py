@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import warp as wp
 
-from soromox.execution.warp.common.jacobian_coefficients import (
+from soromox.execution.warp.common.lie_algebra.jacobian_coefficients import (
     spatial_left_jacobian_coefficients,
     spatial_left_jacobian_derivatives,
     spatial_left_jacobian_second_derivatives,

@@ -7,35 +7,59 @@ Use explicit 3 by 3 matrices for each supplied direction.
 
 import warp as wp
 
-from soromox.execution.warp.common.jacobian_coefficients import (
-    planar_coefficients,
-    planar_second_derivatives,
-    planar_slopes,
+from soromox.execution.warp.common.lie_algebra.jacobian_coefficients import (
+    planar_left_jacobian_coefficients,
+    planar_left_jacobian_derivatives,
+    planar_left_jacobian_second_derivatives,
 )
 
 wp.set_module_options({"enable_backward": False})
 
 
 @wp.func
-def _ad(x: wp.vec3d) -> wp.mat33d:
-    """Planar adjoint of an angular-first twist."""
+def _small_adjoint(xi: wp.vec3d) -> wp.mat33d:
+    """Construct the planar Lie bracket matrix.
+
+    Args:
+        xi: Integrated twist in angular, x and y order.
+
+    Returns:
+        Matrix mapping a second twist to its bracket with ``xi``.
+    """
     A = wp.mat33d()
-    A[1, 0] = x[2]
-    A[1, 2] = -x[0]
-    A[2, 0] = -x[1]
-    A[2, 1] = x[0]
+    A[1, 0] = xi[2]
+    A[1, 2] = -xi[0]
+    A[2, 0] = -xi[1]
+    A[2, 1] = xi[0]
     return A
 
 
 @wp.func
-def _directional_derivative(
-    A: wp.mat33d, D: wp.mat33d, dx: wp.float64, values: wp.vec3d, slopes: wp.vec2d
+def _left_jacobian_directional_derivative(
+    adjoint: wp.mat33d,
+    adjoint_sq: wp.mat33d,
+    adjoint_direction: wp.mat33d,
+    angle_sq_direction: wp.float64,
+    values: wp.vec3d,
+    derivatives: wp.vec2d,
 ) -> wp.mat33d:
-    """Differentiate J for the changes D in A and dx in the squared angle."""
+    """Differentiate the planar left Jacobian along one twist direction.
+
+    Args:
+        adjoint: Planar Lie bracket matrix.
+        adjoint_sq: Square of the bracket matrix.
+        adjoint_direction: Bracket matrix of the twist direction.
+        angle_sq_direction: Directional derivative of the squared angle.
+        values: The sinc, cosc and tanc factors.
+        derivatives: First derivatives of cosc and tanc in the squared angle.
+
+    Returns:
+        A 3 by 3 directional derivative matrix.
+    """
     return (
-        dx * (slopes[0] * A + slopes[1] * (A * A))
-        + values[1] * D
-        + values[2] * (A * D + D * A)
+        angle_sq_direction * (derivatives[0] * adjoint + derivatives[1] * adjoint_sq)
+        + values[1] * adjoint_direction
+        + values[2] * (adjoint * adjoint_direction + adjoint_direction * adjoint)
     )
 
 
@@ -43,27 +67,35 @@ def _directional_derivative(
 def integrated_twist_directional_derivatives(
     omega: wp.vec3d, omega_dot: wp.vec3d, omega_ddot: wp.vec3d, direction: wp.vec3d
 ) -> tuple[wp.vec3d, wp.vec3d, wp.vec3d]:
-    """Differentiate J @ omega_dot, J @ omega_ddot and J_dot @ omega_dot.
+    """Differentiate the planar motion terms while holding twist rates fixed.
 
-    The input direction changes only the integrated twist omega. Its
-    velocity and acceleration are held fixed, as in the spatial operation.
+    Args:
+        omega: Integrated planar twist in angular, x and y order.
+        omega_dot: Integrated twist velocity.
+        omega_ddot: Integrated twist acceleration.
+        direction: Change in the integrated twist.
+
+    Returns:
+        Directional derivatives of velocity, acceleration without bias and convective
+        acceleration, in that order.
     """
     z = omega[0]
     cutoff = wp.float64(0.0)
-    values = planar_coefficients(z, cutoff)
-    slopes = planar_slopes(z, values)
-    second = planar_second_derivatives(z, cutoff, values, slopes)
-    A = _ad(omega)
-    B = _ad(omega_dot)
-    D = _ad(direction)
+    values = planar_left_jacobian_coefficients(z, cutoff)
+    slopes = planar_left_jacobian_derivatives(z, values)
+    second = planar_left_jacobian_second_derivatives(z, values, slopes, cutoff)
+    A = _small_adjoint(omega)
+    A2 = A * A
+    B = _small_adjoint(omega_dot)
+    D = _small_adjoint(direction)
     dx = wp.float64(2.0) * z * direction[0]
     x_dot = wp.float64(2.0) * z * omega_dot[0]
     dx_dot = wp.float64(2.0) * direction[0] * omega_dot[0]
-    dT = _directional_derivative(A, D, dx, values, slopes)
+    dT = _left_jacobian_directional_derivative(A, A2, D, dx, values, slopes)
     mixed = second * (x_dot * dx) + slopes * dx_dot
     dTd = (
         mixed[0] * A
-        + mixed[1] * (A * A)
+        + mixed[1] * A2
         + x_dot * (slopes[0] * D + slopes[1] * (D * A + A * D))
         + dx * (slopes[0] * B + slopes[1] * (B * A + A * B))
         + values[2] * (D * B + B * D)
@@ -75,10 +107,22 @@ def integrated_twist_directional_derivatives(
 def wrench_projection_directional_derivative(
     omega: wp.vec3d, wrench: wp.vec3d, direction: wp.vec3d
 ) -> wp.vec3d:
-    """Differentiate J.T @ wrench with the planar wrench held fixed."""
+    """Differentiate J.T @ wrench with the planar wrench held fixed.
+
+    Args:
+        omega: Integrated planar twist in angular, x and y order.
+        wrench: Fixed wrench in moment, x force and y force order.
+        direction: Change in the integrated twist.
+
+    Returns:
+        Directional derivative of the transposed tangent action on the wrench.
+    """
     z = omega[0]
-    values = planar_coefficients(z, wp.float64(0.0))
-    slopes = planar_slopes(z, values)
+    values = planar_left_jacobian_coefficients(z, wp.float64(0.0))
+    slopes = planar_left_jacobian_derivatives(z, values)
     dx = wp.float64(2.0) * z * direction[0]
-    dT = _directional_derivative(_ad(omega), _ad(direction), dx, values, slopes)
+    A = _small_adjoint(omega)
+    dT = _left_jacobian_directional_derivative(
+        A, A * A, _small_adjoint(direction), dx, values, slopes
+    )
     return wp.transpose(dT) * wrench
