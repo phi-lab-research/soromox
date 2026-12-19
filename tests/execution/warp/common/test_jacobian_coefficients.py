@@ -11,8 +11,8 @@ wp = pytest.importorskip("warp")
 from soromox.execution.warp.common import (
     jacobian_coefficients as coefficients,
 )
-from soromox.execution.warp.common import se3
-from tests.lie_algebra.test_jacobian_series import ANGLES, reference
+from soromox.execution.warp.common import se2, se3
+from tests.lie_algebra.test_jacobian_series import ANGLES, reference, tangent_reference
 
 DEVICE = "cuda:0" if os.environ.get("SOROMOX_TEST_CUDA") == "1" else "cpu"
 
@@ -73,25 +73,48 @@ def _actions(data: wp.array2d[se3.Vec6d], out: wp.array2d[se3.Vec6d]):
     out[i, 1] = se3._left_total_derivative_action(xi, rate, v, dv, c, dc * dx)
 
 
-def test_reduced_actions_match_matrix_series():
-    """Check arbitrary velocities and directions against the full adjoint series."""
-    from tests.utils.test_motion_subspace import _matrix_series_reference
-
-    rng = np.random.default_rng(307)
-    data = rng.normal(size=(len(ANGLES), 4, 6))
-    axes = data[:, 0, :3]
-    axes *= (np.array(ANGLES) / np.linalg.norm(axes, axis=1))[:, None]
-    out = wp.empty((len(data), 2), dtype=se3.Vec6d, device=DEVICE)
-    wp.launch(
-        _actions,
-        dim=len(data),
-        inputs=[wp.array(data, dtype=se3.Vec6d, device=DEVICE), out],
-        device=DEVICE,
+@wp.kernel
+def _planar_actions(data: wp.array2d[wp.vec3d], out: wp.array2d[wp.vec3d]):
+    i = wp.tid()
+    _, _, velocity, bias = se2._constant_strain_operators(
+        data[i, 0], data[i, 1], wp.float64(1.0), wp.float64(0.0), wp.float64(0.0)
     )
-    expected = []
-    for xi, rate, v, dv in data:
-        _, T, Td, *_ = _matrix_series_reference(
-            1.0, np.eye(6), xi, np.zeros(6), rate, dv, v
-        )
-        expected.append((T @ v, Td @ v + T @ dv))
-    np.testing.assert_allclose(out.numpy(), expected, rtol=1e-12, atol=1e-12)
+    out[i, 0] = velocity
+    out[i, 1] = bias
+
+
+@pytest.mark.parametrize(
+    "n,kernel,vector", [(3, _planar_actions, wp.vec3d), (6, _actions, se3.Vec6d)]
+)
+def test_actions_and_adjoint_match_matrix_series(n, kernel, vector):
+    """Check both outputs and reverse mode with independent complex perturbations."""
+    rng = np.random.default_rng(307)
+    data = rng.normal(size=(len(ANGLES), 2 if n == 3 else 4, n))
+    axes = data[:, 0, : n // 2]
+    axes *= (np.array(ANGLES) / np.linalg.norm(axes, axis=1))[:, None]
+    direction = rng.normal(size=data.shape)
+    seed = rng.normal(size=(len(ANGLES), 2, n))
+    inputs = wp.array(data, dtype=vector, device=DEVICE, requires_grad=True)
+    out = wp.empty((len(data), 2), dtype=vector, device=DEVICE, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(kernel, dim=len(data), inputs=[inputs], outputs=[out], device=DEVICE)
+    tape.backward(grads={out: wp.array(seed, dtype=vector, device=DEVICE)})
+
+    def evaluate(row):
+        if n == 3:
+            # Transport gives J_l(-xi). Its time derivative acts on the same rate.
+            xi, rate = row
+            T, Td = tangent_reference(-xi, -rate)
+            return T @ rate, Td @ rate
+        xi, rate, v, dv = row
+        T, Td = tangent_reference(xi, rate)
+        return T @ v, Td @ v + T @ dv
+
+    ref = np.stack([evaluate(row) for row in data + 1e-20j * direction])
+    np.testing.assert_allclose(out.numpy(), ref.real, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(
+        (inputs.grad.numpy() * direction).sum(axis=(1, 2)),
+        (ref.imag * seed).sum(axis=(1, 2)) / 1e-20,
+        rtol=2e-12,
+        atol=2e-12,
+    )

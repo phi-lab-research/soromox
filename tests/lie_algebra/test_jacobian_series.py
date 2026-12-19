@@ -117,3 +117,47 @@ def test_spatial_blocks_match_adjoint_powers(dtype):
         actual, expected = jax.jit(jax.vmap(check))(jnp.asarray(twists, dtype=dtype))
         tol = 2e-6 if dtype == jnp.float32 else 5e-14
         np.testing.assert_allclose(actual, expected, atol=tol, rtol=tol)
+
+
+def tangent_reference(xi, rate):
+    """Extract planar or spatial tangent and rate from the unreduced matrix series."""
+    from tests.utils.test_motion_subspace import _matrix_series_reference
+
+    embed = np.eye(6)[:, [2, 3, 4]] if len(xi) == 3 else np.eye(6)
+    zero = np.zeros(6)
+    _, tangent, derivative, *_ = _matrix_series_reference(
+        1.0, np.eye(6), embed @ xi, zero, embed @ rate, zero, zero
+    )
+    return embed.T @ tangent @ embed, embed.T @ derivative @ embed
+
+
+@pytest.mark.parametrize("group,n", [(se2, 3), (se3, 6)])
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_left_jacobian_reverse_and_mixed_autodiff(group, n, dtype):
+    """Check reverse mode and Hessian products against a complex step in the series."""
+    rng = np.random.default_rng(307)
+    twists = rng.normal(size=(len(ANGLES), n))
+    axes = twists[:, : n // 2]
+    axes *= (np.asarray(ANGLES) / np.linalg.norm(axes, axis=1))[:, None]
+    rates, directions = rng.normal(size=(2, *twists.shape))
+    weights = rng.normal(size=(n, n))
+
+    def check(xi, rate, direction):
+        def loss(x):
+            return jnp.sum(group.left_jacobian(x, 0.0) * jnp.asarray(weights, dtype))
+
+        gradient, product = jax.jvp(jax.grad(loss), (xi,), (rate,))
+        return gradient @ direction, product @ direction
+
+    with jax.enable_x64(True):
+        inputs = [jnp.asarray(x, dtype) for x in (twists, rates, directions)]
+        actual = jax.jit(jax.vmap(check))(*inputs)
+        expected = []
+        for xi, rate, direction in zip(*map(np.asarray, inputs), strict=True):
+            perturbed = xi.astype(float) + 1e-20j * direction.astype(float)
+            terms = tangent_reference(perturbed, rate.astype(float))
+            expected.append([np.sum(weights * term.imag) / 1e-20 for term in terms])
+        tol = 1e-5 if dtype == jnp.float32 else 1e-12
+        np.testing.assert_allclose(
+            np.stack(actual, axis=1), expected, atol=tol, rtol=tol
+        )
