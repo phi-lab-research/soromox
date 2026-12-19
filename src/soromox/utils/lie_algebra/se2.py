@@ -5,6 +5,7 @@ __all__ = [
     "small_adjoint",
     "coadjoint",
     "coadjoint_action",
+    "coadjoint_bar",
     "adjoint",
     "adjoint_inverse",
     "left_jacobian",
@@ -420,6 +421,17 @@ def coadjoint(xi: Array) -> Array:
         ],
         axis=1,
     )
+
+
+def coadjoint_bar(dual: Array) -> Array:
+    """Return the twist Jacobian of the coadjoint action on a planar wrench.
+
+    For angular-first twists, ``coadjoint_bar(dual) @ xi`` equals
+    ``coadjoint_action(xi, dual)``.
+    """
+    _, fx, fy = jnp.asarray(dual).reshape(3)
+    zero = jnp.zeros_like(fx)
+    return jnp.array([[zero, fy, -fx], [-fy, zero, zero], [fx, zero, zero]])
 
 
 def coadjoint_action(xi: Array, dual: Array) -> Array:

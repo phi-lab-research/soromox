@@ -177,3 +177,52 @@ def spatial_left_jacobian_derivatives(angle_sq: wp.float64) -> wp.vec4d:
         d3 = common / (wp.float64(4.0) * theta6)
         d4 = alternate / (wp.float64(4.0) * theta7)
     return wp.vec4d(angle_sq * d3, angle_sq * d4, d3, d4)
+
+
+_ddcosc, _ddtanc = map(horner, series.FORWARD_D2[1:])
+_ddc3, _ddc4 = (horner(row[:11]) for row in series.SPATIAL_D2[2:])
+
+
+@wp.func
+def planar_second_derivatives(
+    z: wp.float64, cutoff: wp.float64, values: wp.vec3d, slopes: wp.vec2d
+) -> wp.vec2d:
+    """Evaluate cosc'' and tanc'' in x = z² from their first derivatives."""
+    x = z * z
+    if wp.abs(z) <= _planar_cutoff(cutoff):
+        return wp.vec2d(_ddcosc(x), _ddtanc(x))
+    dsinc = wp.float64(0.5) * (values[2] - values[1])
+    return wp.vec2d(
+        dsinc - wp.float64(4.0) * slopes[0], slopes[0] - wp.float64(5.0) * slopes[1]
+    ) / (wp.float64(2.0) * x)
+
+
+@wp.func
+def spatial_left_jacobian_second_derivatives(
+    angle_sq: wp.float64, slopes: wp.vec4d
+) -> wp.vec4d:
+    """Evaluate d²c/dx² using dc/dx at the same squared rotation angle x.
+
+    Only c3 and c4 require independent series. The remaining two follow
+    from differentiating c1' = x c3' and c2' = x c4'.
+    """
+    d3 = slopes[2]
+    d4 = slopes[3]
+    e3 = wp.float64(0.0)
+    e4 = wp.float64(0.0)
+    if angle_sq <= _SERIES_SQ:
+        e3 = _ddc3(angle_sq)
+        e4 = _ddc4(angle_sq)
+    else:
+        # The theta derivative of the numerator of c4' is the numerator of c3'.
+        theta = wp.sqrt(angle_sq)
+        theta3 = theta * angle_sq
+        numerator_rate = (angle_sq - wp.float64(3.0)) * wp.sin(theta) + wp.float64(
+            3.0
+        ) * theta * wp.cos(theta)
+        e3 = (
+            numerator_rate / (wp.float64(8.0) * theta3 * theta3 * theta)
+            - wp.float64(3.0) * d3 / angle_sq
+        )
+        e4 = (d3 - wp.float64(7.0) * d4) / (wp.float64(2.0) * angle_sq)
+    return wp.vec4d(d3 + angle_sq * e3, d4 + angle_sq * e4, e3, e4)
