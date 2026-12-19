@@ -310,10 +310,8 @@ def left_jacobian(xi: Array, eps: float | Array) -> Array:
     Args:
         xi: Accumulated planar twist with shape ``(3,)`` or ``(3, 1)`` in
             ``[theta, v_x, v_y]`` order.
-        eps: Minimum dimensionless small-angle threshold for the stable
-            coefficient series. The implementation also applies a
-            dtype-aware threshold so first and higher derivatives remain
-            finite near zero.
+        eps: Requested Taylor cutoff in radians, bounded to [2, 3] for
+            the Jacobian coefficient series.
 
     Returns:
         Left Jacobian with shape ``(3, 3)``.
@@ -342,8 +340,8 @@ def left_jacobian_directional_derivative(
         xid: Direction with the same shape and coordinate order as ``xi``.
             It is interpreted as a directional derivative, not necessarily a
             physical time derivative.
-        eps: Minimum dimensionless small-angle threshold for the stable
-            coefficient series.
+        eps: Requested Taylor cutoff in radians, bounded to [2, 3] for
+            the Jacobian coefficient series.
 
     Returns:
         Directional derivative with shape ``(3, 3)``.
@@ -374,8 +372,8 @@ def left_jacobian_and_directional_derivative(
         xi: Accumulated planar twist with shape ``(3,)`` or ``(3, 1)`` in
             ``[theta, v_x, v_y]`` order.
         xid: Direction with the same shape and coordinate order as ``xi``.
-        eps: Minimum dimensionless small-angle threshold for the stable
-            coefficient series.
+        eps: Requested Taylor cutoff in radians, bounded to [2, 3] for
+            the Jacobian coefficient series.
 
     Returns:
         Tuple ``(J, Jd)`` whose arrays both have shape ``(3, 3)``.

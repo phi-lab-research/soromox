@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import warp as wp
 
+from soromox.execution.warp.common.jacobian_coefficients import forward_series
 from soromox.execution.warp.common.so3 import _rotation_entry
 
 
@@ -47,137 +48,13 @@ def _ad_action(left: Vec6d, right: Vec6d) -> Vec6d:
 
 
 @wp.func
-def _left_coefficients(angle_sq: wp.float64) -> wp.vec4d:
-    """Evaluate stable coefficients for the SE(3) left tangent polynomial.
-
-    Args:
-        angle_sq: Squared norm of the rotational exponential coordinate.
-
-    Returns:
-        Four coefficients multiplying the first through fourth powers of the
-        spatial adjoint operator.
-    """
-    c1 = wp.float64(0.0)
-    c2 = wp.float64(0.0)
-    c3 = wp.float64(0.0)
-    c4 = wp.float64(0.0)
-    if angle_sq <= wp.float64(0.00580466633864119):
-        x = angle_sq
-        c1 = wp.float64(0.5) + x * x * (
-            -wp.float64(1.0 / 720.0)
-            + x * (wp.float64(1.0 / 20160.0) - x * wp.float64(1.0 / 1209600.0))
-        )
-        c2 = wp.float64(1.0 / 6.0) + x * x * (
-            -wp.float64(1.0 / 5040.0)
-            + x * (wp.float64(1.0 / 181440.0) - x * wp.float64(1.0 / 13305600.0))
-        )
-        c3 = wp.float64(1.0 / 24.0) + x * (
-            -wp.float64(1.0 / 360.0)
-            + x
-            * (
-                wp.float64(1.0 / 13440.0)
-                + x * (-wp.float64(1.0 / 907200.0) + x * wp.float64(1.0 / 95800320.0))
-            )
-        )
-        c4 = wp.float64(1.0 / 120.0) + x * (
-            -wp.float64(1.0 / 2520.0)
-            + x
-            * (
-                wp.float64(1.0 / 120960.0)
-                + x
-                * (-wp.float64(1.0 / 9979200.0) + x * wp.float64(1.0 / 1245404160.0))
-            )
-        )
-    else:
-        theta = wp.sqrt(angle_sq)
-        sine = wp.sin(theta)
-        cosine = wp.cos(theta)
-        theta2 = theta * theta
-        theta3 = theta2 * theta
-        theta4 = theta2 * theta2
-        theta5 = theta4 * theta
-        c1 = (wp.float64(4.0) - wp.float64(4.0) * cosine - theta * sine) / (
-            wp.float64(2.0) * theta2
-        )
-        c2 = (wp.float64(4.0) * theta - wp.float64(5.0) * sine + theta * cosine) / (
-            wp.float64(2.0) * theta3
-        )
-        c3 = (wp.float64(2.0) - wp.float64(2.0) * cosine - theta * sine) / (
-            wp.float64(2.0) * theta4
-        )
-        c4 = (wp.float64(2.0) * theta - wp.float64(3.0) * sine + theta * cosine) / (
-            wp.float64(2.0) * theta5
-        )
-    return wp.vec4d(c1, c2, c3, c4)
-
-
-@wp.func
-def _left_coefficient_x_derivatives(angle_sq: wp.float64) -> wp.vec4d:
-    """Differentiate left-tangent coefficients with respect to angle squared.
-
-    Args:
-        angle_sq: Squared norm of the rotational exponential coordinate.
-
-    Returns:
-        Derivatives of the four left-tangent coefficients.
-    """
-    d1 = wp.float64(0.0)
-    d2 = wp.float64(0.0)
-    d3 = wp.float64(0.0)
-    d4 = wp.float64(0.0)
-    if angle_sq <= wp.float64(0.00580466633864119):
-        x = angle_sq
-        d1 = x * (
-            -wp.float64(1.0 / 360.0)
-            + x * (wp.float64(1.0 / 6720.0) - x * wp.float64(1.0 / 302400.0))
-        )
-        d2 = x * (
-            -wp.float64(1.0 / 2520.0)
-            + x * (wp.float64(1.0 / 60480.0) - x * wp.float64(1.0 / 3326400.0))
-        )
-        d3 = -wp.float64(1.0 / 360.0) + x * (
-            wp.float64(1.0 / 6720.0)
-            + x * (-wp.float64(1.0 / 302400.0) + x * wp.float64(1.0 / 23950080.0))
-        )
-        d4 = -wp.float64(1.0 / 2520.0) + x * (
-            wp.float64(1.0 / 60480.0)
-            + x * (-wp.float64(1.0 / 3326400.0) + x * wp.float64(1.0 / 311351040.0))
-        )
-    else:
-        theta = wp.sqrt(angle_sq)
-        sine = wp.sin(theta)
-        cosine = wp.cos(theta)
-        theta2 = theta * theta
-        theta3 = theta2 * theta
-        theta4 = theta2 * theta2
-        theta5 = theta4 * theta
-        theta6 = theta3 * theta3
-        theta7 = theta6 * theta
-        common = (
-            -wp.float64(8.0)
-            + (wp.float64(8.0) - theta2) * cosine
-            + wp.float64(5.0) * theta * sine
-        )
-        alternate = (
-            -wp.float64(8.0) * theta
-            + (wp.float64(15.0) - theta2) * sine
-            - wp.float64(7.0) * theta * cosine
-        )
-        d1 = common / (wp.float64(4.0) * theta4)
-        d2 = alternate / (wp.float64(4.0) * theta5)
-        d3 = common / (wp.float64(4.0) * theta6)
-        d4 = alternate / (wp.float64(4.0) * theta7)
-    return wp.vec4d(d1, d2, d3, d4)
-
-
-@wp.func
 def _left_action(xi: Vec6d, value: Vec6d, coefficients: wp.vec4d) -> Vec6d:
     """Apply the SE(3) left tangent to a spatial vector.
 
     Args:
         xi: Spatial exponential coordinate.
         value: Spatial vector to transform.
-        coefficients: Polynomial coefficients from :func:`_left_coefficients`.
+        coefficients: Polynomial coefficients from the spatial left Jacobian.
 
     Returns:
         Left-tangent action on ``value``.
@@ -234,41 +111,15 @@ def _forward_coefficients(angle_sq: wp.float64) -> wp.vec3d:
     Returns:
         ``(sinc, cosc, tanc)`` coefficients used by rotation and translation.
     """
-    sinc = wp.float64(0.0)
-    cosc = wp.float64(0.0)
-    tanc = wp.float64(0.0)
     if angle_sq <= wp.float64(0.0024607823917256556):
-        x = angle_sq
-        sinc = wp.float64(1.0) + x * (
-            -wp.float64(1.0 / 6.0)
-            + x
-            * (
-                wp.float64(1.0 / 120.0)
-                + x * (-wp.float64(1.0 / 5040.0) + x * wp.float64(1.0 / 362880.0))
-            )
-        )
-        cosc = wp.float64(0.5) + x * (
-            -wp.float64(1.0 / 24.0)
-            + x
-            * (
-                wp.float64(1.0 / 720.0)
-                + x * (-wp.float64(1.0 / 40320.0) + x * wp.float64(1.0 / 3628800.0))
-            )
-        )
-        tanc = wp.float64(1.0 / 6.0) + x * (
-            -wp.float64(1.0 / 120.0)
-            + x
-            * (
-                wp.float64(1.0 / 5040.0)
-                + x * (-wp.float64(1.0 / 362880.0) + x * wp.float64(1.0 / 39916800.0))
-            )
-        )
-    else:
-        theta = wp.sqrt(angle_sq)
-        sinc = wp.sin(theta) / theta
-        cosc = (wp.float64(1.0) - wp.cos(theta)) / angle_sq
-        tanc = (theta - wp.sin(theta)) / (angle_sq * theta)
-    return wp.vec3d(sinc, cosc, tanc)
+        return forward_series(angle_sq)
+    theta = wp.sqrt(angle_sq)
+    sine = wp.sin(theta)
+    return wp.vec3d(
+        sine / theta,
+        (wp.float64(1.0) - wp.cos(theta)) / angle_sq,
+        (theta - sine) / (angle_sq * theta),
+    )
 
 
 @wp.func

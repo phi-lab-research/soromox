@@ -13,14 +13,20 @@ __all__ = [
     "left_jacobian_directional_derivative",
 ]
 
+from functools import partial
+
+import jax
 import jax.numpy as jnp
 from jax import Array
 
 from soromox.autodiff import strict_singularities_enabled
 
 from .. import _matrix_polynomials
+from .._polynomials import horner
+from . import _jacobian_series as series_data
 from . import so3
 from .jacobian_coefficients import (
+    _jacobian_series_arguments,
     angle_minus_sine_over_angle_cubed,
     inverse_left_jacobian_quadratic_coefficient,
     one_minus_cosine_over_angle_squared,
@@ -44,10 +50,10 @@ def _left_jacobian_series_threshold(dtype: jnp.dtype) -> Array:
     return jnp.asarray(jnp.finfo(dtype).eps ** (1.0 / 14.0), dtype=dtype)
 
 
-def _left_jacobian_series_arguments(
+def _adjoint_series_arguments(
     angle_sq: Array, eps: float | Array
 ) -> tuple[Array, Array, Array]:
-    """Prepare stable scalar arguments for SE(3) Jacobian coefficients.
+    """Prepare stable scalar arguments for the adjoint exponential.
 
     Args:
         angle_sq: Scalar squared rotational magnitude
@@ -84,35 +90,20 @@ def _left_jacobian_coefficients_with_x_derivatives(
         element is a four-item tuple for ``c1`` through ``c4`` and their first
         and second derivatives with respect to ``x``.
     """
-    x, use_series, theta_safe = _left_jacobian_series_arguments(angle_sq, eps)
-    series = (
-        0.5 + x**2 * (-1.0 / 720.0 + x * (1.0 / 20160.0 - x / 1209600.0)),
-        1.0 / 6.0 + x**2 * (-1.0 / 5040.0 + x * (1.0 / 181440.0 - x / 13305600.0)),
-        1.0 / 24.0
-        + x
-        * (-1.0 / 360.0 + x * (1.0 / 13440.0 + x * (-1.0 / 907200.0 + x / 95800320.0))),
-        1.0 / 120.0
-        + x
-        * (
-            -1.0 / 2520.0
-            + x * (1.0 / 120960.0 + x * (-1.0 / 9979200.0 + x / 1245404160.0))
-        ),
-    )
-    derivative_series = (
-        x * (-1.0 / 360.0 + x * (1.0 / 6720.0 - x / 302400.0)),
-        x * (-1.0 / 2520.0 + x * (1.0 / 60480.0 - x / 3326400.0)),
-        -1.0 / 360.0 + x * (1.0 / 6720.0 + x * (-1.0 / 302400.0 + x / 23950080.0)),
-        -1.0 / 2520.0 + x * (1.0 / 60480.0 + x * (-1.0 / 3326400.0 + x / 311351040.0)),
-    )
-    second_derivative_series = (
-        -1.0 / 360.0 + x * (1.0 / 3360.0 - x / 100800.0),
-        -1.0 / 2520.0 + x * (1.0 / 30240.0 - x / 1108800.0),
-        1.0 / 6720.0 + x * (-1.0 / 151200.0 + x / 7983360.0),
-        1.0 / 60480.0 + x * (-1.0 / 1663200.0 + x / 103783680.0),
-    )
-    if strict_singularities_enabled():
-        theta_safe = jnp.sqrt(x)
-        use_series = jnp.zeros_like(x, dtype=jnp.bool_)
+    return _evaluate_spatial_coefficients(angle_sq, eps, strict_singularities_enabled())
+
+
+@partial(jax.jit, static_argnames=("strict",), inline=True)
+def _evaluate_spatial_coefficients(angle_sq, eps, strict: bool):
+    """Fuse the scalar operations in eager mode and inline into larger traces."""
+    x, use_series, safe_sq = _jacobian_series_arguments(angle_sq, eps, strict)
+    theta_safe = jnp.sqrt(safe_sq)
+    series = tuple(horner(x, row) for row in series_data.SPATIAL)
+    # c1' = x c3' and c2' = x c4'. Only two independent series per order.
+    d3, d4 = (horner(x, row) for row in series_data.SPATIAL_D1[2:])
+    e3, e4 = (horner(x, row) for row in series_data.SPATIAL_D2[2:])
+    derivative_series = (x * d3, x * d4, d3, d4)
+    second_derivative_series = (d3 + x * e3, d4 + x * e4, e3, e4)
     sin_theta = jnp.sin(theta_safe)
     cos_theta = jnp.cos(theta_safe)
     common = -8.0 + (8.0 - theta_safe**2) * cos_theta + 5.0 * theta_safe * sin_theta
@@ -196,7 +187,7 @@ def _adjoint_exponential_coefficients(
     angle_sq: Array, eps: float | Array
 ) -> tuple[Array, Array, Array, Array]:
     """Return reduced coefficients for ``exp(ad_xi)`` in accumulated units."""
-    x, use_series, theta_safe = _left_jacobian_series_arguments(angle_sq, eps)
+    x, use_series, theta_safe = _adjoint_series_arguments(angle_sq, eps)
     series = (
         1.0 + x**2 * (-1.0 / 120.0 + x * (1.0 / 2520.0 - x / 120960.0)),
         0.5 + x**2 * (-1.0 / 720.0 + x * (1.0 / 20160.0 - x / 1209600.0)),
@@ -505,10 +496,8 @@ def left_jacobian(xi: Array, eps: float | Array) -> Array:
     Args:
         xi: Accumulated spatial twist with shape ``(6,)`` or ``(6, 1)`` in
             ``[omega_x, omega_y, omega_z, v_x, v_y, v_z]`` order.
-        eps: Minimum dimensionless small-angle threshold for the stable
-            coefficient series. The implementation also applies a
-            dtype-aware threshold so first and higher derivatives remain
-            finite near zero.
+        eps: Requested Taylor cutoff in radians, bounded to [2, 3] for
+            the Jacobian coefficient series.
 
     Returns:
         Left Jacobian with shape ``(6, 6)``.
@@ -539,8 +528,8 @@ def left_jacobian_directional_derivative(
         xid: Direction with the same shape and coordinate order as ``xi``.
             It is interpreted as a directional derivative, not necessarily a
             physical time derivative.
-        eps: Minimum dimensionless small-angle threshold for the stable
-            coefficient series.
+        eps: Requested Taylor cutoff in radians, bounded to [2, 3] for
+            the Jacobian coefficient series.
 
     Returns:
         Directional derivative with shape ``(6, 6)``.
@@ -582,8 +571,8 @@ def left_jacobian_and_directional_derivative(
         xi: Accumulated spatial twist with shape ``(6,)`` or ``(6, 1)`` in
             ``[omega_x, omega_y, omega_z, v_x, v_y, v_z]`` order.
         xid: Direction with the same shape and coordinate order as ``xi``.
-        eps: Minimum dimensionless small-angle threshold for the stable
-            coefficient series.
+        eps: Requested Taylor cutoff in radians, bounded to [2, 3] for
+            the Jacobian coefficient series.
 
     Returns:
         Tuple ``(J, Jd)`` whose arrays both have shape ``(6, 6)``.

@@ -12,10 +12,14 @@ those errors gives ``theta**8 ~= u``, hence the common cutoff ``u**(1/8)``.
 This threshold is also conservative enough for the additional subtraction and
 division in the ``SE(3)`` quadratic coefficient.
 
-The forward coefficients retain terms through ``theta**8``. The Hessians of
+The standalone forward coefficients retain terms through ``theta**8``. The Hessians of
 their subtraction-based closed forms amplify roundoff like ``O(u / theta**4)``,
 while the series Hessian truncation is ``O(theta**8)``. Balancing the two gives
 ``theta**12 ~= u`` and the forward cutoff ``u**(1/12)``.
+
+The fused Jacobian evaluators also need derivatives with respect to the
+squared angle. They use longer series through two radians and allow the
+requested cutoff to extend that interval to three radians.
 
 All helpers use the same policy: select a sufficiently high-order series near
 zero, sanitize the closed-form input so batched selection cannot evaluate a
@@ -33,10 +37,16 @@ __all__ = [
     "sine_over_angle",
 ]
 
+from functools import partial
+
+import jax
 import jax.numpy as jnp
 from jax import Array
 
 from soromox.autodiff import strict_singularities_enabled
+from soromox.utils._polynomials import horner
+
+from . import _jacobian_series as series_data
 
 
 def forward_left_jacobian_series_threshold(dtype: jnp.dtype) -> Array:
@@ -111,6 +121,30 @@ def _forward_series_cutoff(theta: Array, eps: float | Array) -> tuple[Array, Arr
     return use_series, theta_safe
 
 
+def _jacobian_series_arguments(
+    angle_sq: Array, eps: float | Array, strict: bool
+) -> tuple[Array, Array, Array]:
+    """Return safe series and trigonometric inputs for Jacobian derivatives.
+
+    Limit user cutoffs to the interval covered by the Taylor tables. Bound
+    the inactive polynomial input too, so large rotations cannot overflow
+    under batched reverse mode.
+    """
+    if strict:
+        return jnp.zeros_like(angle_sq), jnp.zeros_like(angle_sq, dtype=bool), angle_sq
+    cutoff = jnp.clip(
+        jnp.abs(jnp.asarray(eps, dtype=angle_sq.dtype)),
+        series_data.SERIES_ANGLE,
+        series_data.MAX_SERIES_ANGLE,
+    )
+    use_series = angle_sq <= cutoff**2
+    return (
+        jnp.where(use_series, angle_sq, 0.0),
+        use_series,
+        jnp.where(use_series, 1.0, angle_sq),
+    )
+
+
 def _forward_coefficients_and_x_derivatives(
     theta: Array, eps: float | Array = 0.0
 ) -> tuple[tuple[Array, Array, Array], tuple[Array, Array, Array]]:
@@ -140,33 +174,25 @@ def _forward_coefficients_and_x_derivatives(
         ``x = theta**2``.
 
     Notes:
-        Values use the same Taylor polynomials through ``theta**8`` as the
-        public scalar helpers. Their differentiated polynomials therefore end
-        at ``x**3``. The closed forms share one sine/cosine evaluation and one
-        sanitized angle. Under strict-singularity mode the raw quotients and
-        their raw analytic derivatives are restored at zero.
+        Jacobian derivatives need a wider Taylor interval than the
+        standalone exponential. Use the same series for values and slopes.
     """
+    return _evaluate_forward_coefficients(theta, eps, strict_singularities_enabled())
+
+
+@partial(jax.jit, static_argnames=("strict",), inline=True)
+def _evaluate_forward_coefficients(theta, eps, strict: bool):
+    """Fuse the scalar operations in eager mode and inline into larger traces."""
     theta = jnp.asarray(theta)
-    x = theta**2
-    series = (
-        1.0 + x * (-1.0 / 6.0 + x * (1.0 / 120.0 + x * (-1.0 / 5040.0 + x / 362880.0))),
-        0.5
-        + x * (-1.0 / 24.0 + x * (1.0 / 720.0 + x * (-1.0 / 40320.0 + x / 3628800.0))),
-        1.0 / 6.0
-        + x
-        * (-1.0 / 120.0 + x * (1.0 / 5040.0 + x * (-1.0 / 362880.0 + x / 39916800.0))),
-    )
+    x, use_series, _ = _jacobian_series_arguments(theta**2, eps, strict)
+    theta_safe = jnp.where(use_series, 1.0, theta)
+    cosc, tanc = (horner(x, row) for row in series_data.FORWARD[1:])
+    series = (1.0 - x * tanc, cosc, tanc)
+    # sinc_x = (tanc - cosc) / 2, including at zero.
     derivative_series = (
-        -1.0 / 6.0 + x * (1.0 / 60.0 + x * (-1.0 / 1680.0 + x / 90720.0)),
-        -1.0 / 24.0 + x * (1.0 / 360.0 + x * (-1.0 / 13440.0 + x / 907200.0)),
-        -1.0 / 120.0 + x * (1.0 / 2520.0 + x * (-1.0 / 120960.0 + x / 9979200.0)),
+        (series[2] - series[1]) * 0.5,
+        *(horner(x, row) for row in series_data.FORWARD_D1[1:]),
     )
-
-    use_series, theta_safe = _forward_series_cutoff(theta, eps)
-    if strict_singularities_enabled():
-        theta_safe = theta
-        use_series = jnp.zeros_like(theta, dtype=jnp.bool_)
-
     sin_theta = jnp.sin(theta_safe)
     cos_theta = jnp.cos(theta_safe)
     closed = (
@@ -227,10 +253,7 @@ def sine_over_angle(theta: Array, eps: float | Array = 0.0) -> Array:
         return jnp.sin(theta) / theta
 
     theta_sq = theta**2
-    series = 1.0 + theta_sq * (
-        -1.0 / 6.0
-        + theta_sq * (1.0 / 120.0 + theta_sq * (-1.0 / 5040.0 + theta_sq / 362880.0))
-    )
+    series = horner(theta_sq, series_data.FORWARD[0][:5])
     use_series, theta_safe = _forward_series_cutoff(theta, eps)
     closed = jnp.sin(theta_safe) / theta_safe
     return jnp.where(use_series, series, closed)
@@ -278,10 +301,7 @@ def one_minus_cosine_over_angle_squared(
         return (1.0 - jnp.cos(theta)) / theta**2
 
     theta_sq = theta**2
-    series = 0.5 + theta_sq * (
-        -1.0 / 24.0
-        + theta_sq * (1.0 / 720.0 + theta_sq * (-1.0 / 40320.0 + theta_sq / 3628800.0))
-    )
+    series = horner(theta_sq, series_data.FORWARD[1][:5])
     use_series, theta_safe = _forward_series_cutoff(theta, eps)
     closed = (1.0 - jnp.cos(theta_safe)) / theta_safe**2
     return jnp.where(use_series, series, closed)
@@ -326,11 +346,7 @@ def angle_minus_sine_over_angle_cubed(theta: Array, eps: float | Array = 0.0) ->
         return (theta - jnp.sin(theta)) / theta**3
 
     theta_sq = theta**2
-    series = 1.0 / 6.0 + theta_sq * (
-        -1.0 / 120.0
-        + theta_sq
-        * (1.0 / 5040.0 + theta_sq * (-1.0 / 362880.0 + theta_sq / 39916800.0))
-    )
+    series = horner(theta_sq, series_data.FORWARD[2][:5])
     use_series, theta_safe = _forward_series_cutoff(theta, eps)
     closed = (theta_safe - jnp.sin(theta_safe)) / theta_safe**3
     return jnp.where(use_series, series, closed)
