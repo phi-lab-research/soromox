@@ -51,7 +51,7 @@ def integrated_twist_directional_derivatives(
     z = omega[0]
     cutoff = wp.float64(0.0)
     values = planar_coefficients(z, cutoff)
-    slopes = planar_slopes(z, cutoff)
+    slopes = planar_slopes(z, values)
     second = planar_second_derivatives(z, cutoff, values, slopes)
     A = _ad(omega)
     B = _ad(omega_dot)
@@ -78,7 +78,7 @@ def wrench_projection_directional_derivative(
     """Differentiate J.T @ wrench with the planar wrench held fixed."""
     z = omega[0]
     values = planar_coefficients(z, wp.float64(0.0))
-    slopes = planar_slopes(z, wp.float64(0.0))
+    slopes = planar_slopes(z, values)
     dx = wp.float64(2.0) * z * direction[0]
     dT = _directional_derivative(_ad(omega), _ad(direction), dx, values, slopes)
     return wp.transpose(dT) * wrench

@@ -62,13 +62,13 @@ def test_motion_directions(dim, kernel, vector, ops):
     data = rng.normal(size=(len(angles), 5, dim))
     axes = data[:, 0, : dim // 2]
     axes *= (angles / np.linalg.norm(axes, axis=1))[:, None]
-    out = wp.empty((len(angles), 4), dtype=vector, device=DEVICE)
-    wp.launch(
-        kernel,
-        dim=len(angles),
-        inputs=[wp.array(data, dtype=vector, device=DEVICE), out],
-        device=DEVICE,
-    )
+    perturbation = rng.normal(size=data.shape)
+    seed = rng.normal(size=(len(angles), 4, dim))
+    inputs = wp.array(data, dtype=vector, device=DEVICE, requires_grad=True)
+    out = wp.empty((len(angles), 4), dtype=vector, device=DEVICE, requires_grad=True)
+    with wp.Tape() as tape:
+        wp.launch(kernel, dim=len(data), inputs=[inputs], outputs=[out], device=DEVICE)
+    tape.backward(grads={out: wp.array(seed, dtype=vector, device=DEVICE)})
 
     def evaluate(row):
         omega, v, a, w, d = row
@@ -84,7 +84,9 @@ def test_motion_directions(dim, kernel, vector, ops):
     # The planar subgroup occupies [wz, vx, vy] in a spatial twist.
     embed = np.eye(6)[:, [2, 3, 4]] if dim == 3 else np.eye(6)
     expected = []
-    for twist, v, a, wrench, direction in data:
+    # Perturb all five inputs. The imaginary part checks differentiation
+    # through the analytical derivatives, including third derivatives of T.
+    for twist, v, a, wrench, direction in data + 1e-20j * perturbation:
         ref = _matrix_series_reference(
             1.0,
             np.eye(6),
@@ -95,10 +97,24 @@ def test_motion_directions(dim, kernel, vector, ops):
             embed @ wrench,
         )
         expected.append([embed.T @ block @ embed @ direction for block in ref[3:]])
+    reference_blocks = np.asarray(expected)
+
+    def pullback(row, cotangent):
+        result, backward = jax.vjp(evaluate, row)
+        return result, backward(cotangent)[0]
+
     with jax.enable_x64(True):
-        actual = jax.jit(jax.vmap(evaluate))(jnp.asarray(data))
+        actual, gradient = jax.jit(jax.vmap(pullback))(
+            jnp.asarray(data), jnp.asarray(seed)
+        )
     for result in (actual, out.numpy()):
-        np.testing.assert_allclose(result, expected, atol=2e-12, rtol=2e-12)
+        np.testing.assert_allclose(
+            result, reference_blocks.real, atol=2e-12, rtol=2e-12
+        )
+    expected_slope = (seed * reference_blocks.imag).sum(axis=(1, 2)) / 1e-20
+    for grad in (gradient, inputs.grad.numpy()):
+        slope = (np.asarray(grad) * perturbation).sum(axis=(1, 2))
+        np.testing.assert_allclose(slope, expected_slope, atol=3e-12, rtol=3e-12)
 
 
 @wp.kernel
@@ -108,7 +124,7 @@ def _second_derivatives(angles: wp.array[wp.float64], out: wp.array2d[wp.float64
     x = z * z
     cutoff = wp.float64(0.0)
     p = coefficients.planar_coefficients(z, cutoff)
-    slopes = coefficients.planar_slopes(z, cutoff)
+    slopes = coefficients.planar_slopes(z, p)
     ddp = coefficients.planar_second_derivatives(z, cutoff, p, slopes)
     first = coefficients.spatial_left_jacobian_derivatives(x)
     second = coefficients.spatial_left_jacobian_second_derivatives(x, first)
