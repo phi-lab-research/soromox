@@ -10,7 +10,7 @@ import equinox as eqx
 import jax.numpy as jnp
 import warp as wp
 
-from soromox.execution.warp.common.jacobian_coefficients import (
+from soromox.execution.warp.common.lie_algebra.jacobian_coefficients import (
     spatial_left_jacobian_coefficients,
 )
 from soromox.execution.warp.common.rotations import _quaternion_rotation_matrix

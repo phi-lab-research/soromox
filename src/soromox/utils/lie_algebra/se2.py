@@ -161,28 +161,6 @@ def small_adjoint(xi: Array) -> Array:
     )
 
 
-def _left_jacobian_cutoff(eps: float | Array, dtype: jnp.dtype) -> Array:
-    """Return the stable cutoff for full SE(2) Jacobian derivatives.
-
-    The requested threshold is combined with a dtype-aware derivative
-    threshold. This keeps the scalar coefficient and derivative formulas on
-    their stable series branch when the requested cutoff is too small for the
-    available floating-point precision.
-
-    Args:
-        eps: Requested non-negative dimensionless small-angle threshold.
-        dtype: JAX floating-point dtype used for the returned cutoff.
-
-    Returns:
-        Scalar array with ``dtype`` containing the effective cutoff.
-    """
-    requested = jnp.abs(jnp.asarray(eps, dtype=dtype))
-    derivative_threshold = jnp.asarray(
-        jnp.finfo(dtype).eps ** (1.0 / 14.0), dtype=dtype
-    )
-    return jnp.maximum(requested, derivative_threshold)
-
-
 def _left_jacobian_coefficients_and_x_derivatives(
     theta: Array, eps: float | Array
 ) -> tuple[tuple[Array, Array, Array], tuple[Array, Array, Array]]:
@@ -195,7 +173,7 @@ def _left_jacobian_coefficients_and_x_derivatives(
 
     Args:
         theta: Scalar planar rotation coordinate in accumulated twist units.
-        eps: Requested non-negative dimensionless small-angle threshold.
+        eps: Requested Taylor cutoff in radians, bounded to [2, 3].
 
     Returns:
         Tuple ``(coefficients, x_derivatives)``. ``coefficients`` is the
@@ -203,8 +181,7 @@ def _left_jacobian_coefficients_and_x_derivatives(
         ``x_derivatives`` contains the corresponding derivatives with respect
         to ``theta**2``.
     """
-    cutoff = _left_jacobian_cutoff(eps, theta.dtype)
-    return _forward_coefficients_and_x_derivatives(theta, cutoff)
+    return _forward_coefficients_and_x_derivatives(theta, eps)
 
 
 def _left_jacobian_from_coefficients(

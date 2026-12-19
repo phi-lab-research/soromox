@@ -8,7 +8,7 @@ from ..common.floating_base import (
     _root_motion,
     _root_rotation,
 )
-from ..common.jacobian_coefficients import (
+from ..common.lie_algebra.jacobian_coefficients import (
     spatial_left_jacobian_coefficients,
     spatial_left_jacobian_derivatives,
 )

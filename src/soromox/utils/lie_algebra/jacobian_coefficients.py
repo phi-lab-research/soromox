@@ -93,6 +93,22 @@ def inverse_left_jacobian_series_threshold(dtype: jnp.dtype) -> Array:
     return jnp.asarray(jnp.finfo(dtype).eps ** (1.0 / 8.0), dtype=dtype)
 
 
+def _adjoint_series_cutoff(eps: float | Array, dtype: jnp.dtype) -> Array:
+    """Return the angle below which the adjoint exponential uses its series.
+
+    Args:
+        eps: Requested angular cutoff in radians. Its sign is ignored.
+        dtype: Floating point type of the rotation.
+
+    Returns:
+        The larger of the requested magnitude and the minimum cutoff for
+        the rotation type, as a scalar of that type.
+    """
+    requested = jnp.abs(jnp.asarray(eps, dtype=dtype))
+    minimum = jnp.asarray(jnp.finfo(dtype).eps ** (1.0 / 14.0), dtype=dtype)
+    return jnp.maximum(requested, minimum)
+
+
 def _forward_series_cutoff(theta: Array, eps: float | Array) -> tuple[Array, Array]:
     """Prepare stable branch arguments for a forward scalar coefficient.
 
@@ -129,6 +145,15 @@ def _jacobian_series_arguments(
     Limit user cutoffs to the interval covered by the Taylor tables. Bound
     the inactive polynomial input too, so large rotations cannot overflow
     under batched reverse mode.
+
+    Args:
+        angle_sq: Square of the rotation angle measured in radians.
+        eps: Requested series cutoff in radians, bounded to [2, 3].
+        strict: Whether to use the unsanitized trigonometric formulas even at zero.
+
+    Returns:
+        The squared angle for the series, the series selection mask and the squared
+        angle for the trigonometric branch.
     """
     if strict:
         return jnp.zeros_like(angle_sq), jnp.zeros_like(angle_sq, dtype=bool), angle_sq
@@ -165,8 +190,7 @@ def _forward_coefficients_and_x_derivatives(
 
     Args:
         theta: Scalar signed rotation angle.
-        eps: User-requested minimum series cutoff. The dtype-aware forward
-            cutoff remains a lower bound.
+        eps: Requested Taylor cutoff in radians, bounded to [2, 3].
 
     Returns:
         Pair ``(coefficients, derivatives)``. Each member is a three-tuple in
@@ -183,8 +207,20 @@ def _forward_coefficients_and_x_derivatives(
 
 
 @partial(jax.jit, static_argnames=("strict",), inline=True)
-def _evaluate_forward_coefficients(angle_sq, eps, strict: bool):
-    """Fuse the scalar operations in eager mode and inline into larger traces."""
+def _evaluate_forward_coefficients(
+    angle_sq: Array, eps: float | Array, strict: bool
+) -> tuple[tuple[Array, Array, Array], tuple[Array, Array, Array]]:
+    """Return sinc, cosc, tanc and their derivatives in the squared angle.
+
+    Args:
+        angle_sq: Square of the rotation angle measured in radians.
+        eps: Requested series cutoff in radians, bounded to [2, 3].
+        strict: Whether to use the unsanitized trigonometric formulas even at zero.
+
+    Returns:
+        The tuple (sinc, cosc, tanc) and its derivative with respect to the squared
+        angle.
+    """
     x, use_series, safe_sq = _jacobian_series_arguments(angle_sq, eps, strict)
     theta_safe = jnp.sqrt(safe_sq)
     cosc, tanc = (horner(x, row) for row in series_data.FORWARD[1:])
@@ -215,6 +251,89 @@ def _evaluate_forward_coefficients(angle_sq, eps, strict: bool):
         for a, b in zip(derivative_series, derivative_closed, strict=True)
     )
     return coefficients, derivatives
+
+
+@partial(jax.jit, static_argnames=("strict",), inline=True)
+def _evaluate_spatial_coefficients(
+    angle_sq: Array, eps: float | Array, strict: bool
+) -> tuple[tuple[Array, ...], tuple[Array, ...], tuple[Array, ...]]:
+    """Evaluate the four spatial left Jacobian factors and their first two derivatives.
+
+    Args:
+        angle_sq: Square of the rotation angle measured in radians.
+        eps: Requested series cutoff in radians, bounded to [2, 3].
+        strict: Whether to use the unsanitized trigonometric formulas even at zero.
+
+    Returns:
+        Three tuples for the values, first derivatives and second derivatives in the
+        squared angle. Each follows the order of adjoint powers one through four.
+    """
+    x, use_series, safe_sq = _jacobian_series_arguments(angle_sq, eps, strict)
+    theta_safe = jnp.sqrt(safe_sq)
+    series = tuple(horner(x, row) for row in series_data.SPATIAL)
+    # c1' = x c3' and c2' = x c4'. Only two independent series per order.
+    d3, d4 = (horner(x, row) for row in series_data.SPATIAL_D1[2:])
+    e3, e4 = (horner(x, row) for row in series_data.SPATIAL_D2[2:])
+    derivative_series = (x * d3, x * d4, d3, d4)
+    second_derivative_series = (d3 + x * e3, d4 + x * e4, e3, e4)
+    sin_theta = jnp.sin(theta_safe)
+    cos_theta = jnp.cos(theta_safe)
+    common = -8.0 + (8.0 - theta_safe**2) * cos_theta + 5.0 * theta_safe * sin_theta
+    alternate = (
+        -8.0 * theta_safe
+        + (15.0 - theta_safe**2) * sin_theta
+        - 7.0 * theta_safe * cos_theta
+    )
+    common_derivative = (
+        5.0 * sin_theta
+        + sin_theta * (theta_safe**2 - 8.0)
+        + 3.0 * theta_safe * cos_theta
+    )
+    alternate_derivative = (
+        -8.0
+        + 5.0 * theta_safe * sin_theta
+        + (15.0 - theta_safe**2) * cos_theta
+        - 7.0 * cos_theta
+    )
+    closed = (
+        (4.0 - 4.0 * cos_theta - theta_safe * sin_theta) / (2.0 * theta_safe**2),
+        (4.0 * theta_safe - 5.0 * sin_theta + theta_safe * cos_theta)
+        / (2.0 * theta_safe**3),
+        (2.0 - 2.0 * cos_theta - theta_safe * sin_theta) / (2.0 * theta_safe**4),
+        (2.0 * theta_safe - 3.0 * sin_theta + theta_safe * cos_theta)
+        / (2.0 * theta_safe**5),
+    )
+    derivative_closed = (
+        common / (4.0 * theta_safe**4),
+        alternate / (4.0 * theta_safe**5),
+        common / (4.0 * theta_safe**6),
+        alternate / (4.0 * theta_safe**7),
+    )
+    second_derivative_closed = (
+        (theta_safe * common_derivative - 4.0 * common) / (8.0 * theta_safe**6),
+        (theta_safe * alternate_derivative - 5.0 * alternate) / (8.0 * theta_safe**7),
+        (theta_safe * common_derivative - 6.0 * common) / (8.0 * theta_safe**8),
+        (theta_safe * alternate_derivative - 7.0 * alternate) / (8.0 * theta_safe**9),
+    )
+    coefficients = tuple(
+        jnp.where(use_series, series_value, closed_value)
+        for series_value, closed_value in zip(series, closed, strict=True)
+    )
+    derivatives = tuple(
+        jnp.where(use_series, series_value, closed_value)
+        for series_value, closed_value in zip(
+            derivative_series, derivative_closed, strict=True
+        )
+    )
+    second_derivatives = tuple(
+        jnp.where(use_series, series_value, closed_value)
+        for series_value, closed_value in zip(
+            second_derivative_series,
+            second_derivative_closed,
+            strict=True,
+        )
+    )
+    return coefficients, derivatives, second_derivatives
 
 
 def sine_over_angle(theta: Array, eps: float | Array = 0.0) -> Array:

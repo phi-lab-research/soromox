@@ -1,5 +1,5 @@
 # ruff: noqa: I001, UP018
-"""Forward-only Warp Lie-algebra preparation kernels for GVS dynamics.
+"""Spatial Lie algebra operations shared by Warp dynamics and kinematics.
 
 The implementation applies ``ad`` polynomials directly to spatial vectors
 instead of materializing dense ``ad``, tangent, or tangent-derivative
@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import warp as wp
 
-from soromox.execution.warp.common.jacobian_coefficients import forward_series
+from soromox.execution.warp.common.lie_algebra.jacobian_coefficients import (
+    forward_coefficient_series,
+)
 from soromox.execution.warp.common.so3 import _rotation_entry
 
 
@@ -49,34 +51,77 @@ def _ad_action(left: Vec6d, right: Vec6d) -> Vec6d:
 
 @wp.func
 def _angular_dot(a: Vec6d, b: Vec6d) -> wp.float64:
-    """Dot product of the angular components of two twists."""
+    """Dot product of the angular components of two twists.
+
+    Args:
+        a: First spatial twist in angular then linear order.
+        b: Second twist in the same order.
+
+    Returns:
+        Dot product of the two angular parts.
+    """
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
 @wp.func
 def _angular_linear_dot(a: Vec6d, b: Vec6d) -> wp.float64:
-    """Dot the angular part of a with the linear part of b."""
+    """Dot the angular part of a with the linear part of b.
+
+    Args:
+        a: Twist supplying the angular part.
+        b: Twist supplying the linear part.
+
+    Returns:
+        Dot product of the first three components of ``a`` and last three of ``b``.
+    """
     return a[0] * b[3] + a[1] * b[4] + a[2] * b[5]
 
 
 @wp.func
-def _reduced_action(p: Vec6d, q: Vec6d, weights: wp.vec4d) -> Vec6d:
-    """Combine two adjoint powers and the lower block correction."""
-    result = weights[0] * p + weights[1] * q
+def _reduced_action(
+    first_power: Vec6d, second_power: Vec6d, weights: wp.vec4d
+) -> Vec6d:
+    """Combine two adjoint powers and the lower block correction.
+
+    Args:
+        first_power: First adjoint action on a vector, or its derivative.
+        second_power: Second adjoint action on the same vector, or its derivative.
+        weights: Two action weights followed by two linear block corrections.
+
+    Returns:
+        Weighted spatial vector with the correction applied to its linear part.
+    """
+    result = weights[0] * first_power + weights[1] * second_power
     for i in range(3):
-        result[i + 3] += weights[2] * p[i] + weights[3] * q[i]
+        result[i + 3] += weights[2] * first_power[i] + weights[3] * second_power[i]
     return result
 
 
 @wp.func
-def _reduced_weights(x: wp.float64, k: wp.float64, c: wp.vec4d) -> wp.vec4d:
-    """Reduce A³ and A⁴ with the two rotational invariants of a twist.
+def _reduced_weights(
+    angle_sq: wp.float64, twice_angular_linear_dot: wp.float64, coefficients: wp.vec4d
+) -> wp.vec4d:
+    """Reduce the third and fourth powers of the spatial adjoint.
 
-    For A = ad(xi), A³ = -x A - k L A where x = omega · omega,
-    k = 2 omega · v, and L copies the angular block into the linear
-    block and zeros the angular block. Multiplying once by A gives A⁴.
+    For A = ad(xi), x = omega · omega and k = 2 omega · v, the identity
+    A³ = -x A - k L A also gives A⁴ by multiplication with A. The matrix
+    L copies the angular block into the linear block and zeros the rest.
+
+    Args:
+        angle_sq: Square of the rotation angle measured in radians.
+        twice_angular_linear_dot: Twice the dot product of the angular and linear parts
+            of the twist.
+        coefficients: Factors of A through A⁴ in the left Jacobian or its derivative.
+
+    Returns:
+        Weights for A, A², L A and L A², in that order.
     """
-    return wp.vec4d(c[0] - x * c[2], c[1] - x * c[3], -k * c[2], -k * c[3])
+    return wp.vec4d(
+        coefficients[0] - angle_sq * coefficients[2],
+        coefficients[1] - angle_sq * coefficients[3],
+        -twice_angular_linear_dot * coefficients[2],
+        -twice_angular_linear_dot * coefficients[3],
+    )
 
 
 @wp.func
@@ -153,7 +198,7 @@ def _forward_coefficients(angle_sq: wp.float64) -> wp.vec3d:
         ``(sinc, cosc, tanc)`` coefficients used by rotation and translation.
     """
     if angle_sq <= wp.float64(0.0024607823917256556):
-        return forward_series(angle_sq)
+        return forward_coefficient_series(angle_sq)
     theta = wp.sqrt(angle_sq)
     sine = wp.sin(theta)
     return wp.vec3d(

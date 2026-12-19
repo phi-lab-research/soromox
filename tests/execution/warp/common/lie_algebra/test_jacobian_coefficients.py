@@ -8,22 +8,40 @@ import pytest
 
 wp = pytest.importorskip("warp")
 
-from soromox.execution.warp.common import (
+from soromox.execution.warp.common import se2, se3
+from soromox.execution.warp.common.lie_algebra import (
     jacobian_coefficients as coefficients,
 )
-from soromox.execution.warp.common import se2, se3
-from tests.lie_algebra.test_jacobian_series import ANGLES, reference, tangent_reference
+from tests.lie_algebra.references import (
+    ANGLES,
+    coefficient_reference,
+    tangent_reference,
+)
 
 DEVICE = "cuda:0" if os.environ.get("SOROMOX_TEST_CUDA") == "1" else "cpu"
 
 
 @wp.kernel
-def _evaluate(angles: wp.array[wp.float64], out: wp.array2d[wp.float64]):
+def _evaluate_coefficients_kernel(
+    angles: wp.array[wp.float64],
+    # outputs
+    out: wp.array2d[wp.float64],
+):
+    """Evaluate the planar and spatial coefficients at each angle.
+
+    Args:
+        angles: Signed rotations in radians, one per thread.
+        out: Output with 17 columns for seven coefficients, seven derivatives and three
+            spatial exponential factors.
+
+    Returns:
+        None. Writes one row of ``out`` per thread.
+    """
     i = wp.tid()
     z = angles[i]
     x = z * z
-    p = coefficients.planar_coefficients(z, wp.float64(0.0))
-    dp = coefficients.planar_slopes(z, p)
+    p = coefficients.planar_left_jacobian_coefficients(z, wp.float64(0.0))
+    dp = coefficients.planar_left_jacobian_derivatives(z, p)
     c = coefficients.spatial_left_jacobian_coefficients(x)
     dc = coefficients.spatial_left_jacobian_derivatives(x)
     f = se3._forward_coefficients(x)
@@ -38,18 +56,24 @@ def _evaluate(angles: wp.array[wp.float64], out: wp.array2d[wp.float64]):
         out[i, 10 + k] = dc[k]
 
 
-def test_warp_jacobian_coefficients():
+def test_warp_jacobian_coefficients() -> None:
+    """Compare Warp values and slopes with rational series.
+
+    Returns:
+        None. Checks both signs and all series boundaries.
+    """
     angles = np.array([*ANGLES, *(-a for a in ANGLES)])
     out = wp.empty((angles.size, 17), dtype=wp.float64, device=DEVICE)
     wp.launch(
-        _evaluate,
+        _evaluate_coefficients_kernel,
         dim=angles.size,
-        inputs=[wp.array(angles, dtype=wp.float64, device=DEVICE), out],
+        inputs=[wp.array(angles, dtype=wp.float64, device=DEVICE)],
+        outputs=[out],
         device=DEVICE,
     )
     values = out.numpy()
     for order in range(2):
-        expected = np.stack([reference(float(t), order) for t in angles])
+        expected = np.stack([coefficient_reference(float(t), order) for t in angles])
         np.testing.assert_allclose(
             values[:, order * 7 : order * 7 + 7], expected, rtol=3e-13
         )
@@ -58,8 +82,20 @@ def test_warp_jacobian_coefficients():
 
 
 @wp.kernel
-def _actions(data: wp.array2d[se3.Vec6d], out: wp.array2d[se3.Vec6d]):
-    """Apply the reduced tangent and its total derivative with both inputs moving."""
+def _spatial_actions_kernel(
+    data: wp.array2d[se3.Vec6d],
+    # outputs
+    out: wp.array2d[se3.Vec6d],
+):
+    """Apply the reduced tangent and its total derivative with both inputs moving.
+
+    Args:
+        data: Rows of spatial twist, twist rate, input vector and vector rate.
+        out: Output pairs of tangent action and total derivative.
+
+    Returns:
+        None. Writes one row of ``out`` per thread.
+    """
     i = wp.tid()
     xi = data[i, 0]
     rate = data[i, 1]
@@ -74,7 +110,20 @@ def _actions(data: wp.array2d[se3.Vec6d], out: wp.array2d[se3.Vec6d]):
 
 
 @wp.kernel
-def _planar_actions(data: wp.array2d[wp.vec3d], out: wp.array2d[wp.vec3d]):
+def _planar_actions_kernel(
+    data: wp.array2d[wp.vec3d],
+    # outputs
+    out: wp.array2d[wp.vec3d],
+):
+    """Apply the transported planar operators over a unit interval.
+
+    Args:
+        data: Rows of planar twist and twist rate.
+        out: Output pairs of local velocity and convective acceleration.
+
+    Returns:
+        None. Writes one row of ``out`` per thread.
+    """
     i = wp.tid()
     _, _, velocity, bias = se2._constant_strain_operators(
         data[i, 0], data[i, 1], wp.float64(1.0), wp.float64(0.0), wp.float64(0.0)
@@ -84,10 +133,23 @@ def _planar_actions(data: wp.array2d[wp.vec3d], out: wp.array2d[wp.vec3d]):
 
 
 @pytest.mark.parametrize(
-    "n,kernel,vector", [(3, _planar_actions, wp.vec3d), (6, _actions, se3.Vec6d)]
+    "n,kernel,vector",
+    [(3, _planar_actions_kernel, wp.vec3d), (6, _spatial_actions_kernel, se3.Vec6d)],
 )
-def test_actions_and_adjoint_match_matrix_series(n, kernel, vector):
-    """Check both outputs and reverse mode with independent complex perturbations."""
+def test_actions_and_adjoint_match_matrix_series(
+    n: int, kernel: wp.Kernel, vector: type
+) -> None:
+    """Check both outputs and reverse mode with independent complex perturbations.
+
+    Args:
+        n: Twist dimension.
+        kernel: Planar or spatial Warp kernel.
+        vector: Warp vector type for one twist.
+
+    Returns:
+        None. Checks the forward values and the adjoint projected along a random
+        direction.
+    """
     rng = np.random.default_rng(307)
     data = rng.normal(size=(len(ANGLES), 2 if n == 3 else 4, n))
     axes = data[:, 0, : n // 2]
@@ -100,7 +162,15 @@ def test_actions_and_adjoint_match_matrix_series(n, kernel, vector):
         wp.launch(kernel, dim=len(data), inputs=[inputs], outputs=[out], device=DEVICE)
     tape.backward(grads={out: wp.array(seed, dtype=vector, device=DEVICE)})
 
-    def evaluate(row):
+    def evaluate(row: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Evaluate the reference action for a perturbed sample.
+
+        Args:
+            row: One row of complex kernel inputs.
+
+        Returns:
+            The reference velocity and bias or spatial action and total derivative.
+        """
         if n == 3:
             # Transport gives J_l(-xi). Its time derivative acts on the same rate.
             xi, rate = row

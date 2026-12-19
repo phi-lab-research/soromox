@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import warp as wp
 
-from soromox.execution.warp.common.jacobian_coefficients import (
-    planar_coefficients as _forward_coefficients,
-    planar_slopes,
+from soromox.execution.warp.common.lie_algebra.jacobian_coefficients import (
+    planar_left_jacobian_coefficients,
+    planar_left_jacobian_derivatives,
 )
 
 wp.set_module_options({"enable_backward": False})
@@ -38,7 +38,7 @@ def _constant_strain_operators(
     # Reuse one evaluation for both operators. Recover sin and cos from
     # their scaled forms without a second pair of trigonometric calls.
     cutoff = wp.max(wp.abs(s * adjoint_eps), wp.abs(s * tangent_eps))
-    coefficients = _forward_coefficients(z, cutoff)
+    coefficients = planar_left_jacobian_coefficients(z, cutoff)
     sinc = coefficients[0]
     cosc = coefficients[1]
     tanc = coefficients[2]
@@ -62,7 +62,7 @@ def _constant_strain_operators(
     adjoint_inverse[2, 1] = -sine
     adjoint_inverse[2, 2] = cosine
 
-    coefficient_x_derivatives = planar_slopes(z, coefficients)
+    coefficient_x_derivatives = planar_left_jacobian_derivatives(z, coefficients)
     accumulated_x = s * xi[1]
     accumulated_y = s * xi[2]
     lower_left = wp.vec2d(
@@ -142,8 +142,8 @@ def planar_pose_step(
         Absolute planar pose ``[theta, x, y]`` after the step.
     """
     z = arc_length * xi[0]
-    cutoff = wp.max(wp.abs(arc_length * eps), wp.float64(0.04964607461902946))
-    coefficients = _forward_coefficients(z, cutoff)
+    cutoff = wp.abs(arc_length * eps)
+    coefficients = planar_left_jacobian_coefficients(z, cutoff)
     vx = arc_length * xi[1]
     vy = arc_length * xi[2]
     local_x = coefficients[0] * vx - z * coefficients[1] * vy
@@ -159,6 +159,5 @@ def planar_pose_step(
 
 __all__ = [
     "_constant_strain_operators",
-    "_forward_coefficients",
     "planar_pose_step",
 ]

@@ -1,7 +1,7 @@
-"""Taylor coefficients shared by the JAX and Warp Jacobian evaluators.
+"""Taylor coefficients shared by all backends.
 
-All series use x = theta**2. Generate the tables in Python so neither backend
-has to evaluate factorials or round a quotient through float32 in a kernel.
+The tables contain values and the first two derivatives of the Jacobian
+coefficients as polynomials in the squared rotation angle ``x = theta**2``.
 """
 
 from fractions import Fraction
@@ -15,13 +15,33 @@ MAX_SERIES_ANGLE = 3.0
 SHORT_ANGLE = 2.0 ** (-52.0 / 14.0)  # float64 machine epsilon to the power 1/14
 
 
-def _differentiate(row):
-    """Differentiate a polynomial stored in increasing order of degree."""
+_Row = tuple[Fraction, ...]
+_Table = tuple[tuple[float, ...], ...]
+_Tables = tuple[_Table, _Table, _Table]
+
+
+def _differentiate(row: _Row) -> _Row:
+    """Differentiate a polynomial with respect to the squared angle.
+
+    Args:
+        row: Exact coefficients in ascending degree order.
+
+    Returns:
+        Coefficients of the derivative in ascending degree order.
+    """
     return tuple(k * value for k, value in enumerate(row) if k)
 
 
-def _tables(rows):
-    """Round once, after taking both derivatives with rational arithmetic."""
+def _tables(rows: tuple[_Row, ...]) -> _Tables:
+    """Round the series only after differentiating with rational arithmetic.
+
+    Args:
+        rows: One exact polynomial per scalar coefficient.
+
+    Returns:
+        Float tables for values, first derivatives and second derivatives in the squared
+        angle, in the original row order.
+    """
     first = tuple(map(_differentiate, rows))
     second = tuple(map(_differentiate, first))
     return tuple(
@@ -30,8 +50,13 @@ def _tables(rows):
     )
 
 
-def _generate():
-    """Derive the spatial coefficients from the forward scalar functions."""
+def _generate() -> tuple[_Tables, _Tables]:
+    """Derive the spatial Jacobian series from the forward scalar functions.
+
+    Returns:
+        Two groups of tables. The first contains sinc, cosc and tanc. The second
+        contains the factors of the first four adjoint powers.
+    """
     forward = tuple(
         tuple(Fraction((-1) ** k, factorial(2 * k + offset)) for k in range(16))
         for offset in (1, 2, 3)
