@@ -105,9 +105,11 @@ def test_spatial_blocks_match_adjoint_powers(dtype):
     with jax.enable_x64(True):
 
         def check(xi):
-            value = se3.left_jacobian(xi, 0.0)
-            bundled, _ = se3.left_jacobian_and_directional_derivative(xi, xi, 0.0)
-            return value, bundled
+            value, slope = jax.jvp(lambda x: se3.left_jacobian(x, 0.0), (xi,), (xi,))
+            bundled, derivative = se3.left_jacobian_and_directional_derivative(
+                xi, xi, 0.0
+            )
+            return jnp.stack((value, slope)), jnp.stack((bundled, derivative))
 
         rng = np.random.default_rng(307)
         twists = rng.normal(size=(len(ANGLES), 6))
