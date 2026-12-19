@@ -26,6 +26,7 @@ from .._polynomials import horner
 from . import _jacobian_series as series_data
 from . import so3
 from .jacobian_coefficients import (
+    _evaluate_forward_coefficients,
     _jacobian_series_arguments,
     angle_minus_sine_over_angle_cubed,
     inverse_left_jacobian_quadratic_coefficient,
@@ -504,9 +505,22 @@ def left_jacobian(xi: Array, eps: float | Array) -> Array:
     """
     xi = jnp.asarray(xi).reshape(-1)
     angle_sq = jnp.dot(xi[:3], xi[:3])
-    powers = _matrix_polynomials.powers(small_adjoint(xi), _REDUCED_POLYNOMIAL_DEGREE)
-    coefficients, _ = _left_jacobian_coefficients_and_x_derivatives(angle_sq, eps)
-    return _left_jacobian_from_powers(powers, coefficients)
+    # J_l is block triangular. The lower left block is the directional
+    # derivative of the SO(3) Jacobian along the translation. Work with
+    # three by three blocks to avoid differentiating dense adjoint powers.
+    (_, cosc, tanc), (_, dc, dt) = _evaluate_forward_coefficients(
+        angle_sq, eps, strict_singularities_enabled()
+    )
+    omega, linear = xi[:3], xi[3:]
+    W, V = so3.skew(omega), so3.skew(linear)
+    W2 = W @ W
+    diagonal = jnp.eye(3, dtype=xi.dtype) + cosc * W + tanc * W2
+    lower = (
+        cosc * V
+        + tanc * (W @ V + V @ W)
+        + 2 * jnp.dot(omega, linear) * (dc * W + dt * W2)
+    )
+    return jnp.block([[diagonal, jnp.zeros_like(diagonal)], [lower, diagonal]])
 
 
 def left_jacobian_directional_derivative(

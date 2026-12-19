@@ -97,3 +97,23 @@ def test_requested_cutoff_preserves_derivatives(group, n):
 
         actual, expected = jax.jit(jax.vmap(check))(jnp.asarray(ANGLES))
         np.testing.assert_allclose(actual, expected, atol=3e-14, rtol=3e-14)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_spatial_blocks_match_adjoint_powers(dtype):
+    """Check the compact value path against the full polynomial for general twists."""
+    with jax.enable_x64(True):
+
+        def check(xi):
+            value = se3.left_jacobian(xi, 0.0)
+            bundled, _ = se3.left_jacobian_and_directional_derivative(xi, xi, 0.0)
+            return value, bundled
+
+        rng = np.random.default_rng(307)
+        twists = rng.normal(size=(len(ANGLES), 6))
+        twists[:, :3] *= (np.array(ANGLES) / np.linalg.norm(twists[:, :3], axis=1))[
+            :, None
+        ]
+        actual, expected = jax.jit(jax.vmap(check))(jnp.asarray(twists, dtype=dtype))
+        tol = 2e-6 if dtype == jnp.float32 else 5e-14
+        np.testing.assert_allclose(actual, expected, atol=tol, rtol=tol)

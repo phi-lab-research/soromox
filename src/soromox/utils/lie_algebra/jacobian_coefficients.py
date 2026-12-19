@@ -177,15 +177,16 @@ def _forward_coefficients_and_x_derivatives(
         Jacobian derivatives need a wider Taylor interval than the
         standalone exponential. Use the same series for values and slopes.
     """
-    return _evaluate_forward_coefficients(theta, eps, strict_singularities_enabled())
+    return _evaluate_forward_coefficients(
+        jnp.asarray(theta) ** 2, eps, strict_singularities_enabled()
+    )
 
 
 @partial(jax.jit, static_argnames=("strict",), inline=True)
-def _evaluate_forward_coefficients(theta, eps, strict: bool):
+def _evaluate_forward_coefficients(angle_sq, eps, strict: bool):
     """Fuse the scalar operations in eager mode and inline into larger traces."""
-    theta = jnp.asarray(theta)
-    x, use_series, _ = _jacobian_series_arguments(theta**2, eps, strict)
-    theta_safe = jnp.where(use_series, 1.0, theta)
+    x, use_series, safe_sq = _jacobian_series_arguments(angle_sq, eps, strict)
+    theta_safe = jnp.sqrt(safe_sq)
     cosc, tanc = (horner(x, row) for row in series_data.FORWARD[1:])
     series = (1.0 - x * tanc, cosc, tanc)
     # sinc_x = (tanc - cosc) / 2, including at zero.

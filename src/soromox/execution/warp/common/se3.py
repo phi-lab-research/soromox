@@ -48,6 +48,38 @@ def _ad_action(left: Vec6d, right: Vec6d) -> Vec6d:
 
 
 @wp.func
+def _angular_dot(a: Vec6d, b: Vec6d) -> wp.float64:
+    """Dot product of the angular components of two twists."""
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+@wp.func
+def _angular_linear_dot(a: Vec6d, b: Vec6d) -> wp.float64:
+    """Dot the angular part of a with the linear part of b."""
+    return a[0] * b[3] + a[1] * b[4] + a[2] * b[5]
+
+
+@wp.func
+def _reduced_action(p: Vec6d, q: Vec6d, weights: wp.vec4d) -> Vec6d:
+    """Combine two adjoint powers and the lower block correction."""
+    result = weights[0] * p + weights[1] * q
+    for i in range(3):
+        result[i + 3] += weights[2] * p[i] + weights[3] * q[i]
+    return result
+
+
+@wp.func
+def _reduced_weights(x: wp.float64, k: wp.float64, c: wp.vec4d) -> wp.vec4d:
+    """Reduce A³ and A⁴ with the two rotational invariants of a twist.
+
+    For A = ad(xi), A³ = -x A - k L A where x = omega · omega,
+    k = 2 omega · v, and L copies the angular block into the linear
+    block and zeros the angular block. Multiplying once by A gives A⁴.
+    """
+    return wp.vec4d(c[0] - x * c[2], c[1] - x * c[3], -k * c[2], -k * c[3])
+
+
+@wp.func
 def _left_action(xi: Vec6d, value: Vec6d, coefficients: wp.vec4d) -> Vec6d:
     """Apply the SE(3) left tangent to a spatial vector.
 
@@ -59,12 +91,11 @@ def _left_action(xi: Vec6d, value: Vec6d, coefficients: wp.vec4d) -> Vec6d:
     Returns:
         Left-tangent action on ``value``.
     """
-    result = value
-    power = value
-    for order in range(4):
-        power = _ad_action(xi, power)
-        result += coefficients[order] * power
-    return result
+    x = _angular_dot(xi, xi)
+    k = wp.float64(2.0) * _angular_linear_dot(xi, xi)
+    p = _ad_action(xi, value)
+    q = _ad_action(xi, p)
+    return value + _reduced_action(p, q, _reduced_weights(x, k, coefficients))
 
 
 @wp.func
@@ -89,16 +120,26 @@ def _left_total_derivative_action(
     Returns:
         Directional derivative of ``J_l(xi) @ value``.
     """
-    result = value_dot
-    power = value
-    power_dot = value_dot
-    for order in range(4):
-        power_previous = power
-        power = _ad_action(xi, power_previous)
-        power_dot = _ad_action(xi_dot, power_previous) + _ad_action(xi, power_dot)
-        result += coefficient_directions[order] * power
-        result += coefficients[order] * power_dot
-    return result
+    x = _angular_dot(xi, xi)
+    k = wp.float64(2.0) * _angular_linear_dot(xi, xi)
+    dx = wp.float64(2.0) * _angular_dot(xi, xi_dot)
+    dk = wp.float64(2.0) * (
+        _angular_linear_dot(xi_dot, xi) + _angular_linear_dot(xi, xi_dot)
+    )
+    weights = _reduced_weights(x, k, coefficients)
+    dweights = _reduced_weights(x, k, coefficient_directions) - wp.vec4d(
+        dx * coefficients[2],
+        dx * coefficients[3],
+        dk * coefficients[2],
+        dk * coefficients[3],
+    )
+    p = _ad_action(xi, value)
+    q = _ad_action(xi, p)
+    dp = _ad_action(xi_dot, value) + _ad_action(xi, value_dot)
+    dq = _ad_action(xi_dot, p) + _ad_action(xi, dp)
+    return (
+        value_dot + _reduced_action(dp, dq, weights) + _reduced_action(p, q, dweights)
+    )
 
 
 @wp.func
