@@ -21,7 +21,6 @@ _short_dc3, _short_dc4 = (horner(row[:5]) for row in series.SPATIAL_D1[2:])
 _mid_cosc, _mid_tanc = (horner(row[:10]) for row in series.FORWARD[1:])
 _mid_dcosc, _mid_dtanc = (horner(row[:10]) for row in series.FORWARD_D1[1:])
 _cosc, _tanc = map(horner, series.FORWARD[1:])
-_dcosc, _dtanc = map(horner, series.FORWARD_D1[1:])
 _c1, _c2, _c3, _c4 = (horner(row[:13]) for row in series.SPATIAL)
 _dc3, _dc4 = (horner(row[:11]) for row in series.SPATIAL_D1[2:])
 
@@ -68,12 +67,12 @@ def planar_coefficients(z: wp.float64, cutoff: wp.float64) -> wp.vec3d:
 
 
 @wp.func
-def planar_slopes(z: wp.float64, cutoff: wp.float64) -> wp.vec2d:
+def planar_slopes(z: wp.float64, values: wp.vec3d) -> wp.vec2d:
     """Differentiate planar exponential coefficients with respect to ``z**2``.
 
     Args:
         z: Integrated planar rotation.
-        cutoff: Magnitude below which a polynomial expansion is used.
+        values: Previously computed (sinc, cosc, tanc) at z.
 
     Returns:
         Derivatives of ``(cosc, tanc)`` in ``z**2``. The remaining derivative
@@ -84,16 +83,12 @@ def planar_slopes(z: wp.float64, cutoff: wp.float64) -> wp.vec2d:
         return wp.vec2d(_short_dcosc(x), _short_dtanc(x))
     if x <= wp.float64(1.0):
         return wp.vec2d(_mid_dcosc(x), _mid_dtanc(x))
-    if wp.abs(z) <= _planar_cutoff(cutoff):
-        return wp.vec2d(_dcosc(x), _dtanc(x))
-    sine = wp.sin(z)
-    cosine = wp.cos(z)
+    # Above one radian these identities are well conditioned. Reusing
+    # the values avoids another long series or trigonometric evaluation.
     return wp.vec2d(
-        (z * sine + wp.float64(2.0) * cosine - wp.float64(2.0))
-        / (wp.float64(2.0) * x * x),
-        (wp.float64(3.0) * sine - wp.float64(2.0) * z - z * cosine)
-        / (wp.float64(2.0) * x * x * z),
-    )
+        values[0] - wp.float64(2.0) * values[1],
+        values[1] - wp.float64(3.0) * values[2],
+    ) / (wp.float64(2.0) * x)
 
 
 @wp.func

@@ -62,7 +62,7 @@ def _constant_strain_operators(
     adjoint_inverse[2, 1] = -sine
     adjoint_inverse[2, 2] = cosine
 
-    coefficient_x_derivatives = planar_slopes(z, cutoff)
+    coefficient_x_derivatives = planar_slopes(z, coefficients)
     accumulated_x = s * xi[1]
     accumulated_y = s * xi[2]
     lower_left = wp.vec2d(

@@ -23,7 +23,7 @@ def _evaluate(angles: wp.array[wp.float64], out: wp.array2d[wp.float64]):
     z = angles[i]
     x = z * z
     p = coefficients.planar_coefficients(z, wp.float64(0.0))
-    dp = coefficients.planar_slopes(z, wp.float64(0.0))
+    dp = coefficients.planar_slopes(z, p)
     c = coefficients.spatial_left_jacobian_coefficients(x)
     dc = coefficients.spatial_left_jacobian_derivatives(x)
     f = se3._forward_coefficients(x)
