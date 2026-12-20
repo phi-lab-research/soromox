@@ -19,6 +19,11 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Changed
 
+- GVS subclasses that inherit the relevant equations can use analytical
+  dynamics and tendon derivatives, combined passive forces and explicit
+  spatial inertia solves. Automatic solves stay dense for subclasses
+  ([PR #310](https://github.com/phi-lab-research/soromox/pull/310)).
+
 ### Performance
 
 ### Deprecated

@@ -122,16 +122,17 @@ class SoftRobot(DynamicalSystem):
         Args:
             inertia_solver: Static implementation choice:
 
-                - ``"auto"`` uses spatial block elimination for supported PCS/GVS
-                  models on CPU with JAX/auto and dense factorization on
-                  accelerators. Unsupported layouts and explicit Warp execution
-                  use the dense path. There is no segment-count threshold.
+                - ``"auto"`` uses spatial block elimination for the concrete PCS
+                  and GVS classes on CPU with JAX/auto. Subclasses, other
+                  layouts, accelerators and explicit Warp execution use dense
+                  factorization. There is no segment-count threshold.
                 - ``"dense"`` assembles and factorizes the generalized inertia
                   matrix on either device, using the configured execution backend
                   for supported term assembly.
                 - ``"spatial"`` uses JAX spatial block elimination on CPU or GPU
-                  for the concrete PCS and GVS classes. Other model families,
-                  subclasses, and explicit Warp execution are unsupported.
+                  for PCS, GVS and GVS subclasses that inherit the standard
+                  inertia and forward dynamics equations. Explicit Warp
+                  execution is unsupported.
 
         JAX array placement and runtime configuration select the device. The model's
         ``backend`` selects JAX/auto/Warp execution; derivative transformations use

@@ -368,7 +368,8 @@ class GVS(SoftRobot):
             inertia_solver: Static implementation of the inertia equation within
                 forward dynamics. ``"auto"`` uses spatial block elimination on
                 CPU with JAX/auto and dense factorization on accelerators or with
-                explicit Warp. ``"dense"`` forces the dense inertia solve;
+                explicit Warp. Subclasses default to dense solves on all devices.
+                ``"dense"`` forces the dense inertia solve;
                 ``"spatial"`` forces JAX spatial elimination on CPU or GPU.
                 Applies to forward evaluation and its derivatives. See
                 ``with_inertia_solver`` for supported combinations.
@@ -5322,7 +5323,10 @@ class GVS(SoftRobot):
             Packed state derivative and its direction, or ``None`` when the model's
             inertia/state layout requires the general differentiation path.
         """
-        if not self._supports_analytical_inertia():
+        if (
+            not self._supports_analytical_inertia()
+            or not self._supports_analytical_dynamics()
+        ):
             return None
         return _derivatives.forward_dynamics_jvp(primals, tangents)
 
@@ -5429,13 +5433,65 @@ class GVS(SoftRobot):
             Required generalized effort and its direction, or ``None`` when the model's
             inertia/state layout requires the general differentiation path.
         """
-        if not self._supports_analytical_inertia():
+        if not (
+            self._supports_analytical_inertia()
+            and self._uses_gvs_passive_forces()
+            and self._inherits_gvs_methods("_inverse_dynamics")
+        ):
             return None
         return _derivatives.inverse_dynamics_jvp(primals, tangents)
 
+    def _inherits_gvs_methods(self, *names: str) -> bool:
+        """Check the equations that a specialized implementation would bypass."""
+        return all(getattr(type(self), name) is getattr(GVS, name) for name in names)
+
+    def _uses_gvs_inertia(self) -> bool:
+        """Check that spatial elimination and the inertia recurrence use the same terms."""
+        return self._inherits_gvs_methods(
+            "dynamics_terms",
+            "_assemble_dynamics_terms",
+            "_assemble_floating_dynamics_terms",
+            "inertia_matrix",
+            "coriolis_matrix",
+            "gravitational_force",
+            "_gravitational_force",
+            "_floating_base_body_kinematics",
+            "split_configuration",
+            "split_velocity",
+        )
+
+    def _uses_gvs_forward_dynamics(self) -> bool:
+        """Check the equations shared by the dense and spatial forward solves."""
+        return self._uses_gvs_inertia() and self._inherits_gvs_methods(
+            "pack_state",
+            "split_state",
+            "_forward_dynamics",
+            "_dense_forward_dynamics",
+            "_solve_inertia",
+            "_applied_force",
+            "actuation_force",
+        )
+
+    def _uses_gvs_passive_forces(self) -> bool:
+        """Check the laws represented by the material and passive element tangents."""
+        return self._inherits_gvs_methods(
+            "passive_force",
+            "_passive_force",
+            "elastic_force",
+            "_elastic_force",
+            "damping_matrix",
+            "passive_elastic_force",
+            "passive_damping_matrix",
+        )
+
+    @property
+    def _auto_inertia_solver(self) -> InertiaSolver:
+        """Keep spatial elimination opt-in for subclasses on every device."""
+        return "auto" if type(self) is GVS else "dense"
+
     def _supports_spatial_inertia_solver(self) -> bool:
         """Report spatial inertia solver support, independently of AD mode."""
-        return type(self) is GVS
+        return self._uses_gvs_forward_dynamics()
 
     def _passive_force_jacobians(self, q, v, *, damping_only):
         """Compose material tangents and attachment derivatives in velocity coordinates.
@@ -5449,7 +5505,11 @@ class GVS(SoftRobot):
         Returns:
             Configuration and velocity derivatives of positive resisting passive effort.
         """
-        if self._uses_fixed_strain_basis or not custom_jvp_enabled():
+        if (
+            self._uses_fixed_strain_basis
+            or not custom_jvp_enabled()
+            or not self._uses_gvs_passive_forces()
+        ):
             return super()._passive_force_jacobians(q, v, damping_only=damping_only)
         if self.floating_base:
             _, internal = self.split_configuration(q)
@@ -5475,7 +5535,7 @@ class GVS(SoftRobot):
         Returns:
             Whether the model uses the standard spatial state and inertia layout.
         """
-        return type(self) is GVS
+        return self._uses_gvs_inertia()
 
     def _supports_analytical_dynamics(self) -> bool:
         """Report support for composing inertia and force derivative blocks.
@@ -5484,7 +5544,14 @@ class GVS(SoftRobot):
             Whether the model has the standard configuration/velocity state layout.
             Each physical term selects its own derivative implementation.
         """
-        return type(self) is GVS and self.num_auxiliary_states == 0
+        return (
+            self.num_auxiliary_states == 0
+            and self._uses_gvs_forward_dynamics()
+            and self._uses_gvs_passive_forces()
+            # Without constant matrices the fixed-basis fallback differentiates
+            # passive_force, which would enter this same custom rule again.
+            and self._inherits_gvs_methods("_intrinsic_stiffness_and_damping")
+        )
 
     @eqx.filter_jit
     def _dynamics_terms_with_state_pushforward(
@@ -5970,7 +6037,7 @@ class GVS(SoftRobot):
         if (
             self._uses_fixed_strain_basis
             or _constitutive.uses_warp_material(self)
-            or type(self) is not GVS
+            or not self._uses_gvs_passive_forces()
         ):
             return super()._passive_force(q, v)
         return (
@@ -6032,7 +6099,7 @@ class GVS(SoftRobot):
         """
         if not self._uses_fixed_strain_basis:
             return None
-        if type(self) is not GVS or self.floating_base:
+        if self.floating_base or not self._uses_gvs_passive_forces():
             return None
         return self.K, self.D_active
 
@@ -6256,6 +6323,21 @@ class GVS(SoftRobot):
         local = jnp.hstack([so3.skew(offset) @ unit_tangent, unit_tangent])
         return active * local
 
+    def _uses_gvs_routing_strain(self) -> bool:
+        """Both quadrature rules reconstruct the path directly from segment strains."""
+        return self._inherits_gvs_methods(
+            "strain",
+            "strain_and_basis",
+            "_min_size_gathered",
+            "_sample_strain_and_basis",
+            "_link_strain_and_basis",
+            "_threadlike_path_lengths",
+            "_threadlike_path_length_jacobian",
+            "_threadlike_actuation_matrix",
+            "_threadlike_local_geometry",
+            "_threadlike_local_length_gradient",
+        )
+
     def _affine_strain_quadrature(self, q: Array):
         """Provide material quadrature for shared fixed-routing derivatives.
 
@@ -6270,7 +6352,7 @@ class GVS(SoftRobot):
         """
         if not self._uses_fixed_strain_basis:
             return None
-        if type(self) is not GVS or self.floating_base:
+        if self.floating_base or not self._uses_gvs_routing_strain():
             return None
         points = (
             self.segment_end_positions[:-1, None]
@@ -6306,9 +6388,9 @@ class GVS(SoftRobot):
             Path lengths, coordinate Jacobians, and Hessians for the current strain
             layout.
         """
-        if self.floating_base:
-            # Shared force blocks operate on internal coordinates. Model-level
-            # force queries project their fixed-base results to (nv, nq).
+        # Shared force blocks operate on internal coordinates. Custom paths
+        # must also bypass the general quadrature, which assumes GVS geometry.
+        if self.floating_base or not self._uses_gvs_routing_strain():
             return None
         return _derivatives.path_length_derivatives(self, q, routing)
 
@@ -6443,7 +6525,12 @@ class GVS(SoftRobot):
         """
         if not self._uses_fixed_strain_basis:
             return None
-        if type(self) is not GVS or self.floating_base:
+        if self.floating_base or not self._inherits_gvs_methods(
+            "relative_segment_kinematics",
+            "_min_size_gathered",
+            "_joint_jacobian_step_terms",
+            "_magnus_jacobian_step_terms",
+        ):
             return None
         links, joints = [], []
         zero = jnp.zeros((6, q.size), dtype=q.dtype)

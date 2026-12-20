@@ -8,7 +8,14 @@ import pytest
 from numpy.testing import assert_allclose
 from scipy.integrate import quad
 
-from soromox.actuation import ThreadlikeActuator, ThreadlikeRouting
+from soromox import custom_jvp_mode
+from soromox.actuation import (
+    RoutingSpanParams,
+    StraightSpanRouting,
+    ThreadlikeActuator,
+    ThreadlikeRouting,
+)
+from soromox.execution.inertia_solvers import select_inertia_solver
 from soromox.systems import (
     FixedBasisStrainParameterization,
     GVSParams,
@@ -232,6 +239,86 @@ def test_warp_kinematics_match_jax(operation, batched, floating_base):
     ):
         assert result.device == q.device
         assert_allclose(result, reference, rtol=1e-9, atol=1e-11)
+
+
+@pytest.mark.parametrize("floating_base", [False, True], ids=["fixed", "floating"])
+@pytest.mark.usefixtures("analytical_derivatives")
+def test_inherited_dynamics_match_dense_autodiff(floating_base):
+    """Full sectional and tip inertias use the standard GVS equations."""
+    route = ThreadlikeRouting.linear(
+        intercept=jnp.array([[0.0, 0.01, 0.003]]),
+        slope=jnp.zeros((1, 3)),
+        start_segment_index=0,
+        end_segment_index=(0,),
+    )
+    model = build(
+        [segment(active=(0, 1, 0, 1, 0, 0), gauss=5)],
+        floating_base=floating_base,
+        actuators=ThreadlikeActuator.tendons(route),
+        backend="jax",
+    )
+    assert model._supports_analytical_inertia()
+    assert model._supports_analytical_dynamics()
+    assert select_inertia_solver(model) == "dense"
+    spatial = model.with_inertia_solver("spatial")
+    q = jnp.linspace(-0.03, 0.04, model.num_coordinates)
+    if floating_base:
+        q = q.at[:7].set(jnp.array([0.0, 0.6, 0.0, 0.8, 0.01, -0.02, 0.03]))
+    v = jnp.linspace(0.09, -0.07, model.num_velocities)
+    y = model.pack_state(q, v)
+    args = (jnp.array([0.02]), jnp.linspace(-0.05, 0.08, v.size))
+
+    def dense(state, control, external):
+        return model._dense_forward_dynamics(0.0, state, (control, external))
+
+    with custom_jvp_mode(False):
+        expected = dense(y, *args)
+        jacobians = jax.jacfwd(dense, argnums=(0, 1, 2))(y, *args)
+    assert_allclose(
+        spatial.forward_dynamics(0.0, y, args), expected, rtol=2e-7, atol=2e-9
+    )
+    actual = model.forward_dynamics_jacobians(0.0, y, args)
+    for result, reference in zip(actual, jacobians, strict=True):
+        assert_allclose(result, reference, rtol=2e-7, atol=2e-9)
+    direction = jnp.linspace(-0.02, 0.03, y.size)
+    _, tangent = jax.jvp(
+        lambda state: model.forward_dynamics(0.0, state, args), (y,), (direction,)
+    )
+    assert_allclose(tangent, jacobians[0] @ direction, rtol=2e-7, atol=2e-9)
+
+
+@pytest.mark.parametrize(
+    "straight", [False, True], ids=["fixed-routing", "straight-span"]
+)
+def test_inherited_routing_derivatives(straight):
+    """Compare both analytical routing rules against differentiated lengths."""
+    model = build([segment(active=(0, 1, 0, 1, 0, 0), gauss=5)], backend="jax")
+    q = jnp.array([0.12, -0.025])
+    offsets = jnp.array([[0.0, 0.01, 0.003]])
+    if straight:
+        route = StraightSpanRouting(
+            RoutingSpanParams(offsets, offsets, (0,), (0,), (0,))
+        )
+
+        def lengths(q):
+            return route.solve_routing(model, q, backend="jax").path_lengths
+    else:
+        assert model._affine_strain_quadrature(q) is not None
+        route = ThreadlikeRouting.linear(
+            intercept=offsets,
+            slope=jnp.zeros_like(offsets),
+            start_segment_index=0,
+            end_segment_index=(0,),
+        )
+
+        def lengths(q):
+            return route.path_lengths(model, q)
+
+    actual = route.path_length_derivatives(model, q)
+    gradient = jax.jacfwd(lengths)
+    expected = lengths(q), gradient(q), jax.jacfwd(gradient)(q)
+    for result, reference in zip(actual, expected, strict=True):
+        assert_allclose(result, reference, rtol=1e-8, atol=1e-10)
 
 
 def test_platform_and_distributed_mechanics():
