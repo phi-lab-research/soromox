@@ -2567,7 +2567,6 @@ class GVS(SoftRobot):
             operation="pose",
             backend=backend,
             capabilities=GVS_KINEMATICS,
-            warp_supported=type(self) is GVS,
         )
 
     @eqx.filter_jit
@@ -3904,7 +3903,6 @@ class GVS(SoftRobot):
             operation="jacobian",
             backend=backend,
             capabilities=GVS_KINEMATICS,
-            warp_supported=type(self) is GVS,
         )
 
     @eqx.filter_jit
@@ -3939,7 +3937,6 @@ class GVS(SoftRobot):
             operation="jacobian",
             backend=backend,
             capabilities=GVS_KINEMATICS,
-            warp_supported=type(self) is GVS,
         )
 
     @eqx.filter_jit
@@ -3973,7 +3970,6 @@ class GVS(SoftRobot):
             operation="both",
             backend=backend,
             capabilities=GVS_KINEMATICS,
-            warp_supported=type(self) is GVS,
         )
 
     @eqx.filter_jit
@@ -4009,7 +4005,6 @@ class GVS(SoftRobot):
             operation="both",
             backend=backend,
             capabilities=GVS_KINEMATICS,
-            warp_supported=type(self) is GVS,
         )
 
     @eqx.filter_jit
