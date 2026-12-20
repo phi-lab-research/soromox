@@ -206,6 +206,20 @@ def test_higher_order_projection_and_inactive_padding():
     assert_allclose(model.params._pack(model.structure).link.stiffness[0, 2:], 0.0)
 
 
+@pytest.mark.parametrize("floating_base", [False, True])
+def test_batched_warp_poses_match_jax(floating_base):
+    model = build([segment(), segment()], floating_base=floating_base)
+    q = jnp.linspace(-0.15, 0.2, model.num_coordinates)
+    if floating_base:
+        q = q.at[:7].set(jnp.array([0.0, 0.0, 0.6, 0.8, 0.1, -0.3, 0.2]))
+    # Sample both ends, the shared boundary and interior points out of order.
+    s = jnp.array([0.4, 0.05, 0.2, 0.0, 0.31])
+    expected = model.forward_kinematics_abscissa_batched(q, s, backend="jax")
+    actual = model.forward_kinematics_abscissa_batched(q, s, backend="warp")
+    assert actual.device == q.device
+    assert_allclose(actual, expected, rtol=1e-9, atol=1e-11)
+
+
 def test_platform_and_distributed_mechanics():
     model = build()
     q = jnp.array([0.2, -0.4, 0.3, 0.01, -0.01, 0.02])
