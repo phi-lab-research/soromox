@@ -9,6 +9,7 @@ __all__ = [
 
 from types import ModuleType
 
+import jax
 import jax.numpy as jnp
 from jax import Array
 
@@ -34,6 +35,8 @@ def _operators_for_twist(omega: Array) -> ModuleType:
     raise ValueError("Expected a planar or spatial twist with 3 or 6 components.")
 
 
+# Keep batched basis and direction products at the precision of the inputs.
+@jax.default_matmul_precision("highest")
 def motion_subspace_with_derivatives(
     omega: Array,
     basis: Array,
@@ -98,8 +101,8 @@ def motion_subspace_with_derivatives(
             basis @ v,
             basis @ a,
             basis if q_directions is None else basis @ q_directions,
-            eps=tangent_eps,
             pose_eps=eps,
+            tangent_eps=tangent_eps,
         )
         detad_dq = dS_a_dq + dSd_v_dq
         return g, S, Sd, deta_dq, detad_dq
@@ -117,8 +120,8 @@ def motion_subspace_with_derivatives(
             omega_dot,
             omega_ddot,
             eye,
-            eps=tangent_eps,
             pose_eps=eps,
+            tangent_eps=tangent_eps,
         )
     )
     S = T @ basis
@@ -137,6 +140,7 @@ def motion_subspace_with_derivatives(
     return g, S, Sd, deta_dq, detad_dq
 
 
+@jax.default_matmul_precision("highest")
 def motion_subspace_wrench_jacobian(
     omega: Array,
     basis: Array,

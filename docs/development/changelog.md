@@ -27,6 +27,8 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Fixed
 
+- Preserved float32 precision in batched JAX motion subspace and wrench
+  derivatives on CUDA ([PR #308](https://github.com/phi-lab-research/soromox/pull/308)).
 - Improved the accuracy of SE(2) and SE(3) left Jacobians and their derivatives
   near zero rotation in JAX and Warp ([PR #307](https://github.com/phi-lab-research/soromox/pull/307)).
 

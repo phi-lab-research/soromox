@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial
 from types import ModuleType, SimpleNamespace
 
 import jax
@@ -7,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
+from scipy.linalg import expm
 
 from soromox.systems._inertia_derivatives import local_operators_pushforward
 from soromox.utils.lie_algebra import se2, se3
@@ -25,12 +27,14 @@ jax.config.update("jax_enable_x64", True)
 
 
 @pytest.mark.parametrize("dim,ops", [(3, planar), (6, spatial)])
-def test_motion_derivative_pullback(dim: int, ops: ModuleType) -> None:
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_motion_derivative_pullback(dim: int, ops: ModuleType, dtype: type) -> None:
     """Check differentiation through the motion and wrench derivatives.
 
     Args:
         dim: Number of twist components.
         ops: Planar or spatial motion subspace operations.
+        dtype: Floating point type for the JAX calculation.
 
     Returns:
         None. Compares the derivatives and their pullbacks with a matrix series.
@@ -49,7 +53,7 @@ def test_motion_derivative_pullback(dim: int, ops: ModuleType) -> None:
         omega, v, a, w, d = row
         basis = jnp.eye(dim, dtype=row.dtype)
         *_, velocity, acceleration, bias = ops.integrated_twist_derivative_blocks(
-            omega, basis, v, a, d[:, None], eps=0.0
+            omega, basis, v, a, d[:, None], pose_eps=0.0, tangent_eps=0.0
         )
         projection = ops.integrated_wrench_projection_jacobian(
             omega, basis, w, d[:, None], eps=0.0
@@ -71,11 +75,37 @@ def test_motion_derivative_pullback(dim: int, ops: ModuleType) -> None:
 
     with jax.enable_x64(True):
         actual, gradient = jax.jit(jax.vmap(pullback))(
-            jnp.asarray(data), jnp.asarray(seed)
+            jnp.asarray(data, dtype=dtype), jnp.asarray(seed, dtype=dtype)
         )
-    assert_allclose(actual, expected, atol=2e-12, rtol=2e-12)
+    tol = 3e-5 if dtype == jnp.float32 else 2e-12
+    assert_allclose(actual, expected, atol=tol, rtol=tol)
     slope = (np.asarray(gradient) * perturbation).sum(axis=(1, 2))
-    assert_allclose(slope, expected_slope, atol=3e-12, rtol=3e-12)
+    slope_tol = 3e-5 if dtype == jnp.float32 else 3e-12
+    assert_allclose(slope, expected_slope, atol=slope_tol, rtol=slope_tol)
+
+
+@pytest.mark.parametrize(
+    "algebra,twist", [(se2, [1.9, 0.3, 0.2]), (se3, [1.9, 0.0, 0.0, 0.3, 0.2, 0.1])]
+)
+def test_pose_is_independent_of_tangent_cutoff(
+    algebra: ModuleType, twist: list[float]
+) -> None:
+    """Compare the pose inside the Jacobian series interval with a matrix exponential.
+
+    Args:
+        algebra: Planar or spatial Lie algebra operations.
+        twist: Integrated twist with a rotation of 1.9 radians.
+
+    Returns:
+        None. Checks the rotation and translation against the matrix exponential.
+    """
+    omega = jnp.asarray(twist, dtype=jnp.float64)
+    basis = jnp.eye(len(twist), dtype=omega.dtype)
+    zeros = jnp.zeros_like(omega)
+    pose, *_ = motion_subspace_with_derivatives(
+        omega, basis, zeros, zeros, eps=1e-8, tangent_eps=2.0
+    )
+    assert_allclose(pose, expm(np.asarray(algebra.hat(omega))), rtol=1e-13, atol=1e-13)
 
 
 @pytest.mark.parametrize("theta", [0.0, -0.0763, 1.999, 2.001])
@@ -211,36 +241,45 @@ def test_planar_changing_basis() -> None:
         )
 
 
-def test_constant_basis_fast_path_matches_zero_basis_rates():
-    basis = jnp.eye(6) * 0.2
-    q = jnp.linspace(-0.1, 0.15, 6)
-    v = jnp.linspace(0.05, -0.08, 6)
-    a = jnp.linspace(-0.03, 0.02, 6)
-    reference = jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_constant_basis_fast_path_matches_zero_basis_rates(dtype: type) -> None:
+    """Compare batched motion derivatives with explicit and implicit zero basis rates.
+
+    Args:
+        dtype: Floating point type for the motion calculations.
+
+    Returns:
+        None. Checks both motion paths and the projected wrench Jacobian.
+    """
+    basis = jnp.eye(6, dtype=dtype) * 0.2
+    q = jnp.linspace(-0.1, 0.15, 6, dtype=dtype)
+    v = jnp.linspace(0.05, -0.08, 6, dtype=dtype)
+    a = jnp.linspace(-0.03, 0.02, 6, dtype=dtype)
+    reference = jnp.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0], dtype=dtype)
     omega = basis @ q + reference
     eps = 1e-8
-    expected = motion_subspace_with_derivatives(
-        1.0 * (basis @ q + reference), 1.0 * basis, v, a, eps=eps
-    )
-    actual = motion_subspace_with_derivatives(
-        omega,
-        basis,
-        v,
-        a,
-        eps=eps,
+    twists = jnp.stack((reference, omega, -omega))
+    evaluate = partial(motion_subspace_with_derivatives, basis=basis, v=v, a=a, eps=eps)
+    zero_rates = partial(
+        evaluate,
         basis_dot=jnp.zeros_like(basis),
         basis_acceleration=jnp.zeros_like(basis),
     )
+    expected = jax.vmap(evaluate)(twists)
+    actual = jax.vmap(zero_rates)(twists)
+    rtol, atol = (3e-5, 3e-6) if dtype == jnp.float32 else (1e-12, 1e-13)
     for x, y in zip(actual, expected, strict=True):
-        assert_allclose(x, y, rtol=1e-12, atol=1e-13)
+        assert_allclose(x, y, rtol=rtol, atol=atol)
     wrench = jnp.arange(6, dtype=q.dtype) * 0.1
+    # Differentiate the reference in double precision for both input types.
+    rtol, atol = (3e-5, 3e-6) if dtype == jnp.float32 else (1e-10, 1e-12)
     assert_allclose(
         motion_subspace_wrench_jacobian(omega, basis, wrench, eps=eps),
         jax.jacfwd(
             lambda x: (se3.left_jacobian(basis @ x + reference, eps) @ basis).T @ wrench
-        )(q),
-        rtol=1e-10,
-        atol=1e-12,
+        )(q.astype(jnp.float64)),
+        rtol=rtol,
+        atol=atol,
     )
     jax.clear_caches()
 
@@ -463,7 +502,16 @@ def test_motion_subspace_derivatives_match_autodiff(
 def test_motion_subspace_derivatives_preserve_precision_near_series_cutoffs(
     dtype, x64_enabled: bool, compiled: bool
 ) -> None:
-    """Check zero, both sides of the old/new cutoffs, and reduced coordinates."""
+    """Check reduced coordinates near the historical and current series cutoffs.
+
+    Args:
+        dtype: Floating point type of the motion inputs.
+        x64_enabled: Whether JAX allows double precision during evaluation.
+        compiled: Whether to compile the batched motion functions with JIT.
+
+    Returns:
+        None. Compares poses and derivatives with double precision autodiff.
+    """
     threshold = np.finfo(dtype).eps ** (1.0 / 14.0)
     angles = np.array(
         [
@@ -477,6 +525,9 @@ def test_motion_subspace_derivatives_preserve_precision_near_series_cutoffs(
             threshold * 0.999,
             threshold * 1.001,
             1.0,
+            1.999,
+            2.0,
+            2.001,
         ]
     )
     H = np.array(0.7, dtype=dtype)

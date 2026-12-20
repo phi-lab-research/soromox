@@ -18,8 +18,8 @@ def integrated_twist_derivative_blocks(
     omega_ddot: Array,
     twist_directions: Array,
     *,
-    eps: float | Array,
-    pose_eps: float | Array | None = None,
+    pose_eps: float | Array,
+    tangent_eps: float | Array,
 ) -> tuple[Array, ...]:
     """Evaluate planar motion derivatives with the basis and twist rates fixed.
 
@@ -30,8 +30,8 @@ def integrated_twist_derivative_blocks(
         omega_ddot: Integrated twist acceleration of shape (3,).
         twist_directions: Integrated twist directions of shape (3, k). Use the basis for
             all coordinate directions.
-        eps: Requested Taylor cutoff in radians, bounded to [2, 3].
-        pose_eps: Optional cutoff for the exponential map. Defaults to ``eps``.
+        pose_eps: Small-angle threshold in radians for the exponential map.
+        tangent_eps: Requested Jacobian series cutoff in radians, bounded to [2, 3].
 
     Returns:
         The pose of shape (3, 3), the subspace and its rate of shape (3, n), then the
@@ -39,10 +39,12 @@ def integrated_twist_derivative_blocks(
         acceleration, each of shape (3, k).
     """
     theta = omega[0]
-    values, slopes = algebra._left_jacobian_coefficients_and_x_derivatives(theta, eps)
+    values, slopes = algebra._left_jacobian_coefficients_and_x_derivatives(
+        theta, tangent_eps
+    )
     _, _, t = values
     _, dc, dt = slopes
-    _, ddc, ddt = _forward_second_derivatives(theta, slopes, eps=eps)
+    _, ddc, ddt = _forward_second_derivatives(theta, slopes, eps=tangent_eps)
     A = algebra.small_adjoint(omega)
     A2 = A @ A
     B = algebra.small_adjoint(omega_dot)
@@ -77,7 +79,7 @@ def integrated_twist_derivative_blocks(
         return dT @ omega_dot, dT @ omega_ddot, dTd @ omega_dot
 
     blocks = jax.vmap(along, in_axes=1, out_axes=1)(twist_directions)
-    g = algebra.exp(omega, eps if pose_eps is None else pose_eps)
+    g = algebra.exp(omega, eps=pose_eps)
     return g, T @ basis, Td @ basis, *blocks
 
 
