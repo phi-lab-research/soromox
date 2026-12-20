@@ -17,14 +17,26 @@ def _adjoint_product(adjoint: Array, columns: Array) -> Array:
     Returns:
         The matrix product ``adjoint @ columns``, shape (6, k).
     """
-    # On CUDA the six-term reduction can fuse with the recurrence and
-    # its reverse pass. Native matrix multiplication is faster on CPU for
-    # double precision.
+
+    def contract(matrix: Array, vectors: Array) -> Array:
+        """Sum each six-term product directly.
+
+        Args:
+            matrix: Spatial operator of shape (6, 6).
+            vectors: Input columns of shape (6, k).
+
+        Returns:
+            Transformed columns of shape (6, k).
+        """
+        return jnp.sum(matrix[:, :, None] * vectors[None, :, :], axis=1)
+
+    # The reduction fuses with the recurrence and its reverse pass on CUDA.
+    # It also speeds up float32 directions on CPU, where native matmul is
+    # faster for double precision.
+    if adjoint.dtype == columns.dtype == jnp.float32:
+        return contract(adjoint, columns)
     return jax.lax.platform_dependent(
-        adjoint,
-        columns,
-        cuda=lambda a, b: jnp.sum(a[:, :, None] * b[None, :, :], axis=1),
-        default=jnp.matmul,
+        adjoint, columns, cuda=contract, default=jnp.matmul
     )
 
 
