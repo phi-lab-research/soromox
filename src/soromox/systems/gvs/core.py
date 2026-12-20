@@ -5254,7 +5254,7 @@ class GVS(SoftRobot):
             Dynamics terms and their directions, or ``None`` when the model's
             inertia/state layout requires the general differentiation path.
         """
-        if not self._supports_analytical_inertia():
+        if not self._supports_analytical_inertia_derivatives():
             return None
         return _derivatives.terms_jvp(primals, tangents)
 
@@ -5324,8 +5324,8 @@ class GVS(SoftRobot):
             inertia/state layout requires the general differentiation path.
         """
         if (
-            not self._supports_analytical_inertia()
-            or not self._supports_analytical_dynamics()
+            not self._supports_analytical_inertia_derivatives()
+            or not self._supports_analytical_dynamics_derivatives()
         ):
             return None
         return _derivatives.forward_dynamics_jvp(primals, tangents)
@@ -5434,7 +5434,7 @@ class GVS(SoftRobot):
             inertia/state layout requires the general differentiation path.
         """
         if not (
-            self._supports_analytical_inertia()
+            self._supports_analytical_inertia_derivatives()
             and self._uses_gvs_passive_forces()
             and self._inherits_gvs_methods("_inverse_dynamics")
         ):
@@ -5529,16 +5529,16 @@ class GVS(SoftRobot):
             dq, dv = dq + eq, dv + ev
         return dq, dv
 
-    def _supports_analytical_inertia(self) -> bool:
-        """Report support for analytical serial-chain inertia derivatives.
+    def _supports_analytical_inertia_derivatives(self) -> bool:
+        """Check whether the recurrence can differentiate mass, bias and gravity.
 
         Returns:
             Whether the model uses the standard spatial state and inertia layout.
         """
         return self._uses_gvs_inertia()
 
-    def _supports_analytical_dynamics(self) -> bool:
-        """Report support for composing inertia and force derivative blocks.
+    def _supports_analytical_dynamics_derivatives(self) -> bool:
+        """Check whether inertia and force Jacobians can be combined for dynamics.
 
         Returns:
             Whether the model has the standard configuration/velocity state layout.
@@ -5569,7 +5569,7 @@ class GVS(SoftRobot):
             ``M, Cv, G, dM, dCv, dG``. Inertia and its direction have shape
             ``(nv, nv)``; the remaining effort vectors have shape ``(nv,)``.
         """
-        if not self._supports_analytical_inertia():
+        if not self._supports_analytical_inertia_derivatives():
             values, directions = jax.jvp(
                 self._assemble_dynamics_terms, (q, v), (q_direction, v_direction)
             )
@@ -5608,7 +5608,7 @@ class GVS(SoftRobot):
             Direction columns of ``M @ a + Cv + G``, shape ``(nv, k)``.
         """
 
-        if self._supports_analytical_inertia():
+        if self._supports_analytical_inertia_derivatives():
             return _inertia_derivatives.inertial_state_directions(
                 self, q, v, a, q_directions, v_directions
             )
@@ -5640,7 +5640,7 @@ class GVS(SoftRobot):
             Configuration and velocity blocks of ``M @ a + Cv + G``, with
             shapes ``(nv, nq)`` and ``(nv, nv)``. The acceleration block is ``M``.
         """
-        if not self._supports_analytical_inertia():
+        if not self._supports_analytical_inertia_derivatives():
             return super()._inertial_force_jacobians(q, v, a)
         return _inertia_derivatives.inertial_force_jacobians(self, q, v, a)
 

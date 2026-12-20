@@ -246,7 +246,9 @@ def test_static_selection_errors_and_capability_independence(monkeypatch, family
     y, u, force = inputs(spatial)
     with pytest.raises(ValueError, match="backend"):
         spatial.forward_dynamics(0.0, y, (u, force), backend="warp")
-    monkeypatch.setattr(type(m), "_supports_analytical_inertia", lambda self: False)
+    monkeypatch.setattr(
+        type(m), "_supports_analytical_inertia_derivatives", lambda self: False
+    )
     assert spatial._supports_spatial_inertia_solver()
     with custom_jvp_mode(True):
         actual = jax.jit(

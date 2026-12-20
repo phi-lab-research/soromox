@@ -257,8 +257,8 @@ def test_inherited_dynamics_match_dense_autodiff(floating_base):
         actuators=ThreadlikeActuator.tendons(route),
         backend="jax",
     )
-    assert model._supports_analytical_inertia()
-    assert model._supports_analytical_dynamics()
+    assert model._supports_analytical_inertia_derivatives()
+    assert model._supports_analytical_dynamics_derivatives()
     assert select_inertia_solver(model) == "dense"
     spatial = model.with_inertia_solver("spatial")
     q = jnp.linspace(-0.03, 0.04, model.num_coordinates)

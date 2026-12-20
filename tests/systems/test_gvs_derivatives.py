@@ -345,7 +345,7 @@ def test_model_parameter_and_floating_state_directions_match_autodiff(monkeypatc
         jax.jvp(lambda *x: parameterized(*x, False), primals, tangents),
     )
     floating = _model("floating")
-    assert floating._supports_analytical_inertia()
+    assert floating._supports_analytical_inertia_derivatives()
 
     def forbidden(*args, **kwargs):
         raise AssertionError("Floating state directions used the inertia AD fallback")
@@ -1305,8 +1305,8 @@ def test_subclass_passive_forces_and_derivatives(cls, kind, monkeypatch):
     model = cls(base.params, base.structure, backend="jax")
     q, v, _, _ = _parameterized_inputs(model, kind)
     inherited = cls is _InheritedGVS
-    assert model._supports_analytical_inertia()
-    assert model._supports_analytical_dynamics() == inherited
+    assert model._supports_analytical_inertia_derivatives()
+    assert model._supports_analytical_dynamics_derivatives() == inherited
     material = model._intrinsic_stiffness_and_damping()
     assert (material is not None) == (inherited and kind == "fixed")
 
@@ -1365,8 +1365,8 @@ def test_subclass_inertia_override_preserves_derivatives_and_dense_solve():
 
     base = _model()
     model = ExtraMass(base.params, base.structure, backend="jax")
-    assert not model._supports_analytical_inertia()
-    assert not model._supports_analytical_dynamics()
+    assert not model._supports_analytical_inertia_derivatives()
+    assert not model._supports_analytical_dynamics_derivatives()
     with pytest.raises(ValueError, match="unsupported"):
         model.with_inertia_solver("spatial")
     q, v, dq, dv = _inputs(model)
