@@ -55,10 +55,6 @@ class Helicoidal(GVS):
         arXiv:2609.25264. https://arxiv.org/abs/2609.25264
     """
 
-    def _supports_warp_batched_fk(self) -> bool:
-        """Helicoidal changes inertia and stiffness but shares the GVS pose equations."""
-        return type(self) is Helicoidal
-
     @classmethod
     def from_segments(
         cls,

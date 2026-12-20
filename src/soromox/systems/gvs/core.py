@@ -2570,10 +2570,6 @@ class GVS(SoftRobot):
             warp_supported=type(self) is GVS,
         )
 
-    def _supports_warp_batched_fk(self) -> bool:
-        """Whether this model uses the GVS pose equations for batched Warp FK."""
-        return type(self) is GVS
-
     @eqx.filter_jit
     def forward_kinematics_abscissa_batched(
         self,
@@ -2606,7 +2602,6 @@ class GVS(SoftRobot):
             operation="pose",
             backend=backend,
             capabilities=GVS_KINEMATICS,
-            warp_supported=self._supports_warp_batched_fk(),
         )
 
     @eqx.filter_jit
