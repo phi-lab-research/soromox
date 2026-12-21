@@ -294,10 +294,14 @@ and forward/inverse dynamics, and scalar energy queries.
 See [Differentiation](differentiation.md) for mode selection, derivative
 representations, examples, and analytical support by model.
 
-The same routing applies to `jax.jvp`, `jax.jacfwd`, `jax.jacrev`, and reverse
-mode through a rollout. The returned derivatives therefore retain the existing
-JAX semantics; gradients are not computed by differentiating the current
-forward-only Warp kernels.
+This routing applies to `jax.jvp`, `jax.jacfwd`, `jax.jacrev` and reverse
+mode through a rollout.
+
+The native Warp API also supports differentiation for spatial PCS and GVS
+rods with Warp 1.20 or later. Use forward mode (`jvp`) when you need the
+effect of a few input directions on many outputs. Use reverse mode
+(`wp.Tape`) when you need the gradient of a few outputs with respect to
+many inputs.
 
 ## Warp launch settings
 
@@ -364,42 +368,3 @@ the public family namespaces under `soromox.execution.warp`. Those
 lower-level interfaces have stricter buffer, dtype, and launch-order contracts
 and are intended for integration packages rather than ordinary simulation
 scripts.
-
-### Evaluate a direction with Warp Jets
-
-The native Warp backend requires Warp 1.20 or later. The lockfile selects
-1.20.1. Use `jvp` to compute a Jacobian times one direction on CPU or CUDA.
-For a spatial PCS or GVS model, supply contiguous FP64 Warp arrays on the
-evaluator device. Each row contains one configuration or velocity, and each
-direction has the shape of its input.
-
-```python
-from soromox.execution.warp import WarpEvaluator
-
-evaluator = WarpEvaluator(model, device=q.device, batch_size=q.shape[0])
-dynamics = evaluator.prepare_dynamics_terms()
-terms, change = dynamics.jvp(q, v, dq, dv)
-dM, db, dg = change.inertia, change.bias, change.gravity
-
-samples = evaluator.prepare_kinematics(material_points=[0.0, 0.03])
-geometry, variation = samples.jvp(q, dq)
-```
-
-For example, `dM` is the derivative of the inertia matrix at
-`q + t * dq` evaluated at `t = 0`. Floating base directions include all four
-quaternion entries. Samples return poses and geometric Jacobians at fixed
-material locations. For a list of different rods pass one row per rod as
-a list of arrays. Both results follow the same order.
-
-For GVS, pass `parameters=design.prepare_jvp(length=dl, density=drho)`
-to either call, where `design` is a `GVSDesignParameters` instance for the
-same model. The named directions match the corresponding physical arrays.
-Omitted leaves have zero derivative. The section calculation contracts the
-existing local section derivatives with these directions. Jets propagate
-the result through quadrature and the rod equations. The threadlike actuator
-evaluator accepts `jvp(q, u, dq, du, parameters=...)` for one rod.
-
-Call these methods outside a Warp tape. They allocate fresh results and
-use one FP64 direction per call. They are intended for directional
-derivatives. Use `launch` for repeated forward evaluations with reusable
-buffers and `record` for reverse differentiation.

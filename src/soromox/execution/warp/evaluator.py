@@ -12,7 +12,7 @@ import warp as wp
 from numpy.typing import ArrayLike
 
 from ..types import KinematicsOperation
-from .common.buffers import array, material_points
+from .common.buffers import _check_array, _require_forward_mode, array, material_points
 from .common.recorded import RecordedViews
 from .gvs import prepared_launches as gvs_launches
 from .gvs import recording as gvs_recording
@@ -26,6 +26,8 @@ from .recording.dynamics import (
     RecordedDynamicsBatch,
 )
 from .recording.kinematics import DenseKinematicsBatch, RecordedKinematicsBatch
+from .rod.jets import launch_dynamics_jvp
+from .rod.samples import launch_kinematics_jvp
 
 if TYPE_CHECKING:
     from .gvs.operands import GVSOperandSource
@@ -129,41 +131,6 @@ class _KinematicsHistory(NamedTuple):
         ):
             raise ValueError("Expected results from one recording in model order")
         return history
-
-
-def _check_array(value: wp.array, shape: tuple[int, ...], device: wp.Device) -> None:
-    """Validate a native buffer before dispatch.
-
-    Args:
-        value: Caller-supplied array.
-        shape: Required dimensions.
-        device: Prepared device.
-
-    Returns:
-        None. Raises ValueError on a layout mismatch.
-    """
-    if (
-        not isinstance(value, wp.array)
-        or value.shape != shape
-        or value.dtype != wp.float64
-        or value.device != device
-        or not value.is_contiguous
-    ):
-        raise ValueError(
-            f"Expected contiguous FP64 Warp array of shape {shape} on {device}"
-        )
-
-
-def _require_forward_mode() -> None:
-    """Reject accidental recording of forward kernels.
-
-    Returns:
-        None. Raises RuntimeError when a tape is active.
-    """
-    if wp._src.context.runtime.tape is not None:
-        raise RuntimeError(
-            "Forward launches cannot run on a tape. Use record or record_from."
-        )
 
 
 class WarpEvaluator:
@@ -412,7 +379,20 @@ class DynamicsEvaluator:
             )
         )
 
-    def jvp(self, q, v, dq, dv, *, parameters=None):
+    def jvp(
+        self,
+        q: _Rows,
+        v: _Rows,
+        dq: _Rows,
+        dv: _Rows,
+        *,
+        parameters: PreparedGVSParameters
+        | Sequence[PreparedGVSParameters | None]
+        | None = None,
+    ) -> (
+        tuple[DynamicsTerms, DynamicsTerms]
+        | tuple[list[DynamicsTerms], list[DynamicsTerms]]
+    ):
         """Evaluate spatial dynamics and their directional derivatives with jets.
 
         Args:
@@ -420,14 +400,18 @@ class DynamicsEvaluator:
             v: Generalized velocities with the same batch layout.
             dq: Direction in configuration coordinates, including quaternion entries.
             dv: Direction in generalized velocities.
-            parameters: Optional prepared physical operands per GVS model.
+            parameters: Optional GVS operands from prepare() or prepare_jvp(),
+                one entry per rod for a group.
 
         Returns:
             Pair of fresh DynamicsTerms (values, directions), or two ordered
-            lists for heterogeneous models. No tape or gradient storage is needed.
-        """
-        from .rod.jets import evaluate
+            lists for heterogeneous models. No gradient storage is needed.
 
+        Raises:
+            ValueError: If input layouts are incompatible with the model.
+            NotImplementedError: If the model is planar.
+            RuntimeError: If a Warp tape is active.
+        """
         _require_forward_mode()
         if self.owner._rods:
             params = [None] * len(self._children) if parameters is None else parameters
@@ -445,7 +429,9 @@ class DynamicsEvaluator:
         for value, shape in ((q, self._q), (v, self._v), (dq, self._q), (dv, self._v)):
             _check_array(value, shape, self.owner.device)
         outputs, tangents = self.allocate_outputs(), self.allocate_outputs()
-        evaluate(self.owner._recorders[0], q, v, dq, dv, outputs, tangents, parameters)
+        launch_dynamics_jvp(
+            self.owner._recorders[0], q, v, dq, dv, outputs, tangents, parameters
+        )
         return outputs, tangents
 
     def launch(
@@ -691,20 +677,32 @@ class KinematicsEvaluator:
                 model, n, device, count, operation
             )
 
-    def jvp(self, q, dq, *, parameters=None):
+    def jvp(
+        self,
+        q: _Rows,
+        dq: _Rows,
+        *,
+        parameters: PreparedGVSParameters
+        | Sequence[PreparedGVSParameters | None]
+        | None = None,
+    ) -> tuple[Kinematics, Kinematics] | tuple[list[Kinematics], list[Kinematics]]:
         """Return sampled poses and geometric Jacobians and their variations.
 
         Args:
             q: FP64 configurations or an ordered list of one-row arrays.
             dq: Directions in configuration coordinates, with the same layout.
-            parameters: Optional prepared GVS parameters.
+            parameters: Optional GVS operands from prepare() or prepare_jvp(),
+                one entry per rod for a group.
 
         Returns:
             Pair of Kinematics or pair of lists in model order. Requires
             fixed material points, spatial rods and the 'both' output mode.
-        """
-        from .rod.jet_samples import evaluate
 
+        Raises:
+            ValueError: If input layouts are incompatible with the model.
+            NotImplementedError: If the sample configuration is unsupported.
+            RuntimeError: If a Warp tape is active.
+        """
         _require_forward_mode()
         if self.owner._rods:
             params = [None] * len(self._children) if parameters is None else parameters
@@ -725,9 +723,11 @@ class KinematicsEvaluator:
             raise ValueError("Physical directions require a GVS model")
         for x in (q, dq):
             _check_array(x, self._q, self.owner.device)
-        outputs, dots = self.allocate_outputs(), self.allocate_outputs()
-        evaluate(self._sampler.evaluators[0], q, dq, outputs, dots, parameters)
-        return outputs, dots
+        outputs, tangents = self.allocate_outputs(), self.allocate_outputs()
+        launch_kinematics_jvp(
+            self._sampler.evaluators[0], q, dq, outputs, tangents, parameters
+        )
+        return outputs, tangents
 
     def allocate_outputs(self) -> Kinematics | list[Kinematics]:
         """Allocate only the requested public sample arrays.

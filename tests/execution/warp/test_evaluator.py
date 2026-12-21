@@ -92,6 +92,108 @@ def test_forward(request, factory, constant_segments, floating, native_warp_devi
                 )
 
 
+@pytest.mark.parametrize("floating", [False, True])
+@pytest.mark.parametrize("family", ["pcs", "gvs", "sigmoid"])
+def test_spatial_jvp(
+    make_pcs_model, make_gvs_model, family, floating, native_warp_device
+):
+    """Compare directional dynamics and material samples with centered differences.
+
+    Args:
+        make_pcs_model: Spatial PCS factory.
+        make_gvs_model: Spatial GVS factory.
+        family: PCS, linear GVS or GVS with a nonlinear strain field.
+        floating: Include the spatial base and its rotation direction.
+        native_warp_device: CPU or CUDA device.
+
+    Returns:
+        None. Checks the values and derivatives for both rows of a batch.
+    """
+    if family == "pcs":
+        model = make_pcs_model("jax")
+        if floating:
+            model = type(model)(model.params, floating_base=True)
+    else:
+        model = make_gvs_model(
+            "jax",
+            floating_base=floating,
+            strain="sigmoid" if family == "sigmoid" else "linear",
+        )
+    rng = np.random.default_rng(31)
+    q = rng.uniform(-0.2, 0.2, (2, model.num_coordinates))
+    if floating:
+        q[:, :4] /= np.linalg.norm(q[:, :4], axis=1, keepdims=True)
+    v = rng.normal(size=(2, model.num_velocities))
+    dq, dv = rng.normal(size=q.shape), rng.normal(size=v.shape)
+    dyn = WarpEvaluator(
+        model, device=native_warp_device, batch_size=2
+    ).prepare_dynamics_terms()
+
+    def array(x):
+        """Copy a host array to the evaluator device.
+
+        Args:
+            x: State or direction as a NumPy array.
+
+        Returns:
+            Contiguous FP64 Warp array.
+        """
+        return wp.array(x, dtype=wp.float64, device=native_warp_device)
+
+    values, dots = dyn.jvp(*map(array, (q, v, dq, dv)))
+
+    def run(t):
+        """Evaluate ordinary dynamics at a perturbed state.
+
+        Args:
+            t: Scale applied to both input directions.
+
+        Returns:
+            Dynamics terms at the perturbed state.
+        """
+        out = dyn.allocate_outputs()
+        dyn.launch(array(q + t * dq), array(v + t * dv), out)
+        return out
+
+    eps = 1e-5
+    ref, lo, hi = run(0), run(-eps), run(eps)
+    for name in ("inertia", "bias", "gravity"):
+        assert_allclose(
+            getattr(values, name).numpy(),
+            getattr(ref, name).numpy(),
+            rtol=2e-9,
+            atol=2e-11,
+        )
+        expected = (getattr(hi, name).numpy() - getattr(lo, name).numpy()) / (2 * eps)
+        assert_allclose(getattr(dots, name).numpy(), expected, rtol=1e-6, atol=2e-8)
+    kin = dyn.owner.prepare_kinematics(material_points=[0.0, 0.037, 0.091])
+    poses, tangents = kin.jvp(array(q), array(dq))
+
+    def samples(t):
+        """Evaluate ordinary samples at a perturbed configuration.
+
+        Args:
+            t: Scale applied to the configuration direction.
+
+        Returns:
+            World transforms and geometric Jacobians.
+        """
+        out = kin.allocate_outputs()
+        kin.launch(array(q + t * dq), out)
+        return out
+
+    for value, dot, expected, left, right in zip(
+        poses, tangents, samples(0), samples(-eps), samples(eps), strict=True
+    ):
+        assert_allclose(value.numpy(), expected.numpy(), atol=2e-10)
+        assert_allclose(
+            dot.numpy(),
+            (right.numpy() - left.numpy()) / (2 * eps),
+            rtol=1e-6,
+            atol=2e-8,
+        )
+
+
 def test_launch_contract(make_planar_pcs_model):
     """Reject unsupported gradient requests and incompatible arrays.
 
