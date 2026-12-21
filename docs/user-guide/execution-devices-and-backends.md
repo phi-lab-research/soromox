@@ -298,10 +298,44 @@ This routing applies to `jax.jvp`, `jax.jacfwd`, `jax.jacrev` and reverse
 mode through a rollout.
 
 The native Warp API also supports differentiation for spatial PCS and GVS
-rods with Warp 1.20 or later. Use forward mode (`jvp`) when you need the
-effect of a few input directions on many outputs. Use reverse mode
+rods. Use forward mode (`jvp`) when you need the effect of a few
+input directions on many outputs. Use reverse mode
 (`wp.Tape`) when you need the gradient of a few outputs with respect to
 many inputs.
+
+### Repeated dynamics derivatives
+
+Prepare a callable once for a dense rod batch. For example, to differentiate
+bias and gravity along four directions at each state, use
+
+```python
+dynamics = evaluator.prepare_dynamics_terms()
+push = dynamics.prepare_jvp(directions=4, include_inertia=False)
+values, dots = push(q, v, dq, dv)
+pull = dynamics.prepare_vjp(directions=4)
+q_grad, v_grad = pull(q, v, bias=bias_seeds, gravity=gravity_seeds)
+```
+
+For `E` states, `q` and `v` have `E` rows. Each seed and result array has
+`4 * E` rows in this example, with the four directions for each state
+stored consecutively. All inputs are contiguous FP64 Warp arrays on the
+evaluator device. Each direction requires workspace. Split large Jacobians
+into smaller batches when memory is limited.
+
+The prepared forward call reuses its output arrays. Copy any results needed
+after the next call, and prepare a separate callable for concurrent work.
+Omitting inertia sets both inertia fields to `None`. The ordinary
+`dynamics.jvp` returns fresh arrays for a single direction per state.
+The reverse call returns fresh state gradients. For large CPU rods, recording
+once with `wp.Tape` and running several backward passes can be faster.
+
+For physical derivatives, spatial PCS and GVS dynamics and sample JVPs accept
+`RodJetParameters` from `soromox.execution.warp`. These operands describe
+segment lengths, sparse basis values and integrated sectional inertias.
+Supply compatible FP64 arrays or Jets, keeping dependent quantities consistent.
+GVS also provides `GVSDesignParameters.prepare_jvp` to derive these operands
+from geometry and material inputs. A supplied physical direction is shared
+by the dense batch.
 
 ## Warp launch settings
 

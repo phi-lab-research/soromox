@@ -827,3 +827,103 @@ def test_planar_recursion(make_planar_pcs_model, native_warp_device):
                 assert_allclose(native, spatial, atol=2e-9, rtol=2e-8)
         else:
             expected = values
+
+
+@pytest.mark.parametrize("family", ["pcs", "gvs"])
+def test_prepared_jvp_and_vjp(
+    make_pcs_model, make_gvs_model, family, native_warp_device
+):
+    """Check direction ordering, refreshed inputs, optional inertia and tape isolation."""
+    model = (
+        make_pcs_model("jax")
+        if family == "pcs"
+        else make_gvs_model("jax", floating_base=True, strain="sigmoid")
+    )
+    dyn = WarpEvaluator(
+        model, device=native_warp_device, batch_size=2
+    ).prepare_dynamics_terms()
+    rng = np.random.default_rng(15)
+    nq, n = model.num_coordinates, model.num_velocities
+
+    def random(*shape):
+        return wp.array(
+            rng.normal(size=shape) * 0.2, dtype=wp.float64, device=native_warp_device
+        )
+
+    jvp = dyn.prepare_jvp(directions=3)
+    forces = dyn.prepare_jvp(directions=3, include_inertia=False)
+    vjp = dyn.prepare_vjp(directions=3)
+    dq, dv = random(6, nq), random(6, n)
+    address = None
+    for _ in range(2):
+        q, v = random(2, nq), random(2, n)
+        _, dots = jvp(q, v, dq, dv)
+        if address is not None:
+            assert address == dots.bias.ptr
+        address = dots.bias.ptr
+        values, subset = forces(q, v, dq, dv)
+        assert values.inertia is None and subset.inertia is None
+        for name in ("bias", "gravity"):
+            assert_allclose(
+                getattr(subset, name).numpy(), getattr(dots, name).numpy(), atol=1e-12
+            )
+        seeds = {
+            "inertia": random(6, n, n),
+            "bias": random(6, n),
+            "gravity": random(6, n),
+        }
+        gq, gv = vjp(q, v, **seeds)
+        product = sum(
+            (getattr(dots, name).numpy() * seed.numpy()).reshape(6, -1).sum(axis=1)
+            for name, seed in seeds.items()
+        )
+        transpose = (gq.numpy() * dq.numpy()).sum(axis=1) + (
+            gv.numpy() * dv.numpy()
+        ).sum(axis=1)
+        assert_allclose(product, transpose, rtol=2e-8, atol=2e-10)
+        for i in range(3):
+            _, ref = dyn.jvp(q, v, dq[i::3].contiguous(), dv[i::3].contiguous())
+            for name in seeds:
+                assert_allclose(
+                    getattr(dots, name).numpy()[i::3],
+                    getattr(ref, name).numpy(),
+                    atol=2e-11,
+                )
+    with pytest.raises(ValueError, match="positive"):
+        dyn.prepare_jvp(directions=0)
+    with pytest.raises(ValueError, match="FP64"):
+        jvp(q, v, q, v)
+    with pytest.raises(ValueError, match="output seed"):
+        vjp(q, v)
+    with wp.Tape(), pytest.raises(RuntimeError, match="tape"):
+        jvp(q, v, dq, dv)
+
+
+def test_pcs_physical_jvp(make_pcs_model, native_warp_device):
+    """Changing a PCS operand updates a prepared plan and preserves its authored defaults."""
+    from soromox.execution.warp import RodJetParameters
+    from soromox.execution.warp.rod.jets import seeded
+
+    model = make_pcs_model("jax")
+    dyn = WarpEvaluator(model, device=native_warp_device).prepare_dynamics_terms()
+    masses = dyn.owner._recorders[0].arrays["weighted_masses"]
+    q = wp.zeros(
+        (1, model.num_coordinates), dtype=wp.float64, device=native_warp_device
+    )
+    v = wp.zeros((1, model.num_velocities), dtype=wp.float64, device=native_warp_device)
+    jvp = dyn.prepare_jvp()
+    values, dots = jvp(
+        q, v, q, v, parameters=RodJetParameters(weighted_masses=seeded(masses, masses))
+    )
+    ref = values.inertia.numpy().copy()
+    assert np.linalg.norm(ref) > 0
+    assert_allclose(dots.inertia.numpy(), ref)
+    mutable = wp.clone(masses)
+    parameters = RodJetParameters(weighted_masses=mutable)
+    for scale in (1.0, 2.0):
+        mutable.assign(masses.numpy() * scale)
+        values, dots = jvp(q, v, q, v, parameters=parameters)
+        assert_allclose(values.inertia.numpy(), scale * ref)
+        assert_allclose(dots.inertia.numpy(), 0)
+    values, _ = jvp(q, v, q, v)
+    assert_allclose(values.inertia.numpy(), ref)

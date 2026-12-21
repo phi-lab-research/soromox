@@ -5,10 +5,12 @@ transports one column of the body Jacobian through the same Magnus increments
 as the ordinary evaluator. Two additional columns carry motion and gravity.
 """
 
+from dataclasses import dataclass
 from typing import Any
 
 import warp as wp
 
+from ..common.buffers import _check_array, _require_forward_mode
 from .basis import _basis_slot_value
 from .strain import RodStrainData, profile
 
@@ -17,7 +19,7 @@ J = wp.JetSpace(1, dtype=wp.float64)
 
 
 @wp.struct
-class Spatial:
+class SpatialVectorJet:
     """Spatial quantity with one FP64 direction per component.
 
     Attributes:
@@ -27,6 +29,27 @@ class Spatial:
 
     w: J.vec3
     u: J.vec3
+
+
+@dataclass(frozen=True, slots=True)
+class RodJetParameters:
+    """Optional physical operands shared by spatial PCS and GVS calls.
+
+    Supply contiguous FP64 values or directional Jets in the recorder layout.
+    Omitted operands use the authored rod values. If length changes, supply
+    consistent length-scaled basis values and integrated masses as needed.
+
+    Attributes:
+        segment_lengths: Physical lengths, one per segment.
+        link_basis_z1_values: Sparse basis values at the first Magnus nodes.
+        link_basis_z2_values: Sparse basis values at the second Magnus nodes.
+        weighted_masses: Integrated sectional inertias, six or 36 entries per point.
+    """
+
+    segment_lengths: wp.array | None = None
+    link_basis_z1_values: wp.array | None = None
+    link_basis_z2_values: wp.array | None = None
+    weighted_masses: wp.array | None = None
 
 
 @wp.struct
@@ -75,7 +98,7 @@ class RodJetData:
 
 
 @wp.func
-def add(left: Spatial, right: Spatial):
+def add(left: SpatialVectorJet, right: SpatialVectorJet):
     """Add two spatial quantities.
 
     Args:
@@ -85,11 +108,11 @@ def add(left: Spatial, right: Spatial):
     Returns:
         Componentwise sum with both directions propagated.
     """
-    return Spatial(left.w + right.w, left.u + right.u)
+    return SpatialVectorJet(left.w + right.w, left.u + right.u)
 
 
 @wp.func
-def scale(vector: Spatial, factor: Any):
+def scale(vector: SpatialVectorJet, factor: Any):
     """Scale both parts of a spatial vector.
 
     Args:
@@ -99,11 +122,11 @@ def scale(vector: Spatial, factor: Any):
     Returns:
         Scaled spatial vector.
     """
-    return Spatial(vector.w * factor, vector.u * factor)
+    return SpatialVectorJet(vector.w * factor, vector.u * factor)
 
 
 @wp.func
-def bracket(left: Spatial, right: Spatial):
+def bracket(left: SpatialVectorJet, right: SpatialVectorJet):
     """Evaluate the spatial Lie bracket.
 
     Args:
@@ -113,13 +136,13 @@ def bracket(left: Spatial, right: Spatial):
     Returns:
         The twist ad(left) applied to right.
     """
-    return Spatial(
+    return SpatialVectorJet(
         wp.cross(left.w, right.w), wp.cross(left.w, right.u) + wp.cross(left.u, right.w)
     )
 
 
 @wp.func
-def component(vector: Spatial, row: int):
+def component(vector: SpatialVectorJet, row: int):
     """Read one component in angular, linear order.
 
     Args:
@@ -151,7 +174,7 @@ def _entry(vector: J.vec3, index: int, value: J.scalar):
 
 
 @wp.func
-def accumulate(vector: Spatial, row: int, value: J.scalar):
+def accumulate(vector: SpatialVectorJet, row: int, value: J.scalar):
     """Accumulate a contribution in one spatial component.
 
     Args:
@@ -163,8 +186,8 @@ def accumulate(vector: Spatial, row: int, value: J.scalar):
         Spatial vector with the selected component updated.
     """
     if row < 3:
-        return Spatial(_entry(vector.w, row, value), vector.u)
-    return Spatial(vector.w, _entry(vector.u, row - 3, value))
+        return SpatialVectorJet(_entry(vector.w, row, value), vector.u)
+    return SpatialVectorJet(vector.w, _entry(vector.u, row - 3, value))
 
 
 @wp.func
@@ -259,7 +282,12 @@ def sample(
     """
     base = 6 if model.floating else 0
     offset = 7 if model.floating else 0
-    x, xd, xdd, b = Spatial(), Spatial(), Spatial(), Spatial()
+    x, xd, xdd, b = (
+        SpatialVectorJet(),
+        SpatialVectorJet(),
+        SpatialVectorJet(),
+        SpatialVectorJet(),
+    )
     for r in range(6):
         ref = model.joint_reference[segment, r]
         if node == 1:
@@ -365,12 +393,12 @@ def increment(
 
 @wp.func
 def transport(
-    increment: Spatial,
-    rate: Spatial,
-    source: Spatial,
-    source_rate: Spatial,
-    initial: Spatial,
-    initial_bias: Spatial,
+    increment: SpatialVectorJet,
+    rate: SpatialVectorJet,
+    source: SpatialVectorJet,
+    source_rate: SpatialVectorJet,
+    initial: SpatialVectorJet,
+    initial_bias: SpatialVectorJet,
     motion: bool,
 ):
     """Transport a spatial column through an exponential increment.
@@ -395,7 +423,7 @@ def transport(
     result, bias = initial, initial_bias
     for _piece in range(count):
         term = add(source, bracket(result, increment))
-        dterm = Spatial()
+        dterm = SpatialVectorJet()
         if motion:
             dterm = add(
                 source_rate, add(bracket(bias, increment), bracket(result, rate))
@@ -435,29 +463,18 @@ def seed(
         output[i] = J.constant(values[i])
 
 
-@wp.kernel
-def chain(
+@wp.func
+def initial_column(
     model: RodJetData,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
-    history: wp.array3d[Spatial],
+    environment: int,
+    column: int,
 ):
-    """Store body Jacobians, motion, bias and gravity at each mass point.
-
-    Args:
-        model: Rod geometry, inertia and strain data.
-        q: Configuration Jets by environment.
-        v: Velocity Jets by environment.
-        history: Destination indexed by environment, mass sample and column.
-
-    Returns:
-        None. Writes velocity columns followed by motion, gravity and acceleration
-        bias.
-    """
-    environment, column = wp.tid()
+    """Initialize a velocity, motion or gravity column in the base frame."""
     velocity_count = v.shape[1]
     motion = column == velocity_count
-    y, a = Spatial(), Spatial()
+    y, a = SpatialVectorJet(), SpatialVectorJet()
     if column == velocity_count + 1:
         for r in range(6):
             y = accumulate(y, r, J.constant(model.gravity[r]))
@@ -475,9 +492,134 @@ def chain(
                 q[environment, 3],
             )
         )
-        y = Spatial(wp.quat_rotate_inv(rot, y.w), wp.quat_rotate_inv(rot, y.u))
+        y = SpatialVectorJet(wp.quat_rotate_inv(rot, y.w), wp.quat_rotate_inv(rot, y.u))
         if motion:
-            a = Spatial(a.w, -wp.cross(y.w, y.u))
+            a = SpatialVectorJet(a.w, -wp.cross(y.w, y.u))
+    return y, a
+
+
+@wp.kernel
+def cell_transforms(
+    model: RodJetData,
+    q: wp.array2d[J.scalar],
+    v: wp.array2d[J.scalar],
+    transforms: wp.array3d[SpatialVectorJet],
+):
+    """Integrate the affine transport of each joint and cell independently.
+
+    The spatial map has blocks [R, 0; P, R]. Its first three columns store
+    both R and P. Slot 3 holds the motion source. Slots 4 through 7 store
+    their time derivatives. The remaining slots hold local velocity sources.
+    """
+    environment, item, slot = wp.tid()
+    segment = item // (model.cells + 1)
+    cell = item % (model.cells + 1) - 1
+    column = wp.int32(-1)
+    if slot >= 4:
+        column = model.link_local_to_global[segment, slot - 4]
+        if cell < 0:
+            column = model.joint_local_to_global[segment, slot - 4]
+        if column < 0:
+            return
+        if model.floating:
+            column += 6
+    x, xd, xdd, source = increment(model, segment, cell, column, q, v, environment)
+    initial = SpatialVectorJet()
+    rate = SpatialVectorJet()
+    if slot < 3:
+        initial = accumulate(initial, slot, J.constant(wp.float64(1.0)))
+        source = SpatialVectorJet()
+    elif slot == 3:
+        source = xd
+        rate = xdd
+    result, derivative = transport(
+        x, xd, source, rate, initial, SpatialVectorJet(), slot < 4
+    )
+    if slot < 4:
+        transforms[environment, item, slot] = result
+        transforms[environment, item, slot + 4] = derivative
+    else:
+        transforms[environment, item, slot + 4] = result
+
+
+@wp.func
+def apply_transform(
+    x: SpatialVectorJet,
+    y: SpatialVectorJet,
+    z: SpatialVectorJet,
+    vector: SpatialVectorJet,
+):
+    """Apply the shared rotation and translation blocks to a spatial vector."""
+    w, u = vector.w, vector.u
+    return SpatialVectorJet(
+        x.w * w[0] + y.w * w[1] + z.w * w[2],
+        x.u * w[0] + y.u * w[1] + z.u * w[2] + x.w * u[0] + y.w * u[1] + z.w * u[2],
+    )
+
+
+@wp.kernel
+def propagate(
+    model: RodJetData,
+    q: wp.array2d[J.scalar],
+    v: wp.array2d[J.scalar],
+    transforms: wp.array3d[SpatialVectorJet],
+    history: wp.array3d[SpatialVectorJet],
+):
+    """Compose the cell maps, including the product rule for acceleration."""
+    environment, column = wp.tid()
+    n = v.shape[1]
+    y, a = initial_column(model, q, v, environment, column)
+    base = 6 if model.floating else 0
+    for segment in range(model.segment_lengths.shape[0]):
+        link = wp.int32(-1)
+        joint = wp.int32(-1)
+        if column >= base and column < n:
+            for k in range(model.link_local_to_global.shape[1]):
+                if model.link_local_to_global[segment, k] == column - base:
+                    link = k
+                if model.joint_local_to_global[segment, k] == column - base:
+                    joint = k
+        for cell in range(-1, model.cells):
+            item = segment * (model.cells + 1) + cell + 1
+            x1 = transforms[environment, item, 0]
+            x2 = transforms[environment, item, 1]
+            x3 = transforms[environment, item, 2]
+            updated = apply_transform(x1, x2, x3, y)
+            local = joint if cell < 0 else link
+            if column == n:
+                updated = add(updated, transforms[environment, item, 3])
+                derivative = apply_transform(
+                    transforms[environment, item, 4],
+                    transforms[environment, item, 5],
+                    transforms[environment, item, 6],
+                    y,
+                )
+                a = add(
+                    add(apply_transform(x1, x2, x3, a), derivative),
+                    transforms[environment, item, 7],
+                )
+            elif local >= 0:
+                updated = add(updated, transforms[environment, item, 8 + local])
+            y = updated
+            if cell >= 0 and cell < model.points:
+                point = segment * model.points + cell
+                history[environment, point, column] = y
+                if column == n:
+                    history[environment, point, n + 2] = a
+
+
+@wp.kernel
+def chain(
+    model: RodJetData,
+    q: wp.array2d[J.scalar],
+    v: wp.array2d[J.scalar],
+    history: wp.array3d[SpatialVectorJet],
+):
+    """Integrate columns directly for small CPU models."""
+    environment, column = wp.tid()
+    velocity_count = v.shape[1]
+    motion = column == velocity_count
+    y, a = initial_column(model, q, v, environment, column)
     for segment in range(model.segment_lengths.shape[0]):
         for cell in range(-1, model.cells):
             x, xd, xdd, b = increment(model, segment, cell, column, q, v, environment)
@@ -492,7 +634,7 @@ def chain(
 
 
 @wp.func
-def mass(model: RodJetData, item: int, vector: Spatial):
+def mass(model: RodJetData, item: int, vector: SpatialVectorJet):
     """Apply weighted sectional inertia.
 
     Args:
@@ -503,7 +645,7 @@ def mass(model: RodJetData, item: int, vector: Spatial):
     Returns:
         Weighted spatial momentum or wrench.
     """
-    result = Spatial()
+    result = SpatialVectorJet()
     for i in range(6):
         value = J.constant(wp.float64(0.0))
         if model.weighted_masses.shape[1] == 6:
@@ -518,7 +660,7 @@ def mass(model: RodJetData, item: int, vector: Spatial):
 @wp.kernel
 def project(
     model: RodJetData,
-    history: wp.array3d[Spatial],
+    history: wp.array3d[SpatialVectorJet],
     inertia: wp.array3d[wp.float64],
     bias: wp.array2d[wp.float64],
     gravity: wp.array2d[wp.float64],
@@ -543,13 +685,15 @@ def project(
     """
     environment, i, j = wp.tid()
     velocity_count = bias.shape[1]
+    if not inertia:
+        j += velocity_count
     total = J.constant(wp.float64(0.0))
     for k in range(history.shape[1]):
         y = history[environment, k, i]
         force = mass(model, k, history[environment, k, j])
         if j == velocity_count:
             v = history[environment, k, velocity_count]
-            convective = Spatial(
+            convective = SpatialVectorJet(
                 wp.cross(v.w, force.w) + wp.cross(v.u, force.u), wp.cross(v.w, force.u)
             )
             force = add(
@@ -581,6 +725,8 @@ def physical_operand(parameters, name, default):
     if parameters is None:
         return default
     x = getattr(parameters, name)
+    if x is None and isinstance(parameters, RodJetParameters):
+        return default
     if (
         not isinstance(x, wp.array)
         or x.dtype not in (wp.float64, J.scalar)
@@ -623,32 +769,116 @@ def model_data(recorder, parameters):
     return m
 
 
-def launch_dynamics_jvp(recorder, q, v, dq, dv, outputs, tangents, parameters):
-    """Launch the directional dynamics kernels for a homogeneous spatial batch.
-
-    Args:
-        recorder: Spatial dynamics recorder that owns the topology.
-        q: FP64 configurations.
-        v: FP64 velocities.
-        dq: Configuration directions.
-        dv: Velocity directions.
-        outputs: Destination dynamics terms.
-        tangents: Destination directional terms.
-        parameters: Optional physical operands for this model.
-
-    Returns:
-        None. Writes inertia, bias and gravity and their variations.
-    """
-    m = model_data(recorder, parameters)
-    device = recorder.device
-    qs, vs = seeded(q, dq), seeded(v, dv)
-    batch, n = v.shape
-    history = wp.empty(
-        (batch, m.weighted_masses.shape[0], n + 3), dtype=Spatial, device=device
+@wp.kernel
+def seed_rows(
+    values: wp.array2d[wp.float64],
+    directions: wp.array2d[wp.float64],
+    output: wp.array2d[J.scalar],
+):
+    """Broadcast each state row over its consecutive direction rows."""
+    row, i = wp.tid()
+    output[row, i] = J.directional(
+        values[row // (output.shape[0] // values.shape[0]), i], directions[row, i]
     )
-    wp.launch(chain, (batch, n + 2), [m, qs, vs, history], device=device)
-    args = [a for t in (outputs, tangents) for a in (t.inertia, t.bias, t.gravity)]
-    wp.launch(project, (batch, n, n + 2), [m, history, *args], device=device)
+
+
+class DynamicsJVP:
+    """Reusable state and dynamics buffers for one homogeneous rod batch.
+
+    Each call overwrites the returned arrays. Use independent plans for
+    overlapping calls. Physical operands supplied at call time are refreshed.
+    """
+
+    def __init__(self, recorder, q_shape, v_shape, results):
+        self.recorder = recorder
+        self.results = results
+        self.model = model_data(recorder, None)
+        device = recorder.device
+        batch, n = results[0].bias.shape
+        self.inputs = []
+        for shape in (q_shape, v_shape):
+            jets = wp.empty((batch, shape[1]), dtype=J.scalar, device=device)
+            cmd = wp.launch(
+                seed_rows,
+                jets.shape,
+                [None, None, jets],
+                device=device,
+                record_cmd=True,
+            )
+            self.inputs.append((shape, jets, cmd))
+        qs, vs = (x[1] for x in self.inputs)
+        history = wp.empty(
+            (batch, self.model.weighted_masses.shape[0], n + 3),
+            dtype=SpatialVectorJet,
+            device=device,
+        )
+        self.commands = []
+
+        def record(kernel, dim, *args):
+            """Retain fixed inputs and workspace storage with the launch."""
+            self.commands.append(
+                wp.launch(
+                    kernel,
+                    dim,
+                    [self.model, *args],
+                    device=device,
+                    record_cmd=True,
+                    block_dim=32 if device.is_cuda else None,
+                )
+            )
+
+        local = self.model.link_local_to_global.shape[1]
+        if device.is_cpu and n <= local + 2:
+            record(chain, (batch, n + 2), qs, vs, history)
+        else:
+            cells = recorder.segments * (recorder.cells + 1)
+            transforms = wp.empty(
+                (batch, cells, 8 + local), dtype=SpatialVectorJet, device=device
+            )
+            record(cell_transforms, (batch, cells, 4 + local), qs, vs, transforms)
+            record(propagate, (batch, n + 2), qs, vs, transforms, history)
+        args = [a for t in results for a in (t.inertia, t.bias, t.gravity)]
+        record(
+            project,
+            (batch, n, n + 2 if results[0].inertia is not None else 2),
+            history,
+            *args,
+        )
+        self.bound = self.model
+
+    def __call__(self, q, v, dq, dv, *, parameters=None):
+        """Evaluate directions ordered by state row and then direction index.
+
+        Args:
+            q: Configuration rows (E, Nq).
+            v: Velocity rows (E, Nv).
+            dq: Configuration seeds (E * directions, Nq).
+            dv: Velocity seeds (E * directions, Nv).
+            parameters: Optional physical operands shared by the batch.
+
+        Returns:
+            Reusable value and tangent buffers, each with E * directions rows.
+        """
+        _require_forward_mode()
+        device = self.recorder.device
+        model = (
+            self.model if parameters is None else model_data(self.recorder, parameters)
+        )
+        if model is not self.bound:
+            for cmd in self.commands:
+                cmd.set_param_at_index(0, model)
+            self.bound = model
+        for (shape, jets, cmd), values, seeds in zip(
+            self.inputs, (q, v), (dq, dv), strict=True
+        ):
+            _check_array(values, shape, device)
+            _check_array(seeds, jets.shape, device)
+            cmd.set_param_at_index(0, values)
+            cmd.set_param_at_index(1, seeds)
+            cmd.launch()
+        for cmd in self.commands:
+            cmd.launch()
+        return self.results
 
 
 @wp.func
@@ -679,7 +909,7 @@ def strain_pair(
     Returns:
         Strain increment and the selected Jacobian column.
     """
-    x, b = Spatial(), Spatial()
+    x, b = SpatialVectorJet(), SpatialVectorJet()
     for t in range(strain.kinds.shape[1]):
         if strain.kinds[segment, t] != 0:
             a, rate, bias, gradient = field(
@@ -728,3 +958,10 @@ def seeded(values, directions=None):
             device=values.device,
         )
     return out.reshape(values.shape)
+
+
+@wp.kernel
+def repeat_state(values: wp.array2d[wp.float64], output: wp.array2d[wp.float64]):
+    """Expand a state into independent differentiable rows before recording."""
+    row, i = wp.tid()
+    output[row, i] = values[row // (output.shape[0] // values.shape[0]), i]

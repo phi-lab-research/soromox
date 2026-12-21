@@ -9,7 +9,7 @@ import warp as wp
 from soromox.execution.warp.common.recorded import (
     make_recorded_kernel,
 )
-from soromox.execution.warp.rod.jets import J, Spatial, accumulate, strain_pair
+from soromox.execution.warp.rod.jets import J, SpatialVectorJet, accumulate, strain_pair
 from soromox.execution.warp.rod.strain import (
     RodStrainData,
     strain_column,
@@ -228,7 +228,7 @@ def _threadlike_jvp(
         local = frame.global_mapping[segment, coordinate]
         if local >= 0:
             for point in range(physical_points.shape[1]):
-                strain, column = Spatial(), Spatial()
+                strain, column = SpatialVectorJet(), SpatialVectorJet()
                 if frame.field.kinds.shape[0] > 0:
                     strain, column = strain_pair(
                         frame.field,

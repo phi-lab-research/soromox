@@ -749,7 +749,7 @@ def _directional_strain_at(
     Returns:
         Strain increment and the selected coordinate derivative.
     """
-    x, b = jets.Spatial(), jets.Spatial()
+    x, b = jets.SpatialVectorJet(), jets.SpatialVectorJet()
     base = 6 if model.floating else 0
     offset = 7 if model.floating else 0
     if model.strain.kinds.shape[0] > 0:
@@ -906,7 +906,7 @@ def _sample_jvp(
         )
         pos = origin + wp.quat_rotate(base, pos)
         rot = base * rot
-    y = jets.Spatial()
+    y = jets.SpatialVectorJet()
     last = (
         samples.sample_segments[sample] * (model.cells + 1)
         + samples.sample_cells[sample]
@@ -915,7 +915,7 @@ def _sample_jvp(
     for node in range(last + 1):
         segment = node // (model.cells + 1)
         cell = node % (model.cells + 1) - 1
-        x, b = jets.Spatial(), jets.Spatial()
+        x, b = jets.SpatialVectorJet(), jets.SpatialVectorJet()
         if node == last:
             x, b = _directional_sample_cell(
                 model, samples, q, environment, sample, coordinate
@@ -929,23 +929,29 @@ def _sample_jvp(
         # in child axes. The same transport advances a body Jacobian column.
         shift, unused = jets.transport(
             x,
-            jets.Spatial(),
-            jets.Spatial(jets.Spatial().w, x.u),
-            jets.Spatial(),
-            jets.Spatial(),
-            jets.Spatial(),
+            jets.SpatialVectorJet(),
+            jets.SpatialVectorJet(jets.SpatialVectorJet().w, x.u),
+            jets.SpatialVectorJet(),
+            jets.SpatialVectorJet(),
+            jets.SpatialVectorJet(),
             False,
         )
         pos = pos + wp.quat_rotate(rot, shift.u)
         y, unused2 = jets.transport(
-            x, jets.Spatial(), b, jets.Spatial(), y, jets.Spatial(), False
+            x,
+            jets.SpatialVectorJet(),
+            b,
+            jets.SpatialVectorJet(),
+            y,
+            jets.SpatialVectorJet(),
+            False,
         )
-    result = jets.Spatial(wp.quat_rotate(rot, y.w), wp.quat_rotate(rot, y.u))
+    result = jets.SpatialVectorJet(wp.quat_rotate(rot, y.w), wp.quat_rotate(rot, y.u))
     if model.floating and coordinate < 6:
         axis = jets.accumulate(
-            jets.Spatial(), coordinate, jets.J.constant(wp.float64(1.0))
+            jets.SpatialVectorJet(), coordinate, jets.J.constant(wp.float64(1.0))
         )
-        result = jets.Spatial(axis.w, axis.u + wp.cross(axis.w, pos - origin))
+        result = jets.SpatialVectorJet(axis.w, axis.u + wp.cross(axis.w, pos - origin))
     for r in range(6):
         entry = jets.component(result, r)
         jacobians[environment, sample, r, coordinate] = entry.value
