@@ -157,6 +157,32 @@ def _basis_column_value(
         Scalar value of the requested sparse basis column.
     """
 
+    value = _unscaled_column(
+        basis_type_index,
+        active_params,
+        order_params,
+        basis_rows,
+        segment,
+        column,
+        s_normalized,
+    )
+    row = basis_rows[segment, column]
+    if scale_rotations != 0 and row >= 0 and row < 3:
+        value /= segment_lengths[segment]
+    return value
+
+
+@wp.func
+def _unscaled_column(
+    basis_type_index: wp.array[wp.int32],
+    active_params: wp.array2d[wp.float64],
+    order_params: wp.array2d[wp.float64],
+    basis_rows: wp.array2d[wp.int32],
+    segment: int,
+    column: int,
+    s_normalized: wp.float64,
+):
+    """Resolve the basis slot before applying any physical length scale."""
     row = basis_rows[segment, column]
     if row < 0:
         return wp.float64(0.0)
@@ -172,8 +198,6 @@ def _basis_column_value(
     value = _basis_slot_value(
         basis_family, s_normalized, int(order_params[segment, row]), slot
     )
-    if scale_rotations != 0 and row < 3:
-        value /= segment_lengths[segment]
     return value
 
 

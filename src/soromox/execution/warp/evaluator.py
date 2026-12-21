@@ -412,6 +412,42 @@ class DynamicsEvaluator:
             )
         )
 
+    def jvp(self, q, v, dq, dv, *, parameters=None):
+        """Evaluate spatial dynamics and their directional derivatives with jets.
+
+        Args:
+            q: Dense FP64 configurations or a list of one-row arrays.
+            v: Generalized velocities with the same batch layout.
+            dq: Direction in configuration coordinates, including quaternion entries.
+            dv: Direction in generalized velocities.
+            parameters: Optional prepared physical operands per GVS model.
+
+        Returns:
+            Pair of fresh DynamicsTerms (values, directions), or two ordered
+            lists for heterogeneous models. No tape or gradient storage is needed.
+        """
+        from .rod.jets import evaluate
+
+        _require_forward_mode()
+        if self.owner._rods:
+            params = [None] * len(self._children) if parameters is None else parameters
+            results = [
+                child.jvp(qi, vi, dqi, dvi, parameters=p)
+                for child, qi, vi, dqi, dvi, p in zip(
+                    self._children, q, v, dq, dv, params, strict=True
+                )
+            ]
+            return [r[0] for r in results], [r[1] for r in results]
+        if self.owner.model.is_planar:
+            raise NotImplementedError("Jet dynamics require spatial PCS or GVS")
+        if parameters is not None and not self.owner._is_gvs:
+            raise ValueError("Physical directions require a GVS model")
+        for value, shape in ((q, self._q), (v, self._v), (dq, self._q), (dv, self._v)):
+            _check_array(value, shape, self.owner.device)
+        outputs, tangents = self.allocate_outputs(), self.allocate_outputs()
+        evaluate(self.owner._recorders[0], q, v, dq, dv, outputs, tangents, parameters)
+        return outputs, tangents
+
     def launch(
         self,
         q: _Rows,
@@ -654,6 +690,44 @@ class KinematicsEvaluator:
             self._launch = owner._launches.kinematics(
                 model, n, device, count, operation
             )
+
+    def jvp(self, q, dq, *, parameters=None):
+        """Return sampled poses and geometric Jacobians and their variations.
+
+        Args:
+            q: FP64 configurations or an ordered list of one-row arrays.
+            dq: Directions in configuration coordinates, with the same layout.
+            parameters: Optional prepared GVS parameters.
+
+        Returns:
+            Pair of Kinematics or pair of lists in model order. Requires
+            fixed material points, spatial rods and the 'both' output mode.
+        """
+        from .rod.jet_samples import evaluate
+
+        _require_forward_mode()
+        if self.owner._rods:
+            params = [None] * len(self._children) if parameters is None else parameters
+            results = [
+                c.jvp(x, dx, parameters=p)
+                for c, x, dx, p in zip(self._children, q, dq, params, strict=True)
+            ]
+            return [r[0] for r in results], [r[1] for r in results]
+        if (
+            self._points is None
+            or self._operation != "both"
+            or self.owner.model.is_planar
+        ):
+            raise NotImplementedError(
+                "Jet samples require spatial poses and Jacobians at fixed points"
+            )
+        if parameters is not None and not self.owner._is_gvs:
+            raise ValueError("Physical directions require a GVS model")
+        for x in (q, dq):
+            _check_array(x, self._q, self.owner.device)
+        outputs, dots = self.allocate_outputs(), self.allocate_outputs()
+        evaluate(self._sampler.evaluators[0], q, dq, outputs, dots, parameters)
+        return outputs, dots
 
     def allocate_outputs(self) -> Kinematics | list[Kinematics]:
         """Allocate only the requested public sample arrays.

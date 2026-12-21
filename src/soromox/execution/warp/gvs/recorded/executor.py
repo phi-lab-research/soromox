@@ -115,6 +115,23 @@ class DifferentiableGVSThreadlike:
         """
         return self._batch.evaluate([q], [u], parameters=[parameters])[0]
 
+    def jvp(self, q, u, dq, du, *, parameters=None):
+        """Return internal efforts and their derivative for one rod.
+
+        Args:
+            q: FP64 configuration row, including the optional base.
+            u: FP64 actuator command row.
+            dq: Configuration direction matching q.
+            du: Command direction matching u.
+            parameters: Optional prepared physical parameters.
+
+        Returns:
+            Pair of FP64 rows (effort, directional derivative).
+        """
+        from ..actuation.jets import evaluate
+
+        return evaluate(self, q, u, dq, du, parameters)
+
     def _frame(self, q, u, physical, arena):
         """Build prototype actuation bindings for a cached heterogeneous layout.
 
@@ -146,6 +163,8 @@ class DifferentiableGVSThreadlike:
             self.coordinate_scales,
             self.eps,
         )
+        if arena is None:
+            return data
         for name, shape in self.shapes.items():
             setattr(data, name, arena.empty(shape))
         return data

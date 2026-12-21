@@ -508,6 +508,20 @@ class GVSDesignParameters:
             self._validation = GVSParameterValidation([self])
         self._validation.validate()
 
+    def prepare_jvp(self, **directions):
+        """Prepare physical jets for use with native jvp methods.
+
+        Args:
+            **directions: FP64 seed arrays named after active physical leaves.
+                Unspecified leaves are held fixed.
+
+        Returns:
+            Physical operands carrying one direction. Use with jvp only.
+        """
+        from .jet_parameters import prepare
+
+        return prepare(self, directions)
+
     def prepare(self):
         """Prepare fresh physical operands with native Warp differentiation.
 
