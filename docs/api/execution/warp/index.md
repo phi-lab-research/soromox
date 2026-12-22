@@ -136,6 +136,12 @@ push = dynamics.prepare_jvp(directions=2)
 terms, dterms = push(q, v, dq_batch, dv_batch, parameters=directions)
 ```
 
+For repeated calls with one direction per design, use
+`jets, values = batch.refresh_jvp({first: {"density": drho}}, refresh_forward=True)`.
+This updates the Jet and ordinary buffers together. Shared designs use one
+direction across their worlds. Omitted designs have zero direction. Use
+`prepare_jvp` when earlier results must survive the next call.
+
 For repeated state gradients, use `dynamics.prepare_vjp(directions=2)`.
 For design gradients, call `batch.prepare()` inside the tape. Reusing a
 design in multiple worlds sums their gradients into its physical arrays.

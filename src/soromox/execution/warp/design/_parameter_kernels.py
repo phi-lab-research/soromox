@@ -755,3 +755,27 @@ def _passive_jvp(designs: wp.array[_DesignJVPData]):
                     c += product * viscous_diag[segment, point, row]
     stiffness[i, j] = k
     damping[i, j] = c
+
+
+@wp.struct
+class _PrimalField:
+    """Pair a flattened Jet output with its persistent FP64 destination."""
+
+    source: wp.array[J.scalar]
+    target: wp.array[wp.float64]
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def _publish_primal_fields(fields: wp.array[_PrimalField]):
+    """Copy the primal part of each Jet field for ordinary simulation.
+
+    Args:
+        fields: Source and destination arrays of equal length per field.
+
+    Returns:
+        None. Each lane writes a disjoint subset of one field.
+    """
+    row, lane = wp.tid()
+    field = fields[row]
+    for i in range(lane, field.target.shape[0], 128):
+        field.target[i] = field.source[i].value

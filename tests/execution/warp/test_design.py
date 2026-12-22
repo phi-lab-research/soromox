@@ -359,3 +359,66 @@ def test_shared_design_directions(request, family, native_warp_device):
         )
     _, dots = push(q, q, dq, dq)
     assert_allclose(dots.inertia.numpy(), 0, atol=1e-10)
+
+
+@pytest.mark.parametrize("family", ["planar_pcs", "pcs", "gvs"])
+def test_refresh_jvp(request, family, native_warp_device):
+    """Compare reuse with fresh preparation after edits, rebindings and zero seeds.
+
+    Args:
+        request: Fixture lookup for each rod family.
+        family: Rod model to exercise.
+        native_warp_device: Target CPU or CUDA device.
+
+    Returns:
+        None. Checks persistent addresses and all ordinary and Jet fields.
+    """
+    device = native_warp_device
+    model = request.getfixturevalue(f"make_{family}_model")("jax")
+    first, second = [_design(model, device) for _ in range(2)]
+    batch = RodDesignParametersBatch([first, None, second, first])
+    reference = RodDesignParametersBatch([first, second])
+    seed = wp.ones_like(first.density, requires_grad=False)
+    snapshots = {}
+    for step in range(4):
+        if step == 1:
+            seed.fill_(7.0)
+            first.density.fill_(843.0)
+        elif step == 2:
+            seed = wp.full_like(seed, 2.0)
+            first.length = wp.full_like(first.length, 0.17)
+        directions = (
+            {first: {"density": seed}, second: {"length": seed}} if step < 3 else {}
+        )
+        jets, ordinary = batch.refresh_jvp(directions, refresh_forward=True)
+        assert jets[0] is jets[3] and ordinary[0] is ordinary[3]
+        assert jets[1] is ordinary[1] is None
+        expected = reference.prepare_jvp(
+            [directions.get(p, {}) for p in (first, second)]
+        )
+        primal = reference.refresh()
+        for i, j in enumerate([0, 2]):
+            for actual, target in ((jets[j], expected[i]), (ordinary[j], primal[i])):
+                for name in actual.__dataclass_fields__:
+                    x, y = getattr(actual, name), getattr(target, name)
+                    key = (j, name, actual is jets[j])
+                    assert snapshots.setdefault(key, x.ptr) == x.ptr
+                    assert_allclose(
+                        x.numpy().view(np.float64),
+                        y.numpy().view(np.float64),
+                        rtol=1.0e-11,
+                        atol=1.0e-11,
+                    )
+    jets, values = batch.refresh_jvp({})
+    assert values is None and jets[0] is jets[3]
+    with wp.Tape(), pytest.raises(RuntimeError, match="tape"):
+        batch.refresh_jvp({})
+    with pytest.raises(ValueError):
+        batch.refresh_jvp({first: {"invalid": seed}})
+    with pytest.raises(ValueError):
+        batch.refresh_jvp(
+            {second: {"density": wp.zeros(1, dtype=wp.float64, device=device)}}
+        )
+    first.density.fill_(-1.0)
+    with pytest.raises(ValueError, match="density"):
+        batch.refresh_jvp({})

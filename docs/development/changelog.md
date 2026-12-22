@@ -14,6 +14,10 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
+- Use `RodDesignParametersBatch.refresh_jvp` to reuse Warp buffers for
+  repeated rod design derivatives. Set `refresh_forward=True` to update
+  ordinary simulation operands from the same physical evaluation.
+
 ### Changed
 
 ### Performance
