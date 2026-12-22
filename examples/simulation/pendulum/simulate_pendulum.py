@@ -6,7 +6,6 @@ import jax
 import matplotlib.pyplot as plt
 from jax import numpy as jnp
 
-from soromox.rendering import OpenCVPlanarRenderer, ViserRenderer
 from soromox.rendering.config import (
     BackboneColorConfig,
     GeometryConfig,
@@ -16,6 +15,8 @@ from soromox.rendering.config import (
     RenderOutputConfig,
     SceneConfig,
 )
+from soromox.rendering.opencv_planar_renderer import OpenCVPlanarRenderer
+from soromox.rendering.viser_renderer import ViserRenderer
 from soromox.systems import Pendulum, PendulumParams, SystemState
 
 jax.config.update("jax_enable_x64", True)  # double precision

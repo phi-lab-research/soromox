@@ -19,7 +19,8 @@ import numpy as np
 from PIL import Image
 from tentacle_scene import PRESETS, make_comparison, make_tentacle
 
-from soromox.rendering import Open3DRenderer, ViserRenderer
+from soromox.rendering.open3d_renderer import Open3DRenderer
+from soromox.rendering.viser_renderer import ViserRenderer
 
 
 def main():

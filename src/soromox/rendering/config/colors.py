@@ -7,9 +7,9 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
-from jax import Array
+from numpy.typing import ArrayLike
 
-ColorSpec = str | Array | np.ndarray | list | tuple | None
+ColorSpec = str | ArrayLike | None
 
 DEFAULT_SEGMENT_PALETTE = "coolwarm"
 DEFAULT_ROBOT_PALETTE = "soromox:okabe-ito"

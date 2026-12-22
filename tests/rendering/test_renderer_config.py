@@ -15,21 +15,21 @@ from soromox.rendering import (
     DirectionalLightConfig,
     GeometryConfig,
     GroundPlaneConfig,
-    MatplotlibRenderer,
-    OpenCVPlanarRenderer,
     PointLightConfig,
     RendererColorConfig,
     RendererConfig,
     RenderOutputConfig,
     SceneConfig,
-    ViserRenderer,
 )
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
+from soromox.rendering.opencv_planar_renderer import OpenCVPlanarRenderer
 from soromox.rendering.scenery import (
     backdrop_mesh,
     linear_to_srgb,
     plane_basis,
     srgb_to_linear,
 )
+from soromox.rendering.viser_renderer import ViserRenderer
 
 
 def robot():
@@ -312,7 +312,7 @@ def test_open3d_converts_point_flux_and_applies_exposure_without_mutating(monkey
     pytest.importorskip("open3d")
     from test_viser_renderer import DummySpatialRobot
 
-    from soromox.rendering import Open3DRenderer
+    from soromox.rendering.open3d_renderer import Open3DRenderer
 
     config = RendererConfig(
         scene=SceneConfig(lights=(PointLightConfig(intensity_candela=10),))

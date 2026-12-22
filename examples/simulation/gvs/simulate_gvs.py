@@ -17,12 +17,9 @@ jax.config.update("jax_enable_x64", True)
 
 import matplotlib.pyplot as plt
 
-from soromox.rendering import (
-    BackboneColorConfig,
-    Open3DRenderer,
-    RendererColorConfig,
-    ViserRenderer,
-)
+from soromox.rendering import BackboneColorConfig, RendererColorConfig
+from soromox.rendering.open3d_renderer import Open3DRenderer
+from soromox.rendering.viser_renderer import ViserRenderer
 from soromox.systems import (
     GVS,
     FixedBasisStrainParameterization,

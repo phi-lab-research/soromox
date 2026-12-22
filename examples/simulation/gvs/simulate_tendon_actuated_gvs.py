@@ -7,7 +7,6 @@ import matplotlib.pyplot as plt
 import optimistix as optx
 
 from soromox.actuation import ThreadlikeActuator, ThreadlikeRouting
-from soromox.rendering import Open3DRenderer
 from soromox.rendering.config import (
     BackboneColorConfig,
     CameraConfig,
@@ -17,6 +16,7 @@ from soromox.rendering.config import (
     RendererConfig,
     SceneConfig,
 )
+from soromox.rendering.open3d_renderer import Open3DRenderer
 from soromox.systems import (
     GVS,
     FixedBasisStrainParameterization,

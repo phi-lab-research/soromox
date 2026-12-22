@@ -47,7 +47,7 @@ from soromox.control.actuation_space import (
     PotentialCompensationRegulator,
 )
 from soromox.coordinate_transformations.actuation_space import ActuationSpaceDynamics
-from soromox.rendering import Open3DRenderer
+from soromox.rendering.open3d_renderer import Open3DRenderer
 from soromox.systems import (
     PCS,
     LinkSpec,

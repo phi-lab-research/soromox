@@ -26,7 +26,8 @@ from soromox.actuation import (
     ThreadlikeImpedance,
     ThreadlikeRouting,
 )
-from soromox.rendering import MatplotlibRenderer, actuator_visual_layers
+from soromox.rendering.actuation import actuator_visual_layers
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
 from soromox.systems import (
     GVS,
     PCS,

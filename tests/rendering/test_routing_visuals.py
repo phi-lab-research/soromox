@@ -20,14 +20,10 @@ from soromox.actuation import (
     ThreadlikeActuator,
     ThreadlikeRouting,
 )
-from soromox.rendering import (
-    GeometryConfig,
-    MatplotlibRenderer,
-    RendererConfig,
-    RenderOutputConfig,
-    actuator_visual_layers,
-)
+from soromox.rendering import GeometryConfig, RendererConfig, RenderOutputConfig
 from soromox.rendering import actuation as visual_adapter
+from soromox.rendering.actuation import actuator_visual_layers
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
 from soromox.systems import (
     GVS,
     FixedBasisStrainParameterization,
@@ -171,7 +167,7 @@ def test_installed_layers_and_saved_routes_coexist(robot, monkeypatch, custom_ho
 def test_existing_solutions_skip_optimizer_in_public_frame_rendering(
     robot, case, monkeypatch
 ):
-    from soromox.rendering import OpenCVPlanarRenderer
+    from soromox.rendering.opencv_planar_renderer import OpenCVPlanarRenderer
 
     routing, q, solution = case
     monkeypatch.setattr(visual_adapter, "_solve_visual_routing", no_solve)
@@ -337,7 +333,7 @@ def test_viser_updates_and_live_frames_reuse_solutions(robot, case, monkeypatch)
 
 def test_open3d_scene_reuses_trajectory_solutions(robot, case, monkeypatch):
     pytest.importorskip("open3d")
-    from soromox.rendering import Open3DRenderer
+    from soromox.rendering.open3d_renderer import Open3DRenderer
 
     routing, q, solution = case
     monkeypatch.setattr(visual_adapter, "_solve_visual_routing", no_solve)
@@ -406,7 +402,10 @@ def test_viser_sequence_selects_matching_solution_for_each_frame(robot, monkeypa
 def test_helicoidal_renderer_inherits_resolved_routing(monkeypatch):
     from rendering.test_viser_renderer import FakeViserActuatorServer
 
-    from soromox.rendering import HelicoidalModuleVisual, HelicoidalViserRenderer
+    from soromox.rendering.helicoidal import (
+        HelicoidalModuleVisual,
+        HelicoidalViserRenderer,
+    )
     from soromox.rendering.viser_renderer import SceneHandles
 
     robot = Helicoidal.from_segments(
@@ -476,7 +475,8 @@ def test_matplotlib_sequence_reuses_solution_trajectory(robot, case, monkeypatch
 
 
 def test_opencv_sequence_reuses_solution_trajectory(robot, case, monkeypatch, tmp_path):
-    from soromox.rendering import OpenCVPlanarRenderer, opencv_base
+    from soromox.rendering import opencv_base
+    from soromox.rendering.opencv_planar_renderer import OpenCVPlanarRenderer
 
     routing, q, solution = case
     monkeypatch.setattr(visual_adapter, "_solve_visual_routing", no_solve)
@@ -640,7 +640,8 @@ def test_fixed_routing_rejects_supplied_solution(robot, case):
 
 
 def test_standalone_fixed_frame_and_sequence_rendering(robot, monkeypatch, tmp_path):
-    from soromox.rendering import OpenCVPlanarRenderer, opencv_base
+    from soromox.rendering import opencv_base
+    from soromox.rendering.opencv_planar_renderer import OpenCVPlanarRenderer
 
     routing = ThreadlikeRouting.linear(intercept=[[0, 0.003, 0]], end_segment_index=1)
     q = jnp.array([0.4, 0, 0, -0.2, 0, 0])
@@ -716,7 +717,7 @@ def test_standalone_fixed_viser_playback_and_live_updates(robot, monkeypatch):
 
 def test_standalone_fixed_open3d_trajectory(robot, monkeypatch):
     pytest.importorskip("open3d")
-    from soromox.rendering import Open3DRenderer
+    from soromox.rendering.open3d_renderer import Open3DRenderer
 
     routing = ThreadlikeRouting.linear(intercept=[[0, 0.003, 0]], end_segment_index=1)
     qs = jnp.array([[0.2, 0, 0, -0.4, 0, 0], [0.8, 0, 0, -0.1, 0, 0]])

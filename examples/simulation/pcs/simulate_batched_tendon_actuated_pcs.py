@@ -24,11 +24,11 @@ from soromox.actuation import ThreadlikeActuator, ThreadlikeRouting
 from soromox.rendering import (
     ActuatorStyleConfig,
     BackboneColorConfig,
-    MatplotlibRenderer,
-    Open3DRenderer,
     RendererColorConfig,
-    ViserRenderer,
 )
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
+from soromox.rendering.open3d_renderer import Open3DRenderer
+from soromox.rendering.viser_renderer import ViserRenderer
 from soromox.systems import (
     PCS,
     LinkSpec,

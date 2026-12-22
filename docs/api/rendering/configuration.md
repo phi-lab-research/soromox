@@ -13,8 +13,12 @@ pixels, 80 backbone samples and 48 cross-section samples.
 
 ```python
 from soromox.rendering import (
-    RendererConfig, SceneConfig, GeometryConfig, RenderOutputConfig, ViserRenderer,
+    RendererConfig,
+    SceneConfig,
+    GeometryConfig,
+    RenderOutputConfig,
 )
+from soromox.rendering.viser_renderer import ViserRenderer
 
 config = RendererConfig(
     scene=SceneConfig.studio("neutral", scene_extent=1.2),

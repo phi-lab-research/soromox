@@ -71,10 +71,13 @@ Use `soromox[jax,warp]` to call Warp through the JAX system classes.
 
 ### 🎨 Rendering Dependencies
 
-For 3D visualization and animation, install from a source checkout:
+The `rendering` extra installs visualization libraries independently of the
+numerical backend. Renderer settings can be imported from `soromox.rendering`
+with NumPy alone. Current system renderers still evaluate geometry using JAX.
+Install both extras for these examples from a source checkout.
 
 ```bash
-uv sync --extra rendering
+uv sync --extra jax --extra rendering
 ```
 
 **Includes:**
@@ -111,12 +114,12 @@ uv sync --extra rendering
     see the [Open3D troubleshooting instructions](https://github.com/phi-lab-research/soromox/tree/main/third_party/open3d#macos-openmp-runtimes).
 
     The patched Open3D source build is required for all supported Python
-    versions. In a source checkout, use `uv sync --extra rendering`, or install
+    versions. In a source checkout, use `uv sync --extra jax --extra rendering`, or install
     the local build before the rendering extra with pip:
 
     ```bash
     python -m pip install ./third_party/open3d
-    python -m pip install -e ".[rendering]"
+    python -m pip install -e ".[jax,rendering]"
     ```
 
 ### 📚 Examples Dependencies

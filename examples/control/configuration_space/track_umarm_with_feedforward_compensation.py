@@ -39,7 +39,7 @@ from jax import Array
 
 from soromox.control import PIDControl, ReferenceTrajectory
 from soromox.control.configuration_space import FeedforwardCompensationTracker
-from soromox.rendering import UMArmViserRenderer
+from soromox.rendering.umarm import UMArmViserRenderer
 from soromox.systems import McKibbenActuatedUMArm, SystemState
 from soromox.utils.geometry import poses
 

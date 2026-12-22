@@ -286,7 +286,8 @@ def test_renderer_rejects_nonpositive_ground_plane_size(ground_plane_size):
 
 
 def test_open3d_and_viser_use_composed_configuration():
-    from soromox.rendering import Open3DRenderer, ViserRenderer
+    from soromox.rendering.open3d_renderer import Open3DRenderer
+    from soromox.rendering.viser_renderer import ViserRenderer
 
     for renderer_type in (Open3DRenderer, ViserRenderer):
         parameters = list(signature(renderer_type).parameters)

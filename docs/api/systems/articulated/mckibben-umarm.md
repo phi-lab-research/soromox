@@ -70,7 +70,7 @@ For actuator-aware visualization, use `UMArmViserRenderer`:
 </figure>
 
 ```python
-from soromox.rendering import UMArmViserRenderer
+from soromox.rendering.umarm import UMArmViserRenderer
 
 renderer = UMArmViserRenderer(robot, actuator_color_mode="pressure")
 renderer.show(q, actuator_inputs=p)
