@@ -45,7 +45,7 @@ See the [changes since v0.8.1](https://github.com/phi-lab-research/soromox/compa
   PlanarPCS, PCS and GVS support fixed and floating bases
   ([#313](https://github.com/phi-lab-research/soromox/pull/313)).
 - Use [`RodDesignParameters`](https://phi-lab-research.github.io/soromox/api/execution/warp/#vary-geometry-and-material)
-  to vary geometry, density and material properties for all three rod models.
+  to vary geometry, density and material properties in PlanarPCS, PCS and GVS.
   Pass `design.prepare_jvp(...)` to follow a design change or call
   `design.prepare()` inside a Warp tape to compute design gradients.
   `WarpEvaluator.prepare_material_response()` evaluates elastic energy,
