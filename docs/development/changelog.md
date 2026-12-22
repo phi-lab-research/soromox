@@ -54,9 +54,14 @@ See the [changes since v0.8.1](https://github.com/phi-lab-research/soromox/compa
   When only bias and gravity matter, both modes can skip the mass matrix
   ([#317](https://github.com/phi-lab-research/soromox/pull/317),
   [#318](https://github.com/phi-lab-research/soromox/pull/318)).
-- JAX and Warp provide analytical derivatives of planar and spatial motion
-  subspaces and projected wrenches. Warp also provides directional derivatives
-  of local motion for planar segments, spatial joints and Magnus cells
+- The JAX functions `motion_subspace_with_derivatives` and
+  `motion_subspace_wrench_jacobian` now accept planar SE(2) twists in
+  addition to the spatial SE(3) twists supported in v0.8.1. PlanarPCS
+  still uses autodiff for JAX dynamics
+  ([#308](https://github.com/phi-lab-research/soromox/pull/308)).
+- Warp adds directional derivatives of planar and spatial motion subspaces
+  and projected wrenches, as well as local motion for planar segments,
+  spatial joints and Magnus cells
   ([#308](https://github.com/phi-lab-research/soromox/pull/308),
   [#311](https://github.com/phi-lab-research/soromox/pull/311),
   [#316](https://github.com/phi-lab-research/soromox/pull/316)).
@@ -66,10 +71,12 @@ See the [changes since v0.8.1](https://github.com/phi-lab-research/soromox/compa
 - Warp reuses rotation and segment calculations across forward derivatives
   and distributes planar quadrature across GPU threads
   ([#319](https://github.com/phi-lab-research/soromox/pull/319)).
-- Helicoidal arms and other GVS subclasses that inherit the relevant equations
-  can use analytical dynamics and tendon derivatives, combined passive forces
-  and the spatial inertia solver. Automatic solver selection still uses the
-  dense solver for subclasses ([#310](https://github.com/phi-lab-research/soromox/pull/310)).
+- With `custom_jvp_mode(True)`, Helicoidal arms and other GVS subclasses
+  that inherit the relevant equations can use the existing GVS analytical
+  rules for dynamics and tendon derivatives. Compatible subclasses also
+  support combined passive forces and explicit selection of the spatial
+  inertia solver. Automatic selection still uses the dense solver for
+  subclasses ([#310](https://github.com/phi-lab-research/soromox/pull/310)).
 - Importing SoRoMoX defers JAX backend initialization until first use
   ([#304](https://github.com/phi-lab-research/soromox/pull/304)).
 
@@ -91,8 +98,9 @@ See the [changes since v0.8.1](https://github.com/phi-lab-research/soromox/compa
   ([#304](https://github.com/phi-lab-research/soromox/pull/304),
   [#305](https://github.com/phi-lab-research/soromox/pull/305)).
 - [@NickNair](https://github.com/NickNair) contributed Warp directional
-  derivatives for spatial joints and Magnus cells
-  ([#311](https://github.com/phi-lab-research/soromox/pull/311)).
+  derivatives for spatial motion subspaces, joints and Magnus cells
+  ([#308](https://github.com/phi-lab-research/soromox/pull/308),
+  [#311](https://github.com/phi-lab-research/soromox/pull/311)).
 
 ## [0.8.1] - 2026-12-16
 
