@@ -34,7 +34,6 @@ from soromox.execution.types import (
     KinematicsOperation,
     KinematicsResult,
 )
-from soromox.systems import _configuration, _dynamics, _energy
 
 BatchExecutor = Callable[[DynamicsModel, Array, Array], DynamicsTerms]
 DynamicsActuationBatchExecutor = Callable[
@@ -59,6 +58,8 @@ def evaluate_configuration_rate(q: Array, v: Array, spatial_floating: bool) -> A
     Returns:
         Coordinate rate with trailing shape ``(nq,)``.
     """
+    from soromox.systems import _configuration
+
     return _configuration.rate(q, v, spatial_floating)
 
 
@@ -73,6 +74,8 @@ def _configuration_rate_jvp(primals, tangents):
     Returns:
         Coordinate rate and its direction, each with trailing shape ``(nq,)``.
     """
+    from soromox.systems import _configuration
+
     if not custom_jvp_enabled():
         return eqx.filter_jvp(_configuration.rate, primals, tangents)
     q, v, spatial_floating = primals
@@ -578,6 +581,8 @@ def _actuation_force_jvp(primals, tangents):
     Returns:
         Generalized force and its direction, each shape ``(num_velocities,)``.
     """
+    from soromox.systems import _dynamics
+
     model, q, u, v = primals
     dmodel, dq, du, dv = tangents
     if _supports_component_rules(model):
@@ -616,6 +621,8 @@ def _passive_force_jvp(primals, tangents):
     Returns:
         Generalized force and its direction, each shape ``(num_velocities,)``.
     """
+    from soromox.systems import _dynamics
+
     if _supports_component_rules(primals[0]):
         return _dynamics.passive_force_jvp(primals, tangents)
     return eqx.filter_jvp(
@@ -648,6 +655,8 @@ def _elastic_force_jvp(primals, tangents):
     Returns:
         Generalized force and its direction, each shape ``(num_velocities,)``.
     """
+    from soromox.systems import _dynamics
+
     model, q = primals
     dmodel, dq = tangents
     if _supports_component_rules(model) and not _dynamics.has_tangent(dmodel):
@@ -684,6 +693,8 @@ def _gravitational_force_jvp(primals, tangents):
     Returns:
         Generalized force and its direction, each shape ``(num_velocities,)``.
     """
+    from soromox.systems import _dynamics
+
     model, q = primals
     dmodel, dq = tangents
     hook = getattr(model, "_analytical_dynamics_terms_jvp", None)
@@ -960,6 +971,8 @@ def _energy_primal(model, q, velocity, kind):
     Returns:
         Scalar energy.
     """
+    from soromox.systems import _energy
+
     return _energy.evaluate(model, q, velocity, kind)
 
 

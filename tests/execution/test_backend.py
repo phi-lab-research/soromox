@@ -9,11 +9,9 @@ import pytest
 from jax import Array
 from numpy.testing import assert_allclose
 
-from soromox.execution import (
-    GVS_DYNAMICS,
-    PCS_DYNAMICS,
-    PCS_KINEMATICS,
-    ExecutionBackend,
+from soromox.execution import ExecutionBackend
+from soromox.execution.catalog import GVS_DYNAMICS, PCS_DYNAMICS, PCS_KINEMATICS
+from soromox.execution.dispatch import (
     dispatch_dynamics_terms,
     dispatch_kinematics,
     dispatch_kinematics_abscissa_batched,

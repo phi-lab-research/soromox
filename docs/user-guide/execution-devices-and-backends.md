@@ -60,10 +60,6 @@ If JAX already has working GPU support, add only Warp with:
 pip install "soromox[warp]"
 ```
 
-On the 0.9.0 development branch, install `.[legacy,warp]` for the
-existing systems with Warp support. The [installation guide](../installation.md#development-branch)
-lists the separate extras.
-
 ## Choosing an execution backend
 
 The backend affects selected continuum-system kinematics and dynamics

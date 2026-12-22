@@ -16,7 +16,7 @@ from soromox.autodiff import (
     strict_singularities_enabled,
     strict_singularities_mode,
 )
-from soromox.utils import (
+from soromox.utils.numerics import (
     eps_for_dtype,
     safe_divide,
     safe_norm,
@@ -89,9 +89,9 @@ class TestSafeSqrt:
         assert not jnp.isfinite(jax.grad(jnp.sqrt)(jnp.array(0.0)))
 
     def test_finite_under_grad_of_vmap_at_zero(self):
-        grad = jax.grad(
-            lambda values: jnp.sum(jax.vmap(safe_sqrt)(values))
-        )(jnp.zeros(4))
+        grad = jax.grad(lambda values: jnp.sum(jax.vmap(safe_sqrt)(values)))(
+            jnp.zeros(4)
+        )
 
         assert jnp.isfinite(grad).all()
 

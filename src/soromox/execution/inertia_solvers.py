@@ -5,7 +5,7 @@ from typing import Any
 
 import jax
 
-from soromox.execution.types import ExecutionBackend, InertiaSolver
+from soromox.execution.config import ExecutionBackend, InertiaSolver
 
 
 def validate_inertia_solver(solver: InertiaSolver) -> InertiaSolver:

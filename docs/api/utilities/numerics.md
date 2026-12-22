@@ -18,7 +18,7 @@ For example:
 import jax
 import jax.numpy as jnp
 
-from soromox.utils import safe_norm, safe_normalize
+from soromox.utils.numerics import safe_norm, safe_normalize
 
 zero = jnp.zeros(3)
 gradient = jax.grad(safe_norm)(zero)  # [0., 0., 0.]

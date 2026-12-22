@@ -24,22 +24,10 @@ EXTRAS = {
 def check_imports():
     """Exercise discovery and configuration in a fresh interpreter."""
     import soromox as smx
+    from soromox.execution import GVSBackendParams
 
-    for name in (
-        "actuation",
-        "control",
-        "coordinate_transformations",
-        "execution",
-        "execution.warp",
-        "rendering",
-        "simulation",
-        "systems",
-        "utils",
-    ):
-        import_module(f"soromox.{name}")
     assert smx.__version__ == metadata.version("soromox")
-    assert "GVS" in dir(smx)
-    assert smx.GVSBackendParams is smx.execution.GVSBackendParams
+    assert GVSBackendParams.__module__ == "soromox.execution.config"
     assert not smx.custom_jvp_enabled()
     forbidden = {
         "jax",
@@ -73,34 +61,26 @@ def check_wheel(extra: str):
     assert "numpy" in installed
     assert installed & tracked == expected, (installed & tracked, expected)
     if extra == "jax":
-        assert smx.safe_norm is smx.utils.safe_norm
+        import_module("soromox.utils.numerics")
         assert "diffrax" not in sys.modules
     if extra == "warp":
         import_module("soromox.execution.warp.rod.strain")
         assert "warp" in sys.modules and "jax" not in sys.modules
     if extra == "legacy":
-        for namespace in (
-            smx,
-            smx.execution,
-            smx.control,
-            smx.coordinate_transformations,
-        ):
-            for name in namespace.__all__:
-                value = getattr(namespace, name)
-                assert vars(namespace)[name] is value
-        assert "warp" not in sys.modules
+        # These modules must also work as the first numerical import.
+        for module in ("actuation", "execution.dispatch", "control", "systems"):
+            subprocess.run(
+                [sys.executable, "-I", "-c", f"import soromox.{module}"],
+                check=True,
+            )
     if extra == "usd":
         import_module("pxr.Usd")
     if "diffrax" in expected:
-        assert smx.SemiImplicitEuler is smx.simulation.SemiImplicitEuler
-        assert smx.GVS is smx.systems.GVS
-    else:
-        try:
-            _ = smx.SemiImplicitEuler
-        except ModuleNotFoundError as error:
-            assert "soromox[legacy]" in str(error)
-        else:
-            raise AssertionError("Diffrax unexpectedly available")
+        from soromox.simulation import SemiImplicitEuler
+        from soromox.systems import GVS
+
+        assert SemiImplicitEuler and GVS
+        assert "warp" not in sys.modules
 
 
 if __name__ == "__main__":

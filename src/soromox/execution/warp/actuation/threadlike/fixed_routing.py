@@ -9,15 +9,6 @@ import equinox as eqx
 import jax.numpy as jnp
 from jax import Array
 
-from soromox.actuation.core import DirectEffort
-from soromox.actuation.threadlike import (
-    LinearThreadlikeRoutingParams,
-    ThreadlikeActuator,
-    linear_threadlike_routing,
-    linear_threadlike_routing_derivative,
-    linear_threadlike_routing_second_derivative,
-)
-
 
 class LinearThreadlikeActuationData(eqx.Module):
     """Flattened ordered routing data shared by Warp family executors.
@@ -74,6 +65,14 @@ class LinearThreadlikeActuationData(eqx.Module):
 def _uses_builtin_linear_routing(actuator) -> bool:
     """Return whether one actuator has the exact frictionless linear runtime."""
 
+    from soromox.actuation.threadlike import (
+        LinearThreadlikeRoutingParams,
+        ThreadlikeActuator,
+        linear_threadlike_routing,
+        linear_threadlike_routing_derivative,
+        linear_threadlike_routing_second_derivative,
+    )
+
     if not isinstance(actuator, ThreadlikeActuator):
         return False
     routing = actuator.transmission.routing
@@ -96,6 +95,8 @@ def supports_linear_threadlike_matrix(model) -> bool:
 
 def supports_linear_threadlike_force(model) -> bool:
     """Return whether frictionless direct controls may use the fused Warp force."""
+
+    from soromox.actuation.core import DirectEffort
 
     return supports_linear_threadlike_matrix(model) and all(
         type(actuator.effort_model) is DirectEffort for actuator in model.actuators

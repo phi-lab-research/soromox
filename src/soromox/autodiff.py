@@ -111,7 +111,7 @@ def strict_singularities_mode(enabled: bool = True) -> Iterator[None]:
         import jax
         import jax.numpy as jnp
         from soromox.autodiff import strict_singularities_mode
-        from soromox.utils import safe_norm
+        from soromox.utils.numerics import safe_norm
 
         jax.grad(safe_norm)(jnp.zeros(3))  # [0. 0. 0.]
         with strict_singularities_mode():

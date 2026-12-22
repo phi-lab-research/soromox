@@ -24,17 +24,12 @@ uv run pre-commit install
 Paper experiments and their tests are maintained in
 [soromox-paper-experiments](https://github.com/phi-lab-research/soromox-paper-experiments).
 
-Target `release/0.9.0` for the refactoring PRs in
-[#325](https://github.com/phi-lab-research/soromox/issues/325).
-The [baselines](docs/development/refactoring-baselines.md) list the
-independent checks and performance workloads.
-
 ## Validate a change
 
 Run the checks relevant to your change before opening a pull request:
 
 ```bash
-uv run --extra test-full pytest
+uv run pytest
 uv run ruff format --check src tests examples
 uv run ruff check src tests examples
 uv run --extra docs zensical build --clean

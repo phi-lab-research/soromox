@@ -106,7 +106,7 @@ def safe_sqrt(x: Array) -> Array:
         ```python
         import jax
         import jax.numpy as jnp
-        from soromox.utils import safe_sqrt
+        from soromox.utils.numerics import safe_sqrt
 
         jax.grad(safe_sqrt)(jnp.array(0.0))  # 0.0 rather than inf
         ```
@@ -172,7 +172,7 @@ def safe_norm(
         ```python
         import jax
         import jax.numpy as jnp
-        from soromox.utils import safe_norm
+        from soromox.utils.numerics import safe_norm
 
         jax.grad(safe_norm)(jnp.zeros(3))  # [0. 0. 0.] rather than [nan nan nan]
         ```

@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 import pytest
 
-from soromox.utils import (
+from soromox.utils.diagnostics import (
     assert_all_finite,
     format_nonfinite_report,
     is_all_finite,

@@ -61,31 +61,6 @@
 
 ---
 
-## Development branch
-
-For the 0.9.0 refactor, switch to `release/0.9.0` before installing the
-checkout. The published 0.8 series still includes JAX and Diffrax by
-default. From a checkout of the development branch run
-
-```bash
-python -m pip install -e ".[legacy]"       # existing system classes
-python -m pip install -e ".[legacy,warp]"  # also use the existing Warp evaluator
-```
-
-| Extra | Scope on the development branch |
-|---|---|
-| None | NumPy, package metadata, public namespaces and backend settings |
-| `jax` | JAX, Equinox and SciPy for JAX operations |
-| `warp` | Warp and independent kernels. The existing model constructors and evaluator also need `legacy`. |
-| `diffrax` | JAX dependencies and Diffrax integration |
-| `legacy` | Diffrax dependencies and SLSQP for the existing systems and constrained tendon routing |
-| `usd` | OpenUSD bindings for the planned reader and writer |
-| `test` | Shared test tools and NumPy reference checks |
-| `test-full` | Numerical suite with JAX, Warp, optimization and visualization dependencies. Add `rendering` for native Open3D tests. |
-
-Selecting a package extra installs dependencies. The [refactoring baselines](development/refactoring-baselines.md)
-describe when each new backend operation is planned.
-
 ## 🎯 Installation Options
 
 SoRoMoX provides several optional dependency groups for different use cases:

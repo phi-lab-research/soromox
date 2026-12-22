@@ -20,6 +20,7 @@ from soromox.actuation.core import (
     PassiveElement,
 )
 from soromox.autodiff import custom_jvp_enabled
+from soromox.execution.config import InertiaSolver
 from soromox.execution.inertia_solvers import (
     dispatch_inertia_solver,
     select_inertia_solver,
@@ -36,7 +37,6 @@ from soromox.execution.transforms import (
     evaluate_passive_force,
     evaluate_pose,
 )
-from soromox.execution.types import InertiaSolver
 from soromox.systems import _configuration, _dynamics, _energy, _kinematics
 from soromox.systems.dynamical_system import DynamicalSystem
 from soromox.systems.params import (

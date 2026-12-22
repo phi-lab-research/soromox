@@ -110,19 +110,12 @@ python -m pip install "soromox[examples]"      # runnable examples
 python -m pip install "soromox[rl]"            # reinforcement learning examples
 ```
 
-On the `release/0.9.0` development branch, the base installation requires
-only NumPy. Use `legacy` for the current numerical classes or `legacy,warp`
-for those classes with the Warp evaluator. See the
-[development installation guide](docs/installation.md#development-branch)
-for the individual extras.
-
-For an editable source installation of the development branch:
+For an editable source installation:
 
 ```bash
 git clone https://github.com/phi-lab-research/soromox.git
 cd soromox
-git switch release/0.9.0
-python -m pip install -e ".[legacy]"
+python -m pip install -e .
 ```
 
 Contributors can add development extras with

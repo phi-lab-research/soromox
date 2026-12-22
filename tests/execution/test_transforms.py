@@ -10,17 +10,15 @@ from jax import Array
 from numpy.testing import assert_allclose
 
 from soromox import custom_jvp_mode
-from soromox.execution import (
-    DynamicsTerms,
-    ExecutionBackend,
+from soromox.execution import ExecutionBackend
+from soromox.execution.transforms import (
     evaluate_forward_dynamics,
+    evaluate_forward_kinematics,
+    evaluate_inertial_jacobian,
     make_dynamics_evaluator,
     make_kinematics_evaluators,
 )
-from soromox.execution.transforms import (
-    evaluate_forward_kinematics,
-    evaluate_inertial_jacobian,
-)
+from soromox.execution.types import DynamicsTerms
 
 jax.config.update("jax_enable_x64", True)
 

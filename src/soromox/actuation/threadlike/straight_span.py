@@ -274,7 +274,7 @@ class StraightSpanRouting(ConfigurationDependentThreadlikeRouting):
 
     def _actuation_backend(self, robot, configuration, backend):
         """Validate native actuation inputs and resolve the execution preference."""
-        from soromox.execution import select_execution_backend
+        from soromox.execution.dispatch import select_execution_backend
 
         selected = select_execution_backend(
             getattr(robot, "backend", "jax") if backend is None else backend,

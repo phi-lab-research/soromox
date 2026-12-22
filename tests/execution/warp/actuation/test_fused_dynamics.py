@@ -7,11 +7,8 @@ import jax.numpy as jnp
 import pytest
 from numpy.testing import assert_allclose
 
-from soromox.execution import (
-    GVS_DYNAMICS,
-    PCS_DYNAMICS,
-    dispatch_fused_dynamics_actuation_force,
-)
+from soromox.execution.catalog import GVS_DYNAMICS, PCS_DYNAMICS
+from soromox.execution.dispatch import dispatch_fused_dynamics_actuation_force
 from soromox.execution.warp import loader
 from soromox.execution.warp.config import gvs_block_dim
 from soromox.execution.warp.gvs.actuation.operands import (

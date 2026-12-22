@@ -46,11 +46,6 @@ pre-commit install
 git checkout -b feature/your-feature-name
 ```
 
-For the 0.9.0 refactor, branch from `release/0.9.0` and select it as the
-pull request base. See the [operation inventory and physical checks](refactoring-baselines.md).
-Use `uv run --extra test pytest tests/cases` for the independent references
-and `uv run --extra test-full pytest` for the full numerical suite.
-
 ### 2. Make Changes
 
 Follow our coding standards:
@@ -87,8 +82,8 @@ To use the repository's Coverage.py configuration and produce the same report
 formats as the project tooling:
 
 ```bash
-uv run --extra test-full make coverage
-uv run --extra test-full make coverage_xml
+uv run --extra test make coverage
+uv run --extra test make coverage_xml
 ```
 
 ### 4. Format and Lint Code

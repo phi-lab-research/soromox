@@ -5,6 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+ExecutionBackend = Literal["auto", "jax", "warp"]
+InertiaSolver = Literal["auto", "dense", "spatial"]
+
 DEFAULT_PLANAR_PCS_BLOCK_DIM = 128
 DEFAULT_PCS_BLOCK_DIM = 192
 DEFAULT_GVS_BLOCK_DIM = 64
@@ -140,6 +143,8 @@ def default_gvs_block_dim(num_dofs: int) -> int:
 
 
 __all__ = [
+    "ExecutionBackend",
+    "InertiaSolver",
     "DEFAULT_GVS_BLOCK_DIM",
     "DEFAULT_GVS_LARGE_BLOCK_DIM",
     "DEFAULT_PCS_BLOCK_DIM",
