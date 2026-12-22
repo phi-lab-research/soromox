@@ -92,7 +92,9 @@ q_grad = q.grad
 
 For a loss on dynamics alone, call `dynamics.record(q, v)` and seed the
 relevant terms directly. Set `requires_grad=True` on `v` as well if you
-need its gradient.
+need its gradient. If the loss depends only on bias or gravity, use
+`dynamics.record(q, v, include_inertia=False)` for a batch that shares one
+model. This option requires `retain_kinematics=False`.
 
 ### Batch dynamics directions
 
@@ -111,7 +113,12 @@ For `E` states, keep `E` rows in `q` and `v`. Each seed and result array has
 `4 * E` rows, with the four directions for each state stored consecutively.
 The forward call reuses its result arrays, so copy any values you need
 before calling it again. Here both inertia fields are `None`. The reverse
-call returns fresh gradients.
+call returns fresh gradients. Pass an `inertia` seed to include the mass
+matrix in the reverse calculation.
+
+Use separate callables for concurrent evaluations. Before CUDA capture,
+run the reverse call once with each combination you need, with or without
+an inertia seed.
 
 ## API reference
 

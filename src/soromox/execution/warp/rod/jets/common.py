@@ -224,18 +224,3 @@ def seeded(values, directions=None):
             device=values.device,
         )
     return out.reshape(values.shape)
-
-
-@wp.kernel
-def repeat_state(values: wp.array2d[wp.float64], output: wp.array2d[wp.float64]):
-    """Expand a state into independent differentiable rows before recording.
-
-    Args:
-        values: Input configurations or velocities, one row per state.
-        output: Destination with one row per state and reverse direction.
-
-    Returns:
-        None. Writes consecutive copies of each input row.
-    """
-    row, i = wp.tid()
-    output[row, i] = values[row // (output.shape[0] // values.shape[0]), i]

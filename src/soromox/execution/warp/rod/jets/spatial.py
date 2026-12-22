@@ -746,18 +746,29 @@ def _local_wrench(
     model: RodJetData,
     history: wp.array3d[SpatialVectorJet],
     environment: int,
-    k: int,
-    j: int,
+    point: int,
+    column: int,
 ):
-    """Apply inertia and add the convective wrench for the velocity column."""
+    """Apply inertia and add the convective wrench for the velocity column.
+
+    Args:
+        model: Spatial rod data with weighted inertias.
+        history: Body Jacobian, velocity, gravity and bias acceleration.
+        environment: Row of the state and direction batch.
+        point: Flattened mass point index.
+        column: Inertia column, or Nv for bias and Nv + 1 for gravity.
+
+    Returns:
+        Body wrench and its direction before projection.
+    """
     n = history.shape[2] - 3
-    v = history[environment, k, j]
-    force = mass(model, k, v)
-    if j == n:
+    v = history[environment, point, column]
+    force = mass(model, point, v)
+    if column == n:
         convective = SpatialVectorJet(
             wp.cross(v.w, force.w) + wp.cross(v.u, force.u), wp.cross(v.w, force.u)
         )
-        force = add(mass(model, k, history[environment, k, n + 2]), convective)
+        force = add(mass(model, point, history[environment, point, n + 2]), convective)
     return force
 
 
@@ -767,10 +778,19 @@ def _prepare_forces(model: RodJetData, history: wp.array3d[SpatialVectorJet]):
 
     Transport has finished. Each thread reads only its own column and, for
     bias, the separate acceleration column. The Jacobian stays intact.
+
+    Args:
+        model: Spatial rod data with weighted inertias.
+        history: Body quantities indexed by row, mass point and column.
+
+    Returns:
+        None. Stores the two wrenches for reuse by every projection row.
     """
-    e, k, component = wp.tid()
-    j = history.shape[2] - 3 + component
-    history[e, k, j] = _local_wrench(model, history, e, k, j)
+    environment, point, component = wp.tid()
+    column = history.shape[2] - 3 + component
+    history[environment, point, column] = _local_wrench(
+        model, history, environment, point, column
+    )
 
 
 @wp.func

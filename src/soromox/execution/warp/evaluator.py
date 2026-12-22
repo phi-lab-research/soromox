@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
@@ -13,7 +13,7 @@ from numpy.typing import ArrayLike
 
 from ..types import KinematicsOperation
 from .common.buffers import _check_array, _require_forward_mode, array, material_points
-from .common.recorded import RecordedGraph, RecordedViews
+from .common.recorded import RecordedViews
 from .gvs import prepared_launches as gvs_launches
 from .gvs import recording as gvs_recording
 from .gvs.packed_launches import PackedGVSLaunches
@@ -26,11 +26,11 @@ from .recording.dynamics import (
     RecordedDynamicsBatch,
 )
 from .recording.kinematics import DenseKinematicsBatch, RecordedKinematicsBatch
+from .recording.vjp import DynamicsVJP
 from .rod.jets import (
     DynamicsJVP,
     RodJetParameters,
     planar_samples,
-    repeat_state,
     spatial_samples,
 )
 from .rod.jets import planar as planar_jets
@@ -439,10 +439,11 @@ class DynamicsEvaluator:
             schedule=kernels.schedule,
         )
 
-    def prepare_vjp(
-        self, *, directions: int = 1
-    ) -> Callable[..., tuple[wp.array, wp.array]]:
+    def prepare_vjp(self, *, directions: int = 1) -> DynamicsVJP:
         """Prepare reverse derivatives of dynamics with respect to the state.
+
+        Warm up each required case with or without inertia before CUDA capture.
+        Use separate callables for overlapping evaluations.
 
         Args:
             directions: Number of output seeds per state. Use fewer directions
@@ -455,87 +456,14 @@ class DynamicsEvaluator:
         """
         rows = self._direction_rows(directions)
         device = self.owner.device
-        inputs = tuple(
-            wp.empty((rows, width), dtype=wp.float64, device=device, requires_grad=True)
-            for _, width in (self._q, self._v)
-        )
         dense = self
-        broadcasts = ()
         if directions > 1:
-            # Expand states into fixed graph inputs without allocating an
-            # ordinary forward workspace for the extra rows.
+            # The extra rows only need recording storage.
             dense = DynamicsEvaluator(
                 WarpEvaluator(self.owner.model, device=device, batch_size=rows),
                 packed=True,
             )
-            broadcasts = tuple(
-                wp.launch(
-                    repeat_state, buf.shape, [None, buf], device=device, record_cmd=True
-                )
-                for buf in inputs
-            )
-        graphs = {}
-
-        def vjp(q, v, *, inertia=None, bias=None, gravity=None):
-            """Apply output cotangents to the dynamics at the supplied states.
-
-            Args:
-                q: Configuration rows.
-                v: Generalized velocity rows.
-                inertia: Optional mass matrix seeds.
-                bias: Optional velocity bias seeds.
-                gravity: Optional gravity seeds.
-
-            Returns:
-                Configuration and velocity gradients grouped by state, then
-                direction.
-            """
-            _require_forward_mode()
-            _check_array(q, self._q, device)
-            _check_array(v, self._v, device)
-            if inertia is None and bias is None and gravity is None:
-                raise ValueError("Supply at least one output seed")
-            include_inertia = inertia is not None
-            seeds = (inertia, bias, gravity) if include_inertia else (bias, gravity)
-            n = self._v[1]
-            if include_inertia:
-                _check_array(inertia, (rows, n, n), device)
-            for seed in (bias, gravity):
-                if seed is not None:
-                    _check_array(seed, (rows, n), device)
-            if include_inertia not in graphs and device.is_capturing:
-                raise RuntimeError("Warm up the requested VJP before graph capture")
-            if broadcasts:
-                for cmd, x in zip(broadcasts, (q, v), strict=True):
-                    cmd.set_param_at_index(0, x)
-                    cmd.launch()
-            else:
-                wp.copy(inputs[0], q)
-                wp.copy(inputs[1], v)
-            if include_inertia not in graphs:
-                graphs[include_inertia] = dense._vjp_graph(inputs, include_inertia)
-            graph = graphs[include_inertia]
-            for buf, seed in zip(graph.grads.values(), seeds, strict=True):
-                if seed is None:
-                    buf.zero_()
-                else:
-                    wp.copy(buf, seed)
-            graph.launch()
-            # A subsequent replay clears the graph's private input gradients.
-            return wp.clone(inputs[0].grad), wp.clone(inputs[1].grad)
-
-        return vjp
-
-    def _vjp_graph(self, inputs, include_inertia):
-        """Bind a dense recording to persistent state and output seed buffers."""
-        with wp.Tape() as tape:
-            terms = self.record(*inputs, include_inertia=include_inertia)
-        outputs = (terms.bias, terms.gravity)
-        if include_inertia:
-            outputs = (terms.inertia, *outputs)
-        return RecordedGraph(
-            tape, grads={x: wp.zeros_like(x, requires_grad=False) for x in outputs}
-        )
+        return DynamicsVJP(dense.record, self._q, self._v, rows, device)
 
     def jvp(
         self,

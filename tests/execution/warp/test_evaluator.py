@@ -858,6 +858,7 @@ def test_prepared_jvp_and_vjp(
     """Check direction ordering, refreshed inputs, optional inertia and tape isolation.
 
     Args:
+        monkeypatch: Fixture for counting graph recordings.
         make_planar_pcs_model: Factory for a planar PCS rod.
         make_pcs_model: Factory for a spatial PCS rod.
         make_gvs_model: Factory for a GVS rod.
@@ -898,15 +899,23 @@ def test_prepared_jvp_and_vjp(
 
     jvp = dyn.prepare_jvp(directions=3)
     forces = dyn.prepare_jvp(directions=3, include_inertia=False)
-    recordings = []
-    build = type(dyn)._vjp_graph
-
-    def track(self, inputs, include_inertia):
-        recordings.append(include_inertia)
-        return build(self, inputs, include_inertia)
-
-    monkeypatch.setattr(type(dyn), "_vjp_graph", track)
     vjp = dyn.prepare_vjp(directions=3)
+    recordings = []
+    build = type(vjp)._record_graph
+
+    def track(self, include_inertia):
+        """Count recordings separately for force and full dynamics calls.
+
+        Args:
+            include_inertia: Whether this recording includes the mass matrix.
+
+        Returns:
+            Graph and output seed buffers from the original method.
+        """
+        recordings.append(include_inertia)
+        return build(self, include_inertia)
+
+    monkeypatch.setattr(type(vjp), "_record_graph", track)
     dq, dv = random(6, nq), random(6, n)
     address = None
     for _ in range(2):
@@ -991,7 +1000,18 @@ def test_prepared_jvp_and_vjp(
 def test_record_force_derivatives(
     family, make_planar_pcs_model, make_pcs_model, make_gvs_model, native_warp_device
 ):
-    """Force recordings agree with full dynamics through repeated backward passes."""
+    """Force recordings agree with full dynamics through repeated backward passes.
+
+    Args:
+        family: Rod family under test.
+        make_planar_pcs_model: Factory for a planar PCS rod.
+        make_pcs_model: Factory for a spatial PCS rod.
+        make_gvs_model: Factory for a GVS rod.
+        native_warp_device: Warp device under test.
+
+    Returns:
+        None. Compares force values and state gradients for both recordings.
+    """
     if family == "gvs":
         model = make_gvs_model("jax", floating_base=True, strain="sigmoid")
     elif family == "pcs":
@@ -1013,7 +1033,14 @@ def test_record_force_derivatives(
     seed = wp.ones_like(v, requires_grad=False)
 
     def gradients(full):
-        """Collect both force terms and the pullback of each on one tape."""
+        """Collect both force terms and the pullback of each on one tape.
+
+        Args:
+            full: Whether to include the mass matrix in the recording.
+
+        Returns:
+            Force values and state gradients keyed by output name.
+        """
         with wp.Tape() as tape:
             terms = op.record(q, v, include_inertia=full)
         assert (terms.inertia is not None) == full
@@ -1042,7 +1069,15 @@ def test_record_force_derivatives(
 
 
 def test_force_recording_workspace(make_pcs_model, native_warp_device):
-    """Spatial force recordings need two wrench columns and no chain Jacobians."""
+    """Spatial force recordings need two wrench columns and no chain Jacobians.
+
+    Args:
+        make_pcs_model: Factory for a spatial PCS rod.
+        native_warp_device: Warp device under test.
+
+    Returns:
+        None. Checks the reduced workspace and launch count.
+    """
     model = make_pcs_model("jax")
     owner = WarpEvaluator(model, device=native_warp_device, batch_size=2)
     full = DenseDynamicsBatch(owner._recorders)
