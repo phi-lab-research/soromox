@@ -15,7 +15,7 @@ from soromox.execution import GVSBackendParams
 # Check the actual resolved environment, including transitive dependencies.
 EXTRAS = {
     "core": set(),
-    "test": {"pytest"},
+    "test-core": {"pytest"},
     "jax": {"jax", "equinox", "scipy", "diffrax", "optimistix", "slsqp-jax"},
     "warp": {"warp-lang"},
     "usd": {"usd-core"},

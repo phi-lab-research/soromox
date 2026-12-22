@@ -3886,13 +3886,6 @@ rendering = [
 ]
 test = [
     { name = "coverage", extra = ["toml"] },
-    { name = "packaging" },
-    { name = "pytest" },
-    { name = "pytest-cov" },
-    { name = "pytest-html" },
-]
-test-full = [
-    { name = "coverage", extra = ["toml"] },
     { name = "diffrax" },
     { name = "equinox" },
     { name = "jax", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -3913,6 +3906,13 @@ test-full = [
     { name = "viser" },
     { name = "warp-lang" },
 ]
+test-core = [
+    { name = "coverage", extra = ["toml"] },
+    { name = "packaging" },
+    { name = "pytest" },
+    { name = "pytest-cov" },
+    { name = "pytest-html" },
+]
 usd = [
     { name = "usd-core" },
 ]
@@ -3925,7 +3925,7 @@ requires-dist = [
     { name = "bump2version", marker = "extra == 'dev'" },
     { name = "check-manifest", marker = "extra == 'dev'" },
     { name = "codecov", marker = "extra == 'dev'" },
-    { name = "coverage", extras = ["toml"], marker = "extra == 'test'" },
+    { name = "coverage", extras = ["toml"], marker = "extra == 'test-core'" },
     { name = "diffrax", marker = "extra == 'jax'", specifier = ">=0.7.2" },
     { name = "equinox", marker = "extra == 'jax'" },
     { name = "ipython", marker = "extra == 'examples'" },
@@ -3933,24 +3933,24 @@ requires-dist = [
     { name = "jax", marker = "extra == 'jax'", specifier = ">=0.10.0" },
     { name = "jax", extras = ["cuda13"], marker = "sys_platform == 'linux' and extra == 'cuda13'", specifier = ">=0.10.0" },
     { name = "matplotlib", marker = "extra == 'rendering'" },
-    { name = "matplotlib", marker = "extra == 'test-full'" },
+    { name = "matplotlib", marker = "extra == 'test'" },
     { name = "mkdocstrings", marker = "extra == 'docs'" },
     { name = "mkdocstrings-python", marker = "extra == 'docs'" },
     { name = "numpy" },
     { name = "open3d", marker = "(platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'rendering') or (platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'rendering') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra == 'rendering') or (sys_platform == 'darwin' and extra == 'rendering') or (sys_platform == 'win32' and extra == 'rendering')", directory = "third_party/open3d" },
     { name = "open3d", marker = "(platform_machine != 'aarch64' and platform_machine != 'arm64' and platform_machine != 'x86_64' and sys_platform == 'linux' and extra == 'rendering') or (platform_machine == 'aarch64' and platform_python_implementation != 'CPython' and sys_platform == 'linux' and extra == 'rendering') or (platform_machine == 'arm64' and platform_python_implementation != 'CPython' and sys_platform == 'linux' and extra == 'rendering') or (platform_machine == 'x86_64' and platform_python_implementation != 'CPython' and sys_platform == 'linux' and extra == 'rendering') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'rendering')", specifier = ">=0.20" },
     { name = "opencv-python", marker = "extra == 'rendering'" },
-    { name = "opencv-python", marker = "extra == 'test-full'" },
+    { name = "opencv-python", marker = "extra == 'test'" },
     { name = "optax", marker = "extra == 'examples'" },
-    { name = "optax", marker = "extra == 'test-full'" },
+    { name = "optax", marker = "extra == 'test'" },
     { name = "optimistix", marker = "extra == 'jax'" },
-    { name = "packaging", marker = "extra == 'test'" },
+    { name = "packaging", marker = "extra == 'test-core'" },
     { name = "plotly", marker = "extra == 'rendering'" },
-    { name = "plotly", marker = "extra == 'test-full'" },
+    { name = "plotly", marker = "extra == 'test'" },
     { name = "pre-commit", marker = "extra == 'dev'" },
-    { name = "pytest", marker = "extra == 'test'" },
-    { name = "pytest-cov", marker = "extra == 'test'" },
-    { name = "pytest-html", marker = "extra == 'test'" },
+    { name = "pytest", marker = "extra == 'test-core'" },
+    { name = "pytest-cov", marker = "extra == 'test-core'" },
+    { name = "pytest-html", marker = "extra == 'test-core'" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "scipy", marker = "extra == 'jax'" },
     { name = "seaborn", marker = "extra == 'dev'" },
@@ -3961,20 +3961,20 @@ requires-dist = [
     { name = "soromox", extras = ["jax"], marker = "extra == 'rendering'" },
     { name = "soromox", extras = ["jax", "warp"], marker = "extra == 'docs'" },
     { name = "soromox", extras = ["rendering"], marker = "extra == 'examples'" },
-    { name = "soromox", extras = ["test", "jax", "warp"], marker = "extra == 'test-full'" },
-    { name = "soromox", extras = ["test-full"], marker = "extra == 'dev'" },
+    { name = "soromox", extras = ["test"], marker = "extra == 'dev'" },
+    { name = "soromox", extras = ["test-core", "jax", "warp"], marker = "extra == 'test'" },
     { name = "tox", marker = "extra == 'dev'" },
     { name = "tqdm", marker = "extra == 'examples'" },
     { name = "trimesh", marker = "extra == 'rendering'" },
-    { name = "trimesh", marker = "extra == 'test-full'" },
+    { name = "trimesh", marker = "extra == 'test'" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=7.0.0" },
     { name = "usd-core", marker = "extra == 'usd'" },
     { name = "viser", marker = "extra == 'rendering'" },
-    { name = "viser", marker = "extra == 'test-full'" },
+    { name = "viser", marker = "extra == 'test'" },
     { name = "warp-lang", marker = "extra == 'warp'", specifier = ">=1.20.0" },
     { name = "zensical", marker = "extra == 'docs'" },
 ]
-provides-extras = ["jax", "warp", "usd", "cuda13", "test", "test-full", "dev", "docs", "examples", "rendering", "all"]
+provides-extras = ["jax", "warp", "usd", "cuda13", "test-core", "test", "dev", "docs", "examples", "rendering", "all"]
 
 [[package]]
 name = "stack-data"

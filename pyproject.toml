@@ -129,10 +129,11 @@ cuda13 = [
     "soromox[jax]; sys_platform == 'linux'",
     "jax[cuda13]>=0.10.0; sys_platform == 'linux'",
 ]
-test = ["pytest", "pytest-cov", "pytest-html", "coverage[toml]", "packaging"]
-# Dependencies for the current full suite, excluding native Open3D builds.
-test-full = [
-    "soromox[test,jax,warp]",
+# Core checks can run with NumPy and the test tools alone.
+test-core = ["pytest", "pytest-cov", "pytest-html", "coverage[toml]", "packaging"]
+# Standard suite with both numerical backends. Native Open3D jobs add rendering.
+test = [
+    "soromox[test-core,jax,warp]",
     "matplotlib",
     "opencv-python",
     "optax",
@@ -141,7 +142,7 @@ test-full = [
     "viser",
 ]
 dev = [
-    "soromox[test-full]",
+    "soromox[test]",
     "bump2version",
     "check-manifest",
     "codecov",
