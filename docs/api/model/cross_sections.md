@@ -1,4 +1,4 @@
-# Sections and materials
+# Cross Sections and Materials
 
 ::: soromox.model.CrossSection
 

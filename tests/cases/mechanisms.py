@@ -63,7 +63,7 @@ def hinged_rod() -> smx.ModelSpec:
         "proximal",
         length=rod.length,
         density=rod.density,
-        section=smx.CrossSection.rectangular(height=rod.height, width=rod.width),
+        cross_section=smx.CrossSection.rectangular(height=rod.height, width=rod.width),
         reference_strain=(0, 0, 0, 1, 0, 0),
         material=smx.IsotropicMaterial(rod.young_modulus, rod.poisson_ratio),
     )
@@ -71,7 +71,7 @@ def hinged_rod() -> smx.ModelSpec:
         "distal",
         length=case.distal_length,
         density=case.distal_density,
-        section=smx.CrossSection.circular(radius=case.distal_radius),
+        cross_section=smx.CrossSection.circular(radius=case.distal_radius),
         material=smx.IsotropicMaterial(case.distal_young_modulus, rod.poisson_ratio),
     )
     elbow = smx.JointSpec.revolute(

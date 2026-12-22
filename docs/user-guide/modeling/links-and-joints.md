@@ -10,13 +10,13 @@ lower rod's base.
 ```python
 import soromox.model as smx
 
-section = smx.CrossSection.circular(radius=0.008)
+cross_section = smx.CrossSection.circular(radius=0.008)
 material = smx.IsotropicMaterial(young_modulus=2e6, poisson_ratio=0.45)
 upper = smx.LinkSpec(
-    "upper", length=0.20, density=1050.0, section=section, material=material
+    "upper", length=0.20, density=1050.0, cross_section=cross_section, material=material
 )
 lower = smx.LinkSpec(
-    "lower", length=0.15, density=1050.0, section=section, material=material
+    "lower", length=0.15, density=1050.0, cross_section=cross_section, material=material
 )
 elbow = smx.JointSpec.revolute(
     "elbow",
@@ -58,5 +58,5 @@ compliant_arm = smx.ModelSpec(upper_body, root_joint=shoulder).attach(
 ```
 
 See [Specifications](../../api/model/specifications.md) for the joint
-factories and [Sections and materials](../../api/model/sections.md) for
+factories and [Cross Sections and Materials](../../api/model/cross_sections.md) for
 rod geometry.

@@ -52,11 +52,11 @@ def test_rod_physical_data_are_separate_from_body_inertia() -> None:
     link = hinged_rod().root
     assert link.reference_strain == (0, 0, 0, 1, 0, 0)
     assert link.mass is None
-    assert link.section == smx.CrossSection.rectangular(height=0.012, width=0.008)
+    assert link.cross_section == smx.CrossSection.rectangular(height=0.012, width=0.008)
     rod = {
         "length": 0.2,
         "density": 1000.0,
-        "section": link.section,
+        "cross_section": link.cross_section,
         "material": link.material,
     }
     for override in [

@@ -80,7 +80,7 @@ nav:
           - Overview: api/model/index.md
           - Specifications: api/model/specifications.md
           - Frames and Transforms: api/model/frames.md
-          - Sections and Materials: api/model/sections.md
+          - Cross Sections and Materials: api/model/cross_sections.md
       - Systems:
           - Overview: api/systems/index.md
           - Continuum Robot Components: api/systems/continuum-components.md

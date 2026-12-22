@@ -247,7 +247,7 @@ class LinkSpec(_FrameOwner):
     """Reference backbone length [m]."""
     density: float | None
     """Volumetric mass density [kg/m³]."""
-    section: CrossSection | None
+    cross_section: CrossSection | None
     """Rod cross section in material axes."""
     material: IsotropicMaterial | None
     """Constitutive properties of the rod."""
@@ -270,7 +270,7 @@ class LinkSpec(_FrameOwner):
         *,
         length: float | None = None,
         density: float | None = None,
-        section: CrossSection | None = None,
+        cross_section: CrossSection | None = None,
         material: IsotropicMaterial | None = None,
         reference_strain: ArrayLike | None = None,
         strain_plane: Literal["xy"] | None = None,
@@ -285,7 +285,7 @@ class LinkSpec(_FrameOwner):
             name: Link name. Equal names may identify distinct links.
             length: Rod reference length [m]. Supplying it selects rod geometry.
             density: Rod density [kg/m³].
-            section: Section perpendicular to the undeformed local x axis.
+            cross_section: Cross section perpendicular to the undeformed local x axis.
             material: Elastic properties of the rod.
             reference_strain: Six components ordered as curvature and twist
                 about x, y, z [rad/m], then translational strain along x, y, z.
@@ -306,10 +306,10 @@ class LinkSpec(_FrameOwner):
                 raise ValueError("A rod derives its mass and tip from geometry")
             if (
                 density is None
-                or not isinstance(section, CrossSection)
+                or not isinstance(cross_section, CrossSection)
                 or not isinstance(material, IsotropicMaterial)
             ):
-                raise ValueError("A rod requires density, section and material")
+                raise ValueError("A rod requires density, cross section and material")
             length = _positive_scalar(length, "length")
             density = _positive_scalar(density, "density")
             if reference_strain is None:
@@ -324,7 +324,13 @@ class LinkSpec(_FrameOwner):
         else:
             if any(
                 v is not None
-                for v in (density, section, material, reference_strain, strain_plane)
+                for v in (
+                    density,
+                    cross_section,
+                    material,
+                    reference_strain,
+                    strain_plane,
+                )
             ):
                 raise ValueError("A rod requires length")
             if mass is None or inertia_com is None:
@@ -338,7 +344,7 @@ class LinkSpec(_FrameOwner):
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "length", length)
         object.__setattr__(self, "density", density)
-        object.__setattr__(self, "section", section)
+        object.__setattr__(self, "cross_section", cross_section)
         object.__setattr__(self, "material", material)
         object.__setattr__(self, "reference_strain", reference_strain)
         object.__setattr__(self, "strain_plane", strain_plane)
