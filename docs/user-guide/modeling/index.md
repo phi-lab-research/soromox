@@ -9,6 +9,7 @@ name and dimensions still represent different pieces of hardware.
 3. [Choose a spatial discretization](spatial-discretization.md) and inspect the resulting coordinates and integration grid.
 4. [Define transmissions](transmissions.md) for joint drives, tendons, pushrods and pressure chambers.
 5. [Choose actuator models and passive loads](actuation.md) to describe actuator dynamics, joint impedance and tendon elasticity.
+6. [Select links, joints and parameters](selections.md) to follow a branch or locate actuator inputs.
 
 A model has one root and one incoming joint per link. Calling `attach`
 returns a new graph. To create a branch, attach two children to frames on the

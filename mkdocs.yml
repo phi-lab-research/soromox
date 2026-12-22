@@ -70,6 +70,7 @@ nav:
           - Spatial Discretization: user-guide/modeling/spatial-discretization.md
           - Transmissions: user-guide/modeling/transmissions.md
           - Actuators and Passive Loads: user-guide/modeling/actuation.md
+          - Handles and Selections: user-guide/modeling/selections.md
       - Execution:
           - Devices and Backends: user-guide/execution-devices-and-backends.md
           - Parameters and Optimization: user-guide/parameters-and-optimization.md
@@ -90,6 +91,7 @@ nav:
           - Transmissions: api/model/transmissions.md
           - Actuators and Passive Loads: api/model/actuators.md
           - Resolved Layouts: api/model/layouts.md
+          - Handles and Selections: api/model/selections.md
       - Systems:
           - Overview: api/systems/index.md
           - Continuum Robot Components: api/systems/continuum-components.md

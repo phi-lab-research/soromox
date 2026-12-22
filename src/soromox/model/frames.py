@@ -14,6 +14,7 @@ from ._validation import _as_vector
 
 if TYPE_CHECKING:
     from .specs import JointSpec, LinkSpec
+    from .views import Joint, Link
 
 Vector3 = tuple[float, float, float]
 Matrix3 = tuple[Vector3, Vector3, Vector3]
@@ -161,8 +162,8 @@ class Frame:
         ValueError: If the binding, owner, index or coordinates are inconsistent.
     """
 
-    owner: LinkSpec | JointSpec | None
-    """Physical object defining the frame, or None for the world."""
+    owner: LinkSpec | JointSpec | Link | Joint | None
+    """Specification or model view defining the frame, or None for the world."""
     binding: FrameBinding
     """Location rule on the owner."""
     _: KW_ONLY
@@ -204,9 +205,10 @@ class Frame:
             if self.coordinate is not None:
                 raise ValueError(f"{self.binding.name} takes no coordinate")
             return
-        if self.owner.length is None:
+        length = getattr(self.owner, "length", None)
+        if length is None:
             raise ValueError("Material coordinates require a rod link")
-        upper = self.owner.length if self.binding is FrameBinding.ABSCISSA else 1.0
+        upper = length if self.binding is FrameBinding.ABSCISSA else 1.0
         values = np.asarray(self.coordinate, dtype=float)
         if (
             values.ndim > 2
@@ -216,6 +218,7 @@ class Frame:
             raise ValueError(
                 f"Expected coordinates in [0, {upper}] with shape (), (W,) or (W,S)"
             )
+        coordinate: Coordinate
         if values.ndim == 2:
             coordinate = tuple(map(tuple, values.tolist()))
         elif values.ndim == 1:

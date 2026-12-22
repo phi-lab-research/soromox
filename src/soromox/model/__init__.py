@@ -32,20 +32,27 @@ from .frames import Frame, FrameBinding, Transform, world_frame
 from .graph import Closure, Connection, ModelSpec
 from .layout import JointLayout, LinkLayout
 from .model import Model
+from .parameter_refs import ModelParameters, ParameterRef, ParameterSelection
 from .parameters import FieldSpec
 from .quadrature import GaussLegendre, QuadratureLayout
+from .selection import ActuatorSelection, Chain, CoordinateSelection
 from .spatial_discretization import GVS, LegendreBasis
 from .specs import InertiaSpec, JointSpec, LinkSpec, diagonal_inertia
+from .views import Actuator, Inertia, Joint, Link
 
 __all__ = [
+    "Actuator",
+    "ActuatorSelection",
     "ActuatorSpec",
     "Attenuation",
     "Branch",
     "BranchedRoute",
     "Capstan",
+    "Chain",
     "Chamber",
     "Closure",
     "Connection",
+    "CoordinateSelection",
     "CrossSection",
     "CrossSectionProfile",
     "CustomActuatorModel",
@@ -61,17 +68,23 @@ __all__ = [
     "GVS",
     "GaussLegendre",
     "Guide",
+    "Inertia",
     "InertiaSpec",
     "IsotropicMaterial",
+    "Joint",
     "JointEffort",
     "JointImpedance",
     "JointLayout",
     "JointSpec",
     "LegendreBasis",
+    "Link",
     "LinkLayout",
     "LinkSpec",
     "Model",
+    "ModelParameters",
     "ModelSpec",
+    "ParameterRef",
+    "ParameterSelection",
     "Pushrod",
     "QuadratureLayout",
     "Route",

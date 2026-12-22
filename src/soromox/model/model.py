@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, cast, overload
 
+from .actuation.actuators import ActuatorSpec
 from .layout import JointLayout, LinkLayout, resolve_layout
+from .parameter_refs import ModelParameters
+from .selection import ActuatorSelection, Chain, CoordinateSelection
 from .spatial_discretization import GVS
-from .specs import LinkSpec
+from .specs import InertiaSpec, JointSpec, LinkSpec
+from .views import Actuator, Entity, Handle, Inertia, Joint, Link, _Spec
 
 if TYPE_CHECKING:
     from .graph import ModelSpec
@@ -28,6 +32,10 @@ class Model:
     """Link coordinates and grids in depth-first order, root first."""
     joint_layouts: tuple[JointLayout, ...]
     """Incoming joint coordinates in the same order as their child links."""
+
+    _indices: dict[_Spec, int] = field(repr=False)
+    _command_slices: tuple[slice, ...] = field(repr=False)
+    _state_slices: tuple[slice, ...] = field(repr=False)
 
     def __init__(
         self,
@@ -50,6 +58,24 @@ class Model:
         links, joints = resolve_layout(spec, spatial_discretization)
         object.__setattr__(self, "link_layouts", links)
         object.__setattr__(self, "joint_layouts", joints)
+
+        # Link and joint declaration order can differ from traversal order.
+        indices: dict[_Spec, int] = {layout.link: i for i, layout in enumerate(links)}
+        indices.update((layout.joint, i) for i, layout in enumerate(joints))
+        indices.update((part, i) for i, part in enumerate(spec.inertias))
+        commands = []
+        states = []
+        nu = memory = 0
+        for i, drive in enumerate(spec.actuators):
+            indices[drive] = i
+            next_u = nu + drive.num_control_inputs
+            next_state = memory + drive.num_actuator_states
+            commands.append(slice(nu, next_u))
+            states.append(slice(memory, next_state))
+            nu, memory = next_u, next_state
+        object.__setattr__(self, "_indices", indices)
+        object.__setattr__(self, "_command_slices", tuple(commands))
+        object.__setattr__(self, "_state_slices", tuple(states))
 
     @property
     def num_generalized_coordinates(self) -> int:
@@ -76,7 +102,7 @@ class Model:
         Returns:
             Combined input width in actuator declaration order.
         """
-        return sum(drive.num_control_inputs for drive in self.spec.actuators)
+        return self._command_slices[-1].stop if self._command_slices else 0
 
     @property
     def num_actuator_states(self) -> int:
@@ -85,7 +111,7 @@ class Model:
         Returns:
             Continuous and discrete actuator state width, counting shared fields once.
         """
-        return sum(drive.num_actuator_states for drive in self.spec.actuators)
+        return self._state_slices[-1].stop if self._state_slices else 0
 
     @property
     def num_efforts(self) -> int:
@@ -95,3 +121,130 @@ class Model:
             Number of scalar drive outputs before projection to generalized loads.
         """
         return sum(drive.num_efforts for drive in self.spec.actuators)
+
+    @property
+    def parameters(self) -> ModelParameters:
+        """Identify physical inputs before choosing a backend.
+
+        Returns:
+            A model-specific index of parameter fields, independent of world count.
+        """
+        return ModelParameters(self)
+
+    def incoming_joint(self, link: LinkSpec | Link) -> Joint:
+        """Find the joint immediately before a link.
+
+        Args:
+            link: Physical link or its view in this model.
+
+        Returns:
+            The incoming joint, including the world mount for the root.
+
+        Raises:
+            TypeError: If the handle is not a link.
+            ValueError: If the link is outside this model.
+        """
+        view = self._view(link)
+        if not isinstance(view, Link):
+            raise TypeError("Expected a link")
+        return Joint(self, self.joint_layouts[view.index].joint)
+
+    def _view(self, handle: Handle) -> Entity:
+        """Resolve one handle without interpreting it as a path.
+
+        Args:
+            handle: Physical specification or previously resolved view.
+
+        Returns:
+            The corresponding view in this build.
+
+        Raises:
+            TypeError: If the handle has no model view.
+            ValueError: If the handle is foreign.
+        """
+        if isinstance(handle, Entity):
+            if handle.owner is not self:
+                raise ValueError("Handle belongs to another model build")
+            return handle
+        if isinstance(handle, LinkSpec):
+            return Link(self, handle)
+        if isinstance(handle, JointSpec):
+            return Joint(self, handle)
+        if isinstance(handle, ActuatorSpec):
+            return Actuator(self, handle)
+        if isinstance(handle, InertiaSpec):
+            return Inertia(self, handle)
+        raise TypeError("Expected a link, joint, actuator or attached inertia")
+
+    @overload
+    def __getitem__(self, key: LinkSpec | Link) -> Link: ...
+
+    @overload
+    def __getitem__(self, key: JointSpec | Joint) -> Joint: ...
+
+    @overload
+    def __getitem__(self, key: ActuatorSpec | Actuator) -> Actuator: ...
+
+    @overload
+    def __getitem__(self, key: InertiaSpec | Inertia) -> Inertia: ...
+
+    @overload
+    def __getitem__(self, key: slice | Chain) -> Chain: ...
+
+    @overload
+    def __getitem__(
+        self, key: tuple[ActuatorSpec | Actuator, ...] | ActuatorSelection
+    ) -> ActuatorSelection: ...
+
+    @overload
+    def __getitem__(
+        self,
+        key: tuple[
+            LinkSpec | JointSpec | Link | Joint | slice | CoordinateSelection, ...
+        ]
+        | CoordinateSelection,
+    ) -> CoordinateSelection: ...
+
+    def __getitem__(
+        self, key: Handle | slice | tuple | CoordinateSelection | ActuatorSelection
+    ) -> Entity | CoordinateSelection | ActuatorSelection:
+        """Resolve a handle, inclusive chain or ordered tuple of handles.
+
+        Args:
+            key: One physical handle or view, an inclusive slice, a tuple of
+                mechanical handles and paths, or a tuple of actuators.
+
+        Returns:
+            A model view, a Chain or an ordered selection with source column maps.
+
+        Raises:
+            TypeError: If a handle or combination has no applicable selection.
+            ValueError: If a handle is foreign or repeated, or the path is invalid.
+        """
+        if isinstance(key, (CoordinateSelection, ActuatorSelection)):
+            if key.owner is not self:
+                raise ValueError("Selection belongs to another model build")
+            return key
+        if isinstance(key, slice):
+            if key.start is None or key.stop is None or key.step is not None:
+                raise ValueError("A chain needs both endpoints and no stride")
+            start = self._view(key.start)
+            end = self._view(key.stop)
+            if not isinstance(start, (Link, Joint)) or not isinstance(
+                end, (Link, Joint)
+            ):
+                raise TypeError("Chain endpoints must be links or joints")
+            return Chain(start, end)
+        if not isinstance(key, tuple):
+            return self._view(key)
+
+        items: list[Entity] = []
+        for part in key:
+            if isinstance(part, (slice, CoordinateSelection, ActuatorSelection)):
+                items.extend(self[part].items)
+            else:
+                items.append(self._view(part))
+        # The selection constructors validate every item after path expansion.
+        if items and isinstance(items[0], Actuator):
+            return ActuatorSelection(cast(tuple[Actuator, ...], tuple(items)))
+        return CoordinateSelection(cast(tuple[Link | Joint, ...], tuple(items)))
