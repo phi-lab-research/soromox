@@ -4,11 +4,11 @@
 
 # Soft Robot Models in jaX (SoRoMoX)
 
-SoRoMoX is a fully numerical, JIT-compilable Python/JAX implementation of
-control-oriented models for articulated and continuum soft robots. It provides
-articulated soft-robot, piecewise-constant strain (PCS), and geometric variable
-strain (GVS) models through a shared interface for kinematics, dynamics,
-energies, Jacobians and derivatives, and forward dynamics.
+SoRoMoX models articulated and continuum soft robots. Start with the
+[physical modeling guide](user-guide/modeling/index.md) to describe links,
+joints and sensors with NumPy. To run a simulation, follow the
+[Quick Start](user-guide/quick-start.md) and compare JAX and Warp dynamics
+on the same flexible rod.
 
 !!! info "Successor to JSRM"
 
@@ -33,12 +33,12 @@ energies, Jacobians and derivatives, and forward dynamics.
 
     [Explore the systems :octicons-arrow-right-24:](api/systems/index.md)
 
--   :material-speedometer: **JAX-native numerical core**
+-   :material-speedometer: **JAX and Warp**
 
-    JIT compilation, automatic differentiation with respect to states, inputs,
-    and parameters, vectorization, and CPU/GPU/TPU execution.
+    Select a device, check which operations support Warp and learn how
+    the system classes use JAX for integration and differentiation.
 
-    [Read the paper results :octicons-arrow-right-24:](research.md)
+    [Choose a device and backend :octicons-arrow-right-24:](user-guide/execution-devices-and-backends.md)
 
 -   :material-function-variant: **Control-oriented interface**
 
@@ -106,8 +106,8 @@ python examples/simulation/pcs/simulate_planar_pcs.py
 ```
 
 The [Installation](installation.md) page explains optional extras and source
-installs. The [Quick Start](user-guide/quick-start.md) walks through model
-construction, simulation, control, and visualization.
+installs. The [Quick Start](user-guide/quick-start.md) shows how to simulate
+the same rod using either dynamics backend.
 
 ## Paper and application case studies
 

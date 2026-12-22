@@ -1,75 +1,42 @@
-# 📦 Installation
+# Installation
 
-**Get started with SoRoMoX in minutes!** Choose from multiple installation methods to get Soft Robot Models in jaX (SoRoMoX) running on your system.
+Use Python 3.11 or newer. The core package includes NumPy and supports
+[physical modeling](user-guide/modeling/index.md) without either numerical
+backend. The commands below install the version in your local checkout.
 
-## 🔧 Requirements
+```bash
+python -m pip install -e .
+```
 
-!!! note "System Requirements"
-    - **Python** >= 3.11
-    - **NumPy**
+To install a published release, use `python -m pip install soromox`.
+Features on the development branch can differ from the published package.
 
-!!! warning "Python Version Compatibility"
-    - **Open3D Rendering**: Patched Open3D 0.20 source builds are tested
-      with Python 3.11–3.14 on Ubuntu x86-64. Python 3.12–3.15
-      are tested on Apple Silicon; Ubuntu CI also covers Python 3.15.
-    - **Python 3.14 on Windows**: There may currently exist an incompatibility of Python 3.14 on Windows with the package
+## Numerical backends
 
----
+Choose the dependencies for the [first simulation](user-guide/quick-start.md).
 
-## 🚀 Quick Install
-
-=== "🐍 pip (Recommended)"
-
-    The easiest way to install SoRoMoX is from PyPI using pip:
+=== "JAX"
 
     ```bash
-    pip install soromox
+    python -m pip install -e ".[jax]"
     ```
 
-    !!! success "Ready to go!"
-        This installs the core SoRoMoX package with all essential dependencies.
+    Includes Diffrax integration and the shortest path routing solver.
 
-=== "⚡ uv (Fast Alternative)"
-
-    For faster installation, use [uv](https://github.com/astral-sh/uv) - an extremely fast Python package installer:
+=== "Warp"
 
     ```bash
-    # Install uv if you haven't already
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-
-    # Install soromox
-    uv pip install soromox
+    python -m pip install -e ".[jax,warp]"
     ```
 
-    !!! tip "Speed Boost"
-        uv is 10-100x faster than pip and automatically handles virtual environments. Perfect for rapid prototyping!
+    The system classes call Warp from JAX. For native Warp kernels alone,
+    install `python -m pip install -e ".[warp]"`.
 
-=== "🔨 From Source"
+Choose the execution device in [Devices and backends](user-guide/execution-devices-and-backends.md).
 
-    For development or to get the latest features:
+## Optional dependencies
 
-    ```bash
-    git clone https://github.com/phi-lab-research/soromox.git
-    cd soromox
-    pip install -e .
-    ```
-
-    !!! tip "Development Mode"
-        The `-e` flag installs in "editable" mode, so changes to the source code are immediately available.
-
----
-
-## 🎯 Installation Options
-
-SoRoMoX provides several optional dependency groups for different use cases:
-
-### Numerical backends
-
-Install `soromox[jax]` for JAX systems, Diffrax integration and shortest path
-tendon routing with `slsqp-jax`. Install `soromox[warp]` for native Warp kernels.
-Use `soromox[jax,warp]` to call Warp through the JAX system classes.
-
-### 🎨 Rendering Dependencies
+### Rendering
 
 The `rendering` extra installs visualization libraries independently of the
 numerical backend. Renderer settings can be imported from `soromox.rendering`
@@ -122,12 +89,12 @@ uv sync --extra jax --extra rendering
     python -m pip install -e ".[jax,rendering]"
     ```
 
-### 📚 Examples Dependencies
+### Example dependencies
 
-To run all examples and tutorials:
+For the examples that use the rendering tools, install the patched Open3D build described above and run the following command in the checkout.
 
 ```bash
-pip install soromox[examples]
+python -m pip install -e ".[examples]"
 ```
 
 **Includes:**
@@ -141,27 +108,26 @@ pip install soromox[examples]
 - `seaborn` - Statistical data visualization
 - `viser` - Web-based interactive rendering
 
-### 🛠️ Development Dependencies
+### Development
 
 For contributing to SoRoMoX:
 
 ```bash
-pip install soromox[dev]
+python -m pip install -e ".[dev]"
 ```
 
 **Includes:**
 
 - `pytest` - Testing framework
 - `ruff` - Fast Python linter and formatter
-- `mypy` - Static type checking
 - `pre-commit` - Git hooks for code quality
 
-### 📖 Documentation Dependencies
+### Documentation
 
 To build documentation locally:
 
 ```bash
-pip install soromox[docs]
+python -m pip install -e ".[docs]"
 ```
 
 **Includes:**
@@ -169,135 +135,44 @@ pip install soromox[docs]
 - `zensical` - Documentation site generator
 - `mkdocstrings-python` - API documentation generation
 
-### 🎉 Complete Installation
+### Complete installation
 
 Get everything at once:
 
 ```bash
-pip install soromox[all]
+python -m pip install -e ".[all]"
 ```
 
-This installs all optional dependencies including rendering, examples, development tools, and documentation builders.
+This installs the example, development, documentation and USD extras. GPU support depends on the JAX installation.
 
 !!! tip "Using uv"
     All these options work with uv as well:
     ```bash
-    uv pip install soromox[rendering,examples]
+    uv sync --extra examples
     ```
 
 ---
 
-## ✅ Verification
+## Verify the core installation
 
-Test your installation with this quick verification script:
+```python
+from soromox.model import CrossSection
 
-=== "🧪 Basic Test"
+section = CrossSection.circular(radius=0.01)
+assert section.dimensions == (0.01,)
+```
 
-    ```python
-    import jax.numpy as jnp
-    from soromox.systems import LinkSpec, PlanarPCS
+Run the [Quick Start](user-guide/quick-start.md) to check your numerical
+backend, or see the [API reference](api/overview.md) for individual modules.
 
-    # Create a simple 1-segment PCS robot
-    robot = PlanarPCS.from_links([LinkSpec.circular(
-        length=0.1, radius=0.01, density=1000.0,
-        young_modulus=1e6, shear_modulus=1e5,
-        material_damping_coefficient=318.0,
-        reference_strain=[0.0, 1.0, 0.0],
-    )])
-    robot.forward_kinematics(jnp.zeros(robot.num_coordinates), s=0.1)
 
-    print("🎉 SoRoMoX installation successful!")
-    ```
+## Troubleshooting
 
-=== "🚀 Advanced Test"
-
-    ```python
-    import jax
-    import jax.numpy as jnp
-    from soromox.systems import LinkSpec, PlanarPCS
-
-    robot = PlanarPCS.from_links([
-        LinkSpec.circular(
-            length=0.1, radius=0.01, density=1000.0,
-            young_modulus=1e6, shear_modulus=1e5,
-            material_damping_coefficient=318.0,
-            reference_strain=[0.0, 1.0, 0.0],
-        )
-        for _ in range(2)
-    ])
-
-    # Test JAX compilation and differentiation. Same-shape params updates keep
-    # the PyTree layout fixed and avoid recompilation.
-    @jax.jit
-    def test_function(q):
-        return robot.forward_kinematics(q, s=0.2)
-
-    # Test with sample configuration
-    q = jnp.array([0.1, 0.0, 0.0, 0.1, 0.0, 0.0])
-    result = test_function(q)
-    
-    # Test differentiation
-    grad_fn = jax.grad(lambda q: jnp.sum(test_function(q)**2))
-    gradient = grad_fn(q)
-    
-    print(f"✅ Forward kinematics: {result}")
-    print(f"✅ Gradient computation: {gradient}")
-    print("🎉 Advanced features working perfectly!")
-    ```
-
----
-
-## 🔧 Troubleshooting
-
-!!! question "Common Issues"
-
-    === "🐍 Python Version"
-        
-        **Problem:** `ImportError` or compatibility issues
-        
-        **Solution:** Ensure you're using Python 3.11 or later:
-        ```bash
-        python --version  # Should be >= 3.11
-        ```
-
-    === "📦 JAX Installation"
-        
-        **Problem:** JAX import errors or GPU issues
-        
-        **Solution:** Install JAX with proper hardware support:
-        ```bash
-        # For CPU only
-        pip install jax[cpu]
-        
-        # For NVIDIA GPU
-        pip install jax[cuda12_pip]
-        
-        # For Apple Silicon
-        pip install jax[metal]
-        ```
-
-    === "🔧 Import Errors"
-
-        **Problem:** `ModuleNotFoundError` for soromox modules
-
-        **Solution:** Ensure the package is installed in your current environment:
-        ```bash
-        # Check installation
-        pip list | grep soromox
-
-        # Reinstall if needed
-        pip install --force-reinstall soromox
-
-        # For development installations
-        pip install -e .
-
----
-
-## 🆘 Getting Help
-
-!!! info "Need assistance?"
-
-    - 📚 **Documentation**: Check our [API Reference](api/overview.md)
-    - 💬 **Discussions**: Join our [GitHub Discussions](https://github.com/phi-lab-research/soromox/discussions)  
-    - 🐛 **Issues**: Report bugs on [GitHub Issues](https://github.com/phi-lab-research/soromox/issues)
-    - 📧 **Email**: Contact us at `mstolzle@mit.edu`
+- If Python cannot find SoRoMoX, check the active environment with
+  `python -m pip show soromox` and confirm that the Python version is at least 3.11.
+- If JAX cannot find the GPU, start with the CPU example. Check
+  [device selection](user-guide/execution-devices-and-backends.md#choosing-an-execution-device)
+  before changing the backend.
+- For questions about a particular setup, visit
+  [Discussions](https://github.com/phi-lab-research/soromox/discussions)
+  or [report an issue](https://github.com/phi-lab-research/soromox/issues).

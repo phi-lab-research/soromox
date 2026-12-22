@@ -515,10 +515,33 @@ spans = RoutingSpanParams(
 routing = StraightSpanRouting(spans)
 ```
 
-With the optional `warp-lang` dependency, use
-`routing.solve_routing(robot, configuration, backend="warp")` to evaluate straight
-segment kinematics, span geometry, joint-guide connections, and analytical path
-Jacobians with FP64 Warp kernels. Configuration batches, including nested
+Use the rod and initial configuration from the
+[Quick Start](../../user-guide/quick-start.md) with a tension of 1 N.
+The Warp variant uses FP64 kernels and requires the Warp extra.
+
+```python
+configuration = q0
+tensions = jnp.array([1.0])
+```
+
+=== "JAX"
+
+    ```python
+    solution = routing.solve_routing(robot, configuration, backend="jax")
+    matrix = routing.actuation_matrix(robot, configuration, backend="jax")
+    force = routing.actuation_force(robot, configuration, tensions, backend="jax")
+    ```
+
+=== "Warp"
+
+    ```python
+    solution = routing.solve_routing(robot, configuration, backend="warp")
+    matrix = routing.actuation_matrix(robot, configuration, backend="warp")
+    force = routing.actuation_force(robot, configuration, tensions, backend="warp")
+    ```
+
+The solver evaluates straight segment kinematics, span geometry, joint-guide
+connections and analytical path Jacobians. Configuration batches, including nested
 `jax.vmap` calls, share one set of launches with common model and guide parameters.
 Each link is integrated once and relative intervals are shared across paths.
 Differentiation through these APIs uses the JAX reference implementation.
@@ -527,10 +550,7 @@ The default, `backend=None`, inherits `robot.backend`. Use `backend="jax"` or
 on CPU, following the shared execution policy. Hosts without a backend preference
 use JAX. Measure your workload when choosing a backend.
 
-For actuation without world endpoint reconstruction, use
-`routing.actuation_matrix(robot, configuration, backend="warp")` or
-`routing.actuation_force(robot, configuration, tensions, backend="warp")`.
-The latter accumulates forces directly without materializing an actuation matrix.
+For actuation alone, skip the routing solution. The force call accumulates forces directly without materializing an actuation matrix.
 Matrix rows and force entries use generalized velocity coordinates, including
 zero floating-base entries for valid routes. For installed actuator groups, use
 `backend="jax"` or `"auto"` on the robot; fused robot Warp actuation kernels

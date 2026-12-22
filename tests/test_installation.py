@@ -9,6 +9,7 @@ from importlib import import_module, metadata
 from pathlib import Path
 
 import soromox as smx
+from soromox import model
 from soromox.execution import GVSBackendParams
 from soromox.rendering import RendererConfig
 
@@ -28,6 +29,8 @@ def check_imports():
     assert GVSBackendParams.__module__ == "soromox.execution.config"
     assert RendererConfig().geometry.num_points > 0
     assert not smx.custom_jvp_enabled()
+    root = model.LinkSpec("base", mass=1.0, inertia_com=model.diagonal_inertia(1, 1, 1))
+    assert model.ModelSpec(root).root_joint.kind == "fixed"
     forbidden = {
         "jax",
         "equinox",
