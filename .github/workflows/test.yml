@@ -11,6 +11,7 @@ on:
     branches:
       - main
       - release/0.9.0
+      - 'codex/p[0-9][0-9]-*'
 
 permissions:
   contents: read
@@ -50,11 +51,11 @@ jobs:
           python -m pip check
           cd "$RUNNER_TEMP"
           python -I "$GITHUB_WORKSPACE/tests/test_installation.py" "$EXTRA"
-      - name: Run independent physical checks with only the test extra
+      - name: Run model and physics checks with only the test extra
         if: matrix.extra == 'test'
         run: |
           source "$RUNNER_TEMP/wheel/bin/activate"
-          python -m pytest -q tests/cases tests/test_package_metadata.py
+          python -m pytest -q tests/cases tests/model tests/test_package_metadata.py
 
   rendering-ubuntu:
     name: Native rendering (Ubuntu ${{ matrix.architecture }}, Python ${{ matrix.python }})

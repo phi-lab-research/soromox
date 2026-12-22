@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+import soromox.model as smx
+
 
 @dataclass(frozen=True)
 class Flexor:
@@ -46,3 +48,63 @@ class Arm:
     stiffness: tuple[float, float] = (0.5, 0.3)
     damping: tuple[float, float] = (0.02, 0.01)
     gravity: float = 9.81
+
+
+def hinged_rod():
+    """Assemble the mixed rod before choosing a strain basis."""
+
+    case = MixedRod()
+    rod = case.proximal
+    proximal = smx.LinkSpec(
+        "proximal",
+        length=rod.length,
+        density=rod.density,
+        section=smx.CrossSection.rectangular(height=rod.height, width=rod.width),
+        reference_strain=(0, 0, 0, 1, 0, 0),
+        material=smx.IsotropicMaterial(rod.young_modulus, rod.poisson_ratio),
+    )
+    distal = smx.LinkSpec(
+        "distal",
+        length=case.distal_length,
+        density=case.distal_density,
+        section=smx.CrossSection.circular(radius=case.distal_radius),
+        material=smx.IsotropicMaterial(case.distal_young_modulus, rod.poisson_ratio),
+    )
+    elbow = smx.JointSpec.revolute(
+        "elbow",
+        axis=(0, 0, 1),
+        parent_xform=smx.Transform(
+            xyz=(case.parent_x, 0, 0), rpy=(0, 0, case.parent_yaw)
+        ),
+        child_xform=smx.Transform(xyz=(case.child_x, 0, 0)),
+    )
+    return smx.ModelSpec(root=proximal).attach(distal, parent=proximal.tip, joint=elbow)
+
+
+def compliant_arm():
+    """Represent uncoupled shoulder and elbow compliance on each joint."""
+
+    case = Arm()
+    upper = smx.LinkSpec(
+        "upper",
+        mass=case.upper_mass,
+        com=(case.upper_com, 0, 0),
+        inertia_com=smx.diagonal_inertia(*case.upper_inertia),
+        tip=(case.upper_length, 0, 0),
+    )
+    forearm = smx.LinkSpec(
+        "forearm",
+        mass=case.forearm_mass,
+        com=(case.forearm_com, 0, 0),
+        inertia_com=smx.diagonal_inertia(*case.forearm_inertia),
+        tip=(case.forearm_length, 0, 0),
+    )
+    shoulder = smx.JointSpec.revolute(
+        "shoulder", axis=(0, 0, 1), stiffness=case.stiffness[0], damping=case.damping[0]
+    )
+    elbow = smx.JointSpec.revolute(
+        "elbow", axis=(0, 1, 0), stiffness=case.stiffness[1], damping=case.damping[1]
+    )
+    return smx.ModelSpec(
+        upper, root_joint=shoulder, gravity=(0, 0, -case.gravity)
+    ).attach(forearm, parent=upper.tip, joint=elbow)
