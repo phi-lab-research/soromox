@@ -19,13 +19,10 @@ jax.config.update("jax_enable_x64", True)  # double precision
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 
-from soromox.rendering import (
-    CameraConfig,
-    MatplotlibRenderer,
-    Open3DRenderer,
-    ViserRenderer,
-    get_color_theme,
-)
+from soromox.rendering import CameraConfig, get_color_theme
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
+from soromox.rendering.open3d_renderer import Open3DRenderer
+from soromox.rendering.viser_renderer import ViserRenderer
 from soromox.systems import (
     ArticulatedSoftRobot,
     ArticulatedSoftRobotParams,

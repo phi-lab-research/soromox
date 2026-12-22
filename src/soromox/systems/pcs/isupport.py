@@ -4,7 +4,7 @@ import equinox as eqx
 import jax.numpy as jnp
 from jax import Array, vmap
 
-from soromox.actuation import ThreadlikeActuator, ThreadlikeRouting
+from soromox.actuation.threadlike import ThreadlikeActuator, ThreadlikeRouting
 from soromox.systems._strain_components import SPATIAL
 from soromox.systems.components import ContinuumLinkParams, CrossSectionParams
 from soromox.systems.params import _contains_tracer

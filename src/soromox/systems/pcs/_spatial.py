@@ -4,8 +4,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 
+from soromox.execution.jax import _dynamics as shared
 from soromox.systems import _articulated
-from soromox.systems import _dynamics as shared
 from soromox.systems import _inertia_derivatives as inertial
 from soromox.systems.components.inertia import spatial_mass_action
 from soromox.systems.gvs import _derivatives as derivatives

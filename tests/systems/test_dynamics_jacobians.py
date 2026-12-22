@@ -7,6 +7,7 @@ from numpy.testing import assert_allclose
 
 from soromox.actuation.core import IdentityActuator
 from soromox.autodiff import custom_jvp_mode
+from soromox.execution.jax import _dynamics
 from soromox.systems import (
     GVS,
     PCS,
@@ -337,7 +338,6 @@ def test_rigid_floating_body_has_analytical_base_jacobians(family):
 
 @pytest.mark.parametrize("family", ["pcs", "gvs"])
 def test_velocity_only_terms_use_analytical_rule(family, monkeypatch):
-    from soromox.systems import _dynamics
 
     model = _model(family, "floating")
     q = (

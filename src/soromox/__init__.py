@@ -1,16 +1,26 @@
-# ruff: noqa: I001
-import importlib.metadata
+"""Package metadata and settings shared across SoRoMoX."""
 
-from .autodiff import *  # noqa: F403
-from .systems import *  # noqa: F403
-from .simulation import *  # noqa: F403
-from .execution import (
-    ExecutionBackend as ExecutionBackend,
-    InertiaSolver as InertiaSolver,
-    GVSBackendParams as GVSBackendParams,
-    PCSBackendParams as PCSBackendParams,
+from importlib.metadata import version
+
+from .autodiff import (
+    custom_jvp_enabled,
+    custom_jvp_mode,
+    set_custom_jvp_enabled,
+    set_strict_singularities,
+    strict_singularities_enabled,
+    strict_singularities_mode,
 )
-from .actuation import *  # noqa: F403
-from .utils import *  # noqa: F403
+from .execution.config import ExecutionBackend, InertiaSolver
 
-__version__ = importlib.metadata.version("soromox")
+__version__ = version("soromox")
+
+__all__ = [
+    "ExecutionBackend",
+    "InertiaSolver",
+    "custom_jvp_enabled",
+    "custom_jvp_mode",
+    "set_custom_jvp_enabled",
+    "set_strict_singularities",
+    "strict_singularities_enabled",
+    "strict_singularities_mode",
+]

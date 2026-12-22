@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import jax.numpy as jnp
 import pytest
 
-from soromox.execution.warp import loader
+from soromox.execution.warp import batches, loader
 
 
 @pytest.fixture(autouse=True)
@@ -106,13 +106,13 @@ def test_batch_validation_rejects_empty_and_non_fp64_states() -> None:
     """Fail before an executor sees unsupported batch inputs."""
 
     with pytest.raises(ValueError, match="non-empty batch"):
-        loader._validate_batch(
+        batches._validate_batch(
             jnp.zeros((0, 2), dtype=jnp.float64),
             jnp.zeros((0, 2), dtype=jnp.float64),
             "test",
         )
     with pytest.raises(TypeError, match="requires float64"):
-        loader._validate_batch(
+        batches._validate_batch(
             jnp.zeros((1, 2), dtype=jnp.float32),
             jnp.zeros((1, 2), dtype=jnp.float32),
             "test",

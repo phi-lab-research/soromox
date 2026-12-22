@@ -9,7 +9,7 @@ import pytest
 from numpy.testing import assert_allclose
 
 from examples.simulation.gvs.simulate_helicoidal import build_helix_params, build_robot
-from soromox.rendering import (
+from soromox.rendering.helicoidal import (
     HelicoidalModuleVisual,
     HelicoidalViserRenderer,
     HelicoidalVisualConfig,

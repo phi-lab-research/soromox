@@ -13,7 +13,7 @@ from soromox.actuation import (
     ThreadlikeFriction,
     ThreadlikeRouting,
 )
-from soromox.execution.warp import loader
+from soromox.execution.warp import batches
 from soromox.execution.warp.actuation.threadlike import (
     supports_linear_threadlike_force,
     supports_linear_threadlike_matrix,
@@ -201,7 +201,7 @@ def test_floating_gvs_fused_dynamics_and_threadlike_force_matches_jax(
     )
     controls = jnp.linspace(0.4, 1.0, model.num_actuators)
 
-    actual = loader._execute_gvs_dynamics_actuation_batch(
+    actual = batches._execute_gvs_dynamics_actuation_batch(
         model, q[None], velocity[None], controls[None]
     )
     expected = (
@@ -395,8 +395,8 @@ def test_low_level_threadlike_executors_match_jax_on_cpu_and_cuda(
         operands = GVSThreadlikeOperands.from_model(model)
     else:
         operands = PCSThreadlikeOperands.from_model(model)
-    matrix = loader.execute_actuation(key, "matrix", operands, q)
-    force = loader.execute_actuation(key, "force", operands, q, controls)
+    matrix = batches.execute_actuation(key, "matrix", operands, q)
+    force = batches.execute_actuation(key, "force", operands, q, controls)
     expected_matrix = jax.vmap(model._actuation_matrix)(q)
     expected_force = jax.vmap(model._actuation_force)(q, controls, jnp.zeros_like(q))
     assert_allclose(matrix, expected_matrix, rtol=2e-10, atol=2e-11)
@@ -611,8 +611,8 @@ def test_gvs_joint_only_coordinates_are_written_as_zeros(
         (q.shape[0], model.num_actuators),
     )
     operands = GVSThreadlikeOperands.from_model(model)
-    matrix = loader.execute_actuation("gvs", "matrix", operands, q)
-    force = loader.execute_actuation("gvs", "force", operands, q, controls)
+    matrix = batches.execute_actuation("gvs", "matrix", operands, q)
+    force = batches.execute_actuation("gvs", "force", operands, q, controls)
     joint_mask = jnp.any(model.joint_global_to_local >= 0, axis=0)
 
     assert bool(jnp.any(joint_mask))
@@ -681,8 +681,8 @@ def test_ordered_groups_modalities_and_segment_spans(
         if family == "gvs"
         else PCSThreadlikeOperands.from_model(model)
     )
-    actual_matrix = loader.execute_actuation(key, "matrix", operands, q)
-    actual_force = loader.execute_actuation(key, "force", operands, q, controls)
+    actual_matrix = batches.execute_actuation(key, "matrix", operands, q)
+    actual_force = batches.execute_actuation(key, "force", operands, q, controls)
     expected_matrix = jax.vmap(model._actuation_matrix)(q)
     assert_allclose(actual_matrix, expected_matrix, rtol=2e-10, atol=2e-11)
     assert_allclose(
@@ -732,7 +732,7 @@ def test_collapsed_tangents_emit_exact_zeros(
         if family == "gvs"
         else PCSThreadlikeOperands.from_model(model)
     )
-    actual = loader.execute_actuation(key, "matrix", operands, q)
+    actual = batches.execute_actuation(key, "matrix", operands, q)
     assert_allclose(actual, 0.0, rtol=0.0, atol=0.0)
     assert_allclose(actual, jax.vmap(model._actuation_matrix)(q), rtol=0.0, atol=0.0)
 
@@ -776,7 +776,7 @@ def test_runtime_quadrature_counts_match_jax(
         if family == "gvs"
         else PCSThreadlikeOperands.from_model(model)
     )
-    actual = loader.execute_actuation(key, "matrix", operands, q)
+    actual = batches.execute_actuation(key, "matrix", operands, q)
     assert operands.num_quadrature == quadrature
     assert_allclose(
         actual,
@@ -986,8 +986,8 @@ def test_warp_actuation_vmap_consolidates_one_batch(
             dtype=q_.dtype,
         )
 
-    monkeypatch.setattr(loader, "_execute_pcs_actuation_matrix_batch", fake_batch)
-    evaluator = loader.get_actuation_evaluator("pcs", "matrix")
+    monkeypatch.setattr(batches, "_execute_pcs_actuation_matrix_batch", fake_batch)
+    evaluator = batches.get_actuation_evaluator("pcs", "matrix")
     result = jax.vmap(evaluator, in_axes=(None, 0))(model, q)
     assert result.shape == (5, model.num_internal_dofs, model.num_actuators)
     assert calls[-1] == (5, model.num_internal_dofs)
@@ -1025,8 +1025,8 @@ def test_warp_force_vmap_consolidates_shared_and_mapped_inputs(
         calls.append((q_.shape, controls_.shape))
         return jnp.zeros((q_.shape[0], model_.num_internal_dofs), dtype=q_.dtype)
 
-    monkeypatch.setattr(loader, "_execute_pcs_actuation_force_batch", fake_batch)
-    evaluator = loader.get_actuation_evaluator("pcs", "force")
+    monkeypatch.setattr(batches, "_execute_pcs_actuation_force_batch", fake_batch)
+    evaluator = batches.get_actuation_evaluator("pcs", "force")
 
     mapped_q = jax.vmap(evaluator, in_axes=(None, 0, None, 0))(model, q, controls[0], v)
     assert mapped_q.shape == (5, model.num_internal_dofs)
@@ -1095,15 +1095,15 @@ def test_actuation_batch_validation_rejects_empty_and_non_fp64() -> None:
         None.
     """
     with pytest.raises(ValueError, match="non-empty batch"):
-        loader._validate_actuation_batch(
+        batches._validate_actuation_batch(
             jnp.zeros((0, 2), dtype=jnp.float64), None, "test"
         )
     with pytest.raises(TypeError, match="requires float64"):
-        loader._validate_actuation_batch(
+        batches._validate_actuation_batch(
             jnp.zeros((1, 2), dtype=jnp.float32), None, "test"
         )
     with pytest.raises(TypeError, match="controls"):
-        loader._validate_actuation_batch(
+        batches._validate_actuation_batch(
             jnp.zeros((1, 2), dtype=jnp.float64),
             jnp.zeros((1, 1), dtype=jnp.float32),
             "test",

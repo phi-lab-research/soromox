@@ -24,13 +24,8 @@ import numpy as np
 from diffrax import Tsit5
 
 from soromox.actuation import ThreadlikeActuator, ThreadlikeRouting
-from soromox.rendering import (
-    CameraConfig,
-    HelicoidalModuleVisual,
-    HelicoidalViserRenderer,
-    RendererConfig,
-    SceneConfig,
-)
+from soromox.rendering import CameraConfig, RendererConfig, SceneConfig
+from soromox.rendering.helicoidal import HelicoidalModuleVisual, HelicoidalViserRenderer
 from soromox.systems import (
     FixedBasisStrainParameterization,
     GVSSegment,

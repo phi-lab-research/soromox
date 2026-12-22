@@ -14,7 +14,8 @@ from soromox.rendering.config import (
 )
 
 jax.config.update("jax_enable_x64", True)  # double precision
-from soromox.rendering import MatplotlibRenderer, OpenCVPlanarRenderer
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
+from soromox.rendering.opencv_planar_renderer import OpenCVPlanarRenderer
 from soromox.systems import LinkSpec, PlanarPCS, SystemState
 from soromox.utils.geometry import poses
 

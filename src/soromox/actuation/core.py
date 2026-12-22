@@ -17,7 +17,7 @@ import equinox as eqx
 from jax import Array, ensure_compile_time_eval, jacfwd
 from jax import numpy as jnp
 
-from soromox.systems.params import BaseSystemParams, _contains_tracer
+from soromox.execution.jax.parameters import BaseSystemParams, _contains_tracer
 
 if TYPE_CHECKING:
     from soromox.systems.soft_robot import SoftRobot

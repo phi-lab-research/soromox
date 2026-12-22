@@ -190,7 +190,7 @@ Basis choices, quadrature counts, and tendon spans define the static structure.
 and tendon routes, following the GVS material frames through deformation.
 
 ```python
-from soromox.rendering import HelicoidalModuleVisual, HelicoidalViserRenderer
+from soromox.rendering.helicoidal import HelicoidalModuleVisual, HelicoidalViserRenderer
 
 renderer = HelicoidalViserRenderer(
     robot,

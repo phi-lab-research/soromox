@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import pytest
 
 from soromox.actuation import ThreadlikeActuator
-from soromox.rendering import MatplotlibRenderer
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
 from soromox.systems import (
     PCS,
     ContinuumLinkParams,

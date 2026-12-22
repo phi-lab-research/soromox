@@ -10,17 +10,20 @@ from jax import Array
 from numpy.testing import assert_allclose
 
 from soromox import custom_jvp_mode
-from soromox.execution import (
-    DynamicsTerms,
-    ExecutionBackend,
+from soromox.execution import ExecutionBackend
+from soromox.execution.forward_dynamics import (
+    _assemble_forward_dynamics,
     evaluate_forward_dynamics,
+)
+from soromox.execution.transforms import (
+    evaluate_dynamics_terms,
+    evaluate_forward_kinematics,
+    evaluate_inertial_jacobian,
+    evaluate_inverse_dynamics,
     make_dynamics_evaluator,
     make_kinematics_evaluators,
 )
-from soromox.execution.transforms import (
-    evaluate_forward_kinematics,
-    evaluate_inertial_jacobian,
-)
+from soromox.execution.types import DynamicsTerms
 
 jax.config.update("jax_enable_x64", True)
 
@@ -413,12 +416,6 @@ def test_dynamics_boundaries_own_derivative_mode(
     enabled, transform, operation, monkeypatch
 ):
     """Model hooks need no copy of the process-wide mode policy."""
-    from soromox.execution.transforms import (
-        _assemble_forward_dynamics,
-        evaluate_dynamics_terms,
-        evaluate_inverse_dynamics,
-    )
-
     model = _TransformProbe(scale=jnp.array(2.0))
     q = jnp.array([0.1, -0.2, 0.3])
     v = jnp.array([-0.2, 0.3, 0.1])

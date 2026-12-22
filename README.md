@@ -105,9 +105,12 @@ uv pip install soromox
 Optional extras add the dependencies needed for a workflow:
 
 ```bash
-python -m pip install "soromox[rendering]"     # all rendering backends
+python -m pip install "soromox[jax]"           # JAX systems, integration and tendon routing
+python -m pip install "soromox[warp]"          # native Warp kernels
+python -m pip install "soromox[jax,warp]"      # JAX systems with Warp execution
+python -m pip install "soromox[rendering]"     # visualization libraries
+python -m pip install "soromox[jax,rendering]" # current system renderers
 python -m pip install "soromox[examples]"      # runnable examples
-python -m pip install "soromox[rl]"            # reinforcement learning examples
 ```
 
 For an editable source installation:

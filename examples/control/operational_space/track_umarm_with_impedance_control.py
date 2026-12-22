@@ -42,8 +42,8 @@ from soromox.rendering import (
     RendererConfig,
     RenderOutputConfig,
     SceneConfig,
-    UMArmViserRenderer,
 )
+from soromox.rendering.umarm import UMArmViserRenderer
 from soromox.systems import McKibbenActuatedUMArm, SystemState
 from soromox.utils.geometry import poses
 

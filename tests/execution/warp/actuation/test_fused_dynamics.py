@@ -7,12 +7,9 @@ import jax.numpy as jnp
 import pytest
 from numpy.testing import assert_allclose
 
-from soromox.execution import (
-    GVS_DYNAMICS,
-    PCS_DYNAMICS,
-    dispatch_fused_dynamics_actuation_force,
-)
-from soromox.execution.warp import loader
+from soromox.execution.catalog import GVS_DYNAMICS, PCS_DYNAMICS
+from soromox.execution.dispatch import dispatch_fused_dynamics_actuation_force
+from soromox.execution.warp import batches
 from soromox.execution.warp.config import gvs_block_dim
 from soromox.execution.warp.gvs.actuation.operands import (
     GVSThreadlikeOperands,
@@ -101,7 +98,7 @@ def test_fused_dynamics_actuation_executors_match_jax(
         dynamics = PCSOperands.from_model(model)
         actuation = PCSThreadlikeOperands.from_model(model)
 
-    actual = loader.execute_dynamics_and_threadlike_actuation_force(
+    actual = batches.execute_dynamics_and_threadlike_actuation_force(
         key,
         dynamics,
         actuation,
@@ -143,7 +140,7 @@ def test_cooperative_pcs_force_topologies_match_jax(
         (q.shape[0], num_paths),
     )
     operands = PCSThreadlikeOperands.from_model(model)
-    actual = loader.execute_actuation("pcs", "force", operands, q, controls)
+    actual = batches.execute_actuation("pcs", "force", operands, q, controls)
     expected = jax.vmap(model._actuation_force)(q, controls, jnp.zeros_like(q))
     assert_allclose(actual, expected, rtol=3e-9, atol=3e-10)
 
@@ -178,7 +175,7 @@ def test_gvs_and_pcs_enable_fused_system_dispatch(
         )
 
     monkeypatch.setattr(
-        loader,
+        batches,
         f"_execute_{family}_dynamics_actuation_batch",
         fake_batch,
     )
@@ -223,8 +220,10 @@ def test_fused_gvs_vmap_uses_one_canonical_batch(
             jnp.zeros((batch_size, model_.num_internal_dofs)),
         )
 
-    monkeypatch.setattr(loader, "_execute_gvs_dynamics_actuation_batch", fake_gvs_batch)
-    evaluator = loader.get_dynamics_actuation_evaluator("gvs")
+    monkeypatch.setattr(
+        batches, "_execute_gvs_dynamics_actuation_batch", fake_gvs_batch
+    )
+    evaluator = batches.get_dynamics_actuation_evaluator("gvs")
     result = jax.vmap(evaluator, in_axes=(None, 0, 0, 0))(
         model,
         q,

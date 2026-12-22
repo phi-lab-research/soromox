@@ -7,8 +7,8 @@ from numpy.testing import assert_allclose, assert_array_equal
 
 from soromox import InertiaSolver, custom_jvp_mode
 from soromox.execution import InertiaSolver as ExecutionInertiaSolver
+from soromox.execution.forward_dynamics import _assemble_dense_forward_dynamics
 from soromox.execution.inertia_solvers import dispatch_inertia_solver
-from soromox.execution.transforms import _assemble_dense_forward_dynamics
 from soromox.systems import (
     GVS,
     PCS,

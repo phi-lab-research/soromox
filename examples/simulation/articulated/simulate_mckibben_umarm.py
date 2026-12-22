@@ -19,7 +19,8 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 
-from soromox.rendering import MatplotlibRenderer, UMArmViserRenderer
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
+from soromox.rendering.umarm import UMArmViserRenderer
 from soromox.systems import (
     McKibbenActuatedUMArm,
     SystemState,

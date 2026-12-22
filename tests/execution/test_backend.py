@@ -9,15 +9,14 @@ import pytest
 from jax import Array
 from numpy.testing import assert_allclose
 
-from soromox.execution import (
-    GVS_DYNAMICS,
-    PCS_DYNAMICS,
-    PCS_KINEMATICS,
-    ExecutionBackend,
+from soromox.execution import ExecutionBackend
+from soromox.execution.catalog import GVS_DYNAMICS, PCS_DYNAMICS, PCS_KINEMATICS
+from soromox.execution.dispatch import (
     dispatch_dynamics_terms,
     dispatch_kinematics,
     dispatch_kinematics_abscissa_batched,
 )
+from soromox.execution.warp import batches
 
 jax.config.update("jax_enable_x64", True)
 
@@ -249,8 +248,6 @@ def test_direct_vmap_reaches_one_batched_warp_execution(
 ) -> None:
     """Map the public scalar API without launching one Warp batch per item."""
 
-    from soromox.execution.warp import loader
-
     model = _probe(backend="warp")
     q = jnp.arange(12, dtype=jnp.float64).reshape(4, 3) / 10.0
     v = -0.5 * q
@@ -272,7 +269,7 @@ def test_direct_vmap_reaches_one_batched_warp_execution(
             jnp.full((batch_size, model.num_velocities), marker + 2.0),
         )
 
-    monkeypatch.setattr(loader, "_execute_gvs_batch", fake_batch)
+    monkeypatch.setattr(batches, "_execute_gvs_batch", fake_batch)
     monkeypatch.setattr(
         "soromox.execution.dispatch.jax.default_backend",
         lambda: "gpu",
@@ -288,8 +285,6 @@ def test_explicit_batch_reaches_one_batched_warp_execution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Preserve one executor call for the explicit leading-batch API."""
-
-    from soromox.execution.warp import loader
 
     model = _probe(backend="warp")
     q = jnp.ones((5, model.num_velocities), dtype=jnp.float64)
@@ -310,7 +305,7 @@ def test_explicit_batch_reaches_one_batched_warp_execution(
             jnp.zeros((batch_size, model.num_velocities)),
         )
 
-    monkeypatch.setattr(loader, "_execute_gvs_batch", fake_batch)
+    monkeypatch.setattr(batches, "_execute_gvs_batch", fake_batch)
     monkeypatch.setattr(
         "soromox.execution.dispatch.jax.default_backend",
         lambda: "gpu",
@@ -426,8 +421,6 @@ def test_pcs_dispatch_accepts_runtime_quadrature_counts(
 ) -> None:
     """Route every positive PCS quadrature count through the Warp executor."""
 
-    from soromox.execution.warp import loader
-
     monkeypatch.setattr(
         "soromox.execution.dispatch.jax.default_backend",
         lambda: "gpu",
@@ -447,7 +440,7 @@ def test_pcs_dispatch_accepts_runtime_quadrature_counts(
             jnp.full((batch_size, model_.num_velocities), marker),
         )
 
-    monkeypatch.setattr(loader, "_execute_pcs_batch", fake_batch)
+    monkeypatch.setattr(batches, "_execute_pcs_batch", fake_batch)
     actual = dispatch_dynamics_terms(
         model,
         state,
@@ -556,8 +549,6 @@ def test_kinematics_explicit_cartesian_batch_reaches_one_warp_executor(
 ) -> None:
     """Collapse environment-by-spatial inputs into one canonical Warp call."""
 
-    from soromox.execution.warp import loader
-
     model = _KinematicsProbe(backend="warp")
     q = jnp.arange(12, dtype=jnp.float64).reshape(4, 3) / 10.0
     s = jnp.linspace(0.0, 1.0, 6, dtype=jnp.float64)
@@ -572,7 +563,7 @@ def test_kinematics_explicit_cartesian_batch_reaches_one_warp_executor(
         marker = 100 * q.shape[0] + s.shape[1]
         return jnp.full((q.shape[0], s.shape[1], 3), marker, dtype=q.dtype)
 
-    monkeypatch.setattr(loader, "_execute_pcs_kinematics_batch", fake_batch)
+    monkeypatch.setattr(batches, "_execute_pcs_kinematics_batch", fake_batch)
     monkeypatch.setattr(
         "soromox.execution.dispatch.jax.default_backend",
         lambda: "gpu",
@@ -607,8 +598,6 @@ def test_public_kinematics_vmaps_reach_batch_shaped_warp_executors(
 ) -> None:
     """Fuse pose and Jacobian public-method vmaps across every batch layout."""
 
-    from soromox.execution.warp import loader
-
     model = _KinematicsProbe(backend="warp")
     q = jnp.arange(12, dtype=jnp.float64).reshape(4, 3) / 10.0
     s = jnp.linspace(0.0, 1.0, 6, dtype=jnp.float64)
@@ -632,7 +621,7 @@ def test_public_kinematics_vmaps_reach_batch_shaped_warp_executors(
             raise AssertionError(f"Unexpected operation {operation!r}.")
         return jnp.full(result_shape, marker, dtype=q.dtype)
 
-    monkeypatch.setattr(loader, "_execute_pcs_kinematics_batch", fake_batch)
+    monkeypatch.setattr(batches, "_execute_pcs_kinematics_batch", fake_batch)
     monkeypatch.setattr(
         "soromox.execution.dispatch.jax.default_backend",
         lambda: "gpu",

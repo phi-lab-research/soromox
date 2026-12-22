@@ -51,7 +51,7 @@ def nonfinite_leaves(tree) -> list[tuple[str, str]]:
     Example:
         ```python
         import jax.numpy as jnp
-        from soromox.utils import nonfinite_leaves
+        from soromox.utils.diagnostics import nonfinite_leaves
 
         nonfinite_leaves({"a": jnp.array([1.0, jnp.nan])})  # [("a", "nan")]
         ```

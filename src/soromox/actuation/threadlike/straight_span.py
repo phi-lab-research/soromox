@@ -8,7 +8,9 @@ import jax
 import jax.numpy as jnp
 from jax import Array, lax, vmap
 
-from soromox.systems.params import _contains_tracer
+from soromox.execution.jax.parameters import _contains_tracer
+from soromox.execution.selection import select_execution_backend
+from soromox.execution.warp import loader
 from soromox.utils.geometry.poses import segment_boundary_poses
 from soromox.utils.lie_algebra import se3, so3
 
@@ -81,9 +83,7 @@ class StraightSpanRouting(ConfigurationDependentThreadlikeRouting):
         if self.spans.num_spans == 0:
             return RoutingSolution((), jnp.zeros(0, dtype=configuration.dtype), ())
         if backend == "warp":
-            from soromox.execution.warp.loader import load_straight_span_evaluator
-
-            return load_straight_span_evaluator()(self, robot, configuration)
+            return loader.load_straight_span_evaluator()(self, robot, configuration)
         links, body_jacobians, joints = robot.relative_segment_kinematics(configuration)
         entries, exits = segment_boundary_poses(
             robot.base_transform_from_configuration(configuration), links, joints
@@ -274,8 +274,6 @@ class StraightSpanRouting(ConfigurationDependentThreadlikeRouting):
 
     def _actuation_backend(self, robot, configuration, backend):
         """Validate native actuation inputs and resolve the execution preference."""
-        from soromox.execution import select_execution_backend
-
         selected = select_execution_backend(
             getattr(robot, "backend", "jax") if backend is None else backend,
             family_name="straight routing",
@@ -309,9 +307,7 @@ class StraightSpanRouting(ConfigurationDependentThreadlikeRouting):
         configuration = jnp.asarray(configuration, dtype=float)
         selected = self._actuation_backend(robot, configuration, backend)
         if selected == "warp":
-            from soromox.execution.warp.loader import load_straight_span_evaluator
-
-            return load_straight_span_evaluator()(
+            return loader.load_straight_span_evaluator()(
                 self, robot, configuration, operation="matrix"
             )
         solution = self.solve_routing(robot, configuration, backend="jax")
@@ -359,9 +355,7 @@ class StraightSpanRouting(ConfigurationDependentThreadlikeRouting):
         if tensions.shape != (self.spans.num_paths,):
             raise ValueError("tensions must match the number of routing paths.")
         if selected == "warp":
-            from soromox.execution.warp.loader import load_straight_span_evaluator
-
-            return load_straight_span_evaluator()(
+            return loader.load_straight_span_evaluator()(
                 self, robot, configuration, tensions, "force"
             )
         return self.actuation_matrix(robot, configuration, backend="jax") @ tensions

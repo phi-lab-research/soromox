@@ -628,7 +628,7 @@ BaseSoftRobotRenderer (abstract)
 ### Base Class Interface
 
 ```python
-from soromox.rendering import BaseSoftRobotRenderer
+from soromox.rendering.base import BaseSoftRobotRenderer
 
 class BaseSoftRobotRenderer:
     # Attributes
@@ -667,7 +667,8 @@ class BaseSoftRobotRenderer:
 
 ```python
 import numpy as np
-from soromox.rendering import BaseSoftRobotRenderer, RendererConfig
+from soromox.rendering import RendererConfig
+from soromox.rendering.base import BaseSoftRobotRenderer
 from soromox.systems import SoftRobot
 
 class MyCustomRenderer(BaseSoftRobotRenderer):

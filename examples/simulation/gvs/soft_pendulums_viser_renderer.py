@@ -24,8 +24,8 @@ from soromox.rendering import (
     GroundPlaneConfig,
     RendererConfig,
     SceneConfig,
-    ViserRenderer,
 )
+from soromox.rendering.viser_renderer import ViserRenderer
 from soromox.systems import GVS, SystemState
 
 if __package__:

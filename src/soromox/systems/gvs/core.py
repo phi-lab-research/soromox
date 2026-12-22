@@ -22,22 +22,24 @@ from soromox.actuation.threadlike import (
 )
 from soromox.autodiff import custom_jvp_enabled
 from soromox.execution import (
-    GVS_ACTUATION,
-    GVS_DYNAMICS,
-    GVS_KINEMATICS,
     ExecutionBackend,
     GVSBackendParams,
     InertiaSolver,
     default_gvs_block_dim,
+)
+from soromox.execution.catalog import GVS_ACTUATION, GVS_DYNAMICS, GVS_KINEMATICS
+from soromox.execution.dispatch import (
     dispatch_actuation_force,
     dispatch_actuation_matrix,
     dispatch_dynamics_terms,
     dispatch_kinematics,
     dispatch_kinematics_abscissa_batched,
+)
+from soromox.execution.forward_dynamics import (
+    _assemble_forward_dynamics,
     evaluate_forward_dynamics,
 )
 from soromox.execution.transforms import (
-    _assemble_forward_dynamics,
     evaluate_dynamics_terms,
 )
 from soromox.systems import _inertia_derivatives

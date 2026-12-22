@@ -9,7 +9,7 @@ import numpy as np
 from jax import Array
 from jax import numpy as jnp
 
-from soromox.systems.params import BaseSystemParams, _as_eager_numpy
+from soromox.execution.jax.parameters import BaseSystemParams, _as_eager_numpy
 
 if TYPE_CHECKING:
     from soromox.systems.soft_robot import SoftRobot

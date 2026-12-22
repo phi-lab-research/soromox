@@ -21,20 +21,22 @@ from soromox.actuation.threadlike import (
 )
 from soromox.execution import (
     DEFAULT_PCS_BLOCK_DIM,
-    PCS_ACTUATION,
-    PCS_DYNAMICS,
-    PCS_KINEMATICS,
     ExecutionBackend,
     InertiaSolver,
     PCSBackendParams,
+)
+from soromox.execution.catalog import PCS_ACTUATION, PCS_DYNAMICS, PCS_KINEMATICS
+from soromox.execution.dispatch import (
     dispatch_actuation_force,
     dispatch_actuation_matrix,
     dispatch_dynamics_terms,
     dispatch_kinematics,
     dispatch_kinematics_abscissa_batched,
-    evaluate_forward_dynamics,
 )
-from soromox.execution.transforms import evaluate_dynamics_terms
+from soromox.execution.forward_dynamics import evaluate_forward_dynamics
+from soromox.execution.transforms import (
+    evaluate_dynamics_terms,
+)
 from soromox.systems import _inertia_derivatives
 from soromox.systems.components import (
     ContinuumLinkParams,

@@ -9,7 +9,7 @@ from soromox.rendering.config import GeometryConfig, RendererConfig
 
 jax.config.update("jax_enable_x64", True)  # double precision
 from soromox.actuation import ThreadlikeActuator, ThreadlikeRouting
-from soromox.rendering import MatplotlibRenderer
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
 from soromox.systems import (
     LinkSpec,
     PlanarPCS,

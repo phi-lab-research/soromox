@@ -88,7 +88,7 @@ def test_open3d_metal_show_opens_and_closes_window():
                 import time
                 sys.path.insert(0, 'examples/rendering')
                 from tentacle_scene import make_comparison, make_tentacle
-                from soromox.rendering import Open3DRenderer
+                from soromox.rendering.open3d_renderer import Open3DRenderer
 
                 config, q, offsets = make_comparison(
                     'neutral', count=1, width=320, height=240)

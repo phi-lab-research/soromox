@@ -12,6 +12,7 @@ from system_param_builders import (
 )
 
 from soromox import custom_jvp_mode
+from soromox.execution.jax import _dynamics, _energy
 from soromox.systems import (
     GVS,
     PCS,
@@ -22,7 +23,6 @@ from soromox.systems import (
     PCSStructure,
     PlanarPCS,
     PlanarPCSStructure,
-    _dynamics,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -322,7 +322,6 @@ def test_disabled_pose_derivatives_skip_analytical_hooks(factory, monkeypatch):
 @pytest.mark.parametrize("factory", [_planar_robot, _spatial_robot, _gvs_robot])
 @pytest.mark.parametrize("floating_base", [False, True])
 def test_shared_energy_derivatives_compose(factory, floating_base, monkeypatch):
-    from soromox.systems import _energy
 
     robot = factory(floating_base=floating_base)
     base_pose = None

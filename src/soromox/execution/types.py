@@ -8,8 +8,8 @@ from typing import Literal, Protocol
 import equinox as eqx
 from jax import Array
 
-ExecutionBackend = Literal["auto", "jax", "warp"]
-InertiaSolver = Literal["auto", "dense", "spatial"]
+from .config import ExecutionBackend
+
 WarpExecutorKey = Literal["gvs", "pcs"]
 DynamicsTerms = tuple[Array, Array, Array]
 DynamicsActuationTerms = tuple[Array, Array, Array, Array]

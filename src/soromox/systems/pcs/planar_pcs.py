@@ -21,18 +21,18 @@ from soromox.actuation.threadlike import (
 )
 from soromox.execution import (
     DEFAULT_PLANAR_PCS_BLOCK_DIM,
-    PCS_DYNAMICS,
-    PCS_KINEMATICS,
-    PLANAR_PCS_ACTUATION,
     ExecutionBackend,
     PCSBackendParams,
+)
+from soromox.execution.catalog import PCS_DYNAMICS, PCS_KINEMATICS, PLANAR_PCS_ACTUATION
+from soromox.execution.dispatch import (
     dispatch_actuation_force,
     dispatch_actuation_matrix,
     dispatch_dynamics_terms,
     dispatch_kinematics,
     dispatch_kinematics_abscissa_batched,
-    evaluate_forward_dynamics,
 )
+from soromox.execution.forward_dynamics import evaluate_forward_dynamics
 from soromox.systems.components import (
     ContinuumLinkParams,
     CrossSectionGeometry,

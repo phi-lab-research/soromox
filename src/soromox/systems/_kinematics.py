@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 import jax.numpy as jnp
 from jax import Array
 
-from soromox.systems._dynamics import has_tangent
+from soromox.execution.jax._dynamics import has_tangent
 
 if TYPE_CHECKING:
     from soromox.systems.soft_robot import SoftRobot

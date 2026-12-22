@@ -20,7 +20,7 @@ import numpy as np
 from jax import Array
 from jax import numpy as jnp
 
-from soromox.systems.params import BaseSystemParams, _contains_tracer
+from soromox.execution.jax.parameters import BaseSystemParams, _contains_tracer
 from soromox.utils.geometry.rotations import (
     principal_axis_rotation_matrix,
     principal_axis_rotation_matrix_derivative,
