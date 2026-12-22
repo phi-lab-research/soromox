@@ -17,15 +17,16 @@ def test_published_dependencies_do_not_use_direct_urls():
     assert not direct_urls, f"PyPI rejects direct URL dependencies: {direct_urls}"
 
 
-def test_rendering_does_not_select_a_numerical_backend():
-    """Installing viewers must leave the choice of execution backend to the user."""
+def test_docs_and_rendering_are_independent_of_numerical_backends() -> None:
+    """Keep numerical dependencies out of the documentation and viewer extras."""
     extras = tomllib.loads(
         (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
     )["project"]["optional-dependencies"]
-    rendering = {Requirement(item).name for item in extras["rendering"]}
     numerical = {
         Requirement(item).name
         for backend in ("jax", "warp")
         for item in extras[backend]
     }
-    assert rendering.isdisjoint(numerical | {"soromox"})
+    for extra in ("docs", "rendering"):
+        packages = {Requirement(item).name for item in extras[extra]}
+        assert packages.isdisjoint(numerical | {"soromox"}), extra
