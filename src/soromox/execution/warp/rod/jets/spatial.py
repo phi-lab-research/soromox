@@ -15,10 +15,11 @@ from ...common.lie_algebra.jacobian_coefficients import (
     spatial_left_jacobian_derivatives,
     spatial_left_jacobian_second_derivatives,
 )
+from ...common.magnus import magnus_node, magnus_weights
 from ...common.spatial import spatial_momentum_components
 from ..basis import _basis_slot_value
 from ..strain import RodStrainData, profile
-from .common import J, seeded, write_projection
+from .common import J, rotation_jets, rotation_slope_jets, seeded, write_projection
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
@@ -312,28 +313,6 @@ def strain_pair(
 
 
 @wp.func
-def _node_fraction(model: RodJetData, segment: int, item: int, node: int):
-    """Locate a Magnus node in a segment.
-
-    Args:
-        model: Rod geometry and strain data.
-        segment: Segment index.
-        item: Flattened link cell index.
-        node: First or second node, numbered from one.
-
-    Returns:
-        Normalized distance from the start of the segment.
-    """
-    fraction = wp.float64(0.5) + wp.float64(2 * node - 3) * wp.sqrt(
-        wp.float64(3.0)
-    ) / wp.float64(6.0)
-    return (
-        model.strain.starts[segment, item % model.cells]
-        + fraction * model.cell_widths[item]
-    )
-
-
-@wp.func
 def sample(
     model: RodJetData,
     segment: int,
@@ -368,7 +347,11 @@ def sample(
             ref = model.link_reference_z2[item, r]
         x = accumulate(x, r, J.constant(ref))
     if node != 0 and model.strain.kinds.shape[0] > 0:
-        z = _node_fraction(model, segment, item, node)
+        z = magnus_node(
+            model.strain.starts[segment, item % model.cells],
+            model.cell_widths[item],
+            node,
+        )
         for t in range(model.strain.kinds.shape[1]):
             if model.strain.kinds[segment, t] != 0:
                 a, av, ab, _gradient = field(
@@ -413,12 +396,31 @@ def sample(
 
 
 @wp.func
+def magnus_increment(
+    x: SpatialVectorJet, y: SpatialVectorJet, half: J.scalar, k: J.scalar
+):
+    """Integrate a full or partial cell with varying strain.
+
+    Args:
+        x: Strain at the first node.
+        y: Strain at the second node.
+        half: Half the physical interval length.
+        k: Weight of the commutator.
+
+    Returns:
+        Integrated twist and its variation.
+    """
+    return add(scale(add(x, y), half), scale(bracket(x, y), k))
+
+
+@wp.func
 def magnus_direction(
     x: SpatialVectorJet,
     y: SpatialVectorJet,
     b: SpatialVectorJet,
     c: SpatialVectorJet,
-    h: J.scalar,
+    half: J.scalar,
+    k: J.scalar,
 ):
     """Differentiate the two point Magnus increment.
 
@@ -427,14 +429,14 @@ def magnus_direction(
         y: Strain at the second node.
         b: Variation of the first strain.
         c: Variation of the second strain.
-        h: Physical cell length.
+        half: Half the physical interval length.
+        k: Weight of the commutator.
 
     Returns:
         Increment variation for a time or coordinate derivative.
     """
-    k = wp.sqrt(wp.float64(3.0)) * h * h / wp.float64(12.0)
     return add(
-        scale(add(b, c), h * wp.float64(0.5)),
+        scale(add(b, c), half),
         scale(add(bracket(b, y), bracket(x, c)), k),
     )
 
@@ -471,11 +473,12 @@ def increment(
     if model.link_constant_strain[segment] != 0 and model.strain.kinds.shape[0] == 0:
         return scale(x, h), scale(xd, h), scale(xdd, h), x, x
     y, yd, ydd = sample(model, segment, item, 2, q, v, environment)
-    k = wp.sqrt(wp.float64(3.0)) * h * h / wp.float64(12.0)
-    xi = add(scale(add(x, y), h * wp.float64(0.5)), scale(bracket(x, y), k))
-    rate = magnus_direction(x, y, xd, yd, h)
+    half, k = magnus_weights(h)
+    xi = magnus_increment(x, y, half, k)
+    rate = magnus_direction(x, y, xd, yd, half, k)
     bias = add(
-        magnus_direction(x, y, xdd, ydd, h), scale(bracket(xd, yd), wp.float64(2.0) * k)
+        magnus_direction(x, y, xdd, ydd, half, k),
+        scale(bracket(xd, yd), wp.float64(2.0) * k),
     )
     return xi, rate, bias, x, y
 
@@ -519,12 +522,14 @@ def local_source(
     if model.strain.kinds.shape[0] > 0:
         base = 6 if model.floating else 0
         column = model.link_local_to_global[segment, slot] + base
+        start = model.strain.starts[segment, cell]
+        width = model.cell_widths[item]
         _, b = strain_pair(
             model.strain,
             model.link_local_to_global,
             q,
             segment,
-            _node_fraction(model, segment, item, 1),
+            magnus_node(start, width, 1),
             length,
             column,
             environment,
@@ -535,7 +540,7 @@ def local_source(
             model.link_local_to_global,
             q,
             segment,
-            _node_fraction(model, segment, item, 2),
+            magnus_node(start, width, 2),
             length,
             column,
             environment,
@@ -549,7 +554,8 @@ def local_source(
         if model.link_constant_strain[segment] != 0:
             return scale(b, h)
         c = accumulate(c, row, model.link_basis_z2_values[item, slot])
-    return magnus_direction(left, right, b, c, h)
+    half, k = magnus_weights(h)
+    return magnus_direction(left, right, b, c, half, k)
 
 
 @wp.func
@@ -599,7 +605,7 @@ def initial_column(
 
 
 @wp.struct
-class _Weights:
+class _SpatialWeights:
     """Reduced polynomial in the spatial adjoint.
 
     Attributes:
@@ -616,7 +622,7 @@ class _Weights:
 
 
 @wp.func
-def _action(p: SpatialVectorJet, r: SpatialVectorJet, weights: _Weights):
+def _action(p: SpatialVectorJet, r: SpatialVectorJet, weights: _SpatialWeights):
     """Apply the reduced polynomial to two adjoint powers.
 
     Args:
@@ -658,18 +664,23 @@ def transport_weights(x: SpatialVectorJet, xd: SpatialVectorJet):
     dc = spatial_left_jacobian_derivatives(angle_sq.value)
     ddc = spatial_left_jacobian_second_derivatives(angle_sq.value, dc)
     delta = angle_sq.grad[0]
-    c3 = J.directional(c[2], dc[2] * delta)
-    c4 = J.directional(c[3], dc[3] * delta)
+    # Reducing the SE(3) polynomial gives the same rotation as SE(2).
+    # Its cosc and tanc slopes are -c3 and -c4. Only the spatial linear
+    # block needs their time derivatives as well.
+    cosc_value = c[0] - angle_sq.value * c[2]
+    tanc_value = c[1] - angle_sq.value * c[3]
+    values = wp.vec3d(
+        wp.float64(1.0) - angle_sq.value * tanc_value, cosc_value, tanc_value
+    )
+    slopes = wp.vec2d(-c[2], -c[3])
+    sinc, cosc, tanc = rotation_jets(delta, values, slopes)
+    dcosc, dtanc = rotation_slope_jets(delta, slopes, wp.vec2d(-dc[2], -dc[3]))
+    c3, c4 = -dcosc, -dtanc
     c3_rate = J.directional(dc[2], ddc[2] * delta) * angle_sq_rate
     c4_rate = J.directional(dc[3], ddc[3] * delta) * angle_sq_rate
-    # With s = |w|², c1' = s c3' and c2' = s c4'. Thus the reduced
-    # coefficients cosc and tanc have derivatives -c3 and -c4.
-    cosc = J.directional(c[0] - angle_sq.value * c[2], -c[2] * delta)
-    tanc = J.directional(c[1] - angle_sq.value * c[3], -c[3] * delta)
-    sinc = J.constant(wp.float64(1.0)) - angle_sq * tanc
-    inverse = _Weights(-sinc, cosc, wp.float64(0.5) * k * (cosc - tanc), -k * c3)
-    right = _Weights(-cosc, tanc, k * c3, -k * c4)
-    rate = _Weights(
+    inverse = _SpatialWeights(-sinc, cosc, wp.float64(0.5) * k * (cosc - tanc), -k * c3)
+    right = _SpatialWeights(-cosc, tanc, k * c3, -k * c4)
+    rate = _SpatialWeights(
         c3 * angle_sq_rate,
         -c4 * angle_sq_rate,
         k_rate * c3 + k * c3_rate,
@@ -679,7 +690,9 @@ def transport_weights(x: SpatialVectorJet, xd: SpatialVectorJet):
 
 
 @wp.func
-def transport_column(x: SpatialVectorJet, vector: SpatialVectorJet, weights: _Weights):
+def transport_column(
+    x: SpatialVectorJet, vector: SpatialVectorJet, weights: _SpatialWeights
+):
     """Apply the inverse adjoint or right Jacobian to one vector.
 
     Args:

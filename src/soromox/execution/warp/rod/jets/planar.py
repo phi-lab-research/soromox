@@ -14,7 +14,7 @@ from ...common.lie_algebra.jacobian_coefficients import (
 )
 from ...common.planar_inertia import planar_momentum_components
 from ...common.se2 import planar_bracket_linear
-from .common import J, write_projection
+from .common import J, rotation_jets, rotation_slope_jets, write_projection
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
@@ -123,9 +123,7 @@ def segment_step(x: J.vec3, length: wp.float64, a: wp.vec3d, da: wp.vec2d):
     """
     z = x[0]
     dx = wp.float64(2.0) * z.value * z.grad[0]
-    sinc = J.directional(a[0], wp.float64(0.5) * (a[2] - a[1]) * dx)
-    cosc = J.directional(a[1], da[0] * dx)
-    tanc = J.directional(a[2], da[1] * dx)
+    sinc, cosc, tanc = rotation_jets(dx, a, da)
     b = z * cosc
     zero = J.scalar()
     pose = J.make_vec3(z, sinc * x[1] - b * x[2], b * x[1] + sinc * x[2])
@@ -282,8 +280,9 @@ def _segment_motion(
     second = coeff.curvature
     dz2 = wp.float64(2.0) * z.value * z.grad[0]
     speed = wp.float64(2.0) * z * rate[0]
-    dc = J.directional(da[0], second[0] * dz2) * speed
-    dt = J.directional(da[1], second[1] * dz2) * speed
+    dc, dt = rotation_slope_jets(dz2, da, second)
+    dc = dc * speed
+    dt = dt * speed
     cross = _bracket(x, rate)
     bias = dt * _bracket(x, cross) - dc * cross + tanc * _bracket(rate, cross)
     out[environment, i, p] = PlanarMotionJet(transform, tangent, bias)
