@@ -100,8 +100,15 @@ parameters and [resolved layouts](../../api/model/layouts.md) for state slices.
 
 The SoRoMoX [USD draft](https://github.com/phi-lab-research/soromox/issues/325#issuecomment-7960661107)
 stores the choice for each rod link separately from its physical geometry.
-The mixed example in `tests/io/usd/fixtures/mixed-discretization.usda`
-uses the same two strain bases as the hinged rod above.
+In `tests/io/usd/fixtures`, `two-link-rod-constant-linear-gvs.usda` adds
+the two strain bases from the hinged rod above to
+`two-link-rod-with-joint-inertias.usda`. Keep both layers together.
+
+The standalone file sets `defaultPrim` to `TwoLinkRod`. An asset author
+chooses this name. Use `stage.GetDefaultPrim()` for the standalone file.
+If a scene references the rod at `/World/Manipulator`, select that prim
+with `stage.GetPrimAtPath("/World/Manipulator")`. Follow the relationships
+on the selected prim to find its links and their spatial discretizations.
 
 | Where | USD property | Meaning |
 |---|---|---|

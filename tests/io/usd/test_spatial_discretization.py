@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+Sdf = pytest.importorskip("pxr.Sdf")
 Usd = pytest.importorskip("pxr.Usd")
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -23,7 +24,7 @@ def _stage(name: str, flatten: bool) -> Usd.Stage:
     return Usd.Stage.Open(stage.Flatten()) if flatten else stage
 
 
-def _choices(stage: Usd.Stage) -> dict[str, Usd.Prim]:
+def _choices(stage: Usd.Stage) -> dict[Sdf.Path, Usd.Prim]:
     """Index each spatial discretization by the path of its rod link.
 
     Args:
@@ -40,16 +41,16 @@ def _choices(stage: Usd.Stage) -> dict[str, Usd.Prim]:
         assert record.GetAttribute("soromox:kind").Get() == "spatialDiscretization"
         assert record.GetAttribute("soromox:method").Get() == "GVS"
         (link,) = record.GetRelationship("soromox:link").GetTargets()
-        assert link in links and str(link) not in choices
-        choices[str(link)] = record
+        assert link in links and link not in choices
+        choices[link] = record
     return choices
 
 
 def _initial_coordinates(stage: Usd.Stage) -> tuple[float, ...]:
-    """Resolve the mixed rod's initial coordinates against its own GVS record.
+    """Resolve the two-link rod's initial coordinates against its own GVS record.
 
     Args:
-        stage: Mixed rod with a single link initialization record.
+        stage: Two-link rod with a single link initialization record.
 
     Returns:
         The proximal curvature increments in cell order, in radians per meter.
@@ -62,8 +63,8 @@ def _initial_coordinates(stage: Usd.Stage) -> tuple[float, ...]:
     state = stage.GetPrimAtPath(path)
     assert state.GetAttribute("soromox:kind").Get() == "initialState"
     (link,) = state.GetRelationship("soromox:target").GetTargets()
-    assert str(link) == "/Arm/Proximal"
-    choice = _choices(stage)[str(link)]
+    assert link == root.GetChild("Proximal").GetPath()
+    choice = _choices(stage)[link]
     refs = state.GetRelationship("soromox:spatialDiscretization").GetTargets()
     if refs != [choice.GetPath()]:
         raise ValueError(f"Expected the spatial discretization for {link}")
@@ -71,18 +72,21 @@ def _initial_coordinates(stage: Usd.Stage) -> tuple[float, ...]:
 
 
 @pytest.mark.parametrize("flatten", [False, True])
-def test_mixed_spatial_discretization(flatten: bool) -> None:
+def test_constant_and_linear_gvs(flatten: bool) -> None:
     """Resolve two links with equal coordinate widths but different bases.
 
     Args:
         flatten: Whether to check the flattened stage.
     """
-    stage = _stage("mixed-discretization.usda", flatten)
+    stage = _stage("two-link-rod-constant-linear-gvs.usda", flatten)
     choices = _choices(stage)
-    assert list(choices) == ["/Arm/Distal", "/Arm/Proximal"]
+    root = stage.GetDefaultPrim()
+    proximal = root.GetChild("Proximal").GetPath()
+    distal = root.GetChild("Distal").GetPath()
+    assert list(choices) == [distal, proximal]
     for link, order, counts, nodes in (
-        ("/Arm/Proximal", 0, (2, 5, 3), 30),
-        ("/Arm/Distal", 1, (None, None, None), 5),
+        (proximal, 0, (2, 5, 3), 30),
+        (distal, 1, (None, None, None), 5),
     ):
         record = choices[link]
         (path,) = record.GetRelationship("soromox:basis").GetTargets()
@@ -102,19 +106,22 @@ def test_mixed_spatial_discretization(flatten: bool) -> None:
     assert _initial_coordinates(stage) == (0.0, 0.0)
 
 
-@pytest.mark.parametrize(
-    "targets", [[], ["/Arm/DistalGVS"], ["/Arm/ProximalGVS", "/Arm/DistalGVS"]]
-)
+@pytest.mark.parametrize("targets", [[], ["DistalGVS"], ["ProximalGVS", "DistalGVS"]])
 def test_invalid_initial_binding(targets: list[str]) -> None:
     """Reject missing, foreign or ambiguous spatial discretization references.
 
     Args:
         targets: Replacement relationship targets on a private copy of the layer.
     """
-    stage = _stage("mixed-discretization.usda", flatten=True)
-    state = stage.GetPrimAtPath("/Arm/ProximalState")
-    state.GetRelationship("soromox:spatialDiscretization").SetTargets(targets)
-    with pytest.raises(ValueError, match="/Arm/Proximal"):
+    stage = _stage("two-link-rod-constant-linear-gvs.usda", flatten=True)
+    root = stage.GetDefaultPrim()
+    state = root.GetChild("ProximalState")
+    state.GetRelationship("soromox:spatialDiscretization").SetTargets(
+        [root.GetChild(name).GetPath() for name in targets]
+    )
+    with pytest.raises(
+        ValueError, match="Expected the spatial discretization for .*Proximal"
+    ):
         _initial_coordinates(stage)
 
 

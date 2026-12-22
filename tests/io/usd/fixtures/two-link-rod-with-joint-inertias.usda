@@ -1,17 +1,17 @@
 #usda 1.0
 (
-    defaultPrim = "Arm"
+    defaultPrim = "TwoLinkRod"
     metersPerUnit = 1
     kilogramsPerUnit = 1
     upAxis = "Z"
 )
-def Xform "Arm"
+def Xform "TwoLinkRod"
 {
     custom uniform string soromox:version = "0.1"
     custom uniform token soromox:kind = "robot"
-    custom rel soromox:links = [</Arm/Proximal>, </Arm/Distal>]
-    custom rel soromox:joints = [</Arm/Mount>, </Arm/Elbow>]
-    custom rel soromox:inertias = [</Arm/Housing>, </Arm/Collar>]
+    custom rel soromox:links = [</TwoLinkRod/Proximal>, </TwoLinkRod/Distal>]
+    custom rel soromox:joints = [</TwoLinkRod/Mount>, </TwoLinkRod/Elbow>]
+    custom rel soromox:inertias = [</TwoLinkRod/Housing>, </TwoLinkRod/Collar>]
 
     def BasisCurves "Backbone" (
         prepend apiSchemas = ["PhysicsDeformableBodyAPI", "PhysicsCurvesDeformableSimAPI"]
@@ -29,27 +29,27 @@ def Xform "Arm"
     }
     def Scope "Proximal" {
         custom uniform token soromox:kind = "rodSegment"
-        custom rel soromox:curve = </Arm/Backbone>
+        custom rel soromox:curve = </TwoLinkRod/Backbone>
         custom uniform int2 soromox:range = (0, 1)
     }
     def Scope "Distal" {
         custom uniform token soromox:kind = "rodSegment"
-        custom rel soromox:curve = </Arm/Backbone>
+        custom rel soromox:curve = </TwoLinkRod/Backbone>
         custom uniform int2 soromox:range = (1, 1)
     }
     def Scope "Mount" {
         custom uniform token soromox:kind = "weld"
-        custom rel soromox:child = </Arm/Proximal>
+        custom rel soromox:child = </TwoLinkRod/Proximal>
     }
     def Scope "Elbow" {
         custom uniform token soromox:kind = "revolute"
-        custom rel soromox:parent = </Arm/Proximal>
-        custom rel soromox:child = </Arm/Distal>
+        custom rel soromox:parent = </TwoLinkRod/Proximal>
+        custom rel soromox:child = </TwoLinkRod/Distal>
         custom double3 soromox:axis = (0, 0, 1)
     }
     def Scope "Housing" {
         custom uniform token soromox:kind = "rigidInertia"
-        custom rel soromox:joint = </Arm/Elbow>
+        custom rel soromox:joint = </TwoLinkRod/Elbow>
         custom uniform token soromox:side = "parent"
         custom double soromox:mass = 0.12
         custom double3 soromox:com = (-0.01, 0, 0)
@@ -57,7 +57,7 @@ def Xform "Arm"
     }
     def Scope "Collar" {
         custom uniform token soromox:kind = "rigidInertia"
-        custom rel soromox:joint = </Arm/Elbow>
+        custom rel soromox:joint = </TwoLinkRod/Elbow>
         custom uniform token soromox:side = "child"
         custom double soromox:mass = 0.08
         custom double3 soromox:com = (0.02, 0, 0)
