@@ -7,7 +7,8 @@ import soromox.model as smx
 from tests.cases.mechanisms import compliant_arm, hinged_rod
 
 
-def test_offsets_follow_material_axes_and_compose_in_local_order():
+def test_offsets_follow_material_axes_and_compose_in_local_order() -> None:
+    """Check that each offset composes in the preceding material axes."""
     link = hinged_rod().root
     frame = link.frame(fraction=0.5, offset_yz=(0.003, 0.002))
     turn = smx.Transform(rpy=(0, 0, np.pi / 2))
@@ -24,7 +25,8 @@ def test_offsets_follow_material_axes_and_compose_in_local_order():
     assert link.tip.binding is smx.FrameBinding.TIP
 
 
-def test_rpy_and_inverse():
+def test_rpy_and_inverse() -> None:
+    """Verify the roll, pitch and yaw convention and inverse pose."""
     pose = smx.Transform((0.1, 0.02, 0), rpy=(0.2, 0.3, 0.4))
     x = smx.Transform(rpy=(0.2, 0, 0))
     y = smx.Transform(rpy=(0, 0.3, 0))
@@ -35,7 +37,8 @@ def test_rpy_and_inverse():
         smx.Transform(rotation=np.diag([1, 1, -1]))
 
 
-def test_one_point_per_world_and_explicit_sample_axis():
+def test_one_point_per_world_and_explicit_sample_axis() -> None:
+    """Accept per-world attachments and reject sample axes, including singleton axes."""
     root, child = hinged_rod().links
     values = np.array([0.0, 0.075, 0.20])
     per_world = root.frame(s=values)
@@ -67,12 +70,14 @@ def test_one_point_per_world_and_explicit_sample_axis():
         {"fraction": [[[0.1]]]},
     ],
 )
-def test_invalid_material_coordinates(kwargs):
+def test_invalid_material_coordinates(kwargs: dict) -> None:
+    """Reject missing, ambiguous or out-of-range material coordinates."""
     with pytest.raises(ValueError):
         hinged_rod().root.frame(**kwargs)
 
 
-def test_binding_specific_fields_and_owners():
+def test_binding_specific_fields_and_owners() -> None:
+    """Require the correct owner and coordinate fields for each binding."""
     link = hinged_rod().root
     joint = smx.JointSpec.fixed()
     binding = smx.FrameBinding
@@ -92,4 +97,4 @@ def test_binding_specific_fields_and_owners():
         (link, binding.ABSCISSA, 0.1, 0),
     ]:
         with pytest.raises(ValueError):
-            smx.Frame(owner, kind, coordinate, index)
+            smx.Frame(owner, kind, coordinate=coordinate, chord_index=index)

@@ -10,12 +10,13 @@ import soromox.model as smx
 from tests.cases.mechanisms import Arm, MixedRod, compliant_arm, hinged_rod
 
 
-def test_hinged_rod_with_distinct_joint_sides_and_sensor():
+def test_hinged_rod_with_distinct_joint_sides_and_sensor() -> None:
+    """Check the two mount transforms and three distinct inertia attachments."""
     model = hinged_rod()
     proximal, distal = model.links
     mount, hinge = model.joints
     assert mount.kind == "fixed"
-    assert model.connections == (smx.Connection(proximal.tip, distal, hinge),)
+    assert model.connections == (smx.Connection(proximal.tip, distal, joint=hinge),)
     case = MixedRod()
     angle = case.parent_yaw
     neutral = hinge.parent_xform @ hinge.child_xform.inverse()
@@ -32,15 +33,15 @@ def test_hinged_rod_with_distinct_joint_sides_and_sensor():
         "housing",
         hinge.parent_anchor,
         0.12,
-        (-0.01, 0, 0),
-        smx.diagonal_inertia(3e-5, 4e-5, 4e-5),
+        com=(-0.01, 0, 0),
+        inertia_com=smx.diagonal_inertia(3e-5, 4e-5, 4e-5),
     )
     collar = smx.InertiaSpec(
         "collar",
         hinge.child_anchor,
         0.08,
-        (0.02, 0, 0),
-        smx.diagonal_inertia(1e-5, 2e-5, 2e-5),
+        com=(0.02, 0, 0),
+        inertia_com=smx.diagonal_inertia(1e-5, 2e-5, 2e-5),
     )
     sensor = smx.InertiaSpec("sensor", proximal.frame(s=0.075), 0.05)
     loaded = model.with_inertias(housing, collar, sensor)
@@ -48,11 +49,14 @@ def test_hinged_rod_with_distinct_joint_sides_and_sensor():
     assert loaded.inertias == (housing, collar, sensor)
     assert housing.frame == smx.Frame(hinge, smx.FrameBinding.PARENT_ANCHOR)
     assert collar.frame == smx.Frame(hinge, smx.FrameBinding.CHILD_ANCHOR)
-    assert sensor.frame == smx.Frame(proximal, smx.FrameBinding.ABSCISSA, 0.075)
+    assert sensor.frame == smx.Frame(
+        proximal, smx.FrameBinding.ABSCISSA, coordinate=0.075
+    )
     assert loaded.joints == model.joints
 
 
-def test_compliant_arm():
+def test_compliant_arm() -> None:
+    """Check body properties and passive parameters in joint order."""
     graph = compliant_arm()
     inputs = Arm()
     upper, forearm = graph.links
@@ -68,7 +72,8 @@ def test_compliant_arm():
 
 
 @pytest.mark.parametrize("kind", ["point", "weld"])
-def test_branch_and_close_without_reparenting(kind):
+def test_branch_and_close_without_reparenting(kind: str) -> None:
+    """Close a Y branch while preserving the original tree and its link order."""
     trunk, left = hinged_rod().links
     right = hinged_rod().links[1]
     assert left.name == right.name and left != right
@@ -85,7 +90,8 @@ def test_branch_and_close_without_reparenting(kind):
         left.length = 1.0
 
 
-def test_compound_order_identity_pivot_and_ownership():
+def test_compound_order_identity_pivot_and_ownership() -> None:
+    """Preserve pivot order and reject repeated or externally mounted inner motions."""
     proximal, distal = hinged_rod().links
     pivot = smx.Transform(xyz=(0.01, 0, 0))
     yaw = smx.JointSpec.revolute("yaw", axis=(0, 0, 1), limits=(-0.5, 0.5))
@@ -116,7 +122,8 @@ def test_compound_order_identity_pivot_and_ownership():
         smx.JointSpec.compound("bad", motions=[yaw, hinged_rod().joints[1]])
 
 
-def test_invalid_primary_edges_and_disconnected_cycle():
+def test_invalid_primary_edges_and_disconnected_cycle() -> None:
+    """Reject duplicate parents, foreign links and disconnected primary cycles."""
     tree = hinged_rod()
     root, child = tree.links
     other = hinged_rod().root
@@ -139,7 +146,8 @@ def test_invalid_primary_edges_and_disconnected_cycle():
             tree.attach(other, parent=child.tip, joint=mount)
 
 
-def test_bulk_edges_support_unordered_input_and_copy_the_container():
+def test_bulk_edges_support_unordered_input_and_copy_the_container() -> None:
+    """Preserve declaration order independently of the input list and tree order."""
     a, b = hinged_rod().links
     c = hinged_rod().root
     edges = [smx.Connection(b.tip, c), smx.Connection(a.tip, b)]
@@ -149,7 +157,8 @@ def test_bulk_edges_support_unordered_input_and_copy_the_container():
     assert spec.connections[0].parent.owner is b
 
 
-def test_invalid_closure_and_inertia_owners():
+def test_invalid_closure_and_inertia_owners() -> None:
+    """Reject foreign frames, world mounts and repeated inertia attachments."""
     tree = hinged_rod()
     other = hinged_rod()
     with pytest.raises(ValueError, match="owner"):

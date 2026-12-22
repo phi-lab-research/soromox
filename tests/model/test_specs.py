@@ -22,7 +22,10 @@ from tests.cases.mechanisms import hinged_rod
         (1.0, [[1.0, 0.8, 0], [0.8, 1.0, 0], [0, 0, 1.0]]),
     ],
 )
-def test_reject_invalid_central_inertia_for_links_and_attachments(mass, tensor):
+def test_reject_invalid_central_inertia_for_links_and_attachments(
+    mass: float, tensor: np.ndarray | list
+) -> None:
+    """Reject invalid mass properties on links and attached bodies alike."""
     frame = hinged_rod().root.tip
     with pytest.raises(ValueError):
         smx.LinkSpec("body", mass=mass, inertia_com=tensor)
@@ -30,11 +33,12 @@ def test_reject_invalid_central_inertia_for_links_and_attachments(mass, tensor):
         smx.InertiaSpec("body", frame, mass, inertia_com=tensor)
 
 
-def test_defensive_copies_of_body_values():
+def test_defensive_copies_of_body_values() -> None:
+    """Copy mutable inputs before storing mass properties."""
     com = [0.1, 0, 0]
     tensor = np.diag([0.01, 0.02, 0.03])
     link = smx.LinkSpec("link", mass=1.0, com=com, inertia_com=tensor)
-    body = smx.InertiaSpec("payload", link.tip, 0.3, com, tensor)
+    body = smx.InertiaSpec("payload", link.tip, 0.3, com=com, inertia_com=tensor)
     tensor[:] = 0
     com[0] = 0.4
     assert link.com == body.com == (0.1, 0.0, 0.0)
@@ -43,7 +47,8 @@ def test_defensive_copies_of_body_values():
     )
 
 
-def test_rod_physical_data_are_separate_from_body_inertia():
+def test_rod_physical_data_are_separate_from_body_inertia() -> None:
+    """Validate rod geometry separately from prescribed body properties."""
     link = hinged_rod().root
     assert link.reference_strain == (0, 0, 0, 1, 0, 0)
     assert link.mass is None
@@ -70,7 +75,8 @@ def test_rod_physical_data_are_separate_from_body_inertia():
         smx.IsotropicMaterial(1e6, 0.6)
 
 
-def test_scalar_joint_options_and_order():
+def test_scalar_joint_options_and_order() -> None:
+    """Preserve the axis and parameters of each scalar motion."""
     axis = [1.0, 0.0, 0.0]
     slide = smx.JointSpec.prismatic(
         "slide", axis=axis, limits=[0, 0.4], initial_position=0.1
@@ -93,13 +99,44 @@ def test_scalar_joint_options_and_order():
     [
         {"axis": (0, 0, 2)},
         {"limits": (1, 1)},
-        {"pitch": 1.0},
         {"damping": -0.1},
         {"stiffness": -0.1},
         {"armature": -0.1},
         {"rest": np.nan},
     ],
 )
-def test_invalid_joint_values(options):
+def test_invalid_joint_values(options: dict) -> None:
+    """Reject invalid scalar joint inputs."""
     with pytest.raises(ValueError):
         smx.JointSpec.revolute("joint", **({"axis": (0, 1, 0)} | options))
+
+
+def test_pitch_is_specific_to_screw_motion() -> None:
+    """Reject pitch at both the revolute factory and the generic constructor."""
+    with pytest.raises(TypeError, match="pitch"):
+        smx.JointSpec.revolute("hinge", axis=(0, 0, 1), pitch=0.01)
+    with pytest.raises(ValueError, match="pitch"):
+        smx.JointSpec("hinge", "revolute", axis=(0, 0, 1), pitch=0.01)
+
+
+@pytest.mark.parametrize("kind", ["revolute", "prismatic", "screw"])
+def test_scalar_joint_factories_preserve_shared_options(kind: str) -> None:
+    """Keep anchors, bounds, compliance and initial conditions on each joint."""
+    options = {
+        "parent_xform": smx.Transform(xyz=(0.1, 0, 0)),
+        "child_xform": smx.Transform(xyz=(0, 0.02, 0)),
+        "axis": (0, 1, 0),
+        "limits": (-0.3, 0.2),
+        "rest": 0.01,
+        "stiffness": 1.5,
+        "damping": 0.1,
+        "armature": 0.004,
+        "initial_position": 0.05,
+        "initial_velocity": -0.2,
+    }
+    if kind == "screw":
+        options["pitch"] = 0.002
+    joint = getattr(smx.JointSpec, kind)("joint", **options)
+    assert joint.kind == kind
+    for name, value in options.items():
+        assert getattr(joint, name) == value

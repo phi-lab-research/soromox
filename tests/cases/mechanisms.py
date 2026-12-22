@@ -50,8 +50,12 @@ class Arm:
     gravity: float = 9.81
 
 
-def hinged_rod():
-    """Assemble the mixed rod before choosing a strain basis."""
+def hinged_rod() -> smx.ModelSpec:
+    """Assemble the mixed rod before choosing a strain basis.
+
+    Returns:
+        Two rods connected by a hinge with separate parent and child offsets.
+    """
 
     case = MixedRod()
     rod = case.proximal
@@ -72,17 +76,21 @@ def hinged_rod():
     )
     elbow = smx.JointSpec.revolute(
         "elbow",
-        axis=(0, 0, 1),
         parent_xform=smx.Transform(
             xyz=(case.parent_x, 0, 0), rpy=(0, 0, case.parent_yaw)
         ),
         child_xform=smx.Transform(xyz=(case.child_x, 0, 0)),
+        axis=(0, 0, 1),
     )
     return smx.ModelSpec(root=proximal).attach(distal, parent=proximal.tip, joint=elbow)
 
 
-def compliant_arm():
-    """Represent uncoupled shoulder and elbow compliance on each joint."""
+def compliant_arm() -> smx.ModelSpec:
+    """Assign independent stiffness and damping to the shoulder and elbow.
+
+    Returns:
+        A two-link arm with prescribed body inertias and a revolute world mount.
+    """
 
     case = Arm()
     upper = smx.LinkSpec(

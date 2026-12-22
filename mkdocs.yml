@@ -68,6 +68,7 @@ nav:
     - Differentiation: user-guide/differentiation.md
   - API Reference:
       - Overview: api/overview.md
+      - Physical Models: api/model.md
       - Systems:
           - Overview: api/systems/index.md
           - Continuum Robot Components: api/systems/continuum-components.md
