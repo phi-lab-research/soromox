@@ -84,7 +84,7 @@ nav:
           - Specifications: api/model/specifications.md
           - Frames and Transforms: api/model/frames.md
           - Cross Sections and Materials: api/model/cross_sections.md
-          - Spatial Discretization: api/model/discretization.md
+          - Spatial Discretization: api/model/spatial_discretization.md
           - Resolved Layouts: api/model/layouts.md
       - Systems:
           - Overview: api/systems/index.md

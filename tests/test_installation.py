@@ -40,6 +40,7 @@ def check_imports():
     spec = model.ModelSpec(root).attach(rod, parent=root.tip)
     assert spec.root_joint.kind == "fixed"
     built = spec.build(spatial_discretization=model.GVS.legendre(order=0))
+    assert built.link_layouts[1].spatial_discretization.basis.order == 0
     assert built.nq == built.nv == 6
     assert len(built.link_layouts[1].quadrature.weights) == 5
     forbidden = {

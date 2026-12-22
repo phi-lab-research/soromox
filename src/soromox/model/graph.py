@@ -7,9 +7,9 @@ from collections.abc import Mapping
 from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import Literal
 
-from .discretization import GVS
 from .frames import Frame, FrameBinding, Vector3, _as_vector
 from .model import Model
+from .spatial_discretization import GVS
 from .specs import InertiaSpec, JointSpec, LinkSpec
 
 
@@ -282,7 +282,7 @@ class ModelSpec:
             coordinates, independent of backend and world count.
 
         Raises:
-            TypeError: If a discretization has the wrong type.
+            TypeError: If a spatial discretization has the wrong type.
             ValueError: If the mapping does not exactly cover the rods, a
                 basis violates a strain plane or the quadrature is insufficient.
         """

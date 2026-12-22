@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .discretization import GVS
 from .layout import JointLayout, LinkLayout, resolve_layout
+from .spatial_discretization import GVS
 from .specs import LinkSpec
 
 if TYPE_CHECKING:
@@ -43,7 +43,7 @@ class Model:
                 for a mechanism consisting entirely of prescribed bodies.
 
         Raises:
-            TypeError: If a discretization has the wrong type.
+            TypeError: If a spatial discretization has the wrong type.
             ValueError: If targets, strain support or integration rules are invalid.
         """
         object.__setattr__(self, "spec", spec)

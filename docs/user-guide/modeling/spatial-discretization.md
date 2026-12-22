@@ -27,6 +27,8 @@ model = loaded_arm.build(
     }
 )
 first, second = model.link_layouts
+assert first.spatial_discretization.cells == 2
+assert second.spatial_discretization.basis.order == 1
 assert model.nq == model.nv == 5
 assert first.q == slice(0, 2)
 assert model.joint_layouts[1].q == slice(2, 3)
@@ -91,5 +93,5 @@ meters. A length change can reuse this grid.
 
 The [strain formulation](../../theory/rod-strain.md) explains how degree
 zero relates to PCS and why a rigid rod can still be curved. See the
-[reference](../../api/model/discretization.md) for valid basis and integration
+[reference](../../api/model/spatial_discretization.md) for valid basis and integration
 parameters and [resolved layouts](../../api/model/layouts.md) for state slices.
