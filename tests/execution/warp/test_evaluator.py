@@ -372,6 +372,20 @@ def test_acceleration_jvp(
             diff, axis=1
         )
         assert np.max(rel) < 1e-5
+    # Exchange the first and last directions in each world. PlanarPCS
+    # projects the first with the mass matrix and all others after the solve.
+    reordered = np.arange(rows).reshape(states, directions)[:, [-1, 0]].ravel()
+    pair = dyn.prepare_acceleration_jvp(directions=2)
+    pair_a, pair_da = pair(
+        *state[:2],
+        array(dq[reordered]),
+        array(dv[reordered]),
+        applied_force=applied_force,
+        d_applied_force=array(df[reordered]),
+    )
+    assert_allclose(pair_a.numpy(), a.numpy(), rtol=2e-8, atol=2e-8)
+    assert_allclose(pair_da.numpy(), da.numpy()[reordered], rtol=2e-8, atol=2e-8)
+
     # Default one-direction calls use one row per state throughout.
     single = dyn.prepare_acceleration_jvp()
     single_a, single_da = single(

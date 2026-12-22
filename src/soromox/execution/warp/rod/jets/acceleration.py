@@ -41,6 +41,32 @@ def _solve_cholesky_row(
         rhs[row, i] = value / factor[state, i, i]
 
 
+@wp.func
+def _add_inertia_variation(
+    state: int,
+    i: int,
+    d_inertia: wp.array3d[wp.float64],
+    acceleration: wp.array2d[wp.float64],
+    d_gravity: wp.array2d[wp.float64],
+):
+    """Complete the gravity column for the first planar direction.
+
+    Args:
+        state: State owning the first direction.
+        i: Generalized force component.
+        d_inertia: One mass matrix variation per state.
+        acceleration: Solved accelerations.
+        d_gravity: View of the first gravity direction for each state.
+
+    Returns:
+        None. Adds (dM) a to the gravity variation in place.
+    """
+    value = d_gravity[state, i]
+    for j in range(acceleration.shape[1]):
+        value += d_inertia[state, i, j] * acceleration[state, j]
+    d_gravity[state, i] = value
+
+
 @wp.kernel
 def _acceleration(
     applied_force: wp.array2d[wp.float64],
@@ -49,6 +75,8 @@ def _acceleration(
     gravity: wp.array2d[wp.float64],
     factor: wp.array3d[wp.float64],
     result: wp.array2d[wp.float64],
+    first_inertia: wp.array3d[wp.float64],
+    first_gravity: wp.array2d[wp.float64],
 ):
     """Factor the positive definite mass matrix once and solve for acceleration.
 
@@ -59,6 +87,8 @@ def _acceleration(
         gravity: Generalized gravity terms.
         factor: Lower triangular workspace shared with the directional solves.
         result: Acceleration buffer.
+        first_inertia: First mass matrix direction per planar state, or None.
+        first_gravity: Corresponding gravity directions, or None for spatial rods.
 
     Returns:
         None. Writes one factor and one acceleration per state.
@@ -77,6 +107,9 @@ def _acceleration(
             else:
                 factor[state, i, j] = value / factor[state, j, j]
     _solve_cholesky_row(factor, state, result, state)
+    if first_inertia:
+        for i in range(result.shape[1]):
+            _add_inertia_variation(state, i, first_inertia, result, first_gravity)
 
 
 @wp.kernel
@@ -87,6 +120,8 @@ def _cooperative_acceleration(
     gravity: wp.array2d[wp.float64],
     factor: wp.array3d[wp.float64],
     result: wp.array2d[wp.float64],
+    first_inertia: wp.array3d[wp.float64],
+    first_gravity: wp.array2d[wp.float64],
     rhs: wp.array2d[wp.float64],
     workspace: wp.array2d[wp.float64],
     status: wp.array[wp.int32],
@@ -100,6 +135,8 @@ def _cooperative_acceleration(
         gravity: Generalized gravity term.
         factor: Cholesky factors for the directional solves.
         result: Acceleration per state.
+        first_inertia: First mass matrix direction per planar state, or None.
+        first_gravity: Corresponding gravity directions, or None for spatial rods.
         rhs: Generalized force workspace.
         workspace: Forward substitution workspace.
         status: Flag set by the solver when a pivot fails.
@@ -127,6 +164,12 @@ def _cooperative_acceleration(
         factor[state, 0, 0] = wp.float64(wp.nan)
         for i in range(applied_force.shape[1]):
             result[state, i] = wp.float64(wp.nan)
+    if first_inertia:
+        # Lane zero finishes substitution before the warp reads acceleration.
+        barrier = wp.tile_zeros(shape=(1,), dtype=wp.int32, storage="shared")
+        wp.tile_scatter_masked(barrier, 0, 0, lane == 0)
+        for i in range(lane, result.shape[1], 32):
+            _add_inertia_variation(state, i, first_inertia, result, first_gravity)
 
 
 @wp.kernel
@@ -141,8 +184,8 @@ def _solve_acceleration_tangent(
 
     Args:
         d_applied_force: Directions of the net applied force.
-        d_bias: Convective force variations.
-        d_gravity_inertia: Variation of gravity plus M a with a held fixed.
+        d_bias: Bias variations or the complete spatial force variations.
+        d_gravity_inertia: Variation of gravity plus M a, or None if included in d_bias.
         factor: Cholesky factors from the primal solve.
         result: Acceleration directions grouped by state.
 
@@ -152,9 +195,10 @@ def _solve_acceleration_tangent(
     row = wp.tid()
     state = row // (result.shape[0] // factor.shape[0])
     for i in range(result.shape[1]):
-        result[row, i] = (
-            d_applied_force[row, i] - d_bias[row, i] - d_gravity_inertia[row, i]
-        )
+        value = d_applied_force[row, i] - d_bias[row, i]
+        if d_gravity_inertia:
+            value -= d_gravity_inertia[row, i]
+        result[row, i] = value
     _solve_cholesky_row(factor, state, result, row)
 
 
@@ -177,6 +221,7 @@ class AccelerationJVP:
         self._factor = wp.empty((states, n, n), dtype=wp.float64, device=device)
         self._value = wp.empty((states, n), dtype=wp.float64, device=device)
         self._tangent = wp.empty((rows, n), dtype=wp.float64, device=device)
+        planar = dynamics.owner.model.is_planar
         args = [
             None,
             self._terms.inertia,
@@ -184,6 +229,8 @@ class AccelerationJVP:
             self._terms.gravity,
             self._factor,
             self._value,
+            None,
+            None,
         ]
         if device.is_cuda:
             self._rhs = wp.empty_like(self._value)
@@ -201,19 +248,28 @@ class AccelerationJVP:
             self._primal = wp.launch(
                 _acceleration, states, args, device=device, record_cmd=True
             )
-        # The first seed carries the same primal motion as every other
-        # seed for that state. Project it once before computing dM a.
+        # All directions for a state share its acceleration and factorization.
         action = InertiaAction()
         action.vector = self._value
         self._residual = dynamics._prepare_jvp(
-            rows, False, action=action, primal=(self._terms, self._primal)
+            rows,
+            False,
+            action=action,
+            primal=(self._terms, self._primal),
         )
         dots = self._residual.results[1]
         self._push = wp.launch(
             _solve_acceleration_tangent,
             rows,
-            [None, dots.bias, dots.gravity, self._factor, self._tangent],
+            [
+                None,
+                dots.bias,
+                dots.gravity if planar else None,
+                self._factor,
+                self._tangent,
+            ],
             device=device,
+            block_dim=32 if device.is_cuda else None,
             record_cmd=True,
         )
 

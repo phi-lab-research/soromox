@@ -1031,6 +1031,7 @@ def _apply_inertia_action(
     history: wp.array3d[SpatialVectorJet],
     action: InertiaAction,
     include_gravity: bool,
+    combine_forces: bool,
 ):
     """Contract the body Jacobian with a generalized vector before projection.
 
@@ -1042,9 +1043,10 @@ def _apply_inertia_action(
         history: Body columns by direction and mass point.
         action: Generalized vector and its optional directions.
         include_gravity: Add gravity for forward and inverse dynamics.
+        combine_forces: Form the complete local wrench for the acceleration JVP.
 
     Returns:
-        None. Replaces the gravity column before the local wrench calculation.
+        None. Stores the combined wrench in the bias column or updates the gravity column.
     """
     row, point = wp.tid()
     state = row // (history.shape[0] // action.vector.shape[0])
@@ -1056,7 +1058,16 @@ def _apply_inertia_action(
         value = add(
             value, scale(history[row, point, i], -action_entry(action, state, row, i))
         )
-    history[row, point, n + 1] = value
+    if combine_forces:
+        # Add J a - g to the convective acceleration before applying the
+        # sectional inertia. Only the total wrench needs projection.
+        bias = history[row, point, n + 2]
+        history[row, point, n + 2] = SpatialVectorJet(
+            bias.w - value.w, bias.u - value.u
+        )
+        history[row, point, n] = _local_wrench(model, history, row, point, n)
+    else:
+        history[row, point, n + 1] = value
 
 
 @wp.kernel
@@ -1133,12 +1144,14 @@ def _primal_terms(
         gravity: Gravity terms by state.
 
     Returns:
-        None. Uses only the value of the first direction for each state.
+        None. Writes the lower triangle read by Cholesky and both force vectors.
     """
     state, i, j = wp.tid()
+    n = bias.shape[1]
+    if i < j and j < n:
+        return
     row = state * (history.shape[0] // inertia.shape[0])
     value = project_entry(model, history, row, i, j)
-    n = bias.shape[1]
     if j < n:
         inertia[state, i, j] = value.value
     elif j == n:
@@ -1301,11 +1314,13 @@ def schedule(record, model, q, v, outputs, states, *, action, primal=None):
             history,
             action,
             not action_only,
+            primal is not None,
         )
-    record(_prepare_forces, (forces, batch, history.shape[1]), history, forces)
+    if primal is None:
+        record(_prepare_forces, (forces, batch, history.shape[1]), history, forces)
     record(
         project,
-        (batch, n, outputs.columns),
+        (batch, n, 1 if primal is not None else outputs.columns),
         history,
         *outputs,
     )
