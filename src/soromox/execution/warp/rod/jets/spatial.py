@@ -944,14 +944,27 @@ def mass(model: RodJetData, item: int, vector: SpatialVectorJet):
     Returns:
         Weighted spatial momentum or wrench.
     """
+    inertia = model.weighted_masses
+    if inertia.shape[1] == 6:
+        # Each diagonal entry scales one component. Keep the two vector
+        # blocks intact instead of gathering and scattering six scalar Jets.
+        return SpatialVectorJet(
+            J.make_vec3(
+                vector.w[0] * inertia[item, 0],
+                vector.w[1] * inertia[item, 1],
+                vector.w[2] * inertia[item, 2],
+            ),
+            J.make_vec3(
+                vector.u[0] * inertia[item, 3],
+                vector.u[1] * inertia[item, 4],
+                vector.u[2] * inertia[item, 5],
+            ),
+        )
     result = SpatialVectorJet()
     for i in range(6):
         value = J.constant(wp.float64(0.0))
-        if model.weighted_masses.shape[1] == 6:
-            value = component(vector, i) * model.weighted_masses[item, i]
-        else:
-            for j in range(6):
-                value += component(vector, j) * model.weighted_masses[item, i * 6 + j]
+        for j in range(6):
+            value += component(vector, j) * inertia[item, i * 6 + j]
         result = accumulate(result, i, value)
     return result
 
