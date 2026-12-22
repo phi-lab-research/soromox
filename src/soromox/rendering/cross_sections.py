@@ -423,7 +423,7 @@ def evaluate_cross_sections(
             dimensions use None for an entirely solid model or all-zero rows
             for solid stations.
         q: Generalized coordinates used for geometry evaluation.
-        abscissae: Backbone positions at which to sample the sections [m].
+        abscissae: Backbone positions at which to sample the cross sections [m].
 
     Returns:
         One descriptor per station, including the optional cavity.
@@ -578,17 +578,17 @@ def sweep_cross_sections(
     cap_start: bool = True,
     cap_end: bool = True,
 ) -> tuple[NDArray[np.float64], NDArray[np.int32]]:
-    """Sweep solid or hollow sections through material frames at many stations.
+    """Sweep solid or hollow cross sections through material frames at many stations.
 
-    Supply one constant section or one per station. Sections must share a
-    geometry family and cavity topology. Hollow sections have one centred
+    Supply one constant cross section or one per station. Cross sections must share a
+    geometry family and cavity topology. Hollow cross sections have one centred
     cavity with corresponding inner/outer vertices; end caps join the loops.
     Vertices and cached faces keep a fixed order during deformation.
 
     Args:
         centers: World-space station positions, shape ``(N, 3)``, N >= 2.
         frames: Material-to-world rotations, shape ``(N, 3, 3)``.
-        sections: One constant section or N sections with matching topology.
+        sections: One constant cross section or N cross sections with matching topology.
         resolution: Number of vertices per boundary loop, at least four.
         cap_start: Close the proximal end, preserving any cavity opening.
         cap_end: Close the distal end, preserving any cavity opening.
@@ -609,7 +609,9 @@ def sweep_cross_sections(
         if len(sections) != len(centers):
             raise ValueError("one cross section is required per sweep station")
         if len({(s.geometry, s.inner_dimensions is not None) for s in sections}) != 1:
-            raise ValueError("sweep sections must share geometry and cavity topology")
+            raise ValueError(
+                "Swept cross sections must share geometry and cavity topology"
+            )
         loops = np.asarray([s.contours(resolution) for s in sections])
     return _sweep_contours(centers, frames, loops, cap_start=cap_start, cap_end=cap_end)
 
@@ -643,7 +645,9 @@ def loft_cross_sections(
         World vertices ``(V, 3)`` and cached int32 faces ``(F, 3)``.
     """
     if section0.geometry != section1.geometry:
-        raise ValueError("loft sections must share geometry and cavity topology")
+        raise ValueError(
+            "Lofted cross sections must share geometry and cavity topology"
+        )
     return loft_cross_section_contours(
         p0,
         p1,

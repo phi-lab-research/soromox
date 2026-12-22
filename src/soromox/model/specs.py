@@ -10,6 +10,12 @@ from typing import ClassVar, Literal
 import numpy as np
 from numpy.typing import ArrayLike
 
+from .cross_sections import (
+    CrossSection,
+    CrossSectionProfile,
+    IsotropicMaterial,
+    _positive_scalar,
+)
 from .frames import (
     Frame,
     FrameBinding,
@@ -22,114 +28,6 @@ from .frames import (
 
 _ZERO = (0.0, 0.0, 0.0)
 _ZERO_TENSOR = (_ZERO, _ZERO, _ZERO)
-
-
-def _positive_scalar(value: float, name: str) -> float:
-    """Check a positive physical property.
-
-    Args:
-        value: Supplied scalar.
-        name: Field name to include in validation errors.
-
-    Returns:
-        The finite positive value as a Python float.
-
-    Raises:
-        ValueError: If the value is nonpositive or nonfinite.
-    """
-    value = float(value)
-    if not isfinite(value) or value <= 0:
-        raise ValueError(f"{name} must be finite and positive")
-    return value
-
-
-@dataclass(frozen=True, slots=True)
-class CrossSection:
-    """Specify a uniform cross section in the material frame.
-
-    Args:
-        shape: Cross section family.
-        dimensions: Radius or the ordered pair (height, width) [m].
-
-    Raises:
-        ValueError: If the shape or number of dimensions is invalid or a
-            dimension is nonpositive or nonfinite.
-    """
-
-    shape: Literal["circular", "rectangular"]
-    """Section family that determines the interpretation of dimensions."""
-    dimensions: tuple[float, ...]
-    """Section dimensions in factory argument order [m]."""
-
-    def __post_init__(self) -> None:
-        """Check the number and size of the section dimensions."""
-        sizes = {"circular": 1, "rectangular": 2}
-        if self.shape not in sizes:
-            raise ValueError("Unknown section shape")
-        dims = _as_vector(self.dimensions, sizes[self.shape], "section dimensions")
-        if min(dims) <= 0:
-            raise ValueError("Section dimensions must be positive")
-        object.__setattr__(self, "dimensions", dims)
-
-    @classmethod
-    def circular(cls, *, radius: float) -> CrossSection:
-        """Create a circular section.
-
-        Args:
-            radius: Distance from the center to the boundary [m].
-
-        Returns:
-            A section with a single radius.
-
-        Raises:
-            ValueError: If the radius is nonpositive or nonfinite.
-        """
-        return cls("circular", (radius,))
-
-    @classmethod
-    def rectangular(cls, *, height: float, width: float) -> CrossSection:
-        """Create a rectangular section.
-
-        Args:
-            height: Full section height [m].
-            width: Full section width [m].
-
-        Returns:
-            A section storing height followed by width.
-
-        Raises:
-            ValueError: If either dimension is nonpositive or nonfinite.
-        """
-        return cls("rectangular", (height, width))
-
-
-@dataclass(frozen=True, slots=True)
-class IsotropicMaterial:
-    """Describe a homogeneous isotropic elastic material.
-
-    Args:
-        young_modulus: Positive Young's modulus [Pa].
-        poisson_ratio: Ratio of transverse contraction to axial extension.
-
-    Raises:
-        ValueError: If the modulus is nonpositive or nonfinite, or the ratio is
-            outside the open interval (-1, 0.5).
-    """
-
-    young_modulus: float
-    """Young's modulus [Pa]."""
-    poisson_ratio: float
-    """Dimensionless Poisson ratio."""
-
-    def __post_init__(self) -> None:
-        """Normalize the elastic constants and check their ranges."""
-        object.__setattr__(
-            self, "young_modulus", _positive_scalar(self.young_modulus, "young_modulus")
-        )
-        ratio = float(self.poisson_ratio)
-        if not -1 < ratio < 0.5:
-            raise ValueError("Poisson ratio must be in (-1, 0.5)")
-        object.__setattr__(self, "poisson_ratio", ratio)
 
 
 def diagonal_inertia(xx: float, yy: float, zz: float) -> Matrix3:
@@ -247,7 +145,7 @@ class LinkSpec(_FrameOwner):
     """Reference backbone length [m]."""
     density: float | None
     """Volumetric mass density [kg/m³]."""
-    cross_section: CrossSection | None
+    cross_section: CrossSection | CrossSectionProfile | None
     """Rod cross section in material axes."""
     material: IsotropicMaterial | None
     """Constitutive properties of the rod."""
@@ -270,7 +168,7 @@ class LinkSpec(_FrameOwner):
         *,
         length: float | None = None,
         density: float | None = None,
-        cross_section: CrossSection | None = None,
+        cross_section: CrossSection | CrossSectionProfile | None = None,
         material: IsotropicMaterial | None = None,
         reference_strain: ArrayLike | None = None,
         strain_plane: Literal["xy"] | None = None,
@@ -285,7 +183,7 @@ class LinkSpec(_FrameOwner):
             name: Link name. Equal names may identify distinct links.
             length: Rod reference length [m]. Supplying it selects rod geometry.
             density: Rod density [kg/m³].
-            cross_section: Cross section perpendicular to the undeformed local x axis.
+            cross_section: Cross section or profile perpendicular to the undeformed local x axis.
             material: Elastic properties of the rod.
             reference_strain: Six components ordered as curvature and twist
                 about x, y, z [rad/m], then translational strain along x, y, z.
@@ -306,7 +204,7 @@ class LinkSpec(_FrameOwner):
                 raise ValueError("A rod derives its mass and tip from geometry")
             if (
                 density is None
-                or not isinstance(cross_section, CrossSection)
+                or not isinstance(cross_section, (CrossSection, CrossSectionProfile))
                 or not isinstance(material, IsotropicMaterial)
             ):
                 raise ValueError("A rod requires density, cross section and material")

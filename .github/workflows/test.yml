@@ -50,6 +50,12 @@ jobs:
           python -m pip check
           cd "$RUNNER_TEMP"
           python -I "$GITHUB_WORKSPACE/tests/test_installation.py" "$EXTRA"
+      - name: Check USD fixtures with OpenUSD
+        if: matrix.extra == 'usd'
+        run: |
+          source "$RUNNER_TEMP/wheel/bin/activate"
+          python -m pip install pytest
+          python -m pytest -q tests/io/usd
       - name: Run core tests without numerical backends
         if: matrix.extra == 'test-core'
         run: |

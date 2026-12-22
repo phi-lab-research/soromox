@@ -67,11 +67,14 @@ nav:
           - Physical Models: user-guide/modeling/index.md
           - Links and Joints: user-guide/modeling/links-and-joints.md
           - Frames and Inertias: user-guide/modeling/frames-and-inertias.md
+          - Spatial Discretization: user-guide/modeling/spatial-discretization.md
       - Execution:
           - Devices and Backends: user-guide/execution-devices-and-backends.md
           - Parameters and Optimization: user-guide/parameters-and-optimization.md
       - Floating Bases: user-guide/floating-base-systems.md
       - Differentiation: user-guide/differentiation.md
+  - Theory:
+      - Rod Strain and Discretization: theory/rod-strain.md
   - Examples:
       - Gallery: user-guide/examples.md
   - API Reference:
@@ -81,6 +84,8 @@ nav:
           - Specifications: api/model/specifications.md
           - Frames and Transforms: api/model/frames.md
           - Cross Sections and Materials: api/model/cross_sections.md
+          - Spatial Discretization: api/model/spatial_discretization.md
+          - Resolved Layouts: api/model/layouts.md
       - Systems:
           - Overview: api/systems/index.md
           - Continuum Robot Components: api/systems/continuum-components.md

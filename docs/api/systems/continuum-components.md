@@ -114,7 +114,7 @@ tube = LinkSpec.elliptical(
 
 All tubes require the [shear and torsion choices](#rod-constitutive-laws)
 shown in `tube_law`. Omit both cavity arguments for a solid link.
-Rebuild the model to switch between solid and hollow sections.
+Rebuild the model to switch between solid and hollow cross sections.
 
 Use `robot.cross_section_geometry(q, s)` to inspect the geometry used for
 mechanics and rendering. It returns `(geometry, outer_dimensions, inner_dimensions)`
@@ -290,7 +290,7 @@ differ from \(J\).
 | Model | Default for solids | Required for tubes, optional for solids |
 |---|---|---|
 | `TransverseShearRodModel` | `UNIFORM` uses the full area \(A\). | `EFFECTIVE_AREA` accounts for nonuniform shear stress. |
-| `TorsionRodModel` | `POLAR_MOMENT` uses \(J=I_y+I_z\). | `SAINT_VENANT` allows the section to warp freely. |
+| `TorsionRodModel` | `POLAR_MOMENT` uses \(J=I_y+I_z\). | `SAINT_VENANT` allows the cross section to warp freely. |
 
 Effective shear matters most for short, thick links under transverse loads.
 Circles and ellipses use Cowper shear factors that depend on Poisson's ratio.

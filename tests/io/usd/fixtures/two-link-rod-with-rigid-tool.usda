@@ -1,0 +1,27 @@
+#usda 1.0
+(
+    defaultPrim = "TwoLinkRod"
+    metersPerUnit = 1
+    kilogramsPerUnit = 1
+    upAxis = "Z"
+    subLayers = [@two-link-rod-with-joint-inertias.usda@]
+)
+over "TwoLinkRod" {
+    append rel soromox:links = </TwoLinkRod/Tool>
+    append rel soromox:joints = </TwoLinkRod/ToolMount>
+    def Xform "Tool" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    ) {
+        double3 xformOp:translate = (0.2, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        float physics:mass = 0.05
+        point3f physics:centerOfMass = (0.01, 0, 0)
+        float3 physics:diagonalInertia = (0.000004, 0.000006, 0.000006)
+        quatf physics:principalAxes = (1, 0, 0, 0)
+    }
+    def Scope "ToolMount" {
+        custom uniform token soromox:kind = "weld"
+        custom rel soromox:parent = </TwoLinkRod/Distal>
+        custom rel soromox:child = </TwoLinkRod/Tool>
+    }
+}

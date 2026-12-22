@@ -187,8 +187,8 @@ class PreparedRodParameters:
 class RodDesignParameters:
     """Physical rod parameters with native Warp gradients and reusable topology.
 
-    PlanarPCS and PCS use circular sections of constant radius. GVS also
-    supports linear profiles, hollow sections, rectangles and ellipses with
+    PlanarPCS and PCS use circular cross sections of constant radius. GVS also
+    supports linear profiles, hollow cross sections, rectangles and ellipses with
     the model's shear and torsion law.
     Profile dimensions are radius, rectangle height/width, or ellipse semi-axes,
     followed by wall thickness or the inner semiaxes of a hollow ellipse.

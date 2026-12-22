@@ -1,0 +1,43 @@
+#usda 1.0
+(
+    defaultPrim = "TwoLinkRod"
+    metersPerUnit = 1
+    kilogramsPerUnit = 1
+    upAxis = "Z"
+    subLayers = [@two-link-rod-with-joint-inertias.usda@]
+)
+over "TwoLinkRod" {
+    custom rel soromox:spatialDiscretizations = [</TwoLinkRod/DistalGVS>, </TwoLinkRod/ProximalGVS>]
+    custom rel soromox:initialization = </TwoLinkRod/ProximalState>
+    def Scope "ProximalState" {
+        custom uniform token soromox:kind = "initialState"
+        custom rel soromox:target = </TwoLinkRod/Proximal>
+        custom rel soromox:spatialDiscretization = </TwoLinkRod/ProximalGVS>
+        custom double[] soromox:q = [0, 0]
+    }
+    def Scope "ProximalGVS" {
+        custom uniform token soromox:kind = "spatialDiscretization"
+        custom rel soromox:link = </TwoLinkRod/Proximal>
+        custom uniform token soromox:method = "GVS"
+        custom uniform int soromox:cells = 2
+        custom uniform int soromox:quadraturePoints = 5
+        custom uniform int soromox:quadratureIntervals = 3
+        custom rel soromox:basis = </TwoLinkRod/ConstantBending>
+    }
+    def Scope "ConstantBending" {
+        custom uniform token soromox:kind = "legendreBasis"
+        custom uniform int soromox:order = 0
+        custom uniform token[] soromox:strainComponents = ["kappa_z"]
+    }
+    def Scope "DistalGVS" {
+        custom uniform token soromox:kind = "spatialDiscretization"
+        custom rel soromox:link = </TwoLinkRod/Distal>
+        custom uniform token soromox:method = "GVS"
+        custom rel soromox:basis = </TwoLinkRod/Bending>
+    }
+    def Scope "Bending" {
+        custom uniform token soromox:kind = "legendreBasis"
+        custom uniform token[] soromox:strainComponents = ["kappa_z"]
+        custom uniform int soromox:order = 1
+    }
+}

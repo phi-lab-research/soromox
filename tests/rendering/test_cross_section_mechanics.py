@@ -1,4 +1,4 @@
-"""Compare rendered material sections with the mechanics of the same geometry."""
+"""Compare rendered material cross sections with the mechanics of the same geometry."""
 
 import jax
 import jax.numpy as jnp

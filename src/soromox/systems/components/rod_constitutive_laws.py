@@ -82,7 +82,7 @@ class TransverseShearRodModel(Enum):
     r"""Transverse-shear assumptions in an isotropic rod constitutive law.
 
     ``UNIFORM`` uses the material area, $A_{s,y}=A_{s,z}=A$, and supports
-    solid sections only. ``EFFECTIVE_AREA`` uses Cowper's expression for
+    solid cross sections only. ``EFFECTIVE_AREA`` uses Cowper's expression for
     circles and annuli, the same averaged-displacement convention for ellipses,
     and Jourawski shear-energy matching for rectangles.
 
@@ -124,8 +124,8 @@ class TransverseShearRodModel(Enum):
 class TorsionRodModel(Enum):
     r"""Torsion assumptions in an isotropic rod constitutive law.
 
-    ``POLAR_MOMENT`` uses $J=I_y+I_z$ for solid sections. It assumes zero
-    cross-sectional warping and is exact for circular solids. Hollow sections
+    ``POLAR_MOMENT`` uses $J=I_y+I_z$ for solid cross sections. It assumes zero
+    cross-sectional warping and is exact for circular solids. Hollow cross sections
     require ``SAINT_VENANT``.
 
     ``SAINT_VENANT`` accounts for free warping through geometry-specific
@@ -173,9 +173,9 @@ def _rectangular_shear_areas(outer: Array, inner: Array | None) -> Array:
 
     Args:
         outer: Outer height and width in the last axis, spanning material y
-            and z, in metres. Leading dimensions may batch several sections.
+            and z, in metres. Leading dimensions may batch several cross sections.
         inner: Centred cavity height and width with the same shape as
-            ``outer``, or None for solid sections. Callers validate the cavity.
+            ``outer``, or None for solid cross sections. Callers validate the cavity.
 
     Returns:
         Effective shear areas along y and z with shape ``(..., 2)``, in m².
@@ -229,18 +229,18 @@ class RodConstitutiveLaw:
     """Independent sectional assumptions for an isotropic rod.
 
     Attributes:
-        transverse_shear: Uniform shear (solid sections only), or effective
+        transverse_shear: Uniform shear (solid cross sections only), or effective
             areas from Cowper shear for circles/ellipses and Jourawski shear energy
             for rectangles.
-        torsion: Polar area moment for solid sections, or free-warping
+        torsion: Polar area moment for solid cross sections, or free-warping
             Saint-Venant torsion using Marshall for rectangles and exact
-            constants for circular/annular and solid elliptical sections.
+            constants for circular/annular and solid elliptical cross sections.
             Hollow ellipses approximate harmonic section solutions.
 
     Axial and bending stiffness always use EA, EIy and EIz. Rotational mass
     inertia always uses area moments, independently of these choices. The
     default law uses uniform shear and polar-moment torsion for stiffness and
-    damping. Hollow sections require EFFECTIVE_AREA shear and SAINT_VENANT torsion.
+    damping. Hollow cross sections require EFFECTIVE_AREA shear and SAINT_VENANT torsion.
     """
 
     transverse_shear: TransverseShearRodModel = TransverseShearRodModel.UNIFORM
@@ -275,11 +275,11 @@ class RodConstitutiveLaw:
         """
         if hollow and self.transverse_shear == TransverseShearRodModel.UNIFORM:
             raise ValueError(
-                "UNIFORM transverse shear requires solid geometry; choose EFFECTIVE_AREA for hollow sections."
+                "UNIFORM transverse shear requires solid geometry; choose EFFECTIVE_AREA for hollow cross sections."
             )
         if hollow and self.torsion == TorsionRodModel.POLAR_MOMENT:
             raise ValueError(
-                "POLAR_MOMENT torsion requires solid geometry; choose SAINT_VENANT for hollow sections."
+                "POLAR_MOMENT torsion requires solid geometry; choose SAINT_VENANT for hollow cross sections."
             )
 
     def cross_section_properties(
@@ -349,7 +349,7 @@ class RodConstitutiveLaw:
             geometry: Cross-section family.
 
         Returns:
-            True for circular or elliptical sections using effective shear areas.
+            True for circular or elliptical cross sections using effective shear areas.
         """
         return (
             geometry in (CrossSectionGeometry.CIRCULAR, CrossSectionGeometry.ELLIPTICAL)
