@@ -6,8 +6,14 @@ from dataclasses import KW_ONLY, dataclass
 
 from ..cross_sections import _positive_scalar
 from ..frames import _as_vector
-from .providers import ProviderField, ProviderSpec, _fields, _finite, _tokens
-from .transmissions import Chamber, Tendon, Transmission
+from .custom_implementations import (
+    FieldSpec,
+    ImplementationSpec,
+    _fields,
+    _finite,
+    _tokens,
+)
+from .transmissions import Chamber, ThreadlikeTransmission, Transmission
 
 _Ranges = tuple[tuple[float, float], ...]
 
@@ -23,7 +29,7 @@ class FilteredTension:
 
     Args:
         time_constant: Positive filter time constant [s].
-        initial_effort: Nonnegative initial tendon tension [N].
+        initial_effort: Nonnegative initial tension [N].
 
     Raises:
         ValueError: If the time constant or initial tension is invalid.
@@ -77,10 +83,10 @@ class FilteredPressure:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CustomLaw:
-    """Describe one provider with ordered channels and shared physical state.
+    """Describe one implementation with ordered channels and shared physical state.
 
     Args:
-        provider: Implementation identity, parameters and capabilities.
+        implementation: Implementation identity, parameters and capabilities.
         command_units: One SI unit per input in command order.
         effort_units: One unit per scalar output, matching the transmissions.
         state: Named initial state fields in storage order.
@@ -90,17 +96,17 @@ class CustomLaw:
             the resulting effort until the next tick.
 
     Raises:
-        TypeError: If the provider is missing.
+        TypeError: If the implementation is missing.
         ValueError: If units, fields, measurements or timing are invalid.
     """
 
-    provider: ProviderSpec
+    implementation: ImplementationSpec
     """Versioned law and parameter schema."""
     command_units: tuple[str, ...]
     """Ordered physical input units."""
     effort_units: tuple[str, ...]
     """Ordered transmitted effort units."""
-    state: tuple[ProviderField, ...] = ()
+    state: tuple[FieldSpec, ...] = ()
     """Initial continuous or discrete variables shared across channels."""
     measurements: tuple[str, ...] = ()
     """Requested measurements from the transmission."""
@@ -111,8 +117,8 @@ class CustomLaw:
 
     def __post_init__(self) -> None:
         """Freeze the independent schemas and check the update clock."""
-        if not isinstance(self.provider, ProviderSpec):
-            raise TypeError("Expected a law provider")
+        if not isinstance(self.implementation, ImplementationSpec):
+            raise TypeError("Expected a law implementation")
         for key in ("command_units", "effort_units"):
             raw = getattr(self, key)
             units = tuple(raw)
@@ -153,8 +159,8 @@ class ActuatorSpec:
         name: Drive name for diagnostics.
         transmission: One scalar target or an ordered tuple for a custom law.
         law: Effort generation and state declaration.
-        command_ranges: Optional inclusive limits in command units, shape (nu, 2).
-        effort_ranges: Optional inclusive limits in output units, shape (ne, 2).
+        command_ranges: Optional inclusive limits in command units, shape (num_control_inputs, 2).
+        effort_ranges: Optional inclusive limits in output units, shape (num_efforts, 2).
 
     Raises:
         TypeError: If a law or transmission type is unsupported.
@@ -165,7 +171,7 @@ class ActuatorSpec:
     """Physical drive name."""
     _: KW_ONLY
     transmission: Transmission | tuple[Transmission, ...]
-    """Projection target or ordered targets for a coupled provider."""
+    """Projection target or ordered targets for a coupled implementation."""
     law: _Law
     """Effort and memory contract."""
     command_ranges: _Ranges | None = None
@@ -190,17 +196,18 @@ class ActuatorSpec:
                 raise ValueError("Effort units must match transmissions in order")
         elif len(targets) != 1:
             raise ValueError("Built-in laws require one transmission")
-        elif isinstance(self.law, FilteredTension) and not isinstance(
-            targets[0], Tendon
+        elif isinstance(self.law, FilteredTension) and (
+            not isinstance(targets[0], ThreadlikeTransmission)
+            or targets[0].mode != "tension"
         ):
-            raise ValueError("Filtered tension requires a tendon")
+            raise ValueError("Filtered tension requires a tensile transmission")
         elif isinstance(self.law, FilteredPressure) and not isinstance(
             targets[0], Chamber
         ):
             raise ValueError("Filtered pressure requires a chamber")
         for key, width in (
-            ("command_ranges", self.command_width),
-            ("effort_ranges", self.effort_width),
+            ("command_ranges", self.num_control_inputs),
+            ("effort_ranges", self.num_efforts),
         ):
             raw = getattr(self, key)
             if raw is None:
@@ -210,9 +217,9 @@ class ActuatorSpec:
                 raise ValueError(f"Expected {width} ordered bounds in {key}")
             if key == "effort_ranges" or not isinstance(self.law, CustomLaw):
                 for target, (low, _) in zip(targets, pairs, strict=True):
-                    if isinstance(target, Tendon | Chamber) and low < 0:
+                    if isinstance(target, ThreadlikeTransmission | Chamber) and low < 0:
                         raise ValueError(
-                            "Tension and pressure bounds must be nonnegative"
+                            "Axial force and pressure bounds must be nonnegative"
                         )
             object.__setattr__(self, key, pairs)
 
@@ -252,7 +259,7 @@ class ActuatorSpec:
         )
 
     @property
-    def command_width(self) -> int:
+    def num_control_inputs(self) -> int:
         """Count control inputs.
 
         Returns:
@@ -261,7 +268,7 @@ class ActuatorSpec:
         return len(self.command_units)
 
     @property
-    def effort_width(self) -> int:
+    def num_efforts(self) -> int:
         """Count transmitted scalar outputs.
 
         Returns:
@@ -270,7 +277,7 @@ class ActuatorSpec:
         return len(self.transmissions)
 
     @property
-    def state_width(self) -> int:
+    def num_actuator_states(self) -> int:
         """Count physical state entries once per actuator.
 
         Returns:

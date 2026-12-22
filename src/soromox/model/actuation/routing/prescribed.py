@@ -1,14 +1,15 @@
-"""Transverse tendon offsets in the material frame of one rod."""
+"""Transverse route offsets in the material frame of one rod."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import cos, pi, sin
+from typing import cast
 
 from ...cross_sections import _positive_scalar
 from ...frames import _as_vector
-from ..providers import ProviderSpec, _finite
+from ..custom_implementations import ImplementationSpec, _finite
 
 _Pair = tuple[float, float]
 
@@ -40,10 +41,10 @@ class _Helical:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CustomProfile:
-    """Declare a provider for a transverse offset along a span.
+    """Declare an implementation for a transverse offset along a span.
 
     Args:
-        provider: Versioned implementation and parameter schema.
+        implementation: Versioned implementation and parameter schema.
         start_yz: Declared entrance offset in material y and z [m].
         end_yz: Declared exit offset [m] at the authored span length.
         breakpoints: Strictly increasing interior fractions for integration.
@@ -51,11 +52,11 @@ class CustomProfile:
 
     Raises:
         ValueError: If offsets, split points or derivative order are invalid.
-        TypeError: If the provider is missing.
+        TypeError: If the implementation is missing.
     """
 
-    provider: ProviderSpec
-    """Provider of material offsets and their spatial derivatives."""
+    implementation: ImplementationSpec
+    """Implementation of material offsets and their spatial derivatives."""
     start_yz: _Pair
     """Entrance offset [m]."""
     end_yz: _Pair
@@ -67,8 +68,8 @@ class CustomProfile:
 
     def __post_init__(self) -> None:
         """Validate the declared endpoints and smooth intervals."""
-        if not isinstance(self.provider, ProviderSpec):
-            raise TypeError("Expected a profile provider")
+        if not isinstance(self.implementation, ImplementationSpec):
+            raise TypeError("Expected a profile implementation")
         for key in ("start_yz", "end_yz"):
             object.__setattr__(self, key, _as_vector(getattr(self, key), 2, key))
         knots = tuple(float(x) for x in self.breakpoints)
@@ -138,8 +139,8 @@ class PrescribedPath:
         """
         return cls(
             profile=_Linear(
-                _as_vector(intercept_yz, 2, "intercept_yz"),
-                _as_vector(slope_yz, 2, "slope_yz"),
+                cast(_Pair, _as_vector(intercept_yz, 2, "intercept_yz")),
+                cast(_Pair, _as_vector(slope_yz, 2, "slope_yz")),
             )
         )
 
@@ -159,7 +160,9 @@ class PrescribedPath:
         Raises:
             ValueError: If the partition or offset data are invalid.
         """
-        offsets = tuple(_as_vector(pair, 2, "offsets_yz") for pair in offsets_yz)
+        offsets = tuple(
+            cast(_Pair, _as_vector(pair, 2, "offsets_yz")) for pair in offsets_yz
+        )
         fractions = _as_vector(knots, len(offsets), "knots")
         _check_knots(fractions)
         return cls(profile=_PiecewiseLinear(fractions, offsets))

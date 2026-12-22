@@ -1,18 +1,17 @@
 # Actuators and passive loads
 
-An actuator combines an effort law with a transmission. For example, a
-tension filter describes how a motor responds to a command. A tendon
-describes where the resulting tension acts. A passive spring needs no
-command.
+An actuator combines a [transmission](transmissions.md) with an effort law.
+The law converts commands and internal state into efforts. Passive elements
+such as springs respond to the mechanism without a command.
 
-These examples use the core package to declare and validate physical models.
-They require no device or numerical backend. Evaluating the forces and
-advancing the actuator state require future solver support.
+These examples declare and validate the model with the core package.
+Force evaluation and time integration require solver support.
 
-## Add a tendon to a rod
+## Choose an effort law
 
-Place the tendon 3 mm from the centerline along the material y axis.
-The zero slope keeps this offset constant as the rod bends.
+For the same rod geometry, a tension filter accepts a command in newtons
+and a pressure filter accepts a command in pascals. Each filter adds one
+state. A direct drive transmits the commanded effort without memory.
 
 ```python
 import soromox.model as smx
@@ -29,56 +28,33 @@ parallel = smx.routing.PrescribedPath.linear(intercept_yz=offset)
 span = smx.Span(inlet, outlet, routing=parallel)
 flexor = smx.ActuatorSpec(
     "flexor",
-    transmission=smx.Tendon(span),
+    transmission=smx.ThreadlikeTransmission(span),
     law=smx.FilteredTension(time_constant=0.02),
     command_ranges=((0.0, 10.0),),
 )
+valve = smx.ActuatorSpec(
+    "valve", transmission=smx.Chamber(span, area=2e-5),
+    law=smx.FilteredPressure(time_constant=0.05),
+)
+pusher = smx.ActuatorSpec(
+    "pusher", transmission=smx.ThreadlikeTransmission(span, mode="compression"),
+    law=smx.DirectEffort(),
+)
+assert valve.command_units == ("Pa",)
+assert pusher.num_actuator_states == 0
 spec = smx.ModelSpec(rod, actuators=(flexor,))
 model = spec.build(spatial_discretization=smx.GVS.legendre(order=0))
-assert model.link_layouts[0].spatial_discretization.basis.order == 0
-assert (model.nu, model.num_actuator_states, model.num_efforts) == (1, 1, 1)
+assert (model.num_control_inputs, model.num_actuator_states, model.num_efforts) == (1, 1, 1)
 ```
 
-The command and the filtered tension are in newtons. The time constant
-is 20 ms. The activation state adds one scalar alongside the mechanical
-coordinates.
-
-In the [draft USD profile](spatial-discretization.md#spatial-discretization-in-the-draft-usd-profile),
-the span follows its link's spatial discretization. In `tests/io/usd/fixtures`,
-three layers share the standalone root `/TendonDrivenRod`.
-
-- `tendon-driven-rod.usda` defines the stem, tendon and actuator.
-- `tendon-driven-rod-with-sensor.usda` adds a sensor at 75 mm and leaves
-  the spatial discretization to the application.
-- `tendon-driven-rod-rigid.usda` adds a `spatialDiscretization` record with
-  an `emptyBasis`, equivalent to `GVS.rigid()`. The tendon and sensor remain
-  attached to the same stem.
-
-Keep the three files together so OpenUSD can resolve the sublayers.
-
-### Choose how the tendon travels between anchors
-
-Omitting `routing` selects the straight chord between the anchors. Supply a
-lumen to constrain the shortest path. Choose a prescribed profile to follow
-material points along the rod. The helix below makes four complete turns
-over the 20 cm rod, so it reaches the same outlet as the parallel profile.
+This model uses the flexor. To switch to the valve use
+`spec.with_actuators(valve)`. For a passive tendon, replace the drive with
+an `ElasticTendon`. It carries tension only when taut.
 
 ```python
-chord = smx.Span(inlet, outlet)
-lumen = smx.routing.CircularLumen(links=(rod,), radii=(0.004,))
-inside = smx.Span(inlet, outlet, routing=smx.routing.ShortestPath(lumen=lumen))
-helix = smx.routing.PrescribedPath.helical(radius=0.003, pitch=0.05)
-wound = smx.Span(inlet, outlet, routing=helix)
+spring = smx.ElasticTendon(flexor.transmission, rest_length=0.19, stiffness=500.0)
+passive = spec.with_actuators().with_passive_elements(spring)
 ```
-
-Measure profile distance from the entrance, even when routing from tip
-to base. For a piecewise linear offset, give increasing knots from 0 to 1.
-Each profile must match the offsets at both anchors.
-
-Use a [route](../../api/model/tendons.md) to combine spans with guides,
-cylinder wraps or an initial spool. A wrap is lossless by default.
-Use `Capstan` at a bend to specify static and kinetic friction, or
-`Attenuation` for distributed sliding loss along a constrained span.
 
 ## Couple two joints with springs
 
@@ -107,24 +83,24 @@ springs = smx.JointImpedance(
 )
 arm = smx.ModelSpec(upper, root_joint=shoulder, actuators=(motor,))
 arm = arm.attach(lower, parent=upper.tip, joint=elbow).with_passive_elements(springs)
-assert arm.build().nu == 1
+assert arm.build().num_control_inputs == 1
 ```
 
 ## Describe a custom law
 
-This example describes a provider that accepts two voltages and a shared
+The custom law accepts two voltages and a shared
 dimensionless command. It stores two currents and two temperatures. Its
-first torque acts on the shoulder and its second on the elbow. The provider
-declaration records the interface for an implementation supplied separately.
+first torque acts on the shoulder and its second on the elbow. The
+implementation name and version identify the evaluator on each backend.
 
 ```python
 law = smx.CustomLaw(
-    provider=smx.ProviderSpec(name="dual_motor", version="1", backends=("jax", "warp")),
+    implementation=smx.ImplementationSpec(name="dual_motor", version="1", backends=("jax", "warp")),
     command_units=("V", "V", "1"),
     effort_units=("Nm", "Nm"),
     state=(
-        smx.ProviderField("current", "A", (0.0, 0.0)),
-        smx.ProviderField("temperature", "K", (293.0, 293.0)),
+        smx.FieldSpec("current", "A", (0.0, 0.0)),
+        smx.FieldSpec("temperature", "K", (293.0, 293.0)),
     ),
     measurements=("rate",),
 )
@@ -132,7 +108,8 @@ pair = smx.ActuatorSpec(
     "pair", transmission=(smx.JointEffort(shoulder), smx.JointEffort(elbow)), law=law,
 )
 coupled = arm.with_actuators(pair).build()
-assert (coupled.nu, coupled.num_actuator_states, coupled.num_efforts) == (3, 4, 2)
+assert (pair.num_control_inputs, pair.num_actuator_states, pair.num_efforts) == (3, 4, 2)
+assert (coupled.num_control_inputs, coupled.num_actuator_states, coupled.num_efforts) == (3, 4, 2)
 ```
 
 `with_actuators` returns a new specification with the supplied drives in

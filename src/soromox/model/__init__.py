@@ -1,6 +1,7 @@
 """Physical mechanisms and spatial layouts independent of the numerical backend."""
 
 from .actuation import routing
+from .actuation.custom_implementations import FieldSpec, ImplementationSpec
 from .actuation.laws import (
     ActuatorSpec,
     CustomLaw,
@@ -8,8 +9,7 @@ from .actuation.laws import (
     FilteredPressure,
     FilteredTension,
 )
-from .actuation.passive import ElasticCable, JointImpedance
-from .actuation.providers import ProviderField, ProviderSpec
+from .actuation.passive import ElasticTendon, JointImpedance
 from .actuation.route import (
     Attenuation,
     Branch,
@@ -22,7 +22,12 @@ from .actuation.route import (
     Span,
     Spool,
 )
-from .actuation.transmissions import Chamber, FixedTransmission, JointEffort, Tendon
+from .actuation.transmissions import (
+    Chamber,
+    FixedTransmission,
+    JointEffort,
+    ThreadlikeTransmission,
+)
 from .cross_sections import CrossSection, CrossSectionProfile, IsotropicMaterial
 from .frames import Frame, FrameBinding, Transform, world_frame
 from .graph import Closure, Connection, ModelSpec
@@ -47,7 +52,8 @@ __all__ = [
     "Cylinder",
     "CylinderWrap",
     "DirectEffort",
-    "ElasticCable",
+    "ElasticTendon",
+    "FieldSpec",
     "FilteredPressure",
     "FilteredTension",
     "FixedTransmission",
@@ -56,6 +62,7 @@ __all__ = [
     "GVS",
     "GaussLegendre",
     "Guide",
+    "ImplementationSpec",
     "InertiaSpec",
     "IsotropicMaterial",
     "JointEffort",
@@ -67,13 +74,11 @@ __all__ = [
     "LinkSpec",
     "Model",
     "ModelSpec",
-    "ProviderField",
-    "ProviderSpec",
     "QuadratureLayout",
     "Route",
     "Span",
     "Spool",
-    "Tendon",
+    "ThreadlikeTransmission",
     "Transform",
     "diagonal_inertia",
     "routing",

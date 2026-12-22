@@ -52,7 +52,7 @@ class Model:
         object.__setattr__(self, "joint_layouts", joints)
 
     @property
-    def nq(self) -> int:
+    def num_generalized_coordinates(self) -> int:
         """Count configuration entries per world.
 
         Returns:
@@ -61,7 +61,7 @@ class Model:
         return self.link_layouts[-1].q.stop
 
     @property
-    def nv(self) -> int:
+    def num_generalized_velocities(self) -> int:
         """Count independent velocity entries before applying loop constraints.
 
         Returns:
@@ -70,13 +70,13 @@ class Model:
         return self.link_layouts[-1].v.stop
 
     @property
-    def nu(self) -> int:
+    def num_control_inputs(self) -> int:
         """Count command entries per world.
 
         Returns:
             Combined input width in actuator declaration order.
         """
-        return sum(drive.command_width for drive in self.spec.actuators)
+        return sum(drive.num_control_inputs for drive in self.spec.actuators)
 
     @property
     def num_actuator_states(self) -> int:
@@ -85,7 +85,7 @@ class Model:
         Returns:
             Continuous and discrete law state width, counting shared fields once.
         """
-        return sum(drive.state_width for drive in self.spec.actuators)
+        return sum(drive.num_actuator_states for drive in self.spec.actuators)
 
     @property
     def num_efforts(self) -> int:
@@ -94,4 +94,4 @@ class Model:
         Returns:
             Number of scalar drive outputs before projection to generalized loads.
         """
-        return sum(drive.effort_width for drive in self.spec.actuators)
+        return sum(drive.num_efforts for drive in self.spec.actuators)

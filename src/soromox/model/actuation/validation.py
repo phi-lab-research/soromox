@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..frames import Frame
 from ..specs import JointSpec, LinkSpec
 from .passive import JointImpedance
 from .route import BranchedRoute, CylinderWrap, Guide, Route, Span, Spool
 from .routing import ShortestPath
-from .transmissions import Chamber, FixedTransmission, JointEffort
+from .transmissions import FixedTransmission, JointEffort
 
 if TYPE_CHECKING:
     from ..graph import ModelSpec
@@ -22,7 +23,7 @@ def _validate_route(
     """Check all attachments against the physical tree.
 
     Args:
-        route: Serial portion of the tendon.
+        route: Serial portion of the transmission.
         owners: Links and joints that can own frames.
         welds: Direct fixed connections, traversable in either direction.
 
@@ -30,20 +31,20 @@ def _validate_route(
         ValueError: If a frame or lumen is foreign or a channel crosses a
             moving joint without a guide.
     """
-    frames = []
+    frames: list[Frame] = []
     for element in route.elements:
         if isinstance(element, Span):
             frames.extend((element.start, element.end))
-            if isinstance(element.routing, ShortestPath) and element.routing.lumen:
-                links = element.routing.lumen.links
+            if isinstance(element.routing, ShortestPath) and element.routing.constraint:
+                links = element.routing.constraint.links
                 if not owners.issuperset(links):
-                    raise ValueError("Lumen links must belong to this model")
+                    raise ValueError("Constraint links must belong to this model")
                 if any(
                     frozenset(pair) not in welds
                     for pair in zip(links[:-1], links[1:], strict=True)
                 ):
                     raise ValueError(
-                        "Lumen needs ordered welds or explicit crossing guides"
+                        "A constrained span needs ordered welds or explicit crossing guides"
                     )
         elif isinstance(element, Guide):
             frames.append(element.frame)
@@ -91,7 +92,7 @@ def validate_loads(
     welds = {
         frozenset((edge.parent.owner, edge.child))
         for edge in spec.connections
-        if edge.joint.kind == "fixed"
+        if edge.joint.kind == "fixed" and isinstance(edge.parent.owner, LinkSpec)
     }
     for target in targets:
         if isinstance(target, JointEffort | FixedTransmission):
@@ -101,9 +102,12 @@ def validate_loads(
             if not joints.issuperset(selected):
                 raise ValueError("Transmission joint is outside this model")
         else:
-            route = target.tendon.route if isinstance(target, Chamber) else target.route
+            route = target.route
             if isinstance(route, BranchedRoute):
                 for branch in route.branches:
                     _validate_route(branch.route, owners, welds)
             else:
+                assert isinstance(
+                    route, Route
+                )  # Single spans normalize at construction.
                 _validate_route(route, owners, welds)

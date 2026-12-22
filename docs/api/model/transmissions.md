@@ -1,6 +1,17 @@
-# Tendons and routing
+# Transmissions
 
-::: soromox.model.Tendon
+The [transmission guide](../../user-guide/modeling/transmissions.md) compares
+tension, compression and chamber pressure on a shared route.
+
+::: soromox.model.JointEffort
+
+::: soromox.model.FixedTransmission
+
+::: soromox.model.ThreadlikeTransmission
+
+::: soromox.model.Chamber
+
+## Routing
 
 ::: soromox.model.Route
 

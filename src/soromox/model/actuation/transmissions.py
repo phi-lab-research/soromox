@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import Literal
 
 from ..cross_sections import _positive_scalar
 from ..frames import _as_vector
 from ..specs import _SCALAR, JointSpec
-from .providers import _finite
-from .route import BranchedRoute, Route, Span
+from .custom_implementations import _finite
+from .route import BranchedRoute, Guide, Route, Span
 
 
 def _scalar_joints(joints: tuple[JointSpec, ...]) -> tuple[JointSpec, ...]:
@@ -99,7 +99,7 @@ class FixedTransmission:
         if not any(coeffs):
             raise ValueError("Expected a nonzero transmission row")
         units = {"m" if j.kind == "prismatic" else "rad" for j in joints}
-        unit = self.coordinate_unit
+        unit: str | None = self.coordinate_unit
         if unit is None and len(units) == 1:
             unit = units.pop()
         if unit not in ("m", "rad"):
@@ -119,30 +119,72 @@ class FixedTransmission:
         return "N" if self.coordinate_unit == "m" else "Nm"
 
 
+def _lossless_route(route: Span | Route | BranchedRoute) -> Route:
+    """Normalize a chamber or push rod to its axial geometry.
+
+    Args:
+        route: Path through the rod.
+
+    Returns:
+        A serial sequence of spans and guides.
+
+    Raises:
+        ValueError: If the path requires a tension split, friction or winding.
+    """
+    if isinstance(route, Span):
+        route = Route((route,))
+    if (
+        not isinstance(route, Route)
+        or route.has_friction
+        or any(not isinstance(element, (Span, Guide)) for element in route.elements)
+    ):
+        raise ValueError("Expected a lossless serial route of spans and guides")
+    return route
+
+
 @dataclass(frozen=True, slots=True, eq=False)
-class Tendon:
-    """Transmit tension through a directed route with coordinate minus length.
+class ThreadlikeTransmission:
+    """Map a nonnegative axial force to shortening or extension along a route.
+
+    Positive tension shortens the route. Positive compression extends it.
+    Both conventions use newtons. A pressure chamber uses the same geometry
+    with volume as its coordinate.
 
     Args:
         route: One span, serial route or set of lossless branches.
-        tension_ref: End at which tension is prescribed or length weighted mean.
+        mode: Tension for a cable or muscle, compression for a push rod.
+        tension_ref: Pulling end or length weighted mean for tension. Omit
+            for compression. Tension defaults to the first end.
 
     Raises:
-        ValueError: If the reference is invalid or attenuation lacks a pulling end.
+        ValueError: If mode, reference or route hardware conflict, or
+            attenuation lacks a pulling end.
         TypeError: If the route has an unsupported type.
     """
 
     route: Span | Route | BranchedRoute
-    """Cable geometry, normalized to a serial or branched route."""
-    tension_ref: Literal["first", "last", "mean"] = "first"
+    """Geometry, normalized to a serial or branched route."""
+    _: KW_ONLY
+    mode: Literal["tension", "compression"] = "tension"
+    """Direction in which a positive effort does work."""
+    tension_ref: Literal["first", "last", "mean"] | None = None
     """Reference for the positive tension [N]."""
 
     def __post_init__(self) -> None:
         """Normalize single spans and validate tension conventions."""
+        if self.mode == "compression":
+            if self.tension_ref is not None:
+                raise ValueError("A push rod has no tension reference")
+            object.__setattr__(self, "route", _lossless_route(self.route))
+            return
+        if self.mode != "tension":
+            raise ValueError("Expected tension or compression")
+        if self.tension_ref is None:
+            object.__setattr__(self, "tension_ref", "first")
         if isinstance(self.route, Span):
             object.__setattr__(self, "route", Route((self.route,)))
         if not isinstance(self.route, Route | BranchedRoute):
-            raise TypeError("Expected a tendon route")
+            raise TypeError("Expected a span, route or branched route")
         if self.tension_ref not in ("first", "last", "mean"):
             raise ValueError("Unknown tension reference")
         if (
@@ -153,11 +195,20 @@ class Tendon:
             raise ValueError("Attenuation requires a pulling end")
 
     @property
-    def effort_unit(self) -> str:
-        """Identify the tension unit.
+    def coordinate_scale(self) -> float:
+        """Convert a length increment to the physical coordinate increment.
 
         Returns:
-            N for tension conjugate to shortening.
+            Minus one for shortening and plus one for extension.
+        """
+        return -1.0 if self.mode == "tension" else 1.0
+
+    @property
+    def effort_unit(self) -> str:
+        """Identify the axial force unit.
+
+        Returns:
+            N for tension or compression.
         """
         return "N"
 
@@ -167,26 +218,21 @@ class Chamber:
     """Use the volume of a constant area chamber as the coordinate.
 
     Args:
-        tendon: Lossless serial geometry supplying positive path length.
+        route: Lossless span or serial route of spans and point guides.
         area: Positive effective cross section [m²], applied once to length.
 
     Raises:
         ValueError: If the geometry or area is invalid.
     """
 
-    tendon: Tendon
+    route: Span | Route
     """Unbranched geometry with no losses."""
     area: float
     """Volume change per meter of path length [m²]."""
 
     def __post_init__(self) -> None:
         """Require a lossless path and a positive area."""
-        if (
-            not isinstance(self.tendon, Tendon)
-            or not isinstance(self.tendon.route, Route)
-            or self.tendon.route.has_friction
-        ):
-            raise ValueError("A chamber requires a lossless serial tendon")
+        object.__setattr__(self, "route", _lossless_route(self.route))
         object.__setattr__(self, "area", _positive_scalar(self.area, "area"))
 
     @property
@@ -199,4 +245,4 @@ class Chamber:
         return "Pa"
 
 
-Transmission = JointEffort | FixedTransmission | Tendon | Chamber
+Transmission = JointEffort | FixedTransmission | ThreadlikeTransmission | Chamber

@@ -1,4 +1,4 @@
-"""Check physical actuator, passive load and provider declarations."""
+"""Check physical actuator, passive load and implementation declarations."""
 
 from dataclasses import replace
 
@@ -20,22 +20,24 @@ def test_filtered_flexor_and_pressure_chamber() -> None:
     spec = filtered_flexor()
     (drive,) = spec.actuators
     model = spec.build(spatial_discretization=smx.GVS.legendre(order=0))
-    assert model.nq == model.nv == 6
-    assert model.nu == model.num_efforts == model.num_actuator_states == 1
+    assert model.num_generalized_coordinates == model.num_generalized_velocities == 6
+    assert (
+        model.num_control_inputs == model.num_efforts == model.num_actuator_states == 1
+    )
     assert drive.law.time_constant == Flexor().time_constant
     assert drive.command_units == drive.effort_units == ("N",)
-    chamber = smx.Chamber(drive.transmission, area=2e-5)
+    chamber = smx.Chamber(drive.transmission.route, area=2e-5)
     pressure = smx.ActuatorSpec(
         "pressure",
         transmission=chamber,
         law=smx.FilteredPressure(0.01, initial_effort=500),
     )
     assert pressure.command_units == pressure.effort_units == ("Pa",)
-    assert pressure.state_width == 1
+    assert pressure.num_actuator_states == 1
     assert spec.with_actuators(pressure).actuators == (pressure,)
     assert spec.with_actuators().actuators == ()
     assert spec.actuators == (drive,)
-    with pytest.raises(ValueError, match="tendon"):
+    with pytest.raises(ValueError, match="tensile"):
         replace(drive, transmission=chamber)
     with pytest.raises(ValueError, match="chamber"):
         replace(pressure, transmission=drive.transmission)
@@ -76,7 +78,12 @@ def test_arm_motor_and_coupled_passive_matrix() -> None:
     model = graph.with_passive_elements(springs).build()
     assert model.spec.passive_elements[0].stiffness == ((0.5, -0.1), (-0.1, 0.3))
     assert model.spec.with_passive_elements().passive_elements == ()
-    assert (model.nq, model.nv, model.nu, model.num_actuator_states) == (2, 2, 1, 0)
+    assert (
+        model.num_generalized_coordinates,
+        model.num_generalized_velocities,
+        model.num_control_inputs,
+        model.num_actuator_states,
+    ) == (2, 2, 1, 0)
     assert motor.command_units == ("Nm",)
     assert graph.passive_elements == ()
     with pytest.raises(ValueError, match="only once"):
@@ -99,21 +106,21 @@ def test_shared_state_and_channel_order() -> None:
     shoulder, elbow = arm.joints
     slider = smx.JointSpec.prismatic("slide", axis=(1.0, 0.0, 0.0))
     arm = arm.attach(hinged_rod().root, parent=arm.links[1].tip, joint=slider)
-    provider = smx.ProviderSpec(
+    implementation = smx.ImplementationSpec(
         name="coupled",
         version="1.0",
         backends=("jax", "warp"),
         derivatives=("analytic", "autodiff"),
-        parameters=(smx.ProviderField("gain", "1", (2.0,)),),
+        parameters=(smx.FieldSpec("gain", "1", (2.0,)),),
     )
     commands = ["V", "V", "1"]
     law = smx.CustomLaw(
-        provider=provider,
+        implementation=implementation,
         command_units=commands,
         effort_units=("Nm", "N"),
         state=(
-            smx.ProviderField("current", "A", [0.0, 0.0]),
-            smx.ProviderField("temperature", "K", (293.0, 293.0)),
+            smx.FieldSpec("current", "A", [0.0, 0.0]),
+            smx.FieldSpec("temperature", "K", (293.0, 293.0)),
         ),
         measurements=("rate", "coordinate"),
         sample_period=0.01,
@@ -135,14 +142,22 @@ def test_shared_state_and_channel_order() -> None:
     assert drive.transmissions[0].joints == (elbow, shoulder)
     assert drive.command_units == ("V", "V", "1")
     assert drive.effort_units == ("Nm", "N")
-    assert (drive.command_width, drive.state_width, drive.effort_width) == (3, 4, 2)
+    assert (drive.num_control_inputs, drive.num_actuator_states, drive.num_efforts) == (
+        3,
+        4,
+        2,
+    )
     motor = smx.ActuatorSpec(
         "motor", transmission=smx.JointEffort(shoulder), law=smx.DirectEffort()
     )
     spec = arm.with_actuators(drive, motor)
     model = spec.build(spatial_discretization=smx.GVS.rigid())
     assert model.spec.actuators == (drive, motor)
-    assert (model.nu, model.num_actuator_states, model.num_efforts) == (4, 4, 3)
+    assert (model.num_control_inputs, model.num_actuator_states, model.num_efforts) == (
+        4,
+        4,
+        3,
+    )
     with pytest.raises(ValueError, match="Effort units"):
         replace(drive, transmission=targets)
     with pytest.raises(ValueError, match="one transmission"):
@@ -162,9 +177,9 @@ def test_shared_state_and_channel_order() -> None:
     with pytest.raises(ValueError, match="measurements"):
         replace(law, measurements=("unknown",))
     with pytest.raises(ValueError, match="backends"):
-        replace(provider, backends=("auto",))
+        replace(implementation, backends=("auto",))
     with pytest.raises(ValueError, match="finite|Invalid"):
-        smx.ProviderField("gain", "1", (np.inf,))
+        smx.FieldSpec("gain", "1", (np.inf,))
 
 
 def test_compound_motion_gear_and_mixed_units() -> None:
@@ -180,7 +195,7 @@ def test_compound_motion_gear_and_mixed_units() -> None:
     assert mapping.effort_unit == "N"
     drive = smx.ActuatorSpec("cable", transmission=mapping, law=smx.DirectEffort())
     spec = smx.ModelSpec(compliant_arm().root, root_joint=wrist, actuators=(drive,))
-    assert spec.build().nu == 1
+    assert spec.build().num_control_inputs == 1
     with pytest.raises(ValueError, match="scalar"):
         smx.JointEffort(wrist)
     with pytest.raises(ValueError, match="Gear"):
@@ -195,7 +210,7 @@ def test_reject_repeated_loads_and_foreign_attachments() -> None:
     """Prevent reusing a tension boundary or projecting a drive twice."""
     rod = filtered_flexor()
     (drive,) = rod.actuators
-    cable = smx.ElasticCable(drive.transmission, rest_length=0.19, stiffness=500.0)
+    cable = smx.ElasticTendon(drive.transmission, rest_length=0.19, stiffness=500.0)
     with pytest.raises(ValueError, match="only once"):
         rod.with_actuators(drive, drive)
     with pytest.raises(ValueError, match="duplicate"):
@@ -208,3 +223,36 @@ def test_reject_repeated_loads_and_foreign_attachments() -> None:
         rod.with_passive_elements(drive)
     with pytest.raises(ValueError, match="damping"):
         replace(cable, damping=-1.0)
+
+
+def test_one_route_for_tension_compression_and_pressure() -> None:
+    """Share geometry while keeping coordinate signs, units and laws distinct."""
+    spec = filtered_flexor()
+    tensile = spec.actuators[0].transmission
+    route = tensile.route
+    push = smx.ThreadlikeTransmission(route, mode="compression")
+    chamber = smx.Chamber(route, area=2e-5)
+    assert push.route is chamber.route is route
+    assert tensile.coordinate_scale == -1 and push.coordinate_scale == 1
+    assert tensile.effort_unit == push.effort_unit == "N"
+    assert chamber.effort_unit == "Pa"
+    direct = smx.ActuatorSpec("pusher", transmission=push, law=smx.DirectEffort())
+    assert direct.num_control_inputs == direct.num_efforts == 1
+    assert direct.num_actuator_states == 0
+    with pytest.raises(ValueError, match="nonnegative"):
+        replace(direct, command_ranges=((-1, 2),))
+    with pytest.raises(ValueError, match="tensile"):
+        replace(direct, law=smx.FilteredTension(0.1))
+    with pytest.raises(TypeError, match="tensile"):
+        smx.ElasticTendon(push, rest_length=0.1, stiffness=3)
+    with pytest.raises(ValueError, match="tension reference"):
+        replace(push, tension_ref="first")
+    with pytest.raises(ValueError, match="compression"):
+        smx.ThreadlikeTransmission(route, mode="invalid")
+    rough = replace(route.elements[0], friction=smx.Attenuation(0.2))
+    with pytest.raises(ValueError, match="lossless"):
+        smx.ThreadlikeTransmission(rough, mode="compression")
+    with pytest.raises(ValueError, match="lossless"):
+        smx.Chamber(rough, area=2e-5)
+    with pytest.raises(ValueError, match="outside"):
+        hinged_rod().with_actuators(replace(direct, transmission=chamber))

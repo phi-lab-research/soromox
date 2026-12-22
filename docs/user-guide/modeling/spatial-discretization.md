@@ -14,7 +14,7 @@ linear bending field.
 
 ```python
 rigid = loaded_arm.build(spatial_discretization=smx.GVS.rigid())
-assert rigid.nq == rigid.nv == 1
+assert rigid.num_generalized_coordinates == rigid.num_generalized_velocities == 1
 
 bend = ("kappa_z",)
 model = loaded_arm.build(
@@ -29,7 +29,7 @@ model = loaded_arm.build(
 first, second = model.link_layouts
 assert first.spatial_discretization.cells == 2
 assert second.spatial_discretization.basis.order == 1
-assert model.nq == model.nv == 5
+assert model.num_generalized_coordinates == model.num_generalized_velocities == 5
 assert first.q == slice(0, 2)
 assert model.joint_layouts[1].q == slice(2, 3)
 assert second.q == slice(3, 5)
@@ -59,7 +59,7 @@ to define `compliant_arm`. Its two revolute joints account for all coordinates.
 
 ```python
 articulated = compliant_arm.build()
-assert articulated.nq == articulated.nv == 2
+assert articulated.num_generalized_coordinates == articulated.num_generalized_velocities == 2
 ```
 
 ## Refine integration along a link

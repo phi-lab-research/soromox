@@ -9,8 +9,8 @@ import numpy as np
 from ..cross_sections import _positive_scalar
 from ..frames import _as_vector
 from ..specs import JointSpec
-from .providers import _finite
-from .transmissions import Tendon, _scalar_joints
+from .custom_implementations import _finite
+from .transmissions import ThreadlikeTransmission, _scalar_joints
 
 _Matrix = tuple[tuple[float, ...], ...]
 
@@ -78,21 +78,21 @@ class JointImpedance:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class ElasticCable:
+class ElasticTendon:
     """Declare a cable that can carry tension only when taut.
 
     Args:
-        transmission: Tendon whose length and rate drive the passive load.
+        transmission: Tensile transmission supplying length and rate.
         rest_length: Positive unstretched length [m].
         stiffness: Nonnegative stiffness [N/m].
         damping: Nonnegative damping [N·s/m].
 
     Raises:
-        TypeError: If the transmission is not a tendon.
+        TypeError: If the transmission cannot carry tension.
         ValueError: If a physical parameter is invalid.
     """
 
-    transmission: Tendon
+    transmission: ThreadlikeTransmission
     """Cable geometry and tension reference."""
     _: KW_ONLY
     rest_length: float
@@ -104,8 +104,11 @@ class ElasticCable:
 
     def __post_init__(self) -> None:
         """Validate the unloaded length and passive coefficients."""
-        if not isinstance(self.transmission, Tendon):
-            raise TypeError("Elastic cable requires a tendon")
+        if (
+            not isinstance(self.transmission, ThreadlikeTransmission)
+            or self.transmission.mode != "tension"
+        ):
+            raise TypeError("Elastic tendon requires a tensile transmission")
         object.__setattr__(
             self, "rest_length", _positive_scalar(self.rest_length, "rest_length")
         )
@@ -113,4 +116,4 @@ class ElasticCable:
             object.__setattr__(self, key, _finite(getattr(self, key), key, minimum=0))
 
 
-PassiveElement = JointImpedance | ElasticCable
+PassiveElement = JointImpedance | ElasticTendon

@@ -45,15 +45,19 @@ def check_imports():
     )
     spec = spec.with_actuators(
         model.ActuatorSpec(
-            "pull", transmission=model.Tendon(span), law=model.FilteredTension(0.02)
+            "pull",
+            transmission=model.ThreadlikeTransmission(span),
+            law=model.FilteredTension(0.02),
         )
     )
     assert spec.root_joint.kind == "fixed"
     built = spec.build(spatial_discretization=model.GVS.legendre(order=0))
     assert built.link_layouts[1].spatial_discretization.basis.order == 0
-    assert built.nq == built.nv == 6
+    assert built.num_generalized_coordinates == built.num_generalized_velocities == 6
     assert len(built.link_layouts[1].quadrature.weights) == 5
-    assert built.nu == built.num_actuator_states == built.num_efforts == 1
+    assert (
+        built.num_control_inputs == built.num_actuator_states == built.num_efforts == 1
+    )
     forbidden = {
         "jax",
         "equinox",

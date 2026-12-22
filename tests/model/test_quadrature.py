@@ -23,7 +23,10 @@ def test_refine_hinged_rod_without_changing_coordinates() -> None:
             }
         )
         first, second = model.link_layouts
-        assert (model.nq, model.nv) == (5, 5)
+        assert (
+            model.num_generalized_coordinates,
+            model.num_generalized_velocities,
+        ) == (5, 5)
         assert first.q == slice(0, 2)
         assert second.q == slice(3, 5)
         assert len(first.quadrature.fractions) == 2 * intervals * points

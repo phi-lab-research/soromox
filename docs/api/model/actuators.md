@@ -1,7 +1,8 @@
 # Actuators and passive loads
 
 See [Actuators and passive loads](../../user-guide/modeling/actuation.md)
-for examples of declaring a drive and inspecting its channels.
+for examples of declaring a drive and inspecting its channels. Choose a
+[transmission](transmissions.md) for each scalar output.
 
 ::: soromox.model.ActuatorSpec
 
@@ -15,22 +16,12 @@ for examples of declaring a drive and inspecting its channels.
 
 ::: soromox.model.CustomLaw
 
-::: soromox.model.ProviderSpec
+::: soromox.model.ImplementationSpec
 
-::: soromox.model.ProviderField
-
-## Transmissions
-
-See also [Tendons and routing](tendons.md).
-
-::: soromox.model.JointEffort
-
-::: soromox.model.FixedTransmission
-
-::: soromox.model.Chamber
+::: soromox.model.FieldSpec
 
 ## Passive elements
 
 ::: soromox.model.JointImpedance
 
-::: soromox.model.ElasticCable
+::: soromox.model.ElasticTendon

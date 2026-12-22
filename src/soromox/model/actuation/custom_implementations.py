@@ -1,4 +1,4 @@
-"""Versioned provider declarations for physical model descriptions."""
+"""Versioned declarations for custom effort laws and routing models."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def _tokens(
 
 
 @dataclass(frozen=True, slots=True)
-class ProviderField:
+class FieldSpec:
     """Declare a named vector of parameters or initial state variables.
 
     Args:
@@ -62,7 +62,7 @@ class ProviderField:
     """
 
     name: str
-    """Field identifier local to the provider."""
+    """Field identifier local to the implementation."""
     unit: str
     """Physical unit shared by all components."""
     values: tuple[float, ...]
@@ -72,12 +72,12 @@ class ProviderField:
         """Freeze the defaults and validate the field description."""
         values = tuple(_finite(v, self.name) for v in self.values)
         if not self.name.strip() or not self.unit.strip() or not values:
-            raise ValueError("Provider fields require a name, unit and values")
+            raise ValueError("Implementation fields require a name, unit and values")
         object.__setattr__(self, "values", values)
 
 
-def _fields(fields: tuple[ProviderField, ...]) -> tuple[ProviderField, ...]:
-    """Validate a group of provider fields.
+def _fields(fields: tuple[FieldSpec, ...]) -> tuple[FieldSpec, ...]:
+    """Validate a group of implementation fields.
 
     Args:
         fields: Parameter or state fields in storage order.
@@ -89,19 +89,19 @@ def _fields(fields: tuple[ProviderField, ...]) -> tuple[ProviderField, ...]:
         ValueError: If fields are invalid or names repeat.
     """
     fields = tuple(fields)
-    if not all(isinstance(f, ProviderField) for f in fields) or len(
+    if not all(isinstance(f, FieldSpec) for f in fields) or len(
         {f.name for f in fields}
     ) != len(fields):
-        raise ValueError("Expected ProviderField entries with unique names")
+        raise ValueError("Expected FieldSpec entries with unique names")
     return fields
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ProviderSpec:
-    """Describe a versioned provider without importing its implementation.
+class ImplementationSpec:
+    """Identify a custom law, routing profile or constraint by name and version.
 
     Args:
-        name: Local provider identifier.
+        name: Local implementation identifier.
         version: Exact implementation version.
         backends: Supported execution backends, drawn from jax and warp.
         derivatives: Supported derivative rules, drawn from analytic and autodiff.
@@ -112,21 +112,23 @@ class ProviderSpec:
     """
 
     name: str
-    """Provider identifier, resolved by the backend at preparation."""
+    """Implementation identifier, resolved by the backend at preparation."""
     version: str
-    """Required provider version."""
+    """Required implementation version."""
     backends: tuple[str, ...]
     """Backends implementing this contract."""
     derivatives: tuple[str, ...] = ()
     """Available derivative rules, empty for primal evaluation only."""
-    parameters: tuple[ProviderField, ...] = ()
+    parameters: tuple[FieldSpec, ...] = ()
     """Ordered parameter schema and defaults."""
 
     def __post_init__(self) -> None:
-        """Check provider identity and freeze declared capabilities."""
+        """Check implementation identity and freeze declared capabilities."""
         backends = _tokens(self.backends, ("jax", "warp"), "backends")
         if not self.name.strip() or not self.version.strip() or not backends:
-            raise ValueError("Expected provider name, version and at least one backend")
+            raise ValueError(
+                "Expected implementation name, version and at least one backend"
+            )
         object.__setattr__(self, "backends", backends)
         object.__setattr__(
             self,

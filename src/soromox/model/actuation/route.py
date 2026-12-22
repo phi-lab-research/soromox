@@ -1,4 +1,4 @@
-"""Directed tendon routes, guide hardware and friction declarations."""
+"""Directed transmission routes, guide hardware and friction declarations."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ import numpy as np
 from ..cross_sections import _positive_scalar
 from ..frames import Frame, FrameBinding
 from ..specs import JointSpec, LinkSpec
-from .providers import _finite
-from .routing import CustomProfile, PrescribedPath, ShortestPath
+from .custom_implementations import _finite
+from .routing import CustomProfile, Lumen, PrescribedPath, ShortestPath
 
 
-def _point(frame: Frame) -> None:
+def _validate_attachment_frame(frame: Frame) -> None:
     """Check a point attachment.
 
     Args:
@@ -28,7 +28,7 @@ def _point(frame: Frame) -> None:
     frame._validate_attachment()
 
 
-def _abscissa(frame: Frame) -> np.ndarray:
+def _resolve_material_abscissa(frame: Frame) -> np.ndarray:
     """Resolve a material abscissa in every supplied world.
 
     Args:
@@ -118,9 +118,9 @@ class Span:
     """
 
     start: Frame
-    """Entrance in the direction of cable traversal."""
+    """Entrance in the direction of traversal."""
     end: Frame
-    """Exit in the direction of cable traversal."""
+    """Exit in the direction of traversal."""
     _: KW_ONLY
     routing: PrescribedPath | ShortestPath = ShortestPath()
     """Path between the two attachments."""
@@ -129,8 +129,8 @@ class Span:
 
     def __post_init__(self) -> None:
         """Check both endpoint positions in every declared world."""
-        _point(self.start)
-        _point(self.end)
+        _validate_attachment_frame(self.start)
+        _validate_attachment_frame(self.end)
         start, end = self.start.coordinate, self.end.coordinate
         if (
             isinstance(start, tuple)
@@ -145,7 +145,10 @@ class Span:
         if isinstance(path, PrescribedPath):
             if self.start.owner is not self.end.owner:
                 raise ValueError("A prescribed profile must stay on one rod")
-            length = np.abs(_abscissa(self.end) - _abscissa(self.start))
+            length = np.abs(
+                _resolve_material_abscissa(self.end)
+                - _resolve_material_abscissa(self.start)
+            )
             if np.any(length == 0):
                 raise ValueError("A prescribed span needs nonzero reference length")
             offsets = (
@@ -164,18 +167,21 @@ class Span:
             ):
                 raise ValueError("Attenuation requires second spatial derivatives")
         elif isinstance(path, ShortestPath):
-            lumen = path.lumen
-            if lumen is None:
+            constraint = path.constraint
+            if constraint is None:
                 if self.friction:
                     raise ValueError(
                         "An unconstrained chord has no distributed contact"
                     )
                 return
             for frame, i in ((self.start, 0), (self.end, -1)):
-                _abscissa(frame)
-                if (
-                    frame.owner is not lumen.links[i]
-                    or hypot(*frame.local_transform.xyz[1:]) > lumen.radii[i]
+                s = _resolve_material_abscissa(frame)
+                if frame.owner is not constraint.links[i]:
+                    raise ValueError(
+                        "Endpoint must belong to the corresponding constraint link"
+                    )
+                if isinstance(constraint, Lumen) and not constraint._contains(
+                    i, s, frame.local_transform.xyz[1:]
                 ):
                     raise ValueError("Endpoint must lie inside the corresponding lumen")
         else:
@@ -202,7 +208,7 @@ class Guide:
 
     def __post_init__(self) -> None:
         """Validate the guide attachment and optional bend."""
-        _point(self.frame)
+        _validate_attachment_frame(self.frame)
         if self.friction is not None and not isinstance(self.friction, Capstan):
             raise TypeError("Guide friction requires a Capstan")
 
@@ -226,7 +232,7 @@ class Cylinder:
 
     def __post_init__(self) -> None:
         """Check the surface geometry."""
-        _point(self.frame)
+        _validate_attachment_frame(self.frame)
         object.__setattr__(self, "radius", _positive_scalar(self.radius, "radius"))
 
 
@@ -262,7 +268,7 @@ class CylinderWrap:
         if not isinstance(self.cylinder, Cylinder):
             raise TypeError("Expected a cylinder")
         if self.side is not None:
-            _point(self.side)
+            _validate_attachment_frame(self.side)
         if type(self.winding) is not int or self.winding not in (-1, 1):
             raise ValueError("Wrap winding must be +1 or -1")
         if not isinstance(self.detachable, bool):
@@ -300,13 +306,14 @@ class Spool:
             raise ValueError("Spool requires a revolute hinge")
         if not isinstance(self.cylinder, Cylinder):
             raise TypeError("Expected a cylinder")
-        _point(self.anchor)
+        _validate_attachment_frame(self.anchor)
         for frame in (self.cylinder.frame, self.anchor):
             if (
                 frame.owner is not self.hinge
                 or frame.binding is not FrameBinding.CHILD_ANCHOR
             ):
                 raise ValueError("Drum and anchor must be on the rotating child anchor")
+        assert self.hinge.axis is not None
         center = self.cylinder.frame.local_transform
         axis = np.array(center.rotation)[:, 2]
         if not np.allclose(
@@ -324,7 +331,7 @@ _Element = Span | Guide | CylinderWrap | Spool
 
 @dataclass(frozen=True, slots=True)
 class Route:
-    """Order the spans and hardware of one cable.
+    """Order the spans and hardware of one transmission.
 
     Args:
         elements: Connected spans, point guides, wraps and an optional first
