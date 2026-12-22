@@ -96,7 +96,9 @@ def test_forward(request, factory, constant_segments, floating, native_warp_devi
 
 
 @pytest.mark.parametrize("floating", [False, True])
-@pytest.mark.parametrize("family", ["planar", "pcs", "pcs-rotation", "gvs", "sigmoid"])
+@pytest.mark.parametrize(
+    "family", ["planar", "planar-rotation", "pcs", "pcs-rotation", "gvs", "sigmoid"]
+)
 def test_rod_jvp(
     make_planar_pcs_model,
     make_pcs_model,
@@ -118,8 +120,11 @@ def test_rod_jvp(
     Returns:
         None. Checks the values and derivatives for both rows of a batch.
     """
-    if family in ("pcs", "pcs-rotation", "planar"):
-        model = (make_planar_pcs_model if family == "planar" else make_pcs_model)("jax")
+    if family.startswith(("pcs", "planar")):
+        factory = (
+            make_planar_pcs_model if family.startswith("planar") else make_pcs_model
+        )
+        model = factory("jax")
         if floating:
             model = type(model)(model.params, floating_base=True)
     else:
@@ -132,6 +137,12 @@ def test_rod_jvp(
     q = rng.uniform(-0.2, 0.2, (2, model.num_coordinates))
     if floating and not model.is_planar:
         q[:, :4] /= np.linalg.norm(q[:, :4], axis=1, keepdims=True)
+    if family == "planar-rotation":
+        # Include straight segments and both signs beyond the series cutoff.
+        internal = q[:, 3:] if floating else q
+        internal[0] = 0.0
+        internal[1, 0] = 4.5
+        internal[1, internal.shape[1] // 2] = -6.0
     if family == "pcs-rotation":
         # Exercise both the straight limit and rotations beyond the series
         # cutoff within a single cell, with simultaneous axial strain.

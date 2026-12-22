@@ -14,7 +14,13 @@ from ...common.lie_algebra.jacobian_coefficients import (
 )
 from ...common.planar_inertia import planar_momentum_components
 from ...common.se2 import planar_bracket_linear
-from .common import J, rotation_jets, rotation_slope_jets, write_projection
+from .common import (
+    J,
+    RotationJacobianCoefficients,
+    rotation_coefficient_jets,
+    rotation_slope_jets,
+    write_projection,
+)
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
@@ -106,7 +112,9 @@ def rotate(c: J.scalar, s: J.scalar, x: J.vec3):
 
 
 @wp.func
-def segment_step(x: J.vec3, length: wp.float64, a: wp.vec3d, da: wp.vec2d):
+def segment_step(
+    x: J.vec3, length: wp.float64, coefficients: RotationJacobianCoefficients
+):
     """Return the relative pose and body tangent for the integrated strain x.
 
     The SE(2) right Jacobian is I - cosc ad(x) + tanc ad(x)^2. Keep the
@@ -115,15 +123,14 @@ def segment_step(x: J.vec3, length: wp.float64, a: wp.vec3d, da: wp.vec2d):
     Args:
         x: Strain integrated over the requested distance.
         length: Distance from the segment entrance.
-        a: Planar Jacobian coefficients.
-        da: Slopes of cosc and tanc with respect to squared angle.
+        coefficients: Jacobian coefficients at the integrated angle.
 
     Returns:
         Relative pose, body tangent and the tanc Jet.
     """
     z = x[0]
     dx = wp.float64(2.0) * z.value * z.grad[0]
-    sinc, cosc, tanc = rotation_jets(dx, a, da)
+    sinc, cosc, tanc = rotation_coefficient_jets(dx, coefficients)
     b = z * cosc
     zero = J.scalar()
     pose = J.make_vec3(z, sinc * x[1] - b * x[2], b * x[1] + sinc * x[2])
@@ -172,45 +179,32 @@ class PlanarMotionJet:
     bias: J.vec3
 
 
-@wp.struct
-class _Rotation:
-    """Planar geometry shared by directions at a material point.
-
-    Attributes:
-        values: Jacobian coefficients.
-        slopes: First derivatives of cosc and tanc in squared angle.
-        curvature: Second derivatives of the same coefficients.
-        cosine: Cosine of the integrated rotation.
-        sine: Sine of the integrated rotation.
-    """
-
-    values: wp.vec3d
-    slopes: wp.vec2d
-    curvature: wp.vec2d
-    cosine: wp.float64
-    sine: wp.float64
-
-
 @wp.func
-def _rotation(angle: wp.float64, cutoff: wp.float64):
-    """Evaluate the coefficients used by the local motion map.
+def rotation_coefficients(angle: wp.float64, cutoff: wp.float64, with_rates: bool):
+    """Evaluate the rotational Jacobian at a signed planar angle.
 
     Args:
-        angle: Integrated rotation.
+        angle: Integrated planar rotation.
         cutoff: Small angle threshold.
+        with_rates: Include second derivatives for convective acceleration.
+            Pose and body tangent evaluation only require the first derivatives.
 
     Returns:
-        Coefficients and derivatives at this angle.
+        Rotation coefficients and derivatives with respect to squared angle.
     """
-    a = planar_left_jacobian_coefficients(angle, cutoff)
-    da = planar_left_jacobian_derivatives(angle, a)
-    second = planar_left_jacobian_second_derivatives(angle, a, da, cutoff)
-    return _Rotation(a, da, second, wp.cos(angle), wp.sin(angle))
+    values = planar_left_jacobian_coefficients(angle, cutoff)
+    slopes = planar_left_jacobian_derivatives(angle, values)
+    second = wp.vec2d()
+    if with_rates:
+        second = planar_left_jacobian_second_derivatives(angle, values, slopes, cutoff)
+    return RotationJacobianCoefficients(values, slopes, second)
 
 
 @wp.kernel
-def _rotations(
-    model: PlanarRodJetData, q: wp.array2d[J.scalar], cache: wp.array3d[_Rotation]
+def _cache_rotation_coefficients(
+    model: PlanarRodJetData,
+    q: wp.array2d[J.scalar],
+    cache: wp.array3d[RotationJacobianCoefficients],
 ):
     """Evaluate rotation coefficients once per state and sample.
 
@@ -226,7 +220,9 @@ def _rotations(
     row = state * (q.shape[0] // cache.shape[0])
     length = model.points[i, p]
     z = length * (segment_strain(model, q, row, i)[0].value + model.reference[i][0])
-    cache[state, i, p] = _rotation(z, length * wp.max(model.eps[0], model.eps[1]))
+    cache[state, i, p] = rotation_coefficients(
+        z, length * wp.max(model.eps[0], model.eps[1]), True
+    )
 
 
 @wp.kernel
@@ -234,7 +230,7 @@ def _segment_motion(
     model: PlanarRodJetData,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
-    cache: wp.array3d[_Rotation],
+    cache: wp.array3d[RotationJacobianCoefficients],
     out: wp.array3d[PlanarMotionJet],
 ):
     """Evaluate each quadrature point and segment tip once per direction.
@@ -257,15 +253,17 @@ def _segment_motion(
     )
     rate = length * segment_strain(model, v, environment, i)
     z = x[0]
-    coeff = _Rotation()
+    coeff = RotationJacobianCoefficients()
     if cache:
         coeff = cache[environment // (q.shape[0] // cache.shape[0]), i, p]
     else:
-        coeff = _rotation(z.value, cutoff)
-    da = coeff.slopes
-    pose, tangent, tanc = segment_step(x, length, coeff.values, da)
-    c = J.directional(coeff.cosine, -coeff.sine * z.grad[0])
-    s = J.directional(coeff.sine, coeff.cosine * z.grad[0])
+        coeff = rotation_coefficients(z.value, cutoff, True)
+    pose, tangent, tanc = segment_step(x, length, coeff)
+    # Recover the signed planar rotation from the same sinc and cosc.
+    sine = z.value * coeff.values[0]
+    cosine = wp.float64(1.0) - z.value * z.value * coeff.values[1]
+    c = J.directional(cosine, -sine * z.grad[0])
+    s = J.directional(sine, cosine * z.grad[0])
     zero = J.scalar()
     transform = J.make_mat33(
         J.make_vec3(
@@ -277,10 +275,9 @@ def _segment_motion(
         J.make_vec3(zero, s, c),
     )
     # Time derivative of the right Jacobian applied to rate. ad(rate) rate = 0.
-    second = coeff.curvature
     dz2 = wp.float64(2.0) * z.value * z.grad[0]
     speed = wp.float64(2.0) * z * rate[0]
-    dc, dt = rotation_slope_jets(dz2, da, second)
+    dc, dt = rotation_slope_jets(dz2, coeff)
     dc = dc * speed
     dt = dt * speed
     cross = _bracket(x, rate)
@@ -389,7 +386,7 @@ def _point_force(
 
 
 @wp.struct
-class _Entrance:
+class _SegmentEntranceMotion:
     """Inputs shared by all quadrature points of a segment.
 
     Attributes:
@@ -404,14 +401,14 @@ class _Entrance:
 
 
 @wp.func
-def _outward(
+def _outward_sweep(
     slot: int,
     environment: int,
     model: PlanarRodJetData,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
     operators: wp.array3d[PlanarMotionJet],
-    entrances: wp.array3d[_Entrance],
+    entrances: wp.array3d[_SegmentEntranceMotion],
     parent: wp.array3d[J.vec3],
     local: wp.array3d[J.vec3],
 ):
@@ -445,7 +442,7 @@ def _outward(
                 if model.indices[segment, k] == column:
                     rate[k] = J.constant(model.scales[segment, k])
         if entrances:
-            entrances[environment, segment, slot] = _Entrance(
+            entrances[environment, segment, slot] = _SegmentEntranceMotion(
                 entrance, entrance_acceleration, rate
             )
             entrance, entrance_acceleration = _point_motion(
@@ -479,12 +476,12 @@ def _outward(
 
 
 @wp.kernel
-def _prefix(
+def _propagate_segment_entrances(
     model: PlanarRodJetData,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
     operators: wp.array3d[PlanarMotionJet],
-    entrances: wp.array3d[_Entrance],
+    entrances: wp.array3d[_SegmentEntranceMotion],
     parent: wp.array3d[J.vec3],
     local: wp.array3d[J.vec3],
 ):
@@ -503,14 +500,14 @@ def _prefix(
         None. Writes columns at segment entrances.
     """
     slot, environment = wp.tid()
-    _outward(slot, environment, model, q, v, operators, entrances, parent, local)
+    _outward_sweep(slot, environment, model, q, v, operators, entrances, parent, local)
 
 
 @wp.kernel
-def _quadrature(
+def _quadrature_forces(
     model: PlanarRodJetData,
     operators: wp.array3d[PlanarMotionJet],
-    entrances: wp.array3d[_Entrance],
+    entrances: wp.array3d[_SegmentEntranceMotion],
     parent: wp.array3d[J.vec3],
     local: wp.array3d[J.vec3],
 ):
@@ -545,7 +542,7 @@ def _project(
     model: PlanarRodJetData,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
-    entrances: wp.array3d[_Entrance],
+    entrances: wp.array3d[_SegmentEntranceMotion],
     operators: wp.array3d[PlanarMotionJet],
     parent: wp.array3d[J.vec3],
     local: wp.array3d[J.vec3],
@@ -578,7 +575,9 @@ def _project(
     """
     slot, environment = wp.tid()
     if not entrances:
-        _outward(slot, environment, model, q, v, operators, entrances, parent, local)
+        _outward_sweep(
+            slot, environment, model, q, v, operators, entrances, parent, local
+        )
     column = slot + bias.shape[1] + 2 - parent.shape[2]
     count = model.indices.shape[0]
     last = model.points.shape[1] - 1
@@ -650,15 +649,17 @@ def schedule(record, model, q, v, outputs, states):
     cache = None
     if batch >= 4 * states:
         cache = wp.empty(
-            (states, *model.points.shape), dtype=_Rotation, device=v.device
+            (states, *model.points.shape),
+            dtype=RotationJacobianCoefficients,
+            device=v.device,
         )
-        record(_rotations, cache.shape, q, cache)
+        record(_cache_rotation_coefficients, cache.shape, q, cache)
     record(_segment_motion, operators.shape, q, v, cache, operators)
     entrances = None
     samples = 1
     if v.device.is_cuda and segments > 1:
         entrances = wp.empty(
-            (batch, segments, columns), dtype=_Entrance, device=v.device
+            (batch, segments, columns), dtype=_SegmentEntranceMotion, device=v.device
         )
         samples = model.masses.shape[1]
     scratch = [
@@ -667,9 +668,17 @@ def schedule(record, model, q, v, outputs, states):
     ]
     # Keep each kind of column together, especially motion and gravity.
     if entrances is not None:
-        record(_prefix, (columns, batch), q, v, operators, entrances, *scratch)
         record(
-            _quadrature,
+            _propagate_segment_entrances,
+            (columns, batch),
+            q,
+            v,
+            operators,
+            entrances,
+            *scratch,
+        )
+        record(
+            _quadrature_forces,
             (columns, batch, segments * samples),
             operators,
             entrances,

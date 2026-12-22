@@ -19,7 +19,14 @@ from ...common.magnus import magnus_node, magnus_weights
 from ...common.spatial import spatial_momentum_components
 from ..basis import _basis_slot_value
 from ..strain import RodStrainData, profile
-from .common import J, rotation_jets, rotation_slope_jets, seeded, write_projection
+from .common import (
+    J,
+    RotationJacobianCoefficients,
+    rotation_coefficient_jets,
+    rotation_slope_jets,
+    seeded,
+    write_projection,
+)
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
@@ -164,7 +171,7 @@ def component(vector: SpatialVectorJet, row: int):
 
 
 @wp.func
-def _entry(vector: J.vec3, index: int, value: J.scalar):
+def _add_component(vector: J.vec3, index: int, value: J.scalar):
     """Add a scalar contribution to one vector entry.
 
     Args:
@@ -192,12 +199,12 @@ def accumulate(vector: SpatialVectorJet, row: int, value: J.scalar):
         Spatial vector with the selected component updated.
     """
     if row < 3:
-        return SpatialVectorJet(_entry(vector.w, row, value), vector.u)
-    return SpatialVectorJet(vector.w, _entry(vector.u, row - 3, value))
+        return SpatialVectorJet(_add_component(vector.w, row, value), vector.u)
+    return SpatialVectorJet(vector.w, _add_component(vector.u, row - 3, value))
 
 
 @wp.func
-def field(
+def _strain_term(
     strain: RodStrainData,
     segment: int,
     fraction: wp.float64,
@@ -291,7 +298,7 @@ def strain_pair(
     x, b = SpatialVectorJet(), SpatialVectorJet()
     for t in range(strain.kinds.shape[1]):
         if strain.kinds[segment, t] != 0:
-            a, rate, bias, gradient = field(
+            a, rate, bias, gradient = _strain_term(
                 strain,
                 segment,
                 fraction,
@@ -313,7 +320,7 @@ def strain_pair(
 
 
 @wp.func
-def sample(
+def _sample_strain(
     model: RodJetData,
     segment: int,
     item: int,
@@ -354,7 +361,7 @@ def sample(
         )
         for t in range(model.strain.kinds.shape[1]):
             if model.strain.kinds[segment, t] != 0:
-                a, av, ab, _gradient = field(
+                a, av, ab, _gradient = _strain_term(
                     model.strain,
                     segment,
                     z,
@@ -442,7 +449,7 @@ def magnus_direction(
 
 
 @wp.func
-def increment(
+def strain_increment(
     model: RodJetData,
     segment: int,
     cell: int,
@@ -466,13 +473,13 @@ def increment(
     """
     item = segment * model.cells + cell
     if cell < 0:
-        x, xd, xdd = sample(model, segment, item, 0, q, v, environment)
+        x, xd, xdd = _sample_strain(model, segment, item, 0, q, v, environment)
         return x, xd, xdd, x, x
-    x, xd, xdd = sample(model, segment, item, 1, q, v, environment)
+    x, xd, xdd = _sample_strain(model, segment, item, 1, q, v, environment)
     h = model.segment_lengths[segment] * model.cell_widths[item]
     if model.link_constant_strain[segment] != 0 and model.strain.kinds.shape[0] == 0:
         return scale(x, h), scale(xd, h), scale(xdd, h), x, x
-    y, yd, ydd = sample(model, segment, item, 2, q, v, environment)
+    y, yd, ydd = _sample_strain(model, segment, item, 2, q, v, environment)
     half, k = magnus_weights(h)
     xi = magnus_increment(x, y, half, k)
     rate = magnus_direction(x, y, xd, yd, half, k)
@@ -605,7 +612,7 @@ def initial_column(
 
 
 @wp.struct
-class _SpatialWeights:
+class _AdjointPolynomialWeights:
     """Reduced polynomial in the spatial adjoint.
 
     Attributes:
@@ -622,7 +629,9 @@ class _SpatialWeights:
 
 
 @wp.func
-def _action(p: SpatialVectorJet, r: SpatialVectorJet, weights: _SpatialWeights):
+def _weighted_adjoint_powers(
+    p: SpatialVectorJet, r: SpatialVectorJet, weights: _AdjointPolynomialWeights
+):
     """Apply the reduced polynomial to two adjoint powers.
 
     Args:
@@ -672,15 +681,19 @@ def transport_weights(x: SpatialVectorJet, xd: SpatialVectorJet):
     values = wp.vec3d(
         wp.float64(1.0) - angle_sq.value * tanc_value, cosc_value, tanc_value
     )
-    slopes = wp.vec2d(-c[2], -c[3])
-    sinc, cosc, tanc = rotation_jets(delta, values, slopes)
-    dcosc, dtanc = rotation_slope_jets(delta, slopes, wp.vec2d(-dc[2], -dc[3]))
+    coefficients = RotationJacobianCoefficients(
+        values, wp.vec2d(-c[2], -c[3]), wp.vec2d(-dc[2], -dc[3])
+    )
+    sinc, cosc, tanc = rotation_coefficient_jets(delta, coefficients)
+    dcosc, dtanc = rotation_slope_jets(delta, coefficients)
     c3, c4 = -dcosc, -dtanc
     c3_rate = J.directional(dc[2], ddc[2] * delta) * angle_sq_rate
     c4_rate = J.directional(dc[3], ddc[3] * delta) * angle_sq_rate
-    inverse = _SpatialWeights(-sinc, cosc, wp.float64(0.5) * k * (cosc - tanc), -k * c3)
-    right = _SpatialWeights(-cosc, tanc, k * c3, -k * c4)
-    rate = _SpatialWeights(
+    inverse = _AdjointPolynomialWeights(
+        -sinc, cosc, wp.float64(0.5) * k * (cosc - tanc), -k * c3
+    )
+    right = _AdjointPolynomialWeights(-cosc, tanc, k * c3, -k * c4)
+    rate = _AdjointPolynomialWeights(
         c3 * angle_sq_rate,
         -c4 * angle_sq_rate,
         k_rate * c3 + k * c3_rate,
@@ -691,7 +704,7 @@ def transport_weights(x: SpatialVectorJet, xd: SpatialVectorJet):
 
 @wp.func
 def transport_column(
-    x: SpatialVectorJet, vector: SpatialVectorJet, weights: _SpatialWeights
+    x: SpatialVectorJet, vector: SpatialVectorJet, weights: _AdjointPolynomialWeights
 ):
     """Apply the inverse adjoint or right Jacobian to one vector.
 
@@ -704,7 +717,7 @@ def transport_column(
         Transported spatial vector.
     """
     first = bracket(x, vector)
-    return add(vector, _action(first, bracket(x, first), weights))
+    return add(vector, _weighted_adjoint_powers(first, bracket(x, first), weights))
 
 
 @wp.func
@@ -743,20 +756,23 @@ def transform_cell(
         stop_local = first_local + 1
         if mapping[segment, first_local] < 0:
             return
-    x, xd, xdd, left, right = increment(model, segment, cell, q, v, environment)
+    x, xd, xdd, left, right = strain_increment(model, segment, cell, q, v, environment)
     inverse, tangent, rate = transport_weights(x, xd)
     if slot < 4:
         # The local velocity is J_r(x) xd. Differentiate its two brackets
         # and the coefficients separately to obtain the convective bias.
         first = bracket(x, xd)
         second = bracket(x, first)
-        motion = add(xd, _action(first, second, tangent))
+        motion = add(xd, _weighted_adjoint_powers(first, second, tangent))
         if slot < 0 or slot == 3:
             dfirst = bracket(x, xdd)
             dsecond = add(bracket(xd, first), bracket(x, dfirst))
             bias = add(
                 xdd,
-                add(_action(dfirst, dsecond, tangent), _action(first, second, rate)),
+                add(
+                    _weighted_adjoint_powers(dfirst, dsecond, tangent),
+                    _weighted_adjoint_powers(first, second, rate),
+                ),
             )
             transforms[environment, item, 3] = motion
             transforms[environment, item, 7] = bias
@@ -933,7 +949,7 @@ def propagate(
 
 
 @wp.func
-def mass(model: RodJetData, item: int, vector: SpatialVectorJet):
+def _apply_sectional_inertia(model: RodJetData, item: int, vector: SpatialVectorJet):
     """Apply weighted sectional inertia.
 
     Args:
@@ -991,11 +1007,14 @@ def _local_wrench(
     """
     n = history.shape[2] - 3
     v = history[environment, point, column]
-    force = mass(model, point, v)
+    force = _apply_sectional_inertia(model, point, v)
     if column == n:
         moment, linear = spatial_momentum_components(v.w, v.u, force.w, force.u)
         convective = SpatialVectorJet(moment, linear)
-        force = add(mass(model, point, history[environment, point, n + 2]), convective)
+        force = add(
+            _apply_sectional_inertia(model, point, history[environment, point, n + 2]),
+            convective,
+        )
     return force
 
 
