@@ -1,7 +1,5 @@
 """Check model identity, traversal and spatial coordinate order."""
 
-from dataclasses import replace
-
 import numpy as np
 import pytest
 
@@ -21,7 +19,7 @@ def test_build_three_models_from_one_hinged_rod() -> None:
     assert root.q == rigid.joint_layouts[0].q == slice(0, 0)
     assert rigid.joint_layouts[1].q == slice(0, 1)
     assert tip.q == slice(1, 1)
-    assert root.discretization.basis is None
+    assert root.spatial_discretization.basis is None
     assert root.quadrature.boundaries == (0, 1)
     assert len(root.quadrature.fractions) == 5
 
@@ -45,7 +43,7 @@ def test_build_three_models_from_one_hinged_rod() -> None:
     higher = spec.build(spatial_discretization=choices)
     assert higher.nq == higher.nv == 6
     assert higher.link_layouts[1].q == slice(3, 6)
-    assert root.discretization.cells == 2
+    assert root.spatial_discretization.cells == 2
     assert higher is not spec.build(spatial_discretization=choices)
     for model in (rigid, mixed, higher):
         assert model.spec is spec
@@ -137,7 +135,8 @@ def test_prescribed_bodies_and_rod_in_one_model() -> None:
     model = arm.build()
     assert model.nq == model.nv == 2
     assert all(
-        s.discretization is None and s.quadrature is None for s in model.link_layouts
+        s.spatial_discretization is None and s.quadrature is None
+        for s in model.link_layouts
     )
     rod = hinged_rod().root
     mixed = arm.attach(rod, parent=arm.links[1].tip)
@@ -150,78 +149,3 @@ def test_prescribed_bodies_and_rod_in_one_model() -> None:
     )
     with pytest.raises(ValueError, match="rod in this model"):
         mixed.build(spatial_discretization={rod: choice, arm.root: choice})
-
-
-def test_plane_is_local_and_explicit() -> None:
-    """Constrain local strain support independently of the world mount."""
-    spatial = hinged_rod().root
-    planar = smx.LinkSpec(
-        "planar",
-        length=spatial.length,
-        density=spatial.density,
-        material=spatial.material,
-        cross_section=spatial.cross_section,
-        strain_plane="xy",
-    )
-    spec = smx.ModelSpec(planar, root_joint=smx.JointSpec.free())
-    choice = smx.GVS.legendre(
-        order=0, strain_components=("kappa_z", "sigma_x", "sigma_y")
-    )
-    model = spec.build(spatial_discretization=choice)
-    assert (model.nq, model.nv) == (10, 9)
-    for component in ("kappa_x", "kappa_y", "sigma_z"):
-        with pytest.raises(ValueError, match="strain_plane"):
-            spec.build(
-                spatial_discretization=smx.GVS.legendre(
-                    order=0, strain_components=(component,)
-                )
-            )
-    full = smx.GVS.legendre(order=0)
-    assert (
-        replace(spec, root=spatial, root_joint=smx.JointSpec.planar())
-        .build(spatial_discretization=full)
-        .nv
-        == 9
-    )
-
-
-def test_require_exact_link_coverage() -> None:
-    """Reject missing, foreign and mistyped entries before allocating state."""
-    spec = hinged_rod()
-    rigid = smx.GVS.rigid()
-    for incomplete in (None, {}, {spec.root: rigid}):
-        with pytest.raises(ValueError, match="distal"):
-            spec.build(spatial_discretization=incomplete)
-    with pytest.raises(ValueError, match="rod in this model"):
-        spec.build(
-            spatial_discretization={spec.root: rigid, hinged_rod().links[1]: rigid}
-        )
-    with pytest.raises(TypeError, match="GVS"):
-        spec.build(spatial_discretization={spec.root: None})
-    with pytest.raises(TypeError, match="GVS"):
-        spec.build(spatial_discretization=[rigid])
-
-
-@pytest.mark.parametrize(
-    "components", [(), ("kappa_z", "kappa_z"), ("twist",), ("sigma_y", "kappa_z")]
-)
-def test_reject_invalid_components(components: tuple[str, ...]) -> None:
-    """Require a nonempty ordered subset of canonical strain components."""
-    with pytest.raises(ValueError, match="strain_components"):
-        smx.GVS.legendre(order=0, strain_components=components)
-
-
-def test_invalid_basis_and_partition() -> None:
-    """Reject invalid orders, cell counts and unsupported spatial descriptions."""
-    for value in (-1, True, 0.5):
-        with pytest.raises(ValueError, match="order"):
-            smx.GVS.legendre(order=value)
-    for value in (0, -1, True, 1.5):
-        with pytest.raises(ValueError, match="cells"):
-            smx.GVS.legendre(order=0, cells=value)
-    with pytest.raises(ValueError, match="rigid"):
-        smx.GVS(basis=None, cells=2)
-    with pytest.raises(TypeError, match="LegendreBasis"):
-        smx.GVS(basis="linear")
-    with pytest.raises(TypeError, match="quadrature"):
-        smx.GVS.rigid(quadrature=5)

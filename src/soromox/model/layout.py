@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .cross_sections import CrossSectionProfile
-from .discretization import GVS
 from .quadrature import QuadratureLayout
+from .spatial_discretization import GVS
 from .specs import JointSpec, LinkSpec
 
 if TYPE_CHECKING:
@@ -48,7 +48,7 @@ class LinkLayout:
     Args:
         link: Physical link in the original graph.
         parent_index: Parent index in Model.link_layouts, or None at the root.
-        discretization: Resolved GVS choice, or None for a prescribed body.
+        spatial_discretization: GVS choice, or None for a prescribed body.
         quadrature: Reference grid for a backbone, or None for a body.
         q: Configuration slice of the strain coefficients.
         v: Velocity slice of the strain coefficients.
@@ -58,7 +58,7 @@ class LinkLayout:
     """Physical link in the original graph."""
     parent_index: int | None
     """Index of the parent link, or None for the world."""
-    discretization: GVS | None
+    spatial_discretization: GVS | None
     """Strain space of the backbone, including the empty basis."""
     quadrature: QuadratureLayout | None
     """Integration grid shared by mechanics and internal tendon spans."""
@@ -91,7 +91,7 @@ def _joint_widths(joint: JointSpec) -> tuple[int, int]:
 def _resolve_choices(
     spec: ModelSpec, spatial_discretization: GVS | Mapping[LinkSpec, GVS] | None
 ) -> dict[LinkSpec, GVS]:
-    """Associate a discretization with each rod by physical identity.
+    """Associate a spatial discretization with each rod by physical identity.
 
     Args:
         spec: Validated physical graph.
@@ -101,7 +101,7 @@ def _resolve_choices(
         A fresh dictionary with one entry per backbone.
 
     Raises:
-        TypeError: If a discretization has an unsupported type.
+        TypeError: If a spatial discretization has an unsupported type.
         ValueError: If a target is missing, foreign or lacks a backbone.
     """
     rods = {link for link in spec.links if link.length is not None}
@@ -114,7 +114,9 @@ def _resolve_choices(
     choices = dict(spatial_discretization)
     for link, choice in choices.items():
         if link not in rods:
-            raise ValueError("Discretization target must be a rod in this model")
+            raise ValueError(
+                "Spatial discretization target must be a rod in this model"
+            )
         if not isinstance(choice, GVS):
             raise TypeError(f"Expected a GVS discretization for {link.name!r}")
     if missing := rods.difference(choices):
@@ -137,7 +139,7 @@ def resolve_layout(
         precedes its child link in the state. Closures take no coordinates.
 
     Raises:
-        TypeError: If a discretization has the wrong type.
+        TypeError: If a spatial discretization has the wrong type.
         ValueError: If coverage, plane or quadrature validation fails.
     """
     choices = _resolve_choices(spec, spatial_discretization)
@@ -176,7 +178,7 @@ def resolve_layout(
             LinkLayout(
                 link=link,
                 parent_index=parent,
-                discretization=choice,
+                spatial_discretization=choice,
                 quadrature=grid,
                 q=slice(q_start, q_start + width),
                 v=slice(v_start, v_start + width),

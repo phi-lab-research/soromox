@@ -50,6 +50,7 @@ def check_imports():
     )
     assert spec.root_joint.kind == "fixed"
     built = spec.build(spatial_discretization=model.GVS.legendre(order=0))
+    assert built.link_layouts[1].spatial_discretization.basis.order == 0
     assert built.nq == built.nv == 6
     assert len(built.link_layouts[1].quadrature.weights) == 5
     assert built.nu == built.num_actuator_states == built.num_efforts == 1

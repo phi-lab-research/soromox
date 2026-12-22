@@ -111,7 +111,7 @@ class GVS:
                 nodes per cell before additional physical splits.
 
         Returns:
-            A discretization ordered by cell, component and increasing degree.
+            A spatial discretization ordered by cell, component and degree.
 
         Raises:
             ValueError: If the order, partition or component sequence is invalid.

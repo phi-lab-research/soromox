@@ -35,6 +35,7 @@ flexor = smx.ActuatorSpec(
 )
 spec = smx.ModelSpec(rod, actuators=(flexor,))
 model = spec.build(spatial_discretization=smx.GVS.legendre(order=0))
+assert model.link_layouts[0].spatial_discretization.basis.order == 0
 assert (model.nu, model.num_actuator_states, model.num_efforts) == (1, 1, 1)
 ```
 

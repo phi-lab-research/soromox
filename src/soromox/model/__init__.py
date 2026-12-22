@@ -24,12 +24,12 @@ from .actuation.route import (
 )
 from .actuation.transmissions import Chamber, FixedTransmission, JointEffort, Tendon
 from .cross_sections import CrossSection, CrossSectionProfile, IsotropicMaterial
-from .discretization import GVS, LegendreBasis
 from .frames import Frame, FrameBinding, Transform, world_frame
 from .graph import Closure, Connection, ModelSpec
 from .layout import JointLayout, LinkLayout
 from .model import Model
 from .quadrature import GaussLegendre, QuadratureLayout
+from .spatial_discretization import GVS, LegendreBasis
 from .specs import InertiaSpec, JointSpec, LinkSpec, diagonal_inertia
 
 __all__ = [
