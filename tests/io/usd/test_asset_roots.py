@@ -35,6 +35,9 @@ def _bindings(root: Usd.Prim) -> dict[str, list[str]]:
     "name",
     [
         "curved-rod.usda",
+        "tendon-driven-rod.usda",
+        "tendon-driven-rod-with-sensor.usda",
+        "tendon-driven-rod-rigid.usda",
         "two-link-rod-with-joint-inertias.usda",
         "two-link-rod-with-rigid-tool.usda",
         "two-link-rod-constant-linear-gvs.usda",

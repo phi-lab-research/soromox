@@ -1,18 +1,18 @@
 #usda 1.0
 (
-    defaultPrim = "Arm"
+    defaultPrim = "TendonDrivenRod"
     metersPerUnit = 1
     kilogramsPerUnit = 1
     upAxis = "Z"
-    subLayers = [@interior-inertia.usda@]
+    subLayers = [@tendon-driven-rod-with-sensor.usda@]
 )
-over "Arm" {
-    custom rel soromox:spatialDiscretizations = </Arm/RigidStem>
+over "TendonDrivenRod" {
+    custom rel soromox:spatialDiscretizations = </TendonDrivenRod/RigidStem>
     def Scope "RigidStem" {
         custom uniform token soromox:kind = "spatialDiscretization"
-        custom rel soromox:link = </Arm/Stem>
+        custom rel soromox:link = </TendonDrivenRod/Stem>
         custom uniform token soromox:method = "GVS"
-        custom rel soromox:basis = </Arm/EmptyBasis>
+        custom rel soromox:basis = </TendonDrivenRod/EmptyBasis>
     }
     def Scope "EmptyBasis" {
         custom uniform token soromox:kind = "emptyBasis"

@@ -1,16 +1,16 @@
 #usda 1.0
 (
-    defaultPrim = "Arm"
+    defaultPrim = "TendonDrivenRod"
     metersPerUnit = 1
     kilogramsPerUnit = 1
     upAxis = "Z"
-    subLayers = [@flexor.usda@]
+    subLayers = [@tendon-driven-rod.usda@]
 )
-over "Arm" {
-    custom rel soromox:inertias = </Arm/Sensor>
+over "TendonDrivenRod" {
+    custom rel soromox:inertias = </TendonDrivenRod/Sensor>
     def Scope "SensorMount" {
         custom uniform token soromox:kind = "frame"
-        custom rel soromox:owner = </Arm/Stem>
+        custom rel soromox:owner = </TendonDrivenRod/Stem>
         custom uniform token soromox:binding = "material"
         custom double soromox:abscissa = 0.075
         custom uniform int soromox:chord = 0
@@ -18,7 +18,7 @@ over "Arm" {
     }
     def Scope "Sensor" {
         custom uniform token soromox:kind = "rigidInertia"
-        custom rel soromox:frame = </Arm/SensorMount>
+        custom rel soromox:frame = </TendonDrivenRod/SensorMount>
         custom double soromox:mass = 0.05
         custom double3 soromox:com = (0, 0, 0)
         custom matrix3d soromox:inertiaCom = ((1e-5, 0, 0), (0, 2e-5, 0), (0, 0, 2e-5))

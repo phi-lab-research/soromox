@@ -44,11 +44,17 @@ is 20 ms. The activation state adds one scalar alongside the mechanical
 coordinates.
 
 In the [draft USD profile](spatial-discretization.md#spatial-discretization-in-the-draft-usd-profile),
-the span follows its link's spatial discretization. Compare
-`tests/io/usd/fixtures/interior-inertia.usda` with `rigid-rod.usda` in the
-same directory. The first leaves the choice to the application. The second
-adds a `spatialDiscretization` record with an `emptyBasis`, equivalent to
-`GVS.rigid()`. Both keep the tendon and the sensor on the same stem.
+the span follows its link's spatial discretization. In `tests/io/usd/fixtures`,
+three layers share the standalone root `/TendonDrivenRod`.
+
+- `tendon-driven-rod.usda` defines the stem, tendon and actuator.
+- `tendon-driven-rod-with-sensor.usda` adds a sensor at 75 mm and leaves
+  the spatial discretization to the application.
+- `tendon-driven-rod-rigid.usda` adds a `spatialDiscretization` record with
+  an `emptyBasis`, equivalent to `GVS.rigid()`. The tendon and sensor remain
+  attached to the same stem.
+
+Keep the three files together so OpenUSD can resolve the sublayers.
 
 ### Choose how the tendon travels between anchors
 

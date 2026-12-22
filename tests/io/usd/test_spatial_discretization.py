@@ -126,18 +126,19 @@ def test_invalid_initial_binding(targets: list[str]) -> None:
 
 
 @pytest.mark.parametrize("flatten", [False, True])
-def test_rigid_flexor_spatial_discretization(flatten: bool) -> None:
+def test_rigid_tendon_driven_rod(flatten: bool) -> None:
     """Distinguish an omitted choice from a rigid stem with the same attachments.
 
     Args:
         flatten: Whether to check the flattened layers.
     """
-    physical = _stage("interior-inertia.usda", flatten)
-    rigid = _stage("rigid-rod.usda", flatten)
+    physical = _stage("tendon-driven-rod-with-sensor.usda", flatten)
+    rigid = _stage("tendon-driven-rod-rigid.usda", flatten)
     assert _choices(physical) == {}
     choices = _choices(rigid)
-    assert list(choices) == ["/Arm/Stem"]
-    record = choices["/Arm/Stem"]
+    stem_path = rigid.GetDefaultPrim().GetChild("Stem").GetPath()
+    assert list(choices) == [stem_path]
+    record = choices[stem_path]
     (basis_path,) = record.GetRelationship("soromox:basis").GetTargets()
     basis = rigid.GetPrimAtPath(basis_path)
     assert basis.GetAttribute("soromox:kind").Get() == "emptyBasis"
@@ -146,13 +147,15 @@ def test_rigid_flexor_spatial_discretization(flatten: bool) -> None:
     assert not basis.HasAttribute("soromox:strainComponents")
 
     for stage in (physical, rigid):
-        stem = stage.GetPrimAtPath("/Arm/Stem")
-        mount = stage.GetPrimAtPath("/Arm/SensorMount")
+        root = stage.GetDefaultPrim()
+        stem = root.GetChild("Stem")
+        mount = root.GetChild("SensorMount")
         assert mount.GetRelationship("soromox:owner").GetTargets() == [stem.GetPath()]
         assert mount.GetAttribute("soromox:abscissa").Get() == 0.075
-        span = stage.GetPrimAtPath("/Arm/Flexor/Span")
+        tendon = root.GetChild("Flexor")
+        span = tendon.GetChild("Span")
         assert span.GetRelationship("soromox:segment").GetTargets() == [stem.GetPath()]
         assert not span.HasRelationship("soromox:spatialDiscretization")
-        assert stage.GetPrimAtPath("/Arm/Pull").GetRelationship(
+        assert root.GetChild("Pull").GetRelationship(
             "soromox:transmission"
-        ).GetTargets() == [stage.GetPrimAtPath("/Arm/Flexor").GetPath()]
+        ).GetTargets() == [tendon.GetPath()]
