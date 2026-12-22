@@ -3821,17 +3821,8 @@ dev = [
     { name = "warp-lang" },
 ]
 docs = [
-    { name = "diffrax" },
-    { name = "equinox" },
-    { name = "jax", version = "0.10.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "jax", version = "0.12.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "mkdocstrings" },
     { name = "mkdocstrings-python" },
-    { name = "optimistix" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "slsqp-jax" },
-    { name = "warp-lang" },
     { name = "zensical" },
 ]
 examples = [
@@ -3951,7 +3942,6 @@ requires-dist = [
     { name = "soromox", extras = ["dev", "docs", "examples", "usd"], marker = "extra == 'all'" },
     { name = "soromox", extras = ["jax"], marker = "sys_platform == 'linux' and extra == 'cuda13'" },
     { name = "soromox", extras = ["jax", "rendering"], marker = "extra == 'examples'" },
-    { name = "soromox", extras = ["jax", "warp"], marker = "extra == 'docs'" },
     { name = "soromox", extras = ["test"], marker = "extra == 'dev'" },
     { name = "soromox", extras = ["test-core", "jax", "warp"], marker = "extra == 'test'" },
     { name = "tox", marker = "extra == 'dev'" },
