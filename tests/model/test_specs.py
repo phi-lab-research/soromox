@@ -1,5 +1,8 @@
 """Physical constraints on the authoring values of #325."""
 
+import inspect
+from dataclasses import fields
+
 import numpy as np
 import pytest
 
@@ -140,3 +143,14 @@ def test_scalar_joint_factories_preserve_shared_options(kind: str) -> None:
     assert joint.kind == kind
     for name, value in options.items():
         assert getattr(joint, name) == value
+
+
+def test_joint_factories_follow_field_order() -> None:
+    """Keep shared options in the same relative order across joint families."""
+    field_names = [field.name for field in fields(smx.JointSpec)]
+    for name, member in vars(smx.JointSpec).items():
+        if isinstance(member, classmethod) and not name.startswith("_"):
+            parameters = inspect.signature(getattr(smx.JointSpec, name)).parameters
+            assert list(parameters) == [
+                key for key in field_names if key in parameters
+            ], name

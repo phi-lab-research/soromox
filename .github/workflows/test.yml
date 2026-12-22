@@ -54,7 +54,7 @@ jobs:
         if: matrix.extra == 'test-core'
         run: |
           source "$RUNNER_TEMP/wheel/bin/activate"
-          python -m pytest -q tests/cases tests/model tests/test_package_metadata.py
+          python -m pytest -q tests/cases tests/model tests/documentation tests/test_package_metadata.py
 
   rendering-ubuntu:
     name: Native rendering (Ubuntu ${{ matrix.architecture }}, Python ${{ matrix.python }})

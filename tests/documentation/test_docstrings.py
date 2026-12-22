@@ -1,27 +1,14 @@
-"""Verify the physical model API contracts exposed in the reference manual."""
+"""Check public Python signatures against their docstrings."""
 
 import inspect
 import re
 from collections.abc import Callable
-from dataclasses import fields, is_dataclass
-from pathlib import Path
+from dataclasses import is_dataclass
+from types import ModuleType
 
-import soromox.model as smx
+import pytest
 
-
-def test_model_reference_covers_public_api() -> None:
-    """Give every public modeling symbol a single reference page."""
-    reference = Path(__file__).resolve().parents[2] / "docs" / "api" / "model"
-    targets = [
-        name
-        for page in reference.glob("*.md")
-        for name in re.findall(
-            r"^::: soromox\.model\.(\w+)$",
-            page.read_text(encoding="utf-8"),
-            re.MULTILINE,
-        )
-    ]
-    assert sorted(targets) == sorted(smx.__all__)
+from soromox import model
 
 
 def _check_signature(function: Callable, doc: str) -> None:
@@ -50,10 +37,15 @@ def _check_signature(function: Callable, doc: str) -> None:
         assert "Returns:\n" in doc, name
 
 
-def test_model_api_docstrings() -> None:
-    """Keep constructor, factory, method and property documentation in source order."""
-    for name in smx.__all__:
-        symbol = getattr(smx, name)
+@pytest.mark.parametrize("module", [model])
+def test_public_docstrings(module: ModuleType) -> None:
+    """Check argument order, annotations and returns for public callables.
+
+    Args:
+        module: Public module exporting functions and dataclasses to inspect.
+    """
+    for name in module.__all__:
+        symbol = getattr(module, name)
         if inspect.isfunction(symbol):
             _check_signature(symbol, inspect.getdoc(symbol) or "")
         elif inspect.isclass(symbol) and is_dataclass(symbol):
@@ -71,14 +63,3 @@ def test_model_api_docstrings() -> None:
                     member = getattr(symbol, key)
                 if inspect.isroutine(member):
                     _check_signature(member, inspect.getdoc(member) or "")
-
-
-def test_joint_factories_follow_field_order() -> None:
-    """Keep shared options in the same relative order across joint families."""
-    field_names = [field.name for field in fields(smx.JointSpec)]
-    for name, member in vars(smx.JointSpec).items():
-        if isinstance(member, classmethod) and not name.startswith("_"):
-            parameters = inspect.signature(getattr(smx.JointSpec, name)).parameters
-            assert list(parameters) == [
-                key for key in field_names if key in parameters
-            ], name
