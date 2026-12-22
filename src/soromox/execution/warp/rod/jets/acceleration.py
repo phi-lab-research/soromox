@@ -42,7 +42,7 @@ def _solve(
 
 @wp.kernel
 def _acceleration(
-    effort: wp.array2d[wp.float64],
+    applied_force: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
     bias: wp.array2d[wp.float64],
     gravity: wp.array2d[wp.float64],
@@ -52,7 +52,7 @@ def _acceleration(
     """Factor the positive definite mass matrix once and solve for acceleration.
 
     Args:
-        effort: Net applied effort including passive forces.
+        applied_force: Actuation plus external force minus passive force.
         inertia: Generalized inertia per state.
         bias: Convective forces.
         gravity: Generalized gravity terms.
@@ -63,8 +63,8 @@ def _acceleration(
         None. Writes one factor and one acceleration per state.
     """
     state = wp.tid()
-    for i in range(effort.shape[1]):
-        result[state, i] = effort[state, i] - bias[state, i] - gravity[state, i]
+    for i in range(applied_force.shape[1]):
+        result[state, i] = applied_force[state, i] - bias[state, i] - gravity[state, i]
         for j in range(i + 1):
             value = inertia[state, i, j]
             for k in range(j):
@@ -80,7 +80,7 @@ def _acceleration(
 
 @wp.kernel
 def _cooperative_acceleration(
-    effort: wp.array2d[wp.float64],
+    applied_force: wp.array2d[wp.float64],
     inertia: wp.array3d[wp.float64],
     bias: wp.array2d[wp.float64],
     gravity: wp.array2d[wp.float64],
@@ -93,7 +93,7 @@ def _cooperative_acceleration(
     """Share a mass matrix factorization across a CUDA warp.
 
     Args:
-        effort: Net applied effort including passive forces.
+        applied_force: Actuation plus external force minus passive force.
         inertia: Generalized mass matrix.
         bias: Convective force.
         gravity: Generalized gravity term.
@@ -107,8 +107,8 @@ def _cooperative_acceleration(
         None. Writes the factors and accelerations.
     """
     state, lane = wp.tid()
-    for i in range(lane, effort.shape[1], 32):
-        rhs[state, i] = effort[state, i] - bias[state, i] - gravity[state, i]
+    for i in range(lane, applied_force.shape[1], 32):
+        rhs[state, i] = applied_force[state, i] - bias[state, i] - gravity[state, i]
     # The solver synchronizes before reading rhs. Do not silently regularize
     # singular dynamics, as that would also invalidate the derivatives.
     cholesky_solve_at(
@@ -124,22 +124,22 @@ def _cooperative_acceleration(
     )
     if lane == 0 and status[state] != 0:
         factor[state, 0, 0] = wp.float64(wp.nan)
-        for i in range(effort.shape[1]):
+        for i in range(applied_force.shape[1]):
             result[state, i] = wp.float64(wp.nan)
 
 
 @wp.kernel
 def _direction(
-    d_effort: wp.array2d[wp.float64],
+    d_applied_force: wp.array2d[wp.float64],
     d_bias: wp.array2d[wp.float64],
     d_gravity_inertia: wp.array2d[wp.float64],
     factor: wp.array3d[wp.float64],
     result: wp.array2d[wp.float64],
 ):
-    """Solve M da = d_effort - d_bias - d_gravity - dM a for one seed.
+    """Solve M da = d_applied_force - d_bias - d_gravity - dM a for one seed.
 
     Args:
-        d_effort: Variations of applied effort.
+        d_applied_force: Directions of the net applied force.
         d_bias: Convective force variations.
         d_gravity_inertia: Variation of gravity plus M a with a held fixed.
         factor: Cholesky factors from the primal solve.
@@ -151,7 +151,9 @@ def _direction(
     row = wp.tid()
     state = row // (result.shape[0] // factor.shape[0])
     for i in range(result.shape[1]):
-        result[row, i] = d_effort[row, i] - d_bias[row, i] - d_gravity_inertia[row, i]
+        result[row, i] = (
+            d_applied_force[row, i] - d_bias[row, i] - d_gravity_inertia[row, i]
+        )
     _solve(factor, state, result, row)
 
 
@@ -211,16 +213,17 @@ class AccelerationJVP:
             record_cmd=True,
         )
 
-    def __call__(self, q, v, effort, dq, dv, d_effort):
+    def __call__(self, q, v, dq, dv, *, applied_force, d_applied_force):
         """Evaluate acceleration and its directions outside a Warp tape.
 
         Args:
             q: Configurations shaped (E, Nq).
             v: Velocities shaped (E, Nv).
-            effort: Actuation plus external effort minus passive forces, (E, Nv).
             dq: Configuration directions, (E * D, Nq).
             dv: Velocity directions, (E * D, Nv).
-            d_effort: Total variation of effort, including state dependence, (E * D, Nv).
+            applied_force: Actuation plus external force minus passive force, (E, Nv).
+            d_applied_force: Total directions of the applied force, including
+                state dependence, (E * D, Nv). Use zeros for a constant force.
 
         Returns:
             Reusable FP64 acceleration (E, Nv) and tangent (E * D, Nv) arrays.
@@ -228,10 +231,10 @@ class AccelerationJVP:
         """
         _require_forward_mode()
         device = self._value.device
-        _check_array(effort, self._value.shape, device)
-        _check_array(d_effort, self._tangent.shape, device)
-        self._primal.set_param_at_index(0, effort)
+        _check_array(applied_force, self._value.shape, device)
+        _check_array(d_applied_force, self._tangent.shape, device)
+        self._primal.set_param_at_index(0, applied_force)
         self._residual(q, v, dq, dv)
-        self._push.set_param_at_index(0, d_effort)
+        self._push.set_param_at_index(0, d_applied_force)
         self._push.launch()
         return self._value, self._tangent

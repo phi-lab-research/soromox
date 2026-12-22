@@ -99,47 +99,33 @@ model. This option requires `retain_kinematics=False`.
 ### Batch dynamics directions
 
 For states that share one model, prepare a callable for each mode you need.
-This example evaluates four directions per state for bias and gravity.
+Choose `prepare_jvp` for dynamics terms or `prepare_acceleration_jvp` for
+acceleration. The latter requires a positive definite mass matrix. Supply
+actuation plus external force minus passive force as `force`, and its total
+change as `dforce`. The solver includes bias and gravity.
 
 ```python
 push = dynamics.prepare_jvp(directions=4, include_inertia=False)
 terms, dterms = push(q, v, dq_batch, dv_batch)
 
+solve = dynamics.prepare_acceleration_jvp(directions=4)
+a, da = solve(q, v, dq_batch, dv_batch, applied_force=force, d_applied_force=dforce)
+
 pull = dynamics.prepare_vjp(directions=4)
 q_grad, v_grad = pull(q, v, bias=bias_seeds, gravity=gravity_seeds)
 ```
 
-For `E` states, keep `E` rows in `q` and `v`. Each seed and result array has
-`4 * E` rows, with the four directions for each state stored consecutively.
-The forward call reuses its result arrays, so copy any values you need
-before calling it again. Here both inertia fields are `None`. The reverse
-call returns fresh gradients. Pass an `inertia` seed to include the mass
-matrix in the reverse calculation.
+For `E` states, `q`, `v`, `force` and `a` have `E` rows. Directions and
+their results have `4 * E` rows, grouped by state. The forward calls reuse
+their output arrays. Copy values you need before the next call.
+
+Here `push` returns bias and gravity for each direction. Both inertia fields
+are `None`. The reverse call returns fresh gradients. Pass an `inertia` seed
+to include the mass matrix in the reverse calculation.
 
 Use separate callables for concurrent evaluations. Before CUDA capture,
 run the reverse call once with each combination you need, with or without
 an inertia seed.
-
-### Differentiate forward dynamics
-
-Use `prepare_acceleration_jvp` for a dense batch of PlanarPCS, PCS or GVS
-rods with a positive definite mass matrix. Supply the applied generalized
-effort and its total variation. Include actuation and external loads and
-subtract passive forces. The evaluator accounts for velocity bias and gravity.
-
-```python
-solve = dynamics.prepare_acceleration_jvp(directions=4)
-a, da = solve(q, v, effort, dq_batch, dv_batch, d_effort)
-```
-
-For `E` states, `effort` and `a` have the same shape as `v`. The four
-directions for each state are consecutive, so `d_effort` and `da` have the
-same shape as `dv_batch`. For a fixed applied effort, pass zeros as
-`d_effort`. For a linear spring and damper, include
-`-K @ dq - D @ dv` in each direction.
-
-The solve reuses one mass matrix factorization per state across directions.
-Copy either result before the next call if you need to keep it.
 
 ## API reference
 

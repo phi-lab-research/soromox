@@ -230,7 +230,7 @@ def test_acceleration_jvp(
         native_warp_device: CPU or CUDA device.
 
     Returns:
-        None. Checks mixed state and effort directions and workspace reuse.
+        None. Checks mixed state and force directions and workspace reuse.
     """
     if family in ("pcs", "planar"):
         model = (make_planar_pcs_model if family == "planar" else make_pcs_model)("jax")
@@ -266,23 +266,23 @@ def test_acceleration_jvp(
         """
         return wp.array(x, device=device, dtype=wp.float64)
 
-    def reference(q, v, effort):
+    def reference(q, v, force):
         """Solve ordinary forward dynamics independently.
 
         Args:
             q: Configuration rows.
             v: Velocity rows.
-            effort: Applied forces.
+            force: Applied forces.
 
         Returns:
             Generalized accelerations.
         """
         dyn.launch(array(q), array(v), out)
-        rhs = effort - out.bias.numpy() - out.gravity.numpy()
+        rhs = force - out.bias.numpy() - out.gravity.numpy()
         return np.linalg.solve(out.inertia.numpy(), rhs[..., None])[..., 0]
 
     for _ in range(2):
-        q, v, effort = [rng.normal(size=(states, width)) * 0.1 for width in (nq, n, n)]
+        q, v, force = [rng.normal(size=(states, width)) * 0.1 for width in (nq, n, n)]
         if floating and family != "planar":
             q[:, :4] /= np.linalg.norm(q[:, :4], axis=1, keepdims=True)
         if family == "sigmoid":
@@ -291,11 +291,14 @@ def test_acceleration_jvp(
             q[:, start : start + 3] += [1.0, 7.0, 0.5]
         dq, dv, df = [rng.normal(size=(rows, width)) * 0.2 for width in (nq, n, n)]
         dq[0], dv[0] = 0, 0
-        args = tuple(map(array, (q, v, effort, dq, dv, df)))
-        a, da = solve(*args)
-        expected = reference(q, v, effort)
+        state = tuple(map(array, (q, v, dq, dv)))
+        applied_force, d_applied_force = array(force), array(df)
+        a, da = solve(
+            *state, applied_force=applied_force, d_applied_force=d_applied_force
+        )
+        expected = reference(q, v, force)
         assert_allclose(a.numpy(), expected, rtol=2e-7, atol=1e-7)
-        values, dots = full(args[0], args[1], args[3], args[4])
+        values, dots = full(*state)
         rhs = df - dots.bias.numpy() - dots.gravity.numpy()
         rhs -= np.einsum(
             "rij,rj->ri", dots.inertia.numpy(), np.repeat(expected, directions, axis=0)
@@ -304,8 +307,8 @@ def test_acceleration_jvp(
         assert_allclose(da.numpy(), dense, rtol=2e-6, atol=2e-6)
         eps = 1e-5
         idx = slice(1, None, directions)
-        hi = reference(q + eps * dq[idx], v + eps * dv[idx], effort + eps * df[idx])
-        lo = reference(q - eps * dq[idx], v - eps * dv[idx], effort - eps * df[idx])
+        hi = reference(q + eps * dq[idx], v + eps * dv[idx], force + eps * df[idx])
+        lo = reference(q - eps * dq[idx], v - eps * dv[idx], force - eps * df[idx])
         diff = (hi - lo) / (2 * eps)
         rel = np.linalg.norm(da.numpy()[idx] - diff, axis=1) / np.linalg.norm(
             diff, axis=1
@@ -314,14 +317,18 @@ def test_acceleration_jvp(
     # Default one-direction calls use one row per state throughout.
     single = dyn.prepare_acceleration_jvp()
     single_a, single_da = single(
-        *args[:3], array(dq[idx]), array(dv[idx]), array(df[idx])
+        *state[:2],
+        array(dq[idx]),
+        array(dv[idx]),
+        applied_force=applied_force,
+        d_applied_force=array(df[idx]),
     )
     assert_allclose(single_a.numpy(), a.numpy(), rtol=2e-8, atol=2e-8)
     assert_allclose(single_da.numpy(), da.numpy()[idx], rtol=2e-8, atol=2e-8)
     with wp.Tape(), pytest.raises(RuntimeError, match="tape"):
-        solve(*args)
+        solve(*state, applied_force=applied_force, d_applied_force=d_applied_force)
     with pytest.raises(ValueError, match="FP64"):
-        solve(*args[:-1], args[2])
+        solve(*state, applied_force=applied_force, d_applied_force=applied_force)
 
 
 def test_spatial_cell_columns(make_gvs_model, native_warp_device):

@@ -419,13 +419,15 @@ class DynamicsEvaluator:
     def prepare_acceleration_jvp(self, *, directions: int = 1) -> AccelerationJVP:
         """Prepare forward dynamics and its derivatives for a dense batch.
 
-        The caller supplies generalized effort and its directions, including
-        passive, control and external forces. Bias and gravity are computed
-        internally. Each state needs a positive definite mass matrix.
+        Call the result with the same ``q, v, dq, dv`` as ``prepare_jvp``
+        and supply ``applied_force`` and ``d_applied_force`` by keyword.
+        The applied force is actuation plus external force minus passive force.
+        The solver includes bias and gravity and requires a positive definite
+        mass matrix.
 
         Args:
             directions: Consecutive seed rows per state, shared by the state and
-                applied effort tangents.
+                applied force tangents.
 
         Returns:
             A callable returning acceleration per state and its variation per
