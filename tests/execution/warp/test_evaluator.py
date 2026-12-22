@@ -855,7 +855,18 @@ def test_prepared_jvp_and_vjp(
     family,
     native_warp_device,
 ):
-    """Check direction ordering, refreshed inputs, optional inertia and tape isolation."""
+    """Check direction ordering, refreshed inputs, optional inertia and tape isolation.
+
+    Args:
+        make_planar_pcs_model: Factory for a planar PCS rod.
+        make_pcs_model: Factory for a spatial PCS rod.
+        make_gvs_model: Factory for a GVS rod.
+        family: Rod family and base configuration.
+        native_warp_device: Warp device under test.
+
+    Returns:
+        None. Checks the forward and reverse products for each direction.
+    """
     if family.startswith("planar"):
         model = make_planar_pcs_model("jax")
         if family == "planar_floating":
@@ -873,6 +884,14 @@ def test_prepared_jvp_and_vjp(
     nq, n = model.num_coordinates, model.num_velocities
 
     def random(*shape):
+        """Draw a reproducible batch of states or directions.
+
+        Args:
+            *shape: Dimensions of the input or seed array.
+
+        Returns:
+            FP64 Warp array on the test device.
+        """
         return wp.array(
             rng.normal(size=shape) * 0.2, dtype=wp.float64, device=native_warp_device
         )
@@ -1041,7 +1060,15 @@ def test_force_recording_workspace(make_pcs_model, native_warp_device):
 
 
 def test_pcs_physical_jvp(make_pcs_model, native_warp_device):
-    """Changing a PCS operand updates a prepared plan and preserves its authored defaults."""
+    """Changing a PCS operand updates a prepared plan and preserves its authored defaults.
+
+    Args:
+        make_pcs_model: Factory for a spatial PCS rod.
+        native_warp_device: Warp device under test.
+
+    Returns:
+        None. Checks changes to the inertia and its derivative.
+    """
     from soromox.execution.warp import RodJetParameters
     from soromox.execution.warp.rod.jets import seeded
 
@@ -1075,7 +1102,16 @@ def test_pcs_physical_jvp(make_pcs_model, native_warp_device):
 def test_planar_jvp_full_inertia_and_samples(
     make_planar_pcs_model, native_warp_device, floating
 ):
-    """Check a straight rod and a full turn with a passive tip and coupled inertia."""
+    """Check a straight rod and a full turn with a passive tip and coupled inertia.
+
+    Args:
+        make_planar_pcs_model: Factory for a planar PCS rod.
+        native_warp_device: Warp device under test.
+        floating: Whether the rod has a floating base.
+
+    Returns:
+        None. Checks planar dynamics and material sample derivatives.
+    """
     original = make_planar_pcs_model("jax")
     structure = PlanarPCSStructure(
         strain_components=(("kappa_z", "sigma_x", "sigma_y"), ()),

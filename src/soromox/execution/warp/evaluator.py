@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
@@ -17,7 +17,7 @@ from .common.recorded import RecordedGraph, RecordedViews
 from .gvs import prepared_launches as gvs_launches
 from .gvs import recording as gvs_recording
 from .gvs.packed_launches import PackedGVSLaunches
-from .pcs import planar, planar_jets
+from .pcs import planar
 from .pcs import prepared_launches as pcs_launches
 from .pcs import recording as pcs_recording
 from .recording.dynamics import (
@@ -26,8 +26,15 @@ from .recording.dynamics import (
     RecordedDynamicsBatch,
 )
 from .recording.kinematics import DenseKinematicsBatch, RecordedKinematicsBatch
-from .rod.jets import DynamicsJVP, RodJetParameters, repeat_state
-from .rod.samples import launch_kinematics_jvp
+from .rod.jets import (
+    DynamicsJVP,
+    RodJetParameters,
+    planar_samples,
+    repeat_state,
+    spatial_samples,
+)
+from .rod.jets import planar as planar_jets
+from .rod.jets import spatial as spatial_jets
 
 if TYPE_CHECKING:
     from .gvs.operands import GVSOperandSource
@@ -303,7 +310,7 @@ def _bind_group(owner, group, rows, operation=None):
 class DynamicsEvaluator:
     """Prepared native dynamics operation."""
 
-    def __init__(self, owner: WarpEvaluator, *, packed=False) -> None:
+    def __init__(self, owner: WarpEvaluator, *, packed: bool = False) -> None:
         """Allocate a reusable forward pipeline.
 
         Args:
@@ -375,7 +382,14 @@ class DynamicsEvaluator:
         )
 
     def _direction_rows(self, directions):
-        """Check that each direction has a homogeneous state row."""
+        """Check that each direction has a homogeneous state row.
+
+        Args:
+            directions: Number of independent seed rows per state.
+
+        Returns:
+            Total number of state and direction pairs.
+        """
         _require_forward_mode()
         if self.owner._rods:
             raise NotImplementedError("Prepared directions require a dense batch")
@@ -394,9 +408,10 @@ class DynamicsEvaluator:
             include_inertia: Allocate and project the mass matrix and its tangent.
 
         Returns:
-            A callable like jvp with reusable results. For E states and D
-            directions, state arrays have E rows, seeds and results have E*D.
-            Use separate plans for overlapping calls.
+            A callable with the same arguments as jvp and reusable results.
+                For E states and D directions, state arrays have E rows and
+                seeds and results have E * D. Use separate callables for
+                overlapping calls.
         """
         rows = self._direction_rows(directions)
         n = self._v[1]
@@ -412,29 +427,31 @@ class DynamicsEvaluator:
             for _ in range(2)
         )
         if self.owner.model.is_planar:
-            return planar_jets.PlanarJVP(
-                self.owner._planar_recording, self._q, self._v, results
-            )
-        return DynamicsJVP(self.owner._recorders[0], self._q, self._v, results)
+            recorder, kernels = self.owner._planar_recording, planar_jets
+        else:
+            recorder, kernels = self.owner._recorders[0], spatial_jets
+        return DynamicsJVP(
+            recorder,
+            self._q,
+            self._v,
+            results,
+            model_data=kernels.model_data,
+            schedule=kernels.schedule,
+        )
 
-    def prepare_vjp(self, *, directions: int = 1):
-        """Prepare independent reverse directions for state derivatives.
-
-        The first call records a graph for the requested outputs. Later calls
-        replay it with fresh states and seeds. Calls without an inertia seed
-        use a separate graph that skips the mass matrix and chain Jacobians.
-        Warm up each required case before CUDA capture. Use separate plans
-        for overlapping calls.
+    def prepare_vjp(
+        self, *, directions: int = 1
+    ) -> Callable[..., tuple[wp.array, wp.array]]:
+        """Prepare reverse derivatives of dynamics with respect to the state.
 
         Args:
-            directions: Number of output seeds per state. Each row gets its own
-                recording storage. Limit directions to fit available memory.
+            directions: Number of output seeds per state. Use fewer directions
+                per call to limit memory use when computing large Jacobians.
 
         Returns:
-            A callable accepting q, v and optional inertia, bias and gravity
-            keyword seeds. Returns fresh configuration and velocity gradients
-            ordered by state row then direction. Use record() for physical
-            parameters or custom tape composition.
+            A callable accepting q, v and at least one of the keyword seeds
+                inertia, bias or gravity. It returns fresh configuration and
+                velocity gradients ordered by state row and then direction.
         """
         rows = self._direction_rows(directions)
         device = self.owner.device
@@ -460,7 +477,19 @@ class DynamicsEvaluator:
         graphs = {}
 
         def vjp(q, v, *, inertia=None, bias=None, gravity=None):
-            """Apply output cotangents to the dynamics at the supplied states."""
+            """Apply output cotangents to the dynamics at the supplied states.
+
+            Args:
+                q: Configuration rows.
+                v: Generalized velocity rows.
+                inertia: Optional mass matrix seeds.
+                bias: Optional velocity bias seeds.
+                gravity: Optional gravity seeds.
+
+            Returns:
+                Configuration and velocity gradients grouped by state, then
+                direction.
+            """
             _require_forward_mode()
             _check_array(q, self._q, device)
             _check_array(v, self._v, device)
@@ -530,9 +559,9 @@ class DynamicsEvaluator:
             v: Generalized velocities with the same batch layout.
             dq: Direction in configuration coordinates, including quaternion entries.
             dv: Direction in generalized velocities.
-            parameters: RodJetParameters for spatial PCS or GVS, or GVS operands
-                from prepare() or prepare_jvp(),
-                one entry per rod for a group.
+            parameters: Physical directions for spatial PCS or GVS, supplied as
+                RodJetParameters or prepared GVS parameters. Pass one entry
+                per rod for a group.
 
         Returns:
             Pair of fresh DynamicsTerms (values, directions), or two ordered
@@ -771,7 +800,7 @@ class KinematicsEvaluator:
         count: int | None,
         operation: KinematicsOperation,
         *,
-        packed=False,
+        packed: bool = False,
     ) -> None:
         """Prepare the requested sample topology.
 
@@ -831,9 +860,9 @@ class KinematicsEvaluator:
         Args:
             q: FP64 configurations or an ordered list of one-row arrays.
             dq: Directions in configuration coordinates, with the same layout.
-            parameters: RodJetParameters for spatial PCS or GVS, or GVS operands
-                from prepare() or prepare_jvp(),
-                one entry per rod for a group.
+            parameters: Physical directions for spatial PCS or GVS, supplied as
+                RodJetParameters or prepared GVS parameters. Pass one entry
+                per rod for a group.
 
         Returns:
             Pair of Kinematics or pair of lists in model order. Requires
@@ -860,7 +889,7 @@ class KinematicsEvaluator:
             _check_array(x, self._q, self.owner.device)
         outputs, tangents = self.allocate_outputs(), self.allocate_outputs()
         if self.owner.model.is_planar:
-            planar_jets.launch_samples(
+            planar_samples.launch_kinematics_jvp(
                 self.owner._planar_recording,
                 self._planar_locations,
                 q,
@@ -870,7 +899,7 @@ class KinematicsEvaluator:
                 parameters,
             )
         else:
-            launch_kinematics_jvp(
+            spatial_samples.launch_kinematics_jvp(
                 self._sampler.evaluators[0], q, dq, outputs, tangents, parameters
             )
         return outputs, tangents
