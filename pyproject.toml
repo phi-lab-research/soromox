@@ -115,22 +115,24 @@ classifiers = [  # Optional
 dependencies = ["numpy"]
 
 [project.optional-dependencies]
-jax = ["jax>=0.10.0", "equinox", "scipy"]
+jax = [
+    "jax>=0.10.0",
+    "equinox",
+    "scipy",
+    "diffrax>=0.7.2",
+    "optimistix",
+    "slsqp-jax>=0.21.1",
+]
 warp = ["warp-lang>=1.20.0"]
-diffrax = ["soromox[jax]", "diffrax>=0.7.2"]
 usd = ["usd-core"]
-# Existing systems import Diffrax. Retire this bundle as their queries move
-# to the independent execution backends.
-legacy = ["soromox[diffrax]", "optimistix", "slsqp-jax>=0.21.1"]
 cuda13 = [
-    "soromox[legacy,warp]; sys_platform == 'linux'",
+    "soromox[jax]; sys_platform == 'linux'",
     "jax[cuda13]>=0.10.0; sys_platform == 'linux'",
-    "torch>=2.13.0; sys_platform == 'linux'",
 ]
 test = ["pytest", "pytest-cov", "pytest-html", "coverage[toml]", "packaging"]
 # Dependencies for the current full suite, excluding native Open3D builds.
 test-full = [
-    "soromox[test,legacy,warp]",
+    "soromox[test,jax,warp]",
     "matplotlib",
     "opencv-python",
     "optax",
@@ -150,7 +152,7 @@ dev = [
     "twine>=7.0.0",
 ]
 docs = [
-    "soromox[legacy,warp]",
+    "soromox[jax,warp]",
     "zensical",
     "mkdocstrings",
     "mkdocstrings-python",
@@ -163,7 +165,7 @@ examples = [
     "tqdm",
 ]
 rendering = [
-    "soromox[legacy]",
+    "soromox[jax]",
     "matplotlib",
     "open3d>=0.20",
     "ipywidgets>=8.0.4",
@@ -172,13 +174,7 @@ rendering = [
     "trimesh",
     "viser",
 ]
-rl = [
-    "soromox[legacy]",
-    "gymnasium",
-    "matplotlib",
-    "stable-baselines3",
-]
-all = ["soromox[dev,docs,examples,rl,usd]"]
+all = ["soromox[dev,docs,examples,usd]"]
 
 # List URLs that are relevant to your project
 #

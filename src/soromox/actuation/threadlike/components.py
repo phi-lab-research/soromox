@@ -8,7 +8,7 @@ import equinox as eqx
 from jax import Array
 from jax import numpy as jnp
 
-from soromox.systems.params import BaseSystemParams
+from soromox.execution.jax.parameters import BaseSystemParams
 
 from ..core import (
     Actuator,

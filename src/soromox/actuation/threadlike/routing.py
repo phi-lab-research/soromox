@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from soromox.systems.params import BaseSystemParams, _as_eager_numpy
+from soromox.execution.jax.parameters import BaseSystemParams, _as_eager_numpy
 
 from ._geometry import guide_kinematics
 from .base import BaseThreadlikeRouting

@@ -32,7 +32,7 @@ from soromox.execution.dispatch import (
     dispatch_kinematics,
     dispatch_kinematics_abscissa_batched,
 )
-from soromox.execution.transforms import evaluate_forward_dynamics
+from soromox.execution.forward_dynamics import evaluate_forward_dynamics
 from soromox.systems.components import (
     ContinuumLinkParams,
     CrossSectionGeometry,

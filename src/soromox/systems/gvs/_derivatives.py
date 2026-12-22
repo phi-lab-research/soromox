@@ -7,7 +7,8 @@ import jax
 import jax.numpy as jnp
 
 from soromox.execution.inertia_solvers import dispatch_inertia_solver
-from soromox.systems import _dynamics, _inertia_derivatives
+from soromox.execution.jax import _dynamics
+from soromox.systems import _inertia_derivatives
 from soromox.systems.gvs import _dynamics as spatial
 from soromox.utils._linear_action import linear_action
 from soromox.utils.integration import gauss_quadrature

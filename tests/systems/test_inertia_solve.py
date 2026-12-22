@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from soromox.systems import _dynamics
+from soromox.execution.jax import _dynamics
 
 jax.config.update("jax_enable_x64", True)
 

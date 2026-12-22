@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from soromox.execution import GVSBackendParams
-from soromox.execution.warp import loader
+from soromox.execution.warp import batches
 from soromox.execution.warp.config import gvs_block_dim
 
 
@@ -44,8 +44,8 @@ def test_gvs_executor_uses_model_owned_gpu_block_size(
     model = SimpleNamespace(
         backend_params=GVSBackendParams(warp_block_dim=256),
     )
-    monkeypatch.setattr(loader.jax, "default_backend", lambda: "gpu")
-    assert loader._gvs_model_block_dim(model) == 256
+    monkeypatch.setattr(batches.jax, "default_backend", lambda: "gpu")
+    assert batches._gvs_model_block_dim(model) == 256
 
-    monkeypatch.setattr(loader.jax, "default_backend", lambda: "cpu")
-    assert loader._gvs_model_block_dim(model) == 1
+    monkeypatch.setattr(batches.jax, "default_backend", lambda: "cpu")
+    assert batches._gvs_model_block_dim(model) == 1

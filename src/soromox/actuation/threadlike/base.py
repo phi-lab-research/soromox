@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import equinox as eqx
 from jax import Array
 
-from soromox.systems.params import BaseSystemParams
+from soromox.execution.jax.parameters import BaseSystemParams
 
 if TYPE_CHECKING:
     from soromox.actuation.friction import ThreadlikeFriction

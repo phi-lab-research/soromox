@@ -51,7 +51,7 @@ outweigh the accelerator benefit, particularly for short evaluations.
 Install SoRoMoX together with the CUDA 13 and Warp dependencies using:
 
 ```bash
-pip install "soromox[cuda13]"
+pip install "soromox[cuda13,warp]"
 ```
 
 If JAX already has working GPU support, add only Warp with:

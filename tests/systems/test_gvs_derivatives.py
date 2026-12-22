@@ -10,6 +10,7 @@ from numpy.testing import assert_allclose
 
 from soromox import custom_jvp_mode
 from soromox.actuation import ThreadlikeActuator, ThreadlikeImpedance, ThreadlikeRouting
+from soromox.execution.jax import _dynamics
 from soromox.systems import (
     GVS,
     PCS,
@@ -25,7 +26,6 @@ from soromox.systems import (
     SoftRobot,
     StrainParameterization,
     SumStrainParameterization,
-    _dynamics,
     _inertia_derivatives,
 )
 from soromox.systems.components.inertia import spatial_inertia

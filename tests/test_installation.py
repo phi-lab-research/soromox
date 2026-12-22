@@ -8,24 +8,21 @@ import sys
 from importlib import import_module, metadata
 from pathlib import Path
 
+import soromox as smx
+from soromox.execution import GVSBackendParams
+
 # Check the actual resolved environment, including transitive dependencies.
-JAX = {"jax", "equinox", "scipy"}
 EXTRAS = {
     "core": set(),
     "test": {"pytest"},
-    "jax": JAX,
+    "jax": {"jax", "equinox", "scipy", "diffrax", "optimistix", "slsqp-jax"},
     "warp": {"warp-lang"},
-    "diffrax": JAX | {"diffrax"},
-    "legacy": JAX | {"diffrax", "slsqp-jax"},
     "usd": {"usd-core"},
 }
 
 
 def check_imports():
     """Exercise discovery and configuration in a fresh interpreter."""
-    import soromox as smx
-    from soromox.execution import GVSBackendParams
-
     assert smx.__version__ == metadata.version("soromox")
     assert GVSBackendParams.__module__ == "soromox.execution.config"
     assert not smx.custom_jvp_enabled()
@@ -50,37 +47,40 @@ def test_imports_in_fresh_interpreter():
 
 def check_wheel(extra: str):
     """Validate each installation before explicitly loading its selected feature."""
-    import soromox as smx
-
     assert Path(smx.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
     expected = EXTRAS[extra]
-    tracked = set.union(*EXTRAS.values(), {"optax", "matplotlib", "open3d", "viser"})
+    tracked = set.union(
+        *EXTRAS.values(),
+        {
+            "optax",
+            "matplotlib",
+            "open3d",
+            "viser",
+            "torch",
+            "gymnasium",
+            "stable-baselines3",
+        },
+    )
     installed = {
         dist.name.lower().replace("_", "-") for dist in metadata.distributions()
     }
     assert "numpy" in installed
     assert installed & tracked == expected, (installed & tracked, expected)
-    if extra == "jax":
-        import_module("soromox.utils.numerics")
-        assert "diffrax" not in sys.modules
     if extra == "warp":
         import_module("soromox.execution.warp.rod.strain")
         assert "warp" in sys.modules and "jax" not in sys.modules
-    if extra == "legacy":
+    if extra == "jax":
         # These modules must also work as the first numerical import.
         for module in ("actuation", "execution.dispatch", "control", "systems"):
             subprocess.run(
                 [sys.executable, "-I", "-c", f"import soromox.{module}"],
                 check=True,
             )
+        assert import_module("soromox.simulation").SemiImplicitEuler
+        assert import_module("soromox.systems").GVS
+        assert "warp" not in sys.modules
     if extra == "usd":
         import_module("pxr.Usd")
-    if "diffrax" in expected:
-        from soromox.simulation import SemiImplicitEuler
-        from soromox.systems import GVS
-
-        assert SemiImplicitEuler and GVS
-        assert "warp" not in sys.modules
 
 
 if __name__ == "__main__":

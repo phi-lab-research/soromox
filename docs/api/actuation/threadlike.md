@@ -469,7 +469,7 @@ Use these strategies when a filament can move relative to the backbone:
 - `StraightSpanRouting` connects prescribed guides with straight lines. Use it
   when you can guarantee that wall contact is irrelevant throughout operation.
 - `ShortestPathRouting` optimizes each span inside a circular hollow passage
-  (the lumen), using `slsqp-jax`, which is installed with SoRoMoX.
+  (the lumen), using `slsqp-jax`, included in `soromox[jax]`.
 
 Both support PlanarPCS, PCS, and GVS, including floating bases and prescribed
 guides at moving joints. They describe taut, frictionless filaments with

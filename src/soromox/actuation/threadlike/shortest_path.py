@@ -10,7 +10,11 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from soromox.systems.params import BaseSystemParams, _as_eager_numpy, _contains_tracer
+from soromox.execution.jax.parameters import (
+    BaseSystemParams,
+    _as_eager_numpy,
+    _contains_tracer,
+)
 from soromox.utils.geometry.poses import transform_point
 
 from ._geometry import span_entry_position

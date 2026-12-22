@@ -10,7 +10,7 @@ import numpy as np
 from jax import Array, vmap
 from jax import numpy as jnp
 
-from soromox.systems.params import BaseSystemParams, _as_eager_numpy
+from soromox.execution.jax.parameters import BaseSystemParams, _as_eager_numpy
 from soromox.utils.lie_algebra import so3
 from soromox.utils.numerics import safe_divide, safe_norm, safe_normalize
 

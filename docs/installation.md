@@ -6,8 +6,6 @@
 
 !!! note "System Requirements"
     - **Python** >= 3.11
-    - **JAX** >= 0.10.0
-    - **Diffrax** >= 0.7.2
     - **NumPy**
 
 !!! warning "Python Version Compatibility"
@@ -64,6 +62,12 @@
 ## 🎯 Installation Options
 
 SoRoMoX provides several optional dependency groups for different use cases:
+
+### Numerical backends
+
+Install `soromox[jax]` for JAX systems, Diffrax integration and shortest path
+tendon routing with `slsqp-jax`. Install `soromox[warp]` for native Warp kernels.
+Use `soromox[jax,warp]` to call Warp through the JAX system classes.
 
 ### 🎨 Rendering Dependencies
 

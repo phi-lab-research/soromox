@@ -33,9 +33,9 @@ from soromox.execution.dispatch import (
     dispatch_kinematics,
     dispatch_kinematics_abscissa_batched,
 )
+from soromox.execution.forward_dynamics import evaluate_forward_dynamics
 from soromox.execution.transforms import (
     evaluate_dynamics_terms,
-    evaluate_forward_dynamics,
 )
 from soromox.systems import _inertia_derivatives
 from soromox.systems.components import (

@@ -26,6 +26,7 @@ from soromox.execution.inertia_solvers import (
     select_inertia_solver,
     validate_inertia_solver,
 )
+from soromox.execution.jax import _configuration, _dynamics, _energy
 from soromox.execution.transforms import (
     evaluate_actuation_force,
     evaluate_configuration_rate,
@@ -37,7 +38,7 @@ from soromox.execution.transforms import (
     evaluate_passive_force,
     evaluate_pose,
 )
-from soromox.systems import _configuration, _dynamics, _energy, _kinematics
+from soromox.systems import _kinematics
 from soromox.systems.dynamical_system import DynamicalSystem
 from soromox.systems.params import (
     validate_planar_base_pose,

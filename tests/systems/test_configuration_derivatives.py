@@ -9,7 +9,8 @@ from systems.test_dynamics_jacobians import _model
 from systems.test_soft_robot import _planar_robot
 
 from soromox import custom_jvp_mode
-from soromox.systems import SoftRobot, _configuration
+from soromox.execution.jax import _configuration
+from soromox.systems import SoftRobot
 from soromox.utils.array_math import broadcast_leading_axes
 from soromox.utils.geometry.rotations import quaternion_multiply
 
