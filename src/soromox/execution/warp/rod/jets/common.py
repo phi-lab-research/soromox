@@ -159,7 +159,7 @@ class DynamicsJVP:
             )
 
         args = [a for t in results for a in (t.inertia, t.bias, t.gravity)]
-        schedule(record, self.model, qs, vs, args)
+        schedule(record, self.model, qs, vs, args, q_shape[0])
         self.bound = self.model
 
     def __call__(self, q, v, dq, dv, *, parameters=None):

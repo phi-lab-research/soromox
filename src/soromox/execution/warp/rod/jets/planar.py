@@ -106,7 +106,7 @@ def rotate(c: J.scalar, s: J.scalar, x: J.vec3):
 
 
 @wp.func
-def segment_step(x: J.vec3, length: wp.float64, cutoff: wp.float64):
+def segment_step(x: J.vec3, length: wp.float64, a: wp.vec3d, da: wp.vec2d):
     """Return the relative pose and body tangent for the integrated strain x.
 
     The SE(2) right Jacobian is I - cosc ad(x) + tanc ad(x)^2. Keep the
@@ -115,15 +115,13 @@ def segment_step(x: J.vec3, length: wp.float64, cutoff: wp.float64):
     Args:
         x: Strain integrated over the requested distance.
         length: Distance from the segment entrance.
-        cutoff: Small angle threshold for evaluating the coefficients.
+        a: Planar Jacobian coefficients.
+        da: Slopes of cosc and tanc with respect to squared angle.
 
     Returns:
-        Relative pose, body tangent, Jacobian coefficients, their derivatives with
-        respect to squared angle and the tanc Jet.
+        Relative pose, body tangent and the tanc Jet.
     """
     z = x[0]
-    a = planar_left_jacobian_coefficients(z.value, cutoff)
-    da = planar_left_jacobian_derivatives(z.value, a)
     dx = wp.float64(2.0) * z.value * z.grad[0]
     sinc = J.directional(a[0], wp.float64(0.5) * (a[2] - a[1]) * dx)
     cosc = J.directional(a[1], da[0] * dx)
@@ -143,7 +141,7 @@ def segment_step(x: J.vec3, length: wp.float64, cutoff: wp.float64):
         )
         * length
     )
-    return pose, tangent, a, da, tanc
+    return pose, tangent, tanc
 
 
 @wp.func
@@ -176,11 +174,69 @@ class PlanarMotionJet:
     bias: J.vec3
 
 
+@wp.struct
+class _Rotation:
+    """Planar geometry shared by directions at a material point.
+
+    Attributes:
+        values: Jacobian coefficients.
+        slopes: First derivatives of cosc and tanc in squared angle.
+        curvature: Second derivatives of the same coefficients.
+        cosine: Cosine of the integrated rotation.
+        sine: Sine of the integrated rotation.
+    """
+
+    values: wp.vec3d
+    slopes: wp.vec2d
+    curvature: wp.vec2d
+    cosine: wp.float64
+    sine: wp.float64
+
+
+@wp.func
+def _rotation(angle: wp.float64, cutoff: wp.float64):
+    """Evaluate the coefficients used by the local motion map.
+
+    Args:
+        angle: Integrated rotation.
+        cutoff: Small angle threshold.
+
+    Returns:
+        Coefficients and derivatives at this angle.
+    """
+    a = planar_left_jacobian_coefficients(angle, cutoff)
+    da = planar_left_jacobian_derivatives(angle, a)
+    second = planar_left_jacobian_second_derivatives(angle, a, da, cutoff)
+    return _Rotation(a, da, second, wp.cos(angle), wp.sin(angle))
+
+
+@wp.kernel
+def _rotations(
+    model: PlanarRodJetData, q: wp.array2d[J.scalar], cache: wp.array3d[_Rotation]
+):
+    """Evaluate rotation coefficients once per state and sample.
+
+    Args:
+        model: Planar coordinate maps and constants.
+        q: Seeded configurations grouped by state.
+        cache: Coefficients by state, segment and sample.
+
+    Returns:
+        None. Writes geometry for all directions of a state.
+    """
+    state, i, p = wp.tid()
+    row = state * (q.shape[0] // cache.shape[0])
+    length = model.points[i, p]
+    z = length * (segment_strain(model, q, row, i)[0].value + model.reference[i][0])
+    cache[state, i, p] = _rotation(z, length * wp.max(model.eps[0], model.eps[1]))
+
+
 @wp.kernel
 def _segment_motion(
     model: PlanarRodJetData,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
+    cache: wp.array3d[_Rotation],
     out: wp.array3d[PlanarMotionJet],
 ):
     """Evaluate each quadrature point and segment tip once per direction.
@@ -189,6 +245,7 @@ def _segment_motion(
         model: Planar coordinate maps and segment constants.
         q: Configuration Jets, one row per state and direction.
         v: Generalized velocity Jets in the same row order.
+        cache: Optional rotation coefficients shared over directions.
         out: Motion operators indexed by row, segment and point.
 
     Returns:
@@ -201,9 +258,16 @@ def _segment_motion(
         segment_strain(model, q, environment, i) + J.constant_vec3(model.reference[i])
     )
     rate = length * segment_strain(model, v, environment, i)
-    pose, tangent, a, da, tanc = segment_step(x, length, cutoff)
     z = x[0]
-    c, s = wp.cos(z), wp.sin(z)
+    coeff = _Rotation()
+    if cache:
+        coeff = cache[environment // (q.shape[0] // cache.shape[0]), i, p]
+    else:
+        coeff = _rotation(z.value, cutoff)
+    da = coeff.slopes
+    pose, tangent, tanc = segment_step(x, length, coeff.values, da)
+    c = J.directional(coeff.cosine, -coeff.sine * z.grad[0])
+    s = J.directional(coeff.sine, coeff.cosine * z.grad[0])
     zero = J.scalar()
     transform = J.make_mat33(
         J.make_vec3(
@@ -215,7 +279,7 @@ def _segment_motion(
         J.make_vec3(zero, s, c),
     )
     # Time derivative of the right Jacobian applied to rate. ad(rate) rate = 0.
-    second = planar_left_jacobian_second_derivatives(z.value, a, da, cutoff)
+    second = coeff.curvature
     dz2 = wp.float64(2.0) * z.value * z.grad[0]
     speed = wp.float64(2.0) * z * rate[0]
     dc = J.directional(da[0], second[0] * dz2) * speed
@@ -264,11 +328,225 @@ def initial_column(
     return value, acceleration
 
 
+@wp.func
+def _point_motion(
+    operator: PlanarMotionJet,
+    entrance: J.vec3,
+    acceleration: J.vec3,
+    rate: J.vec3,
+    motion: bool,
+):
+    """Propagate a column to a quadrature point or segment tip.
+
+    Args:
+        operator: Local motion map.
+        entrance: Incoming body column.
+        acceleration: Incoming acceleration for the motion column.
+        rate: Segment strain rate or basis column.
+        motion: Whether to include convective acceleration.
+
+    Returns:
+        Transported column and its acceleration.
+    """
+    transported = operator.transform * entrance
+    relative = operator.tangent * rate
+    result = J.vec3()
+    if motion:
+        result = (
+            operator.transform * acceleration
+            + operator.bias
+            + _bracket(transported, relative)
+        )
+    return transported + relative, result
+
+
+@wp.func
+def _point_force(
+    operator: PlanarMotionJet,
+    mass: wp.mat33d,
+    velocity: J.vec3,
+    acceleration: J.vec3,
+    motion: bool,
+):
+    """Project the wrench of one mass point.
+
+    Args:
+        operator: Local motion map.
+        mass: Weighted sectional inertia.
+        velocity: Body column at the point.
+        acceleration: Convective acceleration at the point.
+        motion: Whether to compute the bias force.
+
+    Returns:
+        Reactions at the segment entrance and in strain coordinates.
+    """
+    force = mass * velocity
+    if motion:
+        moment, x, y = planar_momentum_components(velocity, force)
+        force = mass * acceleration + J.make_vec3(moment, x, y)
+    return wp.transpose(operator.transform) * force, wp.transpose(
+        operator.tangent
+    ) * force
+
+
+@wp.struct
+class _Entrance:
+    """Inputs shared by all quadrature points of a segment.
+
+    Attributes:
+        value: Incoming column.
+        acceleration: Incoming acceleration.
+        rate: Local source.
+    """
+
+    value: J.vec3
+    acceleration: J.vec3
+    rate: J.vec3
+
+
+@wp.func
+def _outward(
+    slot: int,
+    environment: int,
+    model: PlanarRodJetData,
+    q: wp.array2d[J.scalar],
+    v: wp.array2d[J.scalar],
+    operators: wp.array3d[PlanarMotionJet],
+    entrances: wp.array3d[_Entrance],
+    parent: wp.array3d[J.vec3],
+    local: wp.array3d[J.vec3],
+):
+    """Propagate tips and optionally accumulate quadrature forces in place.
+
+    Args:
+        slot: Projection index, with motion and gravity last.
+        environment: State and direction row.
+        model: Planar rod constants.
+        q: Configuration Jets.
+        v: Velocity Jets.
+        operators: Motion maps by segment and point.
+        entrances: Optional inputs for parallel quadrature.
+        parent: Reactions at segment entrances.
+        local: Reactions in segment strain coordinates.
+
+    Returns:
+        None. Writes either segment inputs or accumulated reactions.
+    """
+    velocity_count = v.shape[1]
+    column = slot + velocity_count + 2 - parent.shape[2]
+    is_motion = column == velocity_count
+    entrance, entrance_acceleration = initial_column(model, q, v, environment, column)
+    last = model.points.shape[1] - 1
+    for segment in range(model.indices.shape[0]):
+        rate = J.vec3()
+        if is_motion:
+            rate = segment_strain(model, v, environment, segment)
+        elif column < velocity_count:
+            for k in range(3):
+                if model.indices[segment, k] == column:
+                    rate[k] = J.constant(model.scales[segment, k])
+        if entrances:
+            entrances[environment, segment, slot] = _Entrance(
+                entrance, entrance_acceleration, rate
+            )
+            entrance, entrance_acceleration = _point_motion(
+                operators[environment, segment, last],
+                entrance,
+                entrance_acceleration,
+                rate,
+                is_motion,
+            )
+        else:
+            base_force, segment_force = J.vec3(), J.vec3()
+            for point in range(model.points.shape[1]):
+                operator = operators[environment, segment, point]
+                velocity, acceleration = _point_motion(
+                    operator, entrance, entrance_acceleration, rate, is_motion
+                )
+                if point < model.masses.shape[1]:
+                    f, g = _point_force(
+                        operator,
+                        model.masses[segment, point],
+                        velocity,
+                        acceleration,
+                        is_motion,
+                    )
+                    base_force += f
+                    segment_force += g
+                if point == last:
+                    entrance, entrance_acceleration = velocity, acceleration
+            parent[environment, segment, slot] = base_force
+            local[environment, segment, slot] = segment_force
+
+
+@wp.kernel
+def _prefix(
+    model: PlanarRodJetData,
+    q: wp.array2d[J.scalar],
+    v: wp.array2d[J.scalar],
+    operators: wp.array3d[PlanarMotionJet],
+    entrances: wp.array3d[_Entrance],
+    parent: wp.array3d[J.vec3],
+    local: wp.array3d[J.vec3],
+):
+    """Compute the entrance states needed for independent quadrature.
+
+    Args:
+        model: Planar rod constants.
+        q: Configuration Jets.
+        v: Velocity Jets.
+        operators: Local motion maps.
+        entrances: Incoming columns per segment.
+        parent: Projection workspace defining the column layout.
+        local: Local projection workspace.
+
+    Returns:
+        None. Writes columns at segment entrances.
+    """
+    slot, environment = wp.tid()
+    _outward(slot, environment, model, q, v, operators, entrances, parent, local)
+
+
+@wp.kernel
+def _quadrature(
+    model: PlanarRodJetData,
+    operators: wp.array3d[PlanarMotionJet],
+    entrances: wp.array3d[_Entrance],
+    parent: wp.array3d[J.vec3],
+    local: wp.array3d[J.vec3],
+):
+    """Evaluate all mass points independently between the two sweeps.
+
+    Args:
+        model: Planar rod constants.
+        operators: Motion maps by segment and point.
+        entrances: Column inputs at each segment entrance.
+        parent: Reactions at segment entrances.
+        local: Reactions in strain coordinates.
+
+    Returns:
+        None. Writes a pair of reactions per point and column.
+    """
+    slot, environment, index = wp.tid()
+    segment = index // model.masses.shape[1]
+    p = index % model.masses.shape[1]
+    motion = slot == parent.shape[2] - 2
+    op = operators[environment, segment, p]
+    start = entrances[environment, segment, slot]
+    velocity, acceleration = _point_motion(
+        op, start.value, start.acceleration, start.rate, motion
+    )
+    f, g = _point_force(op, model.masses[segment, p], velocity, acceleration, motion)
+    parent[environment, index, slot] = f
+    local[environment, index, slot] = g
+
+
 @wp.kernel
 def _project(
     model: PlanarRodJetData,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
+    entrances: wp.array3d[_Entrance],
     operators: wp.array3d[PlanarMotionJet],
     parent: wp.array3d[J.vec3],
     local: wp.array3d[J.vec3],
@@ -279,12 +557,13 @@ def _project(
     d_bias: wp.array2d[wp.float64],
     d_gravity: wp.array2d[wp.float64],
 ):
-    """Transport each velocity column outward, then project its forces inward.
+    """Sum point contributions and propagate forces toward the base.
 
     Args:
         model: Planar coordinate maps and segment constants.
         q: Configuration Jets, one row per state and direction.
         v: Generalized velocity Jets in the same row order.
+        entrances: Optional workspace for independent quadrature.
         operators: Local motion operators by row, segment and point.
         parent: Scratch for forces in segment entrance coordinates.
         local: Scratch for forces in segment strain coordinates.
@@ -298,57 +577,24 @@ def _project(
     Returns:
         None. Writes the requested dynamics terms and their derivatives.
     """
-    environment, slot = wp.tid()
-    velocity_count = v.shape[1]
-    column = slot
-    if not inertia:
-        column += velocity_count
-    is_motion = column == velocity_count
-    entrance, entrance_acceleration = initial_column(model, q, v, environment, column)
-
+    slot, environment = wp.tid()
+    if not entrances:
+        _outward(slot, environment, model, q, v, operators, entrances, parent, local)
+    column = slot + bias.shape[1] + 2 - parent.shape[2]
     count = model.indices.shape[0]
     last = model.points.shape[1] - 1
-    for segment in range(count):
-        rate = J.vec3()
-        if is_motion:
-            rate = segment_strain(model, v, environment, segment)
-        elif column < velocity_count:
-            for k in range(3):
-                index = model.indices[segment, k]
-                if index == column:
-                    rate[k] = J.constant(model.scales[segment, k])
-        base_force, segment_force = J.vec3(), J.vec3()
-        for point in range(model.points.shape[1]):
-            operator = operators[environment, segment, point]
-            transported = operator.transform * entrance
-            relative = operator.tangent * rate
-            velocity = transported + relative
-            acceleration = J.vec3()
-            if is_motion:
-                acceleration = (
-                    operator.transform * entrance_acceleration
-                    + operator.bias
-                    + _bracket(transported, relative)
-                )
-            if point < model.masses.shape[1]:
-                mass = model.masses[segment, point]
-                force = mass * velocity
-                if is_motion:
-                    moment, x, y = planar_momentum_components(velocity, force)
-                    force = mass * acceleration + J.make_vec3(moment, x, y)
-                base_force += wp.transpose(operator.transform) * force
-                segment_force += wp.transpose(operator.tangent) * force
-            if point == last:
-                entrance, entrance_acceleration = velocity, acceleration
-        parent[environment, segment, slot] = base_force
-        local[environment, segment, slot] = segment_force
-
+    samples = parent.shape[1] // count
     child = J.vec3()
     for r in range(count):
         segment = count - r - 1
         tip = operators[environment, segment, last]
-        wrench = local[environment, segment, slot] + wp.transpose(tip.tangent) * child
-        child = parent[environment, segment, slot] + wp.transpose(tip.transform) * child
+        segment_force, base_force = J.vec3(), J.vec3()
+        for p in range(samples):
+            index_p = segment * samples + p
+            segment_force += local[environment, index_p, slot]
+            base_force += parent[environment, index_p, slot]
+        wrench = segment_force + wp.transpose(tip.tangent) * child
+        child = base_force + wp.transpose(tip.transform) * child
         for k in range(3):
             index = model.indices[segment, k]
             if index >= 0:
@@ -382,7 +628,7 @@ def _project(
             )
 
 
-def schedule(record, model, q, v, outputs):
+def schedule(record, model, q, v, outputs, states):
     """Prepare the planar dynamics kernels for a batch of directions.
 
     Args:
@@ -391,6 +637,7 @@ def schedule(record, model, q, v, outputs):
         q: Configuration Jets, one row per state and direction.
         v: Generalized velocity Jets in the same row order.
         outputs: Inertia, bias and gravity buffers followed by their derivatives.
+        states: Number of distinct state rows before broadcasting directions.
 
     Returns:
         None. Binds the workspaces to the prepared launches.
@@ -400,11 +647,33 @@ def schedule(record, model, q, v, outputs):
     operators = wp.empty(
         (batch, *model.points.shape), dtype=PlanarMotionJet, device=v.device
     )
-    scratch = [
-        wp.empty(
-            (batch, model.indices.shape[0], columns), dtype=J.vec3, device=v.device
+    segments = model.indices.shape[0]
+    cache = None
+    if batch >= 4 * states:
+        cache = wp.empty(
+            (states, *model.points.shape), dtype=_Rotation, device=v.device
         )
+        record(_rotations, cache.shape, q, cache)
+    record(_segment_motion, operators.shape, q, v, cache, operators)
+    entrances = None
+    samples = 1
+    if v.device.is_cuda and segments > 1:
+        entrances = wp.empty(
+            (batch, segments, columns), dtype=_Entrance, device=v.device
+        )
+        samples = model.masses.shape[1]
+    scratch = [
+        wp.empty((batch, segments * samples, columns), dtype=J.vec3, device=v.device)
         for _ in range(2)
     ]
-    record(_segment_motion, operators.shape, q, v, operators)
-    record(_project, (batch, columns), q, v, operators, *scratch, *outputs)
+    # Keep each kind of column together, especially motion and gravity.
+    if entrances is not None:
+        record(_prefix, (columns, batch), q, v, operators, entrances, *scratch)
+        record(
+            _quadrature,
+            (columns, batch, segments * samples),
+            operators,
+            entrances,
+            *scratch,
+        )
+    record(_project, (columns, batch), q, v, entrances, operators, *scratch, *outputs)

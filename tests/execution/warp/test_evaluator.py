@@ -962,9 +962,13 @@ def test_prepared_jvp_and_vjp(
             rng.normal(size=shape) * 0.2, dtype=wp.float64, device=native_warp_device
         )
 
-    jvp = dyn.prepare_jvp(directions=3)
-    forces = dyn.prepare_jvp(directions=3, include_inertia=False)
-    vjp = dyn.prepare_vjp(directions=3)
+    # Exercise shared rotation coefficients on planar rods and compare
+    # them with uncached individual calls below.
+    directions = 4 if model.is_planar else 3
+    rows = 2 * directions
+    jvp = dyn.prepare_jvp(directions=directions)
+    forces = dyn.prepare_jvp(directions=directions, include_inertia=False)
+    vjp = dyn.prepare_vjp(directions=directions)
     recordings = []
     build = type(vjp)._record_graph
 
@@ -981,7 +985,7 @@ def test_prepared_jvp_and_vjp(
         return build(self, include_inertia)
 
     monkeypatch.setattr(type(vjp), "_record_graph", track)
-    dq, dv = random(6, nq), random(6, n)
+    dq, dv = random(rows, nq), random(rows, n)
     address = None
     for _ in range(2):
         q, v = random(2, nq), random(2, n)
@@ -996,13 +1000,13 @@ def test_prepared_jvp_and_vjp(
                 getattr(subset, name).numpy(), getattr(dots, name).numpy(), atol=1e-12
             )
         seeds = {
-            "inertia": random(6, n, n),
-            "bias": random(6, n),
-            "gravity": random(6, n),
+            "inertia": random(rows, n, n),
+            "bias": random(rows, n),
+            "gravity": random(rows, n),
         }
         gq, gv = vjp(q, v, **seeds)
         product = sum(
-            (getattr(dots, name).numpy() * seed.numpy()).reshape(6, -1).sum(axis=1)
+            (getattr(dots, name).numpy() * seed.numpy()).reshape(rows, -1).sum(axis=1)
             for name, seed in seeds.items()
         )
         transpose = (gq.numpy() * dq.numpy()).sum(axis=1) + (
@@ -1038,11 +1042,13 @@ def test_prepared_jvp_and_vjp(
             atol=0,
             rtol=0,
         )
-        for i in range(3):
-            _, ref = dyn.jvp(q, v, dq[i::3].contiguous(), dv[i::3].contiguous())
+        for i in range(directions):
+            _, ref = dyn.jvp(
+                q, v, dq[i::directions].contiguous(), dv[i::directions].contiguous()
+            )
             for name in seeds:
                 assert_allclose(
-                    getattr(dots, name).numpy()[i::3],
+                    getattr(dots, name).numpy()[i::directions],
                     getattr(ref, name).numpy(),
                     atol=2e-11,
                 )

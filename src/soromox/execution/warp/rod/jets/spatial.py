@@ -987,7 +987,7 @@ def _prepare_forces(model: RodJetData, history: wp.array3d[SpatialVectorJet]):
     Returns:
         None. Stores the two wrenches for reuse by every projection row.
     """
-    environment, point, component = wp.tid()
+    component, environment, point = wp.tid()
     column = history.shape[2] - 3 + component
     history[environment, point, column] = _local_wrench(
         model, history, environment, point, column
@@ -1120,7 +1120,7 @@ def model_data(recorder, parameters):
     return m
 
 
-def schedule(record, model, q, v, outputs):
+def schedule(record, model, q, v, outputs, states):
     """Prepare the spatial dynamics kernels for a batch of directions.
 
     Args:
@@ -1129,6 +1129,7 @@ def schedule(record, model, q, v, outputs):
         q: Configuration Jets, one row per state and direction.
         v: Generalized velocity Jets in the same row order.
         outputs: Inertia, bias and gravity buffers followed by their derivatives.
+        states: Number of distinct state rows before broadcasting directions.
 
     Returns:
         None. Binds the workspaces to the prepared launches.
@@ -1147,7 +1148,7 @@ def schedule(record, model, q, v, outputs):
     )
     record(cell_transforms, (batch, cells), q, v, transforms)
     record(propagate, batch * (n + 2), q, v, transforms, history)
-    record(_prepare_forces, (batch, history.shape[1], 2), history)
+    record(_prepare_forces, (2, batch, history.shape[1]), history)
     record(
         project,
         (batch, n, n + 2 if outputs[0] is not None else 2),
