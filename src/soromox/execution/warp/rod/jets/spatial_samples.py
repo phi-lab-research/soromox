@@ -5,7 +5,7 @@ import warp as wp
 from ...common.magnus import magnus_weights
 from ..basis import _unscaled_column
 from . import spatial
-from .common import J, model_rows, seed_states
+from .common import J, model_at, model_rows, seed_states
 
 
 @wp.struct
@@ -311,7 +311,7 @@ def _sample_jvp(
         None. Writes each world transform and Jacobian and its variation.
     """
     environment, sample, coordinate = wp.tid()
-    model = models[wp.min(environment, models.shape[0] - 1)]
+    model = model_at(models, environment)
     sample_column_jvp(
         model,
         samples,

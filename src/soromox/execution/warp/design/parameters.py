@@ -26,7 +26,7 @@ from soromox.execution.warp.rod.jets import J
 from ._parameter_kernels import (
     _KERNELS,
     _DesignData,
-    _Direction,
+    _DesignJVPData,
     _geometry_jvp,
     _inertias_jvp,
     _passive_jvp,
@@ -586,12 +586,12 @@ class RodDesignParameters:
         _require_forward_mode()
         self.validate()
         if directions is None:
-            return _directions([(self, seeds)])[0]
+            return _prepare_design_jvps([(self, seeds)])[0]
         if seeds or not directions:
             raise ValueError(
                 "Supply either keyword seeds or a nonempty sequence of directions"
             )
-        return _directions([(self, seed) for seed in directions])
+        return _prepare_design_jvps([(self, seed) for seed in directions])
 
     def refresh(self) -> PreparedRodParameters:
         """Validate edits and update reusable physical operands outside a tape.
@@ -648,8 +648,8 @@ class RodDesignParameters:
         return data
 
 
-def _directions(requests):
-    """Prepare all physical directions in four launches, including unequal rods.
+def _prepare_design_jvps(requests):
+    """Prepare physical values and directional derivatives for a batch of rods.
 
     Args:
         requests: Pairs of validated designs and dictionaries of physical seeds.
@@ -660,7 +660,7 @@ def _directions(requests):
     if not requests:
         return []
     device = requests[0][0].device
-    frames, outputs = [], []
+    rows, outputs = [], []
     for design, seeds in requests:
         names = design.parameter_names if design.full else design.parameter_names[:6]
         if not isinstance(seeds, dict) or set(seeds).difference(names):
@@ -672,16 +672,16 @@ def _directions(requests):
                 k: wp.zeros_like(getattr(design, k), requires_grad=False)
                 for k in design.parameter_names
             }
-        data = _Direction()
-        frame, direction = _DesignData(), _DesignData()
+        data = _DesignJVPData()
+        primal, seed = _DesignData(), _DesignData()
         for name in _DesignData.vars:
             if hasattr(design, name):
                 x = getattr(design, name)
-                setattr(frame, name, x)
+                setattr(primal, name, x)
                 if name in design._zero_seeds:
                     x = seeds.get(name, design._zero_seeds[name])
-                setattr(direction, name, x)
-        data.frame, data.direction = frame, direction
+                setattr(seed, name, x)
+        data.primal, data.seed = primal, seed
         shapes = {
             "segment_lengths": design.length.shape,
             "z1": design.raw_z1.shape,
@@ -698,7 +698,7 @@ def _directions(requests):
         }
         for name, shape in shapes.items():
             setattr(data, name, wp.empty(shape, dtype=J.scalar, device=device))
-        frames.append(data)
+        rows.append(data)
         outputs.append(
             PreparedRodParameters(
                 data.segment_lengths,
@@ -712,22 +712,22 @@ def _directions(requests):
                 data.integration_weights,
                 data.elastic_diag,
                 data.viscous_diag,
-                frame.joint_stiffness,
-                frame.joint_damping,
+                primal.joint_stiffness,
+                primal.joint_damping,
             )
         )
-    descriptors = recorded_descriptors(frames, _Direction, device=device)
+    descriptors = recorded_descriptors(rows, _DesignJVPData, device=device)
     segments = max(d.segments for d, _ in requests)
     points = max(d.points for d, _ in requests)
     width = max(d.internal for d, _ in requests)
-    masses = tuple(max(x) for x in zip(*(f.masses.shape for f in frames), strict=True))
+    masses = tuple(max(x) for x in zip(*(f.masses.shape for f in rows), strict=True))
     for kernel, shape in (
         (_sections_jvp, (segments, points, 18)),
         (_geometry_jvp, (segments,)),
         (_inertias_jvp, masses),
         (_passive_jvp, (width, width)),
     ):
-        wp.launch(kernel, (len(frames), *shape), [descriptors], device=device)
+        wp.launch(kernel, (len(rows), *shape), [descriptors], device=device)
     return outputs
 
 
@@ -878,7 +878,7 @@ class RodDesignParametersBatch:
                 requests.extend((design, seed) for seed in seeds)
             else:
                 raise ValueError("Supply at least one direction per design")
-        bundles = _directions(requests)
+        bundles = _prepare_design_jvps(requests)
         return [None if index is None else bundles[index] for index in layout]
 
     def _compile_general(self):

@@ -22,6 +22,8 @@ from .common import (
     ProjectionOutputs,
     RotationJacobianCoefficients,
     action_entry,
+    as_jet,
+    model_at,
     rotation_coefficient_jets,
     rotation_slope_jets,
     write_projection,
@@ -87,32 +89,6 @@ def state_data(recorder):
     return rod
 
 
-@wp.func
-def _jet(value: wp.float64):
-    """Lift one constant operand into a Jet.
-
-    Args:
-        value: Fixed physical scalar.
-
-    Returns:
-        A Jet with a zero direction.
-    """
-    return J.constant(value)
-
-
-@wp.func
-def _jet(value: J.scalar):  # noqa: F811 - Warp overload
-    """Preserve an existing direction.
-
-    Args:
-        value: Physical scalar with a direction.
-
-    Returns:
-        The original Jet.
-    """
-    return value
-
-
 def model_data(recorder, parameters):
     """Bind the same segment geometry and masses used by the planar recorder.
 
@@ -173,9 +149,7 @@ def rotate(c: J.scalar, s: J.scalar, x: J.vec3):
 
 
 @wp.func
-def segment_step(
-    x: J.vec3, length: Any, coefficients: RotationJacobianCoefficients
-):
+def segment_step(x: J.vec3, length: Any, coefficients: RotationJacobianCoefficients):
     """Return the relative pose and body tangent for the integrated strain x.
 
     The SE(2) right Jacobian is I - cosc ad(x) + tanc ad(x)^2. Keep the
@@ -261,34 +235,6 @@ def rotation_coefficients(angle: wp.float64, cutoff: wp.float64, with_rates: boo
     return RotationJacobianCoefficients(values, slopes, second)
 
 
-@wp.func
-def model_at(models: _PlanarConstants, environment: int):
-    """Reuse one descriptor for all state derivatives.
-
-    Args:
-        models: Shared rod descriptor.
-        environment: Direction row.
-
-    Returns:
-        Shared rod descriptor.
-    """
-    return models
-
-
-@wp.func
-def model_at(models: wp.array[PlanarRodJetData], environment: int):  # noqa: F811 - Warp overload
-    """Read per-direction physical inputs.
-
-    Args:
-        models: Device descriptors.
-        environment: Direction row.
-
-    Returns:
-        Physical model for the selected direction.
-    """
-    return models[wp.min(environment, models.shape[0] - 1)]
-
-
 @wp.kernel
 def _cache_rotation_coefficients(
     models: Any,
@@ -308,7 +254,7 @@ def _cache_rotation_coefficients(
     state, i, p = wp.tid()
     row = state * (q.shape[0] // cache.shape[0])
     model = model_at(models, row)
-    length = _jet(model.points[i, p]).value
+    length = as_jet(model.points[i, p]).value
     z = length * (segment_strain(model, q, row, i)[0].value + model.reference[i][0])
     cache[state, i, p] = rotation_coefficients(
         z, length * wp.max(model.eps[0], model.eps[1]), True
@@ -338,7 +284,7 @@ def _segment_motion(
     environment, i, p = wp.tid()
     model = model_at(models, environment)
     length = model.points[i, p]
-    cutoff = _jet(length).value * wp.max(model.eps[0], model.eps[1])
+    cutoff = as_jet(length).value * wp.max(model.eps[0], model.eps[1])
     x = length * (
         segment_strain(model, q, environment, i) + J.constant_vec3(model.reference[i])
     )
@@ -556,7 +502,7 @@ def _outward_sweep(
         elif column < velocity_count:
             for k in range(3):
                 if model.indices[segment, k] == column:
-                    rate[k] = _jet(model.scales[segment, k])
+                    rate[k] = as_jet(model.scales[segment, k])
         if entrances:
             entrances[environment, segment, slot] = _SegmentEntranceMotion(
                 entrance, entrance_acceleration, rate
@@ -908,6 +854,12 @@ def _projection(record, model, q, v, operators, outputs, action, remaining=0):
     )
 
 
-for _stage in (_cache_rotation_coefficients, _segment_motion, _propagate_segment_entrances, _quadrature_forces, _project):
+for _stage in (
+    _cache_rotation_coefficients,
+    _segment_motion,
+    _propagate_segment_entrances,
+    _quadrature_forces,
+    _project,
+):
     wp.overload(_stage, {"models": _PlanarConstants})
     wp.overload(_stage, {"models": wp.array[PlanarRodJetData]})

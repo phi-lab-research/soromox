@@ -317,17 +317,19 @@ def test_design_validation(make_planar_pcs_model):
         op.launch(rows, rows, op.allocate_outputs(), parameters=[d.prepare()])
 
 
-def test_shared_design_directions(make_planar_pcs_model, native_warp_device):
+@pytest.mark.parametrize("family", ["planar_pcs", "pcs", "gvs"])
+def test_shared_design_directions(request, family, native_warp_device):
     """Check repeated physical operands and rebinding of a reusable plan.
 
     Args:
-        make_planar_pcs_model: Planar fixture.
+        request: Fixture lookup for the rod family.
+        family: Rod family to test.
         native_warp_device: CPU or CUDA device.
 
     Returns:
         None. Checks independent seeds for a shared physical design.
     """
-    model = make_planar_pcs_model("jax")
+    model = request.getfixturevalue(f"make_{family}_model")("jax")
     device = native_warp_device
     design = _design(model, device)
     owner = WarpEvaluator(model, batch_size=2, device=device)
@@ -348,5 +350,12 @@ def test_shared_design_directions(make_planar_pcs_model, native_warp_device):
         )
         assert_allclose(dots.inertia.numpy()[[0, 3]], terms.inertia.numpy(), atol=1e-10)
         assert_allclose(dots.inertia.numpy()[1:3], 0, atol=1e-10)
+        # A single seed broadcasts to every row, including the second world.
+        _, dots = push(q, q, dq, dq, parameters=seeds[0])
+        assert_allclose(
+            dots.inertia.numpy(),
+            np.repeat(terms.inertia.numpy(), 2, axis=0),
+            atol=1e-10,
+        )
     _, dots = push(q, q, dq, dq)
     assert_allclose(dots.inertia.numpy(), 0, atol=1e-10)

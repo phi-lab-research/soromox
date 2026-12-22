@@ -11,7 +11,7 @@ from ..common.buffers import _check_array, _require_forward_mode, array
 from ..common.recorded import recorded_descriptors
 from ..gvs.material import GVSMaterialData, constant_material_force, material_point
 from ..rod.jets import J, component, seeded, strain_pair
-from ..rod.jets.common import direction_rows, seed_states
+from ..rod.jets.common import direction_rows, model_at, seed_states
 from ..rod.strain import RodStrainData, sample_strain_data
 from .parameters import PreparedRodParameters
 
@@ -33,7 +33,7 @@ def _response(models: wp.array[GVSMaterialData]):
         None. Writes damping, elastic force and energy for each world.
     """
     e, i, j = wp.tid()
-    data = models[wp.min(e, models.shape[0] - 1)]
+    data = model_at(models, e)
     result = wp.vec3d()
     for s in range(data.points.shape[0]):
         for p in range(data.points.shape[1]):
@@ -89,7 +89,7 @@ def _response_jvp(
         None. Writes values and directions in state-major order.
     """
     e, i, j = wp.tid()
-    data = models[wp.min(e, models.shape[0] - 1)]
+    data = model_at(models, e)
     d = data.damping[i, j]
     f, u = J.scalar(), J.scalar()
     if j == 0:

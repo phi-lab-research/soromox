@@ -1,6 +1,6 @@
 """Shared geometry, state seeding and prepared dynamics calls for rod Jets."""
 
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import warp as wp
 
@@ -68,6 +68,60 @@ def rotation_slope_jets(delta: wp.float64, coefficients: RotationJacobianCoeffic
     return J.directional(slopes[0], second[0] * delta), J.directional(
         slopes[1], second[1] * delta
     )
+
+
+@wp.func
+def as_jet(value: wp.float64):
+    """Lift one constant operand into a Jet.
+
+    Args:
+        value: Fixed physical scalar.
+
+    Returns:
+        A Jet with a zero direction.
+    """
+    return J.constant(value)
+
+
+@wp.func
+def as_jet(value: J.scalar):  # noqa: F811 - Warp overload
+    """Preserve an existing direction.
+
+    Args:
+        value: Physical scalar with a direction.
+
+    Returns:
+        The original Jet.
+    """
+    return value
+
+
+@wp.func
+def model_at(models: wp.array[Any], row: int):
+    """Select the physical model for a state or direction row.
+
+    Args:
+        models: A table with one shared entry or one entry per row.
+        row: State index or flattened state and direction index.
+
+    Returns:
+        The shared descriptor or the descriptor at the requested row.
+    """
+    return models[0 if models.shape[0] == 1 else row]
+
+
+@wp.func
+def model_at(models: Any, row: int):  # noqa: F811 - Warp overload
+    """Use the shared model passed by value for state derivatives.
+
+    Args:
+        models: A single planar or spatial rod descriptor.
+        row: Unused because every row shares this descriptor.
+
+    Returns:
+        The original descriptor.
+    """
+    return models
 
 
 @wp.kernel

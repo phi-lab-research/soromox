@@ -23,6 +23,8 @@ from .common import (
     J,
     RotationJacobianCoefficients,
     action_entry,
+    as_jet,
+    model_at,
     rotation_coefficient_jets,
     rotation_slope_jets,
     seeded,
@@ -368,15 +370,15 @@ def _sample_strain(
             if i >= 0:
                 if node == 0:
                     for row in range(6):
-                        value = J.constant(model.joint_basis[segment * 6 + row, local])
+                        value = as_jet(model.joint_basis[segment * 6 + row, local])
                         x = accumulate(x, row, q[environment, i + offset] * value)
                         xd = accumulate(xd, row, v[environment, i + base] * value)
                 else:
                     row = model.link_basis_rows[segment, local]
                     if row >= 0:
-                        value = model.link_basis_z1_values[item, local]
+                        value = as_jet(model.link_basis_z1_values[item, local])
                         if node == 2:
-                            value = model.link_basis_z2_values[item, local]
+                            value = as_jet(model.link_basis_z2_values[item, local])
                         x = accumulate(x, row, q[environment, i + offset] * value)
                         xd = accumulate(xd, row, v[environment, i + base] * value)
     return x, xd, xdd
@@ -776,34 +778,6 @@ def transform_cell(
             )
 
 
-@wp.func
-def model_at(models: RodJetData, environment: int):
-    """Reuse one descriptor for all state derivatives.
-
-    Args:
-        models: Shared rod descriptor.
-        environment: Direction row.
-
-    Returns:
-        Shared rod descriptor.
-    """
-    return models
-
-
-@wp.func
-def model_at(models: wp.array[RodJetData], environment: int):  # noqa: F811 - Warp overload
-    """Read per-direction physical inputs.
-
-    Args:
-        models: Device descriptors.
-        environment: Direction row.
-
-    Returns:
-        Physical model for the selected direction.
-    """
-    return models[wp.min(environment, models.shape[0] - 1)]
-
-
 @wp.kernel
 def cell_transforms(
     models: Any,
@@ -1114,9 +1088,7 @@ def _acceleration_wrench(
 
 
 @wp.kernel
-def _prepare_forces(
-    models: Any, history: wp.array3d[SpatialVectorJet], columns: int
-):
+def _prepare_forces(models: Any, history: wp.array3d[SpatialVectorJet], columns: int):
     """Replace velocity and gravity at each mass point with their local wrenches.
 
     Transport has finished. Each thread reads only its own column and, for

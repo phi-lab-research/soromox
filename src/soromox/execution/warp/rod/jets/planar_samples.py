@@ -2,7 +2,7 @@
 
 import warp as wp
 
-from .common import J, model_rows, seed_states
+from .common import J, model_at, model_rows, seed_states
 from .planar import (
     PlanarRodJetData,
     model_data,
@@ -65,7 +65,7 @@ def _boundaries(
         None. Writes the poses and tangents shared by all material samples.
     """
     environment = wp.tid()
-    model = models[wp.min(environment, models.shape[0] - 1)]
+    model = model_at(models, environment)
     if model.floating:
         pose = J.make_vec3(q[environment, 0], q[environment, 1], q[environment, 2])
     else:
@@ -129,7 +129,7 @@ def _samples(
         None. Writes poses, Jacobians and both derivatives at the requested points.
     """
     environment, sample = wp.tid()
-    model = models[wp.min(environment, models.shape[0] - 1)]
+    model = model_at(models, environment)
     end = segments[sample]
     point, partial = _endpoint(
         model,
