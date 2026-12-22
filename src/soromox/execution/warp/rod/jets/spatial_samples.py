@@ -9,7 +9,7 @@ from .common import J, seeded
 
 
 @wp.struct
-class _DirectionalSamples:
+class _SpatialSamplingData:
     """Fixed material locations and sampling constants for a spatial rod.
 
     Attributes:
@@ -40,7 +40,7 @@ class _DirectionalSamples:
 @wp.func
 def _directional_strain_at(
     model: spatial.RodJetData,
-    samples: _DirectionalSamples,
+    samples: _SpatialSamplingData,
     q: wp.array2d[J.scalar],
     environment: int,
     segment: int,
@@ -102,7 +102,7 @@ def _directional_strain_at(
 @wp.func
 def _directional_sample_cell(
     model: spatial.RodJetData,
-    samples: _DirectionalSamples,
+    samples: _SpatialSamplingData,
     q: wp.array2d[J.scalar],
     environment: int,
     sample: int,
@@ -165,7 +165,7 @@ def _directional_sample_cell(
 @wp.func
 def sample_column_jvp(
     model: spatial.RodJetData,
-    samples: _DirectionalSamples,
+    samples: _SpatialSamplingData,
     q: wp.array2d[J.scalar],
     poses: wp.array4d[wp.float64],
     jacobians: wp.array4d[wp.float64],
@@ -233,7 +233,7 @@ def sample_column_jvp(
                 model, samples, q, environment, sample, coordinate
             )
         else:
-            x, _rate, _bias, left, right = spatial.increment(
+            x, _rate, _bias, left, right = spatial.strain_increment(
                 model, segment, cell, q, q, environment
             )
             mapping = model.link_local_to_global
@@ -289,7 +289,7 @@ def sample_column_jvp(
 @wp.kernel(enable_backward=False, module="unique", module_options={"max_unroll": 1})
 def _sample_jvp(
     model: spatial.RodJetData,
-    samples: _DirectionalSamples,
+    samples: _SpatialSamplingData,
     q: wp.array2d[J.scalar],
     poses: wp.array4d[wp.float64],
     jacobians: wp.array4d[wp.float64],
@@ -334,8 +334,8 @@ def directional_samples(sampler):
     Returns:
         Device views of the sample locations and basis coefficients.
     """
-    samples = _DirectionalSamples()
-    for name in _DirectionalSamples.vars:
+    samples = _SpatialSamplingData()
+    for name in _SpatialSamplingData.vars:
         setattr(
             samples,
             name,

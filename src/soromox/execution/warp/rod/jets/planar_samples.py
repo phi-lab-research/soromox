@@ -2,12 +2,15 @@
 
 import warp as wp
 
-from ...common.lie_algebra.jacobian_coefficients import (
-    planar_left_jacobian_coefficients,
-    planar_left_jacobian_derivatives,
-)
 from .common import J, seeded
-from .planar import PlanarRodJetData, model_data, rotate, segment_step, segment_strain
+from .planar import (
+    PlanarRodJetData,
+    model_data,
+    rotate,
+    rotation_coefficients,
+    segment_step,
+    segment_strain,
+)
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
@@ -38,9 +41,8 @@ def _endpoint(
         segment_strain(model, q, environment, segment)
         + J.constant_vec3(model.reference[segment])
     )
-    values = planar_left_jacobian_coefficients(x[0].value, length * model.eps[0])
-    slopes = planar_left_jacobian_derivatives(x[0].value, values)
-    delta, tangent, _tanc = segment_step(x, length, values, slopes)
+    coefficients = rotation_coefficients(x[0].value, length * model.eps[0], False)
+    delta, tangent, _tanc = segment_step(x, length, coefficients)
     return start + rotate(wp.cos(start[0]), wp.sin(start[0]), delta), tangent
 
 
