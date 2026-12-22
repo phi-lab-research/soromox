@@ -1025,30 +1025,26 @@ def _local_wrench(
     return force
 
 
-@wp.kernel
-def _apply_inertia_action(
-    model: RodJetData,
+@wp.func
+def _inertia_column(
     history: wp.array3d[SpatialVectorJet],
     action: InertiaAction,
+    row: int,
+    point: int,
     include_gravity: bool,
-    combine_forces: bool,
 ):
-    """Contract the body Jacobian with a generalized vector before projection.
-
-    The gravity projection negates its input. Projecting g - J a therefore
-    gives gravity plus M a, including the variation of both Jacobian factors.
+    """Contract a body Jacobian with a generalized vector at a mass point.
 
     Args:
-        model: Spatial rod data used for the mass point layout.
         history: Body columns by direction and mass point.
         action: Generalized vector and its optional directions.
-        include_gravity: Add gravity for forward and inverse dynamics.
-        combine_forces: Form the complete local wrench for the acceleration JVP.
+        row: State and direction row.
+        point: Mass point index.
+        include_gravity: Start from the local gravity column.
 
     Returns:
-        None. Stores the combined wrench in the bias column or updates the gravity column.
+        Gravity minus J a, or just minus J a for a pure inertia product.
     """
-    row, point = wp.tid()
     state = row // (history.shape[0] // action.vector.shape[0])
     n = action.vector.shape[1]
     value = SpatialVectorJet()
@@ -1058,16 +1054,55 @@ def _apply_inertia_action(
         value = add(
             value, scale(history[row, point, i], -action_entry(action, state, row, i))
         )
-    if combine_forces:
-        # Add J a - g to the convective acceleration before applying the
-        # sectional inertia. Only the total wrench needs projection.
-        bias = history[row, point, n + 2]
-        history[row, point, n + 2] = SpatialVectorJet(
-            bias.w - value.w, bias.u - value.u
-        )
-        history[row, point, n] = _local_wrench(model, history, row, point, n)
-    else:
-        history[row, point, n + 1] = value
+    return value
+
+
+@wp.kernel
+def _apply_inertia_action(
+    model: RodJetData,
+    history: wp.array3d[SpatialVectorJet],
+    action: InertiaAction,
+    include_gravity: bool,
+):
+    """Prepare the signed inertia column before local wrench evaluation.
+
+    Args:
+        model: Spatial rod data used for the mass point layout.
+        history: Body columns by direction and mass point.
+        action: Generalized vector and its optional directions.
+        include_gravity: Add gravity for inverse dynamics.
+
+    Returns:
+        None. Updates the gravity column for projection with a minus sign.
+    """
+    row, point = wp.tid()
+    history[row, point, action.vector.shape[1] + 1] = _inertia_column(
+        history, action, row, point, include_gravity
+    )
+
+
+@wp.kernel
+def _acceleration_wrench(
+    model: RodJetData,
+    history: wp.array3d[SpatialVectorJet],
+    action: InertiaAction,
+):
+    """Combine bias, gravity and solved acceleration before projection.
+
+    Args:
+        model: Spatial rod data and weighted sectional inertias.
+        history: Body columns by direction and mass point.
+        action: Solved acceleration held fixed during differentiation.
+
+    Returns:
+        None. Stores the total local wrench in the bias column.
+    """
+    row, point = wp.tid()
+    n = action.vector.shape[1]
+    value = _inertia_column(history, action, row, point, True)
+    bias = history[row, point, n + 2]
+    history[row, point, n + 2] = SpatialVectorJet(bias.w - value.w, bias.u - value.u)
+    history[row, point, n] = _local_wrench(model, history, row, point, n)
 
 
 @wp.kernel
@@ -1307,16 +1342,16 @@ def schedule(record, model, q, v, outputs, states, *, action, primal=None):
             terms.gravity,
         )
         record(solve)
-    if action is not None:
-        record(
-            _apply_inertia_action,
-            (batch, history.shape[1]),
-            history,
-            action,
-            not action_only,
-            primal is not None,
-        )
-    if primal is None:
+        record(_acceleration_wrench, (batch, history.shape[1]), history, action)
+    else:
+        if action is not None:
+            record(
+                _apply_inertia_action,
+                (batch, history.shape[1]),
+                history,
+                action,
+                not action_only,
+            )
         record(_prepare_forces, (forces, batch, history.shape[1]), history, forces)
     record(
         project,
