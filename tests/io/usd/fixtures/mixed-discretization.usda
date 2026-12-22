@@ -1,0 +1,43 @@
+#usda 1.0
+(
+    defaultPrim = "Arm"
+    metersPerUnit = 1
+    kilogramsPerUnit = 1
+    upAxis = "Z"
+    subLayers = [@joint-inertia.usda@]
+)
+over "Arm" {
+    custom rel soromox:spatialDiscretizations = [</Arm/DistalGVS>, </Arm/ProximalGVS>]
+    custom rel soromox:initialization = </Arm/ProximalState>
+    def Scope "ProximalState" {
+        custom uniform token soromox:kind = "initialState"
+        custom rel soromox:target = </Arm/Proximal>
+        custom rel soromox:spatialDiscretization = </Arm/ProximalGVS>
+        custom double[] soromox:q = [0, 0]
+    }
+    def Scope "ProximalGVS" {
+        custom uniform token soromox:kind = "spatialDiscretization"
+        custom rel soromox:link = </Arm/Proximal>
+        custom uniform token soromox:method = "GVS"
+        custom uniform int soromox:cells = 2
+        custom uniform int soromox:quadraturePoints = 5
+        custom uniform int soromox:quadratureIntervals = 3
+        custom rel soromox:basis = </Arm/ConstantBending>
+    }
+    def Scope "ConstantBending" {
+        custom uniform token soromox:kind = "legendreBasis"
+        custom uniform int soromox:order = 0
+        custom uniform token[] soromox:strainComponents = ["kappa_z"]
+    }
+    def Scope "DistalGVS" {
+        custom uniform token soromox:kind = "spatialDiscretization"
+        custom rel soromox:link = </Arm/Distal>
+        custom uniform token soromox:method = "GVS"
+        custom rel soromox:basis = </Arm/Bending>
+    }
+    def Scope "Bending" {
+        custom uniform token soromox:kind = "legendreBasis"
+        custom uniform token[] soromox:strainComponents = ["kappa_z"]
+        custom uniform int soromox:order = 1
+    }
+}

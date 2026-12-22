@@ -1,0 +1,66 @@
+#usda 1.0
+(
+    defaultPrim = "Arm"
+    metersPerUnit = 1
+    kilogramsPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "Arm"
+{
+    custom uniform string soromox:version = "0.1"
+    custom uniform token soromox:kind = "robot"
+    custom rel soromox:links = [</Arm/Proximal>, </Arm/Distal>]
+    custom rel soromox:joints = [</Arm/Mount>, </Arm/Elbow>]
+    custom rel soromox:inertias = [</Arm/Housing>, </Arm/Collar>]
+
+    def BasisCurves "Backbone" (
+        prepend apiSchemas = ["PhysicsDeformableBodyAPI", "PhysicsCurvesDeformableSimAPI"]
+    ) {
+        uniform token type = "linear"
+        uniform token wrap = "nonperiodic"
+        int[] curveVertexCounts = [3]
+        point3f[] points = [(0, 0, 0), (0.1, 0, 0), (0.2, 0, 0)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0)] (
+            interpolation = "vertex"
+        )
+        float[] physics:thicknesses = [0.02]
+        uniform token physics:thicknesses:elementType = "constant"
+        float physics:density = 1000
+    }
+    def Scope "Proximal" {
+        custom uniform token soromox:kind = "rodSegment"
+        custom rel soromox:curve = </Arm/Backbone>
+        custom uniform int2 soromox:range = (0, 1)
+    }
+    def Scope "Distal" {
+        custom uniform token soromox:kind = "rodSegment"
+        custom rel soromox:curve = </Arm/Backbone>
+        custom uniform int2 soromox:range = (1, 1)
+    }
+    def Scope "Mount" {
+        custom uniform token soromox:kind = "weld"
+        custom rel soromox:child = </Arm/Proximal>
+    }
+    def Scope "Elbow" {
+        custom uniform token soromox:kind = "revolute"
+        custom rel soromox:parent = </Arm/Proximal>
+        custom rel soromox:child = </Arm/Distal>
+        custom double3 soromox:axis = (0, 0, 1)
+    }
+    def Scope "Housing" {
+        custom uniform token soromox:kind = "rigidInertia"
+        custom rel soromox:joint = </Arm/Elbow>
+        custom uniform token soromox:side = "parent"
+        custom double soromox:mass = 0.12
+        custom double3 soromox:com = (-0.01, 0, 0)
+        custom matrix3d soromox:inertiaCom = ((3e-5, 0, 0), (0, 4e-5, 0), (0, 0, 4e-5))
+    }
+    def Scope "Collar" {
+        custom uniform token soromox:kind = "rigidInertia"
+        custom rel soromox:joint = </Arm/Elbow>
+        custom uniform token soromox:side = "child"
+        custom double soromox:mass = 0.08
+        custom double3 soromox:com = (0.02, 0, 0)
+        custom matrix3d soromox:inertiaCom = ((1e-5, 0, 0), (0, 2e-5, 0), (0, 0, 2e-5))
+    }
+}

@@ -95,3 +95,23 @@ The [strain formulation](../../theory/rod-strain.md) explains how degree
 zero relates to PCS and why a rigid rod can still be curved. See the
 [reference](../../api/model/spatial_discretization.md) for valid basis and integration
 parameters and [resolved layouts](../../api/model/layouts.md) for state slices.
+
+## Spatial discretization in the draft USD profile
+
+The SoRoMoX [USD draft](https://github.com/phi-lab-research/soromox/issues/325#issuecomment-7960661107)
+stores the choice for each rod link separately from its physical geometry.
+The mixed example in `tests/io/usd/fixtures/mixed-discretization.usda`
+uses the same two strain bases as the hinged rod above.
+
+| Where | USD property | Meaning |
+|---|---|---|
+| Robot | `soromox:spatialDiscretizations` | References the optional list of per-link choices. |
+| Choice | `soromox:kind = "spatialDiscretization"` | Identifies a record with a link, a basis and optional quadrature settings. |
+| Link initial state | `soromox:spatialDiscretization` | Identifies the single choice used to interpret this link's coordinates or rates. |
+
+The proximal and distal links both have two strain coefficients. The proximal
+values describe two cells, while the distal values describe a linear field
+over one cell. Follow the choice's `soromox:link` relationship to identify
+the link even when the robot lists the choices in reverse order.
+
+The examples use OpenUSD directly. The SoRoMoX reader and writer are planned.
