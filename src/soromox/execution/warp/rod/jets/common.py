@@ -471,6 +471,8 @@ class DynamicsJVP:
         self._action_inputs = []
         self._launches = []
         self._design_commands = None
+        self._physical_rows = None
+        self._conversion = None
 
         def record(kernel, dim=None, *args):
             """Retain fixed inputs and workspace storage with the launch.
@@ -553,6 +555,64 @@ class DynamicsJVP:
             block_dim=32 if device.is_cuda else None,
         )
 
+    def _bind_designs(self, parameters):
+        """Retain a single table of live Jet operands across evaluations.
+
+        Args:
+            parameters: One physical design or a batch in state and direction order.
+
+        Returns:
+            Commands reading updated operands. Ordinary arrays need fresh seeding.
+        """
+        from ...design import PreparedRodParameters
+
+        worlds = self.inputs[0][0][0]
+        rows = self.inputs[0][1].shape[0]
+        ordered = tuple(direction_rows(parameters, worlds, rows // worlds))
+        if self._physical_rows is None or not all(
+            a is b for a, b in zip(self._physical_rows, ordered, strict=True)
+        ):
+            builder = self._model_data
+            bindings = []
+            if hasattr(self.recorder, "jet_conversion"):
+                from functools import partial
+
+                builder = partial(builder, bindings=bindings)
+            model = model_rows(builder, self.recorder, ordered, worlds, rows)
+            conversion = self.recorder.jet_conversion(bindings) if bindings else None
+            if self._design_commands is None:
+                commands = [self._command(model, *launch) for launch in self._launches]
+                for stage, index in self._action_inputs:
+                    commands[stage].set_param_at_index(index, self._action)
+                self._design_commands = commands
+            else:
+                for cmd in self._design_commands:
+                    cmd.set_param_at_index(0, model)
+            self.bound = model
+            self._conversion = conversion
+            # Prepared bundles are frozen. FP64 fields are copied when seeded,
+            # whereas Jet views observe edits in the underlying buffers.
+            self._physical_rows = (
+                ordered
+                if all(
+                    isinstance(p, PreparedRodParameters)
+                    and all(
+                        getattr(p, field).dtype == J.scalar
+                        for field in (
+                            "segment_lengths",
+                            "weighted_masses",
+                            "link_basis_z1_values",
+                            "link_basis_z2_values",
+                        )
+                    )
+                    for p in ordered
+                )
+                else None
+            )
+        if self._conversion is not None:
+            self._conversion.launch()
+        return self._design_commands
+
     def __call__(self, q, v, dq, dv, *, parameters=None):
         """Evaluate directions ordered by state row and then direction index.
 
@@ -571,25 +631,7 @@ class DynamicsJVP:
         device = self.recorder.device
         commands = self.commands
         if parameters is not None:
-            model = model_rows(
-                self._model_data,
-                self.recorder,
-                parameters,
-                self.inputs[0][0][0],
-                self.inputs[0][1].shape[0],
-            )
-            if self._design_commands is None:
-                self._design_commands = [
-                    self._command(model, *launch) for launch in self._launches
-                ]
-                # The caller may have replaced the inertia vector since preparation.
-                for stage, index in self._action_inputs:
-                    self._design_commands[stage].set_param_at_index(index, self._action)
-            else:
-                for cmd in self._design_commands:
-                    cmd.set_param_at_index(0, model)
-            self.bound = model
-            commands = self._design_commands
+            commands = self._bind_designs(parameters)
         inputs = ((q, dq),) if self._action_only else ((q, dq), (v, dv))
         for (shape, jets, state, direction), (values, seeds) in zip(
             self.inputs, inputs, strict=True

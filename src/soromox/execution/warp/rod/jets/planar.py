@@ -89,12 +89,13 @@ def state_data(recorder):
     return rod
 
 
-def model_data(recorder, parameters):
+def model_data(recorder, parameters, *, bindings=None):
     """Bind the same segment geometry and masses used by the planar recorder.
 
     Args:
         recorder: Planar recorder that owns the constant arrays.
         parameters: Optional physical lengths and mass operands.
+        bindings: Optional list collecting deferred planar conversions.
 
     Returns:
         Planar rod data referencing the existing device arrays.
@@ -104,7 +105,7 @@ def model_data(recorder, parameters):
         if name not in ("scales", "points", "masses"):
             setattr(rod, name, getattr(recorder, name))
     rod.scales, rod.points, rod.masses = recorder.prepare_physical_operands(
-        parameters, jets=True
+        parameters, jets=True, bindings=bindings
     )
     return rod
 

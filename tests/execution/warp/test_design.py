@@ -422,3 +422,76 @@ def test_refresh_jvp(request, family, native_warp_device):
     first.density.fill_(-1.0)
     with pytest.raises(ValueError, match="density"):
         batch.refresh_jvp({})
+
+
+@pytest.mark.parametrize("family", ["planar_pcs", "pcs", "gvs"])
+def test_live_jet_bindings(request, family, native_warp_device):
+    """Check mutable seeds, changed geometry and replaced physical bundles.
+
+    Args:
+        request: Model fixture lookup.
+        family: Rod family under test.
+        native_warp_device: CPU or CUDA device.
+
+    Returns:
+        None. Compares reusable material derivatives with general profile Jets.
+    """
+    device = native_warp_device
+    model = request.getfixturevalue(f"make_{family}_model")("jax")
+    designs = [_design(model, device) for _ in range(2)]
+    batch = RodDesignParametersBatch(designs)
+    dyn = WarpEvaluator(model, batch_size=2, device=device).prepare_dynamics_terms()
+    push = dyn.prepare_jvp()
+    q = wp.full((2, model.num_internal_dofs), 0.11, dtype=wp.float64, device=device)
+    zero = wp.zeros_like(q)
+    rows = [
+        {
+            k: wp.ones_like(getattr(p, k), requires_grad=False)
+            for k in ("density", "young_modulus", "shear_modulus", "material_damping")
+        }
+        for p in designs
+    ]
+    for step in range(4):
+        if step == 1:
+            designs[0].length.fill_(0.16)
+            rows[1]["density"].fill_(13.0)
+        if step == 2:
+            rows[0] = {"length": wp.ones_like(designs[0].length, requires_grad=False)}
+        if step == 3:
+            rows[0] = {}
+        jets, _ = batch.refresh_jvp(dict(zip(designs, rows, strict=True)))
+        current = push(q, q, zero, zero, parameters=jets)
+        if step == 0:
+            bound = push.bound
+        assert push.bound is bound
+        # A zero profile direction forces the general section derivative.
+        ref = batch.prepare_jvp(
+            [
+                dict(
+                    row,
+                    cross_section_coefficients=wp.zeros_like(
+                        p.cross_section_coefficients, requires_grad=False
+                    ),
+                )
+                for row, p in zip(rows, designs, strict=True)
+            ]
+        )
+        fresh = dyn.prepare_jvp()(q, q, zero, zero, parameters=ref)
+        for x, y in zip(current, fresh, strict=True):
+            for key in ("inertia", "bias", "gravity"):
+                assert_allclose(
+                    getattr(x, key).numpy(),
+                    getattr(y, key).numpy(),
+                    rtol=1e-11,
+                    atol=1e-12,
+                )
+        for x, y in zip(jets, ref, strict=True):
+            for key in ("stiffness", "damping", "weighted_masses"):
+                assert_allclose(
+                    getattr(x, key).numpy().view(np.float64),
+                    getattr(y, key).numpy().view(np.float64),
+                    rtol=1e-11,
+                    atol=1e-12,
+                )
+    push(q, q, zero, zero, parameters=ref)
+    assert push.bound is not bound

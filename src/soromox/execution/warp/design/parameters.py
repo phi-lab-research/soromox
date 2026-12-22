@@ -29,6 +29,7 @@ from ._parameter_kernels import (
     _DesignJVPData,
     _geometry_jvp,
     _inertias_jvp,
+    _material_sections_jvp,
     _passive_jvp,
     _PrimalField,
     _publish_primal_fields,
@@ -396,6 +397,9 @@ class RodDesignParameters:
             array(x, integer=True) for x in (geometries, hollows, shears, torsions)
         ]
         self._profile_layout = starts, counts, geometries, hollows
+        self._effective_ellipse = any(
+            g == 2 and law for g, law in zip(geometries, shears, strict=True)
+        )
         # Joint contributions are independent of link geometry and material.
         jk, jd = (
             np.zeros((self.internal, self.internal)),
@@ -753,9 +757,9 @@ class _DesignJVPWorkspace:
         masses = tuple(
             map(max, zip(*(row.masses.shape for row in self.rows), strict=True))
         )
+        self._general_section = any(d._effective_ellipse for d in designs)
+        self._samples = (len(designs), segments, points)
         self.launches = (
-            (_sections_jvp, (segments, points, 18)),
-            (_geometry_jvp, (segments,)),
             (_inertias_jvp, masses),
             (_passive_jvp, (width, width)),
         )
@@ -794,6 +798,17 @@ class _DesignJVPWorkspace:
             self.descriptors = recorded_descriptors(
                 self.rows, _DesignJVPData, device=self.device
             )
+        rows = self.descriptors
+        if self._general_section or any(
+            "cross_section_coefficients" in seeds for seeds in directions
+        ):
+            wp.launch(_sections_jvp, (*self._samples, 18), [rows], device=self.device)
+        else:
+            wp.launch(_material_sections_jvp, self._samples, [rows], device=self.device)
+        vary_length = any("length" in seeds for seeds in directions)
+        wp.launch(
+            _geometry_jvp, self._samples[:2], [rows, vary_length], device=self.device
+        )
         for kernel, shape in self.launches:
             wp.launch(
                 kernel, (len(self.rows), *shape), [self.descriptors], device=self.device

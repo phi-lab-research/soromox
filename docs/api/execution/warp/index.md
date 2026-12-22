@@ -139,7 +139,9 @@ terms, dterms = push(q, v, dq_batch, dv_batch, parameters=directions)
 For repeated calls with one direction per design, use
 `jets, values = batch.refresh_jvp({first: {"density": drho}}, refresh_forward=True)`.
 This updates the Jet and ordinary buffers together. Shared designs use one
-direction across their worlds. Omitted designs have zero direction. Use
+direction across their worlds. Omitted designs have zero direction.
+Reuse the prepared dynamics call with these buffers. Omit unchanged
+fields from each direction to skip unnecessary geometry derivatives. Use
 `prepare_jvp` when earlier results must survive the next call.
 
 For repeated state gradients, use `dynamics.prepare_vjp(directions=2)`.

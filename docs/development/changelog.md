@@ -22,6 +22,9 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Performance
 
+- Prepared Warp dynamics reuse physical Jet bindings. Material directions
+  share section properties across inertia, stiffness and damping.
+
 ### Deprecated
 
 ### Breaking changes
