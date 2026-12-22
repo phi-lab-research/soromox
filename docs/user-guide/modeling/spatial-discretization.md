@@ -1,0 +1,95 @@
+# Spatial discretization
+
+Continue with the [hinged rod](links-and-joints.md#connect-two-rods-with-a-hinge)
+and [sensor](frames-and-inertias.md#mount-a-sensor-along-a-rod). Run those
+blocks first to define `upper`, `lower`, `material` and `loaded_arm`.
+All choices here use `soromox.model` and require only the core package.
+
+## Choose a strain basis per link
+
+Build several models from the same physical arm. A rigid approximation
+keeps the elbow motion and the sensor. For a flexible arm, give the upper
+link two independent constant bending increments and the lower link one
+linear bending field.
+
+```python
+rigid = loaded_arm.build(spatial_discretization=smx.GVS.rigid())
+assert rigid.nq == rigid.nv == 1
+
+bend = ("kappa_z",)
+model = loaded_arm.build(
+    spatial_discretization={
+        upper: smx.GVS.legendre(
+            order=0, cells=2, strain_components=bend,
+            quadrature=smx.GaussLegendre(points=5, intervals=3),
+        ),
+        lower: smx.GVS.legendre(order=1, strain_components=bend),
+    }
+)
+first, second = model.link_layouts
+assert model.nq == model.nv == 5
+assert first.q == slice(0, 2)
+assert model.joint_layouts[1].q == slice(2, 3)
+assert second.q == slice(3, 5)
+assert len(first.quadrature.fractions) == 30
+assert len(second.quadrature.fractions) == 5
+```
+
+The rod has four strain coefficients and one elbow angle. The two upper coefficients apply to successive halves of the link.
+The elbow angle comes next. At fraction `f` along the lower link, the
+curvature increment is `q[3] + q[4] * (2*f - 1)` in radians per meter.
+In general the coefficients run by cell, then strain component, then
+increasing polynomial degree. The state places each joint immediately
+before its child link. Both layout lists follow the same traversal order,
+with parents before children and siblings in declaration order. A free
+root uses seven positions and six velocities, so use each layout's `.v`
+slice for rates.
+
+A single GVS choice applies to every backbone. A mapping must cover
+exactly those links. For a mechanism with only prescribed body inertias,
+call `spec.build()`. To restrict a rod to local xy strain, set
+`strain_plane="xy"` on its `LinkSpec` and select a subset of
+`("kappa_z", "sigma_x", "sigma_y")` in that order. The world mount can
+still move in three dimensions.
+
+Run the [compliant arm example](links-and-joints.md#build-a-compliant-arm)
+to define `compliant_arm`. Its two revolute joints account for all coordinates.
+
+```python
+articulated = compliant_arm.build()
+assert articulated.nq == articulated.nv == 2
+```
+
+## Refine integration along a link
+
+`cells` changes the number of independent strain coefficients.
+`intervals` subdivides each cell for integration and `points` sets the
+number of Gauss nodes in each interval. Their product must be at least
+`order + 1`. Use more nodes as needed for accuracy. A `CrossSectionProfile`
+adds interval boundaries at interior knots, including on a rigid rod.
+
+```python
+profile = smx.CrossSectionProfile(
+    knots=(0.0, 0.4, 1.0),
+    cross_sections=tuple(
+        smx.CrossSection.circular(radius=r, wall_thickness=0.002)
+        for r in (0.010, 0.009, 0.006)
+    ),
+)
+tube = smx.LinkSpec(
+    "tube", length=0.2, density=1050.0, cross_section=profile, material=material
+)
+fixed = smx.ModelSpec(tube).build(spatial_discretization=smx.GVS.rigid())
+grid = fixed.link_layouts[0].quadrature
+assert grid.boundaries == (0.0, 0.4, 1.0)
+assert len(grid.weights) == 10
+```
+
+The grid stores normalized node positions and weights. Multiply both by
+the current link length to obtain abscissas and integration weights in
+meters. A length change can reuse this grid.
+
+The [strain formulation](../../theory/rod-strain.md) explains how degree
+zero relates to PCS and why a rigid rod can still be curved. See the
+[reference](../../api/model/discretization.md) for valid basis and integration
+parameters and [resolved layouts](../../api/model/layouts.md) for state slices.

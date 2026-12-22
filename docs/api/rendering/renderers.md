@@ -36,7 +36,7 @@ BaseSoftRobotRenderer (abstract base)
 ### Cross-Section Geometry
 
 Open3D and Viser evaluate `robot.cross_section_geometry(q, s)` along the
-backbone and support circular, elliptical, and rectangular sections with
+backbone and support circular, elliptical, and rectangular cross sections with
 constant or abscissa-varying dimensions. Rectangular height spans local material
 y and width spans z, matching GVS mechanics. The method returns
 `(geometry, outer_dimensions, inner_dimensions)` together. Inner dimensions

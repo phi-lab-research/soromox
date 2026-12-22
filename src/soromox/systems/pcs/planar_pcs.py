@@ -207,7 +207,7 @@ class PlanarPCS(SoftRobot):
         specs = tuple(links)
         for index, spec in enumerate(specs):
             if spec.hollow:
-                raise ValueError("Hollow LinkSpec sections require GVS.")
+                raise ValueError("Hollow LinkSpec cross sections require GVS.")
             if spec.material is None and spec.constitutive_law != RodConstitutiveLaw():
                 raise ValueError(
                     "Non-default rod constitutive laws currently require GVS."

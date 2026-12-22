@@ -193,8 +193,8 @@ def section_properties(
     Args:
         geometry: Cross-section family, supplied as a
             :class:`CrossSectionGeometry` value or its integer value.
-        dimensions: Geometry dimensions. Circular sections use ``[radius]``;
-            rectangular sections use ``[height, width]``; elliptical sections
+        dimensions: Geometry dimensions. Circular cross sections use ``[radius]``;
+            rectangular cross sections use ``[height, width]``; elliptical cross sections
             use ``[semi_major, semi_minor]``.
         inner_dimensions: Optional cavity dimensions in the same order. The
             caller validates that the cavity lies inside the outer boundary.
@@ -324,7 +324,7 @@ def evaluate_section_dimensions(
 
     Returns:
         Outer and optional inner dimension arrays, with dimensions on the last
-        axis. Solid sections return None for their inner dimensions.
+        axis. Solid cross sections return None for their inner dimensions.
     """
     values, start = [], 0
     for kind, count in zip(profile_types, parameter_counts, strict=True):
@@ -581,7 +581,7 @@ def hollow_ellipse_properties(outer: Array, inner: Array, nu: Array) -> Array:
 
     # Recompute the correction during reverse mode. Otherwise the mapped
     # branch reserves the harmonic solver's intermediates for every section,
-    # even when all sections use the spline.
+    # even when all cross sections use the spline.
     @jax.checkpoint
     def correct(args):
         """Apply the harmonic correction only where the spline loses support.

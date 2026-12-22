@@ -426,7 +426,7 @@ laws. It also expands Warp execution and shared rendering, and supports Python
   [Helicoidal](https://phi-lab-research.github.io/soromox/api/systems/gvs/helicoidal/) and
   [PR #229](https://github.com/phi-lab-research/soromox/pull/229).
 - Hollow circular and rectangular GVS links through `LinkSpec`'s optional
-  `wall_thickness`, with constant or linear profiles. Shared section geometry
+  `wall_thickness`, with constant or linear profiles. Shared cross section geometry
   drives inertia, stiffness, damping, and cavity surfaces in Open3D and Viser;
   discrete markers remain outer proxies. Hollow links require an explicit
   constitutive law supporting their geometry. See
@@ -748,7 +748,7 @@ changes are listed below; see the [full changes since v0.4.1](https://github.com
   `[q, qd]` states or configuration-only projection; see
   [PR #206](https://github.com/phi-lab-research/soromox/pull/206).
 - Fixed Viser discrete cross-section markers to match Open3D: circular,
-  rectangular, and elliptical sections now use spheres, boxes, and ellipsoids,
+  rectangular, and elliptical cross sections now use spheres, boxes, and ellipsoids,
   respectively; see [PR #200](https://github.com/phi-lab-research/soromox/pull/200).
 - Fixed Open3D and Viser lofting across link boundaries, which produced a short
   shape-morphing funnel when adjacent links used different cross-sections.

@@ -978,8 +978,8 @@ class SoftRobot(DynamicalSystem):
             Inner dimensions describe a centred cavity of the same family,
             with positive dimensions smaller than the outer boundary. Return
             ``None`` for an entirely solid model. Models mixing solid and hollow
-            sections return an array for every station, using all zeros for
-            solid sections. Array shapes and the return structure must stay
+            cross sections return an array for every station, using all zeros for
+            solid cross sections. Array shapes and the return structure must stay
             fixed across stations for JAX vectorization; pad dimensions when
             mixing geometry families.
         """

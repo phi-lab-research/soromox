@@ -30,7 +30,18 @@ def check_imports():
     assert RendererConfig().geometry.num_points > 0
     assert not smx.custom_jvp_enabled()
     root = model.LinkSpec("base", mass=1.0, inertia_com=model.diagonal_inertia(1, 1, 1))
-    assert model.ModelSpec(root).root_joint.kind == "fixed"
+    rod = model.LinkSpec(
+        "rod",
+        length=0.2,
+        density=1050.0,
+        cross_section=model.CrossSection.circular(radius=0.01),
+        material=model.IsotropicMaterial(2e6, 0.45),
+    )
+    spec = model.ModelSpec(root).attach(rod, parent=root.tip)
+    assert spec.root_joint.kind == "fixed"
+    built = spec.build(spatial_discretization=model.GVS.legendre(order=0))
+    assert built.nq == built.nv == 6
+    assert len(built.link_layouts[1].quadrature.weights) == 5
     forbidden = {
         "jax",
         "equinox",

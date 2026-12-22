@@ -8,11 +8,21 @@ In `soromox.model`, a `LinkSpec` describes a rod or a body, a `JointSpec`
 describes relative motion and a `ModelSpec` connects them. A frame locates
 a point and its axes, for example the mounting point of a sensor.
 
+## Choose the coordinates
+
+Call [ModelSpec.build](../api/model/specifications.md#soromox.model.ModelSpec.build)
+to obtain a `Model`. Its spatial discretization defines how each rod can
+change shape. The same physical arm can have one elbow angle in a rigid
+approximation and five coordinates when both links bend. See the
+[worked example](../user-guide/modeling/spatial-discretization.md).
+
 ## Run a simulation
 
 The [first simulation](../user-guide/quick-start.md) uses the existing
 `soromox.systems` interface. Its constructors take their own system
-parameters. A physical `ModelSpec` cannot yet be passed to these solvers.
+parameters. These solvers do not yet consume the new `Model` or `ModelSpec`.
+The system class `soromox.systems.GVS` runs simulations. The similarly named
+`soromox.model.GVS` describes a spatial discretization.
 
 | Quantity | Meaning in the simulation |
 |---|---|

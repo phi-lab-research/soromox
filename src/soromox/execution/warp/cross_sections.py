@@ -440,7 +440,7 @@ def _section_properties(geometry: int, outer: wp.vec2d, inner: wp.vec2d) -> wp.v
 
     Args:
         geometry: CrossSectionGeometry value: 0 for circular, 1 for rectangular,
-            or 2 for elliptical sections. The caller validates this value.
+            or 2 for elliptical cross sections. The caller validates this value.
         outer: Outer dimensions [m]: radius in the first slot for circles,
             height/width for rectangles, or elliptical semi-axes along y/z.
         inner: Centred cavity dimensions [m], in the same order as ``outer``.
@@ -648,7 +648,7 @@ def rod_section_values(
         saint_venant: Whether to use the Saint-Venant torsion model.
         hollow: Whether inner dimensions define a centered cavity.
         outer: Radius, height/width, or ellipse semi-axes [m].
-        inner: Cavity dimensions in the same layout [m]; ignored for solid sections.
+        inner: Cavity dimensions in the same layout [m]; ignored for solid cross sections.
         nu: Poisson ratio, used by circular and elliptical effective shear; must be in
             (-1, 0.5].
 
@@ -792,7 +792,7 @@ def _ellipse_group_size(count: int) -> int:
     """Group adjacent CPU samples for forward evaluation only.
 
     Args:
-        count: Number of input sections.
+        count: Number of input cross sections.
 
     Returns:
         CPU group size, or one for CUDA and reverse replay. Replay evaluates
@@ -806,7 +806,7 @@ def _replay_ellipse_group_size(count: int):
     """Replay each row using its own shape and material.
 
     Args:
-        count: Number of input sections.
+        count: Number of input cross sections.
 
     Returns:
         One row per thread so each section has independent adjoints.
@@ -852,7 +852,7 @@ def rod_section_kernel(
     Args:
         geometry: Circular, rectangular or elliptical section family.
         law: Independent transverse-shear and torsion choices.
-        hollow: Whether sections have a centred cavity.
+        hollow: Whether cross sections have a centred cavity.
 
     Returns:
         Specialized kernel ``evaluate(outer, inner, nu, inertia, young, shear,
@@ -911,7 +911,7 @@ def rod_section_kernel(
                 if sample % width != 0:
                     return
                 # A CPU group owns a disjoint range. Its first row supplies
-                # dimensionless shear and torsion for similar sections.
+                # dimensionless shear and torsion for similar cross sections.
                 a, b, v = outer[sample], inner[sample], nu[sample]
                 reference = hollow_ellipse_properties(a, b, v)
                 reusable = ellipse_surrogate.weight(a, b) == wp.float64(1.0)

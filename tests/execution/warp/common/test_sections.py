@@ -55,7 +55,7 @@ def device():
 
 
 def samples(geometry, hollow):
-    """Build tapered sections spanning auxetic materials and cavity limits.
+    """Build tapered cross sections spanning auxetic materials and cavity limits.
 
     Args:
         geometry: Cross-section family used to construct cavity dimensions.
@@ -445,7 +445,7 @@ def test_cavity_closure_and_thin_wall_limits(geometry, aspect):
 
     Args:
         geometry: Cross-section family under test.
-        aspect: Ratio of outer width to height for rectangular sections.
+        aspect: Ratio of outer width to height for rectangular cross sections.
 
     Returns:
         None. Numerical or compatibility assertions must pass.

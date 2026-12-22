@@ -169,15 +169,15 @@ class Link:
         Length of each division of the link (soft-link discretization) [m]. Scalar.
 
     r : Tuple[float, float]
-        Initial and final radius for circular sections [m].
+        Initial and final radius for circular cross sections [m].
     h : Tuple[float, float]
-        Initial and final height for rectangular sections [m].
+        Initial and final height for rectangular cross sections [m].
     w : Tuple[float, float]
-        Initial and final width for rectangular sections [m].
+        Initial and final width for rectangular cross sections [m].
     a : Tuple[float, float]
-        Initial and final semi-major axis for elliptical sections [m].
+        Initial and final semi-major axis for elliptical cross sections [m].
     b : Tuple[float, float]
-        Initial and final semi-minor axis for elliptical sections [m].
+        Initial and final semi-minor axis for elliptical cross sections [m].
 
     Notes
     -----

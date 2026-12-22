@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import Literal
 
+from .discretization import GVS
 from .frames import Frame, FrameBinding, Vector3, _as_vector
+from .model import Model
 from .specs import InertiaSpec, JointSpec, LinkSpec
 
 
@@ -263,3 +266,24 @@ class ModelSpec:
         """
         closure = Closure(name, first, second, kind)
         return replace(self, closures=(*self.closures, closure))
+
+    def build(
+        self, *, spatial_discretization: GVS | Mapping[LinkSpec, GVS] | None = None
+    ) -> Model:
+        """Resolve spatial coordinates and quadrature for this mechanism.
+
+        Args:
+            spatial_discretization: One GVS applied independently to every rod
+                or a mapping keyed by the exact rod objects. Omit for a tree
+                of prescribed bodies. Use GVS.rigid() to freeze rod geometry.
+
+        Returns:
+            A new model with joint coordinates before each link's strain
+            coordinates, independent of backend and world count.
+
+        Raises:
+            TypeError: If a discretization has the wrong type.
+            ValueError: If the mapping does not exactly cover the rods, a
+                basis violates a strain plane or the quadrature is insufficient.
+        """
+        return Model(self, spatial_discretization=spatial_discretization)

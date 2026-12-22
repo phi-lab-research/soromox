@@ -189,7 +189,7 @@ def weight(outer, inner):
 
 
 def _block_values(inputs):
-    """Reuse one cubic coefficient block when adjacent sections share its indices.
+    """Reuse one cubic coefficient block when adjacent cross sections share its indices.
 
     Each row retains its own coordinates and weights. A block crossing a knot
     can still use the same coefficients if all three starting indices agree.
@@ -261,7 +261,7 @@ def _independent_values(outer, inner, nu):
 
 @jax.custom_jvp
 def batch_values(outer, inner, nu):
-    """Reuse the normalized solution for geometrically similar sections.
+    """Reuse the normalized solution for geometrically similar cross sections.
 
     Args:
         outer: Outer axes for each section, shape (N, 2).
