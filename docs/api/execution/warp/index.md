@@ -103,8 +103,9 @@ model. This option requires `retain_kinematics=False`.
 
 For `E` states that share a model, prepare a callable with the number of
 directions per state. With four directions, each seed array has `4 * E` rows
-grouped by state. The forward calls reuse their outputs. Copy any values
-you need before calling them again.
+grouped by state. For repeated JVPs, update input arrays in place to reuse
+their bindings. Passing replacement arrays also works. The forward calls
+reuse their outputs, so copy any results you need before the next call.
 
 ```python
 push = dynamics.prepare_jvp(directions=4, include_inertia=False)

@@ -1294,7 +1294,7 @@ def schedule(record, model, q, v, outputs, states, *, action, primal=None):
             terms.gravity,
         )
         record(solve)
-    if action.vector is not None:
+    if action is not None:
         record(
             _apply_inertia_action,
             (batch, history.shape[1]),

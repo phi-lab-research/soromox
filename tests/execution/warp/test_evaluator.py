@@ -389,6 +389,94 @@ def test_acceleration_jvp(
         solve(*state, applied_force=applied_force, d_applied_force=applied_force)
 
 
+@pytest.mark.parametrize("factory", ["make_planar_pcs_model", "make_pcs_model"])
+def test_prepared_jvp_bindings(request, factory, native_warp_device, monkeypatch):
+    """Reuse launch arguments while reading the latest contents of each array.
+
+    Args:
+        request: Fixture resolver.
+        factory: Planar or spatial model factory.
+        native_warp_device: CPU or CUDA device.
+        monkeypatch: Track unexpected dispatch work on a repeated call.
+
+    Returns:
+        None. Checks binding reuse, optional inputs and replacement arrays.
+    """
+    model = request.getfixturevalue(factory)("jax")
+    device = native_warp_device
+    dyn = WarpEvaluator(model, device=device).prepare_dynamics_terms()
+    terms = dyn.prepare_jvp()
+    solve = dyn.prepare_acceleration_jvp()
+    inverse = dyn.prepare_inverse_dynamics_jvp()
+    action = dyn.prepare_inertia_action_jvp()
+    energy = dyn.prepare_kinetic_energy_jvp()
+    q = wp.zeros((1, model.num_coordinates), dtype=wp.float64, device=device)
+    v = wp.zeros((1, model.num_velocities), dtype=wp.float64, device=device)
+    dq, dv = wp.zeros_like(q), wp.zeros_like(v)
+    a, da = wp.zeros_like(v), wp.zeros_like(v)
+    passive, d_passive = wp.zeros_like(v), wp.zeros_like(v)
+    state = (q, v, dq, dv)
+
+    def evaluate():
+        """Run all prepared paths on the same buffers.
+
+        Returns:
+            Required effort and its direction.
+        """
+        terms(*state)
+        solve(*state, applied_force=passive, d_applied_force=d_passive)
+        action(q, a, dq, da)
+        energy(*state)
+        return inverse(
+            *state,
+            acceleration=a,
+            d_acceleration=da,
+            passive_force=passive,
+            d_passive_force=d_passive,
+        )
+
+    def unexpected(*args, **kwargs):
+        """Reject launch preparation, rebinding or copying on repeated calls.
+
+        Args:
+            *args: Positional Warp arguments.
+            **kwargs: Named Warp arguments.
+
+        Returns:
+            None. Fails the test if called.
+        """
+        pytest.fail("Repeated JVP prepared a launch, rebound inputs or copied data")
+
+    initial, _ = evaluate()
+    gravity = initial.numpy().copy()
+    passive.fill_(2.0)
+    d_passive.fill_(3.0)
+    with monkeypatch.context() as patch:
+        patch.setattr(wp.Launch, "set_param_at_index", unexpected)
+        patch.setattr(wp, "copy", unexpected)
+        patch.setattr(wp, "launch", unexpected)
+        value, dot = evaluate()
+    assert_allclose(value.numpy(), gravity + 2.0)
+    assert_allclose(dot.numpy(), 3.0)
+
+    # Replace just the vector and remove one optional input at a time.
+    x = wp.ones_like(a)
+    product, _ = action(q, x, dq)
+    expected = gravity + product.numpy()
+    value, dot = inverse(*state, acceleration=x, d_passive_force=d_passive)
+    assert_allclose(value.numpy(), expected, atol=1e-12)
+    assert_allclose(dot.numpy(), 3.0)
+    value, dot = inverse(*state, acceleration=x, passive_force=passive)
+    assert_allclose(value.numpy(), expected + 2.0)
+    assert_allclose(dot.numpy(), 0.0, atol=1e-12)
+    with pytest.raises(ValueError, match="FP64"):
+        inverse(
+            *state,
+            acceleration=x,
+            d_acceleration=wp.zeros(x.shape, device=device, dtype=wp.float32),
+        )
+
+
 def test_spatial_cell_columns(make_gvs_model, native_warp_device):
     """Check packed column calls against the complete cell map.
 

@@ -3,7 +3,7 @@
 import warp as wp
 
 from ...common.buffers import _check_array, _require_forward_mode
-from .common import InertiaAction
+from .common import InertiaAction, LaunchInput
 
 wp.set_module_options({"enable_backward": False})
 
@@ -20,16 +20,13 @@ class _VectorProjection:
             action_only: Skip bias and gravity when only M x is needed.
 
         Returns:
-            None. Retains the vector and direction buffers for all launches.
+            None. Records the projection and expected input shapes.
         """
-        device = dynamics.owner.device
-        self.action = InertiaAction()
-        self.action.vector = wp.empty(dynamics._v, dtype=wp.float64, device=device)
-        self.action.tangent = wp.empty(
-            (rows, dynamics._v[1]), dtype=wp.float64, device=device
-        )
+        self.device = dynamics.owner.device
+        self.vector_shape = dynamics._v
+        self.tangent_shape = (rows, dynamics._v[1])
         self.project = dynamics._prepare_jvp(
-            rows, False, action=self.action, action_only=action_only
+            rows, False, action=InertiaAction(), action_only=action_only
         )
 
     def bind(self, vector, tangent):
@@ -43,14 +40,10 @@ class _VectorProjection:
             None. Resets missing directions even after a seeded call.
         """
         _require_forward_mode()
-        device = self.action.vector.device
-        _check_array(vector, self.action.vector.shape, device)
-        if tangent is None:
-            self.action.tangent.zero_()
-        else:
-            _check_array(tangent, self.action.tangent.shape, device)
-            wp.copy(self.action.tangent, tangent)
-        wp.copy(self.action.vector, vector)
+        _check_array(vector, self.vector_shape, self.device)
+        if tangent is not None:
+            _check_array(tangent, self.tangent_shape, self.device)
+        self.project.bind_action(vector, tangent)
 
 
 class InertiaActionJVP(_VectorProjection):
@@ -139,8 +132,29 @@ class InverseDynamicsJVP(_VectorProjection):
             None. Allocates reusable effort and direction buffers.
         """
         super().__init__(dynamics, rows, action_only=False)
-        self._value = wp.empty_like(self.action.vector)
-        self._tangent = wp.empty_like(self.action.tangent)
+        self._value = wp.empty(self.vector_shape, dtype=wp.float64, device=self.device)
+        self._tangent = wp.empty(
+            self.tangent_shape, dtype=wp.float64, device=self.device
+        )
+        terms, dots = self.project.results
+        self._assemble = wp.launch(
+            _required_force,
+            self.tangent_shape,
+            [
+                terms.bias,
+                terms.gravity,
+                None,
+                dots.bias,
+                dots.gravity,
+                None,
+                self._value,
+                self._tangent,
+            ],
+            device=self.device,
+            record_cmd=True,
+        )
+        self._passive = LaunchInput(self._assemble, 2)
+        self._d_passive = LaunchInput(self._assemble, 5)
 
     def __call__(
         self,
@@ -178,22 +192,10 @@ class InverseDynamicsJVP(_VectorProjection):
         if d_passive_force is not None:
             _check_array(d_passive_force, self._tangent.shape, device)
         self.bind(acceleration, d_acceleration)
-        terms, dots = self.project(q, v, dq, dv, parameters=parameters)
-        wp.launch(
-            _required_force,
-            self._tangent.shape,
-            [
-                terms.bias,
-                terms.gravity,
-                passive_force,
-                dots.bias,
-                dots.gravity,
-                d_passive_force,
-                self._value,
-                self._tangent,
-            ],
-            device=device,
-        )
+        self._passive.bind(passive_force)
+        self._d_passive.bind(d_passive_force)
+        self.project(q, v, dq, dv, parameters=parameters)
+        self._assemble.launch()
         return self._value, self._tangent
 
 
@@ -250,6 +252,15 @@ class KineticEnergyJVP:
         device = dynamics.owner.device
         self._value = wp.empty(dynamics._v[0], dtype=wp.float64, device=device)
         self._tangent = wp.empty(rows, dtype=wp.float64, device=device)
+        self._energy = wp.launch(
+            _kinetic_energy,
+            rows,
+            [None, None, *self._momentum.project.results, self._value, self._tangent],
+            device=device,
+            record_cmd=True,
+        )
+        self._velocity = LaunchInput(self._energy, 0)
+        self._d_velocity = LaunchInput(self._energy, 1)
 
     def __call__(self, q, v, dq, dv, *, parameters=None):
         """Evaluate kinetic energy and its variation in each direction.
@@ -264,19 +275,9 @@ class KineticEnergyJVP:
         Returns:
             Reusable energy (E,) and derivative (E * D,) arrays.
         """
-        _check_array(dv, self._momentum.action.tangent.shape, self._value.device)
-        momentum, d_momentum = self._momentum(q, v, dq, dv, parameters=parameters)
-        wp.launch(
-            _kinetic_energy,
-            self._tangent.size,
-            [
-                v,
-                dv,
-                momentum,
-                d_momentum,
-                self._value,
-                self._tangent,
-            ],
-            device=self._value.device,
-        )
+        _check_array(dv, self._momentum.tangent_shape, self._value.device)
+        self._momentum(q, v, dq, dv, parameters=parameters)
+        self._velocity.bind(v)
+        self._d_velocity.bind(dv)
+        self._energy.launch()
         return self._value, self._tangent

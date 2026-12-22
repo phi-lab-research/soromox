@@ -4,7 +4,7 @@ import warp as wp
 
 from ...common.buffers import _check_array, _require_forward_mode
 from ...common.linear_solve import cholesky_solve_at
-from .common import InertiaAction
+from .common import InertiaAction, LaunchInput
 
 wp.set_module_options({"enable_backward": False})
 
@@ -217,6 +217,9 @@ class AccelerationJVP:
             record_cmd=True,
         )
 
+        self._force = LaunchInput(self._primal, 0)
+        self._d_force = LaunchInput(self._push, 0)
+
     def __call__(self, q, v, dq, dv, *, applied_force, d_applied_force):
         """Evaluate acceleration and its directions outside a Warp tape.
 
@@ -237,8 +240,8 @@ class AccelerationJVP:
         device = self._value.device
         _check_array(applied_force, self._value.shape, device)
         _check_array(d_applied_force, self._tangent.shape, device)
-        self._primal.set_param_at_index(0, applied_force)
+        self._force.bind(applied_force)
         self._residual(q, v, dq, dv)
-        self._push.set_param_at_index(0, d_applied_force)
+        self._d_force.bind(d_applied_force)
         self._push.launch()
         return self._value, self._tangent

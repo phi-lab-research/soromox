@@ -227,6 +227,39 @@ class ProjectionOutputs(NamedTuple):
         return 1 if self.bias is None else 2
 
 
+class LaunchInput:
+    """Keep the last object bound to one argument of a prepared Warp launch."""
+
+    __slots__ = ("command", "index", "value")
+
+    def __init__(self, command, index):
+        """Track a parameter initially recorded as None.
+
+        Args:
+            command: Prepared Warp launch.
+            index: Argument position in the kernel signature.
+
+        Returns:
+            None. Stores the parameter location.
+        """
+        self.command = command
+        self.index = index
+        self.value = None
+
+    def bind(self, value):
+        """Update a binding when the caller replaces or removes a buffer.
+
+        Args:
+            value: Validated array or None for an omitted argument.
+
+        Returns:
+            None. In-place updates are visible through the existing binding.
+        """
+        if value is not self.value:
+            self.command.set_param_at_index(self.index, value)
+            self.value = value
+
+
 class DynamicsJVP:
     """Reusable state and dynamics buffers for one homogeneous rod batch.
 
@@ -235,7 +268,17 @@ class DynamicsJVP:
     """
 
     def __init__(
-        self, recorder, q_shape, v_shape, results, *, action_only, model_data, schedule
+        self,
+        recorder,
+        q_shape,
+        v_shape,
+        results,
+        *,
+        action_only,
+        model_data,
+        schedule,
+        action,
+        primal,
     ):
         """Prepare one dynamics call for a fixed number of directions.
 
@@ -247,6 +290,8 @@ class DynamicsJVP:
             action_only: Project just M x into two vector buffers.
             model_data: Bind the rod constants and optional physical parameters.
             schedule: Prepare the kernels for the selected rod geometry.
+            action: Inertia product inputs, or None for ordinary terms.
+            primal: Optional primal outputs and acceleration solve.
 
         Returns:
             None. Retains the launch commands and their workspaces.
@@ -282,7 +327,7 @@ class DynamicsJVP:
                 device=device,
                 record_cmd=True,
             )
-            self.inputs.append((shape, jets, cmd))
+            self.inputs.append((shape, jets, LaunchInput(cmd, 0), LaunchInput(cmd, 1)))
         qs = self.inputs[0][1]
         # M depends on configuration alone. Give the shared motion maps
         # zero rates without launching a velocity seed kernel on each call.
@@ -294,6 +339,8 @@ class DynamicsJVP:
 
         self.commands = []
         self._model_commands = []
+        self._action = action
+        self._action_inputs = []
 
         def record(kernel, dim=None, *args):
             """Retain fixed inputs and workspace storage with the launch.
@@ -322,8 +369,44 @@ class DynamicsJVP:
 
             self._model_commands.append(self.commands[-1])
 
-        schedule(record, self.model, qs, vs, outputs, q_shape[0])
+            if action is not None:
+                # The planar and spatial kernels consume the vector at different
+                # positions. Argument zero is always the model.
+                for index, arg in enumerate(args, start=1):
+                    if arg is action:
+                        self._action_inputs.append((self.commands[-1], index))
+
+        schedule(
+            record,
+            self.model,
+            qs,
+            vs,
+            outputs,
+            q_shape[0],
+            action=action,
+            primal=primal,
+        )
         self.bound = self.model
+
+    def bind_action(self, vector, tangent):
+        """Bind the same vector directly to every projection that consumes it.
+
+        Args:
+            vector: Validated generalized vector per state.
+            tangent: Validated directions or None to hold the vector fixed.
+
+        Returns:
+            None. Retains the inputs until they are replaced.
+        """
+        if vector is self._action.vector and tangent is self._action.tangent:
+            return
+        action = InertiaAction()
+        action.vector = vector
+        if tangent is not None:
+            action.tangent = tangent
+        for command, index in self._action_inputs:
+            command.set_param_at_index(index, action)
+        self._action = action
 
     def __call__(self, q, v, dq, dv, *, parameters=None):
         """Evaluate directions ordered by state row and then direction index.
@@ -351,14 +434,14 @@ class DynamicsJVP:
                 cmd.set_param_at_index(0, model)
             self.bound = model
         inputs = ((q, dq),) if self._action_only else ((q, dq), (v, dv))
-        for (shape, jets, cmd), (values, seeds) in zip(
+        for (shape, jets, state, direction), (values, seeds) in zip(
             self.inputs, inputs, strict=True
         ):
             _check_array(values, shape, device)
             _check_array(seeds, jets.shape, device)
-            cmd.set_param_at_index(0, values)
-            cmd.set_param_at_index(1, seeds)
-            cmd.launch()
+            state.bind(values)
+            direction.bind(seeds)
+            state.command.launch()
         for cmd in self.commands:
             cmd.launch()
         return self.results

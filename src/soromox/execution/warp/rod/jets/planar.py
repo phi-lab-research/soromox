@@ -696,7 +696,15 @@ def schedule(record, model, q, v, outputs, states, *, action, primal=None):
         values = ProjectionOutputs(terms.inertia, terms.bias, terms.gravity)
         _projection(record, model, q, v, operators, values, InertiaAction())
         record(solve)
-    _projection(record, model, q, v, operators, outputs, action)
+    _projection(
+        record,
+        model,
+        q,
+        v,
+        operators,
+        outputs,
+        action if action is not None else InertiaAction(),
+    )
 
 
 def _projection(record, model, q, v, operators, outputs, action):

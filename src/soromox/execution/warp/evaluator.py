@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from functools import cached_property, partial
+from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -36,7 +36,6 @@ from .rod.jets import (
 from .rod.jets import planar as planar_jets
 from .rod.jets import spatial as spatial_jets
 from .rod.jets.acceleration import AccelerationJVP
-from .rod.jets.common import InertiaAction
 from .rod.jets.inertia import InertiaActionJVP, InverseDynamicsJVP, KineticEnergyJVP
 
 if TYPE_CHECKING:
@@ -523,11 +522,9 @@ class DynamicsEvaluator:
             results,
             action_only=action_only,
             model_data=kernels.model_data,
-            schedule=partial(
-                kernels.schedule,
-                action=action if action is not None else InertiaAction(),
-                primal=primal,
-            ),
+            schedule=kernels.schedule,
+            action=action,
+            primal=primal,
         )
 
     def prepare_vjp(self, *, directions: int = 1) -> DynamicsVJP:
