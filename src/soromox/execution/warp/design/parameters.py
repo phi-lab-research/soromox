@@ -209,6 +209,7 @@ class RodDesignParameters:
         young_modulus: FP64 Young's moduli (S,) [Pa].
         shear_modulus: FP64 shear moduli (S,) [Pa].
         material_damping: FP64 Kelvin–Voigt viscosities (S,) [Pa s].
+        has_full_inertia: Whether to store full inertia matrices and include tip entries.
         sectional_inertia: FP64 explicit sectional inertias (S, Q, D, D),
             differentiable in full layouts where the authored mask selects them.
         tip_inertia: FP64 attached tip inertias (S, D, D), differentiable in
@@ -258,7 +259,7 @@ class RodDesignParameters:
         self.cells = self.points + 1
         self.internal = int(model.num_internal_dofs)
         self.scale_rotations = bool(model.scale_rotational_basis_by_length)
-        self.full = model.weighted_inertias.shape[-1] in (9, 36)
+        self.has_full_inertia = model.weighted_inertias.shape[-1] in (9, 36)
 
         def array(value, *, grad=False, integer=False):
             """Stage physical values or upload fixed model metadata.
@@ -424,14 +425,17 @@ class RodDesignParameters:
         else:
             custom = np.zeros(shape)
         tip = packed.link.tip_inertia
-        self.sectional_inertia = array(custom, grad=self.full)
+        self.sectional_inertia = array(custom, grad=self.has_full_inertia)
         self.inertia_mask = array(mask, integer=True)
         self.tip_inertia = array(
-            np.zeros((self.segments, dim, dim)) if tip is None else tip, grad=self.full
+            np.zeros((self.segments, dim, dim)) if tip is None else tip,
+            grad=self.has_full_inertia,
         )
         # One owner per physical object lets Tape.reset clear all native leaf
         # adjoints together while each named leaf keeps its own disjoint values.
-        names = self.parameter_names if self.full else self.parameter_names[:6]
+        names = (
+            self.parameter_names if self.has_full_inertia else self.parameter_names[:6]
+        )
         shapes = [getattr(self, name).shape for name in names]
         packed = np.concatenate([getattr(self, name).reshape(-1) for name in names])
         self._leaf_storage = wp.array(
@@ -468,8 +472,8 @@ class RodDesignParameters:
             "physical": self.normalized_points.shape,
             "integration_weights": self.normalized_points.shape,
             "masses": (
-                self.segments * (self.points + int(self.full)),
-                dim**2 if self.full else dim,
+                self.segments * (self.points + int(self.has_full_inertia)),
+                dim**2 if self.has_full_inertia else dim,
             ),
             "stiffness": (self.internal, self.internal),
             "damping_matrix": (self.internal, self.internal),
@@ -545,7 +549,7 @@ class RodDesignParameters:
                 return None
         return (
             (self._leaf_storage,)
-            if self.full
+            if self.has_full_inertia
             else (self._leaf_storage, self.sectional_inertia, self.tip_inertia)
         )
 
@@ -619,7 +623,7 @@ class RodDesignParameters:
             self._batch = RodDesignParametersBatch([self])
         return self._batch.prepare()[0]
 
-    def _frame(self, arena, leaves):
+    def _design_data(self, arena, leaves):
         """Build prototype physical bindings and derived workspace views.
 
         Args:
@@ -662,7 +666,11 @@ def _prepare_design_jvps(requests):
     device = requests[0][0].device
     rows, outputs = [], []
     for design, seeds in requests:
-        names = design.parameter_names if design.full else design.parameter_names[:6]
+        names = (
+            design.parameter_names
+            if design.has_full_inertia
+            else design.parameter_names[:6]
+        )
         if not isinstance(seeds, dict) or set(seeds).difference(names):
             raise ValueError("Unknown or inactive physical parameter direction")
         for key, value in seeds.items():
@@ -746,11 +754,11 @@ _PREPARED_FIELDS = (
 )
 
 
-def _prepared_layout(frames, inputs, arena):
+def _prepared_layout(designs, inputs, arena):
     """Compile physical descriptors and direct named output bindings together.
 
     Args:
-        frames: Prototype physical descriptors, one per unique parameter object.
+        designs: Prototype physical descriptors, one per unique parameter object.
         inputs: Placeholder leaves or packed owners referenced by the descriptors.
         arena: Prototype workspace owning all derived physical operands.
 
@@ -761,7 +769,7 @@ def _prepared_layout(frames, inputs, arena):
     Raises:
         ValueError: If a derived operand does not belong to the preparation workspace.
     """
-    layout = RecordedLayout(frames, inputs, arena, _PREPARED_FIELDS[1:])
+    layout = RecordedLayout(designs, inputs, arena, _PREPARED_FIELDS[1:])
     names = tuple(
         field.name for field in fields(PreparedRodParameters)[1 : len(_PREPARED_FIELDS)]
     )
@@ -892,7 +900,7 @@ class RodDesignParametersBatch:
             ValueError: If an input changes its authored shape, precision or device.
         """
         arena = self.schedule.arena()
-        frames, inputs = [], []
+        designs, inputs = [], []
         for p in self.unique:
             leaves = {
                 name: recorded_placeholder(getattr(p, name))
@@ -906,9 +914,9 @@ class RodDesignParametersBatch:
                 ):
                     raise ValueError(f"{name} must preserve its FP64 shape and device")
             inputs.extend(leaves.values())
-            frames.append(p._frame(arena, leaves))
+            designs.append(p._design_data(arena, leaves))
         inputs.extend(self._constant_bases)
-        return _prepared_layout(frames, inputs, arena)
+        return _prepared_layout(designs, inputs, arena)
 
     def _compile_packed(self):
         """Compile physical leaf views relative to one input owner per object.
@@ -919,7 +927,7 @@ class RodDesignParametersBatch:
             Inactive explicit inertia arrays remain separate checked inputs.
         """
         arena = self.schedule.arena()
-        frames, inputs = [], []
+        designs, inputs = [], []
         for p in self.unique:
             owner = recorded_placeholder(p._leaf_storage)
             inputs.append(owner)
@@ -931,9 +939,9 @@ class RodDesignParametersBatch:
             for name in p.parameter_names[len(p._packed_leaves) :]:
                 leaves[name] = recorded_placeholder(getattr(p, name))
                 inputs.append(leaves[name])
-            frames.append(p._frame(arena, leaves))
+            designs.append(p._design_data(arena, leaves))
         inputs.extend(self._constant_bases)
-        return _prepared_layout(frames, inputs, arena)
+        return _prepared_layout(designs, inputs, arena)
 
     def validate(self):
         """Validate unique physical objects in one launch and one status readback.
@@ -982,22 +990,22 @@ class RodDesignParametersBatch:
         Returns:
             None. Initializes persistent primal-only workspace and descriptors once.
         """
-        if hasattr(self, "_forward_frames"):
+        if hasattr(self, "_forward_designs"):
             return
         self._forward_arena = RecordedArena(
             self.schedule.size, device=self.device, requires_grad=False
         )
-        self._forward_frames = []
+        self._forward_designs = []
         for p in self.unique:
             leaves = {name: getattr(p, name) for name in p.parameter_names}
             leaves["length"] = wp.empty_like(p.length, requires_grad=False)
-            self._forward_frames.append(p._frame(self._forward_arena, leaves))
+            self._forward_designs.append(p._design_data(self._forward_arena, leaves))
         self._forward_descriptors = wp.array(
-            self._forward_frames, dtype=_DesignData, device=self.device
+            self._forward_designs, dtype=_DesignData, device=self.device
         )
         rows = [
-            tuple(getattr(frame, name) for name in _PREPARED_FIELDS)
-            for frame in self._forward_frames
+            tuple(getattr(design, name) for name in _PREPARED_FIELDS)
+            for design in self._forward_designs
         ]
         self._forward_bundles = self._bundles(rows)
 

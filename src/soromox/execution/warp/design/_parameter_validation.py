@@ -124,7 +124,7 @@ class RodParameterValidation:
         """
         self.parameters = tuple(parameters)
         self.device = self.parameters[0].device
-        self.frames = []
+        self.designs = []
         self.bindings = ParameterBindings(
             self.parameters,
             self.parameters[0].parameter_names,
@@ -133,7 +133,7 @@ class RodParameterValidation:
         )
         work = []
         for i, p in enumerate(self.parameters):
-            frame = _DesignData()
+            design = _DesignData()
             for name in (
                 *p.parameter_names,
                 "profile_starts",
@@ -144,12 +144,12 @@ class RodParameterValidation:
                 "torsion_law",
                 "normalized_points",
             ):
-                setattr(frame, name, getattr(p, name))
-            self.frames.append(frame)
+                setattr(design, name, getattr(p, name))
+            self.designs.append(design)
             work.extend((i, s) for s in range(p.segments))
         self.work = wp.array(work, dtype=wp.vec2i, device=self.device)
         self.status = wp.empty(len(work), dtype=wp.int32, device=self.device)
-        self.descriptors = wp.array(self.frames, dtype=_DesignData, device=self.device)
+        self.descriptors = wp.array(self.designs, dtype=_DesignData, device=self.device)
 
     def validate(self):
         """Check contracts and all current physical values with one status readback.
@@ -160,7 +160,7 @@ class RodParameterValidation:
         Raises:
             ValueError: If a leaf changes its contract or violates a physical domain.
         """
-        self.bindings.update(self.frames, self.descriptors)
+        self.bindings.update(self.designs, self.descriptors)
         wp.launch(
             _validate,
             self.work.size,

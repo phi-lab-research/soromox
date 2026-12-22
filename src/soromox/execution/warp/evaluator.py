@@ -45,8 +45,10 @@ if TYPE_CHECKING:
 
     _Model = GVSOperandSource | PCSOperandSource
     _Rows = wp.array | Sequence[wp.array]
-    _Physical = PreparedRodParameters | Sequence[PreparedRodParameters | None] | None
-    _Directions = _Physical | Sequence[_Physical]
+    _DesignParameters = (
+        PreparedRodParameters | Sequence[PreparedRodParameters | None] | None
+    )
+    _DesignDirections = _DesignParameters | Sequence[_DesignParameters]
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +146,7 @@ class _KinematicsHistory(NamedTuple):
         return history
 
 
-def _worlds(parameters, count):
+def _resolve_world_parameters(parameters, count):
     """Normalize shared and independently prepared physical values.
 
     Args:
@@ -236,7 +238,7 @@ class WarpEvaluator:
         self.batch_size = batch_size
         self._rods = None
         self._packed = False
-        self._split = False
+        self._requires_separate_evaluation = False
 
     @classmethod
     def from_models(
@@ -262,11 +264,11 @@ class WarpEvaluator:
             if id(model) not in rods:
                 rods[id(model)] = cls(model, device=group.device)
         group._rods = tuple(rods[id(model)] for model in models)
-        group._split = any(
+        group._requires_separate_evaluation = any(
             r.model.is_planar or r._is_gvs != group._is_gvs for r in group._rods
         )
         group.batch_size = len(models)
-        group._packed = group._is_gvs and not group._split
+        group._packed = group._is_gvs and not group._requires_separate_evaluation
         return group
 
     @property
@@ -370,7 +372,7 @@ def _bind_group(owner, group, rows, operation=None):
     return group
 
 
-class _GroupJVP:
+class _HeterogeneousDynamicsJVP:
     """Reusable dynamics plans for a group of unequal rod models."""
 
     def __init__(self, plans):
@@ -503,7 +505,7 @@ class DynamicsEvaluator:
 
     def prepare_jvp(
         self, *, directions: int = 1, include_inertia: bool = True
-    ) -> DynamicsJVP | _GroupJVP:
+    ) -> DynamicsJVP | _HeterogeneousDynamicsJVP:
         """Prepare reusable dynamics and tangent storage for PlanarPCS, PCS or GVS.
 
         Args:
@@ -519,7 +521,7 @@ class DynamicsEvaluator:
                 overlapping calls.
         """
         if self.owner._rods:
-            return _GroupJVP(
+            return _HeterogeneousDynamicsJVP(
                 [
                     child.prepare_jvp(
                         directions=directions, include_inertia=include_inertia
@@ -674,7 +676,7 @@ class DynamicsEvaluator:
         dv: _Rows,
         *,
         include_inertia: bool = True,
-        parameters: _Directions = None,
+        parameters: _DesignDirections = None,
     ) -> (
         tuple[DynamicsTerms, DynamicsTerms]
         | tuple[list[DynamicsTerms], list[DynamicsTerms]]
@@ -701,12 +703,15 @@ class DynamicsEvaluator:
         """
         _require_forward_mode()
         if self.owner._rods:
-            return _GroupJVP([partial(child.jvp, include_inertia=include_inertia) for child in self._children])(
-                q, v, dq, dv, parameters=parameters
-            )
-        return self.prepare_jvp(directions=_direction_count(q, dq), include_inertia=include_inertia)(
-            q, v, dq, dv, parameters=parameters
-        )
+            return _HeterogeneousDynamicsJVP(
+                [
+                    partial(child.jvp, include_inertia=include_inertia)
+                    for child in self._children
+                ]
+            )(q, v, dq, dv, parameters=parameters)
+        return self.prepare_jvp(
+            directions=_direction_count(q, dq), include_inertia=include_inertia
+        )(q, v, dq, dv, parameters=parameters)
 
     def launch(
         self,
@@ -714,7 +719,7 @@ class DynamicsEvaluator:
         v: _Rows,
         outputs: DynamicsTerms | Sequence[DynamicsTerms],
         *,
-        parameters: _Physical = None,
+        parameters: _DesignParameters = None,
     ) -> None:
         """Write dynamics terms using the reusable forward workspace.
 
@@ -729,7 +734,7 @@ class DynamicsEvaluator:
         """
         _require_forward_mode()
         if parameters is not None:
-            params = _worlds(parameters, self.owner.batch_size)
+            params = _resolve_world_parameters(parameters, self.owner.batch_size)
             if self.owner._rods:
                 for child, qi, vi, out, p in zip(
                     self._children, q, v, outputs, params, strict=True
@@ -814,9 +819,7 @@ class DynamicsEvaluator:
         q: _Rows,
         v: _Rows,
         *,
-        parameters: PreparedRodParameters
-        | Sequence[PreparedRodParameters | None]
-        | None = None,
+        parameters: _DesignParameters = None,
         retain_kinematics: bool = False,
         include_inertia: bool = True,
     ) -> DynamicsTerms | list[DynamicsTerms]:
@@ -842,7 +845,7 @@ class DynamicsEvaluator:
         if tape is None:
             raise RuntimeError("record requires an active wp.Tape")
         params = (
-            _worlds(parameters, owner.batch_size)
+            _resolve_world_parameters(parameters, owner.batch_size)
             if parameters is not None
             else (None,) * owner.batch_size
         )
@@ -850,7 +853,7 @@ class DynamicsEvaluator:
             raise ValueError("Force recordings require a dense batch without samples")
         if owner._rods:
             q = tuple(q)
-        if owner._split:
+        if owner._requires_separate_evaluation:
             results = [
                 child.record(qi, vi, parameters=p, retain_kinematics=retain_kinematics)
                 for child, qi, vi, p in zip(self._children, q, v, params, strict=True)
@@ -864,7 +867,7 @@ class DynamicsEvaluator:
         if retain_kinematics:
             nodes = (
                 results
-                if owner._split
+                if owner._requires_separate_evaluation
                 else ([row[3:] for row in results] if owner._rods else results[1])
             )
             history = _KinematicsHistory(
@@ -877,7 +880,7 @@ class DynamicsEvaluator:
                 params,
                 nodes,
             )
-        if owner._split:
+        if owner._requires_separate_evaluation:
             return [
                 DynamicsTerms(t.inertia, t.bias, t.gravity, history, i)
                 for i, t in enumerate(results)
@@ -1014,7 +1017,7 @@ class KinematicsEvaluator:
         q: _Rows,
         dq: _Rows,
         *,
-        parameters: _Directions = None,
+        parameters: _DesignDirections = None,
     ) -> tuple[Kinematics, Kinematics] | tuple[list[Kinematics], list[Kinematics]]:
         """Return sampled poses and geometric Jacobians and their variations.
 
@@ -1104,7 +1107,7 @@ class KinematicsEvaluator:
         outputs: Kinematics | Sequence[Kinematics],
         *,
         s: _Rows | None = None,
-        parameters: _Physical = None,
+        parameters: _DesignParameters = None,
     ) -> None:
         """Write poses and/or inertial Jacobians at the selected samples.
 
@@ -1121,16 +1124,21 @@ class KinematicsEvaluator:
         if parameters is not None:
             if self._points is None or s is not None:
                 raise ValueError("Physical designs require fixed material points")
-            params = _worlds(parameters, self.owner.batch_size)
+            params = _resolve_world_parameters(parameters, self.owner.batch_size)
             if self.owner._rods:
                 for child, qi, out, p in zip(
                     self._children, q, outputs, params, strict=True
                 ):
                     child.launch(qi, out, parameters=[p])
                 return
-            dynamics, rest = self._rest_state
+            dynamics, zero_velocities = self._sampling_workspace
             (_, nodes), q_rows = dynamics._evaluate(
-                q, rest, params, True, True, nodes_only=True
+                q,
+                zero_velocities,
+                params,
+                retain_kinematics=True,
+                include_inertia=True,
+                nodes_only=True,
             )
             samples = self._sample(q, q_rows, nodes, params)
             for dst, src in zip(outputs, samples, strict=True):
@@ -1250,7 +1258,7 @@ class KinematicsEvaluator:
         if not self.supports_recording:
             raise NotImplementedError("Recording requires fixed material points")
         history = _KinematicsHistory.from_results(self.owner, dynamics)
-        if self.owner._split:
+        if self.owner._requires_separate_evaluation:
             return [
                 child.record_from(t)
                 for child, t in zip(self._children, history.nodes, strict=True)
@@ -1260,7 +1268,7 @@ class KinematicsEvaluator:
         )
 
     @cached_property
-    def _rest_state(self):
+    def _sampling_workspace(self):
         """Return the shared node evaluator and zero velocities for sampling."""
         dyn = DynamicsEvaluator(self.owner, packed=True)
         return dyn, wp.zeros(dyn._v, dtype=wp.float64, device=self.owner.device)

@@ -558,7 +558,7 @@ class PlanarRecording:
             masses.reshape(self.count, -1, 3, 3), dtype=wp.mat33d, device=device
         )
 
-    def physical(self, parameters, *, jets):
+    def prepare_physical_operands(self, parameters, *, jets):
         """Resolve planar operands for one design or the authored rod.
 
         Args:
@@ -736,7 +736,7 @@ class PlanarRecording:
             )
         inputs = [q, v]
         for design in parameters:
-            inputs.extend(self.physical(design, jets=False))
+            inputs.extend(self.prepare_physical_operands(design, jets=False))
         frames, outputs = self._layouts[key].bind(inputs)
         wp.launch(_segment_motion, batch, [frames], device=self.device)
         if include_inertia or retain_kinematics:

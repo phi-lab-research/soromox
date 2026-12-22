@@ -1041,7 +1041,7 @@ def _inertia_column(
 
 @wp.kernel
 def _apply_inertia_action(
-    model: Any,
+    models: Any,
     history: wp.array3d[SpatialVectorJet],
     action: InertiaAction,
     include_gravity: bool,
@@ -1049,7 +1049,7 @@ def _apply_inertia_action(
     """Prepare the signed inertia column before local wrench evaluation.
 
     Args:
-        model: Spatial rod data used for the mass point layout.
+        models: Shared or per-direction rod data for this projection.
         history: Body columns by direction and mass point.
         action: Generalized vector and its optional directions.
         include_gravity: Add gravity for inverse dynamics.
@@ -1341,6 +1341,12 @@ def schedule(record, model, q, v, outputs, states, *, action, primal=None):
     )
 
 
-for _stage in (cell_transforms, propagate, _prepare_forces, project):
+for _stage in (
+    cell_transforms,
+    propagate,
+    _apply_inertia_action,
+    _prepare_forces,
+    project,
+):
     wp.overload(_stage, {"models": RodJetData})
     wp.overload(_stage, {"models": wp.array[RodJetData]})

@@ -103,7 +103,9 @@ def model_data(recorder, parameters):
     for name in PlanarRodJetData.vars:
         if name not in ("scales", "points", "masses"):
             setattr(rod, name, getattr(recorder, name))
-    rod.scales, rod.points, rod.masses = recorder.physical(parameters, jets=True)
+    rod.scales, rod.points, rod.masses = recorder.prepare_physical_operands(
+        parameters, jets=True
+    )
     return rod
 
 

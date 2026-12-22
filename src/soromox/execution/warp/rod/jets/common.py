@@ -470,7 +470,7 @@ class DynamicsJVP:
         self._action = action
         self._action_inputs = []
         self._launches = []
-        self._physical = None
+        self._design_commands = None
 
         def record(kernel, dim=None, *args):
             """Retain fixed inputs and workspace storage with the launch.
@@ -495,7 +495,7 @@ class DynamicsJVP:
                 # positions. Argument zero is always the model.
                 for index, arg in enumerate(args, start=1):
                     if arg is action:
-                        self._action_inputs.append((self.commands[-1], index))
+                        self._action_inputs.append((len(self.commands) - 1, index))
 
         schedule(
             record,
@@ -525,8 +525,10 @@ class DynamicsJVP:
         action.vector = vector
         if tangent is not None:
             action.tangent = tangent
-        for command, index in self._action_inputs:
-            command.set_param_at_index(index, action)
+        for stage, index in self._action_inputs:
+            self.commands[stage].set_param_at_index(index, action)
+            if self._design_commands is not None:
+                self._design_commands[stage].set_param_at_index(index, action)
         self._action = action
 
     def _command(self, model, kernel, dim, args):
@@ -576,20 +578,18 @@ class DynamicsJVP:
                 self.inputs[0][0][0],
                 self.inputs[0][1].shape[0],
             )
-            if self._physical is None:
-                self._physical = [
+            if self._design_commands is None:
+                self._design_commands = [
                     self._command(model, *launch) for launch in self._launches
                 ]
                 # The caller may have replaced the inertia vector since preparation.
-                for command, index in tuple(self._action_inputs):
-                    design_command = self._physical[self.commands.index(command)]
-                    design_command.set_param_at_index(index, self._action)
-                    self._action_inputs.append((design_command, index))
+                for stage, index in self._action_inputs:
+                    self._design_commands[stage].set_param_at_index(index, self._action)
             else:
-                for cmd in self._physical:
+                for cmd in self._design_commands:
                     cmd.set_param_at_index(0, model)
             self.bound = model
-            commands = self._physical
+            commands = self._design_commands
         inputs = ((q, dq),) if self._action_only else ((q, dq), (v, dv))
         for (shape, jets, state, direction), (values, seeds) in zip(
             self.inputs, inputs, strict=True

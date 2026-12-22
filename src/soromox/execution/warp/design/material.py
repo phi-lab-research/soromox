@@ -16,7 +16,7 @@ from ..rod.strain import RodStrainData, sample_strain_data
 from .parameters import PreparedRodParameters
 
 if TYPE_CHECKING:
-    from ..evaluator import WarpEvaluator, _Directions, _Physical, _Rows
+    from ..evaluator import WarpEvaluator, _DesignDirections, _DesignParameters, _Rows
 
     _Response = tuple[wp.array, wp.array, wp.array]
     _Results = _Response | list[_Response]
@@ -47,8 +47,17 @@ def _response(models: wp.array[GVSMaterialData]):
 
 
 @wp.struct
-class _MaterialJets:
-    """Physical operators and strain metadata for one material direction."""
+class _MaterialJVPData:
+    """Material operators for one state and design direction.
+
+    Attributes:
+        stiffness: Projected stiffness, or joint stiffness for a variable basis.
+        damping: Projected damping, or joint damping for a variable basis.
+        lengths: Segment lengths for evaluating the strain basis.
+        elastic: Section stiffness at quadrature points.
+        viscous: Section damping at quadrature points.
+        weights: Physical quadrature weights.
+    """
 
     stiffness: wp.array2d[J.scalar]
     damping: wp.array2d[J.scalar]
@@ -60,7 +69,7 @@ class _MaterialJets:
 
 @wp.kernel(module="unique", enable_backward=False, module_options={"max_unroll": 1})
 def _response_jvp(
-    models: wp.array[_MaterialJets],
+    models: wp.array[_MaterialJVPData],
     field: RodStrainData,
     points: wp.array2d[wp.float64],
     q: wp.array2d[J.scalar],
@@ -140,10 +149,12 @@ class MaterialEvaluator:
             return
         model = owner.model
         self.n = model.num_internal_dofs
-        self.general = owner._is_gvs and not model._uses_fixed_strain_basis
+        self.has_variable_strain_basis = (
+            owner._is_gvs and not model._uses_fixed_strain_basis
+        )
         self.field = RodStrainData()
         self.points = wp.empty((0, 0), dtype=wp.float64, device=self.device)
-        if self.general:
+        if self.has_variable_strain_basis:
             recorder = owner._recorders[0]
             self.field = sample_strain_data(
                 recorder.strain, recorder.arrays["link_local_to_global"]
@@ -194,7 +205,7 @@ class MaterialEvaluator:
                 raise ValueError("Material response requires prepared rod parameters")
             k, d = (
                 (p.joint_stiffness, p.joint_damping)
-                if self.general
+                if self.has_variable_strain_basis
                 else (p.stiffness, p.damping)
             )
             if (
@@ -202,7 +213,7 @@ class MaterialEvaluator:
                 or k.device != self.device
                 or p.segment_lengths.shape != (self.owner.model.num_segments,)
                 or (
-                    self.general
+                    self.has_variable_strain_basis
                     and (
                         p.integration_weights.shape != self.points.shape
                         or p.elastic_diag.shape != (*self.points.shape, 6)
@@ -211,9 +222,9 @@ class MaterialEvaluator:
             ):
                 raise ValueError("Incompatible material parameters")
             if jets:
-                m = _MaterialJets()
+                m = _MaterialJVPData()
                 m.stiffness, m.damping = seeded(k), seeded(d)
-                if self.general:
+                if self.has_variable_strain_basis:
                     m.lengths, m.weights = (
                         seeded(p.segment_lengths),
                         seeded(p.integration_weights),
@@ -229,17 +240,17 @@ class MaterialEvaluator:
                 m.field, m.points, m.q_internal = self.field, self.points, q
                 m.constant_elastic, m.constant_viscous = k, d
                 m.energy, m.force, m.damping = outputs
-                if self.general:
+                if self.has_variable_strain_basis:
                     m.inverse_mapping = self.inverse
                     m.elastic, m.viscous = self.elastic, self.viscous
                     m.lengths, m.weights = p.segment_lengths, p.integration_weights
                     m.elastic_diag, m.viscous_diag = p.elastic_diag, p.viscous_diag
             data.append(m)
         return recorded_descriptors(
-            data, _MaterialJets if jets else GVSMaterialData, device=self.device
+            data, _MaterialJVPData if jets else GVSMaterialData, device=self.device
         )
 
-    def evaluate(self, q: _Rows, *, parameters: _Physical) -> _Results:
+    def evaluate(self, q: _Rows, *, parameters: _DesignParameters) -> _Results:
         """Evaluate material response, optionally on an active Warp tape.
 
         Args:
@@ -265,7 +276,7 @@ class MaterialEvaluator:
         return outputs
 
     def jvp(
-        self, q: _Rows, dq: _Rows, *, parameters: _Directions
+        self, q: _Rows, dq: _Rows, *, parameters: _DesignDirections
     ) -> tuple[_Results, _Results]:
         """Differentiate the response with respect to state and design.
 

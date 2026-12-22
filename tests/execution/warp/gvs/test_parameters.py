@@ -260,7 +260,7 @@ def test_material_direction(geometry, native_warp_device):
         )
         for name in (
             parameters.parameter_names
-            if parameters.full
+            if parameters.has_full_inertia
             else parameters.parameter_names[:6]
         )
     }
