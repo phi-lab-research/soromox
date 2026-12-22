@@ -39,7 +39,7 @@ For rods that share a model, set `batch_size` to the number of rows in each
 input array. For different models, use `WarpEvaluator.from_models(models)`
 and pass `q` and `v` as sequences of single-row arrays in model order. Each
 rod uses its own `num_coordinates` and `num_velocities`, so a batch can mix
-fixed and floating bases. Group PCS and GVS models separately.
+fixed and floating bases as well as different rod families.
 
 ## Capture a CUDA graph
 
@@ -69,11 +69,6 @@ gravity with their derivatives. If you only need bias and gravity, pass
 
 For kinematics, `dsamples.poses` gives the change in the base and tip poses. Prepare
 kinematics with the default `outputs="both"` and call `jvp` outside a tape.
-
-For spatial PCS and GVS, pass `parameters=` to either call to vary physical
-properties across the entire batch. Import `RodJetParameters` from
-`soromox.execution.warp` or use [`GVSDesignParameters.prepare_jvp`](gvs.md)
-to derive a direction from changes in geometry or material.
 
 ### Compute a loss gradient
 
@@ -155,6 +150,82 @@ Supply `passive_force` and `d_passive_force` to include passive effort as in
 `model.inverse_dynamics`. Products, energies, accelerations and forces have
 one value per state and one derivative per direction.
 
+## Vary geometry and material
+
+Use `RodDesignParameters` with PlanarPCS, PCS and GVS. The model supplies
+the initial lengths, densities, section dimensions and any explicit inertias.
+Supply the material constants in SI units, either as scalars or per segment.
+They replace the link material response. Joint properties stay fixed.
+
+```python
+import warp as wp
+from soromox.execution.warp import RodDesignParameters
+
+design = RodDesignParameters(
+    model, young_modulus=2.5e5, shear_modulus=9e4,
+    material_damping=0.02, device=q.device,
+)
+physical = design.refresh()
+dynamics.launch(q, v, terms, parameters=physical)
+kinematics.launch(q, samples, parameters=physical)
+
+# A unit relative change in density with the state held fixed.
+direction = design.prepare_jvp(density=design.density)
+terms, dterms = dynamics.jvp(
+    q, v, wp.zeros_like(q), wp.zeros_like(v), parameters=direction
+)
+```
+
+After editing a physical array, `refresh()` validates the design and updates
+its reusable buffers. For kinematics, choose fixed `material_points`. Each
+point follows its original segment at the same fraction of its length.
+
+For a loss gradient, prepare the design inside the tape. Use
+`design.validate()` outside the tape after edits. With a floating base,
+`q_internal` contains only the joint and strain coordinates.
+
+```python
+material = rod.prepare_material_response()
+with wp.Tape() as tape:
+    physical = design.prepare()
+    terms = dynamics.record(q, v, parameters=physical, retain_kinematics=True)
+    samples = kinematics.record_from(terms)
+    energy, force, damping = material.evaluate(q_internal, parameters=physical)
+
+tape.backward(grads={energy: wp.ones_like(energy)})
+length_grad = design.length.grad
+```
+
+### Independent designs and directions
+
+A single prepared design applies to every world. For independent designs,
+supply one object per world to `RodDesignParametersBatch`. Repeating an
+object accumulates gradients into the same physical arrays.
+
+```python
+from soromox.execution.warp import RodDesignParametersBatch
+
+batch = RodDesignParametersBatch([first, second])
+directions = batch.prepare_jvp([
+    [{"length": d.length}, {"density": d.density}]
+    for d in (first, second)
+])
+rods = WarpEvaluator(model, batch_size=2, device=q.device)
+push = rods.prepare_dynamics_terms().prepare_jvp(directions=2)
+terms, dterms = push(q, v, dq_batch, dv_batch, parameters=directions)
+```
+
+Here `q` and `v` have two rows. The four seed and result rows are ordered
+by world, then direction. Each seed dictionary contains FP64 arrays with
+the shapes of the corresponding physical inputs. Omitted entries have zero
+derivative. For a single design, pass the list of dictionaries to
+`design.prepare_jvp(directions=...)`.
+
+Use the same physical directions for `kinematics.jvp` and
+`material.jvp(q_internal, dq_internal, parameters=directions)`. With
+`WarpEvaluator.from_models`, pass a separate state and seed array for
+each model in the same order as its design.
+
 ## API reference
 
 ::: soromox.execution.warp.evaluator
@@ -163,7 +234,13 @@ one value per state and one derivative per direction.
       heading_level: 3
       members: [WarpEvaluator, DynamicsEvaluator, KinematicsEvaluator, DynamicsTerms, Kinematics]
 
-::: soromox.execution.warp.rod.jets.spatial.RodJetParameters
+::: soromox.execution.warp.design.parameters
+    options:
+      show_root_heading: false
+      heading_level: 3
+      members: [RodDesignParameters, RodDesignParametersBatch, PreparedRodParameters]
+
+::: soromox.execution.warp.design.material.MaterialEvaluator
     options:
       heading_level: 3
       show_root_full_path: false

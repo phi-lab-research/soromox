@@ -35,12 +35,12 @@ def _validate(
         if not wp.isfinite(d.cross_section_coefficients[s, j]):
             result = result | (1 << 2)
     for q in range(d.sectional_inertia.shape[1]):
-        for a in range(6):
-            for b in range(6):
+        for a in range(d.tip_inertia.shape[1]):
+            for b in range(d.tip_inertia.shape[1]):
                 if not wp.isfinite(d.sectional_inertia[s, q, a, b]):
                     result = result | (1 << 6)
-    for a in range(6):
-        for b in range(6):
+    for a in range(d.tip_inertia.shape[1]):
+        for b in range(d.tip_inertia.shape[1]):
             if not wp.isfinite(d.tip_inertia[s, a, b]):
                 result = result | (1 << 7)
     # Constant and linear profiles attain their extrema at the endpoints.
@@ -110,7 +110,7 @@ def _validate(
     status[i] = result
 
 
-class GVSParameterValidation:
+class RodParameterValidation:
     """Reuse descriptors while checking current physical values on their device."""
 
     def __init__(self, parameters):

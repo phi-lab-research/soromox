@@ -5,6 +5,7 @@ from typing import NamedTuple
 import warp as wp
 
 from ...common.buffers import _check_array, _require_forward_mode
+from ...common.recorded import recorded_descriptors
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 J = wp.JetSpace(1, dtype=wp.float64)
@@ -260,6 +261,75 @@ class LaunchInput:
             self.value = value
 
 
+def direction_rows(parameters, worlds, directions):
+    """Expand shared or per-world operands in state-major direction order.
+
+    Args:
+        parameters: A shared design, or one bundle or sequence per world.
+        worlds: Number of independent state rows.
+        directions: Seed rows per state.
+
+    Returns:
+        One physical bundle per direction row.
+    """
+    if not isinstance(parameters, (list, tuple)):
+        return [parameters] * (worlds * directions)
+    if len(parameters) == worlds * directions and not any(
+        isinstance(p, (list, tuple)) for p in parameters
+    ):
+        return parameters
+    if len(parameters) != worlds:
+        raise ValueError("Expected one physical design per world or direction")
+    rows = []
+    for p in parameters:
+        if isinstance(p, (list, tuple)):
+            if len(p) != directions:
+                raise ValueError("Expected one physical seed per direction")
+            rows.extend(p)
+        else:
+            rows.extend([p] * directions)
+    return rows
+
+
+def model_rows(builder, recorder, parameters, worlds, rows):
+    """Upload per-direction descriptors, retaining the referenced arrays.
+
+    Args:
+        builder: Model-specific physical operand binder.
+        recorder: Model constants and device.
+        parameters: Shared or independent physical operands.
+        worlds: Number of states.
+        rows: Number of state and direction pairs.
+
+    Returns:
+        One descriptor for a shared design or one per direction row.
+    """
+    bound = {}
+    entries = []
+    for p in direction_rows(parameters, worlds, rows // worlds):
+        if id(p) not in bound:
+            bound[id(p)] = builder(recorder, p)
+        entries.append(bound[id(p)])
+    if len(bound) == 1:
+        entries = entries[:1]
+    return recorded_descriptors(entries, entries[0]._cls, device=recorder.device)
+
+
+def seed_states(q, dq):
+    """Attach multiple directions to each state.
+
+    Args:
+        q: FP64 configuration rows.
+        dq: One row per state and direction.
+
+    Returns:
+        Jet array with the shape of dq.
+    """
+    out = wp.empty(dq.shape, dtype=J.scalar, device=q.device)
+    wp.launch(seed_rows, dq.shape, [q, dq, out], device=q.device)
+    return out
+
+
 class DynamicsJVP:
     """Reusable state and dynamics buffers for one homogeneous rod batch.
 
@@ -279,6 +349,7 @@ class DynamicsJVP:
         schedule,
         action,
         primal,
+        state_data=None,
     ):
         """Prepare one dynamics call for a fixed number of directions.
 
@@ -292,6 +363,7 @@ class DynamicsJVP:
             schedule: Prepare the kernels for the selected rod geometry.
             action: Inertia product inputs, or None for ordinary terms.
             primal: Optional primal outputs and acceleration solve.
+            state_data: Optional specialization for fixed physical inputs.
 
         Returns:
             None. Retains the launch commands and their workspaces.
@@ -299,7 +371,10 @@ class DynamicsJVP:
         self._model_data = model_data
         self.recorder = recorder
         self.results = results
-        self.model = self._model_data(recorder, None)
+        descriptor = (
+            model_data(recorder, None) if state_data is None else state_data(recorder)
+        )
+        self.model = descriptor
         device = recorder.device
         if action_only:
             outputs = ProjectionOutputs(
@@ -338,9 +413,10 @@ class DynamicsJVP:
         )
 
         self.commands = []
-        self._model_commands = []
         self._action = action
         self._action_inputs = []
+        self._launches = []
+        self._physical = None
 
         def record(kernel, dim=None, *args):
             """Retain fixed inputs and workspace storage with the launch.
@@ -356,18 +432,9 @@ class DynamicsJVP:
             if dim is None:
                 self.commands.append(kernel)
                 return
-            self.commands.append(
-                wp.launch(
-                    kernel,
-                    dim,
-                    [self.model, *args],
-                    device=device,
-                    record_cmd=True,
-                    block_dim=32 if device.is_cuda else None,
-                )
-            )
-
-            self._model_commands.append(self.commands[-1])
+            command = self._command(self.model, kernel, dim, args)
+            self.commands.append(command)
+            self._launches.append((kernel, dim, args))
 
             if action is not None:
                 # The planar and spatial kernels consume the vector at different
@@ -408,6 +475,28 @@ class DynamicsJVP:
             command.set_param_at_index(index, action)
         self._action = action
 
+    def _command(self, model, kernel, dim, args):
+        """Bind a shared model or a table of independent physical directions.
+
+        Args:
+            model: Shared descriptor or device table.
+            kernel: Dynamics stage.
+            dim: Launch shape.
+            args: State, workspace and output buffers.
+
+        Returns:
+            Reusable Warp command.
+        """
+        device = self.recorder.device
+        return wp.launch(
+            kernel,
+            dim,
+            [model, *args],
+            device=device,
+            record_cmd=True,
+            block_dim=32 if device.is_cuda else None,
+        )
+
     def __call__(self, q, v, dq, dv, *, parameters=None):
         """Evaluate directions ordered by state row and then direction index.
 
@@ -416,7 +505,7 @@ class DynamicsJVP:
             v: Velocity rows (E, Nv).
             dq: Configuration seeds (E * directions, Nq).
             dv: Velocity seeds (E * directions, Nv).
-            parameters: Optional physical operands shared by the batch.
+            parameters: Shared operands or one bundle per world or direction.
 
         Returns:
             Reusable terms and directions, each with E * directions rows.
@@ -424,15 +513,29 @@ class DynamicsJVP:
         """
         _require_forward_mode()
         device = self.recorder.device
-        model = (
-            self.model
-            if parameters is None
-            else self._model_data(self.recorder, parameters)
-        )
-        if model is not self.bound:
-            for cmd in self._model_commands:
-                cmd.set_param_at_index(0, model)
+        commands = self.commands
+        if parameters is not None:
+            model = model_rows(
+                self._model_data,
+                self.recorder,
+                parameters,
+                self.inputs[0][0][0],
+                self.inputs[0][1].shape[0],
+            )
+            if self._physical is None:
+                self._physical = [
+                    self._command(model, *launch) for launch in self._launches
+                ]
+                # The caller may have replaced the inertia vector since preparation.
+                for command, index in tuple(self._action_inputs):
+                    design_command = self._physical[self.commands.index(command)]
+                    design_command.set_param_at_index(index, self._action)
+                    self._action_inputs.append((design_command, index))
+            else:
+                for cmd in self._physical:
+                    cmd.set_param_at_index(0, model)
             self.bound = model
+            commands = self._physical
         inputs = ((q, dq),) if self._action_only else ((q, dq), (v, dv))
         for (shape, jets, state, direction), (values, seeds) in zip(
             self.inputs, inputs, strict=True
@@ -442,7 +545,7 @@ class DynamicsJVP:
             state.bind(values)
             direction.bind(seeds)
             state.command.launch()
-        for cmd in self.commands:
+        for cmd in commands:
             cmd.launch()
         return self.results
 

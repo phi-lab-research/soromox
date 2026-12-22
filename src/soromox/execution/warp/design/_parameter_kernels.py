@@ -394,12 +394,15 @@ def _inertias(frame: _DesignData, index: int):
     row = element
     col = element
     if full:
-        row = element // 6
-        col = element % 6
+        row = element // tip.shape[1]
+        col = element % tip.shape[1]
     value = wp.float64(0.0)
     if point < points:
         if row == col:
-            value = diagonal[segment, point, row] * density[segment]
+            value = (
+                diagonal[segment, point, row + int(tip.shape[1] == 3) * 2]
+                * density[segment]
+            )
         if mask[segment] != 0:
             value = custom[segment, point, row, col]
         value *= weights[segment, point]
@@ -517,30 +520,51 @@ def _section_coefficient(
     return x[6] * dd[entry - 12]
 
 
+@wp.struct
+class _Direction:
+    """Physical inputs, one seed and its derived Jet arrays for a rod."""
+
+    frame: _DesignData
+    direction: _DesignData
+    mass_diag: wp.array3d[J.scalar]
+    elastic_diag: wp.array3d[J.scalar]
+    viscous_diag: wp.array3d[J.scalar]
+    segment_lengths: wp.array[J.scalar]
+    z1: wp.array2d[J.scalar]
+    z2: wp.array2d[J.scalar]
+    basis: wp.array4d[J.scalar]
+    physical_points: wp.array2d[J.scalar]
+    integration_weights: wp.array2d[J.scalar]
+    masses: wp.array2d[J.scalar]
+    stiffness: wp.array2d[J.scalar]
+    damping: wp.array2d[J.scalar]
+
+
 @wp.kernel(enable_backward=False, module="unique")
-def _sections_jvp(
-    frame: _DesignData,
-    direction: _DesignData,
-    mass_diag: wp.array3d[J.scalar],
-    elastic_diag: wp.array3d[J.scalar],
-    viscous_diag: wp.array3d[J.scalar],
-):
+def _sections_jvp(designs: wp.array[_Direction]):
     """Contract each section gradient with the supplied physical direction.
 
     The local gradient reuses the section laws and their custom adjoints,
     including the hollow ellipse solve.
 
     Args:
-        frame: Physical inputs and section metadata.
-        direction: Direction in the physical leaves.
-        mass_diag: Destination unit mass diagonals.
-        elastic_diag: Destination stiffness diagonals.
-        viscous_diag: Destination damping diagonals.
+        designs: Physical inputs and Jet destinations by world and direction.
 
     Returns:
         None. Writes a scalar Jet for each section coefficient.
     """
-    segment, point, entry = wp.tid()
+    row_index, segment, point, entry = wp.tid()
+    data = designs[row_index]
+    if (
+        segment >= data.frame.length.shape[0]
+        or point >= data.frame.normalized_points.shape[1]
+    ):
+        return
+    frame = data.frame
+    direction = data.direction
+    mass_diag = data.mass_diag
+    elastic_diag = data.elastic_diag
+    viscous_diag = data.viscous_diag
     fraction = frame.normalized_points[segment, point]
     x, dx = (
         _section_inputs(frame, segment, fraction),
@@ -572,45 +596,43 @@ def _sections_jvp(
 
 
 @wp.kernel(enable_backward=False, module="unique")
-def _geometry_jvp(
-    frame: _DesignData,
-    segment_lengths: wp.array[J.scalar],
-    z1: wp.array2d[J.scalar],
-    z2: wp.array2d[J.scalar],
-    basis: wp.array4d[J.scalar],
-    physical_points: wp.array2d[J.scalar],
-    integration_weights: wp.array2d[J.scalar],
-):
+def _geometry_jvp(designs: wp.array[_Direction]):
     """Convert normalized samples and angular bases to physical coordinates.
 
     Args:
-        frame: Normalized quadrature nodes and raw basis values.
-        segment_lengths: Length Jets in meters.
-        z1: Destination basis at the first Magnus node.
-        z2: Destination basis at the second Magnus node.
-        basis: Destination dense quadrature basis.
-        physical_points: Destination distances along the rod in meters.
-        integration_weights: Destination quadrature weights in meters.
+        designs: Physical inputs and Jet destinations by world and direction.
 
     Returns:
         None. Writes scaled basis and quadrature Jets for one segment.
     """
-    segment = wp.tid()
+    row_index, segment = wp.tid()
+    data = designs[row_index]
+    if segment >= data.frame.length.shape[0]:
+        return
+    frame = data.frame
+    segment_lengths = data.segment_lengths
+    z1 = data.z1
+    z2 = data.z2
+    basis = data.basis
+    physical_points = data.physical_points
+    integration_weights = data.integration_weights
+    length = J.directional(frame.length[segment], data.direction.length[segment])
+    segment_lengths[segment] = length
     start = J.constant(wp.float64(0.0))
     for i in range(segment):
-        start += segment_lengths[i]
+        start += J.directional(frame.length[i], data.direction.length[i])
     for point in range(physical_points.shape[1]):
         physical_points[segment, point] = (
-            start + segment_lengths[segment] * frame.normalized_points[segment, point]
+            start + length * frame.normalized_points[segment, point]
         )
         integration_weights[segment, point] = (
-            segment_lengths[segment] * frame.normalized_weights[segment, point]
+            length * frame.normalized_weights[segment, point]
         )
         for row in range(6):
             for local in range(basis.shape[3]):
                 b = J.constant(frame.raw_basis[segment, point, row, local])
                 if frame.scale_rotations and row < 3:
-                    b = b / segment_lengths[segment]
+                    b = b / length
                 basis[segment, point, row, local] = b
     for cell in range(frame.cells):
         item = segment * frame.cells + cell
@@ -624,39 +646,37 @@ def _geometry_jvp(
                 and frame.rows[segment, local] >= 0
                 and frame.rows[segment, local] < 3
             ):
-                a = a / segment_lengths[segment]
-                b2 = b2 / segment_lengths[segment]
+                a = a / length
+                b2 = b2 / length
             z1[item, local] = a
             z2[item, local] = b2
 
 
 @wp.kernel(enable_backward=False, module="unique")
-def _inertias_jvp(
-    frame: _DesignData,
-    direction: _DesignData,
-    mass_diag: wp.array3d[J.scalar],
-    integration_weights: wp.array2d[J.scalar],
-    masses: wp.array2d[J.scalar],
-):
+def _inertias_jvp(designs: wp.array[_Direction]):
     """Form one entry of the weighted spatial inertia and its derivative.
 
     Args:
-        frame: Mass layout, density and optional full inertia inputs.
-        direction: Directions for density and explicit inertia.
-        mass_diag: Unit mass diagonals at the quadrature points.
-        integration_weights: Physical quadrature weights.
-        masses: Destination diagonal or full spatial inertia entries.
+        designs: Physical inputs and Jet destinations by world and direction.
 
     Returns:
         None. Includes a tip entry when the layout uses full spatial inertia.
     """
-    item, index = wp.tid()
+    row_index, item, index = wp.tid()
+    data = designs[row_index]
+    if item >= data.masses.shape[0] or index >= data.masses.shape[1]:
+        return
+    frame = data.frame
+    direction = data.direction
+    mass_diag = data.mass_diag
+    integration_weights = data.integration_weights
+    masses = data.masses
     stride = integration_weights.shape[1] + int(frame.full)
     segment, point = item // stride, item % stride
     row, column = index, index
     if frame.full:
-        row = index // 6
-        column = index % 6
+        row = index // frame.tip_inertia.shape[1]
+        column = index % frame.tip_inertia.shape[1]
     value = J.constant(wp.float64(0.0))
     if point == integration_weights.shape[1]:
         value = J.directional(
@@ -670,38 +690,34 @@ def _inertias_jvp(
                 direction.sectional_inertia[segment, point, row, column],
             )
         elif row == column:
-            value = mass_diag[segment, point, row] * J.directional(
-                frame.density[segment], direction.density[segment]
-            )
+            value = mass_diag[
+                segment, point, row + int(frame.tip_inertia.shape[1] == 3) * 2
+            ] * J.directional(frame.density[segment], direction.density[segment])
         value = value * integration_weights[segment, point]
     masses[item, index] = value
 
 
 @wp.kernel(enable_backward=False, module="unique")
-def _passive_jvp(
-    frame: _DesignData,
-    basis: wp.array4d[J.scalar],
-    integration_weights: wp.array2d[J.scalar],
-    elastic_diag: wp.array3d[J.scalar],
-    viscous_diag: wp.array3d[J.scalar],
-    stiffness: wp.array2d[J.scalar],
-    damping: wp.array2d[J.scalar],
-):
+def _passive_jvp(designs: wp.array[_Direction]):
     """Project sectional stiffness and damping into generalized coordinates.
 
     Args:
-        frame: Coordinate mapping and constant joint contributions.
-        basis: Physical strain basis at each quadrature point.
-        integration_weights: Physical quadrature weights.
-        elastic_diag: Sectional stiffness diagonals.
-        viscous_diag: Sectional damping diagonals.
-        stiffness: Destination stiffness matrix.
-        damping: Destination damping matrix.
+        designs: Physical inputs and Jet destinations by world and direction.
 
     Returns:
         None. Writes the projected operators and their directional derivatives.
     """
-    i, j = wp.tid()
+    row_index, i, j = wp.tid()
+    data = designs[row_index]
+    if i >= data.stiffness.shape[0] or j >= data.stiffness.shape[1]:
+        return
+    frame = data.frame
+    basis = data.basis
+    integration_weights = data.integration_weights
+    elastic_diag = data.elastic_diag
+    viscous_diag = data.viscous_diag
+    stiffness = data.stiffness
+    damping = data.damping
     k, c = (
         J.constant(frame.joint_stiffness[i, j]),
         J.constant(frame.joint_damping[i, j]),
