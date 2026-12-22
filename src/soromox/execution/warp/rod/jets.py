@@ -711,6 +711,31 @@ def project_entry(
     return total
 
 
+@wp.func
+def write_projection(
+    e: int,
+    i: int,
+    col: int,
+    value: J.scalar,
+    inertia: wp.array3d[wp.float64],
+    bias: wp.array2d[wp.float64],
+    gravity: wp.array2d[wp.float64],
+    di: wp.array3d[wp.float64],
+    db: wp.array2d[wp.float64],
+    dg: wp.array2d[wp.float64],
+):
+    """Store one matrix or force entry and its direction for either rod dimension."""
+    if col == bias.shape[1]:
+        bias[e, i] = value.value
+        db[e, i] = value.grad[0]
+    elif col > bias.shape[1]:
+        gravity[e, i] = -value.value
+        dg[e, i] = -value.grad[0]
+    else:
+        inertia[e, i, col] = value.value
+        di[e, i, col] = value.grad[0]
+
+
 @wp.kernel
 def project(
     model: RodJetData,
@@ -742,15 +767,9 @@ def project(
     if not inertia:
         j += velocity_count
     total = project_entry(model, history, environment, i, j)
-    if j == velocity_count:
-        bias[environment, i] = total.value
-        d_bias[environment, i] = total.grad[0]
-    elif j == velocity_count + 1:
-        gravity[environment, i] = -total.value
-        d_gravity[environment, i] = -total.grad[0]
-    else:
-        inertia[environment, i, j] = total.value
-        d_inertia[environment, i, j] = total.grad[0]
+    write_projection(
+        environment, i, j, total, inertia, bias, gravity, d_inertia, d_bias, d_gravity
+    )
 
 
 def physical_operand(parameters, name, default):
@@ -834,9 +853,9 @@ class DynamicsJVP:
     def __init__(self, recorder, q_shape, v_shape, results):
         self.recorder = recorder
         self.results = results
-        self.model = model_data(recorder, None)
+        self.model = self._model_data(recorder, None)
         device = recorder.device
-        batch, n = results[0].bias.shape
+        batch = results[0].bias.shape[0]
         self.inputs = []
         for shape in (q_shape, v_shape):
             jets = wp.empty((batch, shape[1]), dtype=J.scalar, device=device)
@@ -849,11 +868,7 @@ class DynamicsJVP:
             )
             self.inputs.append((shape, jets, cmd))
         qs, vs = (x[1] for x in self.inputs)
-        history = wp.empty(
-            (batch, self.model.weighted_masses.shape[0], n + 3),
-            dtype=SpatialVectorJet,
-            device=device,
-        )
+
         self.commands = []
 
         def record(kernel, dim, *args):
@@ -869,6 +884,22 @@ class DynamicsJVP:
                 )
             )
 
+        args = [a for t in results for a in (t.inertia, t.bias, t.gravity)]
+        self._schedule(record, qs, vs, args)
+        self.bound = self.model
+
+    _model_data = staticmethod(model_data)
+
+    def _schedule(self, record, qs, vs, args):
+        """Prepare the spatial transport and projection commands."""
+        recorder = self.recorder
+        batch, n = vs.shape
+        device = recorder.device
+        history = wp.empty(
+            (batch, self.model.weighted_masses.shape[0], n + 3),
+            dtype=SpatialVectorJet,
+            device=device,
+        )
         local = self.model.link_local_to_global.shape[1]
         if device.is_cpu and n <= local + 2:
             record(chain, (batch, n + 2), qs, vs, history)
@@ -879,14 +910,12 @@ class DynamicsJVP:
             )
             record(cell_transforms, (batch, cells, 4 + local), qs, vs, transforms)
             record(propagate, (batch, n + 2), qs, vs, transforms, history)
-        args = [a for t in results for a in (t.inertia, t.bias, t.gravity)]
         record(
             project,
-            (batch, n, n + 2 if results[0].inertia is not None else 2),
+            (batch, n, n + 2 if args[0] is not None else 2),
             history,
             *args,
         )
-        self.bound = self.model
 
     def __call__(self, q, v, dq, dv, *, parameters=None):
         """Evaluate directions ordered by state row and then direction index.
@@ -904,7 +933,9 @@ class DynamicsJVP:
         _require_forward_mode()
         device = self.recorder.device
         model = (
-            self.model if parameters is None else model_data(self.recorder, parameters)
+            self.model
+            if parameters is None
+            else self._model_data(self.recorder, parameters)
         )
         if model is not self.bound:
             for cmd in self.commands:

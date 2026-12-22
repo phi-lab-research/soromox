@@ -1,11 +1,11 @@
-"""Record fixed PlanarPCS rods with SE(2) motion and composite body inertia."""
+"""Record PlanarPCS rods with SE(2) motion and composite body inertia."""
 
 import numpy as np
 import warp as wp
 
 from ..common.buffers import array
 from ..common.se2 import _constant_strain_operators, planar_pose_step
-from ..common.so2 import _rotation_matrix
+from ..common.so2 import _rotate_vector_transpose, _rotation_matrix
 from .operands import dynamics_operands
 from .serial_chain import _planar_point_motion
 
@@ -82,8 +82,8 @@ def _segment_motion(
         reference: Reference strain of each segment.
         points: Quadrature distances followed by each tip distance.
         eps: Exponential and tangent tolerances.
-        base: Fixed world pose of the mount.
-        gravity: Gravitational acceleration in the mount frame.
+        base: Fixed mount pose or None for a floating base.
+        gravity: Gravity in the fixed mount frame or the floating base world frame.
         strain: Output segment strains.
         rate: Output segment strain rates.
         poses: Output boundary poses with unwrapped angles.
@@ -97,10 +97,24 @@ def _segment_motion(
         None. Writes one set of boundary data for each batch row.
     """
     e = wp.tid()
-    poses[e, 0] = base[0]
-    velocities[e, 0] = wp.vec3d()
-    accelerations[e, 0] = wp.vec3d()
-    weights[e, 0] = gravity[0]
+    if base:
+        poses[e, 0] = base[0]
+        velocities[e, 0] = wp.vec3d()
+        accelerations[e, 0] = wp.vec3d()
+        weights[e, 0] = gravity[0]
+    else:
+        # The floating base uses world velocities. Differentiate the inverse
+        # rotation as well when expressing zero world acceleration in the body.
+        theta = q[e, 0]
+        omega = v[e, 0]
+        linear = _rotate_vector_transpose(theta, wp.vec2d(v[e, 1], v[e, 2]))
+        g = _rotate_vector_transpose(theta, wp.vec2d(gravity[0][1], gravity[0][2]))
+        poses[e, 0] = wp.vec3d(theta, q[e, 1], q[e, 2])
+        velocities[e, 0] = wp.vec3d(omega, linear[0], linear[1])
+        accelerations[e, 0] = wp.vec3d(
+            wp.float64(0.0), omega * linear[1], -omega * linear[0]
+        )
+        weights[e, 0] = wp.vec3d(gravity[0][0], g[0], g[1])
     for i in range(indices.shape[0]):
         xi = reference[i]
         xid = wp.vec3d()
@@ -159,6 +173,7 @@ def _column(
 
 @wp.kernel
 def _boundary_columns(
+    poses: wp.array2d[wp.vec3d],
     indices: wp.array2d[wp.int32],
     scales: wp.array2d[wp.float64],
     transforms: wp.array2d[wp.mat33d],
@@ -168,6 +183,7 @@ def _boundary_columns(
     """Compute the entrance Jacobians in parallel over velocity coordinates.
 
     Args:
+        poses: Boundary poses for a floating base, otherwise None.
         indices: Active coordinate map.
         scales: Coordinate scales.
         transforms: Inverse tip adjoints.
@@ -178,7 +194,13 @@ def _boundary_columns(
         None. Writes one column at all segment entrances.
     """
     e, col = wp.tid()
-    columns[e, 0, col] = wp.vec3d()
+    if poses and col < 3:
+        axis = wp.vec3d()
+        axis[col] = wp.float64(1.0)
+        linear = _rotate_vector_transpose(poses[e, 0][0], wp.vec2d(axis[1], axis[2]))
+        columns[e, 0, col] = wp.vec3d(axis[0], linear[0], linear[1])
+    else:
+        columns[e, 0, col] = wp.vec3d()
     for i in range(indices.shape[0] - 1):
         columns[e, i + 1, col] = _column(
             indices,
@@ -272,6 +294,7 @@ def _integrate(
 
 @wp.kernel
 def _composite(
+    columns: wp.array3d[wp.vec3d],
     indices: wp.array2d[wp.int32],
     scales: wp.array2d[wp.float64],
     transforms: wp.array2d[wp.mat33d],
@@ -294,6 +317,7 @@ def _composite(
     """Fold descendant inertia and wrenches into each segment from tip to base.
 
     Args:
+        columns: Body Jacobians for a floating base, otherwise None.
         indices: Active coordinate indices.
         scales: Coordinate scales.
         transforms: Inverse tip adjoints.
@@ -345,9 +369,15 @@ def _composite(
                 bias[e, column] = scales[i, k] * velocity_force[k]
                 gravity[e, column] = scales[i, k] * gravity_force[k]
 
+    if columns:
+        for col in range(3):
+            bias[e, col] = wp.dot(columns[e, 0, col], composite_bias[e, 0])
+            gravity[e, col] = wp.dot(columns[e, 0, col], composite_gravity[e, 0])
+
 
 @wp.kernel
 def _project(
+    composite: wp.array2d[wp.mat33d],
     active: wp.array[wp.vec2i],
     scales: wp.array2d[wp.float64],
     columns: wp.array3d[wp.vec3d],
@@ -358,7 +388,8 @@ def _project(
     """Project one pair of active coordinates and write both symmetric entries.
 
     Args:
-        active: Segment and strain component for each active coordinate.
+        composite: Subtree inertia at each boundary.
+        active: Segment and strain component, or a negative segment for the base.
         scales: Active basis scales.
         columns: Segment entrance body Jacobians.
         coupling: Entrance and strain coupling including descendants.
@@ -374,13 +405,16 @@ def _project(
         right = active[col]
         i = right[0]
         k = right[1]
-        block = coupling[e, i]
-        value = wp.dot(
-            columns[e, i, row], wp.vec3d(block[0, k], block[1, k], block[2, k])
-        )
-        if left[0] == i:
-            value = scales[i, left[1]] * diagonal[e, i][left[1], k]
-        entry = value * scales[i, k]
+        if i < 0:
+            entry = wp.dot(columns[e, 0, row], composite[e, 0] * columns[e, 0, col])
+        else:
+            block = coupling[e, i]
+            value = wp.dot(
+                columns[e, i, row], wp.vec3d(block[0, k], block[1, k], block[2, k])
+            )
+            if left[0] == i:
+                value = scales[i, left[1]] * diagonal[e, i][left[1], k]
+            entry = value * scales[i, k]
         inertia[e, row, col] = entry
         if row != col:
             inertia[e, col, row] = entry
@@ -439,13 +473,13 @@ def _samples(
 
 
 class PlanarRecording:
-    """Prepare dense fixed PlanarPCS constants once and record fresh state histories."""
+    """Shared SE(2) constants for planar state derivatives."""
 
     def __init__(self, model, device):
         """Build body inertia matrices and active coordinate maps.
 
         Args:
-            model: Fixed base PlanarPCS model.
+            model: Fixed or floating PlanarPCS model.
             device: Warp device for constants and recordings.
 
         Returns:
@@ -453,9 +487,16 @@ class PlanarRecording:
         """
         op = dynamics_operands(model, device)
         self.device = device
+        self.floating = model.floating_base
         self.count = op.num_segments
         self.ends = np.cumsum(np.asarray(model.L))
-        self.indices = array(op.active_strain_indices, device)
+        indices = np.asarray(op.active_strain_indices)
+        if self.floating:
+            indices = np.where(indices >= 0, indices + 3, indices)
+        self.indices = array(indices, device)
+        active = np.full((model.num_velocities, 2), -1, dtype=np.int32)
+        active[indices[indices >= 0]] = np.argwhere(indices >= 0)
+        self.active = wp.array(active, dtype=wp.vec2i, device=device)
         self.scales = array(op.active_strain_scales, device)
         self.points = array(op.local_points, device)
         self.eps = array([op.global_eps, op.tangent_eps], device)
@@ -465,12 +506,20 @@ class PlanarRecording:
             device=device,
         )
         self.gravity = wp.array(
-            np.asarray(op.gravity_base).reshape(1, 3), dtype=wp.vec3d, device=device
-        )
-        self.base = wp.array(
-            np.asarray(model.fixed_base_pose).reshape(1, 3),
+            np.asarray(op.gravity_world if self.floating else op.gravity_base).reshape(
+                1, 3
+            ),
             dtype=wp.vec3d,
             device=device,
+        )
+        self.base = (
+            None
+            if self.floating
+            else wp.array(
+                np.asarray(model.fixed_base_pose).reshape(1, 3),
+                dtype=wp.vec3d,
+                device=device,
+            )
         )
         masses = np.asarray(op.weighted_inertias)
         if masses.shape[-1] == 3:
@@ -478,10 +527,6 @@ class PlanarRecording:
         self.masses = wp.array(
             masses.reshape(self.count, -1, 3, 3), dtype=wp.mat33d, device=device
         )
-        indices = np.asarray(op.active_strain_indices)
-        active = np.empty((model.num_velocities, 2), dtype=np.int32)
-        active[indices[indices >= 0]] = np.argwhere(indices >= 0)
-        self.active = wp.array(active, dtype=wp.vec2i, device=device)
 
     def _empty(self, shape, dtype=wp.float64):
         """Allocate an output with independent primal and adjoint storage.
@@ -543,7 +588,13 @@ class PlanarRecording:
         wp.launch(
             _boundary_columns,
             (batch, width),
-            inputs=[self.indices, self.scales, transforms, tangents],
+            inputs=[
+                poses if self.floating else None,
+                self.indices,
+                self.scales,
+                transforms,
+                tangents,
+            ],
             outputs=[columns],
             device=self.device,
         )
@@ -574,14 +625,29 @@ class PlanarRecording:
         wp.launch(
             _composite,
             batch,
-            inputs=[self.indices, self.scales, transforms, tangents, *blocks, *forces],
+            inputs=[
+                columns if self.floating else None,
+                self.indices,
+                self.scales,
+                transforms,
+                tangents,
+                *blocks,
+                *forces,
+            ],
             outputs=[*composite, coupling, diagonal, bias, gravity],
             device=self.device,
         )
         wp.launch(
             _project,
             inertia.shape,
-            inputs=[self.active, self.scales, columns, coupling, diagonal],
+            inputs=[
+                composite[0],
+                self.active,
+                self.scales,
+                columns,
+                coupling,
+                diagonal,
+            ],
             outputs=[inertia],
             device=self.device,
         )
@@ -591,7 +657,7 @@ class PlanarRecording:
         """Locate material samples with segment boundaries assigned to the left.
 
         Args:
-            s: Reference distances from the fixed mount in meters.
+            s: Reference distances from the base in meters.
 
         Returns:
             Device arrays of segment indices and distances from their entrances.

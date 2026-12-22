@@ -297,11 +297,31 @@ representations, examples, and analytical support by model.
 This routing applies to `jax.jvp`, `jax.jacfwd`, `jax.jacrev` and reverse
 mode through a rollout.
 
-The native Warp API also supports differentiation for spatial PCS and GVS
-rods. Use forward mode (`jvp`) when you need the effect of a few
-input directions on many outputs. Use reverse mode
+The native Warp API supports differentiation for PlanarPCS, PCS and GVS
+rods with fixed or floating bases. Use forward mode (`jvp`) when you need
+the effect of a few input directions on many outputs. Use reverse mode
 (`wp.Tape`) when you need the gradient of a few outputs with respect to
 many inputs.
+
+For a single state direction, use the same FP64 layout for the tangent
+arrays `dq` and `dv` as for `q` and `v`. For example, to differentiate
+dynamics and sample the base and tip at fixed material points, use
+
+```python
+from soromox.execution.warp import WarpEvaluator
+
+evaluator = WarpEvaluator(model, device=q.device, batch_size=q.shape[0])
+dynamics = evaluator.prepare_dynamics_terms()
+terms, dterms = dynamics.jvp(q, v, dq, dv)
+samples = evaluator.prepare_kinematics(material_points=[0.0, float(model.length)])
+poses_and_jacobians, derivatives = samples.jvp(q, dq)
+```
+
+PlanarPCS evaluates these derivatives directly in SE(2). A floating base
+uses angle, x and y in `q` and the corresponding world velocities in `v`.
+Dense planar batches accumulate angles continuously across segment
+boundaries, including complete turns. PlanarPCS accepts state directions.
+Spatial PCS and GVS also accept physical directions as described below.
 
 ### Repeated dynamics derivatives
 
