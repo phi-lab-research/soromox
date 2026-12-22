@@ -7,11 +7,16 @@ such as springs respond to the mechanism without a command.
 These examples declare and validate the model with the core package.
 Force evaluation and time integration require solver support.
 
-## Choose an effort law
+## Choose an actuator model
 
 For the same rod geometry, a tension filter accepts a command in newtons
 and a pressure filter accepts a command in pascals. Each filter adds one
 state. A direct drive transmits the commanded effort without memory.
+
+For a filter with time constant $\tau$, the effort $e$ follows the limited
+command $u$ according to $\dot{e} = (u - e) / \tau$. Starting from rest, a
+1 N step gives about 0.63 N after one time constant. The flexor below
+reaches that point after 20 ms.
 
 ```python
 import soromox.model as smx

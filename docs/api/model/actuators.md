@@ -1,18 +1,21 @@
 # Actuators and passive loads
 
-See [Actuators and passive loads](../../user-guide/modeling/actuation.md)
-for examples of declaring a drive and inspecting its channels. Choose a
-[transmission](transmissions.md) for each scalar output.
+An actuator model describes how a command produces force, torque or pressure
+over time. Choose a [transmission](transmissions.md) for each output.
+The [modeling guide](../../user-guide/modeling/actuation.md) compares a direct
+drive with the dynamics of filtered tendon tension and chamber pressure.
 
 ::: soromox.model.ActuatorSpec
 
-## Effort laws
+## Actuator models and dynamics
 
 ::: soromox.model.DirectEffort
 
 ::: soromox.model.FilteredTension
 
 ::: soromox.model.FilteredPressure
+
+## Custom actuator models
 
 ::: soromox.model.CustomLaw
 
