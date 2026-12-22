@@ -896,6 +896,22 @@ def test_prepared_jvp_and_vjp(
             gv.numpy() * dv.numpy()
         ).sum(axis=1)
         assert_allclose(product, transpose, rtol=2e-8, atol=2e-10)
+        # Force seeds skip the planar mass matrix and Jacobian history.
+        # Alternate full and reduced recordings on the same prepared plan.
+        for name in ("bias", "gravity"):
+            fq, fv = vjp(q, v, **{name: seeds[name]})
+            lhs = (getattr(dots, name).numpy() * seeds[name].numpy()).sum(axis=1)
+            rhs = (fq.numpy() * dq.numpy()).sum(axis=1) + (fv.numpy() * dv.numpy()).sum(
+                axis=1
+            )
+            assert_allclose(lhs, rhs, rtol=2e-8, atol=2e-10)
+        assert_allclose(
+            (gq.numpy() * dq.numpy()).sum(axis=1)
+            + (gv.numpy() * dv.numpy()).sum(axis=1),
+            transpose,
+            atol=0,
+            rtol=0,
+        )
         for i in range(3):
             _, ref = dyn.jvp(q, v, dq[i::3].contiguous(), dv[i::3].contiguous())
             for name in seeds:

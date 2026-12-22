@@ -420,6 +420,9 @@ class DynamicsEvaluator:
     def prepare_vjp(self, *, directions: int = 1):
         """Prepare independent reverse directions for state derivatives.
 
+        PlanarPCS skips the inertia calculation and the segment Jacobians
+        when only bias or gravity is seeded.
+
         Args:
             directions: Number of output seeds per state. Each row gets its own
                 recording storage. Limit directions to fit available memory.
@@ -431,10 +434,11 @@ class DynamicsEvaluator:
             or physical parameters, record() also supports custom tape composition.
         """
         rows = self._direction_rows(directions)
+        planar = self.owner._planar_recording
         device = self.owner.device
         dense = (
             self
-            if directions == 1
+            if directions == 1 or planar is not None
             else WarpEvaluator(
                 self.owner.model, device=device, batch_size=rows
             ).prepare_dynamics_terms()
@@ -458,7 +462,13 @@ class DynamicsEvaluator:
                 wp.launch(repeat_state, buf.shape, [x, buf], device=device)
                 inputs.append(buf)
             with wp.Tape() as tape:
-                terms = dense.record(*inputs)
+                if planar is not None:
+                    values, _ = planar.record(
+                        *inputs, include_inertia=inertia is not None
+                    )
+                    terms = DynamicsTerms(*values)
+                else:
+                    terms = dense.record(*inputs)
             grads = {}
             for output, seed in (
                 (terms.bias, bias),
@@ -640,7 +650,9 @@ class DynamicsEvaluator:
         if owner._planar_recording is not None:
             _check_array(q, self._q, owner.device)
             _check_array(v, self._v, owner.device)
-            results = owner._planar_recording.record(q, v)
+            results = owner._planar_recording.record(
+                q, v, retain_kinematics=retain_kinematics
+            )
             q_rows = ()
         else:
             results, q_rows = self._record_spatial(q, v, params, retain_kinematics)
