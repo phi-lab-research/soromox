@@ -25,6 +25,9 @@ Use the default tension mode for a tendon and `mode="compression"` for a pushrod
 
 ::: soromox.model.Span
 
+A custom profile specifies offsets. A custom constraint specifies where a
+route may pass. Both use [component schemas and fields](specifications.md#component-schemas-and-fields).
+
 ::: soromox.model.routing
 
 ## Guides, wraps and spools

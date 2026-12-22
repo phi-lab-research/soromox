@@ -1,51 +1,10 @@
-"""Versioned declarations for custom effort laws and routing models."""
+"""Parameter fields and capabilities shared by custom model components."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite
 
-
-def _finite(value: float, name: str, *, minimum: float | None = None) -> float:
-    """Validate and normalize a scalar.
-
-    Args:
-        value: Input number.
-        name: Field name for diagnostics.
-        minimum: Optional inclusive lower bound.
-
-    Returns:
-        A finite scalar within the declared range.
-
-    Raises:
-        ValueError: If the scalar is nonfinite or below the minimum.
-    """
-    value = float(value)
-    if not isfinite(value) or (minimum is not None and value < minimum):
-        raise ValueError(f"Invalid {name}: {value}")
-    return value
-
-
-def _tokens(
-    values: tuple[str, ...], allowed: tuple[str, ...], name: str
-) -> tuple[str, ...]:
-    """Freeze a sequence of supported identifiers.
-
-    Args:
-        values: Identifiers in declaration order.
-        allowed: Supported vocabulary.
-        name: Field name for diagnostics.
-
-    Returns:
-        Ordered identifiers without duplicates.
-
-    Raises:
-        ValueError: If a token is unknown or repeated.
-    """
-    items = tuple(values)
-    if len(set(items)) != len(items) or any(item not in allowed for item in items):
-        raise ValueError(f"Expected unique {name} from {allowed}")
-    return items
+from ._validation import _finite, _tokens
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +21,7 @@ class FieldSpec:
     """
 
     name: str
-    """Field identifier local to the implementation."""
+    """Field identifier local to the component."""
     unit: str
     """Physical unit shared by all components."""
     values: tuple[float, ...]
@@ -72,12 +31,12 @@ class FieldSpec:
         """Freeze the defaults and validate the field description."""
         values = tuple(_finite(v, self.name) for v in self.values)
         if not self.name.strip() or not self.unit.strip() or not values:
-            raise ValueError("Implementation fields require a name, unit and values")
+            raise ValueError("Component fields require a name, unit and values")
         object.__setattr__(self, "values", values)
 
 
 def _fields(fields: tuple[FieldSpec, ...]) -> tuple[FieldSpec, ...]:
-    """Validate a group of implementation fields.
+    """Validate a group of component fields.
 
     Args:
         fields: Parameter or state fields in storage order.
@@ -97,12 +56,12 @@ def _fields(fields: tuple[FieldSpec, ...]) -> tuple[FieldSpec, ...]:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ImplementationSpec:
-    """Identify a custom law, routing profile or constraint by name and version.
+class ComponentSchema:
+    """Identify a model component by name, version and supported operations.
 
     Args:
-        name: Local implementation identifier.
-        version: Exact implementation version.
+        name: Local component identifier.
+        version: Exact component version.
         backends: Supported execution backends, drawn from jax and warp.
         derivatives: Supported derivative rules, drawn from analytic and autodiff.
         parameters: Ordered physical parameters and their default values.
@@ -112,9 +71,9 @@ class ImplementationSpec:
     """
 
     name: str
-    """Implementation identifier, resolved by the backend at preparation."""
+    """Component identifier, resolved by the backend at preparation."""
     version: str
-    """Required implementation version."""
+    """Required component version."""
     backends: tuple[str, ...]
     """Backends implementing this contract."""
     derivatives: tuple[str, ...] = ()
@@ -123,11 +82,11 @@ class ImplementationSpec:
     """Ordered parameter schema and defaults."""
 
     def __post_init__(self) -> None:
-        """Check implementation identity and freeze declared capabilities."""
+        """Check component identity and freeze declared capabilities."""
         backends = _tokens(self.backends, ("jax", "warp"), "backends")
         if not self.name.strip() or not self.version.strip() or not backends:
             raise ValueError(
-                "Expected implementation name, version and at least one backend"
+                "Expected component name, version and at least one backend"
             )
         object.__setattr__(self, "backends", backends)
         object.__setattr__(

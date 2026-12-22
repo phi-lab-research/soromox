@@ -19,9 +19,8 @@ drive with the dynamics of filtered tendon tension and chamber pressure.
 
 ::: soromox.model.CustomLaw
 
-::: soromox.model.ImplementationSpec
-
-::: soromox.model.FieldSpec
+Use the [component schemas and fields](specifications.md#component-schemas-and-fields)
+to describe parameters and initial state.
 
 ## Passive elements
 

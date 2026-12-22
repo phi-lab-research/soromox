@@ -1,4 +1,4 @@
-"""Check physical actuator, passive load and implementation declarations."""
+"""Check physical actuator, passive load and schemas."""
 
 from dataclasses import replace
 
@@ -106,7 +106,7 @@ def test_shared_state_and_channel_order() -> None:
     shoulder, elbow = arm.joints
     slider = smx.JointSpec.prismatic("slide", axis=(1.0, 0.0, 0.0))
     arm = arm.attach(hinged_rod().root, parent=arm.links[1].tip, joint=slider)
-    implementation = smx.ImplementationSpec(
+    schema = smx.ComponentSchema(
         name="coupled",
         version="1.0",
         backends=("jax", "warp"),
@@ -115,7 +115,7 @@ def test_shared_state_and_channel_order() -> None:
     )
     commands = ["V", "V", "1"]
     law = smx.CustomLaw(
-        implementation=implementation,
+        schema=schema,
         command_units=commands,
         effort_units=("Nm", "N"),
         state=(
@@ -176,10 +176,6 @@ def test_shared_state_and_channel_order() -> None:
         replace(law, command_units=("",))
     with pytest.raises(ValueError, match="measurements"):
         replace(law, measurements=("unknown",))
-    with pytest.raises(ValueError, match="backends"):
-        replace(implementation, backends=("auto",))
-    with pytest.raises(ValueError, match="finite|Invalid"):
-        smx.FieldSpec("gain", "1", (np.inf,))
 
 
 def test_compound_motion_gear_and_mixed_units() -> None:

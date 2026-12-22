@@ -80,9 +80,7 @@ def test_custom_profile_and_attenuation_contract() -> None:
     """Require second derivatives for distributed turning losses."""
     link = hinged_rod().root
     profile = smx.routing.CustomProfile(
-        implementation=smx.ImplementationSpec(
-            name="wave", version="1", backends=("warp",)
-        ),
+        schema=smx.ComponentSchema(name="wave", version="1", backends=("warp",)),
         start_yz=(0, 0),
         end_yz=(0, 0),
         breakpoints=(0.25,),
@@ -309,21 +307,19 @@ def test_channel_follows_twisting_cavity_in_every_world() -> None:
 
 
 def test_custom_constraint_retains_geometry_and_checks_link_ownership() -> None:
-    """Keep an implementation declaration and reject unconnected regions."""
+    """Keep a schema and reject unconnected regions."""
     spec = hinged_rod()
     a, b = spec.links
-    implementation = smx.ImplementationSpec(
+    schema = smx.ComponentSchema(
         name="offset_channel",
         version="1",
         backends=("warp",),
         parameters=(smx.FieldSpec("offset", "m", (0.001, 0.002)),),
     )
-    constraint = smx.routing.CustomConstraint(
-        links=(a, b), implementation=implementation
-    )
+    constraint = smx.routing.CustomConstraint(links=(a, b), schema=schema)
     path = smx.routing.ShortestPath(constraint=constraint)
     span = smx.Span(a.base, b.tip, routing=path)
-    assert span.routing.constraint.implementation is implementation
+    assert span.routing.constraint.schema is schema
     with pytest.raises(ValueError, match="constraint link"):
         smx.Span(b.base, a.tip, routing=path)
     drive = smx.ActuatorSpec(
@@ -331,7 +327,7 @@ def test_custom_constraint_retains_geometry_and_checks_link_ownership() -> None:
     )
     with pytest.raises(ValueError, match="crossing"):
         spec.with_actuators(drive)
-    with pytest.raises(TypeError, match="implementation"):
-        replace(constraint, implementation=None)
+    with pytest.raises(TypeError, match="schema"):
+        replace(constraint, schema=None)
     with pytest.raises(TypeError, match="CustomConstraint"):
         smx.routing.ShortestPath(constraint="unknown")

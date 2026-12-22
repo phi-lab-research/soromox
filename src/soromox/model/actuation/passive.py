@@ -6,10 +6,8 @@ from dataclasses import KW_ONLY, dataclass
 
 import numpy as np
 
-from ..cross_sections import _positive_scalar
-from ..frames import _as_vector
+from .._validation import _as_vector, _finite, _positive_scalar
 from ..specs import JointSpec
-from .custom_implementations import _finite
 from .transmissions import ThreadlikeTransmission, _scalar_joints
 
 _Matrix = tuple[tuple[float, ...], ...]

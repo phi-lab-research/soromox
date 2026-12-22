@@ -7,9 +7,8 @@ from dataclasses import dataclass
 from math import cos, pi, sin
 from typing import cast
 
-from ...cross_sections import _positive_scalar
-from ...frames import _as_vector
-from ..custom_implementations import ImplementationSpec, _finite
+from .._validation import _as_vector, _finite, _positive_scalar
+from ..component_schemas import ComponentSchema
 
 _Pair = tuple[float, float]
 
@@ -41,10 +40,10 @@ class _Helical:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CustomProfile:
-    """Declare an implementation for a transverse offset along a span.
+    """Declare a custom transverse offset along a span.
 
     Args:
-        implementation: Versioned implementation and parameter schema.
+        schema: Profile identity, parameters and capabilities.
         start_yz: Declared entrance offset in material y and z [m].
         end_yz: Declared exit offset [m] at the authored span length.
         breakpoints: Strictly increasing interior fractions for integration.
@@ -52,11 +51,11 @@ class CustomProfile:
 
     Raises:
         ValueError: If offsets, split points or derivative order are invalid.
-        TypeError: If the implementation is missing.
+        TypeError: If the schema is missing.
     """
 
-    implementation: ImplementationSpec
-    """Implementation of material offsets and their spatial derivatives."""
+    schema: ComponentSchema
+    """Parameters and capabilities of the offset profile."""
     start_yz: _Pair
     """Entrance offset [m]."""
     end_yz: _Pair
@@ -68,8 +67,8 @@ class CustomProfile:
 
     def __post_init__(self) -> None:
         """Validate the declared endpoints and smooth intervals."""
-        if not isinstance(self.implementation, ImplementationSpec):
-            raise TypeError("Expected a profile implementation")
+        if not isinstance(self.schema, ComponentSchema):
+            raise TypeError("Expected a profile schema")
         for key in ("start_yz", "end_yz"):
             object.__setattr__(self, key, _as_vector(getattr(self, key), 2, key))
         knots = tuple(float(x) for x in self.breakpoints)

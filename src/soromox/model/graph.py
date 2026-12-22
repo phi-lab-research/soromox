@@ -7,10 +7,11 @@ from collections.abc import Mapping
 from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import Literal
 
+from ._validation import _as_vector
 from .actuation.actuators import ActuatorSpec
 from .actuation.passive import PassiveElement
 from .actuation.validation import validate_loads
-from .frames import Frame, FrameBinding, Vector3, _as_vector
+from .frames import Frame, FrameBinding, Vector3
 from .model import Model
 from .spatial_discretization import GVS
 from .specs import InertiaSpec, JointSpec, LinkSpec

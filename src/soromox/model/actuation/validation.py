@@ -5,10 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..frames import Frame
+from ..routing import ShortestPath
+from ..routing.route import BranchedRoute, CylinderWrap, Guide, Route, Span, Spool
 from ..specs import JointSpec, LinkSpec
 from .passive import JointImpedance
-from .route import BranchedRoute, CylinderWrap, Guide, Route, Span, Spool
-from .routing import ShortestPath
 from .transmissions import FixedTransmission, JointEffort
 
 if TYPE_CHECKING:

@@ -10,11 +10,11 @@ from typing import ClassVar, Literal
 import numpy as np
 from numpy.typing import ArrayLike
 
+from ._validation import _as_vector, _positive_scalar
 from .cross_sections import (
     CrossSection,
     CrossSectionProfile,
     IsotropicMaterial,
-    _positive_scalar,
 )
 from .frames import (
     Frame,
@@ -22,7 +22,6 @@ from .frames import (
     Matrix3,
     Transform,
     Vector3,
-    _as_vector,
     _FrameOwner,
 )
 

@@ -4,14 +4,11 @@ from __future__ import annotations
 
 from dataclasses import KW_ONLY, dataclass
 
-from ..cross_sections import _positive_scalar
-from ..frames import _as_vector
-from .custom_implementations import (
+from .._validation import _as_vector, _finite, _positive_scalar, _tokens
+from ..component_schemas import (
+    ComponentSchema,
     FieldSpec,
-    ImplementationSpec,
     _fields,
-    _finite,
-    _tokens,
 )
 from .transmissions import Chamber, ThreadlikeTransmission, Transmission
 
@@ -83,10 +80,10 @@ class FilteredPressure:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CustomLaw:
-    """Describe one implementation with ordered channels and shared physical state.
+    """Describe an actuator model with ordered channels and shared physical state.
 
     Args:
-        implementation: Implementation identity, parameters and capabilities.
+        schema: Actuator model identity, parameters and capabilities.
         command_units: One SI unit per input in command order.
         effort_units: One unit per scalar output, matching the transmissions.
         state: Named initial state fields in storage order.
@@ -96,11 +93,11 @@ class CustomLaw:
             the resulting effort until the next tick.
 
     Raises:
-        TypeError: If the implementation is missing.
+        TypeError: If the schema is missing.
         ValueError: If units, fields, measurements or timing are invalid.
     """
 
-    implementation: ImplementationSpec
+    schema: ComponentSchema
     """Versioned law and parameter schema."""
     command_units: tuple[str, ...]
     """Ordered physical input units."""
@@ -117,8 +114,8 @@ class CustomLaw:
 
     def __post_init__(self) -> None:
         """Freeze the independent schemas and check the update clock."""
-        if not isinstance(self.implementation, ImplementationSpec):
-            raise TypeError("Expected a law implementation")
+        if not isinstance(self.schema, ComponentSchema):
+            raise TypeError("Expected a law schema")
         for key in ("command_units", "effort_units"):
             raw = getattr(self, key)
             units = tuple(raw)
@@ -171,7 +168,7 @@ class ActuatorSpec:
     """Physical drive name."""
     _: KW_ONLY
     transmission: Transmission | tuple[Transmission, ...]
-    """Projection target or ordered targets for a coupled implementation."""
+    """Projection target or ordered targets for a coupled actuator."""
     law: _Law
     """Effort and memory contract."""
     command_ranges: _Ranges | None = None

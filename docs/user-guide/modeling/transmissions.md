@@ -69,7 +69,7 @@ rotation. The region must fit the rod or its cavity at every profile knot.
 A span may cross a weld. Split it at guides to cross moving joints.
 
 For other admissible regions, `routing.CustomConstraint` declares the links
-and an `ImplementationSpec`. The model checks the link order and endpoint
+and a `ComponentSchema`. The model checks the link order and endpoint
 ownership. The custom implementation must check geometric feasibility,
 including the endpoints, when a backend evaluates the constraint.
 

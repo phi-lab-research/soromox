@@ -5,11 +5,9 @@ from __future__ import annotations
 from dataclasses import KW_ONLY, dataclass
 from typing import Literal
 
-from ..cross_sections import _positive_scalar
-from ..frames import _as_vector
+from .._validation import _as_vector, _finite, _positive_scalar
+from ..routing.route import BranchedRoute, Guide, Route, Span
 from ..specs import _SCALAR, JointSpec
-from .custom_implementations import _finite
-from .route import BranchedRoute, Guide, Route, Span
 
 
 def _scalar_joints(joints: tuple[JointSpec, ...]) -> tuple[JointSpec, ...]:

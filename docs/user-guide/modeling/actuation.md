@@ -96,11 +96,11 @@ assert arm.build().num_control_inputs == 1
 The custom law accepts two voltages and a shared
 dimensionless command. It stores two currents and two temperatures. Its
 first torque acts on the shoulder and its second on the elbow. The
-implementation name and version identify the evaluator on each backend.
+component name and version identify the evaluator on each backend.
 
 ```python
 law = smx.CustomLaw(
-    implementation=smx.ImplementationSpec(name="dual_motor", version="1", backends=("jax", "warp")),
+    schema=smx.ComponentSchema(name="dual_motor", version="1", backends=("jax", "warp")),
     command_units=("V", "V", "1"),
     effort_units=("Nm", "Nm"),
     state=(

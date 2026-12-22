@@ -7,11 +7,11 @@ from math import hypot
 
 import numpy as np
 
-from ..cross_sections import _positive_scalar
+from .._validation import _finite, _positive_scalar
 from ..frames import Frame, FrameBinding
 from ..specs import JointSpec, LinkSpec
-from .custom_implementations import _finite
-from .routing import CustomProfile, Lumen, PrescribedPath, ShortestPath
+from .prescribed import CustomProfile, PrescribedPath
+from .shortest_path import Lumen, ShortestPath
 
 
 def _validate_attachment_frame(frame: Frame) -> None:
