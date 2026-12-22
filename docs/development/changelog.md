@@ -43,6 +43,12 @@ See the [changes since v0.8.1](https://github.com/phi-lab-research/soromox/compa
   PlanarPCS, PCS and GVS support fixed and floating bases. PCS and GVS also
   accept directions in physical parameters through `RodJetParameters`
   ([#313](https://github.com/phi-lab-research/soromox/pull/313)).
+- Use [`prepare_acceleration_jvp`](https://phi-lab-research.github.io/soromox/api/execution/warp/#differentiate-products-and-solves)
+  to differentiate forward dynamics. All directions for a state share one
+  mass matrix factorization. Warp computes the effect of inertia changes
+  on acceleration directly. You can also differentiate inverse dynamics,
+  kinetic energy and mass matrix products
+  ([#320](https://github.com/phi-lab-research/soromox/pull/320)).
 - Use `prepare_jvp` or `prepare_vjp` to batch state directions or output
   seeds for dynamics. Repeated reverse calls reuse the recorded graph.
   When only bias and gravity matter, both modes can skip the mass matrix
@@ -57,21 +63,15 @@ See the [changes since v0.8.1](https://github.com/phi-lab-research/soromox/compa
 
 ### Changed
 
+- Warp reuses rotation and segment calculations across forward derivatives
+  and distributes planar quadrature across GPU threads
+  ([#319](https://github.com/phi-lab-research/soromox/pull/319)).
 - Helicoidal arms and other GVS subclasses that inherit the relevant equations
   can use analytical dynamics and tendon derivatives, combined passive forces
   and the spatial inertia solver. Automatic solver selection still uses the
   dense solver for subclasses ([#310](https://github.com/phi-lab-research/soromox/pull/310)).
 - Importing SoRoMoX defers JAX backend initialization until first use
   ([#304](https://github.com/phi-lab-research/soromox/pull/304)).
-
-### Performance
-
-- In the [forward dynamics benchmark](https://phi-lab-research.github.io/soromox/development/benchmarking/#warp-forward-dynamics-derivatives),
-  forward mode took 207 µs per state JVP versus 1,889 µs in reverse mode
-  for a three segment PCS model on an Intel Core Ultra 9 285K. For the full
-  36 × 36 Jacobian, reverse mode took 1.94 ms versus 5.88 ms in forward mode.
-  On a shared RTX 5090, forward mode took 575 µs versus 1,782 µs in reverse
-  mode for that Jacobian. Times are medians for one robot using Warp 1.20.1.
 
 ### Fixed
 
