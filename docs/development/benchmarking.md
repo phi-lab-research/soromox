@@ -8,6 +8,8 @@ Soromox ships development benchmarking CLIs under `tools/benchmarks`:
   and controller-facing transformed-dynamics paths for PCS and GVS.
 - `benchmark_derivatives.py` compares autodiff and optional analytical rules for
   kinematics, dynamics, and energy across all soft-robot system families.
+- `benchmark_warp_dynamics.py` compares forward and reverse mode for
+  [Warp forward dynamics derivatives](#warp-forward-dynamics-derivatives).
 
 The benchmarks reported in the paper are maintained in
 [soromox-paper-experiments](https://github.com/phi-lab-research/soromox-paper-experiments):
@@ -227,6 +229,60 @@ optional filters for systems/functions. Pass `--show` to open a window interacti
 
 The [Section IVb publication plotter](https://github.com/phi-lab-research/soromox-paper-experiments/blob/main/paper_results/secIVb_parallel_rollouts_gpu/README.md)
 recreates the paper figures from the stored measurements.
+
+## Warp forward dynamics derivatives
+
+On 2026-12-22, forward mode had the lower median time for all 36 single
+Jacobian–vector products (JVPs) and all 18 GPU Jacobians. On CPU, reverse
+mode had the lower median for 15 of 18 Jacobians. Forward mode led for the
+three Jacobians of the smallest PlanarPCS model.
+
+The table shows the full state derivative, with times in **microseconds
+per call, forward / reverse**. Each row uses one robot with a fixed base.
+The [complete measurements](warp-dynamics-0.8.2.csv) also include the first
+acceleration alone and all accelerations, quartiles and validation errors.
+
+| Model | Inputs → outputs | CPU JVP | CPU Jacobian | GPU JVP | GPU Jacobian |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PlanarPCS, 1 segment | 6 → 6 | 35 / 99 | 42 / 100 | 144 / 242 | 144 / 264 |
+| PlanarPCS, 3 segments | 18 → 18 | 40 / 152 | 159 / 153 | 218 / 497 | 224 / 498 |
+| PCS, 1 segment | 12 → 12 | 60 / 242 | 340 / 241 | 213 / 826 | 215 / 825 |
+| PCS, 3 segments | 36 → 36 | 207 / 1889 | 5879 / 1941 | 454 / 1639 | 575 / 1782 |
+| GVS, order 1 | 24 → 24 | 125 / 746 | 2131 / 767 | 289 / 1115 | 298 / 1121 |
+| GVS, order 2 | 36 → 36 | 200 / 1499 | 5760 / 1551 | 511 / 1427 | 548 / 1330 |
+
+### Reproduce the measurements
+
+Run from the repository root with the Warp extra installed. JAX computes
+the reference on CPU. Warp selects the devices independently.
+
+```bash
+JAX_PLATFORMS=cpu python -m tools.benchmarks.benchmark_warp_dynamics \
+    --devices cpu cuda:0 --repeats 31 --output warp_dynamics.csv
+```
+
+- **Setup.** SoRoMoX commit `5fab4e4f`, Warp 1.20.1, JAX 0.11.0, FP64,
+  Intel Core Ultra 9 285K and NVIDIA GeForce RTX 5090 (driver 595.99.02).
+  Other processes shared the GPU. Small timing differences may vary with load.
+- **Models.** Each segment uses five Gauss points. GVS uses one segment with
+  a Legendre strain basis. The input is the complete state `[q, v]` with
+  zero applied effort. For each model with `n` velocities, the outputs are
+  `a[0]`, `a` and `[v, a]`, with 1, `n` and `2n` entries respectively.
+- **Computation.** Both paths evaluate the dynamics terms and solve for
+  acceleration by Cholesky factorization. They differentiate that solve
+  implicitly and use the known derivative of the configuration rate.
+  Linear passive force coefficients are prepared once. Forward mode batches
+  one direction or all input basis vectors. Reverse mode evaluates the
+  primal for the solve, then replays the prepared VJP with one seed per
+  requested acceleration. For a JVP it contracts each gradient with the
+  input direction. Both modes therefore return the same quantity.
+- **Validation and timing.** Three warmups per case were checked against
+  `jax.jacfwd` of `model.forward_dynamics`. The largest absolute difference
+  divided by the largest absolute reference entry per case was below
+  2.3 × 10⁻¹². Timings exclude setup, compilation and validation. Each
+  sample measures ten calls followed by device synchronization, divided
+  by ten. The table reports the median of 31 samples, alternating mode
+  order. These are comparisons between modes within v0.8.2.
 
 ## Extending the registry
 
