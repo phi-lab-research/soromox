@@ -2,6 +2,7 @@
 
 import warp as wp
 
+from ...common.magnus import magnus_weights
 from ..basis import _unscaled_column
 from . import spatial
 from .common import J, seeded
@@ -155,11 +156,10 @@ def _directional_sample_cell(
         )
     if model.link_constant_strain[segment] != 0:
         return spatial.scale(x, h), spatial.scale(b, h)
-    k = wp.sqrt(wp.float64(3.0)) * h * h / wp.float64(12.0)
-    a = h * wp.float64(0.5)
-    return spatial.add(
-        spatial.scale(spatial.add(x, y), a), spatial.scale(spatial.bracket(x, y), k)
-    ), spatial.magnus_direction(x, y, b, g, h)
+    half, k = magnus_weights(h)
+    return spatial.magnus_increment(x, y, half, k), spatial.magnus_direction(
+        x, y, b, g, half, k
+    )
 
 
 @wp.func

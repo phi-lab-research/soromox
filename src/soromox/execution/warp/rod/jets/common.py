@@ -1,4 +1,4 @@
-"""State seeding, prepared dynamics calls and result storage for rod Jets."""
+"""Shared geometry, state seeding and prepared dynamics calls for rod Jets."""
 
 import warp as wp
 
@@ -6,6 +6,43 @@ from ...common.buffers import _check_array, _require_forward_mode
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 J = wp.JetSpace(1, dtype=wp.float64)
+
+
+@wp.func
+def rotation_jets(delta: wp.float64, values: wp.vec3d, slopes: wp.vec2d):
+    """Differentiate the rotation coefficients common to SE(2) and SE(3).
+
+    Args:
+        delta: Directional change of the squared rotation angle.
+        values: Stable sinc, cosc and tanc values.
+        slopes: Derivatives of cosc and tanc in the squared angle.
+
+    Returns:
+        Jets of sinc, cosc and tanc, including at zero rotation.
+    """
+    return (
+        J.directional(values[0], wp.float64(0.5) * (values[2] - values[1]) * delta),
+        J.directional(values[1], slopes[0] * delta),
+        J.directional(values[2], slopes[1] * delta),
+    )
+
+
+@wp.func
+def rotation_slope_jets(delta: wp.float64, slopes: wp.vec2d, curvature: wp.vec2d):
+    """Differentiate the coefficient slopes used by the convective acceleration.
+
+    Args:
+        delta: Directional change of the squared rotation angle.
+        slopes: First derivatives of cosc and tanc in the squared angle.
+        curvature: Corresponding second derivatives.
+
+    Returns:
+        Jets of the two slopes. Multiplication by the squared angle rate
+        gives the time derivatives of cosc and tanc.
+    """
+    return J.directional(slopes[0], curvature[0] * delta), J.directional(
+        slopes[1], curvature[1] * delta
+    )
 
 
 @wp.kernel
