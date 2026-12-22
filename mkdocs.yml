@@ -68,6 +68,7 @@ nav:
           - Links and Joints: user-guide/modeling/links-and-joints.md
           - Frames and Inertias: user-guide/modeling/frames-and-inertias.md
           - Spatial Discretization: user-guide/modeling/spatial-discretization.md
+          - Actuators and Passive Loads: user-guide/modeling/actuation.md
       - Execution:
           - Devices and Backends: user-guide/execution-devices-and-backends.md
           - Parameters and Optimization: user-guide/parameters-and-optimization.md
@@ -85,6 +86,8 @@ nav:
           - Frames and Transforms: api/model/frames.md
           - Cross Sections and Materials: api/model/cross_sections.md
           - Spatial Discretization: api/model/discretization.md
+          - Actuators and Passive Loads: api/model/actuators.md
+          - Tendons and Routing: api/model/tendons.md
           - Resolved Layouts: api/model/layouts.md
       - Systems:
           - Overview: api/systems/index.md

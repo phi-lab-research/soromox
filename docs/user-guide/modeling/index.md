@@ -6,7 +6,8 @@ name and dimensions still represent different pieces of hardware.
 
 1. [Connect links and joints](links-and-joints.md) to build a hinged rod or an articulated arm.
 2. [Choose a frame and attach inertia](frames-and-inertias.md) to place a sensor along a rod or a housing at a joint.
-3. [Choose a spatial discretization](spatial-discretization.md) and inspect the resulting coordinates and integration grid.
+3. [Add actuators and passive loads](actuation.md) to drive a tendon or couple two joints.
+4. [Choose a spatial discretization](spatial-discretization.md) and inspect the resulting coordinates and integration grid.
 
 A model has one root and one incoming joint per link. Calling `attach`
 returns a new graph. To create a branch, attach two children to frames on the

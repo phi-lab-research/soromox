@@ -7,6 +7,9 @@ from collections.abc import Mapping
 from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import Literal
 
+from .actuation.laws import ActuatorSpec
+from .actuation.passive import PassiveElement
+from .actuation.validation import validate_loads
 from .discretization import GVS
 from .frames import Frame, FrameBinding, Vector3, _as_vector
 from .model import Model
@@ -101,6 +104,8 @@ class ModelSpec:
         connections: Primary edges, in any order. Each non-root link has one.
         closures: Additional point or weld constraints.
         inertias: Rigid masses attached to links or outer joint anchors.
+        actuators: Drives in command, memory and effort channel order.
+        passive_elements: Coupled joint and cable loads without commands.
         gravity: Uniform acceleration in world axes [m/s²], shape (3,).
 
     Raises:
@@ -120,6 +125,10 @@ class ModelSpec:
     """Loop constraints outside the primary tree."""
     inertias: tuple[InertiaSpec, ...] = ()
     """Concentrated masses in addition to the link mass properties."""
+    actuators: tuple[ActuatorSpec, ...] = ()
+    """Ordered drives, including any shared state within each law."""
+    passive_elements: tuple[PassiveElement, ...] = ()
+    """Passive contributions in addition to individual joint properties."""
     gravity: Vector3 = (0.0, 0.0, -9.81)
     """World acceleration [m/s²], ordered x, y, z."""
 
@@ -134,10 +143,12 @@ class ModelSpec:
             ("connections", Connection),
             ("closures", Closure),
             ("inertias", InertiaSpec),
+            ("actuators", ActuatorSpec),
+            ("passive_elements", PassiveElement),
         ):
             items = tuple(getattr(self, key))
             if not all(isinstance(item, cls) for item in items):
-                raise TypeError(f"Expected {cls.__name__} entries in {key}")
+                raise TypeError(f"Invalid entries in {key}")
             object.__setattr__(self, key, items)
 
         links = {self.root}
@@ -188,6 +199,9 @@ class ModelSpec:
                 raise ValueError(
                     "Cannot mount inertia on the world side of the root joint"
                 )
+
+        if self.actuators or self.passive_elements:
+            validate_loads(self, owners, joint_handles)
 
     @property
     def links(self) -> tuple[LinkSpec, ...]:
@@ -245,6 +259,36 @@ class ModelSpec:
                 inside a compound joint or on the world side of the root.
         """
         return replace(self, inertias=(*self.inertias, *inertias))
+
+    def with_actuators(self, *actuators: ActuatorSpec) -> ModelSpec:
+        """Replace the complete drive sequence.
+
+        Args:
+            *actuators: Drives in the desired channel order. Omit to clear.
+
+        Returns:
+            A new graph with the supplied drives and existing passive loads.
+
+        Raises:
+            TypeError: If a drive has the wrong type.
+            ValueError: If a target is foreign or a load repeats.
+        """
+        return replace(self, actuators=actuators)
+
+    def with_passive_elements(self, *elements: PassiveElement) -> ModelSpec:
+        """Replace the complete sequence of additional passive loads.
+
+        Args:
+            *elements: Joint impedance or elastic cable declarations. Omit to clear.
+
+        Returns:
+            A new graph retaining its drives and individual joint properties.
+
+        Raises:
+            TypeError: If a passive element has the wrong type.
+            ValueError: If a target is foreign or a load repeats.
+        """
+        return replace(self, passive_elements=elements)
 
     def constrain(
         self, name: str, first: Frame, second: Frame, *, kind: Literal["point", "weld"]

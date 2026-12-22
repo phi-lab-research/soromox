@@ -116,3 +116,25 @@ def compliant_arm() -> smx.ModelSpec:
     return smx.ModelSpec(
         upper, root_joint=shoulder, gravity=(0, 0, -case.gravity)
     ).attach(forearm, parent=upper.tip, joint=elbow)
+
+
+def filtered_flexor() -> smx.ModelSpec:
+    """Equip the rectangular reference rod with one filtered tendon.
+
+    Returns:
+        Physical graph with a fixed root and one continuous tension state.
+    """
+    case = Flexor()
+    link = hinged_rod().root
+    offset = (case.offset_y, 0.0)
+    span = smx.Span(
+        link.frame(fraction=0, offset_yz=offset),
+        link.frame(fraction=1, offset_yz=offset),
+        routing=smx.routing.PrescribedPath.linear(intercept_yz=offset),
+    )
+    drive = smx.ActuatorSpec(
+        "flexor",
+        transmission=smx.Tendon(span),
+        law=smx.FilteredTension(time_constant=case.time_constant),
+    )
+    return smx.ModelSpec(link, actuators=(drive,))

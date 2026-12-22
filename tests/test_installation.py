@@ -38,10 +38,21 @@ def check_imports():
         material=model.IsotropicMaterial(2e6, 0.45),
     )
     spec = model.ModelSpec(root).attach(rod, parent=root.tip)
+    span = model.Span(
+        rod.base,
+        rod.tip,
+        routing=model.routing.PrescribedPath.linear(intercept_yz=(0.0, 0.0)),
+    )
+    spec = spec.with_actuators(
+        model.ActuatorSpec(
+            "pull", transmission=model.Tendon(span), law=model.FilteredTension(0.02)
+        )
+    )
     assert spec.root_joint.kind == "fixed"
     built = spec.build(spatial_discretization=model.GVS.legendre(order=0))
     assert built.nq == built.nv == 6
     assert len(built.link_layouts[1].quadrature.weights) == 5
+    assert built.nu == built.num_actuator_states == built.num_efforts == 1
     forbidden = {
         "jax",
         "equinox",

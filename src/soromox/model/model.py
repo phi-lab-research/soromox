@@ -68,3 +68,30 @@ class Model:
             Width of v, including three angular velocities for a free root.
         """
         return self.link_layouts[-1].v.stop
+
+    @property
+    def nu(self) -> int:
+        """Count command entries per world.
+
+        Returns:
+            Combined input width in actuator declaration order.
+        """
+        return sum(drive.command_width for drive in self.spec.actuators)
+
+    @property
+    def num_actuator_states(self) -> int:
+        """Count physical memory entries per world.
+
+        Returns:
+            Continuous and discrete law state width, counting shared fields once.
+        """
+        return sum(drive.state_width for drive in self.spec.actuators)
+
+    @property
+    def num_efforts(self) -> int:
+        """Count transmitted efforts per world.
+
+        Returns:
+            Number of scalar drive outputs before projection to generalized loads.
+        """
+        return sum(drive.effort_width for drive in self.spec.actuators)
