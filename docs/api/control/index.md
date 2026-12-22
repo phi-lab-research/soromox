@@ -1,4 +1,4 @@
-# Control API
+# Controllers
 
 This module provides model-based controllers for soft robots implemented in JAX. The controllers are designed for high-performance simulation and real-time control applications.
 

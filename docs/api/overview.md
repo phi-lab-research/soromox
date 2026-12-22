@@ -1,13 +1,11 @@
 # API Overview
 
-This page provides an overview of the main components and modules in the SoRoMoX package.
-
-## Overview
-
-SoRoMoX is a comprehensive library for modeling, simulating, and controlling soft robots using JAX. The package is organized into several main components:
+Use [Modeling](model/index.md) to describe a mechanism with the core package.
+See [Systems](systems/index.md) for executable robot classes and
+[Execution](execution/index.md) for backend options.
 
 - **[Systems](systems/index.md)**: Robot system implementations (articulated soft robots, pendulums, PCS, and GVS)
-- **[Control](control/index.md)**: Model-based controllers for trajectory tracking and regulation
+- **[Controllers](control/index.md)**: Model-based controllers for trajectory tracking and regulation
 - **[Rendering](rendering/index.md)**: Visualization and animation utilities
 - **[Actuation](actuation/index.md)**: Actuation modeling and utilities
 - **[Utilities](utilities/index.md)**: Parameter management, numerical, geometry, and Lie algebra tools

@@ -4,8 +4,24 @@ import inspect
 import re
 from collections.abc import Callable
 from dataclasses import fields, is_dataclass
+from pathlib import Path
 
 import soromox.model as smx
+
+
+def test_model_reference_covers_public_api() -> None:
+    """Give every public modeling symbol a single reference page."""
+    reference = Path(__file__).resolve().parents[2] / "docs" / "api" / "model"
+    targets = [
+        name
+        for page in reference.glob("*.md")
+        for name in re.findall(
+            r"^::: soromox\.model\.(\w+)$",
+            page.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+    ]
+    assert sorted(targets) == sorted(smx.__all__)
 
 
 def _check_signature(function: Callable, doc: str) -> None:

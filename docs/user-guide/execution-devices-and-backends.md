@@ -1,64 +1,62 @@
 # Execution Devices and Backends
 
-SoRoMoX execution is governed by two connected but separate choices:
-
-| Layer | Choices | Controls |
-|---|---|---|
-| **Device** | CPU or GPU | Where arrays and compiled computations run; selected through the JAX installation, runtime configuration, and array placement |
-| **Backend** | `"auto"`, `"jax"`, or `"warp"` | Which implementation supported system methods use on that device |
-
-The backend setting does not select a device or transfer arrays between devices.
-For most applications, configure JAX for the intended CPU or GPU and leave
-`backend="auto"` unchanged. A supported model then uses JAX/XLA on CPU and the
-accelerated Warp kinematics and dynamics implementations on GPU, while retaining
-the same system methods and numerical outputs.
-
-```python
-from soromox.systems import LinkSpec, PlanarPCS
-
-robot = PlanarPCS.from_links(
-    [
-        LinkSpec.circular(
-            length=0.1,
-            radius=0.01,
-            density=1000.0,
-            young_modulus=1e6,
-            shear_modulus=1e5,
-            material_damping_coefficient=318.0,
-            reference_strain=[0.0, 1.0, 0.0],
-        )
-    ],
-    backend="auto",
-)
-```
+For the system classes, select a **device** for array placement and
+a **backend** for each supported computation. Choosing Warp does not move
+your model to a GPU. The [Quick Start](quick-start.md) runs the same
+simulation on either backend using the current system interface.
 
 ## Choosing an execution device
 
-SoRoMoX follows JAX's active default device. Inspect the available devices and
-the device used by automatic backend selection with:
+To run on a particular CPU or GPU, select it before creating the model
+and inputs. Use the same device for the entire calculation. In the
+[Quick Start](quick-start.md), replace the model construction block with
+one of the following. Use `jax.devices("gpu")[0]` for the first GPU
+when JAX has GPU support.
 
-```python
-import jax
+=== "JAX"
 
-print(jax.devices())
-print(jax.default_backend())  # "cpu" or "gpu"
-```
+    ```python
+    device = jax.devices("cpu")[0]
+    with jax.default_device(device):
+        robot = GVS.from_segments([segment], max_dof=1, backend="jax")
+        q0 = jnp.array([1.0])
+        v0 = jnp.zeros_like(q0)
+        initial = SystemState(t=0.0, y=robot.pack_state(q0, v0))
+        trajectory = robot.rollout_to(initial, t1=0.01, solver_dt=0.0001, save_dt=0.002)
+    print(trajectory.y.device)
+    ```
 
-Construct input arrays on the intended device and keep them there across
-repeated calls. Moving states or results between host and GPU inside a loop can
-outweigh the accelerator benefit, particularly for short evaluations.
+=== "Warp"
 
-Install SoRoMoX together with the CUDA 13 and Warp dependencies using:
+    ```python
+    device = jax.devices("cpu")[0]
+    with jax.default_device(device):
+        robot = GVS.from_segments([segment], max_dof=1, backend="warp")
+        q0 = jnp.array([1.0])
+        v0 = jnp.zeros_like(q0)
+        initial = SystemState(t=0.0, y=robot.pack_state(q0, v0))
+        trajectory = robot.rollout_to(initial, t1=0.01, solver_dt=0.0001, save_dt=0.002)
+    print(trajectory.y.device)
+    ```
 
-```bash
-pip install "soromox[cuda13,warp]"
-```
+The system classes use JAX for placement on both backends. The
+[native Warp API](../api/execution/warp/index.md) accepts Warp arrays
+and selects the device on `WarpEvaluator`. Avoid repeated host transfers
+inside a simulation loop.
 
-If JAX already has working GPU support, add only Warp with:
+For NVIDIA GPUs on Linux with CUDA 13, install from the checkout.
 
-```bash
-pip install "soromox[warp]"
-```
+=== "JAX"
+
+    ```bash
+    python -m pip install -e ".[cuda13]"
+    ```
+
+=== "Warp"
+
+    ```bash
+    python -m pip install -e ".[cuda13,warp]"
+    ```
 
 ## Choosing an execution backend
 
@@ -194,30 +192,25 @@ evaluate actuation with JAX.
 
 ## Model-level and per-call selection
 
-The constructor setting controls normal use:
+The constructor determines which implementation the rollout uses.
+For a direct query, override that choice on the same model. Continue with
+the [Quick Start](quick-start.md) rod and initial state.
 
-```python
-robot = PlanarPCS.from_links(links, backend="auto")
-B, Cv, G = robot.dynamics_terms(q, v)
-yd = robot.forward_dynamics(t, y)
-trajectory = robot.rollout_to(initial_state, t1=1.0)
-```
+=== "JAX"
 
-The accelerated kinematics and dynamics methods additionally accept per-call
-overrides. This is useful for validation and benchmarking without constructing
-another model:
+    ```python
+    B, Cv, G = robot.dynamics_terms(q0, v0, backend="jax")
+    yd = robot.forward_dynamics(initial.t, initial.y, backend="jax")
+    pose = robot.forward_kinematics(q0, s=robot.length, backend="jax")
+    ```
 
-```python
-B_jax, Cv_jax, G_jax = robot.dynamics_terms(q, v, backend="jax")
-B_warp, Cv_warp, G_warp = robot.dynamics_terms(q, v, backend="warp")
-yd_jax = robot.forward_dynamics(t, y, backend="jax")
-yd_warp = robot.forward_dynamics(t, y, backend="warp")
-pose_jax = robot.forward_kinematics(q, s, backend="jax")
-pose_warp = robot.forward_kinematics(q, s, backend="warp")
-```
+=== "Warp"
 
-The rollout helpers use the model-level setting so every evaluation in an
-integration follows one consistent policy.
+    ```python
+    B, Cv, G = robot.dynamics_terms(q0, v0, backend="warp")
+    yd = robot.forward_dynamics(initial.t, initial.y, backend="warp")
+    pose = robot.forward_kinematics(q0, s=robot.length, backend="warp")
+    ```
 
 ## Batches and `vmap`
 

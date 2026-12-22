@@ -1,5 +1,5 @@
 site_name: Soft Robot Models in jaX (SoRoMoX)
-site_description: High-performance kinematic and dynamic models of continuum and articulated soft robots using JAX
+site_description: Model continuum and articulated soft robots and evaluate their kinematics and dynamics with JAX and Warp.
 site_author: Maximilian Stölzle, Solange Gribonval, Daniel Feliu-Talegon, Vito Daniele Perfetta, Michele Martini, Chuhan Zhang, Johanna Probst, Kiwan Wong, Mohammed Tarnini, Anup Teejo Mathew, Federico Renda, Daniela Rus, and Cosimo Della Santina
 site_url: https://phi-lab-research.github.io/soromox
 
@@ -58,17 +58,30 @@ theme:
 
 nav:
   - Home: index.md
-  - Installation: installation.md
+  - Getting Started:
+      - Installation: installation.md
+      - Quick Start: user-guide/quick-start.md
+      - Core Concepts: getting-started/core-concepts.md
   - User Guide:
-    - Quick Start: user-guide/quick-start.md
-    - Parameters and Optimization: user-guide/parameters-and-optimization.md
-    - Floating-base Systems: user-guide/floating-base-systems.md
-    - Execution Devices and Backends: user-guide/execution-devices-and-backends.md
-    - Examples: user-guide/examples.md
-    - Differentiation: user-guide/differentiation.md
+      - Modeling:
+          - Physical Models: user-guide/modeling/index.md
+          - Links and Joints: user-guide/modeling/links-and-joints.md
+          - Frames and Inertias: user-guide/modeling/frames-and-inertias.md
+      - Execution:
+          - Devices and Backends: user-guide/execution-devices-and-backends.md
+          - Parameters and Optimization: user-guide/parameters-and-optimization.md
+      - Floating Bases: user-guide/floating-base-systems.md
+      - Differentiation: user-guide/differentiation.md
+  - Examples:
+      - Gallery: user-guide/examples.md
+      - Pendulum and PCS: user-guide/pendulum-and-pcs.md
   - API Reference:
       - Overview: api/overview.md
-      - Physical Models: api/model.md
+      - Modeling:
+          - Overview: api/model/index.md
+          - Specifications: api/model/specifications.md
+          - Frames and Transforms: api/model/frames.md
+          - Sections and Materials: api/model/sections.md
       - Systems:
           - Overview: api/systems/index.md
           - Continuum Robot Components: api/systems/continuum-components.md
@@ -106,7 +119,7 @@ nav:
           - Generalized-Coordinate Actuation: api/actuation/generalized-coordinate.md
           - Threadlike Actuation: api/actuation/threadlike.md
           - API Reference: api/actuation/reference.md
-      - Control:
+      - Controllers:
           - Overview: api/control/index.md
           - Configuration-Space Controllers: api/control/configuration-space.md
           - Operational-Space Controllers: api/control/operational-space.md
@@ -120,14 +133,15 @@ nav:
           - Lie Algebra: api/utilities/lie-algebra.md
           - Constant Strain: api/utilities/constant-strain.md
           - Numerical Jacobian: api/utilities/numerical-jacobian.md
-  - Paper & Results: research.md
-  - Citation: citation.md
   - Development:
     - Contributing: development/contributing.md
     - Extending SoRoMoX: development/extending.md
     - System Benchmarking: development/benchmarking.md
     - Changelog: development/changelog.md
-  - Authors & Maintainers: authors.md
+  - About:
+      - Paper & Results: research.md
+      - Citation: citation.md
+      - Authors & Maintainers: authors.md
 
 plugins:
   - search
