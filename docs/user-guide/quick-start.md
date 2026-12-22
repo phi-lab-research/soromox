@@ -22,7 +22,8 @@ Let's dive right in with a classic example - simulating a double pendulum to und
     import jax.numpy as jnp
     import matplotlib.pyplot as plt
     from soromox.systems import Pendulum, PendulumParams, SystemState
-    from soromox.rendering import RendererConfig, GeometryConfig, ViserRenderer
+    from soromox.rendering import RendererConfig, GeometryConfig
+    from soromox.rendering.viser_renderer import ViserRenderer
 
     # Define parameters for a double pendulum
     num_links = 2

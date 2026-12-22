@@ -36,7 +36,7 @@ from soromox.control import (
     ReferenceTrajectory,
 )
 from soromox.coordinate_transformations import OperationalSpaceDynamics
-from soromox.rendering import Open3DRenderer
+from soromox.rendering.open3d_renderer import Open3DRenderer
 from soromox.systems import (
     PCS,
     LinkSpec,

@@ -19,7 +19,7 @@ from examples.simulation.articulated.simulate_mckibben_umarm import (
     build_robot as build_example_robot,
 )
 from soromox.actuation import ArticulatedMcKibbenActuator
-from soromox.rendering import actuator_visual_layers
+from soromox.rendering.actuation import actuator_visual_layers
 from soromox.rendering.viser_renderer import VISER_AVAILABLE
 from soromox.systems import (
     PCS,
@@ -496,7 +496,7 @@ def test_umarm_viser_renderer_smoke() -> None:
     if not VISER_AVAILABLE:
         pytest.skip("viser is not installed")
 
-    from soromox.rendering import UMArmViserRenderer
+    from soromox.rendering.umarm import UMArmViserRenderer
 
     robot = make_robot()
     renderer = UMArmViserRenderer(robot, auto_start=False, open_browser=False)
@@ -531,7 +531,7 @@ def test_umarm_viser_default_camera_is_tuned_for_z_down_mount() -> None:
     if not VISER_AVAILABLE:
         pytest.skip("viser is not installed")
 
-    from soromox.rendering import UMArmViserRenderer
+    from soromox.rendering.umarm import UMArmViserRenderer
 
     robot = build_example_robot()
     renderer = UMArmViserRenderer(robot, auto_start=False, open_browser=False)
@@ -558,7 +558,7 @@ def test_umarm_viser_live_mode_smoke() -> None:
     if not VISER_AVAILABLE:
         pytest.skip("viser is not installed")
 
-    from soromox.rendering import UMArmViserRenderer
+    from soromox.rendering.umarm import UMArmViserRenderer
 
     robot = make_robot()
     renderer = UMArmViserRenderer(

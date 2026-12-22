@@ -159,14 +159,13 @@ docs = [
     "mkdocstrings-python",
 ]
 examples = [
-    "soromox[rendering]",
+    "soromox[jax,rendering]",
     "ipython",
     "optax",
     "seaborn",
     "tqdm",
 ]
 rendering = [
-    "soromox[jax]",
     "matplotlib",
     "open3d>=0.20",
     "ipywidgets>=8.0.4",

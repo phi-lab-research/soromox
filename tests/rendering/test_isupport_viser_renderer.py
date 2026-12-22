@@ -16,8 +16,8 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from soromox.rendering import ISupportViserRenderer, ISupportVisualConfig
 from soromox.rendering.config.colors import validate_rgb
+from soromox.rendering.isupport import ISupportViserRenderer, ISupportVisualConfig
 from soromox.rendering.isupport.viser_renderer import ISupportLiveModeController
 from soromox.rendering.viser_renderer import SceneHandles
 from soromox.systems import (

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import soromox as smx
 from soromox.execution import GVSBackendParams
+from soromox.rendering import RendererConfig
 
 # Check the actual resolved environment, including transitive dependencies.
 EXTRAS = {
@@ -25,6 +26,7 @@ def check_imports():
     """Exercise discovery and configuration in a fresh interpreter."""
     assert smx.__version__ == metadata.version("soromox")
     assert GVSBackendParams.__module__ == "soromox.execution.config"
+    assert RendererConfig().geometry.num_points > 0
     assert not smx.custom_jvp_enabled()
     forbidden = {
         "jax",

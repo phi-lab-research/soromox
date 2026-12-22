@@ -20,11 +20,8 @@ from soromox.rendering.config import (
 )
 
 jax.config.update("jax_enable_x64", True)  # double precision
-from soromox.rendering import (
-    ISupportViserRenderer,
-    ISupportVisualConfig,
-    MatplotlibRenderer,
-)
+from soromox.rendering.isupport import ISupportViserRenderer, ISupportVisualConfig
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
 from soromox.systems import (
     PCS,
     ISupport,

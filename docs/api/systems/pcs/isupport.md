@@ -27,7 +27,8 @@ topology. It adds corrugated chamber surfaces, six translucent spacers per
 pneumatic segment, and the base, intermediate, and tip interfaces.
 
 ```python
-from soromox.rendering import RendererConfig, GeometryConfig, ISupportViserRenderer, ISupportVisualConfig
+from soromox.rendering import RendererConfig, GeometryConfig
+from soromox.rendering.isupport import ISupportViserRenderer, ISupportVisualConfig
 
 renderer = ISupportViserRenderer(
     robot,

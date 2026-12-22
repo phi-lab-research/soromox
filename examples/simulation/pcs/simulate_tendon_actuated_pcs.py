@@ -14,19 +14,16 @@ from soromox.actuation import (
     ThreadlikeImpedance,
     ThreadlikeRouting,
 )
-from soromox.rendering import (
-    ActuatorStyleConfig,
-    MatplotlibRenderer,
-    Open3DRenderer,
-    RendererColorConfig,
-    ViserRenderer,
-)
+from soromox.rendering import ActuatorStyleConfig, RendererColorConfig
 from soromox.rendering.config import (
     GeometryConfig,
     GroundPlaneConfig,
     RendererConfig,
     SceneConfig,
 )
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
+from soromox.rendering.open3d_renderer import Open3DRenderer
+from soromox.rendering.viser_renderer import ViserRenderer
 from soromox.systems import (
     PCS,
     LinkSpec,

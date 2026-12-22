@@ -14,12 +14,10 @@ import numpy as np
 from PIL import Image
 from tentacle_scene import make_comparison, make_tentacle
 
-from soromox.rendering import (
-    MatplotlibRenderer,
-    Open3DRenderer,
-    OpenCVPlanarRenderer,
-    ViserRenderer,
-)
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
+from soromox.rendering.open3d_renderer import Open3DRenderer
+from soromox.rendering.opencv_planar_renderer import OpenCVPlanarRenderer
+from soromox.rendering.viser_renderer import ViserRenderer
 from soromox.systems import LinkSpec, PlanarPCS
 
 

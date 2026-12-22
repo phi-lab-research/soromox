@@ -37,7 +37,7 @@ underactuation, and optional Bouc--Wen hysteresis.
 platform geometry. It uses the [shared renderer configuration](../../rendering/configuration.md).
 
 ```python
-from soromox.rendering import OpenCVPlanarHSARenderer
+from soromox.rendering.planar_hsa.opencv_renderer import OpenCVPlanarHSARenderer
 
 renderer = OpenCVPlanarHSARenderer(robot)
 renderer.show(q)

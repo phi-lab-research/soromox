@@ -107,7 +107,8 @@ All renderers accept a robot model at construction and expose a single-frame
 entry point. For example:
 
 ```python
-from soromox.rendering import RendererConfig, GeometryConfig, MatplotlibRenderer
+from soromox.rendering import RendererConfig, GeometryConfig
+from soromox.rendering.matplotlib_renderer import MatplotlibRenderer
 
 renderer = MatplotlibRenderer(robot, config=RendererConfig(geometry=GeometryConfig(num_points=50)))
 renderer.show(q)
