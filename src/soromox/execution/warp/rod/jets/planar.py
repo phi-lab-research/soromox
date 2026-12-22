@@ -12,6 +12,8 @@ from ...common.lie_algebra.jacobian_coefficients import (
     planar_left_jacobian_derivatives,
     planar_left_jacobian_second_derivatives,
 )
+from ...common.planar_inertia import planar_momentum_components
+from ...common.se2 import planar_bracket_linear
 from .common import J, write_projection
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
@@ -155,7 +157,8 @@ def _bracket(a: J.vec3, b: J.vec3):
     Returns:
         Lie bracket of the two twists in body coordinates.
     """
-    return J.make_vec3(J.scalar(), a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+    x, y = planar_bracket_linear(a, b)
+    return J.make_vec3(J.scalar(), x, y)
 
 
 @wp.struct
@@ -220,24 +223,6 @@ def _segment_motion(
     cross = _bracket(x, rate)
     bias = dt * _bracket(x, cross) - dc * cross + tanc * _bracket(rate, cross)
     out[environment, i, p] = PlanarMotionJet(transform, tangent, bias)
-
-
-@wp.func
-def _momentum_bias(velocity: J.vec3, momentum: J.vec3):
-    """Compute the planar momentum bias, including off-axis tip masses.
-
-    Args:
-        velocity: Planar body twist.
-        momentum: Weighted momentum at the same mass point.
-
-    Returns:
-        Velocity contribution to the body wrench.
-    """
-    return J.make_vec3(
-        velocity[1] * momentum[2] - velocity[2] * momentum[1],
-        -velocity[0] * momentum[2],
-        velocity[0] * momentum[1],
-    )
 
 
 @wp.func
@@ -349,7 +334,8 @@ def _project(
                 mass = model.masses[segment, point]
                 force = mass * velocity
                 if is_motion:
-                    force = mass * acceleration + _momentum_bias(velocity, force)
+                    moment, x, y = planar_momentum_components(velocity, force)
+                    force = mass * acceleration + J.make_vec3(moment, x, y)
                 base_force += wp.transpose(operator.transform) * force
                 segment_force += wp.transpose(operator.tangent) * force
             if point == last:

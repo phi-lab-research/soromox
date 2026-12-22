@@ -10,6 +10,7 @@ from typing import Any
 
 import warp as wp
 
+from ...common.spatial import spatial_momentum_components
 from ..basis import _basis_slot_value
 from ..strain import RodStrainData, profile
 from .common import J, seeded, write_projection
@@ -765,9 +766,8 @@ def _local_wrench(
     v = history[environment, point, column]
     force = mass(model, point, v)
     if column == n:
-        convective = SpatialVectorJet(
-            wp.cross(v.w, force.w) + wp.cross(v.u, force.u), wp.cross(v.w, force.u)
-        )
+        moment, linear = spatial_momentum_components(v.w, v.u, force.w, force.u)
+        convective = SpatialVectorJet(moment, linear)
         force = add(mass(model, point, history[environment, point, n + 2]), convective)
     return force
 
