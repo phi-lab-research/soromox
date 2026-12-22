@@ -4,6 +4,7 @@ import warp as wp
 
 from ...common.buffers import _check_array, _require_forward_mode
 from ...common.linear_solve import cholesky_solve_at
+from .common import InertiaAction
 
 wp.set_module_options({"enable_backward": False})
 
@@ -202,8 +203,11 @@ class AccelerationJVP:
             )
         # The first seed carries the same primal motion as every other
         # seed for that state. Project it once before computing dM a.
-        primal = (self._terms, self._primal, self._value)
-        self._residual = dynamics._prepare_jvp(rows, False, primal=primal)
+        action = InertiaAction()
+        action.vector = self._value
+        self._residual = dynamics._prepare_jvp(
+            rows, False, action=action, primal=(self._terms, self._primal)
+        )
         dots = self._residual.results[1]
         self._push = wp.launch(
             _direction,

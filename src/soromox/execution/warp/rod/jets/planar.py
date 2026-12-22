@@ -14,7 +14,15 @@ from ...common.lie_algebra.jacobian_coefficients import (
 )
 from ...common.planar_inertia import planar_momentum_components
 from ...common.se2 import planar_bracket_linear
-from .common import J, rotation_jets, rotation_slope_jets, write_projection
+from .common import (
+    InertiaAction,
+    J,
+    ProjectionOutputs,
+    action_entry,
+    rotation_jets,
+    rotation_slope_jets,
+    write_projection,
+)
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
@@ -410,7 +418,7 @@ def _outward(
     model: PlanarRodJetData,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
-    fixed: wp.array2d[wp.float64],
+    action: InertiaAction,
     operators: wp.array3d[PlanarMotionJet],
     entrances: wp.array3d[_Entrance],
     parent: wp.array3d[J.vec3],
@@ -422,7 +430,7 @@ def _outward(
         slot: Projection index, with motion and gravity last.
         environment: State and direction row.
         model: Planar rod constants.
-        fixed: Optional fixed acceleration per state for the residual.
+        action: Optional vector for the inertia product and its directions.
         q: Configuration Jets.
         v: Velocity Jets.
         operators: Motion maps by segment and point.
@@ -441,12 +449,16 @@ def _outward(
     # Gravity enters the projection with a minus sign. Subtract J a
     # along the chain to obtain gravity + M a in this same column.
     state = wp.int32(-1)
-    if fixed and column > velocity_count:
-        state = environment // (q.shape[0] // fixed.shape[0])
+    if action.vector and column > velocity_count:
+        state = row // (q.shape[0] // action.vector.shape[0])
+        if parent.shape[2] == 1:
+            entrance = J.vec3()
         if model.floating:
             angle = q[row, 0]
-            base = J.constant_vec3(
-                wp.vec3d(fixed[state, 0], fixed[state, 1], fixed[state, 2])
+            base = J.make_vec3(
+                action_entry(action, state, row, 0),
+                action_entry(action, state, row, 1),
+                action_entry(action, state, row, 2),
             )
             entrance = entrance - rotate(wp.cos(angle), -wp.sin(angle), base)
     last = model.points.shape[1] - 1
@@ -458,7 +470,9 @@ def _outward(
             for k in range(3):
                 i = model.indices[segment, k]
                 if i >= 0:
-                    rate[k] = J.constant(-model.scales[segment, k] * fixed[state, i])
+                    rate[k] = -model.scales[segment, k] * action_entry(
+                        action, state, row, i
+                    )
         elif column < velocity_count:
             for k in range(3):
                 if model.indices[segment, k] == column:
@@ -502,7 +516,7 @@ def _prefix(
     model: PlanarRodJetData,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
-    fixed: wp.array2d[wp.float64],
+    action: InertiaAction,
     operators: wp.array3d[PlanarMotionJet],
     entrances: wp.array3d[_Entrance],
     parent: wp.array3d[J.vec3],
@@ -512,7 +526,7 @@ def _prefix(
 
     Args:
         model: Planar rod constants.
-        fixed: Optional fixed acceleration per state for the residual.
+        action: Optional vector for the inertia product and its directions.
         q: Configuration Jets.
         v: Velocity Jets.
         operators: Local motion maps.
@@ -524,7 +538,9 @@ def _prefix(
         None. Writes columns at segment entrances.
     """
     slot, environment = wp.tid()
-    _outward(slot, environment, model, q, v, fixed, operators, entrances, parent, local)
+    _outward(
+        slot, environment, model, q, v, action, operators, entrances, parent, local
+    )
 
 
 @wp.kernel
@@ -567,7 +583,7 @@ def _project(
     model: PlanarRodJetData,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
-    fixed: wp.array2d[wp.float64],
+    action: InertiaAction,
     entrances: wp.array3d[_Entrance],
     operators: wp.array3d[PlanarMotionJet],
     parent: wp.array3d[J.vec3],
@@ -583,7 +599,7 @@ def _project(
 
     Args:
         model: Planar coordinate maps and segment constants.
-        fixed: Optional fixed acceleration per state for the residual.
+        action: Optional vector for the inertia product and its directions.
         q: Configuration Jets, one row per state and direction.
         v: Generalized velocity Jets in the same row order.
         entrances: Optional workspace for independent quadrature.
@@ -603,10 +619,10 @@ def _project(
     slot, environment = wp.tid()
     if not entrances:
         _outward(
-            slot, environment, model, q, v, fixed, operators, entrances, parent, local
+            slot, environment, model, q, v, action, operators, entrances, parent, local
         )
     row = environment * (q.shape[0] // parent.shape[0])
-    column = slot + bias.shape[1] + 2 - parent.shape[2]
+    column = slot + v.shape[1] + 2 - parent.shape[2]
     count = model.indices.shape[0]
     last = model.points.shape[1] - 1
     samples = parent.shape[1] // count
@@ -654,7 +670,7 @@ def _project(
             )
 
 
-def schedule(record, model, q, v, outputs, states, *, primal=None):
+def schedule(record, model, q, v, outputs, states, *, action, primal=None):
     """Prepare the planar dynamics kernels for a batch of directions.
 
     Args:
@@ -664,7 +680,8 @@ def schedule(record, model, q, v, outputs, states, *, primal=None):
         v: Generalized velocity Jets in the same row order.
         outputs: Inertia, bias and gravity buffers followed by their derivatives.
         states: Number of distinct state rows before broadcasting directions.
-        primal: Optional terms, solve and acceleration for implicit derivatives.
+        action: Optional vector for the inertia product and its directions.
+        primal: Optional terms and solve for implicit derivatives.
 
     Returns:
         None. Binds the workspaces to the prepared launches.
@@ -680,16 +697,15 @@ def schedule(record, model, q, v, outputs, states, *, primal=None):
         )
         record(_rotations, cache.shape, q, cache)
     record(_segment_motion, operators.shape, q, v, cache, operators)
-    acceleration = None
     if primal is not None:
-        terms, solve, acceleration = primal
-        values = [terms.inertia, terms.bias, terms.gravity, None, None, None]
-        _projection(record, model, q, v, operators, values, None)
+        terms, solve = primal
+        values = ProjectionOutputs(terms.inertia, terms.bias, terms.gravity)
+        _projection(record, model, q, v, operators, values, InertiaAction())
         record(solve)
-    _projection(record, model, q, v, operators, outputs, acceleration)
+    _projection(record, model, q, v, operators, outputs, action)
 
 
-def _projection(record, model, q, v, operators, outputs, acceleration):
+def _projection(record, model, q, v, operators, outputs, action):
     """Schedule the same planar sweeps for primal states or directional rows.
 
     Args:
@@ -699,13 +715,13 @@ def _projection(record, model, q, v, operators, outputs, acceleration):
         v: Seeded velocities.
         operators: Local motion shared between the sweeps.
         outputs: Primal and optional directional terms.
-        acceleration: Fixed generalized acceleration for a residual evaluation.
+        action: Vector for the inertia product, empty for ordinary terms.
 
     Returns:
         None. Binds scratch buffers sized for this projection.
     """
-    batch, n = outputs[1].shape
-    columns = n + 2 if outputs[0] is not None else 2
+    batch = outputs.bias.shape[0] if outputs.bias is not None else q.shape[0]
+    columns = outputs.columns
     segments = model.indices.shape[0]
     entrances = None
     samples = 1
@@ -725,7 +741,7 @@ def _projection(record, model, q, v, operators, outputs, acceleration):
             (columns, batch),
             q,
             v,
-            acceleration,
+            action,
             operators,
             entrances,
             *scratch,
@@ -742,7 +758,7 @@ def _projection(record, model, q, v, operators, outputs, acceleration):
         (columns, batch),
         q,
         v,
-        acceleration,
+        action,
         entrances,
         operators,
         *scratch,

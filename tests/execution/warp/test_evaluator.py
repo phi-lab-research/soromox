@@ -155,7 +155,13 @@ def test_rod_jvp(
         """
         return wp.array(x, dtype=wp.float64, device=native_warp_device)
 
-    values, dots = dyn.jvp(*map(array, (q, v, dq, dv)))
+    state = tuple(map(array, (q, v, dq, dv)))
+    values, dots = dyn.jvp(*state)
+    forces, d_forces = dyn.jvp(*state, include_inertia=False)
+    for actual, full in ((forces, values), (d_forces, dots)):
+        assert actual.inertia is None
+        assert_allclose(actual.bias.numpy(), full.bias.numpy())
+        assert_allclose(actual.gravity.numpy(), full.gravity.numpy())
 
     def run(t):
         """Evaluate ordinary dynamics at a perturbed state.
@@ -252,6 +258,9 @@ def test_acceleration_jvp(
         model, device=device, batch_size=states
     ).prepare_dynamics_terms()
     solve = dyn.prepare_acceleration_jvp(directions=directions)
+    inverse = dyn.prepare_inverse_dynamics_jvp(directions=directions)
+    action = dyn.prepare_inertia_action_jvp(directions=directions)
+    energy = dyn.prepare_kinetic_energy_jvp(directions=directions)
     full = dyn.prepare_jvp(directions=directions)
     out = dyn.allocate_outputs()
 
@@ -299,6 +308,44 @@ def test_acceleration_jvp(
         expected = reference(q, v, force)
         assert_allclose(a.numpy(), expected, rtol=2e-7, atol=1e-7)
         values, dots = full(*state)
+        # A prescribed acceleration must recover both the applied force
+        # and its derivative, including each state's force-only direction.
+        effort, d_effort = inverse(*state, acceleration=a, d_acceleration=da)
+        assert_allclose(effort.numpy(), force, atol=2e-7)
+        assert_allclose(d_effort.numpy(), df, atol=2e-7)
+
+        # Test an arbitrary vector independently of the acceleration solve.
+        x, dx = array(force), array(df)
+        repeated = np.repeat(force, directions, axis=0)
+        mass, d_mass = values.inertia.numpy(), dots.inertia.numpy()
+        product = np.einsum("rij,rj->ri", mass, repeated)
+        variation = np.einsum("rij,rj->ri", d_mass, repeated)
+        total = variation + np.einsum("rij,rj->ri", mass, df)
+        value, dot = action(state[0], x, state[2], dx)
+        assert_allclose(value.numpy(), product[::directions], atol=2e-10)
+        assert_allclose(dot.numpy(), total, atol=2e-10)
+        _, fixed = action(state[0], x, state[2])
+        assert_allclose(fixed.numpy(), variation, atol=2e-10)
+        effort, d_effort = inverse(
+            *state, acceleration=x, passive_force=x, d_passive_force=dx
+        )
+        expected_force = product + values.bias.numpy() + values.gravity.numpy()
+        expected_dot = variation + dots.bias.numpy() + dots.gravity.numpy()
+        assert_allclose(
+            effort.numpy(), expected_force[::directions] + force, atol=2e-10
+        )
+        assert_allclose(d_effort.numpy(), expected_dot + df, atol=2e-10)
+
+        kinetic, d_kinetic = energy(*state)
+        velocity = np.repeat(v, directions, axis=0)
+        momentum = np.einsum("rij,rj->ri", mass, velocity)
+        work = np.einsum("ri,ri->r", momentum, dv)
+        work += 0.5 * np.einsum("ri,rij,rj->r", velocity, d_mass, velocity)
+        assert_allclose(
+            kinetic.numpy(), 0.5 * (v * momentum[::directions]).sum(axis=1), atol=2e-10
+        )
+        assert_allclose(d_kinetic.numpy(), work, atol=2e-10)
+
         rhs = df - dots.bias.numpy() - dots.gravity.numpy()
         rhs -= np.einsum(
             "rij,rj->ri", dots.inertia.numpy(), np.repeat(expected, directions, axis=0)
@@ -554,6 +601,10 @@ def test_group_forward(make_gvs_model, native_warp_device, mode, strain):
     with pytest.raises(ValueError, match="FP64"):
         kin.launch(q, samples, s=[*s[:-1], v[-1]])
 
+    if mode == "both":
+        values, dots = dynamics.jvp(q, v, q, v, include_inertia=False)
+        assert len(values) == len(dots) == len(models)
+        assert all(term.inertia is None for term in (*values, *dots))
     dynamics.launch(q=q, v=v, outputs=terms)
     kin.launch(q=q, outputs=samples, s=s)
     assert dynamics._group is not None and kin._group is not None

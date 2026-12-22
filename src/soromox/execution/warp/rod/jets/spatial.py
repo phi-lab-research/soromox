@@ -19,7 +19,15 @@ from ...common.magnus import magnus_node, magnus_weights
 from ...common.spatial import spatial_momentum_components
 from ..basis import _basis_slot_value
 from ..strain import RodStrainData, profile
-from .common import J, rotation_jets, rotation_slope_jets, seeded, write_projection
+from .common import (
+    InertiaAction,
+    J,
+    action_entry,
+    rotation_jets,
+    rotation_slope_jets,
+    seeded,
+    write_projection,
+)
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
@@ -904,6 +912,7 @@ def propagate(
     v: wp.array2d[J.scalar],
     transforms: wp.array3d[SpatialVectorJet],
     history: wp.array3d[SpatialVectorJet],
+    jacobian_only: bool,
 ):
     """Compose the cell maps, including the product rule for acceleration.
 
@@ -914,6 +923,7 @@ def propagate(
         transforms: Joint and cell maps indexed by row, item and slot.
         history: Body Jacobian columns, velocity, gravity and bias acceleration at
             each mass point.
+        jacobian_only: Skip motion and gravity for a pure inertia product.
 
     Returns:
         None. Writes the body quantities at every mass point.
@@ -924,7 +934,10 @@ def propagate(
     n = v.shape[1]
     environment = lane // (n + 1)
     column = lane % (n + 1)
-    if lane >= v.shape[0] * (n + 1):
+    if jacobian_only:
+        environment = lane // n
+        column = lane % n
+    elif lane >= v.shape[0] * (n + 1):
         column = n
         environment = lane - v.shape[0] * (n + 1)
     elif column == n:
@@ -1000,12 +1013,13 @@ def _local_wrench(
 
 
 @wp.kernel
-def _subtract_body_acceleration(
+def _apply_inertia_action(
     model: RodJetData,
     history: wp.array3d[SpatialVectorJet],
-    acceleration: wp.array2d[wp.float64],
+    action: InertiaAction,
+    include_gravity: bool,
 ):
-    """Combine gravity with the body acceleration at fixed generalized acceleration.
+    """Contract the body Jacobian with a generalized vector before projection.
 
     The gravity projection negates its input. Projecting g - J a therefore
     gives gravity plus M a, including the variation of both Jacobian factors.
@@ -1013,22 +1027,29 @@ def _subtract_body_acceleration(
     Args:
         model: Spatial rod data used for the mass point layout.
         history: Body columns by direction and mass point.
-        acceleration: Generalized acceleration for each unseeded state.
+        action: Generalized vector and its optional directions.
+        include_gravity: Add gravity for forward and inverse dynamics.
 
     Returns:
         None. Replaces the gravity column before the local wrench calculation.
     """
     row, point = wp.tid()
-    state = row // (history.shape[0] // acceleration.shape[0])
-    n = acceleration.shape[1]
-    value = history[row, point, n + 1]
+    state = row // (history.shape[0] // action.vector.shape[0])
+    n = action.vector.shape[1]
+    value = SpatialVectorJet()
+    if include_gravity:
+        value = history[row, point, n + 1]
     for i in range(n):
-        value = add(value, scale(history[row, point, i], -acceleration[state, i]))
+        value = add(
+            value, scale(history[row, point, i], -action_entry(action, state, row, i))
+        )
     history[row, point, n + 1] = value
 
 
 @wp.kernel
-def _prepare_forces(model: RodJetData, history: wp.array3d[SpatialVectorJet]):
+def _prepare_forces(
+    model: RodJetData, history: wp.array3d[SpatialVectorJet], columns: int
+):
     """Replace velocity and gravity at each mass point with their local wrenches.
 
     Transport has finished. Each thread reads only its own column and, for
@@ -1037,12 +1058,13 @@ def _prepare_forces(model: RodJetData, history: wp.array3d[SpatialVectorJet]):
     Args:
         model: Spatial rod data with weighted inertias.
         history: Body quantities indexed by row, mass point and column.
+        columns: One for inertia action alone, two to include velocity bias.
 
     Returns:
         None. Stores the two wrenches for reuse by every projection row.
     """
     component, environment, point = wp.tid()
-    column = history.shape[2] - 3 + component
+    column = history.shape[2] - 1 - columns + component
     history[environment, point, column] = _local_wrench(
         model, history, environment, point, column
     )
@@ -1139,8 +1161,10 @@ def project(
         None. Writes each value and its directional derivative.
     """
     environment, i, j = wp.tid()
-    velocity_count = bias.shape[1]
-    if not inertia:
+    velocity_count = gravity.shape[1]
+    if not bias:
+        j = velocity_count + 1
+    elif not inertia:
         j += velocity_count
     total = project_entry(model, history, environment, i, j, j >= velocity_count)
     write_projection(
@@ -1206,7 +1230,7 @@ def model_data(recorder, parameters):
     return m
 
 
-def schedule(record, model, q, v, outputs, states, *, primal=None):
+def schedule(record, model, q, v, outputs, states, *, action, primal=None):
     """Prepare the spatial dynamics kernels for a batch of directions.
 
     Args:
@@ -1216,7 +1240,8 @@ def schedule(record, model, q, v, outputs, states, *, primal=None):
         v: Generalized velocity Jets in the same row order.
         outputs: Inertia, bias and gravity buffers followed by their derivatives.
         states: Number of distinct state rows before broadcasting directions.
-        primal: Optional terms, solve and acceleration for implicit derivatives.
+        action: Optional vector for the inertia product and its directions.
+        primal: Optional terms and solve for implicit derivatives.
 
     Returns:
         None. Binds the workspaces to the prepared launches.
@@ -1234,9 +1259,19 @@ def schedule(record, model, q, v, outputs, states, *, primal=None):
         (batch, cells, 8 + local), dtype=SpatialVectorJet, device=device
     )
     record(cell_transforms, (batch, cells), q, v, transforms)
-    record(propagate, batch * (n + 2), q, v, transforms, history)
+    action_only = outputs.bias is None
+    forces = 1 if action_only else 2
+    record(
+        propagate,
+        batch * (n if action_only else n + 2),
+        q,
+        v,
+        transforms,
+        history,
+        action_only,
+    )
     if primal is not None:
-        terms, solve, acceleration = primal
+        terms, solve = primal
         record(
             _primal_terms,
             (states, n, n + 2),
@@ -1246,16 +1281,18 @@ def schedule(record, model, q, v, outputs, states, *, primal=None):
             terms.gravity,
         )
         record(solve)
+    if action.vector is not None:
         record(
-            _subtract_body_acceleration,
+            _apply_inertia_action,
             (batch, history.shape[1]),
             history,
-            acceleration,
+            action,
+            not action_only,
         )
-    record(_prepare_forces, (2, batch, history.shape[1]), history)
+    record(_prepare_forces, (forces, batch, history.shape[1]), history, forces)
     record(
         project,
-        (batch, n, n + 2 if outputs[0] is not None else 2),
+        (batch, n, outputs.columns),
         history,
         *outputs,
     )
