@@ -120,6 +120,27 @@ Use separate callables for concurrent evaluations. Before CUDA capture,
 run the reverse call once with each combination you need, with or without
 an inertia seed.
 
+### Differentiate forward dynamics
+
+Use `prepare_acceleration_jvp` for a dense batch of PlanarPCS, PCS or GVS
+rods with a positive definite mass matrix. Supply the applied generalized
+effort and its total variation. Include actuation and external loads and
+subtract passive forces. The evaluator accounts for velocity bias and gravity.
+
+```python
+solve = dynamics.prepare_acceleration_jvp(directions=4)
+a, da = solve(q, v, effort, dq_batch, dv_batch, d_effort)
+```
+
+For `E` states, `effort` and `a` have the same shape as `v`. The four
+directions for each state are consecutive, so `d_effort` and `da` have the
+same shape as `dv_batch`. For a fixed applied effort, pass zeros as
+`d_effort`. For a linear spring and damper, include
+`-K @ dq - D @ dv` in each direction.
+
+The solve reuses one mass matrix factorization per state across directions.
+Copy either result before the next call if you need to keep it.
+
 ## API reference
 
 ::: soromox.execution.warp.evaluator

@@ -974,6 +974,34 @@ def _local_wrench(
 
 
 @wp.kernel
+def _subtract_body_acceleration(
+    model: RodJetData,
+    history: wp.array3d[SpatialVectorJet],
+    acceleration: wp.array2d[wp.float64],
+):
+    """Combine gravity with the body acceleration at fixed generalized acceleration.
+
+    The gravity projection negates its input. Projecting g - J a therefore
+    gives gravity plus M a, including the variation of both Jacobian factors.
+
+    Args:
+        model: Spatial rod data used for the mass point layout.
+        history: Body columns by direction and mass point.
+        acceleration: Generalized acceleration for each unseeded state.
+
+    Returns:
+        None. Replaces the gravity column before the local wrench calculation.
+    """
+    row, point = wp.tid()
+    state = row // (history.shape[0] // acceleration.shape[0])
+    n = acceleration.shape[1]
+    value = history[row, point, n + 1]
+    for i in range(n):
+        value = add(value, scale(history[row, point, i], -acceleration[state, i]))
+    history[row, point, n + 1] = value
+
+
+@wp.kernel
 def _prepare_forces(model: RodJetData, history: wp.array3d[SpatialVectorJet]):
     """Replace velocity and gravity at each mass point with their local wrenches.
 
@@ -1024,6 +1052,38 @@ def project_entry(
             force = _local_wrench(model, history, environment, k, j)
         total += wp.dot(y.w, force.w) + wp.dot(y.u, force.u)
     return total
+
+
+@wp.kernel
+def _primal_terms(
+    model: RodJetData,
+    history: wp.array3d[SpatialVectorJet],
+    inertia: wp.array3d[wp.float64],
+    bias: wp.array2d[wp.float64],
+    gravity: wp.array2d[wp.float64],
+):
+    """Project one primal mass matrix and force pair per state.
+
+    Args:
+        model: Spatial rod data.
+        history: Propagated columns shared with the directional projection.
+        inertia: Mass matrices by state.
+        bias: Convective forces by state.
+        gravity: Gravity terms by state.
+
+    Returns:
+        None. Uses only the value of the first direction for each state.
+    """
+    state, i, j = wp.tid()
+    row = state * (history.shape[0] // inertia.shape[0])
+    value = project_entry(model, history, row, i, j)
+    n = bias.shape[1]
+    if j < n:
+        inertia[state, i, j] = value.value
+    elif j == n:
+        bias[state, i] = value.value
+    else:
+        gravity[state, i] = -value.value
 
 
 @wp.kernel
@@ -1120,7 +1180,7 @@ def model_data(recorder, parameters):
     return m
 
 
-def schedule(record, model, q, v, outputs, states):
+def schedule(record, model, q, v, outputs, states, *, primal=None):
     """Prepare the spatial dynamics kernels for a batch of directions.
 
     Args:
@@ -1130,6 +1190,7 @@ def schedule(record, model, q, v, outputs, states):
         v: Generalized velocity Jets in the same row order.
         outputs: Inertia, bias and gravity buffers followed by their derivatives.
         states: Number of distinct state rows before broadcasting directions.
+        primal: Optional terms, solve and acceleration for implicit derivatives.
 
     Returns:
         None. Binds the workspaces to the prepared launches.
@@ -1148,6 +1209,23 @@ def schedule(record, model, q, v, outputs, states):
     )
     record(cell_transforms, (batch, cells), q, v, transforms)
     record(propagate, batch * (n + 2), q, v, transforms, history)
+    if primal is not None:
+        terms, solve, acceleration = primal
+        record(
+            _primal_terms,
+            (states, n, n + 2),
+            history,
+            terms.inertia,
+            terms.bias,
+            terms.gravity,
+        )
+        record(solve)
+        record(
+            _subtract_body_acceleration,
+            (batch, history.shape[1]),
+            history,
+            acceleration,
+        )
     record(_prepare_forces, (2, batch, history.shape[1]), history)
     record(
         project,

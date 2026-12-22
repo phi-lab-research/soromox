@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cached_property, partial
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -35,6 +35,7 @@ from .rod.jets import (
 )
 from .rod.jets import planar as planar_jets
 from .rod.jets import spatial as spatial_jets
+from .rod.jets.acceleration import AccelerationJVP
 
 if TYPE_CHECKING:
     from .gvs.operands import GVSOperandSource
@@ -413,7 +414,37 @@ class DynamicsEvaluator:
                 seeds and results have E * D. Use separate callables for
                 overlapping calls.
         """
+        return self._prepare_jvp(self._direction_rows(directions), include_inertia)
+
+    def prepare_acceleration_jvp(self, *, directions: int = 1) -> AccelerationJVP:
+        """Prepare forward dynamics and its derivatives for a dense batch.
+
+        The caller supplies generalized effort and its directions, including
+        passive, control and external forces. Bias and gravity are computed
+        internally. Each state needs a positive definite mass matrix.
+
+        Args:
+            directions: Consecutive seed rows per state, shared by the state and
+                applied effort tangents.
+
+        Returns:
+            A callable returning acceleration per state and its variation per
+            direction. Its two output arrays are reused on subsequent calls.
+        """
         rows = self._direction_rows(directions)
+        return AccelerationJVP(self, rows)
+
+    def _prepare_jvp(self, rows, include_inertia, *, primal=None):
+        """Bind the rod kernels for terms or the forward dynamics residual.
+
+        Args:
+            rows: Total number of direction rows.
+            include_inertia: Whether to project the entire inertia matrix.
+            primal: Optional terms, solve and acceleration for implicit derivatives.
+
+        Returns:
+            Prepared directional evaluation with private workspaces.
+        """
         n = self._v[1]
         device = self.owner.device
         results = tuple(
@@ -436,7 +467,7 @@ class DynamicsEvaluator:
             self._v,
             results,
             model_data=kernels.model_data,
-            schedule=kernels.schedule,
+            schedule=partial(kernels.schedule, primal=primal),
         )
 
     def prepare_vjp(self, *, directions: int = 1) -> DynamicsVJP:

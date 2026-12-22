@@ -63,13 +63,16 @@ def write_projection(
     """
     if column == bias.shape[1]:
         bias[environment, row] = value.value
-        d_bias[environment, row] = value.grad[0]
+        if d_bias:
+            d_bias[environment, row] = value.grad[0]
     elif column > bias.shape[1]:
         gravity[environment, row] = -value.value
-        d_gravity[environment, row] = -value.grad[0]
+        if d_gravity:
+            d_gravity[environment, row] = -value.grad[0]
     else:
         inertia[environment, row, column] = value.value
-        d_inertia[environment, row, column] = value.grad[0]
+        if d_inertia:
+            d_inertia[environment, row, column] = value.grad[0]
 
 
 @wp.kernel
@@ -135,18 +138,22 @@ class DynamicsJVP:
         qs, vs = (x[1] for x in self.inputs)
 
         self.commands = []
+        self._model_commands = []
 
-        def record(kernel, dim, *args):
+        def record(kernel, dim=None, *args):
             """Retain fixed inputs and workspace storage with the launch.
 
             Args:
-                kernel: Warp kernel for the selected geometry.
-                dim: Launch dimensions.
+                kernel: Warp kernel or a prebound acceleration solve.
+                dim: Launch dimensions, omitted for a prebound solve.
                 *args: Kernel arguments following the model descriptor.
 
             Returns:
                 None. Appends a command to the prepared call.
             """
+            if dim is None:
+                self.commands.append(kernel)
+                return
             self.commands.append(
                 wp.launch(
                     kernel,
@@ -157,6 +164,8 @@ class DynamicsJVP:
                     block_dim=32 if device.is_cuda else None,
                 )
             )
+
+            self._model_commands.append(self.commands[-1])
 
         args = [a for t in results for a in (t.inertia, t.bias, t.gravity)]
         schedule(record, self.model, qs, vs, args, q_shape[0])
@@ -183,7 +192,7 @@ class DynamicsJVP:
             else self._model_data(self.recorder, parameters)
         )
         if model is not self.bound:
-            for cmd in self.commands:
+            for cmd in self._model_commands:
                 cmd.set_param_at_index(0, model)
             self.bound = model
         for (shape, jets, cmd), values, seeds in zip(

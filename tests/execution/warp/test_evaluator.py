@@ -209,6 +209,121 @@ def test_rod_jvp(
         )
 
 
+@pytest.mark.parametrize("family", ["planar", "pcs", "gvs", "sigmoid"])
+@pytest.mark.parametrize("floating", [False, True])
+def test_acceleration_jvp(
+    make_planar_pcs_model,
+    make_pcs_model,
+    make_gvs_model,
+    family,
+    floating,
+    native_warp_device,
+):
+    """Check the implicit solve against explicit inertia derivatives and differences.
+
+    Args:
+        make_planar_pcs_model: Planar model factory.
+        make_pcs_model: Spatial model factory.
+        make_gvs_model: GVS factory with linear and nonlinear strain fields.
+        family: Model case to exercise.
+        floating: Include base coordinates and velocities.
+        native_warp_device: CPU or CUDA device.
+
+    Returns:
+        None. Checks mixed state and effort directions and workspace reuse.
+    """
+    if family in ("pcs", "planar"):
+        model = (make_planar_pcs_model if family == "planar" else make_pcs_model)("jax")
+        if floating:
+            model = type(model)(model.params, floating_base=True)
+    else:
+        model = make_gvs_model(
+            "jax",
+            floating_base=floating,
+            fixed_mount=floating,
+            strain="sigmoid" if family == "sigmoid" else "linear",
+        )
+    device = native_warp_device
+    states, directions = 2, 4
+    rows = states * directions
+    nq, n = model.num_coordinates, model.num_velocities
+    rng = np.random.default_rng(137)
+    dyn = WarpEvaluator(
+        model, device=device, batch_size=states
+    ).prepare_dynamics_terms()
+    solve = dyn.prepare_acceleration_jvp(directions=directions)
+    full = dyn.prepare_jvp(directions=directions)
+    out = dyn.allocate_outputs()
+
+    def array(x):
+        """Upload one input.
+
+        Args:
+            x: Host matrix.
+
+        Returns:
+            Device matrix.
+        """
+        return wp.array(x, device=device, dtype=wp.float64)
+
+    def reference(q, v, effort):
+        """Solve ordinary forward dynamics independently.
+
+        Args:
+            q: Configuration rows.
+            v: Velocity rows.
+            effort: Applied forces.
+
+        Returns:
+            Generalized accelerations.
+        """
+        dyn.launch(array(q), array(v), out)
+        rhs = effort - out.bias.numpy() - out.gravity.numpy()
+        return np.linalg.solve(out.inertia.numpy(), rhs[..., None])[..., 0]
+
+    for _ in range(2):
+        q, v, effort = [rng.normal(size=(states, width)) * 0.1 for width in (nq, n, n)]
+        if floating and family != "planar":
+            q[:, :4] /= np.linalg.norm(q[:, :4], axis=1, keepdims=True)
+        if family == "sigmoid":
+            # A flat sigmoid makes width and center locally unobservable.
+            start = 7 if floating else 1
+            q[:, start : start + 3] += [1.0, 7.0, 0.5]
+        dq, dv, df = [rng.normal(size=(rows, width)) * 0.2 for width in (nq, n, n)]
+        dq[0], dv[0] = 0, 0
+        args = tuple(map(array, (q, v, effort, dq, dv, df)))
+        a, da = solve(*args)
+        expected = reference(q, v, effort)
+        assert_allclose(a.numpy(), expected, rtol=2e-7, atol=1e-7)
+        values, dots = full(args[0], args[1], args[3], args[4])
+        rhs = df - dots.bias.numpy() - dots.gravity.numpy()
+        rhs -= np.einsum(
+            "rij,rj->ri", dots.inertia.numpy(), np.repeat(expected, directions, axis=0)
+        )
+        dense = np.linalg.solve(values.inertia.numpy(), rhs[..., None])[..., 0]
+        assert_allclose(da.numpy(), dense, rtol=2e-6, atol=2e-6)
+        eps = 1e-5
+        idx = slice(1, None, directions)
+        hi = reference(q + eps * dq[idx], v + eps * dv[idx], effort + eps * df[idx])
+        lo = reference(q - eps * dq[idx], v - eps * dv[idx], effort - eps * df[idx])
+        diff = (hi - lo) / (2 * eps)
+        rel = np.linalg.norm(da.numpy()[idx] - diff, axis=1) / np.linalg.norm(
+            diff, axis=1
+        )
+        assert np.max(rel) < 1e-5
+    # Default one-direction calls use one row per state throughout.
+    single = dyn.prepare_acceleration_jvp()
+    single_a, single_da = single(
+        *args[:3], array(dq[idx]), array(dv[idx]), array(df[idx])
+    )
+    assert_allclose(single_a.numpy(), a.numpy(), rtol=2e-8, atol=2e-8)
+    assert_allclose(single_da.numpy(), da.numpy()[idx], rtol=2e-8, atol=2e-8)
+    with wp.Tape(), pytest.raises(RuntimeError, match="tape"):
+        solve(*args)
+    with pytest.raises(ValueError, match="FP64"):
+        solve(*args[:-1], args[2])
+
+
 def test_spatial_cell_columns(make_gvs_model, native_warp_device):
     """Check packed column calls against the complete cell map.
 
