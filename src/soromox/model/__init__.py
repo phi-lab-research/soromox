@@ -1,14 +1,14 @@
 """Physical mechanisms and spatial layouts independent of the numerical backend."""
 
 from .actuation import routing
-from .actuation.custom_implementations import FieldSpec, ImplementationSpec
-from .actuation.laws import (
+from .actuation.actuators import (
     ActuatorSpec,
     CustomLaw,
     DirectEffort,
     FilteredPressure,
     FilteredTension,
 )
+from .actuation.custom_implementations import FieldSpec, ImplementationSpec
 from .actuation.passive import ElasticTendon, JointImpedance
 from .actuation.route import (
     Attenuation,

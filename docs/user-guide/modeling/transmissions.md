@@ -39,12 +39,12 @@ the corresponding coordinate increases.
 | Transmission | Coordinate | Effort |
 |---|---|---|
 | Tendon or tensile muscle | $-L$ | Tension in N |
-| Push rod | $L$ | Compression in N |
+| Pushrod | $L$ | Compression in N |
 | Pressure chamber | $A L$ | Pressure in Pa |
 
 The chamber accounts for area once, in its volume coordinate. Supply
 a single span or a serial `Route` of spans and guides for a chamber or
-push rod. These support lossless routing. Tensile drives also support
+pushrod. These support lossless routing. Tensile drives also support
 pulley branches, cylinder wraps, spools and friction.
 
 ## Choose a routing model

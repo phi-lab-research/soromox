@@ -1,7 +1,7 @@
 # Transmissions
 
 The [transmission guide](../../user-guide/modeling/transmissions.md) shows how
-a tendon, a push rod and a pressure chamber can follow the same route.
+a tendon, a pushrod and a pressure chamber can follow the same route.
 
 ## Joint drives
 
@@ -9,9 +9,9 @@ a tendon, a push rod and a pressure chamber can follow the same route.
 
 ::: soromox.model.FixedTransmission
 
-## Tendons and push rods
+## Tendons and pushrods
 
-Use the default tension mode for a tendon and `mode="compression"` for a push rod.
+Use the default tension mode for a tendon and `mode="compression"` for a pushrod.
 
 ::: soromox.model.ThreadlikeTransmission
 

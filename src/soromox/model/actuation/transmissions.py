@@ -120,7 +120,7 @@ class FixedTransmission:
 
 
 def _lossless_route(route: Span | Route | BranchedRoute) -> Route:
-    """Normalize a chamber or push rod to its axial geometry.
+    """Normalize a chamber or pushrod to its axial geometry.
 
     Args:
         route: Path through the rod.
@@ -152,7 +152,7 @@ class ThreadlikeTransmission:
 
     Args:
         route: One span, serial route or set of lossless branches.
-        mode: Tension for a cable or muscle, compression for a push rod.
+        mode: Tension for a cable or muscle, compression for a pushrod.
         tension_ref: Pulling end or length weighted mean for tension. Omit
             for compression. Tension defaults to the first end.
 
@@ -174,7 +174,7 @@ class ThreadlikeTransmission:
         """Normalize single spans and validate tension conventions."""
         if self.mode == "compression":
             if self.tension_ref is not None:
-                raise ValueError("A push rod has no tension reference")
+                raise ValueError("A pushrod has no tension reference")
             object.__setattr__(self, "route", _lossless_route(self.route))
             return
         if self.mode != "tension":

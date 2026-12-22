@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import KW_ONLY, dataclass, field, replace
 from typing import Literal
 
-from .actuation.laws import ActuatorSpec
+from .actuation.actuators import ActuatorSpec
 from .actuation.passive import PassiveElement
 from .actuation.validation import validate_loads
 from .frames import Frame, FrameBinding, Vector3, _as_vector

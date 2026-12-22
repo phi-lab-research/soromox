@@ -1,4 +1,4 @@
-"""Effort laws and their independent command, state and effort channels."""
+"""Actuator specifications, effort models and their input, state and output channels."""
 
 from __future__ import annotations
 
