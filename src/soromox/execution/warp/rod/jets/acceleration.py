@@ -10,7 +10,7 @@ wp.set_module_options({"enable_backward": False})
 
 
 @wp.func
-def _solve(
+def _solve_cholesky_row(
     factor: wp.array3d[wp.float64],
     state: int,
     rhs: wp.array2d[wp.float64],
@@ -76,7 +76,7 @@ def _acceleration(
                 )
             else:
                 factor[state, i, j] = value / factor[state, j, j]
-    _solve(factor, state, result, state)
+    _solve_cholesky_row(factor, state, result, state)
 
 
 @wp.kernel
@@ -130,7 +130,7 @@ def _cooperative_acceleration(
 
 
 @wp.kernel
-def _direction(
+def _solve_acceleration_tangent(
     d_applied_force: wp.array2d[wp.float64],
     d_bias: wp.array2d[wp.float64],
     d_gravity_inertia: wp.array2d[wp.float64],
@@ -155,7 +155,7 @@ def _direction(
         result[row, i] = (
             d_applied_force[row, i] - d_bias[row, i] - d_gravity_inertia[row, i]
         )
-    _solve(factor, state, result, row)
+    _solve_cholesky_row(factor, state, result, row)
 
 
 class AccelerationJVP:
@@ -210,7 +210,7 @@ class AccelerationJVP:
         )
         dots = self._residual.results[1]
         self._push = wp.launch(
-            _direction,
+            _solve_acceleration_tangent,
             rows,
             [None, dots.bias, dots.gravity, self._factor, self._tangent],
             device=device,
