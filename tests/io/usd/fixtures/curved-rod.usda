@@ -1,0 +1,51 @@
+#usda 1.0
+(
+    defaultPrim = "CurvedRod"
+    metersPerUnit = 1
+    kilogramsPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "CurvedRod"
+{
+    def Material "Soft" (
+        prepend apiSchemas = ["PhysicsMaterialAPI", "PhysicsCurvesDeformableMaterialAPI"]
+    ) {
+        float physics:density = 1000
+        float physics:youngsModulus = 1000000
+        float physics:poissonsRatio = 0.3
+        float physics:curvesBendStiffness = 0.008
+    }
+    def Material "Stiff" (
+        prepend apiSchemas = ["PhysicsMaterialAPI", "PhysicsCurvesDeformableMaterialAPI"]
+    ) {
+        float physics:density = 1200
+        float physics:youngsModulus = 2000000
+        float physics:poissonsRatio = 0.3
+        float physics:curvesBendStiffness = 0.016
+    }
+    def BasisCurves "Backbone" (
+        prepend apiSchemas = ["PhysicsDeformableBodyAPI", "PhysicsCurvesDeformableSimAPI", "MaterialBindingAPI"]
+    ) {
+        uniform token type = "linear"
+        uniform token wrap = "nonperiodic"
+        int[] curveVertexCounts = [3]
+        point3f[] points = [(0, 0, 0), (0.1, 0, 0), (0.18, 0.06, 0)]
+        normal3f[] normals = [(0, 1, 0), (-0.6, 0.8, 0), (-0.6, 0.8, 0)] (
+            interpolation = "vertex"
+        )
+        point3f[] physics:restShapePoints = [(0, 0, 0), (0.1, 0, 0), (0.2, 0, 0)]
+        normal3f[] physics:restNormals = [(0, 1, 0), (0, 1, 0), (0, 1, 0)]
+        float[] physics:thicknesses = [0.02]
+        uniform token physics:thicknesses:elementType = "constant"
+        rel material:binding:physics = </CurvedRod/Soft>
+        uniform token subsetFamily:materialBind:familyType = "nonOverlapping"
+        def GeomSubset "Tip" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        ) {
+            uniform token elementType = "segment"
+            uniform token familyName = "materialBind"
+            int[] indices = [1]
+            rel material:binding:physics = </CurvedRod/Stiff>
+        }
+    }
+}

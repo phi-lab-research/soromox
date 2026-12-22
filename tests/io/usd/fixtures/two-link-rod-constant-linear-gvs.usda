@@ -1,28 +1,28 @@
 #usda 1.0
 (
-    defaultPrim = "Arm"
+    defaultPrim = "TwoLinkRod"
     metersPerUnit = 1
     kilogramsPerUnit = 1
     upAxis = "Z"
-    subLayers = [@joint-inertia.usda@]
+    subLayers = [@two-link-rod-with-joint-inertias.usda@]
 )
-over "Arm" {
-    custom rel soromox:spatialDiscretizations = [</Arm/DistalGVS>, </Arm/ProximalGVS>]
-    custom rel soromox:initialization = </Arm/ProximalState>
+over "TwoLinkRod" {
+    custom rel soromox:spatialDiscretizations = [</TwoLinkRod/DistalGVS>, </TwoLinkRod/ProximalGVS>]
+    custom rel soromox:initialization = </TwoLinkRod/ProximalState>
     def Scope "ProximalState" {
         custom uniform token soromox:kind = "initialState"
-        custom rel soromox:target = </Arm/Proximal>
-        custom rel soromox:spatialDiscretization = </Arm/ProximalGVS>
+        custom rel soromox:target = </TwoLinkRod/Proximal>
+        custom rel soromox:spatialDiscretization = </TwoLinkRod/ProximalGVS>
         custom double[] soromox:q = [0, 0]
     }
     def Scope "ProximalGVS" {
         custom uniform token soromox:kind = "spatialDiscretization"
-        custom rel soromox:link = </Arm/Proximal>
+        custom rel soromox:link = </TwoLinkRod/Proximal>
         custom uniform token soromox:method = "GVS"
         custom uniform int soromox:cells = 2
         custom uniform int soromox:quadraturePoints = 5
         custom uniform int soromox:quadratureIntervals = 3
-        custom rel soromox:basis = </Arm/ConstantBending>
+        custom rel soromox:basis = </TwoLinkRod/ConstantBending>
     }
     def Scope "ConstantBending" {
         custom uniform token soromox:kind = "legendreBasis"
@@ -31,9 +31,9 @@ over "Arm" {
     }
     def Scope "DistalGVS" {
         custom uniform token soromox:kind = "spatialDiscretization"
-        custom rel soromox:link = </Arm/Distal>
+        custom rel soromox:link = </TwoLinkRod/Distal>
         custom uniform token soromox:method = "GVS"
-        custom rel soromox:basis = </Arm/Bending>
+        custom rel soromox:basis = </TwoLinkRod/Bending>
     }
     def Scope "Bending" {
         custom uniform token soromox:kind = "legendreBasis"
