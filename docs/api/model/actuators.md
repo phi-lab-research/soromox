@@ -17,9 +17,9 @@ drive with the dynamics of filtered tendon tension and chamber pressure.
 
 ## Custom actuator models
 
-::: soromox.model.CustomLaw
+::: soromox.model.CustomActuatorModel
 
-Use the [component schemas and fields](specifications.md#component-schemas-and-fields)
+Use the [parameter and state fields](specifications.md#parameter-and-state-fields)
 to describe parameters and initial state.
 
 ## Passive elements

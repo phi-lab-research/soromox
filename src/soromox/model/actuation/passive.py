@@ -8,7 +8,8 @@ import numpy as np
 
 from .._validation import _as_vector, _finite, _positive_scalar
 from ..specs import JointSpec
-from .transmissions import ThreadlikeTransmission, _scalar_joints
+from .transmissions import Tendon
+from .transmissions.joint import _scalar_joints
 
 _Matrix = tuple[tuple[float, ...], ...]
 
@@ -90,7 +91,7 @@ class ElasticTendon:
         ValueError: If a physical parameter is invalid.
     """
 
-    transmission: ThreadlikeTransmission
+    transmission: Tendon
     """Cable geometry and tension reference."""
     _: KW_ONLY
     rest_length: float
@@ -102,10 +103,7 @@ class ElasticTendon:
 
     def __post_init__(self) -> None:
         """Validate the unloaded length and passive coefficients."""
-        if (
-            not isinstance(self.transmission, ThreadlikeTransmission)
-            or self.transmission.mode != "tension"
-        ):
+        if not isinstance(self.transmission, Tendon):
             raise TypeError("Elastic tendon requires a tensile transmission")
         object.__setattr__(
             self, "rest_length", _positive_scalar(self.rest_length, "rest_length")

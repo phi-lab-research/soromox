@@ -1,7 +1,7 @@
 # Actuators and passive loads
 
-An actuator combines a [transmission](transmissions.md) with an effort law.
-The law converts commands and internal state into efforts. Passive elements
+An actuator combines a [transmission](transmissions.md) with an actuator model.
+The model converts commands and internal state into efforts. Passive elements
 such as springs respond to the mechanism without a command.
 
 These examples declare and validate the model with the core package.
@@ -33,17 +33,17 @@ parallel = smx.routing.PrescribedPath.linear(intercept_yz=offset)
 span = smx.Span(inlet, outlet, routing=parallel)
 flexor = smx.ActuatorSpec(
     "flexor",
-    transmission=smx.ThreadlikeTransmission(span),
-    law=smx.FilteredTension(time_constant=0.02),
+    transmission=smx.Tendon(span),
+    model=smx.FilteredTension(time_constant=0.02),
     command_ranges=((0.0, 10.0),),
 )
 valve = smx.ActuatorSpec(
     "valve", transmission=smx.Chamber(span, area=2e-5),
-    law=smx.FilteredPressure(time_constant=0.05),
+    model=smx.FilteredPressure(time_constant=0.05),
 )
 pusher = smx.ActuatorSpec(
-    "pusher", transmission=smx.ThreadlikeTransmission(span, mode="compression"),
-    law=smx.DirectEffort(),
+    "pusher", transmission=smx.Pushrod(span),
+    model=smx.DirectEffort(),
 )
 assert valve.command_units == ("Pa",)
 assert pusher.num_actuator_states == 0
@@ -79,7 +79,7 @@ lower = smx.LinkSpec(
 shoulder = smx.JointSpec.revolute("shoulder", axis=(0, 0, 1))
 elbow = smx.JointSpec.revolute("elbow", axis=(0, 1, 0))
 motor = smx.ActuatorSpec(
-    "motor", transmission=smx.JointEffort(shoulder), law=smx.DirectEffort(),
+    "motor", transmission=smx.JointEffort(shoulder), model=smx.DirectEffort(),
 )
 springs = smx.JointImpedance(
     "springs", joints=(shoulder, elbow), rest=(0.0, 0.0),
@@ -91,16 +91,17 @@ arm = arm.attach(lower, parent=upper.tip, joint=elbow).with_passive_elements(spr
 assert arm.build().num_control_inputs == 1
 ```
 
-## Describe a custom law
+## Describe a custom actuator model
 
-The custom law accepts two voltages and a shared
+The custom actuator model accepts two voltages and a shared
 dimensionless command. It stores two currents and two temperatures. Its
 first torque acts on the shoulder and its second on the elbow. The
 component name and version identify the evaluator on each backend.
 
 ```python
-law = smx.CustomLaw(
-    schema=smx.ComponentSchema(name="dual_motor", version="1", backends=("jax", "warp")),
+actuator_model = smx.CustomActuatorModel(
+    name="dual_motor", version="1",
+    parameters=(smx.FieldSpec("gain", "1", (1.0, 1.2)),),
     command_units=("V", "V", "1"),
     effort_units=("Nm", "Nm"),
     state=(
@@ -110,7 +111,7 @@ law = smx.CustomLaw(
     measurements=("rate",),
 )
 pair = smx.ActuatorSpec(
-    "pair", transmission=(smx.JointEffort(shoulder), smx.JointEffort(elbow)), law=law,
+    "pair", transmission=(smx.JointEffort(shoulder), smx.JointEffort(elbow)), model=actuator_model,
 )
 coupled = arm.with_actuators(pair).build()
 assert (pair.num_control_inputs, pair.num_actuator_states, pair.num_efforts) == (3, 4, 2)

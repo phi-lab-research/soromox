@@ -100,11 +100,17 @@ def Xform "TendonDrivenRod"
                 }
                 "constrained" {
                     custom uniform token soromox:kind = "shortestPath"
-                    custom rel soromox:segments = </TendonDrivenRod/Stem>
-                    custom rel soromox:lumen = </TendonDrivenRod/Flexor/Span/Channel>
+                    custom rel soromox:constraint = </TendonDrivenRod/Flexor/Span/Channel>
                     def Scope "Channel" {
-                        custom uniform token soromox:kind = "circularLumen"
-                        custom double[] soromox:radii = [0.004]
+                        custom uniform token soromox:kind = "lumen"
+                        custom rel soromox:segments = </TendonDrivenRod/Stem>
+                        custom rel soromox:crossSections = </TendonDrivenRod/Flexor/Span/Channel/Region>
+                        def Scope "Region" {
+                            custom uniform token soromox:kind = "section"
+                            custom uniform token soromox:shape = "circle"
+                            custom double[] soromox:knots = [0, 1]
+                            custom double2[] soromox:outer = [(0.008, 0.008), (0.008, 0.008)]
+                        }
                     }
                 }
             }
@@ -117,7 +123,7 @@ def Xform "TendonDrivenRod"
     def Scope "Pull" {
         custom uniform token soromox:kind = "actuator"
         custom rel soromox:transmission = </TendonDrivenRod/Flexor>
-        custom rel soromox:law = </TendonDrivenRod/Filter>
+        custom rel soromox:model = </TendonDrivenRod/Filter>
         custom uniform token soromox:commandUnit = "N"
         custom double2 soromox:commandRange = (0, 8)
     }

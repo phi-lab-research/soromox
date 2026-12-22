@@ -11,9 +11,14 @@ a tendon, a pushrod and a pressure chamber can follow the same route.
 
 ## Tendons and pushrods
 
-Use the default tension mode for a tendon and `mode="compression"` for a pushrod.
+Choose `Tendon` for tension or `Pushrod` for compression. Both share the
+route and coordinate conventions of `ThreadlikeTransmission` with `Chamber`.
 
 ::: soromox.model.ThreadlikeTransmission
+
+::: soromox.model.Tendon
+
+::: soromox.model.Pushrod
 
 ## Pressure chambers
 
@@ -26,7 +31,7 @@ Use the default tension mode for a tendon and `mode="compression"` for a pushrod
 ::: soromox.model.Span
 
 A custom profile specifies offsets. A custom constraint specifies where a
-route may pass. Both use [component schemas and fields](specifications.md#component-schemas-and-fields).
+route may pass. Both use [parameter and state fields](specifications.md#parameter-and-state-fields).
 
 ::: soromox.model.routing
 

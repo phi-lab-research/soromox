@@ -7,9 +7,10 @@ from math import cos, sin
 
 import numpy as np
 
-from ..component_schemas import ComponentSchema
-from ..cross_sections import CrossSection, CrossSectionProfile
-from ..specs import LinkSpec
+from ...._validation import _validate_identity
+from ....cross_sections import CrossSection, CrossSectionProfile
+from ....parameters import FieldSpec, _fields
+from ....specs import LinkSpec
 
 
 def _validate_links(links: tuple[LinkSpec, ...]) -> tuple[LinkSpec, ...]:
@@ -161,44 +162,26 @@ class CustomConstraint:
 
     Args:
         links: Rod links traversed by the span, in order.
-        schema: Constraint identity, parameters and capabilities.
-            The evaluator defines the region in local material coordinates.
+        name: Registered routing constraint name.
+        version: Exact routing constraint version.
+        parameters: Ordered physical parameter fields.
 
     Raises:
-        TypeError: If the schema is missing.
-        ValueError: If the links are missing, repeated or lack rod geometry.
+        ValueError: If the name or version is blank, parameter fields are invalid,
+            or the links are missing, repeated or lack rod geometry.
     """
 
     links: tuple[LinkSpec, ...]
     """Backbones supporting the constraint."""
-    schema: ComponentSchema
-    """Parameters and capabilities for the admissible region."""
+    name: str
+    """Identifier in the routing constraint registry."""
+    version: str
+    """Required version of this routing constraint."""
+    parameters: tuple[FieldSpec, ...] = ()
+    """Physical parameter values in declaration order."""
 
     def __post_init__(self) -> None:
         """Freeze the traversal and validate the evaluator declaration."""
         object.__setattr__(self, "links", _validate_links(self.links))
-        if not isinstance(self.schema, ComponentSchema):
-            raise TypeError("Expected a routing constraint schema")
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ShortestPath:
-    """Join endpoints by a chord or minimize length subject to a constraint.
-
-    Args:
-        constraint: Optional channel or custom region. Keep it even when the
-            initial chord fits.
-
-    Raises:
-        TypeError: If the constraint type is unsupported.
-    """
-
-    constraint: Lumen | CustomConstraint | None = None
-    """Admissible region, or None for a direct chord."""
-
-    def __post_init__(self) -> None:
-        """Reject unsupported constraints."""
-        if self.constraint is not None and not isinstance(
-            self.constraint, (Lumen, CustomConstraint)
-        ):
-            raise TypeError("Expected a Lumen or CustomConstraint")
+        _validate_identity(self.name, self.version)
+        object.__setattr__(self, "parameters", _fields(self.parameters))

@@ -1,1 +1,1 @@
-"""Check transmission geometry, effort laws and passive elements."""
+"""Check transmission geometry, actuator models and passive elements."""

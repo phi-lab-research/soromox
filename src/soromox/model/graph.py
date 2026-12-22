@@ -127,7 +127,7 @@ class ModelSpec:
     inertias: tuple[InertiaSpec, ...] = ()
     """Concentrated masses in addition to the link mass properties."""
     actuators: tuple[ActuatorSpec, ...] = ()
-    """Ordered drives, including any shared state within each law."""
+    """Ordered drives, including any shared state within each actuator model."""
     passive_elements: tuple[PassiveElement, ...] = ()
     """Passive contributions in addition to individual joint properties."""
     gravity: Vector3 = (0.0, 0.0, -9.81)

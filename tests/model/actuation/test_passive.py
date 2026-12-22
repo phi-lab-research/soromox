@@ -1,0 +1,59 @@
+"""Check passive declarations and validation."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+import soromox.model as smx
+from tests.cases.mechanisms import (
+    Arm,
+    compliant_arm,
+)
+
+
+def test_arm_motor_and_coupled_passive_matrix() -> None:
+    """Keep the shoulder command separate from coupled passive torque."""
+    upper, forearm = compliant_arm().links
+    shoulder = smx.JointSpec.revolute("shoulder", axis=(0, 0, 1))
+    elbow = smx.JointSpec.revolute("elbow", axis=(0, 1, 0))
+    motor = smx.ActuatorSpec(
+        "motor", transmission=smx.JointEffort(shoulder), model=smx.DirectEffort()
+    )
+    graph = smx.ModelSpec(root=upper, root_joint=shoulder, actuators=[motor]).attach(
+        forearm, parent=upper.tip, joint=elbow
+    )
+    case = Arm()
+    stiffness = np.diag(case.stiffness)
+    stiffness[0, 1] = stiffness[1, 0] = -0.1
+    springs = smx.JointImpedance(
+        "springs",
+        joints=[shoulder, elbow],
+        rest=(0, 0),
+        stiffness=stiffness,
+        damping=np.diag(case.damping),
+    )
+    stiffness[:] = 0
+    model = graph.with_passive_elements(springs).build()
+    assert model.spec.passive_elements[0].stiffness == ((0.5, -0.1), (-0.1, 0.3))
+    assert model.spec.with_passive_elements().passive_elements == ()
+    assert (
+        model.num_generalized_coordinates,
+        model.num_generalized_velocities,
+        model.num_control_inputs,
+        model.num_actuator_states,
+    ) == (2, 2, 1, 0)
+    assert motor.command_units == ("Nm",)
+    assert graph.passive_elements == ()
+    with pytest.raises(ValueError, match="only once"):
+        graph.with_passive_elements(springs, springs)
+    with pytest.raises(ValueError, match="outside"):
+        compliant_arm().with_passive_elements(springs)
+    arm = compliant_arm()
+    with pytest.raises(ValueError, match="Duplicate stiffness"):
+        arm.with_passive_elements(replace(springs, joints=arm.joints))
+    for invalid in ([[1, 2], [2, 1]], [[1, 0], [1, 1]], [[1]], [[np.nan, 0], [0, 1]]):
+        with pytest.raises(ValueError, match="damping"):
+            replace(springs, damping=invalid)
+    with pytest.raises(ValueError, match="rest"):
+        replace(springs, rest=[0.0])

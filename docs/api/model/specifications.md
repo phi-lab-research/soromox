@@ -14,11 +14,9 @@
 
 ::: soromox.model.diagonal_inertia
 
-## Component schemas and fields
+## Parameter and state fields
 
-Custom actuator models, prescribed profiles and routing constraints refer to a
-versioned schema. Each component defines how it uses the declared fields.
-
-::: soromox.model.ComponentSchema
+Use these fields for the parameters of a custom actuator model, profile or
+constraint and for the initial state of an actuator.
 
 ::: soromox.model.FieldSpec

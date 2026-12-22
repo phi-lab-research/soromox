@@ -3,7 +3,7 @@
 A transmission defines the coordinate on which an effort acts. Use
 `JointEffort` for a geared joint, `FixedTransmission` for a weighted sum of
 joint coordinates, or a route through the mechanism for axial force or
-pressure. The [actuator law](actuation.md) determines how much effort the
+pressure. The [actuator model](actuation.md) determines how much effort the
 drive supplies.
 
 ## Reuse a route for different drives
@@ -24,12 +24,13 @@ inlet = rod.frame(fraction=0.0, offset_yz=offset)
 outlet = rod.frame(fraction=1.0, offset_yz=offset)
 parallel = smx.routing.PrescribedPath.linear(intercept_yz=offset)
 span = smx.Span(inlet, outlet, routing=parallel)
-pull = smx.ThreadlikeTransmission(span)
-push = smx.ThreadlikeTransmission(span, mode="compression")
+pull = smx.Tendon(span)
+push = smx.Pushrod(span)
 chamber = smx.Chamber(span, area=2e-5)
 assert pull.coordinate_scale == -1
 assert push.coordinate_scale == 1
 assert chamber.effort_unit == "Pa"
+assert chamber.coordinate_scale == 2e-5
 ```
 
 These are three alternatives for the same geometry. For a route of length
@@ -68,10 +69,21 @@ link. Its angle follows the rod cross section plus the channel's own
 rotation. The region must fit the rod or its cavity at every profile knot.
 A span may cross a weld. Split it at guides to cross moving joints.
 
-For other admissible regions, `routing.CustomConstraint` declares the links
-and a `ComponentSchema`. The model checks the link order and endpoint
+For other admissible regions, pass a name, version, links and physical
+parameters to `routing.CustomConstraint`. The model checks link order and endpoint
 ownership. The custom implementation must check geometric feasibility,
 including the endpoints, when a backend evaluates the constraint.
+
+```python
+region = smx.routing.CustomConstraint(
+    name="offset_channel", version="1", links=(rod,),
+    parameters=(smx.FieldSpec("center_yz", "m", offset),),
+)
+constrained = smx.Span(inlet, outlet, routing=smx.routing.ShortestPath(constraint=region))
+```
+
+The name and version identify the evaluator for this kind of constraint.
+The declaration is independent of device and derivative support.
 
 Measure a prescribed profile from its entrance even for a reversed span.
 For piecewise linear offsets, supply increasing knots from 0 to 1. Match

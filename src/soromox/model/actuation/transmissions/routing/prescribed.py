@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from math import cos, pi, sin
 from typing import cast
 
-from .._validation import _as_vector, _finite, _positive_scalar
-from ..component_schemas import ComponentSchema
+from ...._validation import _as_vector, _finite, _positive_scalar, _validate_identity
+from ....parameters import FieldSpec, _fields
 
 _Pair = tuple[float, float]
 
@@ -43,19 +43,25 @@ class CustomProfile:
     """Declare a custom transverse offset along a span.
 
     Args:
-        schema: Profile identity, parameters and capabilities.
+        name: Registered routing profile name.
+        version: Exact routing profile version.
+        parameters: Ordered physical parameter fields.
         start_yz: Declared entrance offset in material y and z [m].
         end_yz: Declared exit offset [m] at the authored span length.
         breakpoints: Strictly increasing interior fractions for integration.
         derivative_order: Number of spatial derivatives available on smooth parts.
 
     Raises:
-        ValueError: If offsets, split points or derivative order are invalid.
-        TypeError: If the schema is missing.
+        ValueError: If the name or version is blank, parameter fields are invalid,
+            or offsets, split points or derivative order are invalid.
     """
 
-    schema: ComponentSchema
-    """Parameters and capabilities of the offset profile."""
+    name: str
+    """Identifier in the routing profile registry."""
+    version: str
+    """Required version of this routing profile."""
+    parameters: tuple[FieldSpec, ...] = ()
+    """Physical parameter values in declaration order."""
     start_yz: _Pair
     """Entrance offset [m]."""
     end_yz: _Pair
@@ -67,8 +73,8 @@ class CustomProfile:
 
     def __post_init__(self) -> None:
         """Validate the declared endpoints and smooth intervals."""
-        if not isinstance(self.schema, ComponentSchema):
-            raise TypeError("Expected a profile schema")
+        _validate_identity(self.name, self.version)
+        object.__setattr__(self, "parameters", _fields(self.parameters))
         for key in ("start_yz", "end_yz"):
             object.__setattr__(self, key, _as_vector(getattr(self, key), 2, key))
         knots = tuple(float(x) for x in self.breakpoints)

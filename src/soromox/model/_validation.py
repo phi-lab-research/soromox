@@ -85,3 +85,17 @@ def _as_vector(value: ArrayLike, size: int, name: str) -> tuple[float, ...]:
     if array.shape != (size,) or not np.isfinite(array).all():
         raise ValueError(f"{name} requires {size} finite components")
     return tuple(array.tolist())
+
+
+def _validate_identity(name: str, version: str) -> None:
+    """Check the identifier used to resolve a custom model in its domain.
+
+    Args:
+        name: Registered component name.
+        version: Exact component version.
+
+    Raises:
+        ValueError: If either identifier is missing or blank.
+    """
+    if not all(isinstance(item, str) and item.strip() for item in (name, version)):
+        raise ValueError("A custom model requires a name and version")

@@ -1,32 +1,26 @@
 """Physical mechanisms and spatial layouts independent of the numerical backend."""
 
-from . import routing
-from .actuation.actuators import (
-    ActuatorSpec,
-    CustomLaw,
+from .actuation.actuator_models import (
+    CustomActuatorModel,
     DirectEffort,
     FilteredPressure,
     FilteredTension,
 )
+from .actuation.actuators import ActuatorSpec
 from .actuation.passive import ElasticTendon, JointImpedance
 from .actuation.transmissions import (
     Chamber,
     FixedTransmission,
     JointEffort,
+    Pushrod,
+    Tendon,
     ThreadlikeTransmission,
+    routing,
 )
-from .component_schemas import ComponentSchema, FieldSpec
-from .cross_sections import CrossSection, CrossSectionProfile, IsotropicMaterial
-from .frames import Frame, FrameBinding, Transform, world_frame
-from .graph import Closure, Connection, ModelSpec
-from .layout import JointLayout, LinkLayout
-from .model import Model
-from .quadrature import GaussLegendre, QuadratureLayout
-from .routing.route import (
-    Attenuation,
+from .actuation.transmissions.friction import Attenuation, Capstan
+from .actuation.transmissions.routing.route import (
     Branch,
     BranchedRoute,
-    Capstan,
     Cylinder,
     CylinderWrap,
     Guide,
@@ -34,6 +28,13 @@ from .routing.route import (
     Span,
     Spool,
 )
+from .cross_sections import CrossSection, CrossSectionProfile, IsotropicMaterial
+from .frames import Frame, FrameBinding, Transform, world_frame
+from .graph import Closure, Connection, ModelSpec
+from .layout import JointLayout, LinkLayout
+from .model import Model
+from .parameters import FieldSpec
+from .quadrature import GaussLegendre, QuadratureLayout
 from .spatial_discretization import GVS, LegendreBasis
 from .specs import InertiaSpec, JointSpec, LinkSpec, diagonal_inertia
 
@@ -45,11 +46,10 @@ __all__ = [
     "Capstan",
     "Chamber",
     "Closure",
-    "ComponentSchema",
     "Connection",
     "CrossSection",
     "CrossSectionProfile",
-    "CustomLaw",
+    "CustomActuatorModel",
     "Cylinder",
     "CylinderWrap",
     "DirectEffort",
@@ -74,10 +74,12 @@ __all__ = [
     "LinkSpec",
     "Model",
     "ModelSpec",
+    "Pushrod",
     "QuadratureLayout",
     "Route",
     "Span",
     "Spool",
+    "Tendon",
     "ThreadlikeTransmission",
     "Transform",
     "diagonal_inertia",

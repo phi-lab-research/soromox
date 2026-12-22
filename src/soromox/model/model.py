@@ -83,7 +83,7 @@ class Model:
         """Count physical memory entries per world.
 
         Returns:
-            Continuous and discrete law state width, counting shared fields once.
+            Continuous and discrete actuator state width, counting shared fields once.
         """
         return sum(drive.num_actuator_states for drive in self.spec.actuators)
 

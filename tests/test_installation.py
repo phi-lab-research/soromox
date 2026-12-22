@@ -46,8 +46,8 @@ def check_imports():
     spec = spec.with_actuators(
         model.ActuatorSpec(
             "pull",
-            transmission=model.ThreadlikeTransmission(span),
-            law=model.FilteredTension(0.02),
+            transmission=model.Tendon(span),
+            model=model.FilteredTension(0.02),
         )
     )
     assert spec.root_joint.kind == "fixed"
