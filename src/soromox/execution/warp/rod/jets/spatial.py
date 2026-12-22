@@ -10,6 +10,11 @@ from typing import Any
 
 import warp as wp
 
+from ...common.lie_algebra.jacobian_coefficients import (
+    spatial_left_jacobian_coefficients,
+    spatial_left_jacobian_derivatives,
+    spatial_left_jacobian_second_derivatives,
+)
 from ...common.spatial import spatial_momentum_components
 from ..basis import _basis_slot_value
 from ..strain import RodStrainData, profile
@@ -255,12 +260,85 @@ def field(
 
 
 @wp.func
+def strain_pair(
+    strain: RodStrainData,
+    mapping: wp.array2d[wp.int32],
+    q: wp.array2d[J.scalar],
+    segment: int,
+    fraction: wp.float64,
+    length: J.scalar,
+    column: int,
+    environment: int = 0,
+    base_dofs: int = 0,
+):
+    """Sample nonlinear strain and a column of its coordinate derivative.
+
+    Args:
+        strain: Field coefficients and coordinate maps.
+        mapping: Local to internal coordinate map.
+        q: Configuration Jets, optionally including the floating base.
+        segment: Segment index.
+        fraction: Normalized arc length in the segment.
+        length: Physical length and its direction.
+        column: Velocity column including the optional base.
+        environment: Row of q to read.
+        base_dofs: Number of leading base velocities, zero or six.
+
+    Returns:
+        Strain increment and the selected Jacobian column.
+    """
+    x, b = SpatialVectorJet(), SpatialVectorJet()
+    for t in range(strain.kinds.shape[1]):
+        if strain.kinds[segment, t] != 0:
+            a, rate, bias, gradient = field(
+                strain,
+                segment,
+                fraction,
+                t,
+                column,
+                mapping,
+                q,
+                q,
+                environment,
+                base_dofs,
+            )
+            for r in range(6):
+                weight = J.constant(strain.weights[segment, t, r])
+                if r < 3 and strain.angular_scaling != 0:
+                    weight = weight / length
+                x = accumulate(x, r, a * weight)
+                b = accumulate(b, r, gradient * weight)
+    return x, b
+
+
+@wp.func
+def _node_fraction(model: RodJetData, segment: int, item: int, node: int):
+    """Locate a Magnus node in a segment.
+
+    Args:
+        model: Rod geometry and strain data.
+        segment: Segment index.
+        item: Flattened link cell index.
+        node: First or second node, numbered from one.
+
+    Returns:
+        Normalized distance from the start of the segment.
+    """
+    fraction = wp.float64(0.5) + wp.float64(2 * node - 3) * wp.sqrt(
+        wp.float64(3.0)
+    ) / wp.float64(6.0)
+    return (
+        model.strain.starts[segment, item % model.cells]
+        + fraction * model.cell_widths[item]
+    )
+
+
+@wp.func
 def sample(
     model: RodJetData,
     segment: int,
     item: int,
     node: int,
-    column: int,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
     environment: int,
@@ -272,22 +350,16 @@ def sample(
         segment: Segment index.
         item: Flattened cell index, unused for joints.
         node: Zero for a joint, one or two for a Magnus node.
-        column: Velocity column including the optional base.
         q: Configuration Jets by environment.
         v: Velocity Jets by environment.
         environment: Row of q and v to read.
 
     Returns:
-        Spatial strain, strain rate, convective acceleration and one basis column.
+        Spatial strain, strain rate, convective acceleration.
     """
     base = 6 if model.floating else 0
     offset = 7 if model.floating else 0
-    x, xd, xdd, b = (
-        SpatialVectorJet(),
-        SpatialVectorJet(),
-        SpatialVectorJet(),
-        SpatialVectorJet(),
-    )
+    x, xd, xdd = SpatialVectorJet(), SpatialVectorJet(), SpatialVectorJet()
     for r in range(6):
         ref = model.joint_reference[segment, r]
         if node == 1:
@@ -296,22 +368,15 @@ def sample(
             ref = model.link_reference_z2[item, r]
         x = accumulate(x, r, J.constant(ref))
     if node != 0 and model.strain.kinds.shape[0] > 0:
-        z = (
-            model.strain.starts[segment, item % model.cells]
-            + (
-                wp.float64(0.5)
-                + wp.float64(2 * node - 3) * wp.sqrt(wp.float64(3.0)) / wp.float64(6.0)
-            )
-            * model.cell_widths[item]
-        )
+        z = _node_fraction(model, segment, item, node)
         for t in range(model.strain.kinds.shape[1]):
             if model.strain.kinds[segment, t] != 0:
-                a, av, ab, aj = field(
+                a, av, ab, _gradient = field(
                     model.strain,
                     segment,
                     z,
                     t,
-                    column,
+                    -1,
                     model.link_local_to_global,
                     q,
                     v,
@@ -325,26 +390,53 @@ def sample(
                     x = accumulate(x, row, a * weight)
                     xd = accumulate(xd, row, av * weight)
                     xdd = accumulate(xdd, row, ab * weight)
-                    b = accumulate(b, row, aj * weight)
     else:
         for local in range(model.link_local_to_global.shape[1]):
             i = model.link_local_to_global[segment, local]
             if node == 0:
                 i = model.joint_local_to_global[segment, local]
             if i >= 0:
-                for row in range(6):
-                    value = J.constant(wp.float64(0.0))
-                    if node == 0:
+                if node == 0:
+                    for row in range(6):
                         value = J.constant(model.joint_basis[segment * 6 + row, local])
-                    elif model.link_basis_rows[segment, local] == row:
+                        x = accumulate(x, row, q[environment, i + offset] * value)
+                        xd = accumulate(xd, row, v[environment, i + base] * value)
+                else:
+                    row = model.link_basis_rows[segment, local]
+                    if row >= 0:
                         value = model.link_basis_z1_values[item, local]
                         if node == 2:
                             value = model.link_basis_z2_values[item, local]
-                    x = accumulate(x, row, q[environment, i + offset] * value)
-                    xd = accumulate(xd, row, v[environment, i + base] * value)
-                    if i + base == column:
-                        b = accumulate(b, row, value)
-    return x, xd, xdd, b
+                        x = accumulate(x, row, q[environment, i + offset] * value)
+                        xd = accumulate(xd, row, v[environment, i + base] * value)
+    return x, xd, xdd
+
+
+@wp.func
+def magnus_direction(
+    x: SpatialVectorJet,
+    y: SpatialVectorJet,
+    b: SpatialVectorJet,
+    c: SpatialVectorJet,
+    h: J.scalar,
+):
+    """Differentiate the two point Magnus increment.
+
+    Args:
+        x: Strain at the first node.
+        y: Strain at the second node.
+        b: Variation of the first strain.
+        c: Variation of the second strain.
+        h: Physical cell length.
+
+    Returns:
+        Increment variation for a time or coordinate derivative.
+    """
+    k = wp.sqrt(wp.float64(3.0)) * h * h / wp.float64(12.0)
+    return add(
+        scale(add(b, c), h * wp.float64(0.5)),
+        scale(add(bracket(b, y), bracket(x, c)), k),
+    )
 
 
 @wp.func
@@ -352,92 +444,112 @@ def increment(
     model: RodJetData,
     segment: int,
     cell: int,
-    column: int,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
     environment: int,
 ):
-    """Evaluate the Magnus increment and its time and coordinate variations.
+    """Integrate strain and retain the samples needed by every local column.
 
     Args:
-        model: Rod geometry and strain data.
+        model: Spatial rod geometry and strain data.
         segment: Segment index.
         cell: Local cell index, or minus one for the joint.
-        column: Velocity column including the optional base.
         q: Configuration Jets by environment.
         v: Velocity Jets by environment.
         environment: Row of q and v to read.
 
     Returns:
-        Integrated twist, time derivative, acceleration bias and coordinate derivative.
+        Integrated twist, time derivative, acceleration bias and both node strains.
+        Joints and constant strains return the same sample twice.
     """
     item = segment * model.cells + cell
     if cell < 0:
-        return sample(model, segment, item, 0, column, q, v, environment)
-    x, xd, xdd, b = sample(model, segment, item, 1, column, q, v, environment)
+        x, xd, xdd = sample(model, segment, item, 0, q, v, environment)
+        return x, xd, xdd, x, x
+    x, xd, xdd = sample(model, segment, item, 1, q, v, environment)
     h = model.segment_lengths[segment] * model.cell_widths[item]
     if model.link_constant_strain[segment] != 0 and model.strain.kinds.shape[0] == 0:
-        return scale(x, h), scale(xd, h), scale(xdd, h), scale(b, h)
-    y, yd, ydd, c = sample(model, segment, item, 2, column, q, v, environment)
-    a = h * wp.float64(0.5)
+        return scale(x, h), scale(xd, h), scale(xdd, h), x, x
+    y, yd, ydd = sample(model, segment, item, 2, q, v, environment)
     k = wp.sqrt(wp.float64(3.0)) * h * h / wp.float64(12.0)
-    xi = add(scale(add(x, y), a), scale(bracket(x, y), k))
-    rate = add(scale(add(xd, yd), a), scale(add(bracket(xd, y), bracket(x, yd)), k))
-    cross = add(
-        add(bracket(xdd, y), bracket(x, ydd)), scale(bracket(xd, yd), wp.float64(2.0))
+    xi = add(scale(add(x, y), h * wp.float64(0.5)), scale(bracket(x, y), k))
+    rate = magnus_direction(x, y, xd, yd, h)
+    bias = add(
+        magnus_direction(x, y, xdd, ydd, h), scale(bracket(xd, yd), wp.float64(2.0) * k)
     )
-    bias = add(scale(add(xdd, ydd), a), scale(cross, k))
-    basis = add(scale(add(b, c), a), scale(add(bracket(b, y), bracket(x, c)), k))
-    return xi, rate, bias, basis
+    return xi, rate, bias, x, y
 
 
 @wp.func
-def transport(
-    increment: SpatialVectorJet,
-    rate: SpatialVectorJet,
-    source: SpatialVectorJet,
-    source_rate: SpatialVectorJet,
-    initial: SpatialVectorJet,
-    initial_bias: SpatialVectorJet,
-    motion: bool,
+def local_source(
+    model: RodJetData,
+    segment: int,
+    cell: int,
+    slot: int,
+    q: wp.array2d[J.scalar],
+    environment: int,
+    left: SpatialVectorJet,
+    right: SpatialVectorJet,
 ):
-    """Transport a spatial column through an exponential increment.
-
-    The Taylor recurrence integrates Y' = source - ad(increment) Y and its time
-    derivative. Splitting rotations into pieces of at most half a radian avoids
-    division by the angle at straight configurations.
+    """Differentiate a joint or link increment using its sampled strain.
 
     Args:
-        increment: Integrated spatial twist.
-        rate: Time derivative of the twist.
-        source: Local contribution to the transported column.
-        source_rate: Time derivative of the local contribution.
-        initial: Column at the start of this interval.
-        initial_bias: Convective acceleration at the start of this interval.
-        motion: Whether to propagate convective acceleration as well.
+        model: Spatial rod geometry and strain data.
+        segment: Segment index.
+        cell: Local cell index, or minus one for the joint.
+        slot: Active local index in the joint or link basis.
+        q: Configuration Jets used by nonlinear strain fields.
+        environment: Configuration row.
+        left: Strain at the first Magnus node.
+        right: Strain at the second Magnus node.
 
     Returns:
-        Transported column and its acceleration bias.
+        Coordinate derivative of the integrated twist.
     """
-    count = 1 + int(wp.length(increment.w.value) * wp.float64(2.0))
-    result, bias = initial, initial_bias
-    for _piece in range(count):
-        term = add(source, bracket(result, increment))
-        dterm = SpatialVectorJet()
-        if motion:
-            dterm = add(
-                source_rate, add(bracket(bias, increment), bracket(result, rate))
+    b, c = SpatialVectorJet(), SpatialVectorJet()
+    if cell < 0:
+        for row in range(6):
+            b = accumulate(
+                b, row, J.constant(model.joint_basis[segment * 6 + row, slot])
             )
-        for order in range(1, 20):
-            factor = wp.float64(1.0) / wp.float64(order * count)
-            term = scale(term, factor)
-            result = add(result, term)
-            if motion:
-                dterm = scale(dterm, factor)
-                bias = add(bias, dterm)
-                dterm = add(bracket(dterm, increment), bracket(term, rate))
-            term = bracket(term, increment)
-    return result, bias
+        return b
+    item = segment * model.cells + cell
+    length = model.segment_lengths[segment]
+    h = length * model.cell_widths[item]
+    if model.strain.kinds.shape[0] > 0:
+        base = 6 if model.floating else 0
+        column = model.link_local_to_global[segment, slot] + base
+        _, b = strain_pair(
+            model.strain,
+            model.link_local_to_global,
+            q,
+            segment,
+            _node_fraction(model, segment, item, 1),
+            length,
+            column,
+            environment,
+            base,
+        )
+        _, c = strain_pair(
+            model.strain,
+            model.link_local_to_global,
+            q,
+            segment,
+            _node_fraction(model, segment, item, 2),
+            length,
+            column,
+            environment,
+            base,
+        )
+    else:
+        row = model.link_basis_rows[segment, slot]
+        if row < 0:
+            return b
+        b = accumulate(b, row, model.link_basis_z1_values[item, slot])
+        if model.link_constant_strain[segment] != 0:
+            return scale(b, h)
+        c = accumulate(c, row, model.link_basis_z2_values[item, slot])
+    return magnus_direction(left, right, b, c, h)
 
 
 @wp.func
@@ -486,6 +598,102 @@ def initial_column(
     return y, a
 
 
+@wp.struct
+class _Weights:
+    """Reduced polynomial in the spatial adjoint.
+
+    Attributes:
+        first: Weight of the first adjoint power.
+        second: Weight of the second adjoint power.
+        lower_first: First angular correction to the linear block.
+        lower_second: Second angular correction to the linear block.
+    """
+
+    first: J.scalar
+    second: J.scalar
+    lower_first: J.scalar
+    lower_second: J.scalar
+
+
+@wp.func
+def _action(p: SpatialVectorJet, r: SpatialVectorJet, weights: _Weights):
+    """Apply the reduced polynomial to two adjoint powers.
+
+    Args:
+        p: First adjoint action.
+        r: Second adjoint action.
+        weights: Reduced coefficients including the linear block corrections.
+
+    Returns:
+        Weighted spatial vector and its variation.
+    """
+    return SpatialVectorJet(
+        p.w * weights.first + r.w * weights.second,
+        p.u * weights.first
+        + r.u * weights.second
+        + p.w * weights.lower_first
+        + r.w * weights.lower_second,
+    )
+
+
+@wp.func
+def transport_weights(x: SpatialVectorJet, xd: SpatialVectorJet):
+    """Evaluate the inverse adjoint, right Jacobian and its coefficient rates.
+
+    Args:
+        x: Integrated cell or joint twist.
+        xd: Time derivative of the twist.
+
+    Returns:
+        Three sets of weights for the reduced adjoint polynomial.
+    """
+    # For A = ad(x) and L(w, u) = (0, w), A³ = -angle_sq A - k L A.
+    # Reduce exp(-A) and J_r(x) to I, A, A² and their linear block corrections.
+    angle_sq = wp.dot(x.w, x.w)
+    two = wp.float64(2.0)
+    k = two * wp.dot(x.w, x.u)
+    angle_sq_rate = two * wp.dot(x.w, xd.w)
+    k_rate = two * (wp.dot(xd.w, x.u) + wp.dot(x.w, xd.u))
+    c = spatial_left_jacobian_coefficients(angle_sq.value)
+    dc = spatial_left_jacobian_derivatives(angle_sq.value)
+    ddc = spatial_left_jacobian_second_derivatives(angle_sq.value, dc)
+    delta = angle_sq.grad[0]
+    c3 = J.directional(c[2], dc[2] * delta)
+    c4 = J.directional(c[3], dc[3] * delta)
+    c3_rate = J.directional(dc[2], ddc[2] * delta) * angle_sq_rate
+    c4_rate = J.directional(dc[3], ddc[3] * delta) * angle_sq_rate
+    # With s = |w|², c1' = s c3' and c2' = s c4'. Thus the reduced
+    # coefficients cosc and tanc have derivatives -c3 and -c4.
+    cosc = J.directional(c[0] - angle_sq.value * c[2], -c[2] * delta)
+    tanc = J.directional(c[1] - angle_sq.value * c[3], -c[3] * delta)
+    sinc = J.constant(wp.float64(1.0)) - angle_sq * tanc
+    inverse = _Weights(-sinc, cosc, wp.float64(0.5) * k * (cosc - tanc), -k * c3)
+    right = _Weights(-cosc, tanc, k * c3, -k * c4)
+    rate = _Weights(
+        c3 * angle_sq_rate,
+        -c4 * angle_sq_rate,
+        k_rate * c3 + k * c3_rate,
+        -k_rate * c4 - k * c4_rate,
+    )
+    return inverse, right, rate
+
+
+@wp.func
+def transport_column(x: SpatialVectorJet, vector: SpatialVectorJet, weights: _Weights):
+    """Apply the inverse adjoint or right Jacobian to one vector.
+
+    Args:
+        x: Integrated twist.
+        vector: Input column.
+        weights: Coefficients of the requested operator.
+
+    Returns:
+        Transported spatial vector.
+    """
+    first = bracket(x, vector)
+    return add(vector, _action(first, bracket(x, first), weights))
+
+
 @wp.func
 def transform_cell(
     model: RodJetData,
@@ -494,9 +702,9 @@ def transform_cell(
     transforms: wp.array3d[SpatialVectorJet],
     environment: int,
     item: int,
-    slot: int,
+    slot: int = -1,
 ):
-    """Integrate a single column of the affine cell map for dense or packed rods.
+    """Build a complete affine cell map or one column for packed callers.
 
     Args:
         model: Spatial rod geometry, strain data and coordinate maps.
@@ -505,39 +713,58 @@ def transform_cell(
         transforms: Output maps shared by the velocity columns.
         environment: Row of the state and direction batch.
         item: Flattened joint or cell index, with the joint first in each segment.
-        slot: Transform column, motion source or local basis index offset by four.
+        slot: Minus one for the full map, 0–2 for axes, 3 for motion or 4 + local index.
 
     Returns:
         None. Writes the selected map entries for an active slot.
     """
     segment = item // (model.cells + 1)
     cell = item % (model.cells + 1) - 1
-    column = wp.int32(-1)
+    mapping = model.link_local_to_global
+    if cell < 0:
+        mapping = model.joint_local_to_global
+    first_local = wp.int32(0)
+    stop_local = mapping.shape[1]
     if slot >= 4:
-        column = model.link_local_to_global[segment, slot - 4]
-        if cell < 0:
-            column = model.joint_local_to_global[segment, slot - 4]
-        if column < 0:
+        first_local = slot - 4
+        stop_local = first_local + 1
+        if mapping[segment, first_local] < 0:
             return
-        if model.floating:
-            column += 6
-    x, xd, xdd, source = increment(model, segment, cell, column, q, v, environment)
-    initial = SpatialVectorJet()
-    rate = SpatialVectorJet()
-    if slot < 3:
-        initial = accumulate(initial, slot, J.constant(wp.float64(1.0)))
-        source = SpatialVectorJet()
-    elif slot == 3:
-        source = xd
-        rate = xdd
-    result, derivative = transport(
-        x, xd, source, rate, initial, SpatialVectorJet(), slot < 4
-    )
+    x, xd, xdd, left, right = increment(model, segment, cell, q, v, environment)
+    inverse, tangent, rate = transport_weights(x, xd)
     if slot < 4:
-        transforms[environment, item, slot] = result
-        transforms[environment, item, slot + 4] = derivative
-    else:
-        transforms[environment, item, slot + 4] = result
+        # The local velocity is J_r(x) xd. Differentiate its two brackets
+        # and the coefficients separately to obtain the convective bias.
+        first = bracket(x, xd)
+        second = bracket(x, first)
+        motion = add(xd, _action(first, second, tangent))
+        if slot < 0 or slot == 3:
+            dfirst = bracket(x, xdd)
+            dsecond = add(bracket(xd, first), bracket(x, dfirst))
+            bias = add(
+                xdd,
+                add(_action(dfirst, dsecond, tangent), _action(first, second, rate)),
+            )
+            transforms[environment, item, 3] = motion
+            transforms[environment, item, 7] = bias
+        for axis in range(3):
+            if slot < 0 or slot == axis:
+                initial = accumulate(
+                    SpatialVectorJet(), axis, J.constant(wp.float64(1.0))
+                )
+                column = transport_column(x, initial, inverse)
+                transforms[environment, item, axis] = column
+                transforms[environment, item, axis + 4] = bracket(column, motion)
+        if slot >= 0:
+            return
+    for local in range(first_local, stop_local):
+        if mapping[segment, local] >= 0:
+            source = local_source(
+                model, segment, cell, local, q, environment, left, right
+            )
+            transforms[environment, item, 8 + local] = transport_column(
+                x, source, tangent
+            )
 
 
 @wp.kernel
@@ -562,8 +789,8 @@ def cell_transforms(
     Returns:
         None. Stores the transform, time derivative and local sources.
     """
-    environment, item, slot = wp.tid()
-    transform_cell(model, q, v, transforms, environment, item, slot)
+    environment, item = wp.tid()
+    transform_cell(model, q, v, transforms, environment, item)
 
 
 @wp.func
@@ -678,44 +905,18 @@ def propagate(
     Returns:
         None. Writes the body quantities at every mass point.
     """
-    environment, column = wp.tid()
+    # Group motion columns together so their acceleration work does not
+    # serialize the other columns in every CUDA warp.
+    lane = wp.tid()
+    n = v.shape[1]
+    environment = lane // (n + 1)
+    column = lane % (n + 1)
+    if lane >= v.shape[0] * (n + 1):
+        column = n
+        environment = lane - v.shape[0] * (n + 1)
+    elif column == n:
+        column = n + 1
     propagate_column(model, q, v, transforms, history, environment, column)
-
-
-@wp.kernel
-def chain(
-    model: RodJetData,
-    q: wp.array2d[J.scalar],
-    v: wp.array2d[J.scalar],
-    history: wp.array3d[SpatialVectorJet],
-):
-    """Integrate columns directly for small CPU models.
-
-    Args:
-        model: Spatial rod geometry, strain data and coordinate maps.
-        q: Configuration Jets, one row per state and direction.
-        v: Generalized velocity Jets in the same row order.
-        history: Body Jacobian columns, velocity, gravity and bias acceleration at
-            each mass point.
-
-    Returns:
-        None. Writes the body quantities at every mass point.
-    """
-    environment, column = wp.tid()
-    velocity_count = v.shape[1]
-    motion = column == velocity_count
-    y, a = initial_column(model, q, v, environment, column)
-    for segment in range(model.segment_lengths.shape[0]):
-        for cell in range(-1, model.cells):
-            x, xd, xdd, b = increment(model, segment, cell, column, q, v, environment)
-            if motion:
-                b = xd
-            y, a = transport(x, xd, b, xdd, y, a, motion)
-            if cell >= 0 and cell < model.points:
-                item = segment * model.points + cell
-                history[environment, item, column] = y
-                if motion:
-                    history[environment, item, velocity_count + 2] = a
 
 
 @wp.func
@@ -919,58 +1120,6 @@ def model_data(recorder, parameters):
     return m
 
 
-@wp.func
-def strain_pair(
-    strain: RodStrainData,
-    mapping: wp.array2d[wp.int32],
-    q: wp.array2d[J.scalar],
-    segment: int,
-    fraction: wp.float64,
-    length: J.scalar,
-    column: int,
-    environment: int = 0,
-    base_dofs: int = 0,
-):
-    """Sample nonlinear strain and a column of its coordinate derivative.
-
-    Args:
-        strain: Field coefficients and coordinate maps.
-        mapping: Local to internal coordinate map.
-        q: Configuration Jets, optionally including the floating base.
-        segment: Segment index.
-        fraction: Normalized arc length in the segment.
-        length: Physical length and its direction.
-        column: Velocity column including the optional base.
-        environment: Row of q to read.
-        base_dofs: Number of leading base velocities, zero or six.
-
-    Returns:
-        Strain increment and the selected Jacobian column.
-    """
-    x, b = SpatialVectorJet(), SpatialVectorJet()
-    for t in range(strain.kinds.shape[1]):
-        if strain.kinds[segment, t] != 0:
-            a, rate, bias, gradient = field(
-                strain,
-                segment,
-                fraction,
-                t,
-                column,
-                mapping,
-                q,
-                q,
-                environment,
-                base_dofs,
-            )
-            for r in range(6):
-                weight = J.constant(strain.weights[segment, t, r])
-                if r < 3 and strain.angular_scaling != 0:
-                    weight = weight / length
-                x = accumulate(x, r, a * weight)
-                b = accumulate(b, r, gradient * weight)
-    return x, b
-
-
 def schedule(record, model, q, v, outputs):
     """Prepare the spatial dynamics kernels for a batch of directions.
 
@@ -992,15 +1141,12 @@ def schedule(record, model, q, v, outputs):
         device=device,
     )
     local = model.link_local_to_global.shape[1]
-    if device.is_cpu and n <= local + 2:
-        record(chain, (batch, n + 2), q, v, history)
-    else:
-        cells = model.segment_lengths.shape[0] * (model.cells + 1)
-        transforms = wp.empty(
-            (batch, cells, 8 + local), dtype=SpatialVectorJet, device=device
-        )
-        record(cell_transforms, (batch, cells, 4 + local), q, v, transforms)
-        record(propagate, (batch, n + 2), q, v, transforms, history)
+    cells = model.segment_lengths.shape[0] * (model.cells + 1)
+    transforms = wp.empty(
+        (batch, cells, 8 + local), dtype=SpatialVectorJet, device=device
+    )
+    record(cell_transforms, (batch, cells), q, v, transforms)
+    record(propagate, batch * (n + 2), q, v, transforms, history)
     record(_prepare_forces, (batch, history.shape[1], 2), history)
     record(
         project,

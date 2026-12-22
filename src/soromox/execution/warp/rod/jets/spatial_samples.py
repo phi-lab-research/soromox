@@ -159,10 +159,7 @@ def _directional_sample_cell(
     a = h * wp.float64(0.5)
     return spatial.add(
         spatial.scale(spatial.add(x, y), a), spatial.scale(spatial.bracket(x, y), k)
-    ), spatial.add(
-        spatial.scale(spatial.add(b, g), a),
-        spatial.scale(spatial.add(spatial.bracket(x, g), spatial.bracket(b, y)), k),
-    )
+    ), spatial.magnus_direction(x, y, b, g, h)
 
 
 @wp.func
@@ -236,30 +233,29 @@ def sample_column_jvp(
                 model, samples, q, environment, sample, coordinate
             )
         else:
-            x, rate, bias, b = spatial.increment(
-                model, segment, cell, coordinate, q, q, environment
+            x, _rate, _bias, left, right = spatial.increment(
+                model, segment, cell, q, q, environment
             )
+            mapping = model.link_local_to_global
+            if cell < 0:
+                mapping = model.joint_local_to_global
+            for local in range(mapping.shape[1]):
+                index = mapping[segment, local]
+                if index >= 0 and index + 6 * int(model.floating) == coordinate:
+                    b = spatial.local_source(
+                        model, segment, cell, local, q, environment, left, right
+                    )
         rot = rot * J.exp_map(x.w)
-        # The right Jacobian applied to pure translation gives the shift
-        # in child axes. The same transport advances a body Jacobian column.
-        shift, unused = spatial.transport(
-            x,
-            spatial.SpatialVectorJet(),
-            spatial.SpatialVectorJet(spatial.SpatialVectorJet().w, x.u),
-            spatial.SpatialVectorJet(),
-            spatial.SpatialVectorJet(),
-            spatial.SpatialVectorJet(),
-            False,
+        inverse, tangent, _weight_rate = spatial.transport_weights(
+            x, spatial.SpatialVectorJet()
         )
+        # J_r applied to pure translation gives the shift in child axes.
+        translation = spatial.SpatialVectorJet(spatial.SpatialVectorJet().w, x.u)
+        shift = spatial.transport_column(x, translation, tangent)
         pos = pos + wp.quat_rotate(rot, shift.u)
-        y, unused2 = spatial.transport(
-            x,
-            spatial.SpatialVectorJet(),
-            b,
-            spatial.SpatialVectorJet(),
-            y,
-            spatial.SpatialVectorJet(),
-            False,
+        y = spatial.add(
+            spatial.transport_column(x, y, inverse),
+            spatial.transport_column(x, b, tangent),
         )
     result = spatial.SpatialVectorJet(
         wp.quat_rotate(rot, y.w), wp.quat_rotate(rot, y.u)

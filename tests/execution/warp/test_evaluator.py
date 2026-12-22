@@ -96,7 +96,7 @@ def test_forward(request, factory, constant_segments, floating, native_warp_devi
 
 
 @pytest.mark.parametrize("floating", [False, True])
-@pytest.mark.parametrize("family", ["planar", "pcs", "gvs", "sigmoid"])
+@pytest.mark.parametrize("family", ["planar", "pcs", "pcs-rotation", "gvs", "sigmoid"])
 def test_rod_jvp(
     make_planar_pcs_model,
     make_pcs_model,
@@ -118,7 +118,7 @@ def test_rod_jvp(
     Returns:
         None. Checks the values and derivatives for both rows of a batch.
     """
-    if family in ("pcs", "planar"):
+    if family in ("pcs", "pcs-rotation", "planar"):
         model = (make_planar_pcs_model if family == "planar" else make_pcs_model)("jax")
         if floating:
             model = type(model)(model.params, floating_base=True)
@@ -132,6 +132,12 @@ def test_rod_jvp(
     q = rng.uniform(-0.2, 0.2, (2, model.num_coordinates))
     if floating and not model.is_planar:
         q[:, :4] /= np.linalg.norm(q[:, :4], axis=1, keepdims=True)
+    if family == "pcs-rotation":
+        # Exercise both the straight limit and rotations beyond the series
+        # cutoff within a single cell, with simultaneous axial strain.
+        internal = q[:, 7:] if floating else q
+        internal[0] = 0.0
+        internal[1, :4] = [8.0, -6.0, 0.12, 0.05]
     v = rng.normal(size=(2, model.num_velocities))
     dq, dv = rng.normal(size=q.shape), rng.normal(size=v.shape)
     dyn = WarpEvaluator(
@@ -201,6 +207,65 @@ def test_rod_jvp(
             rtol=1e-6,
             atol=2e-8,
         )
+
+
+def test_spatial_cell_columns(make_gvs_model, native_warp_device):
+    """Check packed column calls against the complete cell map.
+
+    Args:
+        make_gvs_model: Factory for a rod with joints and unequal link bases.
+        native_warp_device: Warp device under test.
+
+    Returns:
+        None. Checks active columns, their variations and untouched padding.
+    """
+    from soromox.execution.warp.rod.jets import J, seeded, spatial
+
+    @wp.kernel(enable_backward=False)
+    def columns(
+        model: spatial.RodJetData,
+        q: wp.array2d[J.scalar],
+        v: wp.array2d[J.scalar],
+        out: wp.array3d[spatial.SpatialVectorJet],
+    ):
+        """Write the map one slot per thread.
+
+        Args:
+            model: Spatial rod descriptor.
+            q: Configuration Jets.
+            v: Velocity Jets.
+            out: Cell maps by environment, item and slot.
+
+        Returns:
+            None. Fills active slots of the map.
+        """
+        row, item, slot = wp.tid()
+        spatial.transform_cell(model, q, v, out, row, item, slot)
+
+    model = make_gvs_model("jax", floating_base=True)
+    device = native_warp_device
+    op = WarpEvaluator(model, device=device).prepare_dynamics_terms().prepare_jvp()
+    rng = np.random.default_rng(46)
+    q, v, dq, dv = (
+        wp.array(rng.normal(size=(1, n)), dtype=wp.float64, device=device)
+        for n in (model.num_coordinates, model.num_velocities) * 2
+    )
+    data = op.model
+    items = data.segment_lengths.shape[0] * (data.cells + 1)
+    width = data.link_local_to_global.shape[1]
+    full = wp.zeros(
+        (1, items, 8 + width), dtype=spatial.SpatialVectorJet, device=device
+    )
+    packed = wp.zeros_like(full)
+    args = [data, seeded(q, dq), seeded(v, dv)]
+    wp.launch(spatial.cell_transforms, (1, items), [*args, full], device=device)
+    wp.launch(columns, (1, items, 4 + width), [*args, packed], device=device)
+    assert_allclose(
+        packed.numpy().view(np.float64),
+        full.numpy().view(np.float64),
+        rtol=2e-12,
+        atol=2e-13,
+    )
 
 
 def test_launch_contract(make_planar_pcs_model):
