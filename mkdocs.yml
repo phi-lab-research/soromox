@@ -124,6 +124,7 @@ nav:
   - Development:
     - Contributing: development/contributing.md
     - Extending SoRoMoX: development/extending.md
+    - Refactoring baselines: development/refactoring-baselines.md
     - System Benchmarking: development/benchmarking.md
     - Changelog: development/changelog.md
   - Authors & Maintainers: authors.md

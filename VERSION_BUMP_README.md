@@ -35,7 +35,7 @@ unmerged release branch.
 5. Review the managed-file diff and run the release checks:
 
    ```bash
-   uv run --extra test pytest
+   uv run --extra test-full pytest
    uv run --extra docs zensical build --clean
    uv run --extra dev check-manifest
    python -m build

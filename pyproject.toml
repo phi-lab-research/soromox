@@ -112,72 +112,58 @@ classifiers = [  # Optional
 #
 # For an analysis of this field vs pip's requirements files see:
 # https://packaging.python.org/discussions/install-requires-vs-requirements/
-dependencies = [
-  "diffrax>=0.7.2",
-  "equinox",
-  "jax>=0.10.0",
-  "numpy",
-  "scipy",
-  "slsqp-jax>=0.21.1",
-  "tqdm",
-]
+dependencies = ["numpy"]
 
-# List additional groups of dependencies here (e.g. development
-# dependencies). Users will be able to install these using the "extras"
-# syntax, for example:
-#
-#   $ pip install sampleproject[dev]
-#
-# Similar to `dependencies` above, these must be valid existing
-# projects.
-[project.optional-dependencies] # Optional
+[project.optional-dependencies]
+jax = ["jax>=0.10.0", "equinox", "scipy"]
+warp = ["warp-lang>=1.20.0"]
+diffrax = ["soromox[jax]", "diffrax>=0.7.2"]
+usd = ["usd-core"]
+# Existing systems import Diffrax. Retire this bundle as their queries move
+# to the independent execution backends.
+legacy = ["soromox[diffrax]", "optimistix", "slsqp-jax>=0.21.1"]
 cuda13 = [
+    "soromox[legacy,warp]; sys_platform == 'linux'",
     "jax[cuda13]>=0.10.0; sys_platform == 'linux'",
     "torch>=2.13.0; sys_platform == 'linux'",
-    # Warp 1.16 adds CPU support for the JAX FFI callables used by GVS.
-    "warp-lang>=1.20.0; sys_platform == 'linux'",
 ]
-# The production GVS executor relies on CPU JAX FFI support added in Warp 1.16.
-warp = [
-    "warp-lang>=1.20.0",
+test = ["pytest", "pytest-cov", "pytest-html", "coverage[toml]", "packaging"]
+# Dependencies for the current full suite, excluding native Open3D builds.
+test-full = [
+    "soromox[test,legacy,warp]",
+    "matplotlib",
+    "opencv-python",
+    "optax",
+    "plotly",
+    "trimesh",
+    "viser",
 ]
 dev = [
+    "soromox[test-full]",
     "bump2version",
     "check-manifest",
     "codecov",
-    "coverage[toml]",
     "pre-commit",
-    "pytest",
-    "pytest-cov",
-    "pytest-html",
     "ruff",
     "seaborn",
     "tox",
     "twine>=7.0.0",
 ]
 docs = [
+    "soromox[legacy,warp]",
     "zensical",
     "mkdocstrings",
     "mkdocstrings-python",
-    "warp-lang>=1.20.0",
-    # The configured section-index plugin is handled by Zensical's compatibility layer.
-    # Do not add mkdocs-section-index unless we intentionally reintroduce the MkDocs plugin runtime.
 ]
 examples = [
+    "soromox[rendering]",
     "ipython",
-    "matplotlib",
-    "numpy",
-    "open3d>=0.20",
-    "ipywidgets>=8.0.4",
-    "opencv-python",
     "optax",
-    "optimistix",
-    "plotly",
     "seaborn",
-    "trimesh",
-    "viser",
+    "tqdm",
 ]
 rendering = [
+    "soromox[legacy]",
     "matplotlib",
     "open3d>=0.20",
     "ipywidgets>=8.0.4",
@@ -187,54 +173,12 @@ rendering = [
     "viser",
 ]
 rl = [
+    "soromox[legacy]",
     "gymnasium",
     "matplotlib",
     "stable-baselines3",
 ]
-test = [
-    "codecov",
-    "coverage[toml]",
-    "matplotlib",
-    "opencv-python",
-    "optax",
-    "plotly",
-    "pytest",
-    "pytest-cov",
-    "pytest-html",
-    "tox",
-    "trimesh",
-    "viser",
-    "warp-lang>=1.20.0",
-]
-all = [
-    "bump2version",
-    "check-manifest",
-    "codecov",
-    "coverage[toml]",
-    "gymnasium",
-    "ipython",
-    "matplotlib",
-    "zensical",
-    "mkdocstrings",
-    "mkdocstrings-python",
-    "numpy",
-    "open3d>=0.20",
-    "ipywidgets>=8.0.4",
-    "opencv-python",
-    "optimistix",
-    "plotly",
-    "pre-commit",
-    "pytest",
-    "pytest-cov",
-    "pytest-html",
-    "ruff",
-    "seaborn",
-    "stable-baselines3",
-    "tox",
-    "trimesh",
-    "viser",
-    "warp-lang>=1.20.0",
-]
+all = ["soromox[dev,docs,examples,rl,usd]"]
 
 # List URLs that are relevant to your project
 #
