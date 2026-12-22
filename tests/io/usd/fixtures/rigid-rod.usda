@@ -1,0 +1,20 @@
+#usda 1.0
+(
+    defaultPrim = "Arm"
+    metersPerUnit = 1
+    kilogramsPerUnit = 1
+    upAxis = "Z"
+    subLayers = [@interior-inertia.usda@]
+)
+over "Arm" {
+    custom rel soromox:spatialDiscretizations = </Arm/RigidStem>
+    def Scope "RigidStem" {
+        custom uniform token soromox:kind = "spatialDiscretization"
+        custom rel soromox:link = </Arm/Stem>
+        custom uniform token soromox:method = "GVS"
+        custom rel soromox:basis = </Arm/EmptyBasis>
+    }
+    def Scope "EmptyBasis" {
+        custom uniform token soromox:kind = "emptyBasis"
+    }
+}

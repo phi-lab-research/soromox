@@ -43,6 +43,13 @@ The command and the filtered tension are in newtons. The time constant
 is 20 ms. The activation state adds one scalar alongside the mechanical
 coordinates.
 
+In the [draft USD profile](spatial-discretization.md#spatial-discretization-in-the-draft-usd-profile),
+the span follows its link's spatial discretization. Compare
+`tests/io/usd/fixtures/interior-inertia.usda` with `rigid-rod.usda` in the
+same directory. The first leaves the choice to the application. The second
+adds a `spatialDiscretization` record with an `emptyBasis`, equivalent to
+`GVS.rigid()`. Both keep the tendon and the sensor on the same stem.
+
 ### Choose how the tendon travels between anchors
 
 Omitting `routing` selects the straight chord between the anchors. Supply a

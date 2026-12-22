@@ -116,3 +116,36 @@ def test_invalid_initial_binding(targets: list[str]) -> None:
     state.GetRelationship("soromox:spatialDiscretization").SetTargets(targets)
     with pytest.raises(ValueError, match="/Arm/Proximal"):
         _initial_coordinates(stage)
+
+
+@pytest.mark.parametrize("flatten", [False, True])
+def test_rigid_flexor_spatial_discretization(flatten: bool) -> None:
+    """Distinguish an omitted choice from a rigid stem with the same attachments.
+
+    Args:
+        flatten: Whether to check the flattened layers.
+    """
+    physical = _stage("interior-inertia.usda", flatten)
+    rigid = _stage("rigid-rod.usda", flatten)
+    assert _choices(physical) == {}
+    choices = _choices(rigid)
+    assert list(choices) == ["/Arm/Stem"]
+    record = choices["/Arm/Stem"]
+    (basis_path,) = record.GetRelationship("soromox:basis").GetTargets()
+    basis = rigid.GetPrimAtPath(basis_path)
+    assert basis.GetAttribute("soromox:kind").Get() == "emptyBasis"
+    assert not record.HasAttribute("soromox:cells")
+    assert not basis.HasAttribute("soromox:order")
+    assert not basis.HasAttribute("soromox:strainComponents")
+
+    for stage in (physical, rigid):
+        stem = stage.GetPrimAtPath("/Arm/Stem")
+        mount = stage.GetPrimAtPath("/Arm/SensorMount")
+        assert mount.GetRelationship("soromox:owner").GetTargets() == [stem.GetPath()]
+        assert mount.GetAttribute("soromox:abscissa").Get() == 0.075
+        span = stage.GetPrimAtPath("/Arm/Flexor/Span")
+        assert span.GetRelationship("soromox:segment").GetTargets() == [stem.GetPath()]
+        assert not span.HasRelationship("soromox:spatialDiscretization")
+        assert stage.GetPrimAtPath("/Arm/Pull").GetRelationship(
+            "soromox:transmission"
+        ).GetTargets() == [stage.GetPrimAtPath("/Arm/Flexor").GetPath()]
