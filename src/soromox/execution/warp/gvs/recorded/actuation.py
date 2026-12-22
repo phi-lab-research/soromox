@@ -194,8 +194,8 @@ _KERNELS = tuple(
 )
 
 
-@wp.kernel(enable_backward=False, module="unique", module_options={"max_unroll": 1})
-def _threadlike_jvp(
+@wp.func
+def threadlike_effort_jet(
     frame: _RecordedThreadlikeData,
     q: wp.array2d[J.scalar],
     u: wp.array2d[J.scalar],
@@ -203,26 +203,10 @@ def _threadlike_jvp(
     link_basis: wp.array4d[J.scalar],
     physical_points: wp.array2d[J.scalar],
     integration_weights: wp.array2d[J.scalar],
-    force: wp.array2d[wp.float64],
-    d_force: wp.array2d[wp.float64],
+    environment: int,
+    coordinate: int,
 ):
-    """Project each routed wrench on a strain column and sum its quadrature.
-
-    Args:
-        frame: Routing constants, quadrature fractions and coordinate maps.
-        q: One row of internal configuration Jets without the optional base.
-        u: One row of direct actuator command Jets.
-        segment_lengths: Segment lengths in meters.
-        link_basis: Physical strain basis at quadrature points.
-        physical_points: Arc lengths of quadrature points in meters.
-        integration_weights: Physical integration weights.
-        force: Destination internal generalized forces.
-        d_force: Destination force directions.
-
-    Returns:
-        None. Writes the value and variation for one internal coordinate.
-    """
-    coordinate = wp.tid()
+    """Return one generalized force Jet for a row of internal states and commands."""
     total = J.constant(wp.float64(0.0))
     for segment in range(physical_points.shape[0]):
         local = frame.global_mapping[segment, coordinate]
@@ -238,6 +222,7 @@ def _threadlike_jvp(
                         frame.points[segment, point],
                         segment_lengths[segment],
                         coordinate,
+                        environment,
                     )
                 else:
                     for row in range(6):
@@ -250,7 +235,8 @@ def _threadlike_jvp(
                                 strain = accumulate(
                                     strain,
                                     row,
-                                    q[0, index] * link_basis[segment, point, row, slot],
+                                    q[environment, index]
+                                    * link_basis[segment, point, row, slot],
                                 )
                 for row in range(6):
                     strain = accumulate(
@@ -283,7 +269,50 @@ def _threadlike_jvp(
                                 effort
                                 * integration_weights[segment, point]
                                 * frame.scales[actuator]
-                                * u[0, actuator]
+                                * u[environment, actuator]
                             )
+    return total
+
+
+@wp.kernel(enable_backward=False, module="unique", module_options={"max_unroll": 1})
+def _threadlike_jvp(
+    frame: _RecordedThreadlikeData,
+    q: wp.array2d[J.scalar],
+    u: wp.array2d[J.scalar],
+    segment_lengths: wp.array[J.scalar],
+    link_basis: wp.array4d[J.scalar],
+    physical_points: wp.array2d[J.scalar],
+    integration_weights: wp.array2d[J.scalar],
+    force: wp.array2d[wp.float64],
+    d_force: wp.array2d[wp.float64],
+):
+    """Project each routed wrench on a strain column and sum its quadrature.
+
+    Args:
+        frame: Routing constants, quadrature fractions and coordinate maps.
+        q: One row of internal configuration Jets without the optional base.
+        u: One row of direct actuator command Jets.
+        segment_lengths: Segment lengths in meters.
+        link_basis: Physical strain basis at quadrature points.
+        physical_points: Arc lengths of quadrature points in meters.
+        integration_weights: Physical integration weights.
+        force: Destination internal generalized forces.
+        d_force: Destination force directions.
+
+    Returns:
+        None. Writes the value and variation for one internal coordinate.
+    """
+    coordinate = wp.tid()
+    total = threadlike_effort_jet(
+        frame,
+        q,
+        u,
+        segment_lengths,
+        link_basis,
+        physical_points,
+        integration_weights,
+        0,
+        coordinate,
+    )
     force[0, coordinate] = total.value
     d_force[0, coordinate] = total.grad[0]

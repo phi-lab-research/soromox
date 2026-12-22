@@ -498,20 +498,17 @@ def initial_column(
     return y, a
 
 
-@wp.kernel
-def cell_transforms(
+@wp.func
+def transform_cell(
     model: RodJetData,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
     transforms: wp.array3d[SpatialVectorJet],
+    environment: int,
+    item: int,
+    slot: int,
 ):
-    """Integrate the affine transport of each joint and cell independently.
-
-    The spatial map has blocks [R, 0; P, R]. Its first three columns store
-    both R and P. Slot 3 holds the motion source. Slots 4 through 7 store
-    their time derivatives. The remaining slots hold local velocity sources.
-    """
-    environment, item, slot = wp.tid()
+    """Integrate a single column of the affine cell map for dense or packed rods."""
     segment = item // (model.cells + 1)
     cell = item % (model.cells + 1) - 1
     column = wp.int32(-1)
@@ -542,6 +539,23 @@ def cell_transforms(
         transforms[environment, item, slot + 4] = result
 
 
+@wp.kernel
+def cell_transforms(
+    model: RodJetData,
+    q: wp.array2d[J.scalar],
+    v: wp.array2d[J.scalar],
+    transforms: wp.array3d[SpatialVectorJet],
+):
+    """Integrate the affine transport of each joint and cell independently.
+
+    The spatial map has blocks [R, 0; P, R]. Its first three columns store
+    both R and P. Slot 3 holds the motion source. Slots 4 through 7 store
+    their time derivatives. The remaining slots hold local velocity sources.
+    """
+    environment, item, slot = wp.tid()
+    transform_cell(model, q, v, transforms, environment, item, slot)
+
+
 @wp.func
 def apply_transform(
     x: SpatialVectorJet,
@@ -557,16 +571,17 @@ def apply_transform(
     )
 
 
-@wp.kernel
-def propagate(
+@wp.func
+def propagate_column(
     model: RodJetData,
     q: wp.array2d[J.scalar],
     v: wp.array2d[J.scalar],
     transforms: wp.array3d[SpatialVectorJet],
     history: wp.array3d[SpatialVectorJet],
+    environment: int,
+    column: int,
 ):
-    """Compose the cell maps, including the product rule for acceleration."""
-    environment, column = wp.tid()
+    """Transport one body column with the shared cell maps."""
     n = v.shape[1]
     y, a = initial_column(model, q, v, environment, column)
     base = 6 if model.floating else 0
@@ -606,6 +621,19 @@ def propagate(
                 history[environment, point, column] = y
                 if column == n:
                     history[environment, point, n + 2] = a
+
+
+@wp.kernel
+def propagate(
+    model: RodJetData,
+    q: wp.array2d[J.scalar],
+    v: wp.array2d[J.scalar],
+    transforms: wp.array3d[SpatialVectorJet],
+    history: wp.array3d[SpatialVectorJet],
+):
+    """Compose the cell maps, including the product rule for acceleration."""
+    environment, column = wp.tid()
+    propagate_column(model, q, v, transforms, history, environment, column)
 
 
 @wp.kernel
@@ -657,6 +685,32 @@ def mass(model: RodJetData, item: int, vector: SpatialVectorJet):
     return result
 
 
+@wp.func
+def project_entry(
+    model: RodJetData,
+    history: wp.array3d[SpatialVectorJet],
+    environment: int,
+    i: int,
+    j: int,
+):
+    """Return one mass or force projection before applying the gravity sign."""
+    velocity_count = history.shape[2] - 3
+    total = J.constant(wp.float64(0.0))
+    for k in range(history.shape[1]):
+        y = history[environment, k, i]
+        force = mass(model, k, history[environment, k, j])
+        if j == velocity_count:
+            v = history[environment, k, velocity_count]
+            convective = SpatialVectorJet(
+                wp.cross(v.w, force.w) + wp.cross(v.u, force.u), wp.cross(v.w, force.u)
+            )
+            force = add(
+                mass(model, k, history[environment, k, velocity_count + 2]), convective
+            )
+        total += wp.dot(y.w, force.w) + wp.dot(y.u, force.u)
+    return total
+
+
 @wp.kernel
 def project(
     model: RodJetData,
@@ -687,19 +741,7 @@ def project(
     velocity_count = bias.shape[1]
     if not inertia:
         j += velocity_count
-    total = J.constant(wp.float64(0.0))
-    for k in range(history.shape[1]):
-        y = history[environment, k, i]
-        force = mass(model, k, history[environment, k, j])
-        if j == velocity_count:
-            v = history[environment, k, velocity_count]
-            convective = SpatialVectorJet(
-                wp.cross(v.w, force.w) + wp.cross(v.u, force.u), wp.cross(v.w, force.u)
-            )
-            force = add(
-                mass(model, k, history[environment, k, velocity_count + 2]), convective
-            )
-        total += wp.dot(y.w, force.w) + wp.dot(y.u, force.u)
+    total = project_entry(model, history, environment, i, j)
     if j == velocity_count:
         bias[environment, i] = total.value
         d_bias[environment, i] = total.grad[0]

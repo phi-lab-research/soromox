@@ -854,8 +854,8 @@ def _directional_sample_cell(
     )
 
 
-@wp.kernel(enable_backward=False, module="unique", module_options={"max_unroll": 1})
-def _sample_jvp(
+@wp.func
+def sample_column_jvp(
     model: jets.RodJetData,
     samples: _DirectionalSamples,
     q: wp.array2d[jets.J.scalar],
@@ -863,22 +863,11 @@ def _sample_jvp(
     jacobians: wp.array4d[wp.float64],
     d_poses: wp.array4d[wp.float64],
     d_jacobians: wp.array4d[wp.float64],
+    environment: int,
+    sample: int,
+    coordinate: int,
 ):
-    """Transport a body column to a sample, rotating the result into world axes.
-
-    Args:
-        model: Geometry and strain data.
-        samples: Material locations and basis metadata.
-        q: Configuration Jets by environment.
-        poses: Destination world transforms.
-        jacobians: Destination geometric Jacobians.
-        d_poses: Directional world transforms.
-        d_jacobians: Directional geometric Jacobians.
-
-    Returns:
-        None. Writes each world transform and Jacobian and its variation.
-    """
-    environment, sample, coordinate = wp.tid()
+    """Transport one directional body column to a fixed material sample."""
     root = wp.mat33d()
     for r in range(3):
         for j in range(3):
@@ -971,6 +960,59 @@ def _sample_jvp(
             d_poses[environment, sample, 3, j] = wp.float64(0.0)
 
 
+@wp.kernel(enable_backward=False, module="unique", module_options={"max_unroll": 1})
+def _sample_jvp(
+    model: jets.RodJetData,
+    samples: _DirectionalSamples,
+    q: wp.array2d[jets.J.scalar],
+    poses: wp.array4d[wp.float64],
+    jacobians: wp.array4d[wp.float64],
+    d_poses: wp.array4d[wp.float64],
+    d_jacobians: wp.array4d[wp.float64],
+):
+    """Transport a body column to a sample, rotating the result into world axes.
+
+    Args:
+        model: Geometry and strain data.
+        samples: Material locations and basis metadata.
+        q: Configuration Jets by environment.
+        poses: Destination world transforms.
+        jacobians: Destination geometric Jacobians.
+        d_poses: Directional world transforms.
+        d_jacobians: Directional geometric Jacobians.
+
+    Returns:
+        None. Writes each world transform and Jacobian and its variation.
+    """
+    environment, sample, coordinate = wp.tid()
+    sample_column_jvp(
+        model,
+        samples,
+        q,
+        poses,
+        jacobians,
+        d_poses,
+        d_jacobians,
+        environment,
+        sample,
+        coordinate,
+    )
+
+
+def directional_samples(sampler):
+    """Bind the fixed locations and basis metadata for a single rod."""
+    samples = _DirectionalSamples()
+    for name in _DirectionalSamples.vars:
+        setattr(
+            samples,
+            name,
+            sampler.constants[name]
+            if name in sampler.constants
+            else getattr(sampler, name),
+        )
+    return samples
+
+
 def launch_kinematics_jvp(sampler, q, dq, outputs, tangents, parameters):
     """Bind fixed material locations and launch one thread per sample column.
 
@@ -986,15 +1028,7 @@ def launch_kinematics_jvp(sampler, q, dq, outputs, tangents, parameters):
         None. Writes both result bundles.
     """
     model = jets.model_data(sampler.dynamics, parameters)
-    samples = _DirectionalSamples()
-    for name in _DirectionalSamples.vars:
-        setattr(
-            samples,
-            name,
-            sampler.constants[name]
-            if name in sampler.constants
-            else getattr(sampler, name),
-        )
+    samples = directional_samples(sampler)
     wp.launch(
         _sample_jvp,
         (q.shape[0], sampler.num_samples, sampler.dynamics.velocities),
