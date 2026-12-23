@@ -30,8 +30,7 @@ route and coordinate conventions of `ThreadlikeTransmission` with `Chamber`.
 
 ::: soromox.model.Span
 
-A custom profile specifies offsets. A custom constraint specifies where a
-route may pass. Both use [parameter and state fields](specifications.md#parameter-and-state-fields).
+A custom profile specifies offsets using [parameter and state fields](specifications.md#parameter-and-state-fields).
 
 ::: soromox.model.routing
 

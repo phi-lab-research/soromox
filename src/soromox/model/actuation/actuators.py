@@ -9,10 +9,9 @@ from .actuator_models import (
     ActuatorModel,
     CustomActuatorModel,
     DirectEffort,
-    FilteredPressure,
-    FilteredTension,
 )
-from .transmissions import Chamber, Tendon, ThreadlikeTransmission, Transmission
+from .filters import FirstOrderFilter
+from .transmissions import ThreadlikeTransmission, Transmission
 
 _Ranges = tuple[tuple[float, float], ...]
 
@@ -25,11 +24,12 @@ class ActuatorSpec:
         name: Drive name for diagnostics.
         transmission: One scalar target or an ordered tuple for a custom model.
         model: Effort generation and state declaration.
+        command_filter: Filter the limited commands before evaluating the model.
         command_ranges: Optional inclusive limits in command units, shape (num_control_inputs, 2).
         effort_ranges: Optional inclusive limits in output units, shape (num_efforts, 2).
 
     Raises:
-        TypeError: If an actuator model or transmission type is unsupported.
+        TypeError: If an actuator model, command filter or transmission type is unsupported.
         ValueError: If channels, units, filters or limits are incompatible.
     """
 
@@ -40,8 +40,10 @@ class ActuatorSpec:
     """Projection target or ordered targets for a coupled actuator."""
     model: ActuatorModel
     """Effort and memory contract."""
+    command_filter: FirstOrderFilter | None = None
+    """Optional continuous filter applied independently to each command."""
     command_ranges: _Ranges | None = None
-    """Bounds applied before evaluating the model."""
+    """Bounds applied to inputs before filtering."""
     effort_ranges: _Ranges | None = None
     """Bounds applied before projecting efforts."""
 
@@ -62,14 +64,15 @@ class ActuatorSpec:
                 raise ValueError("Effort units must match transmissions in order")
         elif len(targets) != 1:
             raise ValueError("Built-in models require one transmission")
-        elif isinstance(self.model, FilteredTension) and not isinstance(
-            targets[0], Tendon
-        ):
-            raise ValueError("Filtered tension requires a tensile transmission")
-        elif isinstance(self.model, FilteredPressure) and not isinstance(
-            targets[0], Chamber
-        ):
-            raise ValueError("Filtered pressure requires a chamber")
+        if self.command_filter is not None:
+            if not isinstance(self.command_filter, FirstOrderFilter):
+                raise TypeError("Expected a FirstOrderFilter for command_filter")
+            if (
+                isinstance(self.model, DirectEffort)
+                and isinstance(targets[0], ThreadlikeTransmission)
+                and self.command_filter.initial_value < 0
+            ):
+                raise ValueError("Initial axial force and pressure must be nonnegative")
         for key, width in (
             ("command_ranges", self.num_control_inputs),
             ("effort_ranges", self.num_efforts),
@@ -145,11 +148,12 @@ class ActuatorSpec:
 
     @property
     def num_actuator_states(self) -> int:
-        """Count physical state entries once per actuator.
+        """Count filter states in command order followed by actuator model state.
 
         Returns:
             Number of actuator state scalars per world, excluding solver workspace.
         """
+        count = self.num_control_inputs if self.command_filter is not None else 0
         if isinstance(self.model, CustomActuatorModel):
-            return sum(len(f.values) for f in self.model.state)
-        return 0 if isinstance(self.model, DirectEffort) else 1
+            count += sum(len(field.values) for field in self.model.state)
+        return count

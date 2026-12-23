@@ -9,14 +9,15 @@ Force evaluation and time integration require solver support.
 
 ## Choose an actuator model
 
-For the same rod geometry, a tension filter accepts a command in newtons
-and a pressure filter accepts a command in pascals. Each filter adds one
-state. A direct drive transmits the commanded effort without memory.
+Use `DirectEffort` to pass the input to the transmission in its effort unit.
+Add a `FirstOrderFilter` to smooth the command before the model sees it.
+The same filter works for tension in newtons, pressure in pascals and signed
+joint torque in newton metres.
 
-For a filter with time constant $\tau$, the effort $e$ follows the limited
-command $u$ according to $\dot{e} = (u - e) / \tau$. Starting from rest, a
-1 N step gives about 0.63 N after one time constant. The flexor below
-reaches that point after 20 ms.
+For limited command $u$ and time constant $\tau$, the filtered command $x$
+follows $\dot{x} = (u - x) / \tau$. Integrate it with the plant. A sampled
+actuator reads $x$ at its own ticks. Effort limits apply after the model.
+Starting from rest, the flexor reaches about 0.63 N after 20 ms for a 1 N step.
 
 ```python
 import soromox.model as smx
@@ -34,12 +35,14 @@ span = smx.Span(inlet, outlet, routing=parallel)
 flexor = smx.ActuatorSpec(
     "flexor",
     transmission=smx.Tendon(span),
-    model=smx.FilteredTension(time_constant=0.02),
+    model=smx.DirectEffort(),
+    command_filter=smx.FirstOrderFilter(time_constant=0.02),
     command_ranges=((0.0, 10.0),),
 )
 valve = smx.ActuatorSpec(
     "valve", transmission=smx.Chamber(span, area=2e-5),
-    model=smx.FilteredPressure(time_constant=0.05),
+    model=smx.DirectEffort(),
+    command_filter=smx.FirstOrderFilter(time_constant=0.05),
 )
 pusher = smx.ActuatorSpec(
     "pusher", transmission=smx.Pushrod(span),
@@ -116,6 +119,19 @@ pair = smx.ActuatorSpec(
 coupled = arm.with_actuators(pair).build()
 assert (pair.num_control_inputs, pair.num_actuator_states, pair.num_efforts) == (3, 4, 2)
 assert (coupled.num_control_inputs, coupled.num_actuator_states, coupled.num_efforts) == (3, 4, 2)
+```
+
+A command filter adds one independent state per input, in command order,
+before the model's own state. The inputs share the time constant and the
+numeric initial value, expressed in each input's unit. The three commands
+below add three filter states to the four physical states in the model.
+
+```python
+filtered_pair = smx.ActuatorSpec(
+    "filtered_pair", transmission=pair.transmissions, model=actuator_model,
+    command_filter=smx.FirstOrderFilter(time_constant=0.01),
+)
+assert filtered_pair.num_actuator_states == 7
 ```
 
 `with_actuators` returns a new specification with the supplied drives in

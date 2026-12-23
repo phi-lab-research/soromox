@@ -26,10 +26,10 @@ def _target(prim: Usd.Prim, name: str) -> Usd.Prim:
 
 
 @pytest.mark.parametrize(
-    "variant", ["linear", "piecewiseLinear", "helical", "unconstrained", "constrained"]
+    "variant", ["linear", "piecewiseLinear", "helical", "unconstrained"]
 )
 def test_tendon_actuator(variant: str) -> None:
-    """Preserve the drive, route and channel when composing and flattening.
+    """Preserve the drive, command filter and route when composing and flattening.
 
     Args:
         variant: Routing choice authored on the flexor span.
@@ -44,8 +44,13 @@ def test_tendon_actuator(variant: str) -> None:
         drive = _target(robot, "actuators")
         assert drive.GetAttribute("soromox:commandUnit").Get() == "N"
         model = _target(drive, "model")
-        assert model.GetAttribute("soromox:kind").Get() == "filteredTension"
-        assert model.GetAttribute("soromox:timeConstant").Get() == pytest.approx(0.02)
+        assert model.GetAttribute("soromox:kind").Get() == "directEffort"
+        command_filter = _target(drive, "commandFilter")
+        assert command_filter.GetAttribute("soromox:kind").Get() == "firstOrderFilter"
+        assert command_filter.GetAttribute("soromox:initialValue").Get() == 0.0
+        assert command_filter.GetAttribute(
+            "soromox:timeConstant"
+        ).Get() == pytest.approx(0.02)
         tendon = _target(drive, "transmission")
         assert tendon.GetAttribute("soromox:kind").Get() == "tendon"
         assert tendon.GetAttribute("soromox:tensionRef").Get() == "first"
@@ -55,20 +60,8 @@ def test_tendon_actuator(variant: str) -> None:
         ]
         segment = stage.GetPrimAtPath(route[1])
         kind = segment.GetAttribute("soromox:kind").Get()
-        if variant in ("constrained", "unconstrained"):
+        if variant == "unconstrained":
             assert kind == "shortestPath"
         else:
             assert kind == "prescribedPath"
             assert segment.GetAttribute("soromox:profile").Get() == variant
-        if variant != "constrained":
-            assert not segment.GetRelationship("soromox:constraint")
-            continue
-        lumen = _target(segment, "constraint")
-        assert lumen.GetAttribute("soromox:kind").Get() == "lumen"
-        assert _target(lumen, "segments") == robot.GetChild("Stem")
-        region = _target(lumen, "crossSections")
-        assert region.GetAttribute("soromox:kind").Get() == "section"
-        assert region.GetAttribute("soromox:shape").Get() == "circle"
-        assert list(region.GetAttribute("soromox:knots").Get()) == [0, 1]
-        outer = region.GetAttribute("soromox:outer").Get()
-        assert [tuple(size) for size in outer] == [(0.008, 0.008)] * 2

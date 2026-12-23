@@ -22,28 +22,26 @@ def test_filtered_flexor_and_pressure_chamber() -> None:
     assert (
         model.num_control_inputs == model.num_efforts == model.num_actuator_states == 1
     )
-    assert drive.model.time_constant == Flexor().time_constant
+    assert drive.command_filter.time_constant == Flexor().time_constant
     assert drive.command_units == drive.effort_units == ("N",)
     chamber = smx.Chamber(drive.transmission.route, area=2e-5)
     pressure = smx.ActuatorSpec(
         "pressure",
         transmission=chamber,
-        model=smx.FilteredPressure(0.01, initial_effort=500),
+        model=smx.DirectEffort(),
+        command_filter=smx.FirstOrderFilter(0.01, initial_value=500),
     )
     assert pressure.command_units == pressure.effort_units == ("Pa",)
     assert pressure.num_actuator_states == 1
     assert spec.with_actuators(pressure).actuators == (pressure,)
     assert spec.with_actuators().actuators == ()
     assert spec.actuators == (drive,)
-    with pytest.raises(ValueError, match="tensile"):
-        replace(drive, transmission=chamber)
-    with pytest.raises(ValueError, match="chamber"):
-        replace(pressure, transmission=drive.transmission)
-    for cls in (smx.FilteredPressure, smx.FilteredTension):
-        with pytest.raises(ValueError, match="time_constant"):
-            cls(0.0)
-        with pytest.raises(ValueError, match="initial_effort"):
-            cls(0.1, initial_effort=-1.0)
+    assert pressure.command_filter.initial_value == 500
+    for actuator in (drive, pressure):
+        with pytest.raises(ValueError, match="nonnegative"):
+            replace(
+                actuator, command_filter=smx.FirstOrderFilter(0.1, initial_value=-1)
+            )
     for invalid in (((1, 0),), ((0, np.inf),), ((0, 1), (2, 3)), ((-1, 2),)):
         with pytest.raises(ValueError):
             replace(drive, command_ranges=invalid)

@@ -50,47 +50,24 @@ pulley branches, cylinder wraps, spools and friction.
 
 ## Choose a routing model
 
-Omitting `routing` selects the straight chord between the anchors. To minimize
-length subject to channel walls, pass a constraint to `ShortestPath`.
-Here the rectangular channel has a half height of 4 mm, so both anchors
-at 3 mm lie inside. A prescribed helix makes four turns over the 20 cm rod.
+Omitting `routing` selects `ShortestPath()`, the straight chord between the
+anchors. It can leave the rod as the backbone bends. A prescribed profile
+follows the rod in its material frame. This helix makes four turns over
+the 20 cm rod.
 
 ```python
 chord = smx.Span(inlet, outlet)
-channel = smx.CrossSection.rectangular(height=0.008, width=0.004)
-lumen = smx.routing.Lumen(links=(rod,), cross_sections=(channel,))
-inside = smx.Span(inlet, outlet, routing=smx.routing.ShortestPath(constraint=lumen))
+assert chord.routing == smx.routing.ShortestPath()
 helix = smx.routing.PrescribedPath.helical(radius=0.003, pitch=0.05)
 wound = smx.Span(inlet, outlet, routing=helix)
 ```
-
-A lumen uses one centered circular, rectangular or elliptical region per
-link. Its angle follows the rod cross section plus the channel's own
-rotation. The region must fit the rod or its cavity at every profile knot.
-A span may cross a weld. Split it at guides to cross moving joints.
-
-For other admissible regions, pass a name, version, links and physical
-parameters to `routing.CustomConstraint`. The model checks link order and endpoint
-ownership. The custom implementation must check geometric feasibility,
-including the endpoints, when a backend evaluates the constraint.
-
-```python
-region = smx.routing.CustomConstraint(
-    name="offset_channel", version="1", links=(rod,),
-    parameters=(smx.FieldSpec("center_yz", "m", offset),),
-)
-constrained = smx.Span(inlet, outlet, routing=smx.routing.ShortestPath(constraint=region))
-```
-
-The name and version identify the evaluator for this kind of constraint.
-The declaration is independent of device and derivative support.
 
 Measure a prescribed profile from its entrance even for a reversed span.
 For piecewise linear offsets, supply increasing knots from 0 to 1. Match
 both anchors. Use a [route](../../api/model/transmissions.md) to combine
 spans with guides, cylinder wraps or an initial spool. A wrap is lossless
 by default. Use `Capstan` for static and sliding friction at a bend or
-`Attenuation` for distributed sliding loss along a constrained span.
+`Attenuation` for distributed sliding loss along a prescribed span.
 
 ## Inspect the tendon example in USD
 

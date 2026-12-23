@@ -3,7 +3,7 @@
 An actuator model describes how a command produces force, torque or pressure
 over time. Choose a [transmission](transmissions.md) for each output.
 The [modeling guide](../../user-guide/modeling/actuation.md) compares a direct
-drive with the dynamics of filtered tendon tension and chamber pressure.
+drive with filtered tension and pressure commands.
 
 ::: soromox.model.ActuatorSpec
 
@@ -11,9 +11,9 @@ drive with the dynamics of filtered tendon tension and chamber pressure.
 
 ::: soromox.model.DirectEffort
 
-::: soromox.model.FilteredTension
+## Command filters
 
-::: soromox.model.FilteredPressure
+::: soromox.model.FirstOrderFilter
 
 ## Custom actuator models
 

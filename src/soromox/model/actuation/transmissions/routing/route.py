@@ -11,7 +11,6 @@ from ...._validation import _finite, _positive_scalar
 from ....frames import Frame, FrameBinding
 from ....specs import JointSpec, LinkSpec
 from ..friction import Attenuation, Capstan
-from .constraints import Lumen
 from .prescribed import CustomProfile, PrescribedPath
 from .shortest_path import ShortestPath
 
@@ -71,7 +70,7 @@ class Span:
         friction: Optional distributed sliding loss on an embedded span.
 
     Raises:
-        ValueError: If frames, geometry or routing constraints disagree.
+        ValueError: If frames, geometry or friction disagree.
         TypeError: If the routing or loss description is invalid.
     """
 
@@ -125,23 +124,8 @@ class Span:
             ):
                 raise ValueError("Attenuation requires second spatial derivatives")
         elif isinstance(path, ShortestPath):
-            constraint = path.constraint
-            if constraint is None:
-                if self.friction:
-                    raise ValueError(
-                        "An unconstrained chord has no distributed contact"
-                    )
-                return
-            for frame, i in ((self.start, 0), (self.end, -1)):
-                s = _resolve_material_abscissa(frame)
-                if frame.owner is not constraint.links[i]:
-                    raise ValueError(
-                        "Endpoint must belong to the corresponding constraint link"
-                    )
-                if isinstance(constraint, Lumen) and not constraint._contains(
-                    i, s, frame.local_transform.xyz[1:]
-                ):
-                    raise ValueError("Endpoint must lie inside the corresponding lumen")
+            if self.friction:
+                raise ValueError("An unconstrained chord has no distributed contact")
         else:
             raise TypeError("Expected PrescribedPath or ShortestPath")
 

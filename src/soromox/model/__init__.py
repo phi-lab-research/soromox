@@ -3,10 +3,9 @@
 from .actuation.actuator_models import (
     CustomActuatorModel,
     DirectEffort,
-    FilteredPressure,
-    FilteredTension,
 )
 from .actuation.actuators import ActuatorSpec
+from .actuation.filters import FirstOrderFilter
 from .actuation.passive import ElasticTendon, JointImpedance
 from .actuation.transmissions import (
     Chamber,
@@ -55,8 +54,7 @@ __all__ = [
     "DirectEffort",
     "ElasticTendon",
     "FieldSpec",
-    "FilteredPressure",
-    "FilteredTension",
+    "FirstOrderFilter",
     "FixedTransmission",
     "Frame",
     "FrameBinding",

@@ -98,21 +98,6 @@ def Xform "TendonDrivenRod"
                 "unconstrained" {
                     custom uniform token soromox:kind = "shortestPath"
                 }
-                "constrained" {
-                    custom uniform token soromox:kind = "shortestPath"
-                    custom rel soromox:constraint = </TendonDrivenRod/Flexor/Span/Channel>
-                    def Scope "Channel" {
-                        custom uniform token soromox:kind = "lumen"
-                        custom rel soromox:segments = </TendonDrivenRod/Stem>
-                        custom rel soromox:crossSections = </TendonDrivenRod/Flexor/Span/Channel/Region>
-                        def Scope "Region" {
-                            custom uniform token soromox:kind = "section"
-                            custom uniform token soromox:shape = "circle"
-                            custom double[] soromox:knots = [0, 1]
-                            custom double2[] soromox:outer = [(0.008, 0.008), (0.008, 0.008)]
-                        }
-                    }
-                }
             }
         }
         def Scope "End" {
@@ -123,13 +108,17 @@ def Xform "TendonDrivenRod"
     def Scope "Pull" {
         custom uniform token soromox:kind = "actuator"
         custom rel soromox:transmission = </TendonDrivenRod/Flexor>
-        custom rel soromox:model = </TendonDrivenRod/Filter>
+        custom rel soromox:model = </TendonDrivenRod/Direct>
+        custom rel soromox:commandFilter = </TendonDrivenRod/Filter>
         custom uniform token soromox:commandUnit = "N"
         custom double2 soromox:commandRange = (0, 8)
     }
+    def Scope "Direct" {
+        custom uniform token soromox:kind = "directEffort"
+    }
     def Scope "Filter" {
-        custom uniform token soromox:kind = "filteredTension"
+        custom uniform token soromox:kind = "firstOrderFilter"
         custom double soromox:timeConstant = 0.02
-        custom double soromox:initialEffort = 0
+        custom double soromox:initialValue = 0
     }
 }

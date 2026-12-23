@@ -135,6 +135,7 @@ def filtered_flexor() -> smx.ModelSpec:
     drive = smx.ActuatorSpec(
         "flexor",
         transmission=smx.Tendon(span),
-        model=smx.FilteredTension(time_constant=case.time_constant),
+        model=smx.DirectEffort(),
+        command_filter=smx.FirstOrderFilter(time_constant=case.time_constant),
     )
     return smx.ModelSpec(link, actuators=(drive,))

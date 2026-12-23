@@ -16,7 +16,7 @@
 
 ## Parameter and state fields
 
-Use these fields for the parameters of a custom actuator model, profile or
-constraint and for the initial state of an actuator.
+Use these fields for the parameters of a custom actuator model or routing
+profile and for the initial state of an actuator.
 
 ::: soromox.model.FieldSpec

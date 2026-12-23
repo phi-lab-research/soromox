@@ -10,7 +10,7 @@ from tests.cases.mechanisms import hinged_rod
 Path = smx.routing.PrescribedPath
 
 
-def test_default_chord_and_five_flexor_variants() -> None:
+def test_default_chord_and_four_flexor_variants() -> None:
     """Keep each physical choice distinct even for identical endpoints."""
     link = hinged_rod().root
     start = link.frame(s=0.0, offset_yz=(0.003, 0.0))
@@ -23,16 +23,10 @@ def test_default_chord_and_five_flexor_variants() -> None:
     coil = Path.helical(radius=0.003, pitch=0.05)
     chord = smx.Span(start, end)
     assert chord.routing == smx.routing.ShortestPath()
-    channel = smx.routing.Lumen(
-        links=[link], cross_sections=[smx.CrossSection.circular(radius=0.004)]
-    )
-    constrained = smx.routing.ShortestPath(constraint=channel)
     spans = [
-        smx.Span(start, end, routing=r)
-        for r in (linear, inset, coil, chord.routing, constrained)
+        smx.Span(start, end, routing=r) for r in (linear, inset, coil, chord.routing)
     ]
-    assert len(set(spans)) == 5
-    assert spans[-1].routing.constraint.links == (link,)
+    assert len(set(spans)) == 4
     assert smx.Tendon(chord).route.elements == (chord,)
 
 

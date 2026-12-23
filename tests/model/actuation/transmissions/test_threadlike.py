@@ -27,8 +27,8 @@ def test_one_route_for_tension_compression_and_pressure() -> None:
     assert direct.num_actuator_states == 0
     with pytest.raises(ValueError, match="nonnegative"):
         replace(direct, command_ranges=((-1, 2),))
-    with pytest.raises(ValueError, match="tensile"):
-        replace(direct, model=smx.FilteredTension(0.1))
+    filtered = replace(direct, command_filter=spec.actuators[0].command_filter)
+    assert filtered.num_actuator_states == 1
     with pytest.raises(TypeError, match="tensile"):
         smx.ElasticTendon(push, rest_length=0.1, stiffness=3)
     with pytest.raises(TypeError, match="tension_ref"):

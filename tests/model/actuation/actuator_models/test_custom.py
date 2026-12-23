@@ -57,6 +57,15 @@ def test_shared_state_and_channel_order() -> None:
         4,
         2,
     )
+    filtered = replace(drive, command_filter=smx.FirstOrderFilter(0.01))
+    assert filtered.num_actuator_states == 7
+    assert filtered.model is actuator_model
+    assert (
+        arm.with_actuators(filtered)
+        .build(spatial_discretization=smx.GVS.rigid())
+        .num_actuator_states
+        == 7
+    )
     motor = smx.ActuatorSpec(
         "motor", transmission=smx.JointEffort(shoulder), model=smx.DirectEffort()
     )

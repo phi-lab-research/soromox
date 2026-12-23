@@ -2,14 +2,11 @@
 
 from .custom import CustomActuatorModel
 from .direct import DirectEffort
-from .filtered import FilteredPressure, FilteredTension
 
-ActuatorModel = DirectEffort | FilteredPressure | FilteredTension | CustomActuatorModel
+ActuatorModel = DirectEffort | CustomActuatorModel
 
 __all__ = [
     "ActuatorModel",
     "CustomActuatorModel",
     "DirectEffort",
-    "FilteredPressure",
-    "FilteredTension",
 ]
