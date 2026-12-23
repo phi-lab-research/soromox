@@ -53,9 +53,10 @@ can be scalars or per segment. Joint properties stay fixed.
 
 ### Forward mode
 
-Call `jvp` outside a tape. Supply state directions by name and physical
-directions through `dparameters`. Omitted directions are zero. For example,
-to differentiate at fixed state with respect to a 1% increase in density,
+Call `jvp` outside a tape. Prefix each input name with `d` for its direction,
+such as `dq` for `q` and `dapplied_force` for `applied_force`. Omitted
+directions are zero. Here `dparameters` specifies a 1% increase in density
+at fixed state.
 
 ```python
 import warp as wp
@@ -105,12 +106,16 @@ Here two worlds each have a length and a density direction.
 rods = WarpEvaluator(model, batch_size=2, device=q.device, design_parameters=[first, second])
 dynamics = rods.dynamics()
 push = dynamics.prepare_jvp(directions=2)
-directions = [
+dparameters = [
     {d: {"length": d.length} for d in (first, second)},
     {d: {"density": d.density} for d in (first, second)},
 ]
-terms, dterms = push(q, v, dparameters=directions)
+terms, dterms = push(q, v, dparameters=dparameters)
 ```
+
+Use `directions=` to set the number of directions when preparing a call.
+Pass the seeds as `dparameters=` on each evaluation, including direct
+design calls such as `design.jvp(dparameters={"density": drho})`.
 
 For repeated calls, `prepare_jvp()` reuses buffers for dynamics, kinematics
 and material response. To share physical inputs across operations, call
@@ -142,14 +147,14 @@ be positive definite.
 
 ```python
 solve = dynamics.prepare_acceleration_jvp(directions=2)
-a, da = solve(q, v, dq=dq_batch, dv=dv_batch, applied_force=force, d_applied_force=dforce)
+a, da = solve(q, v, dq=dq_batch, dv=dv_batch, applied_force=force, dapplied_force=dforce)
 
 inverse = dynamics.prepare_inverse_dynamics_jvp(directions=2)
-force, dforce = inverse(q, v, dq=dq_batch, dv=dv_batch, acceleration=a, d_acceleration=da)
+force, dforce = inverse(q, v, a, dq=dq_batch, dv=dv_batch, da=da)
 ```
 
 Both calls include bias and gravity. The inverse call returns `M a + bias + gravity`.
-Supply `passive_force` and `d_passive_force` to include passive effort as in
+Supply `passive_force` and `dpassive_force` to include passive effort as in
 `model.inverse_dynamics`. Products, energies, accelerations and forces have
 one value per state and one derivative per direction.
 

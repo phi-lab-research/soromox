@@ -169,8 +169,8 @@ def sample_column_jvp(
     q: wp.array2d[J.scalar],
     poses: wp.array4d[wp.float64],
     jacobians: wp.array4d[wp.float64],
-    d_poses: wp.array4d[wp.float64],
-    d_jacobians: wp.array4d[wp.float64],
+    dposes: wp.array4d[wp.float64],
+    djacobians: wp.array4d[wp.float64],
     environment: int,
     sample: int,
     coordinate: int,
@@ -183,8 +183,8 @@ def sample_column_jvp(
         q: Configuration Jets, one row per state and direction.
         poses: Output poses in world coordinates.
         jacobians: Output inertial Jacobians.
-        d_poses: Directional poses.
-        d_jacobians: Directional inertial Jacobians.
+        dposes: Directional poses.
+        djacobians: Directional inertial Jacobians.
         environment: Row of the state and direction batch.
         sample: Material sample index.
         coordinate: Velocity column including the optional floating base.
@@ -270,7 +270,7 @@ def sample_column_jvp(
     for r in range(6):
         entry = spatial.component(result, r)
         jacobians[environment, sample, r, coordinate] = entry.value
-        d_jacobians[environment, sample, r, coordinate] = entry.grad[0]
+        djacobians[environment, sample, r, coordinate] = entry.grad[0]
     if coordinate == 0:
         for j in range(4):
             column = pos
@@ -281,9 +281,9 @@ def sample_column_jvp(
             for r in range(3):
                 value = column[r]
                 poses[environment, sample, r, j] = value.value
-                d_poses[environment, sample, r, j] = value.grad[0]
+                dposes[environment, sample, r, j] = value.grad[0]
             poses[environment, sample, 3, j] = wp.float64(int(j == 3))
-            d_poses[environment, sample, 3, j] = wp.float64(0.0)
+            dposes[environment, sample, 3, j] = wp.float64(0.0)
 
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"max_unroll": 1})
@@ -293,8 +293,8 @@ def _sample_jvp(
     q: wp.array2d[J.scalar],
     poses: wp.array4d[wp.float64],
     jacobians: wp.array4d[wp.float64],
-    d_poses: wp.array4d[wp.float64],
-    d_jacobians: wp.array4d[wp.float64],
+    dposes: wp.array4d[wp.float64],
+    djacobians: wp.array4d[wp.float64],
 ):
     """Transport a body column to a sample, rotating the result into world axes.
 
@@ -304,8 +304,8 @@ def _sample_jvp(
         q: Configuration Jets by environment.
         poses: Destination world transforms.
         jacobians: Destination geometric Jacobians.
-        d_poses: Directional world transforms.
-        d_jacobians: Directional geometric Jacobians.
+        dposes: Directional world transforms.
+        djacobians: Directional geometric Jacobians.
 
     Returns:
         None. Writes each world transform and Jacobian and its variation.
@@ -318,8 +318,8 @@ def _sample_jvp(
         q,
         poses,
         jacobians,
-        d_poses,
-        d_jacobians,
+        dposes,
+        djacobians,
         environment,
         sample,
         coordinate,

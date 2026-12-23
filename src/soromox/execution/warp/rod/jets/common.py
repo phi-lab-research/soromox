@@ -1,14 +1,16 @@
 """Shared geometry, state seeding and prepared dynamics calls for rod Jets."""
 
+from functools import partial
 from typing import Any, NamedTuple
 
 import warp as wp
 
 from ...common.buffers import _check_array, _require_forward_mode
+from ...common.jets import J
 from ...common.recorded import recorded_descriptors
+from ...design import PreparedRodParameters
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
-J = wp.JetSpace(1, dtype=wp.float64)
 
 
 @wp.struct
@@ -188,9 +190,9 @@ def write_projection(
     inertia: wp.array3d[wp.float64],
     bias: wp.array2d[wp.float64],
     gravity: wp.array2d[wp.float64],
-    d_inertia: wp.array3d[wp.float64],
-    d_bias: wp.array2d[wp.float64],
-    d_gravity: wp.array2d[wp.float64],
+    dinertia: wp.array3d[wp.float64],
+    dbias: wp.array2d[wp.float64],
+    dgravity: wp.array2d[wp.float64],
 ):
     """Store one matrix or force entry and its direction for either rod dimension.
 
@@ -202,31 +204,31 @@ def write_projection(
         inertia: Output mass matrices, or None when omitted.
         bias: Output bias forces, absent when projecting only M x.
         gravity: Gravity, M x or their sum.
-        d_inertia: Directional mass matrices, or None when omitted.
-        d_bias: Directional velocity bias forces.
-        d_gravity: Directional gravity forces.
+        dinertia: Directional mass matrices, or None when omitted.
+        dbias: Directional velocity bias forces.
+        dgravity: Directional gravity forces.
 
     Returns:
         None. Writes the value and its derivative to the selected output.
     """
     if not bias:
         # The single column carries -J x. Store M x once per state.
-        directions = d_gravity.shape[0] // gravity.shape[0]
+        directions = dgravity.shape[0] // gravity.shape[0]
         if environment % directions == 0:
             gravity[environment // directions, row] = -value.value
-        d_gravity[environment, row] = -value.grad[0]
+        dgravity[environment, row] = -value.grad[0]
     elif column == bias.shape[1]:
         bias[environment, row] = value.value
-        if d_bias:
-            d_bias[environment, row] = value.grad[0]
+        if dbias:
+            dbias[environment, row] = value.grad[0]
     elif column > bias.shape[1]:
         gravity[environment, row] = -value.value
-        if d_gravity:
-            d_gravity[environment, row] = -value.grad[0]
+        if dgravity:
+            dgravity[environment, row] = -value.grad[0]
     else:
         inertia[environment, row, column] = value.value
-        if d_inertia:
-            d_inertia[environment, row, column] = value.grad[0]
+        if dinertia:
+            dinertia[environment, row, column] = value.grad[0]
 
 
 @wp.kernel
@@ -258,17 +260,17 @@ class ProjectionOutputs(NamedTuple):
         inertia: Optional mass matrices.
         bias: Convective forces, absent for a pure inertia product.
         gravity_inertia: Gravity, M x or their sum.
-        d_inertia: Optional mass matrix directions.
-        d_bias: Optional convective force directions.
-        d_gravity_inertia: Optional directions of the last force column.
+        dinertia: Optional mass matrix directions.
+        dbias: Optional convective force directions.
+        dgravity_inertia: Optional directions of the last force column.
     """
 
     inertia: wp.array | None
     bias: wp.array | None
     gravity_inertia: wp.array
-    d_inertia: wp.array | None = None
-    d_bias: wp.array | None = None
-    d_gravity_inertia: wp.array | None = None
+    dinertia: wp.array | None = None
+    dbias: wp.array | None = None
+    dgravity_inertia: wp.array | None = None
 
     @property
     def columns(self):
@@ -432,7 +434,7 @@ class DynamicsJVP:
         device = recorder.device
         if action_only:
             outputs = ProjectionOutputs(
-                None, None, results[0], d_gravity_inertia=results[1]
+                None, None, results[0], dgravity_inertia=results[1]
             )
         else:
             values, dots = results
@@ -444,7 +446,7 @@ class DynamicsJVP:
                 dots.bias,
                 dots.gravity,
             )
-        batch = outputs.d_gravity_inertia.shape[0]
+        batch = outputs.dgravity_inertia.shape[0]
         self.inputs = []
         self._action_only = action_only
         for shape in (q_shape,) if self._action_only else (q_shape, v_shape):
@@ -565,8 +567,6 @@ class DynamicsJVP:
         Returns:
             Commands reading updated operands. Ordinary arrays need fresh seeding.
         """
-        from ...design import PreparedRodParameters
-
         worlds = self.inputs[0][0][0]
         rows = self.inputs[0][1].shape[0]
         ordered = tuple(direction_rows(parameters, worlds, rows // worlds))
@@ -576,8 +576,6 @@ class DynamicsJVP:
             builder = self._model_data
             bindings = []
             if hasattr(self.recorder, "jet_conversion"):
-                from functools import partial
-
                 builder = partial(builder, bindings=bindings)
             model = model_rows(builder, self.recorder, ordered, worlds, rows)
             conversion = self.recorder.jet_conversion(bindings) if bindings else None

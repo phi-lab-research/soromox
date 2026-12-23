@@ -163,10 +163,10 @@ def test_rod_jvp(
 
     state = tuple(map(array, (q, v, dq, dv)))
     values, dots = dyn.jvp(*state[:2], dq=state[2], dv=state[3])
-    forces, d_forces = dyn.jvp(
+    forces, dforces = dyn.jvp(
         *state[:2], dq=state[2], dv=state[3], include_inertia=False
     )
-    for actual, full in ((forces, values), (d_forces, dots)):
+    for actual, full in ((forces, values), (dforces, dots)):
         assert actual.inertia is None
         assert_allclose(actual.bias.numpy(), full.bias.numpy())
         assert_allclose(actual.gravity.numpy(), full.gravity.numpy())
@@ -307,61 +307,59 @@ def test_acceleration_jvp(
         dq, dv, df = [rng.normal(size=(rows, width)) * 0.2 for width in (nq, n, n)]
         dq[0], dv[0] = 0, 0
         state = tuple(map(array, (q, v, dq, dv)))
-        applied_force, d_applied_force = array(force), array(df)
+        applied_force, dapplied_force = array(force), array(df)
         a, da = solve(
             *state[:2],
             dq=state[2],
             dv=state[3],
             applied_force=applied_force,
-            d_applied_force=d_applied_force,
+            dapplied_force=dapplied_force,
         )
         expected = reference(q, v, force)
         assert_allclose(a.numpy(), expected, rtol=2e-7, atol=1e-7)
         values, dots = full(*state[:2], dq=state[2], dv=state[3])
         # A prescribed acceleration must recover both the applied force
         # and its derivative, including each state's force-only direction.
-        effort, d_effort = inverse(
-            *state[:2], dq=state[2], dv=state[3], acceleration=a, d_acceleration=da
-        )
+        effort, deffort = inverse(*state[:2], dq=state[2], dv=state[3], a=a, da=da)
         assert_allclose(effort.numpy(), force, atol=2e-7)
-        assert_allclose(d_effort.numpy(), df, atol=2e-7)
+        assert_allclose(deffort.numpy(), df, atol=2e-7)
 
         # Test an arbitrary vector independently of the acceleration solve.
         x, dx = array(force), array(df)
         repeated = np.repeat(force, directions, axis=0)
-        mass, d_mass = values.inertia.numpy(), dots.inertia.numpy()
+        mass, dmass = values.inertia.numpy(), dots.inertia.numpy()
         product = np.einsum("rij,rj->ri", mass, repeated)
-        variation = np.einsum("rij,rj->ri", d_mass, repeated)
+        variation = np.einsum("rij,rj->ri", dmass, repeated)
         total = variation + np.einsum("rij,rj->ri", mass, df)
         value, dot = action(state[0], x, dq=state[2], dx=dx)
         assert_allclose(value.numpy(), product[::directions], atol=2e-10)
         assert_allclose(dot.numpy(), total, atol=2e-10)
         _, fixed = action(state[0], x, dq=state[2])
         assert_allclose(fixed.numpy(), variation, atol=2e-10)
-        effort, d_effort = inverse(
+        effort, deffort = inverse(
             *state[:2],
             dq=state[2],
             dv=state[3],
-            acceleration=x,
+            a=x,
             passive_force=x,
-            d_passive_force=dx,
+            dpassive_force=dx,
         )
         expected_force = product + values.bias.numpy() + values.gravity.numpy()
         expected_dot = variation + dots.bias.numpy() + dots.gravity.numpy()
         assert_allclose(
             effort.numpy(), expected_force[::directions] + force, atol=2e-10
         )
-        assert_allclose(d_effort.numpy(), expected_dot + df, atol=2e-10)
+        assert_allclose(deffort.numpy(), expected_dot + df, atol=2e-10)
 
-        kinetic, d_kinetic = energy(*state[:2], dq=state[2], dv=state[3])
+        kinetic, dkinetic = energy(*state[:2], dq=state[2], dv=state[3])
         velocity = np.repeat(v, directions, axis=0)
         momentum = np.einsum("rij,rj->ri", mass, velocity)
         work = np.einsum("ri,ri->r", momentum, dv)
-        work += 0.5 * np.einsum("ri,rij,rj->r", velocity, d_mass, velocity)
+        work += 0.5 * np.einsum("ri,rij,rj->r", velocity, dmass, velocity)
         assert_allclose(
             kinetic.numpy(), 0.5 * (v * momentum[::directions]).sum(axis=1), atol=2e-10
         )
-        assert_allclose(d_kinetic.numpy(), work, atol=2e-10)
+        assert_allclose(dkinetic.numpy(), work, atol=2e-10)
 
         rhs = df - dots.bias.numpy() - dots.gravity.numpy()
         rhs -= np.einsum(
@@ -387,7 +385,7 @@ def test_acceleration_jvp(
         dq=array(dq[reordered]),
         dv=array(dv[reordered]),
         applied_force=applied_force,
-        d_applied_force=array(df[reordered]),
+        dapplied_force=array(df[reordered]),
     )
     assert_allclose(pair_a.numpy(), a.numpy(), rtol=2e-8, atol=2e-8)
     assert_allclose(pair_da.numpy(), da.numpy()[reordered], rtol=2e-8, atol=2e-8)
@@ -399,7 +397,7 @@ def test_acceleration_jvp(
         dq=array(dq[idx]),
         dv=array(dv[idx]),
         applied_force=applied_force,
-        d_applied_force=array(df[idx]),
+        dapplied_force=array(df[idx]),
     )
     assert_allclose(single_a.numpy(), a.numpy(), rtol=2e-8, atol=2e-8)
     assert_allclose(single_da.numpy(), da.numpy()[idx], rtol=2e-8, atol=2e-8)
@@ -409,7 +407,7 @@ def test_acceleration_jvp(
             dq=state[2],
             dv=state[3],
             applied_force=applied_force,
-            d_applied_force=d_applied_force,
+            dapplied_force=dapplied_force,
         )
     with pytest.raises(ValueError, match="FP64"):
         solve(
@@ -417,7 +415,7 @@ def test_acceleration_jvp(
             dq=state[2],
             dv=state[3],
             applied_force=applied_force,
-            d_applied_force=applied_force,
+            dapplied_force=applied_force,
         )
 
 
@@ -446,7 +444,7 @@ def test_prepared_jvp_bindings(request, factory, native_warp_device, monkeypatch
     v = wp.zeros((1, model.num_velocities), dtype=wp.float64, device=device)
     dq, dv = wp.zeros_like(q), wp.zeros_like(v)
     a, da = wp.zeros_like(v), wp.zeros_like(v)
-    passive, d_passive = wp.zeros_like(v), wp.zeros_like(v)
+    passive, dpassive = wp.zeros_like(v), wp.zeros_like(v)
     state = (q, v, dq, dv)
 
     def evaluate():
@@ -461,7 +459,7 @@ def test_prepared_jvp_bindings(request, factory, native_warp_device, monkeypatch
             dq=state[2],
             dv=state[3],
             applied_force=passive,
-            d_applied_force=d_passive,
+            dapplied_force=dpassive,
         )
         action(q, a, dq=dq, dx=da)
         energy(*state[:2], dq=state[2], dv=state[3])
@@ -469,10 +467,10 @@ def test_prepared_jvp_bindings(request, factory, native_warp_device, monkeypatch
             *state[:2],
             dq=state[2],
             dv=state[3],
-            acceleration=a,
-            d_acceleration=da,
+            a=a,
+            da=da,
             passive_force=passive,
-            d_passive_force=d_passive,
+            dpassive_force=dpassive,
         )
 
     def unexpected(*args, **kwargs):
@@ -490,7 +488,7 @@ def test_prepared_jvp_bindings(request, factory, native_warp_device, monkeypatch
     initial, _ = evaluate()
     gravity = initial.numpy().copy()
     passive.fill_(2.0)
-    d_passive.fill_(3.0)
+    dpassive.fill_(3.0)
     with monkeypatch.context() as patch:
         patch.setattr(wp.Launch, "set_param_at_index", unexpected)
         patch.setattr(wp, "copy", unexpected)
@@ -504,12 +502,12 @@ def test_prepared_jvp_bindings(request, factory, native_warp_device, monkeypatch
     product, _ = action(q, x, dq=dq)
     expected = gravity + product.numpy()
     value, dot = inverse(
-        *state[:2], dq=state[2], dv=state[3], acceleration=x, d_passive_force=d_passive
+        *state[:2], dq=state[2], dv=state[3], a=x, dpassive_force=dpassive
     )
     assert_allclose(value.numpy(), expected, atol=1e-12)
     assert_allclose(dot.numpy(), 3.0)
     value, dot = inverse(
-        *state[:2], dq=state[2], dv=state[3], acceleration=x, passive_force=passive
+        *state[:2], dq=state[2], dv=state[3], a=x, passive_force=passive
     )
     assert_allclose(value.numpy(), expected + 2.0)
     assert_allclose(dot.numpy(), 0.0, atol=1e-12)
@@ -518,8 +516,8 @@ def test_prepared_jvp_bindings(request, factory, native_warp_device, monkeypatch
             *state[:2],
             dq=state[2],
             dv=state[3],
-            acceleration=x,
-            d_acceleration=wp.zeros(x.shape, device=device, dtype=wp.float32),
+            a=x,
+            da=wp.zeros(x.shape, device=device, dtype=wp.float32),
         )
 
 

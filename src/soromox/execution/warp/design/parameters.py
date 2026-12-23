@@ -10,6 +10,7 @@ import numpy as np
 import warp as wp
 
 from soromox.execution.warp.common.buffers import _check_array, _require_forward_mode
+from soromox.execution.warp.common.jets import J
 from soromox.execution.warp.common.recorded import (
     RecordedArena,
     RecordedArray,
@@ -21,7 +22,6 @@ from soromox.execution.warp.common.recorded import (
     recorded_view,
 )
 from soromox.execution.warp.pcs.operands import recorded_dynamics_operands
-from soromox.execution.warp.rod.jets import J
 
 from ._parameter_kernels import (
     _KERNELS,
@@ -579,29 +579,31 @@ class RodDesignParameters:
     def jvp(
         self,
         *,
-        directions: Sequence[dict[str, wp.array]] | None = None,
+        dparameters: dict[str, wp.array] | Sequence[dict[str, wp.array]] | None = None,
         **seeds: wp.array,
     ) -> PreparedRodParameters | list[PreparedRodParameters]:
         """Prepare one or more physical directions for the same design.
 
         Args:
-            directions: Sequence of dictionaries of leaf directions. Each dictionary
-                defines one independent seed. Pass this or keyword seeds.
-            **seeds: FP64 arrays named after active leaves for one direction.
+            dparameters: A field mapping or a sequence of mappings in direction order.
+            **seeds: Named FP64 leaf directions for a single seed when
+                dparameters is omitted.
 
         Returns:
-            A prepared bundle for keyword seeds, or a list in direction order.
+            A prepared bundle for one mapping or a list for a sequence.
             Omitted leaves have zero derivative.
         """
         _require_forward_mode()
+        if dparameters is None:
+            dparameters = seeds
+        elif seeds:
+            raise ValueError("Supply either dparameters or named seeds")
         self.validate()
-        if directions is None:
-            return _prepare_design_jvps([(self, seeds)])[0]
-        if seeds or not directions:
-            raise ValueError(
-                "Supply either keyword seeds or a nonempty sequence of directions"
-            )
-        return _prepare_design_jvps([(self, seed) for seed in directions])
+        if isinstance(dparameters, dict):
+            return _prepare_design_jvps([(self, dparameters)])[0]
+        if not dparameters:
+            raise ValueError("Supply a nonempty sequence of directions")
+        return _prepare_design_jvps([(self, seed) for seed in dparameters])
 
     def prepare_jvp(self, *, directions=1):
         """Allocate independent storage for repeated physical directions.
@@ -988,13 +990,13 @@ class RodDesignParametersBatch:
 
     def jvp(
         self,
-        directions: dict[RodDesignParameters, dict[str, wp.array]]
+        dparameters: dict[RodDesignParameters, dict[str, wp.array]]
         | Sequence[dict[str, wp.array] | Sequence[dict[str, wp.array]] | None],
     ) -> list[PreparedRodParameters | list[PreparedRodParameters] | None]:
         """Prepare independent physical directions in world order.
 
         Args:
-            directions: A mapping by design or one dictionary or sequence of dictionaries per world.
+            dparameters: A mapping by design or one dictionary or sequence of dictionaries per world.
                 Use None for authored rods without a design.
 
         Returns:
@@ -1002,11 +1004,11 @@ class RodDesignParametersBatch:
             can receive different directions in each world.
         """
         _require_forward_mode()
-        if isinstance(directions, dict):
-            return self.prepare_jvp()(directions)
+        if isinstance(dparameters, dict):
+            return self.prepare_jvp()(dparameters)
         self.validate()
         requests, layout = [], []
-        for design, seeds in zip(self.parameters, directions, strict=True):
+        for design, seeds in zip(self.parameters, dparameters, strict=True):
             if design is None:
                 if seeds is not None:
                     raise ValueError("A physical direction requires a design")

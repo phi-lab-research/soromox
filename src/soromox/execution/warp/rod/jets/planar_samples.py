@@ -108,8 +108,8 @@ def _samples(
     distances: wp.array[wp.float64],
     poses: wp.array3d[wp.float64],
     jacobians: wp.array4d[wp.float64],
-    d_poses: wp.array3d[wp.float64],
-    d_jacobians: wp.array4d[wp.float64],
+    dposes: wp.array3d[wp.float64],
+    djacobians: wp.array4d[wp.float64],
 ):
     """Write planar poses and inertial Jacobian columns in public coordinates.
 
@@ -122,8 +122,8 @@ def _samples(
         distances: Fraction of each segment at the sample.
         poses: Output poses in world coordinates.
         jacobians: Output inertial Jacobians.
-        d_poses: Directional poses.
-        d_jacobians: Directional inertial Jacobians.
+        dposes: Directional poses.
+        djacobians: Directional inertial Jacobians.
 
     Returns:
         None. Writes poses, Jacobians and both derivatives at the requested points.
@@ -141,7 +141,7 @@ def _samples(
     )
     for r in range(3):
         poses[environment, sample, r] = point.value[r]
-        d_poses[environment, sample, r] = point.grad[r, 0]
+        dposes[environment, sample, r] = point.grad[r, 0]
     if model.floating:
         for k in range(3):
             basis = wp.vec3d()
@@ -149,7 +149,7 @@ def _samples(
             base = _lever(boundaries[environment, 0], point, J.constant_vec3(basis))
             for r in range(3):
                 jacobians[environment, sample, r, k] = base.value[r]
-                d_jacobians[environment, sample, r, k] = base.grad[r, 0]
+                djacobians[environment, sample, r, k] = base.grad[r, 0]
     for segment in range(model.indices.shape[0]):
         origin = boundaries[environment, segment + 1]
         tangent = tangents[environment, segment]
@@ -168,7 +168,7 @@ def _samples(
                     column = _lever(origin, point, twist)
                 for r in range(3):
                     jacobians[environment, sample, r, index] = column.value[r]
-                    d_jacobians[environment, sample, r, index] = column.grad[r, 0]
+                    djacobians[environment, sample, r, index] = column.grad[r, 0]
 
 
 def launch_kinematics_jvp(

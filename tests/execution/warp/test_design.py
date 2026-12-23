@@ -87,7 +87,7 @@ def test_physical_directions(request, family, native_warp_device):
         ]
         for d in designs
     ]
-    params = batch.jvp(seeds)
+    params = batch.jvp(dparameters=seeds)
     values, dots = dyn.prepare_jvp(directions=2)(q, v, dq=dq, dv=dv, parameters=params)
     samples, dsamples = kin.jvp(q, dq=dq, parameters=params)
     response, dresponse = mat.jvp(q, dq=dq, parameters=params)
@@ -310,7 +310,9 @@ def test_design_validation(make_planar_pcs_model):
     with pytest.raises(ValueError, match="FP64"):
         d.jvp(length=wp.zeros(1, dtype=wp.float64, device="cpu"))
     with pytest.raises(ValueError, match="nonempty"):
-        d.jvp(directions=[])
+        d.jvp(dparameters=[])
+    with pytest.raises(ValueError, match="either"):
+        d.jvp(dparameters={"density": d.density}, length=d.length)
     rows = wp.zeros((2, model.num_coordinates), dtype=wp.float64, device="cpu")
     op = WarpEvaluator(model, batch_size=2, device="cpu").dynamics()
     with pytest.raises(ValueError, match="per world"):
@@ -341,7 +343,7 @@ def test_shared_design_directions(request, family, native_warp_device):
     push = dyn.prepare_jvp(directions=2)
     for factor in (1.0, 2.0):
         design.density.fill_(1040.0 * factor)
-        seeds = design.jvp(directions=[{"density": design.density}, {}])
+        seeds = design.jvp(dparameters=[{"density": design.density}, {}])
         values, dots = push(q, q, dq=dq, dv=dq, parameters=[seeds, seeds[::-1]])
         terms = dyn.allocate_outputs()
         dyn.evaluate(q, q, terms, parameters=design.evaluate())
@@ -538,7 +540,7 @@ def test_bound_operations(request, family, native_warp_device):
     assert_allclose(zero.gravity.numpy(), 0, atol=1e-12)
     assert_allclose(direct[1].gravity.numpy(), direct[0].gravity.numpy(), atol=1e-11)
     with pytest.raises(ValueError, match="either"):
-        push(q, v, dparameters=seed, parameters=p.jvp(**seed))
+        push(q, v, parameters=p.jvp(**seed), dparameters=seed)
     gradient = dyn.prepare_vjp()
     for density in [820.0, 1120.0]:
         p.density.fill_(density)
@@ -556,7 +558,11 @@ def test_bound_operations(request, family, native_warp_device):
         tape.zero()
         assert_allclose(gradient(q, v, gravity=w)[0].numpy(), gq, atol=1e-10)
         assert_allclose(dyn.vjp(q, v, gravity=w)[0].numpy(), gq, atol=1e-10)
-    params = p.prepare_jvp()(length=p.length)
+    params = p.jvp(dparameters={"length": p.length})
+    prepared = p.prepare_jvp()(length=p.length)
+    assert_allclose(
+        prepared.segment_lengths.numpy()["grad"], params.segment_lengths.numpy()["grad"]
+    )
     for operation in (mat, kin):
         expected = operation.jvp(q, parameters=params)
         evaluate = operation.prepare_jvp()
@@ -584,6 +590,6 @@ def test_bound_operations(request, family, native_warp_device):
     solve = dyn.prepare_acceleration_jvp(directions=2)
     a, da = solve(q, v, applied_force=w, dparameters=rows)
     inverse = dyn.prepare_inverse_dynamics_jvp(directions=2)
-    f, df = inverse(q, v, acceleration=a, d_acceleration=da, dparameters=rows)
+    f, df = inverse(q, v, a, da=da, dparameters=rows)
     assert_allclose(f.numpy(), w.numpy(), atol=1e-7)
     assert_allclose(df.numpy(), 0, atol=1e-7)

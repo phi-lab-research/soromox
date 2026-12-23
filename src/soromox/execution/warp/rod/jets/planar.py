@@ -645,9 +645,9 @@ def _project(
     inertia: wp.array3d[wp.float64],
     bias: wp.array2d[wp.float64],
     gravity: wp.array2d[wp.float64],
-    d_inertia: wp.array3d[wp.float64],
-    d_bias: wp.array2d[wp.float64],
-    d_gravity: wp.array2d[wp.float64],
+    dinertia: wp.array3d[wp.float64],
+    dbias: wp.array2d[wp.float64],
+    dgravity: wp.array2d[wp.float64],
 ):
     """Sum point contributions and propagate forces toward the base.
 
@@ -664,9 +664,9 @@ def _project(
         inertia: Output mass matrices, or None when omitted.
         bias: Output velocity bias forces.
         gravity: Output gravity forces.
-        d_inertia: Directional mass matrices, or None when omitted.
-        d_bias: Directional velocity bias forces.
-        d_gravity: Directional gravity forces.
+        dinertia: Directional mass matrices, or None when omitted.
+        dbias: Directional velocity bias forces.
+        dgravity: Directional gravity forces.
 
     Returns:
         None. Writes the requested dynamics terms and their derivatives.
@@ -705,9 +705,9 @@ def _project(
                     inertia,
                     bias,
                     gravity,
-                    d_inertia,
-                    d_bias,
-                    d_gravity,
+                    dinertia,
+                    dbias,
+                    dgravity,
                 )
     if model.floating:
         angle = q[row, 0]
@@ -721,9 +721,9 @@ def _project(
                 inertia,
                 bias,
                 gravity,
-                d_inertia,
-                d_bias,
-                d_gravity,
+                dinertia,
+                dbias,
+                dgravity,
             )
 
 
@@ -763,7 +763,7 @@ def schedule(record, model, q, v, outputs, states, *, action, primal=None):
         terms, solve = primal
         directions = batch // states
         first_inertia = wp.empty_like(terms.inertia)
-        first_gravity = outputs.d_gravity_inertia[::directions]
+        first_gravity = outputs.dgravity_inertia[::directions]
         solve.set_param_by_name("first_inertia", first_inertia)
         solve.set_param_by_name("first_gravity", first_gravity)
         values = ProjectionOutputs(
@@ -771,7 +771,7 @@ def schedule(record, model, q, v, outputs, states, *, action, primal=None):
             terms.bias,
             terms.gravity,
             first_inertia,
-            outputs.d_bias[::directions],
+            outputs.dbias[::directions],
             first_gravity,
         )
         _projection(record, model, q, v, operators, values, InertiaAction())

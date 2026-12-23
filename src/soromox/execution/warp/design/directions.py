@@ -137,14 +137,14 @@ class ConfigurationJVP:
                 operation.owner.batch_size * directions
             )
 
-    def __call__(self, q, *, dq=None, dparameters=None, parameters=None):
+    def __call__(self, q, *, dq=None, parameters=None, dparameters=None):
         """Evaluate configuration and physical directions into reusable buffers.
 
         Args:
             q: Configuration rows.
             dq: Configuration directions, zero when omitted.
-            dparameters: Named physical seeds or one mapping per direction.
             parameters: Optional precomputed physical Jets.
+            dparameters: Named physical seeds or one mapping per direction.
 
         Returns:
             Values and tangents overwritten by the next call.

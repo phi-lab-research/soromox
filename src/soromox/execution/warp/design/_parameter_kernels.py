@@ -2,9 +2,9 @@
 
 import warp as wp
 
+from soromox.execution.warp.common.jets import J
 from soromox.execution.warp.common.recorded import make_recorded_kernel
 from soromox.execution.warp.cross_sections import rod_section_values
-from soromox.execution.warp.rod.jets import J
 
 
 @wp.func

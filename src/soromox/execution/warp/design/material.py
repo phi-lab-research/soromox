@@ -77,9 +77,9 @@ def _response_jvp(
     energy: wp.array[wp.float64],
     force: wp.array2d[wp.float64],
     damping: wp.array3d[wp.float64],
-    d_energy: wp.array[wp.float64],
-    d_force: wp.array2d[wp.float64],
-    d_damping: wp.array3d[wp.float64],
+    denergy: wp.array[wp.float64],
+    dforce: wp.array2d[wp.float64],
+    ddamping: wp.array3d[wp.float64],
 ):
     """Differentiate fixed and configuration-dependent strain projections.
 
@@ -91,9 +91,9 @@ def _response_jvp(
         energy: Elastic energies.
         force: Generalized elastic forces.
         damping: Viscous matrices.
-        d_energy: Energy variations.
-        d_force: Force variations.
-        d_damping: Damping variations.
+        denergy: Energy variations.
+        dforce: Force variations.
+        ddamping: Damping variations.
 
     Returns:
         None. Writes values and directions in state-major order.
@@ -123,12 +123,12 @@ def _response_jvp(
                     if i == 0:
                         u += wp.float64(0.5) * stress * component(x, k)
     damping[e, i, j] = d.value
-    d_damping[e, i, j] = d.grad[0]
+    ddamping[e, i, j] = d.grad[0]
     if j == 0:
         force[e, i] = f.value
-        d_force[e, i] = f.grad[0]
+        dforce[e, i] = f.grad[0]
         wp.atomic_add(energy, e, u.value)
-        wp.atomic_add(d_energy, e, u.grad[0])
+        wp.atomic_add(denergy, e, u.grad[0])
 
 
 class MaterialResponseEvaluator:
@@ -303,20 +303,20 @@ class MaterialResponseEvaluator:
         """
         return ConfigurationJVP(self, directions)
 
-    def jvp(self, q, *, dq=None, dparameters=None, parameters=None):
+    def jvp(self, q, *, dq=None, parameters=None, dparameters=None):
         """Differentiate elastic energy, force and damping.
 
         Args:
             q: Internal configurations.
             dq: Optional configuration directions.
-            dparameters: Design directions for the bound inputs.
             parameters: Previously prepared physical Jets.
+            dparameters: Design directions for the bound inputs.
 
         Returns:
             Fresh values and directions in world order.
         """
         return self.prepare_jvp(directions=direction_count(q, dq, dparameters))(
-            q, dq=dq, dparameters=dparameters, parameters=parameters
+            q, dq=dq, parameters=parameters, dparameters=dparameters
         )
 
     def _jvp_workspace(self, rows):

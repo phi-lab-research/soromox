@@ -21,6 +21,7 @@ from .design.directions import (
     bind_designs,
     direction_count,
 )
+from .design.material import MaterialResponseEvaluator
 from .gvs import prepared_launches as gvs_launches
 from .gvs import recording as gvs_recording
 from .gvs.packed_launches import PackedGVSLaunches
@@ -36,6 +37,7 @@ from .recording.kinematics import DenseKinematicsBatch, RecordedKinematicsBatch
 from .recording.vjp import DynamicsVJP
 from .rod.jets import (
     DynamicsJVP,
+    J,
     planar_samples,
     spatial_samples,
 )
@@ -45,7 +47,6 @@ from .rod.jets.acceleration import AccelerationJVP
 from .rod.jets.inertia import InertiaActionJVP, InverseDynamicsJVP, KineticEnergyJVP
 
 if TYPE_CHECKING:
-    from .design.material import MaterialResponseEvaluator
     from .gvs.operands import GVSOperandSource
     from .pcs.operands import PCSOperandSource
 
@@ -328,8 +329,6 @@ class WarpEvaluator:
         Returns:
             A material evaluator acting on internal coordinates.
         """
-        from .design.material import MaterialResponseEvaluator
-
         return MaterialResponseEvaluator(self)
 
     def kinematics(
@@ -399,7 +398,7 @@ class PreparedDynamicsJVP:
                 dynamics._direction_rows(directions), include_inertia
             )
 
-    def __call__(self, q, v, *, dq=None, dv=None, dparameters=None, parameters=None):
+    def __call__(self, q, v, *, dq=None, dv=None, parameters=None, dparameters=None):
         """Evaluate a state or design direction, overwriting the previous results.
 
         Args:
@@ -407,8 +406,8 @@ class PreparedDynamicsJVP:
             v: Velocity rows.
             dq: Configuration directions or None for zero.
             dv: Velocity directions or None for zero.
-            dparameters: Design seeds keyed by field or by design.
             parameters: Previously prepared physical Jets instead of design seeds.
+            dparameters: Design seeds keyed by field or by design.
 
         Returns:
             Reusable values and tangents in world and direction order.
@@ -560,10 +559,10 @@ class DynamicsEvaluator:
             directions: Consecutive seed rows per state.
 
         Returns:
-            A callable accepting q, v, dq, dv and keyword arguments acceleration
-            and optional d_acceleration. It returns M a + bias + gravity and its
-            directions in reusable arrays. Supply passive_force and
-            d_passive_force to include passive effort as in model.inverse_dynamics.
+            A callable accepting q, v, a and optional directions dq, dv and da.
+            It returns M a + bias + gravity and its directions in reusable arrays.
+            Supply passive_force and dpassive_force to include passive effort
+            as in model.inverse_dynamics.
         """
         return InverseDynamicsJVP(self, self._direction_rows(directions))
 
@@ -583,7 +582,7 @@ class DynamicsEvaluator:
         """Prepare forward dynamics and its derivatives for a dense batch.
 
         Call the result with the same ``q, v, dq, dv`` as ``prepare_jvp``
-        and supply ``applied_force`` and ``d_applied_force`` by keyword.
+        and supply ``applied_force`` and ``dapplied_force`` by keyword.
         The applied force is actuation plus external force minus passive force.
         The solver includes bias and gravity and requires a positive definite
         mass matrix.
@@ -705,8 +704,8 @@ class DynamicsEvaluator:
         *,
         dq=None,
         dv=None,
-        dparameters=None,
         parameters=None,
+        dparameters=None,
         include_inertia=True,
     ):
         """Evaluate a directional derivative, treating omitted seeds as zero.
@@ -716,8 +715,8 @@ class DynamicsEvaluator:
             v: Velocity rows.
             dq: Configuration directions.
             dv: Velocity directions.
-            dparameters: Physical seeds for bound designs.
             parameters: Precomputed physical Jets instead of direct physical seeds.
+            dparameters: Physical seeds for bound designs.
             include_inertia: Compute the mass matrix and its tangent.
 
         Returns:
@@ -725,7 +724,7 @@ class DynamicsEvaluator:
         """
         count = direction_count(q, dq if dq is not None else dv, dparameters)
         return self.prepare_jvp(directions=count, include_inertia=include_inertia)(
-            q, v, dq=dq, dv=dv, dparameters=dparameters, parameters=parameters
+            q, v, dq=dq, dv=dv, parameters=parameters, dparameters=dparameters
         )
 
     def evaluate(
@@ -1081,20 +1080,20 @@ class KinematicsEvaluator:
         """
         return ConfigurationJVP(self, directions)
 
-    def jvp(self, q, *, dq=None, dparameters=None, parameters=None):
+    def jvp(self, q, *, dq=None, parameters=None, dparameters=None):
         """Differentiate poses and Jacobians at fixed material points.
 
         Args:
             q: Configuration rows.
             dq: Optional configuration directions.
-            dparameters: Physical seeds for bound designs.
             parameters: Precomputed physical Jets.
+            dparameters: Physical seeds for bound designs.
 
         Returns:
             Fresh samples and directional derivatives.
         """
         return self.prepare_jvp(directions=direction_count(q, dq, dparameters))(
-            q, dq=dq, dparameters=dparameters, parameters=parameters
+            q, dq=dq, parameters=parameters, dparameters=dparameters
         )
 
     def _jvp_workspace(self, rows):
@@ -1110,8 +1109,6 @@ class KinematicsEvaluator:
             raise NotImplementedError(
                 "Jet samples require poses and Jacobians at fixed points"
             )
-        from .rod.jets import J
-
         state = wp.empty((rows, self._q[1]), dtype=J.scalar, device=self.owner.device)
         if self.owner.model.is_planar:
             rec = self.owner._planar_recording

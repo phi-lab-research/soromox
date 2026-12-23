@@ -1185,9 +1185,9 @@ def project(
     inertia: wp.array3d[wp.float64],
     bias: wp.array2d[wp.float64],
     gravity: wp.array2d[wp.float64],
-    d_inertia: wp.array3d[wp.float64],
-    d_bias: wp.array2d[wp.float64],
-    d_gravity: wp.array2d[wp.float64],
+    dinertia: wp.array3d[wp.float64],
+    dbias: wp.array2d[wp.float64],
+    dgravity: wp.array2d[wp.float64],
 ):
     """Project inertia, convective wrench and signed gravity onto each column.
 
@@ -1197,9 +1197,9 @@ def project(
         inertia: Destination mass matrices.
         bias: Destination velocity bias vectors.
         gravity: Destination gravity vectors.
-        d_inertia: Directional mass matrices.
-        d_bias: Directional velocity bias vectors.
-        d_gravity: Directional gravity vectors.
+        dinertia: Directional mass matrices.
+        dbias: Directional velocity bias vectors.
+        dgravity: Directional gravity vectors.
 
     Returns:
         None. Writes each value and its directional derivative.
@@ -1213,7 +1213,7 @@ def project(
         j += velocity_count
     total = project_entry(model, history, environment, i, j, j >= velocity_count)
     write_projection(
-        environment, i, j, total, inertia, bias, gravity, d_inertia, d_bias, d_gravity
+        environment, i, j, total, inertia, bias, gravity, dinertia, dbias, dgravity
     )
 
 
