@@ -171,7 +171,9 @@ def _samples(
                     d_jacobians[environment, sample, r, index] = column.grad[r, 0]
 
 
-def launch_kinematics_jvp(recorder, locations, q, dq, outputs, tangents, parameters):
+def launch_kinematics_jvp(
+    recorder, locations, q, dq, outputs, tangents, parameters, state, workspace
+):
     """Evaluate planar poses and Jacobians at fixed material points.
 
     Args:
@@ -182,15 +184,16 @@ def launch_kinematics_jvp(recorder, locations, q, dq, outputs, tangents, paramet
         outputs: Destination poses and Jacobians.
         tangents: Destination variations of the same arrays.
         parameters: Optional physical operands.
+        state: Reusable configuration Jets.
+        workspace: Planar boundary buffers or spatial sampling constants.
 
     Returns:
         None. Writes both result bundles.
     """
     model = model_rows(model_data, recorder, parameters, q.shape[0], dq.shape[0])
     rows = dq.shape[0]
-    state = seed_states(q, dq)
-    poses = wp.empty((rows, recorder.count + 1), dtype=J.vec3, device=q.device)
-    columns = wp.empty((rows, recorder.count), dtype=J.mat33, device=q.device)
+    seed_states(q, dq, state)
+    poses, columns = workspace
     args = [model, state, poses, columns]
     wp.launch(_boundaries, rows, args, device=q.device)
     wp.launch(

@@ -14,11 +14,14 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Added
 
-- Use `RodDesignParametersBatch.refresh_jvp` to reuse Warp buffers for
-  repeated rod design derivatives. Set `refresh_forward=True` to update
-  ordinary simulation operands from the same physical evaluation.
+- Bind physical designs to `WarpEvaluator` for ordinary evaluations, Warp
+  tapes and forward derivatives across all three rod families.
 
 ### Changed
+
+- Use `dynamics()`, `kinematics()` and `material_response()` with `evaluate()`
+  and keyword directions in `jvp()`. Use `prepare_evaluation()` and
+  `prepare_jvp()` on a design for repeated evaluations.
 
 ### Performance
 

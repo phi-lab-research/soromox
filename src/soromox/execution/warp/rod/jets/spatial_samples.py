@@ -347,7 +347,9 @@ def directional_samples(sampler):
     return samples
 
 
-def launch_kinematics_jvp(sampler, q, dq, outputs, tangents, parameters):
+def launch_kinematics_jvp(
+    sampler, q, dq, outputs, tangents, parameters, state, workspace
+):
     """Bind fixed material locations and launch one thread per sample column.
 
     Args:
@@ -357,6 +359,8 @@ def launch_kinematics_jvp(sampler, q, dq, outputs, tangents, parameters):
         outputs: Destination poses and Jacobians.
         tangents: Destination variations of the same arrays.
         parameters: Optional physical operands for the model.
+        state: Reusable configuration Jets.
+        workspace: Planar boundary buffers or spatial sampling constants.
 
     Returns:
         None. Writes both result bundles.
@@ -364,10 +368,10 @@ def launch_kinematics_jvp(sampler, q, dq, outputs, tangents, parameters):
     model = model_rows(
         spatial.model_data, sampler.dynamics, parameters, q.shape[0], dq.shape[0]
     )
-    samples = directional_samples(sampler)
+    samples = workspace
     wp.launch(
         _sample_jvp,
         (dq.shape[0], sampler.num_samples, sampler.dynamics.velocities),
-        [model, samples, seed_states(q, dq), *outputs, *tangents],
+        [model, samples, seed_states(q, dq, state), *outputs, *tangents],
         device=q.device,
     )

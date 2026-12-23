@@ -3,6 +3,7 @@
 import warp as wp
 
 from ...common.buffers import _check_array, _require_forward_mode
+from ...design.directions import PhysicalDirections
 from .common import InertiaAction, LaunchInput
 
 wp.set_module_options({"enable_backward": False})
@@ -22,6 +23,7 @@ class _VectorProjection:
         Returns:
             None. Records the projection and expected input shapes.
         """
+        self.directions = PhysicalDirections(dynamics.owner, rows // dynamics._q[0])
         self.device = dynamics.owner.device
         self.vector_shape = dynamics._v
         self.tangent_shape = (rows, dynamics._v[1])
@@ -61,7 +63,7 @@ class InertiaActionJVP(_VectorProjection):
         """
         super().__init__(dynamics, rows, action_only=True)
 
-    def __call__(self, q, x, dq, dx=None, *, parameters=None):
+    def __call__(self, q, x, *, dq=None, dx=None, dparameters=None, parameters=None):
         """Evaluate M x and (dM) x + M dx.
 
         Args:
@@ -69,11 +71,14 @@ class InertiaActionJVP(_VectorProjection):
             x: Generalized vectors shaped (E, Nv).
             dq: Configuration directions shaped (E * D, Nq).
             dx: Optional vector directions shaped (E * D, Nv), defaulting to zero.
-            parameters: Optional spatial rod operands as in the dynamics JVP.
+            dparameters: Optional seeds for bound designs.
+            parameters: Precomputed physical Jets or ordinary operands.
 
         Returns:
             Reusable product (E, Nv) and derivative (E * D, Nv) arrays.
         """
+        parameters = self.directions.resolve(parameters, dparameters)
+        dq = self.directions.state(q, dq)
         self.bind(x, dx)
         return self.project(q, None, dq, None, parameters=parameters)
 
@@ -160,9 +165,10 @@ class InverseDynamicsJVP(_VectorProjection):
         self,
         q,
         v,
-        dq,
-        dv,
         *,
+        dq=None,
+        dv=None,
+        dparameters=None,
         acceleration,
         d_acceleration=None,
         passive_force=None,
@@ -181,7 +187,8 @@ class InverseDynamicsJVP(_VectorProjection):
             passive_force: Optional passive force shaped (E, Nv).
             d_passive_force: Total passive force directions (E * D, Nv).
                 Omitted directions are zero.
-            parameters: Optional spatial rod operands as in the dynamics JVP.
+            dparameters: Optional seeds for bound designs.
+            parameters: Precomputed physical Jets or ordinary operands.
 
         Returns:
             Reusable effort (E, Nv) and derivative (E * D, Nv) arrays.
@@ -191,6 +198,9 @@ class InverseDynamicsJVP(_VectorProjection):
             _check_array(passive_force, self._value.shape, device)
         if d_passive_force is not None:
             _check_array(d_passive_force, self._tangent.shape, device)
+        parameters = self.directions.resolve(parameters, dparameters)
+        dq = self.directions.state(q, dq)
+        dv = self.directions.state(v, dv)
         self.bind(acceleration, d_acceleration)
         self._passive.bind(passive_force)
         self._d_passive.bind(d_passive_force)
@@ -262,7 +272,7 @@ class KineticEnergyJVP:
         self._velocity = LaunchInput(self._energy, 0)
         self._d_velocity = LaunchInput(self._energy, 1)
 
-    def __call__(self, q, v, dq, dv, *, parameters=None):
+    def __call__(self, q, v, *, dq=None, dv=None, dparameters=None, parameters=None):
         """Evaluate kinetic energy and its variation in each direction.
 
         Args:
@@ -270,13 +280,17 @@ class KineticEnergyJVP:
             v: Velocities shaped (E, Nv).
             dq: Configuration directions shaped (E * D, Nq).
             dv: Velocity directions shaped (E * D, Nv).
-            parameters: Optional spatial rod operands as in the dynamics JVP.
+            dparameters: Optional seeds for bound designs.
+            parameters: Precomputed physical Jets or ordinary operands.
 
         Returns:
             Reusable energy (E,) and derivative (E * D,) arrays.
         """
+        dv = self._momentum.directions.state(v, dv)
         _check_array(dv, self._momentum.tangent_shape, self._value.device)
-        self._momentum(q, v, dq, dv, parameters=parameters)
+        self._momentum(
+            q, v, dq=dq, dx=dv, dparameters=dparameters, parameters=parameters
+        )
         self._velocity.bind(v)
         self._d_velocity.bind(dv)
         self._energy.launch()

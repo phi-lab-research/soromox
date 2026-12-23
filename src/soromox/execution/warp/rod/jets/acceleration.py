@@ -4,6 +4,7 @@ import warp as wp
 
 from ...common.buffers import _check_array, _require_forward_mode
 from ...common.linear_solve import cholesky_solve_at
+from ...design.directions import PhysicalDirections
 from .common import InertiaAction, LaunchInput
 
 wp.set_module_options({"enable_backward": False})
@@ -216,6 +217,7 @@ class AccelerationJVP:
             None. Binds the workspaces for repeated solves.
         """
         device = dynamics.owner.device
+        self.directions = PhysicalDirections(dynamics.owner, rows // dynamics._q[0])
         self._terms = dynamics.allocate_outputs()
         states, n = dynamics._v
         self._factor = wp.empty((states, n, n), dtype=wp.float64, device=device)
@@ -276,7 +278,18 @@ class AccelerationJVP:
         self._force = LaunchInput(self._primal, 0)
         self._d_force = LaunchInput(self._push, 0)
 
-    def __call__(self, q, v, dq, dv, *, applied_force, d_applied_force):
+    def __call__(
+        self,
+        q,
+        v,
+        *,
+        dq=None,
+        dv=None,
+        applied_force,
+        d_applied_force=None,
+        dparameters=None,
+        parameters=None,
+    ):
         """Evaluate acceleration and its directions outside a Warp tape.
 
         Args:
@@ -284,6 +297,8 @@ class AccelerationJVP:
             v: Velocities shaped (E, Nv).
             dq: Configuration directions, (E * D, Nq).
             dv: Velocity directions, (E * D, Nv).
+            dparameters: Optional seeds for bound designs.
+            parameters: Previously prepared physical Jets.
             applied_force: Actuation plus external force minus passive force, (E, Nv).
             d_applied_force: Total directions of the applied force, including
                 state dependence, (E * D, Nv). Use zeros for a constant force.
@@ -295,9 +310,17 @@ class AccelerationJVP:
         _require_forward_mode()
         device = self._value.device
         _check_array(applied_force, self._value.shape, device)
+        params = self.directions.resolve(parameters, dparameters)
+        d_applied_force = self.directions.state(applied_force, d_applied_force)
         _check_array(d_applied_force, self._tangent.shape, device)
         self._force.bind(applied_force)
-        self._residual(q, v, dq, dv)
+        self._residual(
+            q,
+            v,
+            self.directions.state(q, dq),
+            self.directions.state(v, dv),
+            parameters=params,
+        )
         self._d_force.bind(d_applied_force)
         self._push.launch()
         return self._value, self._tangent

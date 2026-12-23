@@ -43,9 +43,9 @@ from ._parameter_validation import RodParameterValidation
 class PreparedRodParameters:
     """References to derived FP64 physical operands.
 
-    prepare() computes fresh derived values and shares constant bases.
-    Preserve these arrays and inputs until backward completes. refresh()
-    returns persistent buffers overwritten by the next refresh. S is the segment
+    evaluate() computes fresh derived values and shares constant bases.
+    Preserve these arrays and inputs until backward completes. prepare_evaluation()
+    returns a callable that reuses its output buffers. S is the segment
     count, Q the quadrature count, and N the number of internal coordinates.
 
     Attributes:
@@ -576,7 +576,7 @@ class RodDesignParameters:
             self._validation = RodParameterValidation([self])
         self._validation.validate()
 
-    def prepare_jvp(
+    def jvp(
         self,
         *,
         directions: Sequence[dict[str, wp.array]] | None = None,
@@ -603,17 +603,36 @@ class RodDesignParameters:
             )
         return _prepare_design_jvps([(self, seed) for seed in directions])
 
-    def refresh(self) -> PreparedRodParameters:
-        """Validate edits and update reusable physical operands outside a tape.
+    def prepare_jvp(self, *, directions=1):
+        """Allocate independent storage for repeated physical directions.
+
+        Args:
+            directions: Number of simultaneous directions.
 
         Returns:
-            Persistent physical values overwritten on the next refresh.
+            A callable accepting named seeds or a sequence of seed mappings.
+        """
+        return DesignJVP(RodDesignParametersBatch([self]), directions, single=True)
+
+    def prepare_evaluation(self):
+        """Allocate a reusable physical evaluation.
+
+        Returns:
+            A callable whose next call overwrites the derived values.
+        """
+        return DesignEvaluation([self], single=True)
+
+    def evaluate(self):
+        """Validate and compute fresh physical operands, including on a tape.
+
+        Returns:
+            One bundle with independent derived storage.
         """
         if self._batch is None:
             self._batch = RodDesignParametersBatch([self])
-        return self._batch.refresh()[0]
+        return self._batch.evaluate()[0]
 
-    def prepare(self):
+    def record(self):
         """Prepare fresh physical operands with native Warp differentiation.
 
         Record this call inside the Tape when physical gradients are required.
@@ -627,7 +646,7 @@ class RodDesignParameters:
         """
         if self._batch is None:
             self._batch = RodDesignParametersBatch([self])
-        return self._batch.prepare()[0]
+        return self._batch.record()[0]
 
     def _design_data(self, arena, leaves):
         """Build prototype physical bindings and derived workspace views.
@@ -928,7 +947,6 @@ class RodDesignParametersBatch:
             ValueError: If non-None parameter objects use different devices.
         """
         self.parameters = tuple(parameters)
-        self._jvp = None
         self.unique = tuple(
             {id(p): p for p in self.parameters if p is not None}.values()
         )
@@ -968,16 +986,15 @@ class RodDesignParametersBatch:
         self._gradient_group = None
         self._gradient_owners = ()
 
-    def prepare_jvp(
+    def jvp(
         self,
-        directions: Sequence[
-            dict[str, wp.array] | Sequence[dict[str, wp.array]] | None
-        ],
+        directions: dict[RodDesignParameters, dict[str, wp.array]]
+        | Sequence[dict[str, wp.array] | Sequence[dict[str, wp.array]] | None],
     ) -> list[PreparedRodParameters | list[PreparedRodParameters] | None]:
         """Prepare independent physical directions in world order.
 
         Args:
-            directions: One dictionary or sequence of dictionaries per world.
+            directions: A mapping by design or one dictionary or sequence of dictionaries per world.
                 Use None for authored rods without a design.
 
         Returns:
@@ -985,6 +1002,8 @@ class RodDesignParametersBatch:
             can receive different directions in each world.
         """
         _require_forward_mode()
+        if isinstance(directions, dict):
+            return self.prepare_jvp()(directions)
         self.validate()
         requests, layout = [], []
         for design, seeds in zip(self.parameters, directions, strict=True):
@@ -1003,54 +1022,39 @@ class RodDesignParametersBatch:
         bundles = _prepare_design_jvps(requests)
         return [None if index is None else bundles[index] for index in layout]
 
-    def refresh_jvp(
-        self,
-        directions: dict[RodDesignParameters, dict[str, wp.array]],
-        *,
-        refresh_forward: bool = False,
-    ) -> tuple[
-        list[PreparedRodParameters | None], list[PreparedRodParameters | None] | None
-    ]:
-        """Reuse storage for one physical direction per distinct design.
-
-        Pass the returned Jets to a forward derivative call. The next refresh_jvp
-        overwrites their contents. Use prepare_jvp for independent snapshots or
-        different directions for repeated instances of a shared design.
+    def prepare_jvp(self, *, directions=1):
+        """Allocate a workspace shared by repeated instances of each design.
 
         Args:
-            directions: Mapping from batch designs to physical seed dictionaries.
-                Missing designs and fields have zero direction.
-            refresh_forward: Also publish the primal values to the buffers used by
-                refresh(), for solvers that need both representations.
+            directions: Number of independent directions per design.
 
         Returns:
-            Pair of Jet bundles and optional ordinary bundles, each in batch order.
-            Authored rows are None. Repeated designs share the same buffers.
-
-        Raises:
-            RuntimeError: If called during tape recording or CUDA capture.
-            ValueError: If a design or direction violates its input contract.
+            Callable accepting a mapping keyed by design, or one per direction.
         """
-        _require_forward_mode()
-        if not set(directions).issubset(self.unique):
-            raise ValueError(
-                "Design directions must refer to this batch's parameter objects"
-            )
-        if not self.unique:
-            empty = [None] * len(self.parameters)
-            return empty, list(empty) if refresh_forward else None
-        if self.device.is_capturing:
-            raise RuntimeError("Refresh design parameters outside CUDA capture")
-        self.validate()
-        if self._jvp is None:
-            self._jvp = _DesignJVPWorkspace(self.unique)
-        jets = self._jvp.evaluate([directions.get(p, {}) for p in self.unique])
-        if refresh_forward:
-            self._ensure_forward()
-            self._jvp.publish(self._forward_designs)
-        by_design = dict(zip(self.unique, jets, strict=True))
-        ordered = [by_design.get(p) for p in self.parameters]
-        return ordered, self._forward_bundles if refresh_forward else None
+        return DesignJVP(self, directions)
+
+    def prepare_evaluation(self):
+        """Prepare persistent forward buffers for repeated evaluation.
+
+        Returns:
+            A callable owning independent physical output arrays.
+        """
+        return DesignEvaluation(self.parameters)
+
+    def evaluate(self):
+        """Validate inputs outside the tape and return fresh physical operands.
+
+        Returns:
+            One result per world, preserving authored and shared rows.
+        """
+        runtime = wp._src.context.runtime
+        tape = runtime.tape
+        runtime.tape = None
+        try:
+            self.validate()
+        finally:
+            runtime.tape = tape
+        return self.record()
 
     def _compile_general(self):
         """Compile independent physical inputs when packed leaf views are unavailable.
@@ -1120,12 +1124,12 @@ class RodDesignParametersBatch:
                 self._validation = RodParameterValidation(self.unique)
             self._validation.validate()
 
-    def refresh(self):
+    def _refresh(self):
         """Validate and prepare persistent forward operands in shared launches.
 
         Call outside a Tape/capture after changing physical values. Repeated calls
         overwrite the same output buffers, including lengths when a leaf array is
-        replaced. Recorded derivatives must use prepare() and its independent storage.
+        replaced. Recorded derivatives must use evaluate() and its independent storage.
 
         Returns:
             result (list[PreparedRodParameters | None]): Persistent bundles in input order.
@@ -1185,7 +1189,7 @@ class RodDesignParametersBatch:
             device=self.device,
         )
 
-    def prepare_and_refresh(self):
+    def _record_and_publish(self):
         """Record physical preparation once and publish its values to forward buffers.
 
         Call inside a Tape when the same query needs both differentiable operands and
@@ -1247,7 +1251,7 @@ class RodDesignParametersBatch:
         }
         return [None if p is None else shared[id(p)] for p in self.parameters]
 
-    def prepare(self):
+    def record(self):
         """Prepare heterogeneous physical operands in shared launches.
 
         Each call allocates fresh design-dependent buffers and reuses constant
@@ -1305,3 +1309,110 @@ class RodDesignParametersBatch:
             for i, p in enumerate(self.unique)
         }
         return [None if p is None else shared[id(p)] for p in self.parameters]
+
+
+class DesignEvaluation:
+    """Persistent physical values for one consumer of a design or batch."""
+
+    def __init__(self, parameters, *, single=False):
+        self.batch = RodDesignParametersBatch(parameters)
+        self.single = single
+
+    def __call__(self):
+        """Refresh the reusable output arrays outside a tape.
+
+        Returns:
+            A single bundle or one bundle per world in batch order.
+        """
+        values = self.batch._refresh()
+        return values[0] if self.single else values
+
+    def record(self):
+        """Record once and publish the same values for an ordinary solver.
+
+        Returns:
+            Fresh tape operands and the corresponding reusable forward operands.
+        """
+        recorded, forward = self.batch._record_and_publish()
+        if self.single:
+            return recorded[0], forward[0]
+        return recorded, forward
+
+
+class DesignJVP:
+    """One reusable Jet workspace per independent consumer of physical inputs."""
+
+    def __init__(self, batch, directions, *, single=False):
+        if type(directions) is not int or directions < 1:
+            raise ValueError("Expected a positive direction count")
+        self.batch, self.directions, self.single = batch, directions, single
+        designs = [p for p in batch.unique for _ in range(directions)]
+        self.work = _DesignJVPWorkspace(designs) if designs else None
+        self.by_design = {}
+        for i, p in enumerate(batch.unique):
+            values = self.work.outputs[i * directions : (i + 1) * directions]
+            self.by_design[p] = values[0] if directions == 1 else values
+        self.outputs = [self.by_design.get(p) for p in batch.parameters]
+        self._destination = None
+
+    def __call__(self, dparameters=None, *, forward=None, **seeds):
+        """Refresh Jets, optionally publishing the same physical values for a solver.
+
+        Args:
+            dparameters: Mapping keyed by design, or a sequence in direction order.
+                One mapping broadcasts across directions. A shared design accepts named fields.
+            forward: Optional DesignEvaluation for the same batch and a single direction.
+            **seeds: Named parameter directions for one design.
+
+        Returns:
+            Reusable physical Jets. With forward supplied, returns Jets and values.
+        """
+        _require_forward_mode()
+        batch = self.batch
+        if forward is not None and (
+            self.directions != 1 or forward.batch.parameters != batch.parameters
+        ):
+            raise ValueError(
+                "Forward destination requires the same batch and one direction"
+            )
+        if seeds:
+            if dparameters is not None or len(batch.unique) != 1:
+                raise ValueError("Named seeds require a single design")
+            dparameters = seeds
+        rows = (
+            dparameters
+            if isinstance(dparameters, (list, tuple))
+            else [dparameters] * self.directions
+        )
+        if len(rows) != self.directions:
+            raise ValueError("Supply one mapping per direction")
+        mappings = []
+        for row in rows:
+            if row is None:
+                row = {}
+            if not isinstance(row, dict):
+                raise ValueError("Expected a physical direction mapping")
+            if row and len(batch.unique) == 1 and all(isinstance(k, str) for k in row):
+                row = {batch.unique[0]: row}
+            if not row.keys() <= self.by_design.keys():
+                raise ValueError(
+                    "Design directions must refer to this batch's parameter objects"
+                )
+            mappings.append(row)
+        jets = self.outputs[0] if self.single else self.outputs
+        if self.work is None:
+            return jets if forward is None else (jets, list(jets))
+        if batch.device.is_capturing:
+            raise RuntimeError("Evaluate design directions outside CUDA capture")
+        batch.validate()
+        self.work.evaluate([row.get(p, {}) for p in batch.unique for row in mappings])
+        if forward is None:
+            return jets
+        destination = forward.batch
+        destination._ensure_forward()
+        if self._destination is not destination:
+            self.work.primal_fields = None
+            self._destination = destination
+        self.work.publish(destination._forward_designs)
+        values = destination._forward_bundles
+        return jets, values[0] if forward.single else values

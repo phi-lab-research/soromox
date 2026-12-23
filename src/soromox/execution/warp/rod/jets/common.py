@@ -369,17 +369,17 @@ def model_rows(builder, recorder, parameters, worlds, rows):
     return recorded_descriptors(entries, entries[0]._cls, device=recorder.device)
 
 
-def seed_states(q, dq):
+def seed_states(q, dq, out):
     """Attach multiple directions to each state.
 
     Args:
         q: FP64 configuration rows.
         dq: One row per state and direction.
+        out: Reusable configuration Jets.
 
     Returns:
         Jet array with the shape of dq.
     """
-    out = wp.empty(dq.shape, dtype=J.scalar, device=q.device)
     wp.launch(seed_rows, dq.shape, [q, dq, out], device=q.device)
     return out
 
@@ -487,6 +487,7 @@ class DynamicsJVP:
             """
             if dim is None:
                 self.commands.append(kernel)
+                self._launches.append((kernel, None, ()))
                 return
             command = self._command(self.model, kernel, dim, args)
             self.commands.append(command)
@@ -581,13 +582,19 @@ class DynamicsJVP:
             model = model_rows(builder, self.recorder, ordered, worlds, rows)
             conversion = self.recorder.jet_conversion(bindings) if bindings else None
             if self._design_commands is None:
-                commands = [self._command(model, *launch) for launch in self._launches]
+                commands = [
+                    kernel if dim is None else self._command(model, kernel, dim, args)
+                    for kernel, dim, args in self._launches
+                ]
                 for stage, index in self._action_inputs:
                     commands[stage].set_param_at_index(index, self._action)
                 self._design_commands = commands
             else:
-                for cmd in self._design_commands:
-                    cmd.set_param_at_index(0, model)
+                for cmd, (_, dim, _) in zip(
+                    self._design_commands, self._launches, strict=True
+                ):
+                    if dim is not None:
+                        cmd.set_param_at_index(0, model)
             self.bound = model
             self._conversion = conversion
             # Prepared bundles are frozen. FP64 fields are copied when seeded,
