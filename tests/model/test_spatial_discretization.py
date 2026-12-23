@@ -24,7 +24,10 @@ def test_plane_is_local_and_explicit() -> None:
         order=0, strain_components=("kappa_z", "sigma_x", "sigma_y")
     )
     model = spec.build(spatial_discretization=choice)
-    assert (model.nq, model.nv) == (10, 9)
+    assert (model.num_generalized_coordinates, model.num_generalized_velocities) == (
+        10,
+        9,
+    )
     for component in ("kappa_x", "kappa_y", "sigma_z"):
         with pytest.raises(ValueError, match="strain_plane"):
             spec.build(
@@ -36,7 +39,7 @@ def test_plane_is_local_and_explicit() -> None:
     assert (
         replace(spec, root=spatial, root_joint=smx.JointSpec.planar())
         .build(spatial_discretization=full)
-        .nv
+        .num_generalized_velocities
         == 9
     )
 

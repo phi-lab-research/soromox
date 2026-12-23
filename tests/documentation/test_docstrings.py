@@ -37,7 +37,7 @@ def _check_signature(function: Callable, doc: str) -> None:
         assert "Returns:\n" in doc, name
 
 
-@pytest.mark.parametrize("module", [model])
+@pytest.mark.parametrize("module", [model, model.routing])
 def test_public_docstrings(module: ModuleType) -> None:
     """Check argument order, annotations and returns for public callables.
 

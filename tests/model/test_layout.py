@@ -14,7 +14,7 @@ def test_build_three_models_from_one_hinged_rod() -> None:
     spec = hinged_rod()
     proximal, distal = spec.links
     rigid = spec.build(spatial_discretization=smx.GVS.rigid())
-    assert rigid.nq == rigid.nv == 1
+    assert rigid.num_generalized_coordinates == rigid.num_generalized_velocities == 1
     root, tip = rigid.link_layouts
     assert root.q == rigid.joint_layouts[0].q == slice(0, 0)
     assert rigid.joint_layouts[1].q == slice(0, 1)
@@ -28,7 +28,7 @@ def test_build_three_models_from_one_hinged_rod() -> None:
         proximal: smx.GVS.legendre(order=0, cells=2, strain_components=_BEND),
     }
     mixed = spec.build(spatial_discretization=choices)
-    assert mixed.nq == mixed.nv == 5
+    assert mixed.num_generalized_coordinates == mixed.num_generalized_velocities == 5
     root, tip = mixed.link_layouts
     assert root.q == root.v == slice(0, 2)
     hinge = mixed.joint_layouts[1]
@@ -41,7 +41,7 @@ def test_build_three_models_from_one_hinged_rod() -> None:
     choices[proximal] = smx.GVS.legendre(order=1, strain_components=_BEND)
     choices[distal] = smx.GVS.legendre(order=2, strain_components=_BEND)
     higher = spec.build(spatial_discretization=choices)
-    assert higher.nq == higher.nv == 6
+    assert higher.num_generalized_coordinates == higher.num_generalized_velocities == 6
     assert higher.link_layouts[1].q == slice(3, 6)
     assert root.spatial_discretization.cells == 2
     assert higher is not spec.build(spatial_discretization=choices)
@@ -59,9 +59,9 @@ def test_shared_basis_and_coefficient_order() -> None:
     components.clear()
     assert choice.basis.strain_components == ("kappa_y", "kappa_z", "sigma_x")
     model = hinged_rod().build(spatial_discretization=choice)
-    assert model.nq == model.nv == 25
+    assert model.num_generalized_coordinates == model.num_generalized_velocities == 25
     assert choice.coefficient_shape == (2, 3, 2)
-    q = np.arange(model.nq)
+    q = np.arange(model.num_generalized_coordinates)
     for layout, start in zip(model.link_layouts, (0, 13), strict=True):
         coefficients = q[layout.q].reshape(choice.coefficient_shape)
         np.testing.assert_array_equal(coefficients[1, 1], [start + 8, start + 9])
@@ -96,7 +96,10 @@ def test_root_and_compound_widths(mount: smx.JointSpec, nq: int, nv: int) -> Non
     assert wrist_layout.joint.motions == (yaw, slide)
     assert wrist_layout.q == slice(nq + 1, nq + 3)
     assert wrist_layout.v == slice(nv + 1, nv + 3)
-    assert (model.nq, model.nv) == (nq + 4, nv + 4)
+    assert (model.num_generalized_coordinates, model.num_generalized_velocities) == (
+        nq + 4,
+        nv + 4,
+    )
 
 
 def test_out_of_order_tree_with_welds_and_closure() -> None:
@@ -114,7 +117,7 @@ def test_out_of_order_tree_with_welds_and_closure() -> None:
     model = spec.build(
         spatial_discretization=smx.GVS.legendre(order=0, strain_components=_BEND)
     )
-    assert model.nq == model.nv == 4
+    assert model.num_generalized_coordinates == model.num_generalized_velocities == 4
     assert tuple(s.link for s in model.link_layouts) == (root, left, tip, right)
     assert tuple(s.parent_index for s in model.link_layouts) == (None, 0, 1, 0)
     assert tuple(layout.joint for layout in model.joint_layouts) == (
@@ -133,7 +136,7 @@ def test_prescribed_bodies_and_rod_in_one_model() -> None:
     """Skip prescribed bodies when applying a shared strain basis."""
     arm = compliant_arm()
     model = arm.build()
-    assert model.nq == model.nv == 2
+    assert model.num_generalized_coordinates == model.num_generalized_velocities == 2
     assert all(
         s.spatial_discretization is None and s.quadrature is None
         for s in model.link_layouts
@@ -142,7 +145,7 @@ def test_prescribed_bodies_and_rod_in_one_model() -> None:
     mixed = arm.attach(rod, parent=arm.links[1].tip)
     choice = smx.GVS.legendre(order=0)
     shared = mixed.build(spatial_discretization=choice)
-    assert shared.nq == shared.nv == 8
+    assert shared.num_generalized_coordinates == shared.num_generalized_velocities == 8
     assert (
         shared.link_layouts
         == mixed.build(spatial_discretization={rod: choice}).link_layouts

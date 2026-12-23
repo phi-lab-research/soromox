@@ -10,32 +10,14 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import ArrayLike
 
+from ._validation import _as_vector
+
 if TYPE_CHECKING:
     from .specs import JointSpec, LinkSpec
 
 Vector3 = tuple[float, float, float]
 Matrix3 = tuple[Vector3, Vector3, Vector3]
 Coordinate = float | tuple[float, ...] | tuple[tuple[float, ...], ...]
-
-
-def _as_vector(value: ArrayLike, size: int, name: str) -> tuple[float, ...]:
-    """Copy a host vector into immutable storage.
-
-    Args:
-        value: Input components in their declared order.
-        size: Required number of components.
-        name: Field name to include in validation errors.
-
-    Returns:
-        A tuple of finite components.
-
-    Raises:
-        ValueError: If the vector has the wrong shape or a nonfinite entry.
-    """
-    array = np.asarray(value, dtype=float)
-    if array.shape != (size,) or not np.isfinite(array).all():
-        raise ValueError(f"{name} requires {size} finite components")
-    return tuple(array.tolist())
 
 
 @dataclass(frozen=True, slots=True, init=False)

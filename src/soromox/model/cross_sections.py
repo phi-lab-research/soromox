@@ -6,26 +6,7 @@ from dataclasses import KW_ONLY, dataclass
 from math import isfinite
 from typing import Literal
 
-from .frames import _as_vector
-
-
-def _positive_scalar(value: float, name: str) -> float:
-    """Check a positive physical property.
-
-    Args:
-        value: Supplied scalar.
-        name: Field name to include in validation errors.
-
-    Returns:
-        The finite positive value as a Python float.
-
-    Raises:
-        ValueError: If the value is nonpositive or nonfinite.
-    """
-    value = float(value)
-    if not isfinite(value) or value <= 0:
-        raise ValueError(f"{name} must be finite and positive")
-    return value
+from ._validation import _as_vector, _positive_scalar
 
 
 @dataclass(frozen=True, slots=True)

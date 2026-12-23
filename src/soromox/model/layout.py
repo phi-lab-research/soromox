@@ -61,7 +61,7 @@ class LinkLayout:
     spatial_discretization: GVS | None
     """Strain space of the backbone, including the empty basis."""
     quadrature: QuadratureLayout | None
-    """Integration grid shared by mechanics and internal tendon spans."""
+    """Integration grid shared by mechanics and internal transmission spans."""
     q: slice
     """Strain coefficients in the configuration vector."""
     v: slice

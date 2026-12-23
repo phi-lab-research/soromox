@@ -49,7 +49,11 @@ def test_taper_splits_quadrature_on_rigid_and_deformable_rods() -> None:
     ):
         model = spec.build(spatial_discretization=choice)
         grid = model.link_layouts[0].quadrature
-        assert model.nq == model.nv == width
+        assert (
+            model.num_generalized_coordinates
+            == model.num_generalized_velocities
+            == width
+        )
         assert grid.boundaries == (0, 0.2, 0.5, 1)
         assert len(grid.weights) == 15
         assert grid.cell_indices[-1] == choice.cells - 1

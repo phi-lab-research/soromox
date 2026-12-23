@@ -13,3 +13,10 @@
 ::: soromox.model.InertiaSpec
 
 ::: soromox.model.diagonal_inertia
+
+## Parameter and state fields
+
+Use these fields for the parameters of a custom actuator model or routing
+profile and for the initial state of an actuator.
+
+::: soromox.model.FieldSpec

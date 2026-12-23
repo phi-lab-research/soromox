@@ -1,0 +1,20 @@
+#usda 1.0
+(
+    defaultPrim = "TendonDrivenRod"
+    metersPerUnit = 1
+    kilogramsPerUnit = 1
+    upAxis = "Z"
+    subLayers = [@tendon-driven-rod-with-sensor.usda@]
+)
+over "TendonDrivenRod" {
+    custom rel soromox:spatialDiscretizations = </TendonDrivenRod/RigidStem>
+    def Scope "RigidStem" {
+        custom uniform token soromox:kind = "spatialDiscretization"
+        custom rel soromox:link = </TendonDrivenRod/Stem>
+        custom uniform token soromox:method = "GVS"
+        custom rel soromox:basis = </TendonDrivenRod/EmptyBasis>
+    }
+    def Scope "EmptyBasis" {
+        custom uniform token soromox:kind = "emptyBasis"
+    }
+}

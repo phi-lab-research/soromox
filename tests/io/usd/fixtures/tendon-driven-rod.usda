@@ -1,0 +1,124 @@
+#usda 1.0
+(
+    defaultPrim = "TendonDrivenRod"
+    metersPerUnit = 1
+    kilogramsPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "TendonDrivenRod"
+{
+    custom uniform string soromox:version = "0.1"
+    custom uniform token soromox:kind = "robot"
+    custom rel soromox:links = </TendonDrivenRod/Stem>
+    custom rel soromox:joints = </TendonDrivenRod/Mount>
+    custom rel soromox:actuators = </TendonDrivenRod/Pull>
+
+    def Material "Rubber" (
+        prepend apiSchemas = ["PhysicsMaterialAPI", "PhysicsCurvesDeformableMaterialAPI"]
+    ) {
+        float physics:density = 1050
+        float physics:youngsModulus = 2000000
+        float physics:poissonsRatio = 0.45
+        float physics:curvesStretchStiffness = 630
+        float physics:curvesShearStiffness = 195
+        float physics:curvesBendStiffness = 0.016
+        float physics:curvesTwistStiffness = 0.011
+    }
+    def BasisCurves "Backbone" (
+        prepend apiSchemas = ["PhysicsDeformableBodyAPI", "PhysicsCurvesDeformableSimAPI", "MaterialBindingAPI"]
+    ) {
+        uniform token type = "linear"
+        uniform token wrap = "nonperiodic"
+        int[] curveVertexCounts = [3]
+        point3f[] points = [(0, 0, 0), (0.1, 0, 0), (0.2, 0, 0)]
+        normal3f[] normals = [(0, 1, 0), (0, 1, 0), (0, 1, 0)] (
+            interpolation = "vertex"
+        )
+        float[] physics:thicknesses = [0.02]
+        uniform token physics:thicknesses:elementType = "constant"
+        rel material:binding:physics = </TendonDrivenRod/Rubber>
+    }
+    def Scope "Stem" {
+        custom uniform token soromox:kind = "rodSegment"
+        custom rel soromox:curve = </TendonDrivenRod/Backbone>
+        custom uniform int2 soromox:range = (0, 2)
+    }
+    def Scope "Mount" {
+        custom uniform token soromox:kind = "weld"
+        custom rel soromox:child = </TendonDrivenRod/Stem>
+    }
+    def Scope "Inlet" {
+        custom uniform token soromox:kind = "frame"
+        custom rel soromox:owner = </TendonDrivenRod/Stem>
+        custom uniform int soromox:chord = 0
+        custom double3 soromox:ust = (1, 0.003, 0)
+        custom uniform token soromox:binding = "material"
+    }
+    def Scope "Tip" {
+        custom uniform token soromox:kind = "frame"
+        custom rel soromox:owner = </TendonDrivenRod/Stem>
+        custom uniform int soromox:chord = 1
+        custom double3 soromox:ust = (0, 0.003, 0)
+        custom uniform token soromox:binding = "material"
+    }
+    def Scope "Flexor" {
+        custom uniform token soromox:kind = "tendon"
+        custom rel soromox:route = [</TendonDrivenRod/Flexor/Eye>, </TendonDrivenRod/Flexor/Span>, </TendonDrivenRod/Flexor/End>]
+        custom uniform token soromox:tensionRef = "first"
+        def Scope "Eye" {
+            custom uniform token soromox:kind = "guide"
+            custom rel soromox:frame = </TendonDrivenRod/Inlet>
+        }
+        def Scope "Span" (
+            prepend variantSets = "routing"
+            variants = { string routing = "linear" }
+        ) {
+            variantSet "routing" = {
+                "linear" {
+                    custom uniform token soromox:kind = "prescribedPath"
+                    custom rel soromox:segment = </TendonDrivenRod/Stem>
+                    custom uniform token soromox:profile = "linear"
+                    custom double2 soromox:interceptYZ = (0.003, 0)
+                }
+                "piecewiseLinear" {
+                    custom uniform token soromox:kind = "prescribedPath"
+                    custom rel soromox:segment = </TendonDrivenRod/Stem>
+                    custom uniform token soromox:profile = "piecewiseLinear"
+                    custom double[] soromox:knots = [0, 0.5, 1]
+                    custom double2[] soromox:offsetsYZ = [(0.003, 0), (0.002, 0), (0.003, 0)]
+                }
+                "helical" {
+                    custom uniform token soromox:kind = "prescribedPath"
+                    custom rel soromox:segment = </TendonDrivenRod/Stem>
+                    custom uniform token soromox:profile = "helical"
+                    custom double soromox:radius = 0.003
+                    custom double soromox:pitch = 0.05
+                    custom double soromox:phase = 0
+                }
+                "unconstrained" {
+                    custom uniform token soromox:kind = "shortestPath"
+                }
+            }
+        }
+        def Scope "End" {
+            custom uniform token soromox:kind = "anchor"
+            custom rel soromox:frame = </TendonDrivenRod/Tip>
+        }
+    }
+    def Scope "Pull" {
+        custom uniform token soromox:kind = "actuator"
+        custom rel soromox:transmission = </TendonDrivenRod/Flexor>
+        custom rel soromox:model = </TendonDrivenRod/Direct>
+        custom rel soromox:commandFilter = </TendonDrivenRod/Filter>
+        custom uniform token soromox:commandUnit = "N"
+        custom double2 soromox:commandRange = (0, 8)
+    }
+    def Scope "Direct" {
+        custom uniform token soromox:kind = "directEffort"
+    }
+    def Scope "Filter" {
+        custom uniform token soromox:kind = "firstOrderFilter"
+        custom double soromox:timeConstant = 0.02
+        custom double soromox:initialValue = 0
+    }
+}
