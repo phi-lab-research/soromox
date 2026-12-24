@@ -59,6 +59,9 @@ def check_imports():
     assert (
         built.num_control_inputs == built.num_actuator_states == built.num_efforts == 1
     )
+    assert built[root:rod].q_indices == tuple(range(6))
+    assert built.parameters[rod].density.owner is built
+    assert built[spec.actuators].actuator_state_indices == (0,)
     forbidden = {
         "jax",
         "equinox",

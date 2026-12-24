@@ -55,7 +55,7 @@ def test_public_docstrings(module: ModuleType) -> None:
                 doc = inspect.getdoc(symbol) or ""
             _check_signature(symbol, doc)
             for key, member in vars(symbol).items():
-                if key.startswith("_") and key != "__matmul__":
+                if key.startswith("_") and key not in ("__matmul__", "__getitem__"):
                     continue
                 if isinstance(member, property):
                     member = member.fget
