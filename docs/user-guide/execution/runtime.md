@@ -48,6 +48,17 @@ second world. The original parameter container keeps its shared row.
     varied = shared.at.worlds([1])[rod].set(density=jnp.array([980.0], dtype=jnp.float32))
     ```
 
+=== "Warp"
+
+    ```python
+    import warp as wp
+
+    run = model.prepare(backend="warp", device="cpu", num_worlds=2)
+    params = run.parameters()
+    shared = params.at[rod].set(density=wp.array([1050.0], device="cpu"))
+    varied = shared.at.worlds([1])[rod].set(density=wp.array([980.0], device="cpu"))
+    ```
+
 `run.state(varied)` initializes independent rows. Use `run.control()` for
 zeros or pass commands by actuator name. An input leading dimension of one
 shares the row. Omit the entity axis for a single handle. A tuple keeps it.
@@ -56,3 +67,23 @@ Only the world axis broadcasts.
 Use `run.import_arrays(tree)` outside tracing for an independent copy.
 With `copy=False`, the producer must support an exact alias. Keep shared
 memory read only. Conversion across frameworks does not carry gradients.
+
+## Mixed worlds on Warp
+
+Use built models as keys. For a batch of two different mechanisms, world
+IDs always refer to the original order.
+
+```python
+from soromox import ModelRuntime
+
+run = ModelRuntime.from_models([short, long, short], backend="warp", device="cpu")
+params = run.parameters()
+assert params[short].world_ids == (0, 2)
+state = run.state(params)
+state.world(2).assign(q=wp.zeros((1, short.num_generalized_coordinates), device="cpu"))
+```
+
+An in-place `assign` keeps the destination address. Promote shared
+parameters through a functional update before changing only some rows.
+Use `run.status()` for sticky device diagnostics. Clear reused buffers
+explicitly with `status.clear()`.
