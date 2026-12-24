@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast, overload
 
-from ..execution.runtime import ModelRuntime
+from .. import execution
 from .actuation.actuators import ActuatorSpec
 from .layout import JointLayout, LinkLayout, resolve_layout
 from .parameter_refs import ModelParameters
@@ -85,7 +85,7 @@ class Model:
         num_worlds: int = 1,
         device: str | None = None,
         dtype: str = "float32",
-    ) -> ModelRuntime:
+    ) -> execution.ModelRuntime:
         """Bind identical model layouts to a numerical backend.
 
         Args:
@@ -99,7 +99,7 @@ class Model:
         """
         if type(num_worlds) is not int or num_worlds < 1:
             raise ValueError("num_worlds must be a positive integer")
-        return ModelRuntime.from_models(
+        return execution.ModelRuntime.from_models(
             (self,) * num_worlds, backend=backend, device=device, dtype=dtype
         )
 
