@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from . import backends, defaults
 from .arrays import Control, Parameters, State, import_tree
@@ -145,7 +145,7 @@ class ModelRuntime:
         if not isinstance(params, Parameters) or params.runtime is not self:
             raise ValueError("Expected parameters of this runtime")
         state = defaults.state(self)
-        return state.at.set(**fields) if fields else state
+        return cast(State, state.at.set(**fields)) if fields else state
 
     def control(self, **fields: Any) -> Control:
         """Initialize commands by actuator name or packed u.
@@ -157,7 +157,7 @@ class ModelRuntime:
             Control inputs in actuator order.
         """
         control = defaults.control(self)
-        return control.at.set(**fields) if fields else control
+        return cast(Control, control.at.set(**fields)) if fields else control
 
     def import_arrays(self, tree: Any, *, copy: bool = True) -> Any:
         """Explicitly import arrays before tracing or capture.
@@ -190,6 +190,9 @@ class ModelRuntime:
         """
         if frame.coordinate is None:
             raise ValueError("Expected material coordinates")
+        if len(self.groups) != 1:
+            raise ValueError("Frame sampling requires a single model")
+        self.models[0][frame.owner]
         values = self._ops.array(self, frame.coordinate)
         count = self.num_worlds
         if values.ndim == 0:

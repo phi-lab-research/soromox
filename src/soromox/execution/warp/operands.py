@@ -6,7 +6,9 @@ from typing import Any
 import numpy as np
 import warp as wp
 
+from ..mechanics import unsupported as unsupported
 from ..runtime import ModelRuntime
+from .api import resolve as resolve
 from .status import WarpStatus, allocate
 
 
@@ -21,19 +23,6 @@ def select_device(device: str | None, dtype: str) -> object:
         Selected Warp device.
     """
     return wp.get_device(device)
-
-
-def unsupported(model: object, name: str) -> str:
-    """Report operations awaiting a backend implementation.
-
-    Args:
-        model: Built mechanism.
-        name: Requested operation.
-
-    Returns:
-        Reason the operation cannot be bound.
-    """
-    return "operation unavailable"
 
 
 def status(run: ModelRuntime) -> WarpStatus:
@@ -139,7 +128,7 @@ def _copy(
         wp.copy(target, source)
         return
     sw, tw = prod(source.shape[1:]), prod(target.shape[1:])
-    indices = [
+    indices: list[wp.array] = [
         wp.array(
             np.asarray(x if x is not None else (), dtype=np.int32), device=source.device
         )

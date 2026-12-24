@@ -55,8 +55,8 @@ second world. The original parameter container keeps its shared row.
 
     run = model.prepare(backend="warp", device="cpu", num_worlds=2)
     params = run.parameters()
-    shared = params.at[rod].set(density=wp.array([1050.0], device="cpu"))
-    varied = shared.at.worlds([1])[rod].set(density=wp.array([980.0], device="cpu"))
+    shared = params.at[rod].set(density=wp.array([1050.0], dtype=wp.float32, device="cpu"))
+    varied = shared.at.worlds([1])[rod].set(density=wp.array([980.0], dtype=wp.float32, device="cpu"))
     ```
 
 `run.state(varied)` initializes independent rows. Use `run.control()` for
@@ -74,6 +74,8 @@ Use built models as keys. For a batch of two different mechanisms, world
 IDs always refer to the original order.
 
 ```python
+import warp as wp
+
 from soromox import ModelRuntime
 
 run = ModelRuntime.from_models([short, long, short], backend="warp", device="cpu")
@@ -90,7 +92,7 @@ explicitly with `status.clear()`.
 
 ## Mechanical queries
 
-JAX supports a fixed rod with a solid rectangular cross section and one
+JAX and Warp support a fixed rod with a solid rectangular cross section and one
 constant strain cell, and a two-body arm with two revolute joints. Use identity
 mounts and place the elbow on the unrotated upper tip. Attached inertias can
 sit on a material frame or either joint anchor.
@@ -116,3 +118,33 @@ Nonempty command projection requires actuator support in a subsequent PR.
 For JAX transformations use `errors="return"` and keep diagnostics in the
 auxiliary result. Each failed world returns NaNs. A valid neighboring world
 still returns its computed result.
+
+## Reuse Warp buffers
+
+A downstream solver can allocate outputs and temporary storage once per
+operation. For a pose or Jacobian, pass the same `target` to the allocation
+functions and the query. Reuse a workspace sequentially on one stream.
+
+```python
+from soromox.execution.warp import api
+
+run = model.prepare(backend="warp", device="cpu", num_worlds=2)
+params = run.parameters()
+state = run.state(params)
+workspace = api.allocate_workspace(run, "forward_dynamics")
+out = api.allocate_output(run, "forward_dynamics")
+value, status = run.forward_dynamics(
+    params, state, workspace=workspace, out=out, errors="return"
+)
+status.raise_if_failed()
+assert value is out
+```
+
+Each call reads the current parameters, configuration `state.q` and velocity
+`state.v`. Keep output storage separate from the input arrays. Warp accumulates
+in double precision and writes the result in the runtime precision.
+
+For mixed models, `api.layouts(run, "forward_dynamics")` reports each
+model's output shape, ordered input fields and global `world_ids`.
+`allocate_output` returns a dictionary keyed by model. Pass targets in the
+same form for frame queries. Status rows always follow global world order.

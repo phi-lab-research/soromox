@@ -56,17 +56,12 @@ jobs:
           source "$RUNNER_TEMP/wheel/bin/activate"
           python -m pip install pytest
           python -m pytest -q tests/io/usd
-      - name: Test native operands in isolation
+      - name: Test native operands and mechanics in isolation
         if: matrix.extra == 'jax' || matrix.extra == 'warp'
         run: |
           source "$RUNNER_TEMP/wheel/bin/activate"
           python -m pip install pytest
-          python -m pytest -q tests/execution/${{ matrix.extra }}/test_operands.py
-      - name: Check JAX mechanics
-        if: matrix.extra == 'jax'
-        run: |
-          source "$RUNNER_TEMP/wheel/bin/activate"
-          python -m pytest -q tests/execution/jax/test_mechanics.py
+          python -m pytest -q tests/execution/${{ matrix.extra }}/test_{operands,mechanics}.py
       - name: Run core tests without numerical backends
         if: matrix.extra == 'test-core'
         run: |
