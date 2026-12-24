@@ -98,7 +98,16 @@ def test_import_and_lifetime():
     assert alias[0] == copied[0] == 1.0
     with pytest.raises(ValueError, match="bad"):
         r.import_arrays({"bad": jnp.array([1], dtype="int32")})
+
+
+def test_import_warp_array():
+    """Require explicit conversion when the producer is Warp."""
     wp = pytest.importorskip("warp")
+    r = (
+        filtered_flexor()
+        .build(spatial_discretization=sm.GVS.rigid())
+        .prepare(backend="jax", device="cpu")
+    )
     foreign = wp.ones(2, dtype=wp.float32, device="cpu")
     with pytest.raises(TypeError, match="JAX"):
         r.parameters().at[r.models[0].spec.root].set(length=foreign)
