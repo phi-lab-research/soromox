@@ -1,0 +1,258 @@
+"""Shared structural checks and physical field order for mechanical queries."""
+
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+from .. import model as sm
+from ..model.spatial_discretization import _COMPONENTS
+from .arrays import Control, Parameters, State
+from .queries import UnsupportedQueryError
+
+OPERATIONS = (
+    "forward_kinematics",
+    "jacobian",
+    "inertia",
+    "bias",
+    "gravity",
+    "joint_impedance",
+    "forward_dynamics",
+)
+KINEMATICS = OPERATIONS[:2]
+
+
+def unsupported(model: sm.Model, name: str) -> str | None:
+    """Check the first two supported fixed base families.
+
+    Args:
+        model: Resolved layout.
+        name: Requested operation.
+
+    Returns:
+        Missing requirement or None for a supported binding.
+    """
+    if name not in OPERATIONS:
+        return "unknown mechanical operation"
+    spec = model.spec
+    if any(
+        j.parent_xform != sm.Transform() or j.child_xform != sm.Transform()
+        for j in spec.joints
+    ):
+        return "joint mount transforms"
+    if name not in KINEMATICS and any(
+        not isinstance(p, sm.JointImpedance) for p in spec.passive_elements
+    ):
+        return "unsupported passive element"
+    if (
+        len(spec.links) == 1
+        and spec.root.length is not None
+        and spec.root_joint.kind == "fixed"
+    ):
+        gvs = model.link_layouts[0].spatial_discretization
+        section = spec.root.cross_section
+        if gvs.cells != 1 or gvs.basis is None or gvs.basis.order != 0:
+            return "requires one constant strain cell"
+        if (
+            not isinstance(section, sm.CrossSection)
+            or section.shape != "rectangular"
+            or section.inner_dimensions
+        ):
+            return "requires a solid rectangular cross section"
+        return None
+    if (
+        len(spec.links) == 2
+        and all(link.length is None for link in spec.links)
+        and all(j.kind == "revolute" for j in spec.joints)
+    ):
+        if (
+            spec.connections[0].parent != spec.root.tip
+            or spec.root.tip_transform.rotation != sm.Transform().rotation
+        ):
+            return "requires an elbow at the unrotated upper link tip"
+        return None
+    return "requires a fixed rectangular rod or two revolute bodies"
+
+
+@dataclass(frozen=True)
+class Site:
+    """A rigid offset from a body, joint anchor or rod section.
+
+    Args:
+        depth: Active joint count or one for a moving rod section.
+        fraction: Scale the coordinate by current rod length.
+        coordinate: Scalar, vector or sample grid.
+        transform: Offset from the moving frame.
+    """
+
+    depth: int
+    fraction: bool
+    coordinate: Any
+    transform: sm.Transform
+
+
+def site(model: sm.Model, frame: sm.Frame) -> Site:
+    """Reduce a public frame to its moving reference and fixed offset.
+
+    Args:
+        model: Frame owner.
+        frame: Target attachment.
+
+    Returns:
+        Resolved frame description.
+    """
+    if not isinstance(frame, sm.Frame):
+        raise TypeError("Supply a target Frame")
+    binding = frame.binding
+    local = frame.local_transform
+    if binding == sm.FrameBinding.WORLD:
+        return Site(0, False, 0.0, local)
+    handle = model[frame.owner]
+    if binding == sm.FrameBinding.CHORD:
+        raise UnsupportedQueryError("USD chord binding requires simulation geometry")
+    if isinstance(handle, sm.Joint):
+        if handle.spec.kind == "fixed":
+            return Site(0, False, 0.0, local)
+        if binding == sm.FrameBinding.PARENT_ANCHOR:
+            if handle.index:
+                local = model.spec.root.tip_transform @ local
+            return Site(handle.index, False, 0.0, local)
+        return Site(handle.index + 1, False, 0.0, local)
+    if handle.spec.length is None:
+        if binding == sm.FrameBinding.TIP:
+            local = handle.spec.tip_transform @ local
+        return Site(handle.index + 1, False, 0.0, local)
+    coord = frame.coordinate
+    if coord is None:
+        coord = float(binding == sm.FrameBinding.TIP)
+    return Site(1, binding != sm.FrameBinding.ABSCISSA, coord, local)
+
+
+def components(model: sm.Model) -> tuple[int, ...]:
+    """Locate active strain coordinates.
+
+    Args:
+        model: Supported build.
+
+    Returns:
+        Component indices or an empty tuple for the arm.
+    """
+    gvs = model.link_layouts[0].spatial_discretization
+    return (
+        tuple(_COMPONENTS.index(name) for name in gvs.basis.strain_components)
+        if gvs
+        else ()
+    )
+
+
+def bodies(model: sm.Model) -> list:
+    """Enumerate discrete inertias once in physical parameter order.
+
+    Args:
+        model: Supported build.
+
+    Returns:
+        Pairs of mass owner and resolved mount.
+    """
+    return [
+        (link, site(model, link.base))
+        for link in model.spec.links
+        if link.length is None
+    ] + [(obj, site(model, obj.frame)) for obj in model.spec.inertias]
+
+
+def fields(model: sm.Model) -> list:
+    """Order physical operands independently of source storage sharing.
+
+    Args:
+        model: Supported build.
+
+    Returns:
+        Storage keys for gravity, geometry, material, joints and bodies.
+    """
+    keys = [(model, None, "gravity")]
+    if components(model):
+        keys.extend(
+            (model, model.spec.root, key)
+            for key in (
+                "length",
+                "density",
+                "section_height",
+                "section_width",
+                "young_modulus",
+                "poisson_ratio",
+                "section_angle",
+                "reference_strain",
+            )
+        )
+    else:
+        for joint in model.spec.joints:
+            keys.extend(
+                (model, joint, key)
+                for key in ("axis", "rest", "stiffness", "damping", "armature")
+            )
+    for body, _ in bodies(model):
+        keys.extend((model, body, key) for key in ("mass", "com", "inertia_com"))
+    return keys
+
+
+def coupling(model: sm.Model) -> np.ndarray:
+    """Assemble physical spring preload, stiffness and damping in joint order.
+
+    Args:
+        model: Supported built mechanism.
+
+    Returns:
+        Rows containing preload and two dense coupling matrices.
+    """
+    n = model.num_generalized_velocities
+    out = np.zeros((n, 1 + 2 * n))
+    for element in model.spec.passive_elements:
+        if isinstance(element, sm.JointImpedance):
+            ids = np.array([model[j].layout.v.start for j in element.joints])
+            out[ids, 0] += np.asarray(element.stiffness) @ element.rest
+            out[np.ix_(ids, ids + 1)] += element.stiffness
+            out[np.ix_(ids, ids + n + 1)] += element.damping
+    return out
+
+
+def inputs(
+    run: Any,
+    name: str,
+    params: Parameters,
+    state: State,
+    control: Control | None,
+    tau: Any,
+) -> None:
+    """Check operation inputs before dispatch.
+
+    Args:
+        run: Runtime owning the inputs.
+        name: Operation name.
+        params: Physical parameters.
+        state: Current mechanical state.
+        control: Optional zero-width commands.
+        tau: Explicit applied generalized load.
+    """
+    if not isinstance(params, Parameters) or not isinstance(state, State):
+        raise TypeError("Expected Parameters and State")
+    if control is not None:
+        if not isinstance(control, Control) or name != "forward_dynamics":
+            raise TypeError("Control is only valid for forward_dynamics")
+        if any(m.num_control_inputs for m in run.groups):
+            raise UnsupportedQueryError(
+                "Actuator projection is unavailable. Supply explicit generalized forces via tau"
+            )
+    if tau is not None:
+        if name != "forward_dynamics":
+            raise TypeError("tau is only valid for forward_dynamics")
+        run._ops.validate(run, tau, "tau")
+        widths = {m.num_generalized_velocities for m in run.groups}
+        if len(widths) != 1 or tau.shape not in (
+            (1, widths.pop()),
+            (run.num_worlds, run.models[0].num_generalized_velocities),
+        ):
+            raise ValueError("Expected tau with one or W rows and nv columns")
+    for data in (params, state):
+        for (_, _owner, key), leaf in data._leaves.items():
+            run._ops.validate(run, leaf, key)

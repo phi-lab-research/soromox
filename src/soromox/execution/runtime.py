@@ -197,3 +197,107 @@ class ModelRuntime:
         if values.shape[0] not in (1, count):
             raise ValueError("Invalid frame world count")
         return self._ops.broadcast(values, count)
+
+    def forward_kinematics(
+        self, params: Parameters, state: State, target: Any, **options: Any
+    ) -> Any:
+        """Compute world poses.
+
+        Args:
+            params: Physical inputs.
+            state: Current state.
+            target: Frame or grid of frames.
+            **options: Query options including errors and backend output storage.
+
+        Returns:
+            Native world poses, optionally paired with status.
+        """
+        return self.query("forward_kinematics")(params, state, target, **options)
+
+    def jacobian(
+        self, params: Parameters, state: State, target: Any, **options: Any
+    ) -> Any:
+        """Compute world angular and origin velocity Jacobians.
+
+        Args:
+            params: Physical inputs.
+            state: Current state.
+            target: Frame or grid of frames.
+            **options: Query options including errors and backend output storage.
+
+        Returns:
+            Native world angular and origin velocity Jacobians, optionally paired with status.
+        """
+        return self.query("jacobian")(params, state, target, **options)
+
+    def inertia(self, params: Parameters, state: State, **options: Any) -> Any:
+        """Compute generalized inertia matrices.
+
+        Args:
+            params: Physical inputs.
+            state: Current state.
+            **options: Query options including errors and backend output storage.
+
+        Returns:
+            Native generalized inertia matrices, optionally paired with status.
+        """
+        return self.query("inertia")(params, state, **options)
+
+    def bias(self, params: Parameters, state: State, **options: Any) -> Any:
+        """Compute velocity bias forces.
+
+        Args:
+            params: Physical inputs.
+            state: Current state.
+            **options: Query options including errors and backend output storage.
+
+        Returns:
+            Native velocity bias forces, optionally paired with status.
+        """
+        return self.query("bias")(params, state, **options)
+
+    def gravity(self, params: Parameters, state: State, **options: Any) -> Any:
+        """Compute applied gravity loads.
+
+        Args:
+            params: Physical inputs.
+            state: Current state.
+            **options: Query options including errors and backend output storage.
+
+        Returns:
+            Native applied gravity loads, optionally paired with status.
+        """
+        return self.query("gravity")(params, state, **options)
+
+    def joint_impedance(self, params: Parameters, state: State, **options: Any) -> Any:
+        """Compute applied passive spring and damping forces.
+
+        Args:
+            params: Physical inputs.
+            state: Current state.
+            **options: Query options including errors and backend output storage.
+
+        Returns:
+            Native applied passive spring and damping forces, optionally paired with status.
+        """
+        return self.query("joint_impedance")(params, state, **options)
+
+    def forward_dynamics(
+        self,
+        params: Parameters,
+        state: State,
+        control: Control | None = None,
+        **options: Any,
+    ) -> Any:
+        """Compute accelerations for the applied generalized loads.
+
+        Args:
+            params: Physical inputs.
+            state: Current state.
+            control: Optional zero-width command container. Pass applied loads via tau.
+            **options: Query options including errors and backend output storage.
+
+        Returns:
+            Native accelerations for the applied generalized loads, optionally paired with status.
+        """
+        return self.query("forward_dynamics")(params, state, control, **options)
