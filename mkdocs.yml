@@ -72,6 +72,7 @@ nav:
           - Actuators and Passive Loads: user-guide/modeling/actuation.md
           - Handles and Selections: user-guide/modeling/selections.md
       - Execution:
+          - Model Runtime: user-guide/execution/runtime.md
           - Devices and Backends: user-guide/execution-devices-and-backends.md
           - Parameters and Optimization: user-guide/parameters-and-optimization.md
       - Floating Bases: user-guide/floating-base-systems.md

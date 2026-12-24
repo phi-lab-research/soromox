@@ -10,13 +10,22 @@ from .autodiff import (
     strict_singularities_enabled,
     strict_singularities_mode,
 )
-from .execution.config import ExecutionBackend, InertiaSolver
+from .execution import (
+    ExecutionBackend,
+    InertiaSolver,
+    ModelRuntime,
+    NumericalError,
+    UnsupportedQueryError,
+)
 
 __version__ = version("soromox")
 
 __all__ = [
     "ExecutionBackend",
     "InertiaSolver",
+    "ModelRuntime",
+    "NumericalError",
+    "UnsupportedQueryError",
     "custom_jvp_enabled",
     "custom_jvp_mode",
     "set_custom_jvp_enabled",
