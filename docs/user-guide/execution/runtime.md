@@ -87,3 +87,32 @@ An in-place `assign` keeps the destination address. Promote shared
 parameters through a functional update before changing only some rows.
 Use `run.status()` for sticky device diagnostics. Clear reused buffers
 explicitly with `status.clear()`.
+
+## Mechanical queries
+
+JAX supports a fixed rod with a solid rectangular cross section and one
+constant strain cell, and a two-body arm with two revolute joints. Use identity
+mounts and place the elbow on the unrotated upper tip. Attached inertias can
+sit on a material frame or either joint anchor.
+
+```python
+params = run.parameters()
+state = run.state(params)
+pose = run.forward_kinematics(params, state, model.spec.root.tip)
+jac = run.jacobian(params, state, model.spec.root.tip)
+matrix = run.inertia(params, state)
+acceleration, status = run.forward_dynamics(params, state, errors="return")
+status.raise_if_failed()
+```
+
+Poses map local points to world coordinates. Jacobians give angular
+velocity followed by the frame origin velocity in world axes. The acceleration
+solves `M a = tau + gravity + joint_impedance - bias`. Here `gravity` is the
+applied load and `joint_impedance` includes passive rod elasticity or joint
+spring and damping forces. The default applied load is zero. Pass a native
+`tau` with shape `(1, nv)` or `(W, nv)` to supply generalized forces.
+Nonempty command projection requires actuator support in a subsequent PR.
+
+For JAX transformations use `errors="return"` and keep diagnostics in the
+auxiliary result. Each failed world returns NaNs. A valid neighboring world
+still returns its computed result.
