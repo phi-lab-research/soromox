@@ -154,3 +154,18 @@ def test_forward_dynamics_uses_one_shared_transform_boundary() -> None:
         assert "_forward_dynamics_custom_jvp" not in source
         assert "evaluate_forward_dynamics(" in source
         assert "def _evaluate_forward_dynamics" not in source
+
+
+def test_runtime_backend_isolation() -> None:
+    """Preparing one backend in a new interpreter must leave the other unloaded."""
+    for backend, other in (("jax", "warp"), ("warp", "jax")):
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                f"import sys; from tests.cases.mechanisms import compliant_arm; "
+                f"compliant_arm().build().prepare(backend='{backend}',device='cpu'); "
+                f"assert '{other}' not in sys.modules",
+            ],
+            check=True,
+        )

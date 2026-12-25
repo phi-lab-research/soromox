@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast, overload
 
+from ..execution.runtime import ModelRuntime
 from .actuation.actuators import ActuatorSpec
 from .layout import JointLayout, LinkLayout, resolve_layout
 from .parameter_refs import ModelParameters
@@ -76,6 +77,31 @@ class Model:
         object.__setattr__(self, "_indices", indices)
         object.__setattr__(self, "_command_slices", tuple(commands))
         object.__setattr__(self, "_state_slices", tuple(states))
+
+    def prepare(
+        self,
+        *,
+        backend: str,
+        num_worlds: int = 1,
+        device: str | None = None,
+        dtype: str = "float32",
+    ) -> ModelRuntime:
+        """Bind identical model layouts to a numerical backend.
+
+        Args:
+            backend: Explicit backend, jax or warp.
+            num_worlds: Number of independent instances.
+            device: Device name, for example cpu or cuda:0.
+            dtype: Floating point precision, float32 or float64.
+
+        Returns:
+            A runtime for dispatching queries on the selected device.
+        """
+        if type(num_worlds) is not int or num_worlds < 1:
+            raise ValueError("num_worlds must be a positive integer")
+        return ModelRuntime.from_models(
+            (self,) * num_worlds, backend=backend, device=device, dtype=dtype
+        )
 
     @property
     def num_generalized_coordinates(self) -> int:

@@ -1,0 +1,78 @@
+"""Runtime contracts independent of numerical extras."""
+
+import numpy as np
+import pytest
+
+from soromox.execution import (
+    ModelRuntime,
+    NumericalError,
+    Status,
+    UnsupportedQueryError,
+    backends,
+)
+from soromox.rendering.geometry import GeometryRequest
+from tests.cases.mechanisms import compliant_arm
+
+
+class Probe:
+    """Record launches to distinguish binding from execution."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def select_device(self, device, dtype):
+        return device
+
+    def unsupported(self, model, name):
+        if name != "forward_kinematics":
+            return "unavailable"
+
+    def resolve(self, run, name):
+        def evaluate(fail=False):
+            self.calls += 1
+            x = np.arange(run.num_worlds)
+            return ((x, x), x), Status(x, x * int(fail), x, x, x, x)
+
+        return evaluate
+
+
+def test_binding_and_numerical_errors(monkeypatch):
+    """Resolve only requested layers and preserve nested return values."""
+    probe = Probe()
+    monkeypatch.setattr(backends, "load_backend", lambda name: probe)
+    model = compliant_arm().build()
+    run = model.prepare(backend="warp", num_worlds=2)
+    op = GeometryRequest().bind(run)["forward_kinematics"]
+    assert op is run.query("forward_kinematics")
+    assert op.explain()["worlds"] == ((0, 1),)
+    with pytest.raises(UnsupportedQueryError, match="surface.*section_contours"):
+        GeometryRequest(("centerline", "surface")).bind(run)
+    with pytest.raises(UnsupportedQueryError, match="integrator"):
+        run.query("step")
+    assert probe.calls == 0
+    with pytest.raises(ValueError, match="errors"):
+        op(errors="ignore")
+    (pair, values), status = op(True, errors="return")
+    assert pair[0] is values
+    with pytest.raises(NumericalError, match="world 1: INVALID_INPUT"):
+        status.raise_if_failed()
+    with pytest.raises(NumericalError):
+        op(True)
+
+
+def test_world_identity_and_structure(monkeypatch):
+    """Keep repeated model identities separate from different builds."""
+    spec = compliant_arm()
+    a, b = spec.build(), spec.build()
+    with pytest.raises(UnsupportedQueryError, match="homogeneous"):
+        ModelRuntime.from_models([a, b], backend="jax")
+    with pytest.raises(ValueError, match="num_worlds"):
+        a.prepare(backend="jax", num_worlds=0)
+    with pytest.raises(ValueError, match="backend"):
+        a.prepare(backend="auto")
+    monkeypatch.setattr(backends, "load_backend", lambda name: Probe())
+    run = ModelRuntime.from_models([a, b, a], backend="warp")
+    assert run.groups == {a: (0, 2), b: (1,)}
+    tree = spec.attach(compliant_arm().root, parent=spec.root.tip).build()
+    with pytest.raises(UnsupportedQueryError, match="branches"):
+        tree.prepare(backend="warp").query("forward_kinematics")

@@ -11,8 +11,16 @@ from .config import (
     PCSBackendParams,
     default_gvs_block_dim,
 )
+from .queries import UnsupportedQueryError
+from .runtime import ModelRuntime
+from .status import NumericalError, Status, StatusCode
 
 __all__ = [
+    "ModelRuntime",
+    "UnsupportedQueryError",
+    "Status",
+    "StatusCode",
+    "NumericalError",
     "DEFAULT_GVS_BLOCK_DIM",
     "DEFAULT_GVS_LARGE_BLOCK_DIM",
     "DEFAULT_PCS_BLOCK_DIM",
