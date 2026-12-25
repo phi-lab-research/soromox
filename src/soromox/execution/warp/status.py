@@ -120,7 +120,10 @@ def allocate(count: int, device: Any) -> WarpStatus:
     """
     status = WarpStatus(
         wp.array(list(range(count)), dtype=wp.int32, device=device),
-        *(wp.empty(count, dtype=wp.int32, device=device) for _ in range(4)),
+        wp.empty(count, dtype=wp.int32, device=device),
+        wp.empty(count, dtype=wp.int32, device=device),
+        wp.empty(count, dtype=wp.int32, device=device),
+        wp.empty(count, dtype=wp.int32, device=device),
         wp.empty(count, dtype=wp.float64, device=device),
     )
     status.clear()

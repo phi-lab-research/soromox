@@ -264,6 +264,8 @@ def resolve(run: ModelRuntime, name: str) -> Any:
             values.append(coords)
         mount = None
         if name in mech.KINEMATICS:
+            if target is None:
+                raise TypeError("Supply a target Frame")
             mount = mech.site(model, target)
             data = run._ops.array(run, np.atleast_1d(mount.coordinate))
             if data.shape[0] not in (1, run.num_worlds):

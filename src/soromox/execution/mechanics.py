@@ -51,7 +51,7 @@ def unsupported(model: sm.Model, name: str) -> str | None:
     ):
         gvs = model.link_layouts[0].spatial_discretization
         section = spec.root.cross_section
-        if gvs.cells != 1 or gvs.basis is None or gvs.basis.order != 0:
+        if gvs is None or gvs.cells != 1 or gvs.basis is None or gvs.basis.order != 0:
             return "requires one constant strain cell"
         if (
             not isinstance(section, sm.CrossSection)
@@ -67,6 +67,7 @@ def unsupported(model: sm.Model, name: str) -> str | None:
     ):
         if (
             spec.connections[0].parent != spec.root.tip
+            or spec.root.tip_transform is None
             or spec.root.tip_transform.rotation != sm.Transform().rotation
         ):
             return "requires an elbow at the unrotated upper link tip"
@@ -107,6 +108,7 @@ def site(model: sm.Model, frame: sm.Frame) -> Site:
     local = frame.local_transform
     if binding == sm.FrameBinding.WORLD:
         return Site(0, False, 0.0, local)
+    assert frame.owner is not None
     handle = model[frame.owner]
     if binding == sm.FrameBinding.CHORD:
         raise UnsupportedQueryError("USD chord binding requires simulation geometry")
@@ -115,11 +117,13 @@ def site(model: sm.Model, frame: sm.Frame) -> Site:
             return Site(0, False, 0.0, local)
         if binding == sm.FrameBinding.PARENT_ANCHOR:
             if handle.index:
+                assert model.spec.root.tip_transform is not None
                 local = model.spec.root.tip_transform @ local
             return Site(handle.index, False, 0.0, local)
         return Site(handle.index + 1, False, 0.0, local)
     if handle.spec.length is None:
         if binding == sm.FrameBinding.TIP:
+            assert handle.spec.tip_transform is not None
             local = handle.spec.tip_transform @ local
         return Site(handle.index + 1, False, 0.0, local)
     coord = frame.coordinate
@@ -140,7 +144,7 @@ def components(model: sm.Model) -> tuple[int, ...]:
     gvs = model.link_layouts[0].spatial_discretization
     return (
         tuple(_COMPONENTS.index(name) for name in gvs.basis.strain_components)
-        if gvs
+        if gvs and gvs.basis is not None
         else ()
     )
 
@@ -170,7 +174,7 @@ def fields(model: sm.Model) -> list:
     Returns:
         Storage keys for gravity, geometry, material, joints and bodies.
     """
-    keys = [(model, None, "gravity")]
+    keys: list[tuple] = [(model, None, "gravity")]
     if components(model):
         keys.extend(
             (model, model.spec.root, key)
@@ -249,7 +253,7 @@ def inputs(
         run._ops.validate(run, tau, "tau")
         widths = {m.num_generalized_velocities for m in run.groups}
         if len(widths) != 1 or tau.shape not in (
-            (1, widths.pop()),
+            (1, run.models[0].num_generalized_velocities),
             (run.num_worlds, run.models[0].num_generalized_velocities),
         ):
             raise ValueError("Expected tau with one or W rows and nv columns")
