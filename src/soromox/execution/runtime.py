@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from . import backends
+from . import backends, defaults
+from .arrays import Control, Parameters, State, import_tree
 from .queries import Query, UnsupportedQueryError
 from .worlds import group_worlds
 
@@ -122,3 +123,77 @@ class ModelRuntime:
                 "backend": self.backend,
                 "unsupported": str(error),
             }
+
+    def parameters(self) -> Parameters:
+        """Create the model's physical inputs.
+
+        Returns:
+            Shared defaults with one leaf per editable field.
+        """
+        return defaults.parameters(self)
+
+    def state(self, params: Parameters, **fields: Any) -> State:
+        """Initialize independent state rows.
+
+        Args:
+            params: Physical inputs belonging to this runtime.
+            **fields: Optional initial q, v and actuator_state arrays.
+
+        Returns:
+            Initialized state for every world.
+        """
+        if not isinstance(params, Parameters) or params.runtime is not self:
+            raise ValueError("Expected parameters of this runtime")
+        state = defaults.state(self)
+        return state.at.set(**fields) if fields else state
+
+    def control(self, **fields: Any) -> Control:
+        """Initialize commands by actuator name or packed u.
+
+        Args:
+            **fields: Native command arrays.
+
+        Returns:
+            Control inputs in actuator order.
+        """
+        control = defaults.control(self)
+        return control.at.set(**fields) if fields else control
+
+    def import_arrays(self, tree: Any, *, copy: bool = True) -> Any:
+        """Explicitly import arrays before tracing or capture.
+
+        Args:
+            tree: Native or DLPack arrays in lists, tuples or dictionaries.
+            copy: Require independent storage. With false require an exact alias.
+
+        Returns:
+            Arrays on this runtime's backend and device.
+        """
+        return import_tree(self, tree, copy)
+
+    def status(self) -> Any:
+        """Initialize an empty diagnostic record.
+
+        Returns:
+            Success codes for every world.
+        """
+        return self._ops.status(self)
+
+    def frame_samples(self, frame: Any) -> Any:
+        """Expand material coordinates without changing the sample axis.
+
+        Args:
+            frame: Material frame on a rod in a single model.
+
+        Returns:
+            Native abscissas or fractions with shape (W,) or (W, S).
+        """
+        if frame.coordinate is None:
+            raise ValueError("Expected material coordinates")
+        values = self._ops.array(self, frame.coordinate)
+        count = self.num_worlds
+        if values.ndim == 0:
+            values = values.reshape((1,))
+        if values.shape[0] not in (1, count):
+            raise ValueError("Invalid frame world count")
+        return self._ops.broadcast(values, count)

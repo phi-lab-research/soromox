@@ -31,3 +31,28 @@ Eager queries raise `NumericalError` on a failed world. Pass
 `errors="return"` to get the value and device status. Call
 `status.raise_if_failed()` outside JAX transformations. Invalid arguments
 and unavailable operations always fail during validation.
+
+## Prepare data
+
+For a model with a rod handle `rod`, make a shared density and replace the
+second world. The original parameter container keeps its shared row.
+
+=== "JAX"
+
+    ```python
+    import jax.numpy as jnp
+
+    run = model.prepare(backend="jax", device="cpu", num_worlds=2)
+    params = run.parameters()
+    shared = params.at[rod].set(density=jnp.array([1050.0], dtype=jnp.float32))
+    varied = shared.at.worlds([1])[rod].set(density=jnp.array([980.0], dtype=jnp.float32))
+    ```
+
+`run.state(varied)` initializes independent rows. Use `run.control()` for
+zeros or pass commands by actuator name. An input leading dimension of one
+shares the row. Omit the entity axis for a single handle. A tuple keeps it.
+Only the world axis broadcasts.
+
+Use `run.import_arrays(tree)` outside tracing for an independent copy.
+With `copy=False`, the producer must support an exact alias. Keep shared
+memory read only. Conversion across frameworks does not carry gradients.
