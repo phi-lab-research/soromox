@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 from ..operands import (
     FloatingSpatialRodOperands,
-    PlanarRodOperands,
+    PlanarPointOperands,
     SpatialPointOperands,
     SpatialRodOperands,
 )
@@ -25,7 +25,7 @@ __all__ = [
 
 
 def prepare_inertial_force_and_jvp(
-    operands: PlanarRodOperands
+    operands: PlanarPointOperands
     | SpatialPointOperands
     | SpatialRodOperands
     | FloatingSpatialRodOperands,
@@ -45,7 +45,7 @@ def prepare_inertial_force_and_jvp(
     Returns:
         Launch accepting q, v, a, dq, dv, da and a pair of output arrays.
     """
-    if isinstance(operands, PlanarRodOperands):
+    if isinstance(operands, PlanarPointOperands):
         return planar.prepare_inertial_force_and_jvp(
             operands, batch_size, device, directions=directions
         )

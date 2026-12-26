@@ -253,6 +253,11 @@ class WarpEvaluator:
         return True
 
     @cached_property
+    def _point_grid(self):
+        """Share immutable point data across all operations on this PCS rod."""
+        return pcs_launches.PCSPointGrid(self.model, self.device)
+
+    @cached_property
     def _planar_recording(self):
         """Prepare native planar recursion for dense fixed or floating rods.
 
@@ -261,7 +266,9 @@ class WarpEvaluator:
         """
         if self._rods or self._is_gvs or not self.model.is_planar:
             return None
-        return pcs_recording.PlanarRecording(self.model, self.device)
+        return pcs_recording.PlanarRecording(
+            self.model, self.device, point_grid=self._point_grid
+        )
 
     @cached_property
     def _recorders(self) -> tuple[RecordedDynamics, ...]:
@@ -272,7 +279,15 @@ class WarpEvaluator:
         """
         if self._rods:
             return tuple(r._recorders[0] for r in self._rods)
-        recorder = self._recording.dynamics(self.model, self.device)
+        if self._is_gvs or self.model.is_planar:
+            # The spatial recording of a planar rod embeds it in SE(3).
+            recorder = self._recording.dynamics(self.model, self.device)
+        else:
+            recorder = pcs_recording.dynamics(
+                self.model,
+                self.device,
+                point_operands=self._point_grid.derivative_operands,
+            )
         return (recorder,) * self.batch_size
 
     def _parameters(self, parameters):
@@ -432,22 +447,27 @@ class DynamicsEvaluator:
         self._v = (n, model.num_velocities)
         self._matrix = (*self._v, model.num_velocities)
         self._planar_base = model.is_planar and model.floating_base
-        if not packed and not owner._is_gvs and not model.is_planar:
-            # Share only immutable geometry. Each derivative plan owns its
-            # workspace so calls can be captured on independent streams.
-            points = pcs_launches.spatial_point_operands(model, owner.device)
-            self._launch = pcs_launches.dynamics(
-                model, n, owner.device, point_operands=points
+        if not packed:
+            if owner._is_gvs:
+                self._launch = gvs_launches.dynamics(model, n, owner.device)
+            else:
+                self._launch = pcs_launches.dynamics(
+                    model, n, owner.device, point_grid=owner._point_grid
+                )
+
+    def _prepare_inertial_force_and_jvp(self, *, directions):
+        """Share model data and give each analytical plan a private workspace."""
+        owner = self.owner
+        if owner._is_gvs:
+            return gvs_launches.inertial_force_and_jvp(
+                owner.model, owner.batch_size, owner.device, directions=directions
             )
-            self._prepare_inertial_force_and_jvp = partial(
-                inverse_dynamics.prepare_inertial_force_and_jvp, points, n, owner.device
-            )
-        else:
-            if not packed:
-                self._launch = owner._launches.dynamics(model, n, owner.device)
-            self._prepare_inertial_force_and_jvp = partial(
-                owner._launches.inertial_force_and_jvp, model, n, owner.device
-            )
+        return inverse_dynamics.prepare_inertial_force_and_jvp(
+            owner._point_grid.derivative_operands,
+            owner.batch_size,
+            owner.device,
+            directions=directions,
+        )
 
     @cached_property
     def _input_views(self):

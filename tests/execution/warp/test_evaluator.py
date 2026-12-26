@@ -36,7 +36,10 @@ from soromox.execution.warp.rod.inverse_dynamics import (
     JetInverseDynamicsJVP,
     prepare_inertial_force_and_jvp,
 )
-from soromox.execution.warp.rod.operands import PlanarRodOperands, SpatialPointOperands
+from soromox.execution.warp.rod.operands import (
+    PlanarPointOperands,
+    SpatialPointOperands,
+)
 from soromox.systems import GVS, PCSStructure, PlanarPCSStructure
 
 from ._equivalence import inertial_directions, inertial_force_jvp
@@ -571,6 +574,53 @@ def test_prepared_jvp_bindings(request, factory, native_warp_device, monkeypatch
         )
 
 
+@pytest.mark.parametrize("factory", ["make_planar_pcs_model", "make_pcs_model"])
+@pytest.mark.parametrize("floating", [False, True])
+@pytest.mark.parametrize("full", [False, True])
+def test_pcs_point_operands(request, factory, floating, full, native_warp_device):
+    """Share authored arrays across independent plans without sharing output buffers."""
+    model = request.getfixturevalue(factory)("jax")
+    if full:
+        model = model.update_link_params(sectional_inertia=model.M_segments)
+    if floating:
+        model = type(model)(model.params, floating_base=True)
+    owner = WarpEvaluator(model, device=native_warp_device, batch_size=2)
+    dynamics = owner.dynamics()
+    grid = owner._point_grid
+    assert "derivative_operands" not in vars(grid)
+    assert "_recorders" not in vars(owner)
+    assert "_planar_recording" not in vars(owner)
+    first = dynamics.prepare_jvp().kernel
+    second = owner.dynamics().prepare_jvp().kernel
+    assert first.recorder is second.recorder
+    assert first.results[0].bias.ptr != second.results[0].bias.ptr
+    assert owner._point_grid is grid
+    points = grid.derivative_operands
+    assert isinstance(
+        points, PlanarPointOperands if model.is_planar else SpatialPointOperands
+    )
+    indices, scales, reference = grid.strain
+    assert points.points is grid.points
+    assert points.scales is scales
+    assert points.reference.ptr == reference.ptr
+    assert first.model.gravity.ptr == points.gravity.ptr == grid.gravity.ptr
+    if model.is_planar:
+        assert first.recorder.weighted is grid.masses
+        assert first.model.masses.ptr == points.masses.ptr
+        assert first.model.reference.ptr == reference.ptr
+        assert first.model.points.ptr == grid.points.ptr
+        assert first.model.scales.ptr == scales.ptr
+        assert (points.masses.ptr == grid.masses.ptr) == full
+        assert (points.indices is indices) == (not floating)
+        internal = indices.numpy()
+        expected = np.where(internal >= 0, internal + (3 if floating else 0), internal)
+        np.testing.assert_array_equal(first.model.indices.numpy(), expected)
+    else:
+        assert points.indices is indices
+        assert first.recorder.arrays["weighted_masses"] is points.masses is grid.masses
+        assert first.recorder.gravity is points.gravity
+
+
 @pytest.mark.parametrize("planar", [True, False], ids=["se2", "se3"])
 def test_inertial_force_and_jvp_from_operands(native_warp_device, planar):
     """Run both PCS recurrences directly from arrays without a model or recorder."""
@@ -582,7 +632,7 @@ def test_inertial_force_and_jvp_from_operands(native_warp_device, planar):
     # A 2 kg mass halfway along a unit rod with a single extension coordinate.
     # The effective inertia is 2 * 0.5**2, independent of the extension.
     if planar:
-        operands = PlanarRodOperands(
+        operands = PlanarPointOperands(
             num_velocities=1,
             floating=False,
             indices=array([[-1, 0, -1]], wp.int32),

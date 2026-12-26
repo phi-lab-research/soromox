@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True, slots=True)
-class PlanarRodOperands:
+class PlanarPointOperands:
     """Device arrays for the constant-strain SE(2) recurrence.
 
     Each segment has one strain sample in angular, x, y order. Each active

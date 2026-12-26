@@ -53,7 +53,7 @@ from soromox.execution.warp.common.se2 import (
     _small_adjoint,
 )
 
-from ...operands import PlanarRodOperands
+from ...operands import PlanarPointOperands
 from ..common import direction_rows, prepare_launch
 
 wp.set_module_options({"enable_backward": False})
@@ -830,7 +830,7 @@ def _single_wrench_kernel(data: PlanarInertialForceAndJVPData):
 
 
 def prepare_inertial_force_and_jvp(
-    operands: PlanarRodOperands, batch_size: int, device, *, directions: int = 1
+    operands: PlanarPointOperands, batch_size: int, device, *, directions: int = 1
 ) -> Callable[..., None]:
     """Bind planar rod operands and allocate the inertial JVP workspace.
 

@@ -1,11 +1,14 @@
 """Prepared native forward launches shared by planar and spatial PCS."""
 
+from functools import cached_property
+
+import numpy as np
 import warp as wp
 
 from ..common.buffers import array, chain_workspace, workspace
 from ..common.floating_kinematics import prepare_floating_kinematics
 from ..rod.inverse_dynamics import prepare_inertial_force_and_jvp
-from ..rod.operands import SpatialPointOperands
+from ..rod.operands import PlanarPointOperands, SpatialPointOperands
 from . import (
     launch_planar_floating_persistent_chain,
     launch_planar_forward_kinematics,
@@ -30,7 +33,6 @@ from .operands import (
     PCSPipelineShapes,
     dynamics_operands,
 )
-from .planar import planar_rod_operands
 from .serial_chain import planar_serial_chain, spatial_serial_chain
 
 
@@ -47,70 +49,93 @@ def _constants(op, device):
     strain = (
         array(op.active_strain_indices, device),
         array(op.active_strain_scales, device),
-        array(op.reference_strain.reshape(op.num_segments, -1), device),
+        array(np.asarray(op.reference_strain).reshape(op.num_segments, -1), device),
     )
     eps = (array([op.global_eps, op.tangent_eps], device),) if op.is_planar else ()
     return strain, eps
 
 
-def _point_arrays(op, floating, device):
-    """Bind the quadrature grid and physical arrays for the point kernels."""
-    masses = op.weighted_inertias
-    return (
-        array(op.local_points, device),
-        array(masses.reshape(-1, masses.shape[-1]), device),
-        array(op.gravity_world if floating else op.gravity_base, device),
-    )
+class PCSPointGrid:
+    """Bind one model's immutable quadrature data for all prepared operations."""
+
+    def __init__(self, model, device):
+        self.device = device
+        self.floating = model.floating_base
+        self.num_velocities = model.num_velocities
+        op = dynamics_operands(model, device)
+        self.operands = op
+        self.strain, self.eps = _constants(op, device)
+        self.points = array(op.local_points, device)
+        # Reshape the host view to avoid dispatching a JAX reshape when
+        # binding the flattened inertia rows.
+        weighted = np.asarray(op.weighted_inertias)
+        self.masses = array(weighted.reshape(-1, weighted.shape[-1]), device)
+        self.gravity = array(
+            op.gravity_world if self.floating else op.gravity_base, device
+        )
+
+    @cached_property
+    def derivative_operands(self) -> PlanarPointOperands | SpatialPointOperands:
+        """Prepare derivative layouts on first use, sharing compatible arrays."""
+        indices, scales, reference = self.strain
+        if not self.operands.is_planar:
+            return SpatialPointOperands(
+                self.num_velocities,
+                self.floating,
+                indices,
+                scales,
+                reference,
+                self.points,
+                self.masses,
+                self.gravity,
+            )
+
+        # Planar derivatives address all velocity columns and read dense
+        # inertias. Allocate extra storage only for the two differing layouts.
+        if self.floating:
+            internal = np.asarray(self.operands.active_strain_indices)
+            indices = array(
+                np.where(internal >= 0, internal + 3, internal), self.device
+            )
+        weighted = self.operands.weighted_inertias
+        if weighted.shape[-1] == 3:
+            dense = np.asarray(weighted)[..., None] * np.eye(3)
+            masses = wp.array(dense, dtype=wp.mat33d, device=self.device)
+        else:
+            masses = self.masses.reshape((*weighted.shape[:2], 3, 3)).view(wp.mat33d)
+        return PlanarPointOperands(
+            self.num_velocities,
+            self.floating,
+            indices,
+            scales,
+            reference.view(wp.vec3d),
+            self.points,
+            masses,
+            self.gravity.reshape((1, 3)).view(wp.vec3d),
+            self.eps[0],
+        )
 
 
-def spatial_point_operands(model, device):
-    """Use the same strain mapping, physical points and inertias as dynamics."""
-    op = dynamics_operands(model, device)
-    strain, _ = _constants(op, device)
-    return SpatialPointOperands(
-        model.num_velocities,
-        model.floating_base,
-        *strain,
-        *_point_arrays(op, model.floating_base, device),
-    )
-
-
-def dynamics(
-    model, batch_size, device, *, point_operands: SpatialPointOperands | None = None
-):
+def dynamics(model, batch_size, device, *, point_grid: PCSPointGrid | None = None):
     """Prepare the fused serial or cooperative PCS dynamics sweep.
 
     Args:
         model: Planar or spatial PCS model.
         batch_size: Number of configurations.
         device: Target Warp device.
-        point_operands: Spatial constants shared with the analytical JVP.
+        point_grid: Optional PCS arrays shared with derivative plans.
 
     Returns:
         Callable writing inertia, bias and gravity into supplied arrays.
     """
-    floating = model.floating_base
-    op = dynamics_operands(model, device)
+    grid = point_grid if point_grid is not None else PCSPointGrid(model, device)
+    op, floating = grid.operands, grid.floating
     shapes = (
         PCSFloatingPipelineShapes if floating else PCSPipelineShapes
     ).from_operands(op, batch_size=batch_size)
-    if point_operands is None:
-        strain, eps = _constants(op, device)
-        points, masses, gravity = _point_arrays(op, floating, device)
-    else:
-        strain = (
-            point_operands.indices,
-            point_operands.scales,
-            point_operands.reference,
-        )
-        eps = ()
-        points, masses, gravity = (
-            point_operands.points,
-            point_operands.masses,
-            point_operands.gravity,
-        )
+    strain, eps, points = grid.strain, grid.eps, grid.points
     ends = array(op.active_dof_ends, device)
-    physical = (masses, gravity)
+    physical = (grid.masses, grid.gravity)
     nq, nv = (3, 3) if op.is_planar else (7, 6)
     if device.is_cpu:
         kernel = planar_serial_chain if op.is_planar else spatial_serial_chain
@@ -216,11 +241,7 @@ def inertial_force_and_jvp(model, batch_size, device, directions=1):
         ``(E * directions, N)`` into supplied arrays.
     """
     device = wp.get_device(device)
-    operands = (
-        planar_rod_operands(model, device)
-        if model.is_planar
-        else spatial_point_operands(model, device)
-    )
+    operands = PCSPointGrid(model, device).derivative_operands
     return prepare_inertial_force_and_jvp(
         operands, batch_size, device, directions=directions
     )
