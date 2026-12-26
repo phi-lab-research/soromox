@@ -7,9 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from ..arrays import Control, Parameters, State
-from ..mechanics import unsupported as unsupported
 from ..runtime import ModelRuntime
-from .mechanics import resolve as resolve
 from .status import make_status
 
 

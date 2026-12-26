@@ -9,6 +9,7 @@ from jax import Array
 from .... import model as sm
 from ....utils.lie_algebra import se3, so3
 from ... import mechanics as mech
+from ...mechanics import layout
 
 PoseFunction = Callable[[Array], tuple[Array, Array]]
 
@@ -39,16 +40,20 @@ def frame_pose(
     pos = jnp.zeros(3, dtype=q.dtype)
     active = mech.components(model)
     if active and site.depth:
-        s = coordinate * p[3] if site.fraction else coordinate
-        xi = p[10:16].at[jnp.array(active)].add(q) * s
+        s = coordinate * p[layout.LENGTH] if site.fraction else coordinate
+        xi = (
+            p[layout.REFERENCE_STRAIN : layout.ROD_END].at[jnp.array(active)].add(q) * s
+        )
         transform = se3.exp(xi, eps=1e-10)
         rot, pos = transform[:3, :3], transform[:3, 3]
     elif site.depth:
-        rot = so3.exp(q[0] * p[3:6])
+        rot = so3.exp(q[0] * p[layout.FIRST_JOINT : layout.FIRST_JOINT + layout.REST])
         if site.depth == 2:
             assert model.spec.root.tip_transform is not None
             pos = rot @ jnp.array(model.spec.root.tip_transform.xyz, dtype=q.dtype)
-            rot = rot @ so3.exp(q[1] * p[10:13])
+            rot = rot @ so3.exp(
+                q[1] * p[layout.SECOND_JOINT : layout.SECOND_JOINT + layout.REST]
+            )
     local = site.transform
     pos = pos + rot @ jnp.asarray(local.xyz, dtype=q.dtype)
     rot = rot @ jnp.asarray(local.rotation, dtype=q.dtype)

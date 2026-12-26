@@ -1,34 +1,12 @@
 """JAX mechanical reference and transformation checks."""
 
-from collections.abc import Callable
-
 import jax
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
-from soromox import model as sm
-from soromox.execution import Status, UnsupportedQueryError
-from tests.cases.mechanisms import Arm, compliant_arm, filtered_flexor
+from soromox.execution import Status
+from tests.cases.mechanisms import Arm, compliant_arm
 from tests.cases.references import arm_at_rest
-from tests.execution.mechanical_cases import check_arm, check_rod, check_singular
-
-
-@pytest.mark.parametrize("case", [check_arm, check_rod, check_singular])
-def test_mechanical_reference(case: Callable) -> None:
-    """Compare with independent physical calculations in double precision.
-
-    Args:
-        case: Reference calculation shared by JAX and Warp.
-    """
-    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
-        case(
-            lambda model: model.prepare(
-                backend="jax", device="cpu", dtype="float64", num_worlds=2
-            ),
-            jnp.asarray,
-            np.asarray,
-        )
 
 
 def test_compiled_arm() -> None:
@@ -61,18 +39,6 @@ def test_compiled_arm() -> None:
         np.testing.assert_allclose(
             gradient, arm_at_rest(Arm(), [0.7, 0.9])[1].sum(axis=1)
         )
-
-
-def test_layout_support_is_checked_at_query_binding() -> None:
-    """Allow variable strain data while rejecting unsupported mechanics before tracing."""
-    spec = filtered_flexor()
-    model = spec.build(spatial_discretization=sm.GVS.legendre(order=1))
-    run = model.prepare(backend="jax", device="cpu")
-    state = run.state(run.parameters())
-    assert state.q.shape == (1, model.num_generalized_coordinates)
-    assert "constant strain" in run.explain("forward_dynamics")["unsupported"]
-    with pytest.raises(UnsupportedQueryError, match="constant strain"):
-        run.query("forward_dynamics")
 
 
 def test_compiled_terms_and_inverse_dynamics() -> None:

@@ -9,6 +9,7 @@ from jax import Array
 from .... import model as sm
 from ....utils.lie_algebra import so3
 from ... import mechanics as mech
+from ...mechanics import layout
 from .kinematics import PoseFunction, frame_jacobian, frame_pose
 
 
@@ -68,7 +69,7 @@ def _point(
 
 def assemble(
     model: sm.Model, name: str, p: Array, q: Array, v: Array
-) -> tuple[Array, Array, Array, Array, Array]:
+) -> tuple[mech.DynamicsTerms[Array], Array]:
     """Assemble mechanical terms for one world using the model quadrature.
 
     Args:
@@ -79,7 +80,7 @@ def assemble(
         v: Velocity vector of length ``nv = nq``.
 
     Returns:
-        Inertia matrix of shape ``(nv, nv)``, Coriolis, gravity and
+        Terms containing an inertia matrix of shape ``(nv, nv)``, Coriolis, gravity and
         passive compensation efforts and a scalar validity flag. Each force has shape
         ``(nv,)`` and is conjugate to the corresponding generalized velocity.
     """
@@ -93,7 +94,7 @@ def assemble(
     passive = jnp.zeros_like(q)
     active = mech.components(model)
     if active:
-        length, rho, h, w, E, nu, angle = p[3:10]
+        length, rho, h, w, E, nu, angle = p[layout.LENGTH : layout.REFERENCE_STRAIN]
         valid &= (
             (length > 0)
             & (rho >= 0)
@@ -145,38 +146,43 @@ def assemble(
                     v,
                     rho * area,
                     tensor,
-                    p[:3],
+                    p[: layout.GRAVITY_WIDTH],
                 )
 
             samples = jax.vmap(sample)(jnp.array(grid.fractions, dtype=dtype))
             weights = length * jnp.array(grid.weights, dtype=dtype)
             M, coriolis, gravity = (jnp.tensordot(weights, x, axes=1) for x in samples)
-            start = 16
+            start = layout.ROD_END
     else:
-        joints = p[3:17].reshape(2, 7)
-        valid &= jnp.all(jnp.abs(jnp.linalg.norm(joints[:, :3], axis=1) - 1) < 1e-5)
-        M = jnp.diag(joints[:, 6])
+        joints = p[layout.FIRST_JOINT : layout.JOINTS_END].reshape(
+            2, layout.JOINT_WIDTH
+        )
+        valid &= jnp.all(
+            jnp.abs(jnp.linalg.norm(joints[:, layout.AXIS : layout.REST], axis=1) - 1)
+            < 1e-5
+        )
+        M = jnp.diag(joints[:, layout.ARMATURE])
         if need_passive:
             K = jnp.array(mech.coupling(model), dtype=dtype)
             passive = (
-                joints[:, 4] * (q - joints[:, 3])
-                + joints[:, 5] * v
+                joints[:, layout.STIFFNESS] * (q - joints[:, layout.REST])
+                + joints[:, layout.DAMPING] * v
                 - K[:, 0]
                 + K[:, 1:3] @ q
                 + K[:, 3:] @ v
             )
-        start = 17
+        start = layout.JOINTS_END
     if name == "passive_force":
-        return M, coriolis, gravity, passive, valid
+        return mech.DynamicsTerms(M, coriolis, gravity, passive), valid
     bodies = mech.bodies(model)
     for i, (_, mount) in enumerate(bodies):
-        mass = p[start]
-        center = p[start + 1 : start + 4]
-        tensor = p[start + 4 : start + 13].reshape(3, 3)
+        mass = p[start + layout.MASS]
+        center = p[start + layout.COM : start + layout.INERTIA_COM]
+        tensor = p[start + layout.INERTIA_COM : start + layout.BODY_WIDTH].reshape(3, 3)
         coord = p[i - len(bodies)]
         valid &= mass >= 0
         if active and not mount.fraction:
-            valid &= coord <= p[3]
+            valid &= coord <= p[layout.LENGTH]
         matrix, c, g = _point(
             name,
             partial(frame_pose, model, p, site=mount, coordinate=coord, com=center),
@@ -184,8 +190,8 @@ def assemble(
             v,
             mass,
             tensor,
-            p[:3],
+            p[: layout.GRAVITY_WIDTH],
         )
         M, coriolis, gravity = M + matrix, coriolis + c, gravity + g
-        start += 13
-    return M, coriolis, gravity, passive, valid
+        start += layout.BODY_WIDTH
+    return mech.DynamicsTerms(M, coriolis, gravity, passive), valid

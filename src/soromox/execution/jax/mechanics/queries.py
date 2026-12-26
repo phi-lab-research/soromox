@@ -11,10 +11,13 @@ from jax import Array
 from .... import model as sm
 from ... import mechanics as mech
 from ...arrays import Control, Parameters, State
+from ...mechanics import layout
 from ...runtime import ModelRuntime
 from ...status import Status, StatusCode
+from ..operands import map_worlds
 from ..status import make_status
 from .assembly import assemble
+from .dynamics import eval_forward_dynamics, eval_inverse_dynamics
 from .kinematics import frame_jacobian, frame_pose
 
 jax.tree_util.register_dataclass(mech.DynamicsTerms)
@@ -50,8 +53,8 @@ def _one(
     if target is not None:
         valid = jnp.isfinite(q).all() & jnp.isfinite(data).all()
         if mech.components(model):
-            valid &= (p[3] > 0) & jnp.all(
-                (data >= 0) & (data <= (1.0 if target.fraction else p[3]))
+            valid &= (p[layout.LENGTH] > 0) & jnp.all(
+                (data >= 0) & (data <= (1.0 if target.fraction else p[layout.LENGTH]))
             )
 
         def sample(coord: Array) -> Array:
@@ -84,20 +87,14 @@ def _one(
 
         result = jax.vmap(sample)(data) if data.ndim else sample(data)
     else:
-        M, coriolis, gravity, passive, valid = assemble(model, name, p, q, v)
+        terms, valid = assemble(model, name, p, q, v)
         if name == "forward_dynamics":
             valid &= jnp.isfinite(data).all()
-            factor = jnp.linalg.cholesky(M)
-            singular = ~jnp.isfinite(factor).all()
+            result, singular = eval_forward_dynamics(terms, data)
             code = jnp.where(singular, int(StatusCode.SINGULAR), 0)
-            safe = jnp.where(singular, jnp.eye(q.size, dtype=q.dtype), factor)
-            result = jax.scipy.linalg.cho_solve(
-                (safe, True), data - coriolis - gravity - passive
-            )
         elif name == "inverse_dynamics":
-            result = M @ data + coriolis + gravity + passive
+            result = eval_inverse_dynamics(terms, data)
         else:
-            terms = mech.DynamicsTerms(M, coriolis, gravity, passive)
             result = terms if name == "dynamics_terms" else getattr(terms, name)
     for leaf in jax.tree_util.tree_leaves(result):
         valid &= (code != 0) | jnp.isfinite(leaf).all()
@@ -192,9 +189,7 @@ def resolve(run: ModelRuntime, name: str) -> Callable[..., tuple[_Result, Status
             p = jnp.concatenate([jnp.ravel(x) for x in leaves])
             return _one(model, name, mount, p, q, v, operand)
 
-        result, code = run._ops.map_worlds(
-            one, run.num_worlds, state.q, state.v, data, *values
-        )
+        result, code = map_worlds(one, run.num_worlds, state.q, state.v, data, *values)
         return result, make_status(code, mech.OPERATIONS.index(name) + 1)
 
     return evaluate

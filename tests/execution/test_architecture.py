@@ -164,7 +164,9 @@ def test_runtime_backend_isolation() -> None:
                 sys.executable,
                 "-c",
                 f"import sys; from tests.cases.mechanisms import compliant_arm; "
-                f"compliant_arm().build().prepare(backend='{backend}',device='cpu'); "
+                f"run = compliant_arm().build().prepare(backend='{backend}',device='cpu'); "
+                f"run.query('forward_dynamics'); "
+                f"assert run._ops.__name__ == 'soromox.execution.{backend}.backend'; "
                 f"assert '{other}' not in sys.modules",
             ],
             check=True,

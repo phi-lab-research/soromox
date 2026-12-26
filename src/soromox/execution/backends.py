@@ -6,7 +6,7 @@ from types import ModuleType
 
 
 def load_backend(name: str) -> ModuleType:
-    """Load only the selected dependency and its operand implementation.
+    """Load only the selected dependency and its execution entry point.
 
     Args:
         name: Explicit backend name, jax or warp.
@@ -22,4 +22,4 @@ def load_backend(name: str) -> ModuleType:
         raise ValueError("Choose backend='jax' or backend='warp'")
     if find_spec(name) is None:
         raise ImportError(f"Install soromox[{name}] to use {name}")
-    return import_module(f"{__package__}.{name}.operands")
+    return import_module(f"{__package__}.{name}.backend")

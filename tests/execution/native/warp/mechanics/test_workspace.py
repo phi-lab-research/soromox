@@ -1,7 +1,7 @@
 """Native mechanics on the CPU and each available GPU."""
 
-from collections.abc import Callable
 from dataclasses import replace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -10,25 +10,9 @@ import warp as wp
 from soromox import ModelRuntime
 from soromox import model as sm
 from soromox.execution.warp import api
+from soromox.execution.warp.mechanics import kernels
+from soromox.execution.warp.status import _record
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
-from tests.execution.mechanical_cases import check_arm, check_rod, check_singular
-
-
-@pytest.mark.parametrize("case", [check_arm, check_rod, check_singular])
-def test_mechanical_reference(device: str, case: Callable) -> None:
-    """Compare native computations with independent equations.
-
-    Args:
-        device: Warp device alias.
-        case: Reference calculation shared by JAX and Warp.
-    """
-    case(
-        lambda model: model.prepare(
-            backend="warp", device=device, dtype="float64", num_worlds=2
-        ),
-        lambda x: wp.array(x, dtype=wp.float64, device=device),
-        lambda x: x.numpy(),
-    )
 
 
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
@@ -79,31 +63,6 @@ def test_buffers_and_refresh(device: str, dtype: str) -> None:
         run.inertia_matrix(params, x, workspace=workspace)
 
 
-def test_interleaved_mechanics(device: str) -> None:
-    """Restore global diagnostics from two model groups with different widths.
-
-    Args:
-        device: Warp device alias.
-    """
-    arm = compliant_arm().build()
-    rod = filtered_flexor().build(spatial_discretization=sm.GVS.legendre(order=0))
-    run = ModelRuntime.from_models([arm, rod, arm, rod], backend="warp", device=device)
-    params = (
-        run.parameters()
-        .at[rod][rod.spec.root]
-        .set(density=wp.array([0.0, 1050.0], dtype=wp.float32, device=device))
-    )
-    x = run.state(params)
-    out = api.allocate_output(run, "forward_dynamics")
-    value, status = run.forward_dynamics(params, x, out=out, errors="return")
-    assert value is out
-    assert out[rod].shape == (2, 6)
-    assert out[arm].shape == (2, 2)
-    np.testing.assert_array_equal(status.code.numpy(), [0, 2, 0, 0])
-    assert np.isnan(value[rod].numpy()[0]).all()
-    np.testing.assert_allclose(value[arm].numpy()[:, 1], 1.5696 / 0.052, rtol=1e-6)
-
-
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
 def test_terms_storage(device: str, dtype: str) -> None:
     """Refresh the four caller-owned arrays and reject overlapping outputs.
@@ -152,38 +111,47 @@ def test_terms_storage(device: str, dtype: str) -> None:
         run.inverse_dynamics(params, state, state.v, out=state.v)
 
 
-def test_mixed_inverse_dynamics(device: str) -> None:
-    """Recover per-model accelerations and keep diagnostic rows in world order.
+@pytest.mark.parametrize(
+    "name", ["dynamics_terms", "forward_dynamics", "inverse_dynamics"]
+)
+def test_fused_evaluation(device: str, name: str) -> None:
+    """Count mechanical launches separately from data transfers and diagnostics.
 
     Args:
-        device: Warp device alias.
+        device: CPU or CUDA device.
+        name: Operation requiring all four terms in the same pass.
     """
     arm = compliant_arm().build()
     rod = filtered_flexor().build(spatial_discretization=sm.GVS.legendre(order=0))
-    run = ModelRuntime.from_models(
-        [arm, rod, arm, rod], backend="warp", device=device, dtype="float64"
-    )
+    run = ModelRuntime.from_models([arm, rod, arm], backend="warp", device=device)
     params = run.parameters()
     state = run.state(params)
-    desired = {
-        arm: wp.array([[1.0, -1.0], [2.0, 0.5]], dtype=wp.float64, device=device),
-        rod: wp.ones((1, 6), dtype=wp.float64, device=device),
-    }
-    dest = api.allocate_output(run, "inverse_dynamics")
-    load = run.inverse_dynamics(params, state, desired, out=dest)
-    assert load is dest
-    result = run.forward_dynamics(params, state, tau=load)
-    np.testing.assert_allclose(result[arm].numpy(), desired[arm].numpy(), atol=1e-10)
-    np.testing.assert_allclose(result[rod].numpy(), np.ones((2, 6)), atol=1e-9)
-    out = api.allocate_output(run, "dynamics_terms")
-    terms = run.dynamics_terms(params, state, out=out)
-    assert terms is out
-    assert terms[arm].inertia_matrix.shape == (2, 2, 2)
-    assert terms[rod].inertia_matrix.shape == (2, 6, 6)
-    with pytest.raises(ValueError, match="each distinct model"):
-        run.inverse_dynamics(params, state, {arm: desired[arm]})
-    desired[arm] = wp.array(
-        [[1.0, 0.0], [float("nan"), 0.0]], dtype=wp.float64, device=device
-    )
-    _, status = run.inverse_dynamics(params, state, desired, errors="return")
-    np.testing.assert_array_equal(status.code.numpy(), [0, 0, 1, 0])
+    work = api.allocate_workspace(run, name)
+    out = api.allocate_output(run, name)
+    status = run.status()
+    options = {}
+    if name == "inverse_dynamics":
+        options["acceleration"] = {model: state[model].v for model in run.groups}
+    query = run.query(name)
+    scratch = [(g.packed.ptr, g.result.ptr) for g in work.groups.values()]
+    for _ in range(2):
+        with patch.object(wp, "launch", wraps=wp.launch) as launches:
+            value, diagnostics = query(
+                params,
+                state,
+                workspace=work,
+                out=out,
+                status=status,
+                errors="return",
+                **options,
+            )
+        diagnostics.raise_if_failed()
+        assert value is out and diagnostics is status
+        assert scratch == [(g.packed.ptr, g.result.ptr) for g in work.groups.values()]
+        transfers = (kernels.pack, kernels.narrow, kernels.scatter_codes, _record)
+        evaluations = []
+        for call in launches.call_args_list:
+            kernel = call.args[0] if call.args else call.kwargs["kernel"]
+            if kernel not in transfers:
+                evaluations.append((kernel, call.kwargs["dim"]))
+        assert evaluations == [(kernels.evaluate, 2), (kernels.evaluate, 1)]

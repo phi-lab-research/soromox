@@ -59,7 +59,11 @@ def _check_arguments(name: str, parameters: list[str], doc: str) -> None:
 def test_mechanics_docstrings() -> None:
     """Check private and nested functions without importing a numerical backend."""
     execution = Path(__file__).parents[2] / "src" / "soromox" / "execution"
-    files = [execution / "mechanics.py", *(execution / "jax/mechanics").glob("*.py")]
+    files = [
+        path
+        for package in (execution, execution / "jax", execution / "warp")
+        for path in (package / "mechanics").glob("*.py")
+    ]
     for path in files:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(node, ast.FunctionDef):
