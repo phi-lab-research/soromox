@@ -55,8 +55,8 @@ second world. The original parameter container keeps its shared row.
 
     run = model.prepare(backend="warp", device="cpu", num_worlds=2)
     params = run.parameters()
-    shared = params.at[rod].set(density=wp.array([1050.0], device="cpu"))
-    varied = shared.at.worlds([1])[rod].set(density=wp.array([980.0], device="cpu"))
+    shared = params.at[rod].set(density=wp.array([1050.0], dtype=wp.float32, device="cpu"))
+    varied = shared.at.worlds([1])[rod].set(density=wp.array([980.0], dtype=wp.float32, device="cpu"))
     ```
 
 `run.state(varied)` initializes independent rows. Use `run.control()` for
@@ -74,6 +74,8 @@ Use built models as keys. For a batch of two different mechanisms, world
 IDs always refer to the original order.
 
 ```python
+import warp as wp
+
 from soromox import ModelRuntime
 
 run = ModelRuntime.from_models([short, long, short], backend="warp", device="cpu")
@@ -94,7 +96,7 @@ Use `run.explain("forward_dynamics")` to check whether the selected backend
 can evaluate your model. A query that requires an unsupported layout raises
 `UnsupportedQueryError` before numerical work begins.
 
-The first JAX implementation covers two layouts. These are limits of the
+The initial JAX and Warp implementations cover two layouts. These are limits of the
 current mechanical queries. You can build other models and edit their data.
 
 - A fixed rod with one constant strain cell and a solid rectangular cross
@@ -137,6 +139,8 @@ All forces use the ordering of `state.v`. The signs match the effort a
 controller must supply. For example, when the mechanism is stationary,
 `inverse_dynamics` at zero acceleration gives `G + P`. To hold the initial
 pose of a stationary model with two worlds, supply one shared acceleration.
+For low inertia coordinates, use double precision to reduce the effect of
+rounding the holding load before the forward solve.
 
 === "JAX"
 
@@ -168,3 +172,52 @@ auxiliary result. `DynamicsTerms` is a pytree with four array leaves.
 A numerical failure marks all fields of the failed world with NaNs.
 A singular inertia matrix can still be inspected and multiplied. Solving
 for acceleration requires a nonsingular matrix.
+
+## Reuse Warp buffers
+
+A downstream solver can allocate outputs and temporary storage once per
+operation. For a pose or Jacobian, pass the same `target` to the allocation
+functions and the query. Reuse a workspace sequentially on one stream.
+
+```python
+from soromox.execution.warp import api
+
+run = model.prepare(backend="warp", device="cpu", num_worlds=2)
+params = run.parameters()
+state = run.state(params)
+workspace = api.allocate_workspace(run, "dynamics_terms")
+out = api.allocate_output(run, "dynamics_terms")
+value, status = run.dynamics_terms(
+    params, state, workspace=workspace, out=out, errors="return"
+)
+status.raise_if_failed()
+assert value is out
+assert value.inertia_matrix is out.inertia_matrix
+```
+
+Each call reads the current parameters, configuration `state.q` and velocity
+`state.v`. Keep output storage separate from the input arrays. Warp accumulates
+in double precision and writes the result in the runtime precision.
+
+For mixed models, `api.layouts(run, "forward_dynamics")` reports each
+model's output shape, ordered input fields and global `world_ids`.
+`allocate_output` returns a dictionary keyed by model. Pass targets in the
+same form for frame queries. Status rows always follow global world order.
+
+For different velocity counts, pass acceleration or `tau` as a dictionary
+keyed by model. Each array has one row or one row per local world. For
+example, with a two-joint `arm` and a six-coordinate `rod`:
+
+```python
+run = ModelRuntime.from_models([arm, rod, arm], backend="warp", device="cpu", dtype="float64")
+params = run.parameters()
+state = run.state(params)
+desired = {
+    arm: wp.zeros((2, 2), dtype=wp.float64, device="cpu"),
+    rod: wp.zeros((1, 6), dtype=wp.float64, device="cpu"),
+}
+effort = run.inverse_dynamics(params, state, desired)
+acceleration = run.forward_dynamics(params, state, tau=effort)
+terms = run.dynamics_terms(params, state)
+assert terms[arm].inertia_matrix.shape == (2, 2, 2)
+```

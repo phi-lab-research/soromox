@@ -12,17 +12,21 @@ from ..runtime import ModelRuntime
 from .mechanics import resolve as resolve
 from .status import make_status
 
-for cls in (Parameters, Control, State):
+
+def _register(cls: type) -> None:
+    """Keep runtime and handle identity static across traces."""
     jax.tree_util.register_pytree_node(
         cls,
         lambda data: (
             tuple(data._leaves.values()),
             (data.runtime, tuple(data._leaves)),
         ),
-        lambda meta, values, cls=cls: cls(
-            meta[0], dict(zip(meta[1], values, strict=True))
-        ),
+        lambda meta, values: cls(meta[0], dict(zip(meta[1], values, strict=True))),
     )
+
+
+for _container in (Parameters, Control, State):
+    _register(_container)
 
 
 def select_device(device: str | None, dtype: str) -> jax.Device:

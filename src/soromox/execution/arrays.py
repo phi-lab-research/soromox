@@ -45,7 +45,13 @@ def import_tree(
 class Data:
     """Store independent numeric leaves keyed by build, entity and field."""
 
-    def __init__(self, runtime: ModelRuntime, leaves: dict):
+    def __init__(self, runtime: ModelRuntime, leaves: dict) -> None:
+        """Bind native fields to their world and model metadata.
+
+        Args:
+            runtime: Owner of the field layout.
+            leaves: Device arrays indexed by model, entity and field.
+        """
         self.runtime = runtime
         self._leaves = leaves
 
@@ -61,6 +67,14 @@ class Data:
         return Selection(self)[key]
 
     def __getattr__(self, name: str) -> Any:
+        """Read a physical field by its public name.
+
+        Args:
+            name: Field name.
+
+        Returns:
+            Native array or selected column metadata.
+        """
         if name.startswith("_"):
             raise AttributeError(name)
         return getattr(Selection(self), name)
@@ -119,6 +133,14 @@ class Selection:
     ids: tuple[int, ...] | None = None
 
     def __getitem__(self, key: Any) -> Selection:
+        """Narrow this selection to one model or entity set.
+
+        Args:
+            key: Build, handle or ordered selection.
+
+        Returns:
+            A view using the selected rows and columns.
+        """
         run = self.data.runtime
         if isinstance(key, sm.Model):
             if (
@@ -198,7 +220,7 @@ class Selection:
                 if name == "gravity":
                     return [(model, None, name)], None, "single"
                 prefix, _, field = name.partition("_")
-                entities = {
+                entities: Sequence[Any] = {
                     "link": model.spec.links,
                     "joint": model.spec.joints,
                     "inertia": model.spec.inertias,
@@ -255,6 +277,14 @@ class Selection:
         return getattr(selected, name)
 
     def __getattr__(self, name: str) -> Any:
+        """Read a physical field by its public name.
+
+        Args:
+            name: Field name.
+
+        Returns:
+            Native array or selected column metadata.
+        """
         if name.startswith("_"):
             raise AttributeError(name)
         if name.endswith(("_indices", "_offsets")):

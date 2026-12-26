@@ -31,7 +31,7 @@ def parameters(run: ModelRuntime) -> Parameters:
         spec = model.spec
         add(None, "gravity", spec.gravity)
         for item in (*spec.links, *spec.inertias):
-            if getattr(item, "length", None) is None:
+            if not isinstance(item, sm.LinkSpec) or item.length is None:
                 for field in ("mass", "com", "inertia_com"):
                     add(item, field, getattr(item, field))
                 continue
@@ -40,8 +40,13 @@ def parameters(run: ModelRuntime) -> Parameters:
             for field in ("young_modulus", "poisson_ratio"):
                 add(item, field, getattr(item.material, field))
             section = item.cross_section
+            assert section is not None
             profile = isinstance(section, sm.CrossSectionProfile)
-            sections = section.cross_sections if profile else (section,)
+            sections = (
+                section.cross_sections
+                if isinstance(section, sm.CrossSectionProfile)
+                else (section,)
+            )
             fields = {
                 "rectangular": ("height", "width"),
                 "circular": ("radius",),
