@@ -1,10 +1,9 @@
 """Solve the unconstrained manipulator equation in one JAX world."""
 
-import jax
-import jax.numpy as jnp
 from jax import Array
 
 from ...mechanics import DynamicsTerms
+from ..math.linear_algebra import cholesky_solve
 
 
 def eval_forward_dynamics(
@@ -20,11 +19,8 @@ def eval_forward_dynamics(
         Acceleration of shape ``(nv,)`` and a scalar singularity flag.
         The query masks the placeholder solution if factorization fails.
     """
-    factor = jnp.linalg.cholesky(terms.inertia_matrix)
-    singular = ~jnp.isfinite(factor).all()
-    safe = jnp.where(singular, jnp.eye(tau.size, dtype=tau.dtype), factor)
     rhs = tau - terms.coriolis_force - terms.gravity_force - terms.passive_force
-    return jax.scipy.linalg.cho_solve((safe, True), rhs), singular
+    return cholesky_solve(terms.inertia_matrix, rhs)
 
 
 def eval_inverse_dynamics(terms: DynamicsTerms[Array], acceleration: Array) -> Array:

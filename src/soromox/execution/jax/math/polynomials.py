@@ -23,10 +23,12 @@ def horner(x: Array, coefficients: tuple[float, ...]) -> Array:
     """
     if not coefficients:
         raise ValueError("A polynomial requires at least one coefficient.")
-    value = coefficients[-1]
-    for coefficient in reversed(coefficients[:-1]):
+    if len(coefficients) == 1:
+        return jnp.full_like(x, coefficients[0])
+    value = coefficients[-1] * x + coefficients[-2]
+    for coefficient in reversed(coefficients[:-2]):
         value = value * x + coefficient
-    return value if len(coefficients) > 1 else jnp.full_like(x, value)
+    return value
 
 
 @horner.defjvp

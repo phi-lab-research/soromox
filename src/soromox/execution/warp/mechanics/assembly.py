@@ -5,7 +5,8 @@ import warp as wp
 
 from ...mechanics import layout
 from ...status import StatusCode
-from .kinematics import Mat6, Vec6d, angular_part, column, linear_part, rotate
+from ..math.lie_algebra import so3
+from ..math.spatial import Mat6, Vec6d, angular_part, column, linear_part
 
 _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 
@@ -73,7 +74,7 @@ def rod_section(
     density = rho * area
     iy = area * w * w / wp.float64(12.0)
     iz = area * h * h / wp.float64(12.0)
-    R = rotate(wp.vec3d(1.0, 0.0, 0.0), p[i, layout.ANGLE])
+    R = so3.exp(wp.vec3d(p[i, layout.ANGLE], 0.0, 0.0))
     local_tensor = R * wp.diag(wp.vec3d(iy + iz, iy, iz) * rho) * wp.transpose(R)
     if need_passive:
         t = wp.min(h, w) * wp.float64(0.5)

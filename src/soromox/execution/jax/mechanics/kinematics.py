@@ -7,9 +7,9 @@ import jax.numpy as jnp
 from jax import Array
 
 from .... import model as sm
-from ....utils.lie_algebra import se3, so3
 from ... import mechanics as mech
 from ...mechanics import layout
+from ..math.lie_algebra import se3, so3
 
 PoseFunction = Callable[[Array], tuple[Array, Array]]
 

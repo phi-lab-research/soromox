@@ -7,9 +7,10 @@ import jax.numpy as jnp
 from jax import Array
 
 from .... import model as sm
-from ....utils.lie_algebra import so3
 from ... import mechanics as mech
 from ...mechanics import layout
+from ..math.lie_algebra import so3
+from ..math.spatial import angular_part, linear_part
 from .kinematics import PoseFunction, frame_jacobian, frame_pose
 
 
@@ -52,17 +53,16 @@ def _point(
         rate = None
     else:
         jac, rate = jax.jvp(lambda x: frame_jacobian(pose, x), (q,), (v,))
-    angular, linear = jac[:3], jac[3:]
+    angular, linear = angular_part(jac), linear_part(jac)
     if combined or name == "inertia_matrix":
         matrix = angular.T @ inertia @ angular + mass * (linear.T @ linear)
     coriolis = zero
     if rate is not None:
         omega = angular @ v
         accel = rate @ v
-        coriolis = (
-            angular.T @ (inertia @ accel[:3] + jnp.cross(omega, inertia @ omega))
-            + mass * linear.T @ accel[3:]
-        )
+        coriolis = angular.T @ (
+            inertia @ angular_part(accel) + jnp.cross(omega, inertia @ omega)
+        ) + mass * linear.T @ linear_part(accel)
     gravity = -mass * linear.T @ g if combined else zero
     return matrix, coriolis, gravity
 
@@ -119,9 +119,9 @@ def assemble(
             full = jnp.zeros(6, dtype=dtype).at[jnp.array(active)].set(q)
             passive = (
                 length
-                * jnp.concatenate((angular @ full[:3], linear @ full[3:]))[
-                    jnp.array(active)
-                ]
+                * jnp.concatenate(
+                    (angular @ angular_part(full), linear @ linear_part(full))
+                )[jnp.array(active)]
             )
         if name != "passive_force":
             tensor = rho * R @ jnp.diag(jnp.array([iy + iz, iy, iz])) @ R.T

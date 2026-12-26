@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import subprocess
 import sys
+from importlib.util import resolve_name
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).parents[2] / "src" / "soromox"
@@ -171,3 +173,32 @@ def test_runtime_backend_isolation() -> None:
             ],
             check=True,
         )
+
+
+def test_backend_math_dependencies() -> None:
+    """Keep backend math independent of mechanisms, queries and workspace code."""
+    for backend in ("jax", "warp"):
+        root = EXECUTION_ROOT / backend / "math"
+        for path in root.rglob("*.py"):
+            package = ".".join(
+                ("soromox", *path.parent.relative_to(PACKAGE_ROOT).parts)
+            )
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.ImportFrom):
+                    module = resolve_name(
+                        "." * node.level + (node.module or ""), package
+                    )
+                    names = [module + "." + alias.name for alias in node.names]
+                elif isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                else:
+                    continue
+                for name in names:
+                    if name.startswith("soromox."):
+                        assert name.startswith(
+                            (
+                                f"soromox.execution.{backend}.math.",
+                                "soromox.utils.lie_algebra._jacobian_series",
+                                "soromox.autodiff.",
+                            )
+                        ), (path, name)

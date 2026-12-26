@@ -4,90 +4,12 @@
 import warp as wp
 
 from ...mechanics import layout
-from ..common.lie_algebra.jacobian_coefficients import (
+from ..math.lie_algebra import se3, so3
+from ..math.lie_algebra.jacobian_coefficients import (
     spatial_left_jacobian_coefficients,
     spatial_left_jacobian_derivatives,
 )
-from ..common.se3 import (
-    Vec6d,
-    _exponential_transform,
-    _left_action,
-    _left_total_derivative_action,
-)
-
-Mat6 = wp.types.matrix(shape=(6, 6), dtype=wp.float64)
-
-
-@wp.func
-def angular_part(x: Vec6d) -> wp.vec3d:
-    """Extract angular velocity.
-
-    Args:
-        x: Spatial velocity in angular then linear order.
-
-    Returns:
-        Angular part of the input.
-    """
-    return wp.vec3d(x[0], x[1], x[2])
-
-
-@wp.func
-def linear_part(x: Vec6d) -> wp.vec3d:
-    """Extract linear velocity.
-
-    Args:
-        x: Spatial velocity in angular then linear order.
-
-    Returns:
-        Linear part of the input.
-    """
-    return wp.vec3d(x[3], x[4], x[5])
-
-
-@wp.func
-def column(A: Mat6, j: int) -> Vec6d:
-    """Read one spatial Jacobian column.
-
-    Args:
-        A: Padded Jacobian.
-        j: Column index.
-
-    Returns:
-        Spatial screw at the selected index.
-    """
-    return Vec6d(A[0, j], A[1, j], A[2, j], A[3, j], A[4, j], A[5, j])
-
-
-@wp.func
-def _rotation(T: wp.mat44d) -> wp.mat33d:
-    """Read a rotation from a homogeneous transform.
-
-    Args:
-        T: Homogeneous transform.
-
-    Returns:
-        Upper left rotation matrix.
-    """
-    return wp.mat33d(
-        T[0, 0], T[0, 1], T[0, 2], T[1, 0], T[1, 1], T[1, 2], T[2, 0], T[2, 1], T[2, 2]
-    )
-
-
-@wp.func
-def rotate(axis: wp.vec3d, angle: wp.float64) -> wp.mat33d:
-    """Rotate about a unit axis.
-
-    Args:
-        axis: Unit axis in the parent frame.
-        angle: Rotation angle in radians.
-
-    Returns:
-        Relative rotation matrix.
-    """
-    xi = Vec6d()
-    for i in range(3):
-        xi[i] = axis[i] * angle
-    return _rotation(_exponential_transform(xi))
+from ..math.spatial import Mat6, Vec6d, angular_part, column, linear_part
 
 
 @wp.struct
@@ -114,20 +36,20 @@ def rod_motion(xi: Vec6d, speed: Vec6d, s: wp.float64, active: wp.array[int]) ->
     m = Motion()
     z = xi * s
     dz = speed * s
-    T = _exponential_transform(z)
-    m.R = _rotation(T)
+    T = se3.exp(z)
+    m.R = se3.rotation(T)
     m.origin = wp.vec3d(T[0, 3], T[1, 3], T[2, 3])
     angle_sq = wp.dot(angular_part(z), angular_part(z))
     coeff = spatial_left_jacobian_coefficients(angle_sq)
     direction = spatial_left_jacobian_derivatives(angle_sq) * (
         wp.float64(2.0) * wp.dot(angular_part(z), angular_part(dz))
     )
-    m.rate = _left_total_derivative_action(z, dz, dz, Vec6d(), coeff, direction)
+    m.rate = se3.left_jacobian_derivative_action(z, dz, dz, Vec6d(), coeff, direction)
     J = Mat6()
     for j in range(active.shape[0]):
         e = Vec6d()
         e[active[j]] = s
-        col = _left_action(z, e, coeff)
+        col = se3.left_jacobian_action(z, e, coeff)
         for k in range(6):
             J[k, j] = col[k]
     m.columns = J
@@ -159,7 +81,7 @@ def arm_motion(
     if depth > 0:
         start = layout.FIRST_JOINT
         a = wp.vec3d(p[i, start], p[i, start + 1], p[i, start + 2])
-        m.R = rotate(a, q[0])
+        m.R = so3.exp(a * q[0])
         for k in range(3):
             J[k, 0] = a[k]
         if depth > 1:
@@ -168,7 +90,7 @@ def arm_motion(
             m.origin = m.R * tip
             axis = m.R * b
             linear = wp.cross(m.origin, axis)
-            m.R = m.R * rotate(b, q[1])
+            m.R = m.R * so3.exp(b * q[1])
             for j in range(3):
                 J[j, 1] = axis[j]
                 J[j + 3, 1] = linear[j]

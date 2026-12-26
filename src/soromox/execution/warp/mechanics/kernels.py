@@ -7,6 +7,7 @@ import warp as wp
 
 from ...mechanics import OPERATIONS, layout
 from ...status import StatusCode
+from ..math.spatial import Vec6d
 from .assembly import (
     RodSection,
     Terms,
@@ -16,7 +17,7 @@ from .assembly import (
     site_inertia,
 )
 from .dynamics import eval_forward_dynamics, eval_inverse_dynamics
-from .kinematics import Vec6d, frame_jacobian, frame_motion
+from .kinematics import frame_jacobian, frame_motion
 
 wp.set_module_options({"enable_backward": False})
 _FORWARD_KINEMATICS = wp.constant(OPERATIONS.index("forward_kinematics") + 1)
