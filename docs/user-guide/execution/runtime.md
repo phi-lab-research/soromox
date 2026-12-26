@@ -104,8 +104,9 @@ current mechanical queries. You can build other models and edit their data.
 
 - A fixed rod with one constant strain cell and a solid rectangular cross
   section. Choose any subset of the six strain components.
-- Two rigid links with revolute joints at the base and elbow. Place the elbow
-  at the unrotated tip of the first link.
+- A rigid serial chain with two revolute joints. The first joint connects the
+  parent link to the world. The second connects the child link to the unrotated
+  tip of the parent link. Express the second joint position in the parent link frame.
 
 Both layouts use identity joint mounts. You can attach extra inertia to a
 material frame on the rod or to either anchor of a moving joint.
@@ -209,20 +210,50 @@ model's output shape, ordered input fields and global `world_ids`.
 `allocate_output` returns a dictionary keyed by model. Pass targets in the
 same form for frame queries. Status rows always follow global world order.
 
-For different velocity counts, pass `acceleration` or `external_force` as a dictionary
-keyed by model. Each array has one row or one row per local world. For
-example, with a two-joint `arm` and a six-coordinate `rod`:
+## Combine a rotary stage and a rod in Warp
+
+The same rigid serial chain can model a rotary stage. The first joint spins a
+table about its center. A second joint turns a smaller platform 0.2 m along
+the table’s local y axis. A tool sits 0.1 m from the second axis.
 
 ```python
-run = ModelRuntime.from_models([arm, rod, arm], backend="warp", device="cpu", dtype="float64")
+import soromox.model as smx
+
+table = smx.LinkSpec(
+    "table", mass=1.0, com=(0, 0, 0),
+    inertia_com=smx.diagonal_inertia(0.02, 0.02, 0.04), tip=(0, 0.2, 0),
+)
+turntable = smx.LinkSpec(
+    "turntable", mass=0.5, com=(0, 0, 0),
+    inertia_com=smx.diagonal_inertia(0.002, 0.002, 0.004), tip=(0.1, 0, 0),
+)
+spin = smx.JointSpec.revolute("spin", axis=(0, 0, 1))
+index = smx.JointSpec.revolute("index", axis=(0, 0, 1))
+chain = smx.ModelSpec(table, root_joint=spin).attach(
+    turntable, parent=table.tip, joint=index,
+).build()
+```
+
+Use the stage in worlds 0 and 2 and a built rod model `rod` with six velocity
+coordinates in world 1. For different velocity counts, pass `acceleration` or
+`external_force` as a dictionary keyed by model. Each array has one row or
+one row per local world.
+
+```python
+import warp as wp
+from soromox import ModelRuntime
+
+run = ModelRuntime.from_models(
+    [chain, rod, chain], backend="warp", device="cpu", dtype="float64"
+)
 params = run.parameters()
 state = run.state(params)
 desired = {
-    arm: wp.zeros((2, 2), dtype=wp.float64, device="cpu"),
+    chain: wp.zeros((2, 2), dtype=wp.float64, device="cpu"),
     rod: wp.zeros((1, 6), dtype=wp.float64, device="cpu"),
 }
 effort = run.inverse_dynamics(params, state, acceleration=desired)
 acceleration = run.forward_dynamics(params, state, external_force=effort)
 terms = run.dynamics_terms(params, state)
-assert terms[arm].inertia_matrix.shape == (2, 2, 2)
+assert terms[chain].inertia_matrix.shape == (2, 2, 2)
 ```

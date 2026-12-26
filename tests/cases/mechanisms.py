@@ -118,6 +118,34 @@ def compliant_arm() -> smx.ModelSpec:
     ).attach(forearm, parent=upper.tip, joint=elbow)
 
 
+def rotary_stage() -> smx.ModelSpec:
+    """Build a table with an eccentric turntable and a tool on its rim.
+
+    Returns:
+        Two rigid links with parallel vertical revolute axes spaced 0.2 m apart.
+        The tip of the turntable marks a tool 0.1 m from its axis.
+    """
+    table = smx.LinkSpec(
+        "table",
+        mass=1.0,
+        com=(0.0, 0.0, 0.0),
+        inertia_com=smx.diagonal_inertia(0.02, 0.02, 0.04),
+        tip=(0.0, 0.2, 0.0),
+    )
+    turntable = smx.LinkSpec(
+        "turntable",
+        mass=0.5,
+        com=(0.0, 0.0, 0.0),
+        inertia_com=smx.diagonal_inertia(0.002, 0.002, 0.004),
+        tip=(0.1, 0.0, 0.0),
+    )
+    spin = smx.JointSpec.revolute("spin", axis=(0, 0, 1))
+    index = smx.JointSpec.revolute("index", axis=(0, 0, 1))
+    return smx.ModelSpec(table, root_joint=spin).attach(
+        turntable, parent=table.tip, joint=index
+    )
+
+
 def filtered_flexor() -> smx.ModelSpec:
     """Equip the rectangular reference rod with one filtered tendon.
 

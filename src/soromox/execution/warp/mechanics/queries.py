@@ -92,7 +92,7 @@ def launch_mechanics(
             offset,
             num_dofs,
             group.strain_indices,
-            group.elbow_position,
+            group.second_joint_position,
             group.sites,
             group.joint_coupling,
             operation_id,

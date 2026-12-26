@@ -10,10 +10,17 @@ import pytest
 from soromox import model as sm
 from soromox.execution import UnsupportedQueryError
 from tests.cases.mechanisms import filtered_flexor
-from tests.execution.mechanical_cases import check_arm, check_rod, check_singular
+from tests.execution.mechanical_cases import (
+    check_arm,
+    check_rod,
+    check_rotary_stage,
+    check_singular,
+)
 
 
-@pytest.mark.parametrize("case", [check_arm, check_rod, check_singular])
+@pytest.mark.parametrize(
+    "case", [check_arm, check_rod, check_rotary_stage, check_singular]
+)
 def test_mechanical_reference(case: Callable) -> None:
     """Compare with independent physical calculations in double precision.
 

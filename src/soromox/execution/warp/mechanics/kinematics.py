@@ -61,22 +61,24 @@ def eval_rod_motion(
 
 
 @wp.func
-def eval_arm_motion(
+def eval_two_revolute_joint_motion(
     packed_params: wp.array2d[wp.float64],
     local_world_id: int,
     q: Vec6d,
     v: Vec6d,
-    elbow_position: wp.vec3d,
+    second_joint_position: wp.vec3d,
     joint_depth: int,
 ) -> Motion:
-    """Express both revolute screws at the world origin.
+    """Evaluate motion along a rigid serial chain with two revolute joints.
+
+    Express both joint screws at the world origin.
 
     Args:
         packed_params: Packed physical parameters.
         local_world_id: World row in this group.
         q: Joint angles.
         v: Joint velocities.
-        elbow_position: Elbow position in the first link frame.
+        second_joint_position: Position of the second joint in the parent link frame, in meters.
         joint_depth: Number of moving ancestors.
 
     Returns:
@@ -104,7 +106,7 @@ def eval_arm_motion(
                 packed_params[local_world_id, second + 1],
                 packed_params[local_world_id, second + 2],
             )
-            m.origin = m.rotation * elbow_position
+            m.origin = m.rotation * second_joint_position
             axis = m.rotation * b
             linear = wp.cross(m.origin, axis)
             m.rotation = m.rotation * so3.exp(b * q[1])
@@ -148,7 +150,7 @@ def eval_frame_motion(
     xi: Vec6d,
     xi_dot: Vec6d,
     strain_indices: wp.array[int],
-    elbow_position: wp.vec3d,
+    second_joint_position: wp.vec3d,
     sites: wp.array3d[wp.float64],
     site_index: int,
     s: wp.float64,
@@ -162,8 +164,8 @@ def eval_frame_motion(
         v: Generalized velocities.
         xi: Total rod strain.
         xi_dot: Strain rate.
-        strain_indices: Active strain indices, empty for a rigid arm.
-        elbow_position: Elbow position in the upper link.
+        strain_indices: Active strain indices, empty for a rigid serial chain.
+        second_joint_position: Position of the second joint in the parent link frame, in meters.
         sites: Attachment records prepared by the workspace.
         site_index: Site index.
         s: Material abscissa in meters.
@@ -176,8 +178,8 @@ def eval_frame_motion(
     if strain_indices.shape[0] > 0:
         m = eval_rod_motion(xi, xi_dot, s, strain_indices)
     else:
-        m = eval_arm_motion(
-            packed_params, local_world_id, q, v, elbow_position, joint_depth
+        m = eval_two_revolute_joint_motion(
+            packed_params, local_world_id, q, v, second_joint_position, joint_depth
         )
     origin = wp.vec3d(
         sites[local_world_id, site_index, 3],

@@ -96,7 +96,7 @@ def components(model: sm.Model) -> tuple[int, ...]:
         model: Supported build.
 
     Returns:
-        Component indices or an empty tuple for the arm.
+        Component indices or an empty tuple for a rigid serial chain.
     """
     gvs = model.link_layouts[0].spatial_discretization
     return (

@@ -41,7 +41,7 @@ class _Buffers:
     layout: Layout
     world_ids: wp.array
     strain_indices: wp.array
-    elbow_position: wp.vec3d
+    second_joint_position: wp.vec3d
     sites: wp.array
     joint_coupling: wp.array
     packed_params: wp.array
@@ -243,10 +243,10 @@ def allocate_workspace(
             offsets.ROD_END if strain_indices else offsets.JOINTS_END
         ) + offsets.BODY_WIDTH * len(mech.bodies(model))
         if strain_indices:
-            elbow_position = (0.0, 0.0, 0.0)
+            second_joint_position = (0.0, 0.0, 0.0)
         else:
             assert model.spec.root.tip_transform is not None
-            elbow_position = model.spec.root.tip_transform.xyz
+            second_joint_position = model.spec.root.tip_transform.xyz
         width = (
             num_dofs * num_dofs + 3 * num_dofs
             if isinstance(layout.shape, DynamicsTerms)
@@ -256,7 +256,7 @@ def allocate_workspace(
             layout,
             wp.array(layout.world_ids, dtype=wp.int32, device=device),
             wp.array(np.asarray(strain_indices, np.int32), device=device),
-            wp.vec3d(*elbow_position),
+            wp.vec3d(*second_joint_position),
             wp.array(sites, dtype=wp.float64, device=device),
             wp.array(mech.coupling(model), dtype=wp.float64, device=device),
             wp.empty(

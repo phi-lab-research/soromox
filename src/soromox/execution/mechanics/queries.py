@@ -75,9 +75,9 @@ def unsupported(model: Model, name: str) -> str | None:
             or spec.root.tip_transform is None
             or spec.root.tip_transform.rotation != Transform().rotation
         ):
-            return "requires an elbow at the unrotated upper link tip"
+            return "requires the second joint at the unrotated tip of the parent link"
         return None
-    return "requires a fixed rectangular rod or two revolute bodies"
+    return "requires a fixed rectangular rod or a rigid serial chain with two revolute joints"
 
 
 def output_shape(

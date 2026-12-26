@@ -72,7 +72,7 @@ def evaluate_mechanics_kernel(
     offset: int,
     num_dofs: int,
     strain_indices: wp.array[int],
-    elbow_position: wp.vec3d,
+    second_joint_position: wp.vec3d,
     sites: wp.array3d[wp.float64],
     joint_coupling: wp.array2d[wp.float64],
     operation_id: int,
@@ -85,8 +85,8 @@ def evaluate_mechanics_kernel(
         packed_params: Packed rows from mechanics.fields, followed by q, v and load or acceleration.
         offset: Index of the first configuration column.
         num_dofs: Active velocity dimension, at most six.
-        strain_indices: Strain component indices, empty for the rigid arm.
-        elbow_position: Elbow position in the upper link frame.
+        strain_indices: Strain component indices, empty for a rigid serial chain.
+        second_joint_position: Position of the second joint in the parent link frame, in meters.
         sites: Frame depth, coordinate, fraction flag, translation, rotation,
             body data offset and quadrature weight for every sample.
         joint_coupling: Joint preload, stiffness and damping matrices in row order.
@@ -177,7 +177,7 @@ def evaluate_mechanics_kernel(
             xi,
             xi_dot,
             strain_indices,
-            elbow_position,
+            second_joint_position,
             sites,
             site_index,
             s,

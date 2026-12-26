@@ -10,7 +10,7 @@ import pytest
 from soromox import DynamicsTerms, ModelRuntime, NumericalError
 from soromox import model as sm
 from soromox.execution import StatusCode
-from tests.cases.mechanisms import Arm, compliant_arm, filtered_flexor
+from tests.cases.mechanisms import Arm, compliant_arm, filtered_flexor, rotary_stage
 from tests.cases.references import arm_at_rest
 
 Prepare = Callable[[sm.Model], ModelRuntime]
@@ -157,6 +157,44 @@ def check_arm(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     np.testing.assert_allclose(host(run.coriolis_force(p, x)), bias, atol=1e-11)
     jac = host(run.jacobian(p, x, spec.links[-1].tip))
     np.testing.assert_allclose(jac[:, 5, 1], -0.4 * np.cos(b), atol=1e-11)
+
+
+def check_rotary_stage(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Check the second joint offset and tool motion about two parallel axes.
+
+    Args:
+        prepare: Bind the model to two double precision worlds.
+        array: Copy host values to the selected backend.
+        host: Read a native result as a NumPy array.
+
+    Returns:
+        None. Check the tool pose, spatial Jacobian and generalized inertia.
+    """
+    spec = rotary_stage()
+    runtime = prepare(spec.build())
+    params = runtime.parameters()
+    # A quarter turn followed by its inverse keeps the tool orientation fixed.
+    state = runtime.state(params, q=array([[0.0, 0.0], [np.pi / 2, -np.pi / 2]]))
+    tool = spec.links[1].tip
+    poses = np.stack([np.eye(4), np.eye(4)])
+    poses[:, :3, 3] = [[0.1, 0.2, 0.0], [-0.1, 0.0, 0.0]]
+    np.testing.assert_allclose(
+        host(runtime.forward_kinematics(params, state, tool)), poses, atol=1e-12
+    )
+    # Both axes contribute unit angular velocity. Linear velocity is z cross
+    # the displacement from each joint to the tool.
+    jacobians = np.zeros((2, 6, 2))
+    jacobians[:, 2, :] = 1.0
+    jacobians[0, 3:5, :] = [[-0.2, 0.0], [0.1, 0.1]]
+    jacobians[1, 4, :] = [-0.1, 0.1]
+    np.testing.assert_allclose(
+        host(runtime.jacobian(params, state, tool)), jacobians, atol=1e-12
+    )
+    # The turntable spins at v0 + v1 and its center travels at 0.2 * v0.
+    inertia = np.array([[0.04 + 0.5 * 0.2**2 + 0.004, 0.004], [0.004, 0.004]])
+    np.testing.assert_allclose(
+        host(runtime.inertia_matrix(params, state)), [inertia, inertia], atol=1e-12
+    )
 
 
 def check_rod(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
