@@ -34,6 +34,26 @@ class PlanarRodOperands:
     eps: wp.array[wp.float64]
 
 
+@dataclass(frozen=True, slots=True)
+class SpatialPointOperands:
+    """Device arrays shared by spatial PCS forward dynamics and its point JVP.
+
+    Indices address internal coordinates. Floating configurations have seven
+    base entries and velocities have six. Each segment's last point is its
+    tip, with an optional inertia. Mass rows hold six diagonal or 36 dense
+    entries. Distances are measured in metres from the segment entrance.
+    """
+
+    num_velocities: int
+    floating: bool
+    indices: wp.array2d[wp.int32]
+    scales: wp.array2d[wp.float64]
+    reference: wp.array2d[wp.float64]
+    points: wp.array2d[wp.float64]
+    masses: wp.array2d[wp.float64]
+    gravity: wp.array[wp.float64]
+
+
 class SpatialRodOperands(eqx.Module):
     """Spatial rod arrays for a fixed base with gravity in the mount frame."""
 

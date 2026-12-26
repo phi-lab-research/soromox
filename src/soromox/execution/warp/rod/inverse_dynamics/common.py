@@ -4,6 +4,8 @@ import warp as wp
 
 from ...common.buffers import _check_array, _check_disjoint, _require_forward_mode
 
+BLOCK_DIM = 32
+
 
 def direction_rows(batch_size: int, directions: int) -> int:
     """Validate launch dimensions before allocating workspace.
@@ -50,7 +52,7 @@ def prepare_launch(data, stages, device, batch_size, rows, nq, nv):
             device=device,
             record_cmd=True,
             # Match Jet launches so small batches spread over more CUDA blocks.
-            block_dim=32 if device.is_cuda else None,
+            block_dim=BLOCK_DIM if device.is_cuda else None,
         )
         for kernel, dim in stages
     ]

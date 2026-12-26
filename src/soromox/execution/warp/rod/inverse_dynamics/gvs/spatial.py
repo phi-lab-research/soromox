@@ -3,10 +3,10 @@
 
 The kernels evaluate ``I(q, v, a) = M(q) @ a + C(q, v) @ v + G(q)`` for every
 state and its derivative ``DI[dq, dv, da]`` along ``D`` directions per state,
-for PCS and GVS rods with constant joint bases and affine strain samples. Both
-families share the layout of
-:class:`~soromox.execution.warp.rod.operands.SpatialRodOperands`. PCS links are
-constant-strain cells, so they take the same recurrence. Direction rows are
+for GVS rods with constant joint bases and affine strain samples. The
+recurrence uses the layout of
+:class:`~soromox.execution.warp.rod.operands.SpatialRodOperands`. Constant links use
+the same recurrence with coincident strain samples. Direction rows are
 ordered by state, so row ``e * D + d`` belongs to state ``e``.
 
 The launch shares the state terms across directions and runs seven stages:
@@ -32,19 +32,12 @@ import warp as wp
 
 from soromox.execution.warp.common.buffers import array
 from soromox.execution.warp.common.floating_base import (
-    _root_gravity,
-    _root_motion,
     _root_rotation,
-    _root_rotation_direction,
 )
 from soromox.execution.warp.common.joints import (
     _joint_basis_column,
     _joint_strain,
     _joint_strain_rate,
-)
-from soromox.execution.warp.common.lie_algebra.jacobian_coefficients import (
-    spatial_left_jacobian_coefficients,
-    spatial_left_jacobian_derivatives,
 )
 from soromox.execution.warp.common.magnus import (
     magnus_hessian_action,
@@ -56,17 +49,11 @@ from soromox.execution.warp.common.motion_subspace.se3 import (
 from soromox.execution.warp.common.se3 import (
     Vec6d,
     _ad_action,
-    _angular_dot,
-    _exponential_blocks,
-    _left_action,
-    _left_total_derivative_action,
     _transport_motion,
     _transport_wrench,
 )
 from soromox.execution.warp.common.spatial import (
-    _load_spatial_vector,
     _rotate_spatial_vector,
-    _swap_halves,
     momentum_wrench,
 )
 from soromox.execution.warp.common.spatial_inertia import spatial_mass_action
@@ -87,7 +74,13 @@ from soromox.execution.warp.rod.operands import (
     SpatialRodOperands,
 )
 
-from .common import direction_rows, prepare_launch
+from ..common import direction_rows, prepare_launch
+from ..spatial_motion import (
+    local_motion,
+    project_wrench_and_direction,
+    root_state,
+    root_state_direction,
+)
 
 wp.set_module_options({"enable_backward": False})
 
@@ -384,23 +377,16 @@ def inertial_state_terms_at(
             xi1, xi2, xi_ddot1, xi_ddot2, alpha, coefficient
         ) + magnus_hessian_action(xi_dot1, xi_dot2, xi_dot1, xi_dot2, coefficient)
 
-    angle_sq = _angular_dot(omega, omega)
-    c = spatial_left_jacobian_coefficients(angle_sq)
-    c_rate = (
-        wp.float64(2.0)
-        * _angular_dot(omega, omega_dot)
-        * spatial_left_jacobian_derivatives(angle_sq)
+    inverse, translation, velocity, acceleration = local_motion(
+        omega, omega_dot, omega_ddot
     )
-    rotation, translation = _exponential_blocks(omega)
-    data.node_rotation[state, node] = wp.transpose(rotation)
+    data.node_rotation[state, node] = inverse
     data.node_translation[state, node] = translation
     data.node_state[state, node, _OMEGA] = omega
     data.node_state[state, node, _OMEGA_DOT] = omega_dot
     data.node_state[state, node, _OMEGA_DDOT] = omega_ddot
-    data.node_state[state, node, _VELOCITY] = _left_action(omega, omega_dot, c)
-    data.node_state[state, node, _ACCELERATION] = _left_action(
-        omega, omega_ddot, c
-    ) + _left_total_derivative_action(omega, omega_dot, omega_dot, Vec6d(), c, c_rate)
+    data.node_state[state, node, _VELOCITY] = velocity
+    data.node_state[state, node, _ACCELERATION] = acceleration
     data.node_state[state, node, _SAMPLE1] = xi1
     data.node_state[state, node, _SAMPLE2] = xi2
     data.node_state[state, node, _SAMPLE_DOT1] = xi_dot1
@@ -503,16 +489,6 @@ def inertial_direction_terms_at(
         data.node_directions[row, node, _SAMPLE2_DIRECTION] = dxi2
 
 
-@wp.func
-def _root_state(data: SpatialInertialForceAndJVPData, state: int, rotation: wp.mat33d):
-    """Combine world acceleration and gravity before adding the rotating-frame bias."""
-    velocity, bias = _root_motion(rotation, data.v, state)
-    acceleration = _rotate_spatial_vector(
-        rotation, _load_spatial_vector(data.a, state)
-    ) - _root_gravity(rotation, data.gravity)
-    return velocity, acceleration, bias
-
-
 def _make_chain_sweep(*, write_state: bool, directional: bool) -> wp.Function:
     """Specialize the spatial sweep for values, directions or both.
 
@@ -557,28 +533,12 @@ def _make_chain_sweep(*, write_state: bool, directional: bool) -> wp.Function:
         angle = Vec6d()
         if data.floating:
             rotation = _root_rotation(data.q, state)
-            velocity, rotated, bias = _root_state(data, state, rotation)
+            velocity, rotated, bias = root_state(data, state, rotation)
             acceleration = rotated + bias
             if wp.static(directional):
-                angle = _root_rotation_direction(data.q, data.dq, state, row)
-                velocity_direction = _rotate_spatial_vector(
-                    rotation, _load_spatial_vector(data.dv, row)
-                ) - _ad_action(angle, velocity)
-                acceleration_direction = _rotate_spatial_vector(
-                    rotation, _load_spatial_vector(data.da, row)
-                ) - _ad_action(angle, rotated)
-                # Differentiate -omega x u in the moving base frame.
-                omega = wp.vec3d(velocity[0], velocity[1], velocity[2])
-                linear = wp.vec3d(velocity[3], velocity[4], velocity[5])
-                dw = wp.vec3d(
-                    velocity_direction[0], velocity_direction[1], velocity_direction[2]
+                angle, velocity_direction, acceleration_direction = (
+                    root_state_direction(data, state, row, rotation, velocity, rotated)
                 )
-                du = wp.vec3d(
-                    velocity_direction[3], velocity_direction[4], velocity_direction[5]
-                )
-                dbias = wp.cross(linear, dw) - wp.cross(omega, du)
-                for k in range(3):
-                    acceleration_direction[k + 3] += dbias[k]
         else:
             for index in range(6):
                 acceleration[index] = -data.gravity[index]
@@ -697,18 +657,11 @@ def homogeneous_inertial_projection_kernel(data: SpatialInertialForceAndJVPData)
     state = row // directions
     omega = data.node_state[state, node, _OMEGA]
     domega = data.node_directions[row, node, _OMEGA_DIRECTION]
-    wrench = _swap_halves(data.node_motion[state, node, _WRENCH])
-    dwrench = _swap_halves(data.node_force_directions[row, node])
-    angle_sq = _angular_dot(omega, omega)
-    c = spatial_left_jacobian_coefficients(angle_sq)
-    dc = (
-        wp.float64(2.0)
-        * _angular_dot(omega, domega)
-        * spatial_left_jacobian_derivatives(angle_sq)
-    )
-    value = _swap_halves(_left_action(-omega, wrench, c))
-    tangent = _swap_halves(
-        _left_total_derivative_action(-omega, -domega, wrench, dwrench, c, dc)
+    value, tangent = project_wrench_and_direction(
+        omega,
+        domega,
+        data.node_motion[state, node, _WRENCH],
+        data.node_force_directions[row, node],
     )
     stride = data.num_cells[0] + 1
     segment = node // stride
@@ -856,7 +809,7 @@ def prepare_inertial_force_and_jvp(
     """Bind spatial rod operands and allocate the inertial JVP workspace.
 
     Args:
-        operands: Spatial PCS or GVS rod operands with a fixed strain basis.
+        operands: Spatial rod cells with a fixed strain basis.
         batch_size: Number of states.
         device: Target Warp device.
         directions: Directions per state.

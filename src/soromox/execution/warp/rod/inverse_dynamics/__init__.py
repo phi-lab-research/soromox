@@ -2,13 +2,19 @@
 
 from collections.abc import Callable
 
-from ..operands import FloatingSpatialRodOperands, PlanarRodOperands, SpatialRodOperands
-from . import planar, spatial
+from ..operands import (
+    FloatingSpatialRodOperands,
+    PlanarRodOperands,
+    SpatialPointOperands,
+    SpatialRodOperands,
+)
+from .gvs import spatial as spatial_cells
 from .jvp import (
     AnalyticalInverseDynamicsJVP,
     JetInverseDynamicsJVP,
     prepare_inverse_dynamics_jvp,
 )
+from .pcs import planar, spatial
 
 __all__ = [
     "AnalyticalInverseDynamicsJVP",
@@ -19,13 +25,16 @@ __all__ = [
 
 
 def prepare_inertial_force_and_jvp(
-    operands: PlanarRodOperands | SpatialRodOperands | FloatingSpatialRodOperands,
+    operands: PlanarRodOperands
+    | SpatialPointOperands
+    | SpatialRodOperands
+    | FloatingSpatialRodOperands,
     batch_size: int,
     device,
     *,
     directions: int = 1,
 ) -> Callable[..., None]:
-    """Select the SE(2) or SE(3) recurrence once when preparing a launch.
+    """Select the point or cell recurrence and geometry once when preparing a launch.
 
     Args:
         operands: Planar or spatial rod data supplied by the model adapter.
@@ -40,8 +49,12 @@ def prepare_inertial_force_and_jvp(
         return planar.prepare_inertial_force_and_jvp(
             operands, batch_size, device, directions=directions
         )
-    if isinstance(operands, (SpatialRodOperands, FloatingSpatialRodOperands)):
+    if isinstance(operands, SpatialPointOperands):
         return spatial.prepare_inertial_force_and_jvp(
+            operands, batch_size, device, directions=directions
+        )
+    if isinstance(operands, (SpatialRodOperands, FloatingSpatialRodOperands)):
+        return spatial_cells.prepare_inertial_force_and_jvp(
             operands, batch_size, device, directions=directions
         )
     raise TypeError("Expected planar or spatial rod operands")

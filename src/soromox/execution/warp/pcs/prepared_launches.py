@@ -5,6 +5,7 @@ import warp as wp
 from ..common.buffers import array, chain_workspace, workspace
 from ..common.floating_kinematics import prepare_floating_kinematics
 from ..rod.inverse_dynamics import prepare_inertial_force_and_jvp
+from ..rod.operands import SpatialPointOperands
 from . import (
     launch_planar_floating_persistent_chain,
     launch_planar_forward_kinematics,
@@ -28,7 +29,6 @@ from .operands import (
     PCSKinematicsShapes,
     PCSPipelineShapes,
     dynamics_operands,
-    recorded_dynamics_operands,
 )
 from .planar import planar_rod_operands
 from .serial_chain import planar_serial_chain, spatial_serial_chain
@@ -53,13 +53,38 @@ def _constants(op, device):
     return strain, eps
 
 
-def dynamics(model, batch_size, device):
+def _point_arrays(op, floating, device):
+    """Bind the quadrature grid and physical arrays for the point kernels."""
+    masses = op.weighted_inertias
+    return (
+        array(op.local_points, device),
+        array(masses.reshape(-1, masses.shape[-1]), device),
+        array(op.gravity_world if floating else op.gravity_base, device),
+    )
+
+
+def spatial_point_operands(model, device):
+    """Use the same strain mapping, physical points and inertias as dynamics."""
+    op = dynamics_operands(model, device)
+    strain, _ = _constants(op, device)
+    return SpatialPointOperands(
+        model.num_velocities,
+        model.floating_base,
+        *strain,
+        *_point_arrays(op, model.floating_base, device),
+    )
+
+
+def dynamics(
+    model, batch_size, device, *, point_operands: SpatialPointOperands | None = None
+):
     """Prepare the fused serial or cooperative PCS dynamics sweep.
 
     Args:
         model: Planar or spatial PCS model.
         batch_size: Number of configurations.
         device: Target Warp device.
+        point_operands: Spatial constants shared with the analytical JVP.
 
     Returns:
         Callable writing inertia, bias and gravity into supplied arrays.
@@ -69,14 +94,23 @@ def dynamics(model, batch_size, device):
     shapes = (
         PCSFloatingPipelineShapes if floating else PCSPipelineShapes
     ).from_operands(op, batch_size=batch_size)
-    strain, eps = _constants(op, device)
-    points = array(op.local_points, device)
+    if point_operands is None:
+        strain, eps = _constants(op, device)
+        points, masses, gravity = _point_arrays(op, floating, device)
+    else:
+        strain = (
+            point_operands.indices,
+            point_operands.scales,
+            point_operands.reference,
+        )
+        eps = ()
+        points, masses, gravity = (
+            point_operands.points,
+            point_operands.masses,
+            point_operands.gravity,
+        )
     ends = array(op.active_dof_ends, device)
-    masses = op.weighted_inertias
-    physical = (
-        array(masses.reshape(-1, masses.shape[-1]), device),
-        array(op.gravity_world if floating else op.gravity_base, device),
-    )
+    physical = (masses, gravity)
     nq, nv = (3, 3) if op.is_planar else (7, 6)
     if device.is_cpu:
         kernel = planar_serial_chain if op.is_planar else spatial_serial_chain
@@ -169,8 +203,7 @@ def dynamics(model, batch_size, device):
 def inertial_force_and_jvp(model, batch_size, device, directions=1):
     """Prepare the analytical inertial force JVP of a fixed or floating PCS.
 
-    Planar rods use the native SE(2) recurrence on the constants of the planar
-    Jet path. Spatial rods use the SE(3) recurrence shared with GVS.
+    Both geometries reach each point directly from its segment entrance.
 
     Args:
         model: Planar or spatial PCS model.
@@ -186,7 +219,7 @@ def inertial_force_and_jvp(model, batch_size, device, directions=1):
     operands = (
         planar_rod_operands(model, device)
         if model.is_planar
-        else recorded_dynamics_operands(model, device)
+        else spatial_point_operands(model, device)
     )
     return prepare_inertial_force_and_jvp(
         operands, batch_size, device, directions=directions

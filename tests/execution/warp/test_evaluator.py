@@ -1,5 +1,7 @@
 """Contracts shared by prepared native PCS and GVS operations."""
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -34,7 +36,7 @@ from soromox.execution.warp.rod.inverse_dynamics import (
     JetInverseDynamicsJVP,
     prepare_inertial_force_and_jvp,
 )
-from soromox.execution.warp.rod.operands import PlanarRodOperands
+from soromox.execution.warp.rod.operands import PlanarRodOperands, SpatialPointOperands
 from soromox.systems import GVS, PCSStructure, PlanarPCSStructure
 
 from ._equivalence import inertial_directions, inertial_force_jvp
@@ -569,8 +571,9 @@ def test_prepared_jvp_bindings(request, factory, native_warp_device, monkeypatch
         )
 
 
-def test_planar_inertial_force_and_jvp_from_operands(native_warp_device):
-    """Run the SE(2) recurrence directly from arrays without a model or recorder."""
+@pytest.mark.parametrize("planar", [True, False], ids=["se2", "se3"])
+def test_inertial_force_and_jvp_from_operands(native_warp_device, planar):
+    """Run both PCS recurrences directly from arrays without a model or recorder."""
     device = native_warp_device
 
     def array(values, dtype=wp.float64):
@@ -578,17 +581,33 @@ def test_planar_inertial_force_and_jvp_from_operands(native_warp_device):
 
     # A 2 kg mass halfway along a unit rod with a single extension coordinate.
     # The effective inertia is 2 * 0.5**2, independent of the extension.
-    operands = PlanarRodOperands(
-        num_velocities=1,
-        floating=False,
-        indices=array([[-1, 0, -1]], wp.int32),
-        scales=array([[0.0, 1.0, 0.0]]),
-        reference=array([[0.0, 1.0, 0.0]], wp.vec3d),
-        points=array([[0.5, 1.0]]),
-        masses=array(np.diag([0.0, 2.0, 2.0])[None, None], wp.mat33d),
-        gravity=array([[0.0, 0.0, 0.0]], wp.vec3d),
-        eps=array([1e-6, 1e-6]),
-    )
+    if planar:
+        operands = PlanarRodOperands(
+            num_velocities=1,
+            floating=False,
+            indices=array([[-1, 0, -1]], wp.int32),
+            scales=array([[0.0, 1.0, 0.0]]),
+            reference=array([[0.0, 1.0, 0.0]], wp.vec3d),
+            points=array([[0.5, 1.0]]),
+            masses=array(np.diag([0.0, 2.0, 2.0])[None, None], wp.mat33d),
+            gravity=array([[0.0, 0.0, 0.0]], wp.vec3d),
+            eps=array([1e-6, 1e-6]),
+        )
+    else:
+        operands = SpatialPointOperands(
+            num_velocities=1,
+            floating=False,
+            indices=array([[-1, -1, -1, 0, -1, -1]], wp.int32),
+            scales=array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]]),
+            reference=array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]]),
+            points=array([[0.5, 1.0]]),
+            masses=array([[0.0, 0.0, 0.0, 2.0, 2.0, 2.0]]),
+            gravity=array(np.zeros(6)),
+        )
+        # Missing masses or a second tip would break the point to row mapping.
+        invalid = replace(operands, masses=array(np.zeros((3, 6))))
+        with pytest.raises(ValueError, match="inertia per point"):
+            prepare_inertial_force_and_jvp(invalid, 1, device)
     launch = prepare_inertial_force_and_jvp(operands, 1, device, directions=2)
     q, v, a = array([[0.1]]), array([[0.0]]), array([[3.0]])
     dq, dv, da = array([[1.0], [0.0]]), array([[0.0], [0.0]]), array([[0.0], [2.0]])

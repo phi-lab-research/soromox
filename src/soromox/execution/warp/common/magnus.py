@@ -6,6 +6,7 @@ from typing import Any
 
 import warp as wp
 
+from soromox.execution.warp.common.se2 import planar_bracket_linear
 from soromox.execution.warp.common.se3 import Vec6d, _ad_action
 
 
@@ -41,14 +42,35 @@ def magnus_weights(distance: Any):
 
 
 @wp.func
+def _bracket(left: wp.vec3d, right: wp.vec3d):
+    """SE(2) twists have a zero angular commutator."""
+    x, y = planar_bracket_linear(left, right)
+    return wp.vec3d(wp.float64(0.0), x, y)
+
+
+@wp.func
+def _bracket(left: Vec6d, right: Vec6d):  # noqa: F811 - Warp overload
+    """SE(3) twists use the spatial Lie bracket."""
+    return _ad_action(left, right)
+
+
+@wp.func
+def magnus_increment(
+    xi1: Any, xi2: Any, alpha: wp.float64, commutator_coefficient: wp.float64
+):
+    """Integrate two SE(2) or SE(3) strain samples using the same Magnus rule."""
+    return alpha * (xi1 + xi2) + commutator_coefficient * _bracket(xi1, xi2)
+
+
+@wp.func
 def magnus_jacobian_action(
-    xi1: Vec6d,
-    xi2: Vec6d,
-    direction1: Vec6d,
-    direction2: Vec6d,
+    xi1: Any,
+    xi2: Any,
+    direction1: Any,
+    direction2: Any,
     alpha: wp.float64,
     commutator_coefficient: wp.float64,
-) -> Vec6d:
+):
     """Apply the Jacobian of the Magnus map to strain directions at both nodes.
 
     The directions may come from a velocity, a perturbation or a basis column.
@@ -65,18 +87,18 @@ def magnus_jacobian_action(
         Cell-twist direction.
     """
     return alpha * (direction1 + direction2) + commutator_coefficient * (
-        _ad_action(direction1, xi2) + _ad_action(xi1, direction2)
+        _bracket(direction1, xi2) + _bracket(xi1, direction2)
     )
 
 
 @wp.func
 def magnus_hessian_action(
-    rate1: Vec6d,
-    rate2: Vec6d,
-    direction1: Vec6d,
-    direction2: Vec6d,
+    rate1: Any,
+    rate2: Any,
+    direction1: Any,
+    direction2: Any,
     commutator_coefficient: wp.float64,
-) -> Vec6d:
+):
     """Apply the mixed second derivative of the Magnus map in its two strain samples.
 
     Pairs with ``magnus_jacobian_action``. Only the commutator term contributes,
@@ -100,5 +122,5 @@ def magnus_hessian_action(
         Second-order cell-twist direction.
     """
     return commutator_coefficient * (
-        _ad_action(rate1, direction2) - _ad_action(rate2, direction1)
+        _bracket(rate1, direction2) - _bracket(rate2, direction1)
     )

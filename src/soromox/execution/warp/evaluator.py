@@ -432,8 +432,22 @@ class DynamicsEvaluator:
         self._v = (n, model.num_velocities)
         self._matrix = (*self._v, model.num_velocities)
         self._planar_base = model.is_planar and model.floating_base
-        if not packed:
-            self._launch = owner._launches.dynamics(model, n, owner.device)
+        if not packed and not owner._is_gvs and not model.is_planar:
+            # Share only immutable geometry. Each derivative plan owns its
+            # workspace so calls can be captured on independent streams.
+            points = pcs_launches.spatial_point_operands(model, owner.device)
+            self._launch = pcs_launches.dynamics(
+                model, n, owner.device, point_operands=points
+            )
+            self._prepare_inertial_force_and_jvp = partial(
+                inverse_dynamics.prepare_inertial_force_and_jvp, points, n, owner.device
+            )
+        else:
+            if not packed:
+                self._launch = owner._launches.dynamics(model, n, owner.device)
+            self._prepare_inertial_force_and_jvp = partial(
+                owner._launches.inertial_force_and_jvp, model, n, owner.device
+            )
 
     @cached_property
     def _input_views(self):
