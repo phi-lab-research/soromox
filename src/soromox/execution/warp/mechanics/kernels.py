@@ -11,13 +11,13 @@ from ..math.spatial import Vec6d
 from .assembly import (
     RodSection,
     Terms,
-    accumulate_point,
+    accumulate_point_inertia,
     joint_terms,
     rod_section,
     site_inertia,
 )
 from .dynamics import eval_forward_dynamics, eval_inverse_dynamics
-from .kinematics import frame_jacobian, frame_motion
+from .kinematics import eval_frame_motion, frame_jacobian
 
 wp.set_module_options({"enable_backward": False})
 _FORWARD_KINEMATICS = wp.constant(OPERATIONS.index("forward_kinematics") + 1)
@@ -34,13 +34,13 @@ _SINGULAR = wp.constant(int(StatusCode.SINGULAR))
 
 
 @wp.kernel
-def pack(
+def pack_operands_kernel(
     source: wp.array[Any],
     width: int,
     start: int,
-    shared: bool,
-    rows: wp.array[int],
-    use_global: bool,
+    is_shared: bool,
+    world_ids: wp.array[int],
+    use_global_ids: bool,
     target: wp.array2d[wp.float64],
 ) -> None:
     """Copy a physical field into the workspace, broadcasting singleton rows.
@@ -49,211 +49,249 @@ def pack(
         source: Contiguous flattened input.
         width: Scalars per source row.
         start: First destination column.
-        shared: Use source row zero for every world.
-        rows: Global world IDs of this group.
-        use_global: Gather the source by global ID instead of local row.
+        is_shared: Use source row zero for every world.
+        world_ids: Global world IDs of this group.
+        use_global_ids: Gather the source by global ID instead of local row.
         target: Packed double precision inputs for this group.
 
     Returns:
         None. Write the selected field into the target row.
     """
-    i, j = wp.tid()
-    r = i
-    if use_global:
-        r = rows[i]
-    if shared:
-        r = 0
-    target[i, start + j] = wp.float64(source[r * width + j])
+    local_world_id, j = wp.tid()
+    source_row = local_world_id
+    if use_global_ids:
+        source_row = world_ids[local_world_id]
+    if is_shared:
+        source_row = 0
+    target[local_world_id, start + j] = wp.float64(source[source_row * width + j])
 
 
 @wp.kernel
-def evaluate(
-    p: wp.array2d[wp.float64],
+def evaluate_mechanics_kernel(
+    packed_params: wp.array2d[wp.float64],
     offset: int,
-    n: int,
-    active: wp.array[int],
-    tip: wp.vec3d,
-    stations: wp.array3d[wp.float64],
-    coupled: wp.array2d[wp.float64],
-    op: int,
+    num_dofs: int,
+    strain_indices: wp.array[int],
+    elbow_position: wp.vec3d,
+    sites: wp.array3d[wp.float64],
+    joint_coupling: wp.array2d[wp.float64],
+    operation_id: int,
     result: wp.array2d[wp.float64],
-    codes: wp.array[int],
+    status_codes: wp.array[int],
 ) -> None:
     """Assemble one independent system per thread using resolved physical sites.
 
     Args:
-        p: Packed rows from mechanics.fields, followed by q, v and load or acceleration.
+        packed_params: Packed rows from mechanics.fields, followed by q, v and load or acceleration.
         offset: Index of the first configuration column.
-        n: Active velocity dimension, at most six.
-        active: Strain component indices, empty for the rigid arm.
-        tip: Elbow position in the upper link frame.
-        stations: Frame depth, coordinate, fraction flag, translation, rotation,
+        num_dofs: Active velocity dimension, at most six.
+        strain_indices: Strain component indices, empty for the rigid arm.
+        elbow_position: Elbow position in the upper link frame.
+        sites: Frame depth, coordinate, fraction flag, translation, rotation,
             body data offset and quadrature weight for every sample.
-        coupled: Joint preload, stiffness and damping matrices in row order.
-        op: Mechanical operation ID shared by both backends.
+        joint_coupling: Joint preload, stiffness and damping matrices in row order.
+        operation_id: Mechanical operation ID shared by both backends.
         result: Flattened output for each world in this group.
-        codes: Group failure codes for the current operation.
+        status_codes: Group failure codes for the current operation.
 
     Returns:
-        None. Thread i writes row i of result and codes. The combined row
+        None. Each thread writes one result row and status code. The combined row
         contains the flattened inertia matrix, then Cv, G and P in order.
 
     """
-    i = wp.tid()
+    local_world_id = wp.tid()
     zero = wp.float64(0.0)
     one = wp.float64(1.0)
-    rod = active.shape[0] > 0
-    dynamics = op != _FORWARD_KINEMATICS and op != _JACOBIAN
-    return_terms = op == _DYNAMICS_TERMS
-    inverse = op == _INVERSE_DYNAMICS
-    combined = return_terms or inverse or op == _FORWARD_DYNAMICS
-    need_inertia = combined or op == _INERTIA_MATRIX
-    need_coriolis = combined or op == _CORIOLIS_FORCE
-    need_gravity = combined or op == _GRAVITY_FORCE
-    need_passive = combined or op == _PASSIVE_FORCE
+    is_rod = strain_indices.shape[0] > 0
+    is_dynamics = operation_id != _FORWARD_KINEMATICS and operation_id != _JACOBIAN
+    return_all_terms = operation_id == _DYNAMICS_TERMS
+    is_inverse = operation_id == _INVERSE_DYNAMICS
+    compute_all_terms = (
+        return_all_terms or is_inverse or operation_id == _FORWARD_DYNAMICS
+    )
+    compute_inertia = compute_all_terms or operation_id == _INERTIA_MATRIX
+    compute_coriolis = compute_all_terms or operation_id == _CORIOLIS_FORCE
+    compute_gravity = compute_all_terms or operation_id == _GRAVITY_FORCE
+    compute_passive = compute_all_terms or operation_id == _PASSIVE_FORCE
     failed = int(0)
     q = Vec6d()
     v = Vec6d()
-    operand = Vec6d()
+    generalized_input = Vec6d()
     xi = Vec6d()
-    speed = Vec6d()
+    xi_dot = Vec6d()
     terms = Terms()
     section = RodSection()
-    g = wp.vec3d(p[i, 0], p[i, 1], p[i, 2])
-    for j in range(n):
-        q[j] = p[i, offset + j]
-        v[j] = p[i, offset + n + j]
-        operand[j] = p[i, offset + 2 * n + j]
+    gravity = wp.vec3d(
+        packed_params[local_world_id, 0],
+        packed_params[local_world_id, 1],
+        packed_params[local_world_id, 2],
+    )
+    for j in range(num_dofs):
+        q[j] = packed_params[local_world_id, offset + j]
+        v[j] = packed_params[local_world_id, offset + num_dofs + j]
+        generalized_input[j] = packed_params[local_world_id, offset + 2 * num_dofs + j]
         if not wp.isfinite(q[j]):
             failed = _INVALID_INPUT
-    if dynamics:
-        for j in range(p.shape[1]):
-            if not wp.isfinite(p[i, j]):
+    if is_dynamics:
+        for j in range(packed_params.shape[1]):
+            if not wp.isfinite(packed_params[local_world_id, j]):
                 failed = _INVALID_INPUT
-    if rod:
-        L = p[i, layout.LENGTH]
+    if is_rod:
+        L = packed_params[local_world_id, layout.LENGTH]
         if zero >= L:
             failed = _INVALID_INPUT
         for k in range(6):
-            xi[k] = p[i, layout.REFERENCE_STRAIN + k]
-        delta = Vec6d()
-        for j in range(n):
-            k = active[j]
+            xi[k] = packed_params[local_world_id, layout.REFERENCE_STRAIN + k]
+        delta_xi = Vec6d()
+        for j in range(num_dofs):
+            k = strain_indices[j]
             xi[k] += q[j]
-            speed[k] = v[j]
-            delta[k] = q[j]
-        if dynamics:
-            section = rod_section(p, i, active, delta, need_passive)
+            xi_dot[k] = v[j]
+            delta_xi[k] = q[j]
+        if is_dynamics:
+            section = rod_section(
+                packed_params, local_world_id, strain_indices, delta_xi, compute_passive
+            )
             terms.passive_force = section.passive
             if section.code != 0:
                 failed = section.code
-    elif dynamics:
-        terms, code = joint_terms(p, i, q, v, coupled, need_passive)
+    elif is_dynamics:
+        terms, code = joint_terms(
+            packed_params, local_world_id, q, v, joint_coupling, compute_passive
+        )
         if code != 0:
             failed = code
-    for st in range(stations.shape[1]):
-        s = stations[i, st, 1]
-        if rod and stations[i, st, 2] > zero:
-            s *= p[i, layout.LENGTH]
-        if rod and (s < zero or s > p[i, layout.LENGTH]):
+    for site_index in range(sites.shape[1]):
+        s = sites[local_world_id, site_index, 1]
+        if is_rod and sites[local_world_id, site_index, 2] > zero:
+            s *= packed_params[local_world_id, layout.LENGTH]
+        if is_rod and (s < zero or s > packed_params[local_world_id, layout.LENGTH]):
             failed = _INVALID_INPUT
-        if op == _PASSIVE_FORCE:
+        if operation_id == _PASSIVE_FORCE:
             continue
-        m = frame_motion(p, i, q, v, xi, speed, active, tip, stations, st, s)
-        rot = m.R
-        pos = m.origin
+        m = eval_frame_motion(
+            packed_params,
+            local_world_id,
+            q,
+            v,
+            xi,
+            xi_dot,
+            strain_indices,
+            elbow_position,
+            sites,
+            site_index,
+            s,
+        )
+        rotation = m.rotation
+        position = m.origin
         mass = wp.float64(0.0)
-        tensor = wp.mat33d()
-        if dynamics:
-            mass, tensor, pos = site_inertia(
-                p, i, int(stations[i, st, 15]), stations[i, st, 16], section, rot, pos
+        inertia_com = wp.mat33d()
+        if is_dynamics:
+            mass, inertia_com, position = site_inertia(
+                packed_params,
+                local_world_id,
+                int(sites[local_world_id, site_index, 15]),
+                sites[local_world_id, site_index, 16],
+                section,
+                rotation,
+                position,
             )
             if mass < zero:
                 failed = _INVALID_INPUT
-        if op == _FORWARD_KINEMATICS:
+        if operation_id == _FORWARD_KINEMATICS:
             for a in range(4):
                 for b in range(4):
                     val = wp.float64(0.0)
                     if a < 3 and b < 3:
-                        val = rot[a, b]
+                        val = rotation[a, b]
                     elif a < 3:
-                        val = pos[a]
+                        val = position[a]
                     elif b == 3:
                         val = one
-                    result[i, 16 * st + 4 * a + b] = val
+                    result[local_world_id, 16 * site_index + 4 * a + b] = val
         else:
-            J = frame_jacobian(m.columns, pos, n)
-            if op == _JACOBIAN:
-                for j in range(n):
+            J = frame_jacobian(m.columns, position, num_dofs)
+            if operation_id == _JACOBIAN:
+                for j in range(num_dofs):
                     for k in range(6):
-                        result[i, (6 * st + k) * n + j] = J[k, j]
+                        result[local_world_id, (6 * site_index + k) * num_dofs + j] = J[
+                            k, j
+                        ]
             else:
-                terms = accumulate_point(
+                terms = accumulate_point_inertia(
                     terms,
-                    n,
+                    num_dofs,
                     J,
-                    m.rate,
-                    pos,
-                    rot,
+                    m.convective_acceleration,
+                    position,
+                    rotation,
                     mass,
-                    tensor,
+                    inertia_com,
                     v,
-                    g,
-                    need_inertia,
-                    need_coriolis,
-                    need_gravity,
+                    gravity,
+                    compute_inertia,
+                    compute_coriolis,
+                    compute_gravity,
                 )
-    if op == _INERTIA_MATRIX or return_terms:
-        for a in range(n):
-            for b in range(n):
-                result[i, n * a + b] = terms.inertia_matrix[a, b]
-            if return_terms:
-                result[i, n * n + a] = terms.coriolis_force[a]
-                result[i, n * n + n + a] = terms.gravity_force[a]
-                result[i, n * n + 2 * n + a] = terms.passive_force[a]
-    elif dynamics:
+    if operation_id == _INERTIA_MATRIX or return_all_terms:
+        for a in range(num_dofs):
+            for b in range(num_dofs):
+                result[local_world_id, num_dofs * a + b] = terms.inertia_matrix[a, b]
+            if return_all_terms:
+                result[local_world_id, num_dofs * num_dofs + a] = terms.coriolis_force[
+                    a
+                ]
+                result[local_world_id, num_dofs * num_dofs + num_dofs + a] = (
+                    terms.gravity_force[a]
+                )
+                result[local_world_id, num_dofs * num_dofs + 2 * num_dofs + a] = (
+                    terms.passive_force[a]
+                )
+    elif is_dynamics:
         load = terms.coriolis_force
-        if op == _GRAVITY_FORCE:
+        if operation_id == _GRAVITY_FORCE:
             load = terms.gravity_force
-        elif op == _PASSIVE_FORCE:
+        elif operation_id == _PASSIVE_FORCE:
             load = terms.passive_force
-        elif inverse:
-            load = eval_inverse_dynamics(terms, operand)
-        elif op == _FORWARD_DYNAMICS:
-            load = eval_forward_dynamics(terms, operand, n)
+        elif is_inverse:
+            load = eval_inverse_dynamics(terms, generalized_input)
+        elif operation_id == _FORWARD_DYNAMICS:
+            load = eval_forward_dynamics(terms, generalized_input, num_dofs)
             if failed == 0 and not wp.isfinite(load[0]):
                 failed = _SINGULAR
-        for j in range(n):
-            result[i, j] = load[j]
+        for j in range(num_dofs):
+            result[local_world_id, j] = load[j]
     for j in range(result.shape[1]):
-        if failed == 0 and not wp.isfinite(result[i, j]):
+        if failed == 0 and not wp.isfinite(result[local_world_id, j]):
             failed = _INVALID_INPUT
-    codes[i] = failed
+    status_codes[local_world_id] = failed
     if failed != 0:
         for j in range(result.shape[1]):
-            result[i, j] = wp.float64(wp.nan)
+            result[local_world_id, j] = wp.float64(wp.nan)
 
 
 @wp.kernel
-def scatter_codes(
-    rows: wp.array[int], codes: wp.array[int], output: wp.array[int]
+def scatter_status_codes_kernel(
+    world_ids: wp.array[int], status_codes: wp.array[int], output: wp.array[int]
 ) -> None:
     """Restore caller world order after a model batch.
 
     Args:
-        rows: Global IDs in group order.
-        codes: One diagnostic code per group row.
+        world_ids: Global IDs in group order.
+        status_codes: One diagnostic code per group row.
         output: Destination in caller world order.
 
     Returns:
         None. Write codes to their global world indices.
     """
-    i = wp.tid()
-    output[rows[i]] = codes[i]
+    local_world_id = wp.tid()
+    output[world_ids[local_world_id]] = status_codes[local_world_id]
 
 
 @wp.kernel
-def narrow(source: wp.array2d[wp.float64], target: wp.array2d[wp.float32]) -> None:
+def cast_output_kernel(
+    source: wp.array2d[wp.float64], target: wp.array2d[wp.float32]
+) -> None:
     """Write a result in the requested single precision storage.
 
     Args:
@@ -263,5 +301,5 @@ def narrow(source: wp.array2d[wp.float64], target: wp.array2d[wp.float32]) -> No
     Returns:
         None. Store each value in the target precision.
     """
-    i, j = wp.tid()
-    target[i, j] = wp.float32(source[i, j])
+    local_world_id, j = wp.tid()
+    target[local_world_id, j] = wp.float32(source[local_world_id, j])

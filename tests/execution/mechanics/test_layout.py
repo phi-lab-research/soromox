@@ -25,6 +25,18 @@ def test_physical_columns() -> None:
             width += np.size(params._leaves[key])
         if model is rod:
             assert offsets[rod.spec.root, "length"] == layout.LENGTH
+            assert (
+                offsets[rod.spec.root, "cross_section_height"]
+                == layout.CROSS_SECTION_HEIGHT
+            )
+            assert (
+                offsets[rod.spec.root, "cross_section_width"]
+                == layout.CROSS_SECTION_WIDTH
+            )
+            assert (
+                offsets[rod.spec.root, "cross_section_angle"]
+                == layout.CROSS_SECTION_ANGLE
+            )
             assert offsets[rod.spec.root, "reference_strain"] == layout.REFERENCE_STRAIN
             start = layout.ROD_END
         else:

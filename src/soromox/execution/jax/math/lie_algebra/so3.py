@@ -56,7 +56,7 @@ def vee(matrix: Array) -> Array:
     )
 
 
-def skew(vec: Array) -> Array:
+def skew(vector: Array) -> Array:
     """Return the ``so(3)`` skew-symmetric cross-product matrix.
 
     For a vector ``a = [x, y, z]``, the returned matrix ``a_hat`` satisfies
@@ -65,18 +65,18 @@ def skew(vec: Array) -> Array:
     spatial ``SE(3)`` operators.
 
     Args:
-        vec: Vector with shape ``(3,)`` or ``(3, 1)`` in Cartesian
+        vector: Vector with shape ``(3,)`` or ``(3, 1)`` in Cartesian
             ``[x, y, z]`` order.
 
     Returns:
         Array with shape ``(3, 3)`` containing the skew-symmetric
         cross-product matrix.
     """
-    vec = jnp.asarray(vec).reshape(-1)
-    x, y, z = vec
+    vector = jnp.asarray(vector).reshape(-1)
+    x, y, z = vector
     return jnp.array(
         [[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]],
-        dtype=vec.dtype,
+        dtype=vector.dtype,
     )
 
 

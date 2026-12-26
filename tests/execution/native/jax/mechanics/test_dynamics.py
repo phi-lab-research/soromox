@@ -3,8 +3,9 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
-from soromox.execution import Status
+from soromox.execution import Status, UnsupportedQueryError
 from tests.cases.mechanisms import Arm, compliant_arm
 from tests.cases.references import arm_at_rest
 
@@ -30,7 +31,7 @@ def test_compiled_arm() -> None:
             """
             p = params.at[spec.links[-1]].set(mass=m)
             a, status = run.forward_dynamics(
-                p, x, tau=jnp.array([[1.0, 0.0]]), errors="return"
+                p, x, external_force=jnp.array([[1.0, 0.0]]), errors="return"
             )
             return a.sum(), status
 
@@ -72,3 +73,18 @@ def test_compiled_terms_and_inverse_dynamics() -> None:
     assert len(jax.tree_util.tree_leaves(terms)) == 4
     np.testing.assert_allclose(terms.gravity_force[:, 1], -0.8 * 9.81 * 0.2, rtol=1e-6)
     np.testing.assert_allclose(grad, [-2 * 9.81 * 0.2], rtol=1e-6)
+
+
+def test_reject_warp_storage() -> None:
+    """Reject each caller buffer explicitly on direct and cached JAX calls.
+
+    Returns:
+        None. Check that JAX reports unsupported storage before evaluation.
+    """
+    runtime = compliant_arm().build().prepare(backend="jax", device="cpu")
+    params = runtime.parameters()
+    state = runtime.state(params)
+    for operation in (runtime.inertia_matrix, runtime.query("inertia_matrix")):
+        for name in ("workspace", "out", "status"):
+            with pytest.raises(UnsupportedQueryError, match=name):
+                operation(params, state, **{name: object()})

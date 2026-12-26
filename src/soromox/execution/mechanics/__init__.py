@@ -5,7 +5,7 @@ from .queries import (
     KINEMATICS,
     OPERATIONS,
     TERM_NAMES,
-    inputs,
+    bind,
     output_shape,
     unsupported,
 )
@@ -17,12 +17,12 @@ __all__ = [
     "KINEMATICS",
     "OPERATIONS",
     "TERM_NAMES",
+    "bind",
     "bodies",
     "components",
     "coupling",
     "fields",
     "site",
-    "inputs",
     "output_shape",
     "unsupported",
 ]

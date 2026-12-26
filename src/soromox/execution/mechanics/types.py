@@ -39,13 +39,13 @@ class Site:
     """A rigid offset from a body, joint anchor or rod section.
 
     Args:
-        depth: Active joint count or one for a moving rod section.
+        joint_depth: Active joint count or one for a moving rod section.
         fraction: Scale the coordinate by current rod length.
         coordinate: Scalar, vector or sample grid.
         transform: Offset from the moving frame.
     """
 
-    depth: int
+    joint_depth: int
     """Number of moving ancestors, including this body."""
     fraction: bool
     """Whether the coordinate scales with the reference length."""

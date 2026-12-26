@@ -1,8 +1,5 @@
 """Instantaneous kinematics and mechanics for the first fixed base models."""
 
-from collections.abc import Callable
-from typing import Any
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -10,8 +7,9 @@ from jax import Array
 
 from .... import model as sm
 from ... import mechanics as mech
-from ...arrays import Control, Parameters, State
+from ...arrays import Parameters, State
 from ...mechanics import layout
+from ...queries import Query, UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ...status import Status, StatusCode
 from ..operands import map_worlds
@@ -28,7 +26,7 @@ def _one(
     model: sm.Model,
     name: str,
     target: mech.Site | None,
-    p: Array,
+    packed_params: Array,
     q: Array,
     v: Array,
     data: Array,
@@ -39,7 +37,7 @@ def _one(
         model: Built model shared across the batch.
         name: Validated mechanical query.
         target: Moving reference for frame queries, otherwise None.
-        p: Physical fields followed by body coordinates in model order.
+        packed_params: Physical fields followed by body coordinates in model order.
         q: Generalized configuration of shape ``(nq,)``.
         v: Velocity of shape ``(nv,)``.
         data: Scalar or vector of frame coordinates, or load or acceleration of shape ``(nv,)``.
@@ -53,15 +51,16 @@ def _one(
     if target is not None:
         valid = jnp.isfinite(q).all() & jnp.isfinite(data).all()
         if mech.components(model):
-            valid &= (p[layout.LENGTH] > 0) & jnp.all(
-                (data >= 0) & (data <= (1.0 if target.fraction else p[layout.LENGTH]))
+            valid &= (packed_params[layout.LENGTH] > 0) & jnp.all(
+                (data >= 0)
+                & (data <= (1.0 if target.fraction else packed_params[layout.LENGTH]))
             )
 
-        def sample(coord: Array) -> Array:
+        def sample(coordinate: Array) -> Array:
             """Evaluate the requested frame at a material coordinate.
 
             Args:
-                coord: Reference abscissa in meters or normalized fraction.
+                coordinate: Reference abscissa in meters or normalized fraction.
 
             Returns:
                 A world transform of shape ``(4, 4)`` or Jacobian of shape ``(6, nv)``.
@@ -77,17 +76,28 @@ def _one(
                     World rotation matrix and origin in meters.
                 """
                 return frame_pose(
-                    model, p, x, target, coord, jnp.zeros(3, dtype=q.dtype)
+                    model,
+                    packed_params,
+                    x,
+                    target,
+                    coordinate,
+                    jnp.zeros(3, dtype=q.dtype),
                 )
 
             if name == "jacobian":
                 return frame_jacobian(pose, q)
-            rot, pos = pose(q)
-            return jnp.eye(4, dtype=q.dtype).at[:3, :3].set(rot).at[:3, 3].set(pos)
+            rotation, position = pose(q)
+            return (
+                jnp.eye(4, dtype=q.dtype)
+                .at[:3, :3]
+                .set(rotation)
+                .at[:3, 3]
+                .set(position)
+            )
 
         result = jax.vmap(sample)(data) if data.ndim else sample(data)
     else:
-        terms, valid = assemble(model, name, p, q, v)
+        terms, valid = assemble(model, name, packed_params, q, v)
         if name == "forward_dynamics":
             valid &= jnp.isfinite(data).all()
             result, singular = eval_forward_dynamics(terms, data)
@@ -104,72 +114,73 @@ def _one(
     ), code
 
 
-def resolve(run: ModelRuntime, name: str) -> Callable[..., tuple[_Result, Status]]:
+def resolve(runtime: ModelRuntime, name: str) -> Query:
     """Build a mapped operation without compiling it.
 
     Args:
-        run: Runtime prepared on a JAX device.
+        runtime: Runtime prepared on a JAX device.
         name: Resolved query.
 
     Returns:
         Callable yielding a native value and status.
     """
-    model = run.models[0]
+    model = runtime.models[0]
     keys = mech.fields(model)
 
     def evaluate(
         params: Parameters,
         state: State,
-        argument: Any = None,
         *,
         target: sm.Frame | None = None,
-        control: Control | None = None,
-        tau: jax.Array | None = None,
-        acceleration: jax.Array | None = None,
+        generalized_input: Array | None = None,
+        workspace: object | None = None,
+        out: object | None = None,
+        status: Status | None = None,
     ) -> tuple[_Result, Status]:
         """Validate operands and map the query across homogeneous worlds.
 
         Args:
             params: Physical leaves with one shared row or one row per world.
             state: Independent configurations and velocities on the runtime device.
-            argument: Positional frame, acceleration or control, according to the query.
-            target: Frame with optional shared or per-world samples.
-            control: Optional empty commands for unactuated dynamics.
-            tau: Generalized loads of shape ``(1, nv)`` or ``(W, nv)``.
-            acceleration: Desired accelerations with the same row convention.
+            target: Frame selection for kinematics.
+            generalized_input: Validated external force or prescribed acceleration.
+            workspace: Must be None on JAX.
+            out: Must be None on JAX.
+            status: Must be None on JAX.
 
         Returns:
             A JAX array or DynamicsTerms with a leading world axis and diagnostics in world order.
 
         Raises:
-            TypeError: If an operand is incompatible or supplied twice.
             ValueError: If the device or world dimensions are incompatible.
-            UnsupportedQueryError: If actuator projection is required.
+            UnsupportedQueryError: If caller storage is requested on JAX.
         """
-        target, vector = mech.inputs(
-            run, name, params, state, argument, target, control, tau, acceleration
-        )
+        if workspace is not None or out is not None or status is not None:
+            raise UnsupportedQueryError(
+                "JAX does not support workspace, out or status buffers"
+            )
         values = [params._leaves[k] for k in keys]
         for _, attachment in mech.bodies(model):
-            coords = run._ops.array(run, np.atleast_1d(attachment.coordinate))
-            if coords.shape[0] not in (1, run.num_worlds):
+            coords = runtime._ops.array(runtime, np.atleast_1d(attachment.coordinate))
+            if coords.shape[0] not in (1, runtime.num_worlds):
                 raise ValueError("Incorrect number of attachment rows")
             values.append(coords)
         mount = None
         if name in mech.KINEMATICS:
+            assert target is not None
             mount = mech.site(model, target)
-            data = run._ops.array(run, np.atleast_1d(mount.coordinate))
-            if data.shape[0] not in (1, run.num_worlds):
+            data = runtime._ops.array(runtime, np.atleast_1d(mount.coordinate))
+            if data.shape[0] not in (1, runtime.num_worlds):
                 raise ValueError("Incorrect number of frame rows")
         else:
             data = (
                 jnp.zeros(
                     (1, model.num_generalized_velocities),
-                    dtype=run.dtype,
-                    device=run.device,
+                    dtype=runtime.dtype,
+                    device=runtime.device,
                 )
-                if vector is None
-                else vector
+                if generalized_input is None
+                else generalized_input
             )
 
         def one(
@@ -186,10 +197,12 @@ def resolve(run: ModelRuntime, name: str) -> Callable[..., tuple[_Result, Status
             Returns:
                 One query value and scalar failure code.
             """
-            p = jnp.concatenate([jnp.ravel(x) for x in leaves])
-            return _one(model, name, mount, p, q, v, operand)
+            packed_params = jnp.concatenate([jnp.ravel(x) for x in leaves])
+            return _one(model, name, mount, packed_params, q, v, operand)
 
-        result, code = map_worlds(one, run.num_worlds, state.q, state.v, data, *values)
+        result, code = map_worlds(
+            one, runtime.num_worlds, state.q, state.v, data, *values
+        )
         return result, make_status(code, mech.OPERATIONS.index(name) + 1)
 
-    return evaluate
+    return mech.bind(runtime, name, evaluate)

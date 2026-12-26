@@ -7,22 +7,23 @@ import warp as wp
 
 from .... import model as sm
 from ... import mechanics as mech
-from ...arrays import Control, Parameters, State
+from ...arrays import Parameters, State
 from ...mechanics import DynamicsTerms
+from ...queries import Query
 from ...runtime import ModelRuntime
 from ..status import WarpStatus
 from . import kernels
 from .workspace import Workspace, _Buffers, allocate_output, allocate_workspace
 
 
-def _launch(
+def launch_mechanics(
     group: _Buffers,
     params: Parameters,
     state: State,
-    vector: Any,
+    generalized_input: Any,
+    operation_id: int,
     output: Any,
-    operation: int,
-    global_codes: wp.array,
+    global_status_codes: wp.array,
 ) -> None:
     """Refresh operands and evaluate a single homogeneous group.
 
@@ -30,26 +31,26 @@ def _launch(
         group: Workspace for the current group.
         params: Physical fields on the runtime device.
         state: State for all worlds.
-        vector: Load or desired acceleration, global or keyed by model.
+        generalized_input: Load or desired acceleration, global or keyed by model.
+        operation_id: Mechanical operation ID.
         output: Validated group destination.
-        operation: Mechanical operation ID.
-        global_codes: Diagnostic scratch in global world order.
+        global_status_codes: Diagnostic scratch in global world order.
 
     Returns:
-        None. Enqueue writes to output and global_codes on the current stream.
+        None. Enqueue writes to output and global_status_codes on the current stream.
     """
     model = group.layout.model
-    device = group.packed.device
-    n = model.num_generalized_velocities
-    count = len(group.layout.world_ids)
+    device = group.packed_params.device
+    num_dofs = model.num_generalized_velocities
+    num_worlds = len(group.layout.world_ids)
     first = 0
 
-    def put(value: wp.array, global_rows: bool = False) -> None:
+    def put(value: wp.array, use_global_ids: bool = False) -> None:
         """Append a field to the workspace.
 
         Args:
             value: Native field with one shared row or one row per world.
-            global_rows: Gather by global ID instead of local group index.
+            use_global_ids: Gather by global ID instead of local group index.
 
         Returns:
             None. Write the next columns and advance the offset.
@@ -57,17 +58,17 @@ def _launch(
         nonlocal first
         width = prod(value.shape[1:])
         wp.launch(
-            kernels.pack,
-            dim=(count, width),
+            kernels.pack_operands_kernel,
+            dim=(num_worlds, width),
             inputs=[
                 value.flatten(),
                 width,
                 first,
                 value.shape[0] == 1,
-                group.rows,
-                global_rows,
+                group.world_ids,
+                use_global_ids,
             ],
-            outputs=[group.packed],
+            outputs=[group.packed_params],
             device=device,
         )
         first += width
@@ -77,45 +78,45 @@ def _launch(
     offset = first
     put(state[model].q)
     put(state[model].v)
-    if vector is None:
-        group.packed[:, first:].zero_()
-    elif isinstance(vector, dict):
-        put(vector[model])
+    if generalized_input is None:
+        group.packed_params[:, first:].zero_()
+    elif isinstance(generalized_input, dict):
+        put(generalized_input[model])
     else:
-        put(vector, True)
+        put(generalized_input, True)
     wp.launch(
-        kernels.evaluate,
-        dim=count,
+        kernels.evaluate_mechanics_kernel,
+        dim=num_worlds,
         inputs=[
-            group.packed,
+            group.packed_params,
             offset,
-            n,
-            group.active,
-            group.tip,
+            num_dofs,
+            group.strain_indices,
+            group.elbow_position,
             group.sites,
-            group.coupling,
-            operation,
+            group.joint_coupling,
+            operation_id,
         ],
-        outputs=[group.result, group.codes],
+        outputs=[group.result, group.status_codes],
         device=device,
     )
     wp.launch(
-        kernels.scatter_codes,
-        dim=count,
-        inputs=[group.rows, group.codes],
-        outputs=[global_codes],
+        kernels.scatter_status_codes_kernel,
+        dim=num_worlds,
+        inputs=[group.world_ids, group.status_codes],
+        outputs=[global_status_codes],
         device=device,
     )
     offset = 0
     for dest in _arrays(output):
         width = prod(dest.shape[1:])
         source = group.result[:, offset : offset + width]
-        target = dest.reshape((count, width))
+        target = dest.reshape((num_worlds, width))
         if dest.dtype == wp.float64:
             wp.copy(target, source)
         else:
             wp.launch(
-                kernels.narrow,
+                kernels.cast_output_kernel,
                 dim=source.shape,
                 inputs=[source],
                 outputs=[target],
@@ -150,29 +151,26 @@ def _storage(array: wp.array) -> tuple[int, int]:
     return array.ptr, array.ptr + array.size * (8 if array.dtype == wp.float64 else 4)
 
 
-def resolve(run: ModelRuntime, name: str) -> Any:
+def resolve(runtime: ModelRuntime, name: str) -> Query:
     """Bind a validated native operation.
 
     Args:
-        run: Prepared runtime.
+        runtime: Prepared runtime.
         name: Query name.
 
     Returns:
         Callable that refreshes the workspace and returns the original destination.
     """
-    operation = mech.OPERATIONS.index(name) + 1
+    operation_id = mech.OPERATIONS.index(name) + 1
 
     def evaluate(
         params: Parameters,
         state: State,
-        argument: Any = None,
         *,
         target: sm.Frame | dict | None = None,
-        control: Control | None = None,
-        tau: wp.array | dict | None = None,
-        acceleration: wp.array | dict | None = None,
-        out: Any = None,
+        generalized_input: wp.array | dict | None = None,
         workspace: Workspace | None = None,
+        out: Any = None,
         status: WarpStatus | None = None,
     ) -> tuple[Any, WarpStatus]:
         """Validate all groups and evaluate their mechanical result.
@@ -180,13 +178,10 @@ def resolve(run: ModelRuntime, name: str) -> Any:
         Args:
             params: Runtime physical fields.
             state: Input configurations and velocities.
-            argument: Positional frame, command or prescribed acceleration.
             target: Frame selection for kinematics.
-            control: Empty command array for unactuated forward dynamics.
-            tau: Global or model-specific applied loads.
-            acceleration: Global or model-specific desired accelerations.
+            generalized_input: Validated external force or prescribed acceleration.
+            workspace: Optional Warp scratch for this query.
             out: Optional independent arrays matching the operation layout.
-            workspace: Reusable scratch for this query.
             status: Optional sticky diagnostics in caller world order.
 
         Returns:
@@ -196,27 +191,28 @@ def resolve(run: ModelRuntime, name: str) -> Any:
             TypeError: If a supplied operand has an unexpected type.
             ValueError: If a shape, owner or address range is incompatible.
         """
-        target, vector = mech.inputs(
-            run, name, params, state, argument, target, control, tau, acceleration
-        )
         if workspace is None:
-            workspace = allocate_workspace(run, name, target=target)
+            workspace = allocate_workspace(runtime, name, target=target)
         elif (
-            workspace.runtime is not run
+            workspace.runtime is not runtime
             or workspace.name != name
             or workspace.target != target
         ):
             raise ValueError("Workspace does not match the query")
         if out is None:
-            out = allocate_output(run, name, target=target)
-        outputs = {run.models[0]: out} if len(run.groups) == 1 else out
-        if not isinstance(outputs, dict) or outputs.keys() != run.groups.keys():
+            out = allocate_output(runtime, name, target=target)
+        outputs = {runtime.models[0]: out} if len(runtime.groups) == 1 else out
+        if not isinstance(outputs, dict) or outputs.keys() != runtime.groups.keys():
             raise ValueError("Supply one output per model")
         occupied = [
             _storage(x) for d in (params, state) for x in d._leaves.values() if x.size
         ]
-        if vector is not None:
-            values = vector.values() if isinstance(vector, dict) else (vector,)
+        if generalized_input is not None:
+            values = (
+                generalized_input.values()
+                if isinstance(generalized_input, dict)
+                else (generalized_input,)
+            )
             occupied.extend(_storage(x) for x in values)
         for model, group in workspace.groups.items():
             dest = outputs[model]
@@ -227,7 +223,7 @@ def resolve(run: ModelRuntime, name: str) -> Any:
             for field, shape in zip(
                 _arrays(dest), _arrays(group.layout.shape), strict=True
             ):
-                run._ops.validate(run, field, "out")
+                runtime._ops.validate(runtime, field, "out")
                 start, end = _storage(field)
                 if field.shape != shape or any(
                     start < stop and begin < end for begin, stop in occupied
@@ -237,18 +233,24 @@ def resolve(run: ModelRuntime, name: str) -> Any:
                     )
                 occupied.append((start, end))
         if status is None:
-            status = run.status()
+            status = runtime.status()
         if (
             not isinstance(status, WarpStatus)
-            or status.code.device != run.device
-            or status.code.size != run.num_worlds
+            or status.code.device != runtime.device
+            or status.code.size != runtime.num_worlds
         ):
             raise ValueError("Incompatible status buffer")
         for model, group in workspace.groups.items():
-            _launch(
-                group, params, state, vector, outputs[model], operation, workspace.codes
+            launch_mechanics(
+                group,
+                params,
+                state,
+                generalized_input,
+                operation_id,
+                outputs[model],
+                workspace.status_codes,
             )
-        status.record(workspace.codes, operation)
+        status.record(workspace.status_codes, operation_id)
         return out, status
 
-    return evaluate
+    return mech.bind(runtime, name, evaluate)

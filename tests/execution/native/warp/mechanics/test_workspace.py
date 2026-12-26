@@ -11,7 +11,7 @@ from soromox import ModelRuntime
 from soromox import model as sm
 from soromox.execution.warp import api
 from soromox.execution.warp.mechanics import kernels
-from soromox.execution.warp.status import _record
+from soromox.execution.warp.status import _record_kernel
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
 
 
@@ -57,7 +57,10 @@ def test_buffers_and_refresh(device: str, dtype: str) -> None:
     shared = wp.zeros(3, dtype=getattr(wp, dtype), device=device)
     with pytest.raises(ValueError, match="independent"):
         run.forward_dynamics(
-            params, x, tau=shared[:2].reshape((1, 2)), out=shared[1:].reshape((1, 2))
+            params,
+            x,
+            external_force=shared[:2].reshape((1, 2)),
+            out=shared[1:].reshape((1, 2)),
         )
     with pytest.raises(ValueError, match="Workspace"):
         run.inertia_matrix(params, x, workspace=workspace)
@@ -133,7 +136,7 @@ def test_fused_evaluation(device: str, name: str) -> None:
     if name == "inverse_dynamics":
         options["acceleration"] = {model: state[model].v for model in run.groups}
     query = run.query(name)
-    scratch = [(g.packed.ptr, g.result.ptr) for g in work.groups.values()]
+    scratch = [(g.packed_params.ptr, g.result.ptr) for g in work.groups.values()]
     for _ in range(2):
         with patch.object(wp, "launch", wraps=wp.launch) as launches:
             value, diagnostics = query(
@@ -147,11 +150,21 @@ def test_fused_evaluation(device: str, name: str) -> None:
             )
         diagnostics.raise_if_failed()
         assert value is out and diagnostics is status
-        assert scratch == [(g.packed.ptr, g.result.ptr) for g in work.groups.values()]
-        transfers = (kernels.pack, kernels.narrow, kernels.scatter_codes, _record)
+        assert scratch == [
+            (g.packed_params.ptr, g.result.ptr) for g in work.groups.values()
+        ]
+        transfers = (
+            kernels.pack_operands_kernel,
+            kernels.cast_output_kernel,
+            kernels.scatter_status_codes_kernel,
+            _record_kernel,
+        )
         evaluations = []
         for call in launches.call_args_list:
             kernel = call.args[0] if call.args else call.kwargs["kernel"]
             if kernel not in transfers:
                 evaluations.append((kernel, call.kwargs["dim"]))
-        assert evaluations == [(kernels.evaluate, 2), (kernels.evaluate, 1)]
+        assert evaluations == [
+            (kernels.evaluate_mechanics_kernel, 2),
+            (kernels.evaluate_mechanics_kernel, 1),
+        ]

@@ -94,7 +94,7 @@ def test_axes_and_selected_updates(count: int) -> None:
     with pytest.raises(TypeError, match="density"):
         p.at[a].set(density=np.ones(count))
     with pytest.raises(ValueError):
-        p.at[b].set(section_height=jnp.ones(1, dtype="float32"))
+        p.at[b].set(cross_section_height=jnp.ones(1, dtype="float32"))
 
 
 def test_import_and_lifetime() -> None:

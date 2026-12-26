@@ -27,16 +27,16 @@ def eval_inverse_dynamics(terms: Terms, acceleration: Vec6d) -> Vec6d:
 
 
 @wp.func
-def eval_forward_dynamics(terms: Terms, tau: Vec6d, n: int) -> Vec6d:
+def eval_forward_dynamics(terms: Terms, tau: Vec6d, num_dofs: int) -> Vec6d:
     """Factor the active inertia block and solve for acceleration.
 
     Args:
         terms: Generalized inertia and compensation forces.
         tau: Applied generalized effort.
-        n: Number of active coordinates, at most six.
+        num_dofs: Number of active coordinates, at most six.
 
     Returns:
         Generalized acceleration with a NaN in the first slot on singularity.
     """
     rhs = tau - terms.coriolis_force - terms.gravity_force - terms.passive_force
-    return cholesky_solve(terms.inertia_matrix, rhs, n)
+    return cholesky_solve(terms.inertia_matrix, rhs, num_dofs)

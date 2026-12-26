@@ -48,12 +48,16 @@ def _check_terms(
         + host(terms.gravity_force)
         + host(terms.passive_force)
     )
-    effort = run.inverse_dynamics(params, state, array(acceleration))
+    effort = run.query("inverse_dynamics")(
+        params, state, acceleration=array(acceleration)
+    )
     np.testing.assert_allclose(host(effort), expected, atol=1e-11)
-    recovered = run.forward_dynamics(params, state, tau=effort)
+    recovered = run.query("forward_dynamics")(params, state, external_force=effort)
     np.testing.assert_allclose(
         host(recovered), np.repeat(acceleration, 2, axis=0), atol=1e-10
     )
+    with pytest.raises(ValueError, match="external_force"):
+        run.forward_dynamics(params, state, external_force=array([[0.0]]))
     with pytest.raises(ValueError, match="acceleration"):
         run.inverse_dynamics(params, state, array([[0.0]]))
     with pytest.raises(TypeError, match="acceleration"):
@@ -108,7 +112,7 @@ def check_arm(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
         mass=array([[0.0, 0.0]]), inertia_com=array(np.zeros((1, 2, 3, 3)))
     )
     p = p.at[spec.links[1]].set(mass=array([0.7, 0.9]))
-    result = run.forward_dynamics(p, x, u, tau=array([[1.0, 0.0]]))
+    result = run.forward_dynamics(p, x, u, external_force=array([[1.0, 0.0]]))
     np.testing.assert_allclose(
         host(result), arm_at_rest(Arm(), [0.7, 0.9], 1.0)[0], rtol=1e-10
     )
@@ -194,7 +198,7 @@ def check_rod(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     hold = run.inverse_dynamics(p, x, zero)
     np.testing.assert_allclose(host(hold), -gravity, rtol=1e-10)
     np.testing.assert_allclose(
-        host(run.forward_dynamics(p, x, tau=hold)), 0, atol=1e-10
+        host(run.forward_dynamics(p, x, external_force=hold)), 0, atol=1e-10
     )
     coords = link.frame(s=(s, L))
     jac = host(run.jacobian(p, x, coords))
@@ -206,13 +210,13 @@ def check_rod(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     np.testing.assert_allclose(
         host(run.passive_force(p, x)), stiffness * np.array([[0.8], [1.2]])
     )
-    poses = host(run.forward_kinematics(p, x, target))
+    poses = host(run.query("forward_kinematics")(p, x, target=target))
     k = np.array([[0.8], [1.2]])
     angle = k * np.array([0, 0.1, 0.2])
     np.testing.assert_allclose(poses[:, :, 0, 3], np.sin(angle) / k, atol=1e-12)
     np.testing.assert_allclose(poses[:, :, 2, 3], (np.cos(angle) - 1) / k, atol=1e-12)
     offset = link.tip.offset(sm.Transform((0.01, 0.003, 0.02)))
-    J = host(run.jacobian(p, x, offset))
+    J = host(run.jacobian(p, x, target=offset))
     eps = 1e-5
 
     def xyz(q: np.ndarray) -> np.ndarray:

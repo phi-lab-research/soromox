@@ -387,15 +387,23 @@ def _adjoint_inverse_transpose_action(
 
 
 @wp.func
-def rotation(T: wp.mat44d) -> wp.mat33d:
+def rotation(transform: wp.mat44d) -> wp.mat33d:
     """Read a rotation from a homogeneous transform.
 
     Args:
-        T: Homogeneous transform.
+        transform: Homogeneous transform.
 
     Returns:
         Upper left rotation matrix.
     """
     return wp.mat33d(
-        T[0, 0], T[0, 1], T[0, 2], T[1, 0], T[1, 1], T[1, 2], T[2, 0], T[2, 1], T[2, 2]
+        transform[0, 0],
+        transform[0, 1],
+        transform[0, 2],
+        transform[1, 0],
+        transform[1, 1],
+        transform[1, 2],
+        transform[2, 0],
+        transform[2, 1],
+        transform[2, 2],
     )

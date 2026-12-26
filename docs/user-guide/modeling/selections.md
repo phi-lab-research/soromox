@@ -98,7 +98,7 @@ Each reference identifies a physical input and can serve as a dictionary
 key. Its shape excludes the world axis. A tuple keeps the entity axis,
 including a tuple of one. All targets must have the same kind and support
 the requested field with the same shape. For example, use
-`fields[right].section_radius` for the circular finger. Select `mass` on
+`fields[right].cross_section_radius` for the circular finger. Select `mass` on
 a body with prescribed inertia or on a separate attached inertia.
 
 ## Locate actuator commands and memory

@@ -30,7 +30,7 @@ def test_mixed_inverse_dynamics(device: str) -> None:
     dest = api.allocate_output(run, "inverse_dynamics")
     load = run.inverse_dynamics(params, state, desired, out=dest)
     assert load is dest
-    result = run.forward_dynamics(params, state, tau=load)
+    result = run.forward_dynamics(params, state, external_force=load)
     np.testing.assert_allclose(result[arm].numpy(), desired[arm].numpy(), atol=1e-10)
     np.testing.assert_allclose(result[rod].numpy(), np.ones((2, 6)), atol=1e-9)
     out = api.allocate_output(run, "dynamics_terms")

@@ -13,20 +13,22 @@ if TYPE_CHECKING:
     from .runtime import ModelRuntime
 
 
-def parameters(run: ModelRuntime) -> Parameters:
+def parameters(runtime: ModelRuntime) -> Parameters:
     """Load one shared row per physical input.
 
     Args:
-        run: Owning runtime.
+        runtime: Owning runtime.
 
     Returns:
         Parameters with separate leaves for editable columns.
     """
     leaves = {}
-    for model in run.groups:
+    for model in runtime.groups:
 
         def add(entity, name, value, model=model):
-            leaves[model, entity, name] = run._ops.array(run, np.asarray(value)[None])
+            leaves[model, entity, name] = runtime._ops.array(
+                runtime, np.asarray(value)[None]
+            )
 
         spec = model.spec
         add(None, "gravity", spec.gravity)
@@ -39,24 +41,25 @@ def parameters(run: ModelRuntime) -> Parameters:
                 add(item, field, getattr(item, field))
             for field in ("young_modulus", "poisson_ratio"):
                 add(item, field, getattr(item.material, field))
-            section = item.cross_section
-            assert section is not None
-            profile = isinstance(section, sm.CrossSectionProfile)
-            sections = (
-                section.cross_sections
-                if isinstance(section, sm.CrossSectionProfile)
-                else (section,)
+            cross_section = item.cross_section
+            assert cross_section is not None
+            is_profile = isinstance(cross_section, sm.CrossSectionProfile)
+            cross_sections = (
+                cross_section.cross_sections
+                if isinstance(cross_section, sm.CrossSectionProfile)
+                else (cross_section,)
             )
             fields = {
                 "rectangular": ("height", "width"),
                 "circular": ("radius",),
                 "elliptical": ("semi_major", "semi_minor"),
-            }[sections[0].shape]
+            }[cross_sections[0].shape]
             for i, name in enumerate((*fields, "angle")):
                 values = [
-                    s.angle if name == "angle" else s.dimensions[i] for s in sections
+                    s.angle if name == "angle" else s.dimensions[i]
+                    for s in cross_sections
                 ]
-                add(item, "section_" + name, values if profile else values[0])
+                add(item, "cross_section_" + name, values if is_profile else values[0])
         for joint in spec.joints:
             if joint.axis is not None:
                 for name in (
@@ -81,23 +84,23 @@ def parameters(run: ModelRuntime) -> Parameters:
                     add(drive, "area", target.area)
             for parameter in getattr(drive.model, "parameters", ()):
                 add(drive, "custom:" + parameter.name, parameter.values)
-    return Parameters(run, leaves)
+    return Parameters(runtime, leaves)
 
 
-def state(run: ModelRuntime) -> State:
+def state(runtime: ModelRuntime) -> State:
     """Expand default initial conditions into independent rows.
 
     Args:
-        run: Owning runtime.
+        runtime: Owning runtime.
 
     Returns:
         Full configurations, velocities and physical actuator states.
     """
     leaves = {}
-    for model, ids in run.groups.items():
-        q = np.zeros((len(ids), model.num_generalized_coordinates))
-        v = np.zeros((len(ids), model.num_generalized_velocities))
-        z = np.zeros((len(ids), model.num_actuator_states))
+    for model, world_ids in runtime.groups.items():
+        q = np.zeros((len(world_ids), model.num_generalized_coordinates))
+        v = np.zeros((len(world_ids), model.num_generalized_velocities))
+        z = np.zeros((len(world_ids), model.num_actuator_states))
         for layout in model.joint_layouts:
             joint = layout.joint
             if joint.kind == "free":
@@ -118,22 +121,24 @@ def state(run: ModelRuntime) -> State:
                 values.extend(field.values)
             z[:, model[drive].actuator_state] = values
         for field, value in (("q", q), ("v", v), ("actuator_state", z)):
-            leaves[model, None, field] = run._ops.array(run, value)
-    return State(run, leaves)
+            leaves[model, None, field] = runtime._ops.array(runtime, value)
+    return State(runtime, leaves)
 
 
-def control(run: ModelRuntime) -> Control:
+def control(runtime: ModelRuntime) -> Control:
     """Allocate command defaults independently per actuator.
 
     Args:
-        run: Owning runtime.
+        runtime: Owning runtime.
 
     Returns:
         Zero controls, including an explicit empty array for passive mechanisms.
     """
     leaves = {}
-    for model, ids in run.groups.items():
+    for model, world_ids in runtime.groups.items():
         for drive in model.spec.actuators or (None,):
             width = drive.num_control_inputs if drive else 0
-            leaves[model, drive, "u"] = run._ops.array(run, np.zeros((len(ids), width)))
-    return Control(run, leaves)
+            leaves[model, drive, "u"] = runtime._ops.array(
+                runtime, np.zeros((len(world_ids), width))
+            )
+    return Control(runtime, leaves)

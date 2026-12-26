@@ -14,11 +14,11 @@ from .types import Site
 _ROD = {
     "length": 1,
     "density": 1,
-    "section_height": 1,
-    "section_width": 1,
+    "cross_section_height": 1,
+    "cross_section_width": 1,
     "young_modulus": 1,
     "poisson_ratio": 1,
-    "section_angle": 1,
+    "cross_section_angle": 1,
     "reference_strain": 6,
 }
 _JOINT = {"axis": 3, "rest": 1, "stiffness": 1, "damping": 1, "armature": 1}
@@ -28,11 +28,11 @@ GRAVITY_WIDTH = 3
 (
     LENGTH,
     DENSITY,
-    HEIGHT,
-    WIDTH,
+    CROSS_SECTION_HEIGHT,
+    CROSS_SECTION_WIDTH,
     YOUNG_MODULUS,
     POISSON_RATIO,
-    ANGLE,
+    CROSS_SECTION_ANGLE,
     REFERENCE_STRAIN,
     ROD_END,
 ) = accumulate(_ROD.values(), initial=GRAVITY_WIDTH)
@@ -151,12 +151,16 @@ def coupling(model: sm.Model) -> np.ndarray:
     Returns:
         Rows containing preload and two dense coupling matrices.
     """
-    n = model.num_generalized_velocities
-    out = np.zeros((n, 1 + 2 * n))
+    num_dofs = model.num_generalized_velocities
+    out = np.zeros((num_dofs, 1 + 2 * num_dofs))
     for element in model.spec.passive_elements:
         if isinstance(element, sm.JointImpedance):
-            ids = np.array([model[j].layout.v.start for j in element.joints])
-            out[ids, 0] += np.asarray(element.stiffness) @ element.rest
-            out[np.ix_(ids, ids + 1)] += element.stiffness
-            out[np.ix_(ids, ids + n + 1)] += element.damping
+            velocity_indices = np.array(
+                [model[j].layout.v.start for j in element.joints]
+            )
+            out[velocity_indices, 0] += np.asarray(element.stiffness) @ element.rest
+            out[np.ix_(velocity_indices, velocity_indices + 1)] += element.stiffness
+            out[np.ix_(velocity_indices, velocity_indices + num_dofs + 1)] += (
+                element.damping
+            )
     return out

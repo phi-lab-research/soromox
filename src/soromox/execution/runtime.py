@@ -7,11 +7,13 @@ from typing import TYPE_CHECKING, Any, cast
 
 from . import backends, defaults
 from .arrays import Control, Parameters, State, import_tree
-from .queries import Query, UnsupportedQueryError
+from .queries import ErrorPolicy, Query, UnsupportedQueryError
+from .status import Status
 from .worlds import group_worlds
 
 if TYPE_CHECKING:
-    from ..model import Model
+    from ..model import Frame, Model
+    from .warp.mechanics.workspace import Workspace
 
 
 class ModelRuntime:
@@ -70,12 +72,11 @@ class ModelRuntime:
         """
         return cls(models, backend=backend, device=device, dtype=dtype)
 
-    def query(self, name: str, **options: Any) -> Query:
+    def query(self, name: str) -> Query:
         """Resolve all structural requirements before any numerical launch.
 
         Args:
             name: Public query name.
-            **options: Requested capabilities.
 
         Returns:
             A cached callable for this runtime.
@@ -83,27 +84,23 @@ class ModelRuntime:
         Raises:
             UnsupportedQueryError: If a model or option has no implementation.
         """
-        if options:
-            raise UnsupportedQueryError(
-                f"{self.backend} {name}: unsupported options {tuple(options)}"
-            )
         if name == "step":
             raise UnsupportedQueryError(
                 "Bind an integrator with a method and dt before requesting step"
             )
         if name not in self._queries:
-            for model, ids in self.groups.items():
+            for model, world_ids in self.groups.items():
                 parents = [edge.parent.owner for edge in model.spec.connections]
                 if len(set(parents)) != len(parents) or model.spec.closures:
                     raise UnsupportedQueryError(
-                        f"{self.backend} {name}, worlds {ids}: branches and closures are unsupported"
+                        f"{self.backend} {name}, worlds {world_ids}: branches and closures are unsupported"
                     )
                 reason = self._ops.unsupported(model, name)
                 if reason:
                     raise UnsupportedQueryError(
-                        f"{self.backend} {name}, model {model.spec.root.name}, worlds {ids}: {reason}"
+                        f"{self.backend} {name}, model {model.spec.root.name}, worlds {world_ids}: {reason}"
                     )
-            self._queries[name] = Query(self, name, self._ops.resolve(self, name))
+            self._queries[name] = self._ops.resolve(self, name)
         return self._queries[name]
 
     def explain(self, name: str) -> dict:
@@ -194,122 +191,238 @@ class ModelRuntime:
             raise ValueError("Frame sampling requires a single model")
         self.models[0][frame.owner]
         values = self._ops.array(self, frame.coordinate)
-        count = self.num_worlds
+        num_worlds = self.num_worlds
         if values.ndim == 0:
             values = values.reshape((1,))
-        if values.shape[0] not in (1, count):
+        if values.shape[0] not in (1, num_worlds):
             raise ValueError("Invalid frame world count")
-        return self._ops.broadcast(values, count)
+        return self._ops.broadcast(values, num_worlds)
 
     def forward_kinematics(
-        self, params: Parameters, state: State, target: Any, **options: Any
+        self,
+        params: Parameters,
+        state: State,
+        target: Frame | dict[Model, Frame],
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
     ) -> Any:
         """Compute world poses.
 
         Args:
             params: Physical inputs.
             state: Current state.
-            target: Frame or grid of frames.
-            **options: Query options including errors and backend output storage.
+            target: Frame or grid of frames, or a dictionary keyed by model.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
 
         Returns:
             Native world poses, optionally paired with status.
         """
-        return self.query("forward_kinematics")(params, state, target, **options)
+        return self.query("forward_kinematics")(
+            params,
+            state,
+            target,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
 
     def jacobian(
-        self, params: Parameters, state: State, target: Any, **options: Any
+        self,
+        params: Parameters,
+        state: State,
+        target: Frame | dict[Model, Frame],
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
     ) -> Any:
         """Compute world angular and origin velocity Jacobians.
 
         Args:
             params: Physical inputs.
             state: Current state.
-            target: Frame or grid of frames.
-            **options: Query options including errors and backend output storage.
+            target: Frame or grid of frames, or a dictionary keyed by model.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
 
         Returns:
             Native world angular and origin velocity Jacobians, optionally paired with status.
         """
-        return self.query("jacobian")(params, state, target, **options)
+        return self.query("jacobian")(
+            params,
+            state,
+            target,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
 
-    def inertia_matrix(self, params: Parameters, state: State, **options: Any) -> Any:
+    def inertia_matrix(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
         """Compute the generalized inertia matrix.
 
         Args:
             params: Physical inputs for this runtime.
             state: Current configurations and velocities.
-            **options: Error handling and backend output storage.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
 
         Returns:
             Inertia of shape ``(W, nv, nv)`` in velocity order.
             Mixed Warp results use model keys. With ``errors="return"``,
             the result is paired with diagnostics in global world order.
         """
-        return self.query("inertia_matrix")(params, state, **options)
+        return self.query("inertia_matrix")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
 
-    def coriolis_force(self, params: Parameters, state: State, **options: Any) -> Any:
+    def coriolis_force(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
         """Compute Coriolis and centrifugal effort.
 
         Args:
             params: Physical inputs for this runtime.
             state: Current configurations and velocities.
-            **options: Error handling and backend output storage.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
 
         Returns:
             The product ``C(q, v) @ v`` of shape ``(W, nv)``, excluding gravity.
             Mixed Warp results use model keys. With ``errors="return"``,
             the result is paired with diagnostics in global world order.
         """
-        return self.query("coriolis_force")(params, state, **options)
+        return self.query("coriolis_force")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
 
-    def gravity_force(self, params: Parameters, state: State, **options: Any) -> Any:
+    def gravity_force(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
         """Compute the generalized effort required to balance gravity.
 
         Args:
             params: Physical inputs for this runtime.
             state: Current configurations and velocities.
-            **options: Error handling and backend output storage.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
 
         Returns:
             Gravity compensation of shape ``(W, nv)`` in velocity order.
             Mixed Warp results use model keys. With ``errors="return"``,
             the result is paired with diagnostics in global world order.
         """
-        return self.query("gravity_force")(params, state, **options)
+        return self.query("gravity_force")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
 
-    def passive_force(self, params: Parameters, state: State, **options: Any) -> Any:
+    def passive_force(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
         """Compute the effort required to balance passive loads.
 
         Args:
             params: Physical inputs for this runtime.
             state: Current configurations and velocities.
-            **options: Error handling and backend output storage.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
 
         Returns:
             Rod elasticity and joint spring and damping effort of shape ``(W, nv)``.
             Mixed Warp results use model keys. With ``errors="return"``,
             the result is paired with diagnostics in global world order.
         """
-        return self.query("passive_force")(params, state, **options)
+        return self.query("passive_force")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
 
-    def dynamics_terms(self, params: Parameters, state: State, **options: Any) -> Any:
+    def dynamics_terms(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
         """Assemble inertia and all three force terms together.
 
         Args:
             params: Physical inputs for this runtime.
             state: Current configurations and velocities.
-            **options: Error handling and backend output storage.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
 
         Returns:
             One ``DynamicsTerms`` with the signs in ``M @ a + Cv + G + P = tau``.
             Mixed Warp results use model keys. With ``errors="return"``,
             the result is paired with diagnostics in global world order.
         """
-        return self.query("dynamics_terms")(params, state, **options)
+        return self.query("dynamics_terms")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
 
     def inverse_dynamics(
-        self, params: Parameters, state: State, acceleration: Any, **options: Any
+        self,
+        params: Parameters,
+        state: State,
+        acceleration: Any,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
     ) -> Any:
         """Compute the total generalized effort for a prescribed acceleration.
 
@@ -318,7 +431,10 @@ class ModelRuntime:
             state: Current configurations and velocities.
             acceleration: Native array of shape ``(1, nv)`` or ``(W, nv)``, or a mapping
                 by model for mixed worlds.
-            **options: Error handling and backend output storage.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
 
         Returns:
             Required ``M @ acceleration + Cv + G + P`` of shape ``(W, nv)``,
@@ -326,25 +442,51 @@ class ModelRuntime:
             Mixed Warp results use model keys. With ``errors="return"``,
             the result is paired with diagnostics in global world order.
         """
-        return self.query("inverse_dynamics")(params, state, acceleration, **options)
+        return self.query("inverse_dynamics")(
+            params,
+            state,
+            acceleration,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
 
     def forward_dynamics(
         self,
         params: Parameters,
         state: State,
         control: Control | None = None,
-        **options: Any,
+        *,
+        external_force: Any = None,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
     ) -> Any:
-        """Solve ``M @ a = tau - Cv - G - P`` for generalized accelerations.
+        """Solve ``M @ a = external_force - Cv - G - P`` for generalized accelerations.
 
         Args:
             params: Physical inputs.
             state: Current state.
             control: Optional zero-width command container.
-            **options: Applied ``tau`` of shape ``(1, nv)`` or ``(W, nv)`` or a per-model
-                mapping, error handling and backend output storage.
+            external_force: Applied generalized effort conjugate to velocity, with shape
+                ``(1, nv)`` or ``(W, nv)``, or a dictionary by model. Defaults to zero.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
 
         Returns:
             Acceleration of shape ``(W, nv)`` per model, optionally paired with status.
         """
-        return self.query("forward_dynamics")(params, state, control, **options)
+        return self.query("forward_dynamics")(
+            params,
+            state,
+            control,
+            external_force=external_force,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )

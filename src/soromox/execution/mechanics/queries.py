@@ -1,12 +1,20 @@
 """Resolve mechanical capabilities, inputs and result shapes before evaluation."""
 
-from dataclasses import fields as dataclass_fields
-from typing import Any
+from __future__ import annotations
 
-from ... import model as sm
+from collections.abc import Callable
+from dataclasses import fields as dataclass_fields
+from typing import TYPE_CHECKING, Any
+
+from ...model import CrossSection, Frame, JointImpedance, Model, Transform
 from ..arrays import Control, Parameters, State
-from ..queries import UnsupportedQueryError
+from ..queries import ErrorPolicy, Query, UnsupportedQueryError
+from ..status import Status
 from .types import DynamicsTerms
+
+if TYPE_CHECKING:
+    from ..runtime import ModelRuntime
+    from ..warp.mechanics.workspace import Workspace
 
 TERM_NAMES = tuple(field.name for field in dataclass_fields(DynamicsTerms))
 KINEMATICS = ("forward_kinematics", "jacobian")
@@ -19,7 +27,7 @@ OPERATIONS = (
 )
 
 
-def unsupported(model: sm.Model, name: str) -> str | None:
+def unsupported(model: Model, name: str) -> str | None:
     """Check the first two supported fixed base families.
 
     Args:
@@ -33,12 +41,12 @@ def unsupported(model: sm.Model, name: str) -> str | None:
         return "unknown mechanical operation"
     spec = model.spec
     if any(
-        j.parent_xform != sm.Transform() or j.child_xform != sm.Transform()
+        j.parent_xform != Transform() or j.child_xform != Transform()
         for j in spec.joints
     ):
         return "joint mount transforms"
     if name not in KINEMATICS and any(
-        not isinstance(p, sm.JointImpedance) for p in spec.passive_elements
+        not isinstance(p, JointImpedance) for p in spec.passive_elements
     ):
         return "unsupported passive element"
     if (
@@ -47,13 +55,13 @@ def unsupported(model: sm.Model, name: str) -> str | None:
         and spec.root_joint.kind == "fixed"
     ):
         gvs = model.link_layouts[0].spatial_discretization
-        section = spec.root.cross_section
+        cross_section = spec.root.cross_section
         if gvs is None or gvs.cells != 1 or gvs.basis is None or gvs.basis.order != 0:
             return "requires one constant strain cell"
         if (
-            not isinstance(section, sm.CrossSection)
-            or section.shape != "rectangular"
-            or section.inner_dimensions
+            not isinstance(cross_section, CrossSection)
+            or cross_section.shape != "rectangular"
+            or cross_section.inner_dimensions
         ):
             return "requires a solid rectangular cross section"
         return None
@@ -65,7 +73,7 @@ def unsupported(model: sm.Model, name: str) -> str | None:
         if (
             spec.connections[0].parent != spec.root.tip
             or spec.root.tip_transform is None
-            or spec.root.tip_transform.rotation != sm.Transform().rotation
+            or spec.root.tip_transform.rotation != Transform().rotation
         ):
             return "requires an elbow at the unrotated upper link tip"
         return None
@@ -73,108 +81,305 @@ def unsupported(model: sm.Model, name: str) -> str | None:
 
 
 def output_shape(
-    name: str, count: int, nv: int, samples: tuple[int, ...] = ()
+    name: str, num_worlds: int, num_dofs: int, sample_shape: tuple[int, ...] = ()
 ) -> tuple[int, ...] | DynamicsTerms[tuple[int, ...]]:
     """Describe one homogeneous result in world order.
 
     Args:
         name: Resolved operation.
-        count: Number of worlds in the group.
-        nv: Number of generalized velocities.
-        samples: Optional sample axes after the world axis of a frame coordinate.
+        num_worlds: Number of worlds in the group.
+        num_dofs: Number of generalized velocities.
+        sample_shape: Optional sample axes after the world axis of a frame coordinate.
 
     Returns:
         Array dimensions or the four named dimensions for a combined query.
     """
     if name == "forward_kinematics":
-        return (count, *samples, 4, 4)
+        return (num_worlds, *sample_shape, 4, 4)
     if name == "jacobian":
-        return (count, *samples, 6, nv)
-    vector = (count, nv)
-    matrix = (count, nv, nv)
+        return (num_worlds, *sample_shape, 6, num_dofs)
+    vector = (num_worlds, num_dofs)
+    matrix = (num_worlds, num_dofs, num_dofs)
     if name == "dynamics_terms":
         return DynamicsTerms(matrix, vector, vector, vector)
     return matrix if name == "inertia_matrix" else vector
 
 
-def inputs(
-    run: Any,
-    name: str,
-    params: Parameters,
-    state: State,
-    argument: Any,
-    target: Any,
-    control: Control | None,
-    tau: Any,
-    acceleration: Any,
-) -> tuple[Any, Any]:
-    """Check operation inputs before dispatch.
+def _validate_vector(runtime: ModelRuntime, field: str, value: Any) -> None:
+    """Validate an external force or acceleration before any numerical work.
 
     Args:
-        run: Runtime owning the inputs.
-        name: Operation name.
-        params: Physical parameters.
-        state: Current mechanical state.
-        argument: Optional third positional argument to the query.
-        target: Frame or per-model frames for kinematic queries.
-        control: Optional zero-width commands.
-        tau: Explicit applied generalized load.
-        acceleration: Prescribed generalized acceleration for inverse dynamics.
+        runtime: Owner of the world groups.
+        field: Public operand name used in diagnostics.
+        value: One native array or one array per model.
 
     Returns:
-        Validated frame target and external load or acceleration. A missing
-        forward load denotes zero. Mixed Warp groups can supply a dictionary
-        of native arrays with one or the local number of rows per model.
+        None. Validate all groups before dispatch.
 
     Raises:
-        TypeError: If an operand has the wrong type or precision.
-        ValueError: If a shape or device does not match the runtime.
-        UnsupportedQueryError: If a command requires actuator projection.
+        TypeError: If the native array or precision is incompatible.
+        ValueError: If the model keys, device or dimensions are incompatible.
     """
-    if not isinstance(params, Parameters) or not isinstance(state, State):
-        raise TypeError("Expected Parameters and State")
-    if argument is not None:
-        if name in KINEMATICS and target is None:
-            target = argument
-        elif name == "inverse_dynamics" and acceleration is None:
-            acceleration = argument
-        elif name == "forward_dynamics" and control is None:
-            control = argument
-        else:
-            raise TypeError(f"Duplicate or unexpected argument for {name}")
-    if name in KINEMATICS and target is None:
-        raise TypeError("Supply a target Frame")
-    if name not in KINEMATICS and target is not None:
-        raise TypeError("Unexpected target")
-    if control is not None:
-        if not isinstance(control, Control) or name != "forward_dynamics":
-            raise TypeError("Control is only valid for forward_dynamics")
-        if any(m.num_control_inputs for m in run.groups):
-            raise UnsupportedQueryError(
-                "Actuator projection is unavailable. Supply explicit generalized forces via tau"
+    grouped = isinstance(value, dict)
+    if grouped and (len(runtime.groups) == 1 or value.keys() != runtime.groups.keys()):
+        raise ValueError(f"Supply {field} for each distinct model")
+    for model, world_ids in runtime.groups.items():
+        array = value[model] if grouped else value
+        runtime._ops.validate(runtime, array, field)
+        num_worlds = len(world_ids) if grouped else runtime.num_worlds
+        num_dofs = model.num_generalized_velocities
+        if array.shape not in ((1, num_dofs), (num_worlds, num_dofs)):
+            raise ValueError(
+                f"Expected {field} with one or {num_worlds} rows and {num_dofs} columns"
             )
-    if tau is not None and name != "forward_dynamics":
-        raise TypeError("tau is only valid for forward_dynamics")
-    if name == "inverse_dynamics" and acceleration is None:
-        raise TypeError("inverse_dynamics requires acceleration")
-    if name != "inverse_dynamics" and acceleration is not None:
-        raise TypeError("acceleration is only valid for inverse_dynamics")
-    field = "acceleration" if name == "inverse_dynamics" else "tau"
-    vector = acceleration if name == "inverse_dynamics" else tau
-    if vector is not None:
-        grouped = isinstance(vector, dict)
-        if grouped and (len(run.groups) == 1 or vector.keys() != run.groups.keys()):
-            raise ValueError(f"Supply {field} for each distinct model")
-        for model, ids in run.groups.items():
-            value = vector[model] if grouped else vector
-            run._ops.validate(run, value, field)
-            count = len(ids) if grouped else run.num_worlds
-            nv = model.num_generalized_velocities
-            if value.shape not in ((1, nv), (count, nv)):
-                raise ValueError(
-                    f"Expected {field} with one or {count} rows and {nv} columns"
+
+
+class _MechanicalQuery(Query):
+    """Validate shared operands and handle per-world diagnostics."""
+
+    def _execute(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        target: Frame | dict[Model, Frame] | None = None,
+        generalized_input: Any = None,
+        errors: ErrorPolicy,
+        workspace: Workspace | None,
+        out: Any,
+        status: Status | None,
+    ) -> Any:
+        """Dispatch normalized operands to the selected backend.
+
+        Args:
+            params: Physical parameters.
+            state: Current mechanical state.
+            target: Frame or per-model frames for a kinematic query.
+            generalized_input: Validated force or prescribed acceleration.
+            errors: Raise on the host or return diagnostics.
+            workspace: Optional Warp scratch buffers.
+            out: Optional Warp result buffers.
+            status: Optional Warp diagnostics.
+
+        Returns:
+            Query value and, in return mode, the device status.
+
+        Raises:
+            TypeError: If the primary operands have the wrong type.
+            ValueError: If an operand belongs to another runtime or the error policy is invalid.
+            UnsupportedQueryError: If the backend cannot accept caller storage.
+        """
+        if errors not in ("raise", "return"):
+            raise ValueError("Choose errors='raise' or errors='return'")
+        if not isinstance(params, Parameters) or not isinstance(state, State):
+            raise TypeError("Expected Parameters and State")
+        for data in (params, state):
+            if data.runtime is not self.runtime:
+                raise ValueError("Operands must belong to this runtime")
+            for (_, _, key), leaf in data._leaves.items():
+                self.runtime._ops.validate(self.runtime, leaf, key)
+        value, diagnostics = self.evaluate(
+            params,
+            state,
+            target=target,
+            generalized_input=generalized_input,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
+        if errors == "return":
+            return value, diagnostics
+        diagnostics.raise_if_failed()
+        return value
+
+
+class _KinematicsQuery(_MechanicalQuery):
+    """Evaluate a pose or Jacobian at the requested frame."""
+
+    def __call__(
+        self,
+        params: Parameters,
+        state: State,
+        target: Frame | dict[Model, Frame],
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Evaluate a pose or Jacobian at the requested frame.
+
+        Args:
+            params: Physical parameters of the bound runtime.
+            state: Current configuration and velocities.
+            target: Frame or per-model frames, including optional sample axes.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Native results in world order, grouped by model for mixed layouts,
+            optionally paired with diagnostics.
+        """
+        if target is None:
+            raise TypeError("Supply a target Frame")
+        return self._execute(
+            params,
+            state,
+            target=target,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
+
+
+class _TermsQuery(_MechanicalQuery):
+    """Evaluate a mechanical term or the complete set of terms."""
+
+    def __call__(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Evaluate a mechanical term or the complete set of terms.
+
+        Args:
+            params: Physical parameters of the bound runtime.
+            state: Current configuration and velocities.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Native results in world order, grouped by model for mixed layouts,
+            optionally paired with diagnostics.
+        """
+
+        return self._execute(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
+
+class _ForwardDynamicsQuery(_MechanicalQuery):
+    """Solve for generalized acceleration."""
+
+    def __call__(
+        self,
+        params: Parameters,
+        state: State,
+        control: Control | None = None,
+        *,
+        external_force: Any = None,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Solve for generalized acceleration.
+
+        Args:
+            params: Physical parameters of the bound runtime.
+            state: Current configuration and velocities.
+            control: Optional empty commands until actuator projection is available.
+            external_force: Applied generalized effort conjugate to velocity, with shape
+                ``(1, nv)`` or ``(W, nv)``, or a dictionary by model. Defaults to zero.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Native results in world order, grouped by model for mixed layouts,
+            optionally paired with diagnostics.
+        """
+        if control is not None:
+            if not isinstance(control, Control):
+                raise TypeError("Expected Control")
+            if control.runtime is not self.runtime:
+                raise ValueError("Operands must belong to this runtime")
+            if any(model.num_control_inputs for model in self.runtime.groups):
+                raise UnsupportedQueryError(
+                    "Actuator projection is unavailable. Supply external_force instead"
                 )
-    for data in (params, state):
-        for (_, _owner, key), leaf in data._leaves.items():
-            run._ops.validate(run, leaf, key)
-    return target, vector
+        if external_force is not None:
+            _validate_vector(self.runtime, "external_force", external_force)
+        return self._execute(
+            params,
+            state,
+            generalized_input=external_force,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
+
+
+class _InverseDynamicsQuery(_MechanicalQuery):
+    """Compute the total effort for a prescribed acceleration."""
+
+    def __call__(
+        self,
+        params: Parameters,
+        state: State,
+        acceleration: Any,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Compute the total effort for a prescribed acceleration.
+
+        Args:
+            params: Physical parameters of the bound runtime.
+            state: Current configuration and velocities.
+            acceleration: Native acceleration array of shape ``(1, nv)`` or ``(W, nv)``, or a dictionary by model.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Native results in world order, grouped by model for mixed layouts,
+            optionally paired with diagnostics.
+        """
+        if acceleration is None:
+            raise TypeError("inverse_dynamics requires acceleration")
+        _validate_vector(self.runtime, "acceleration", acceleration)
+        return self._execute(
+            params,
+            state,
+            generalized_input=acceleration,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
+
+
+def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
+    """Bind the public signature for a validated mechanical operation.
+
+    Args:
+        runtime: Owner of the query.
+        name: Supported operation name.
+        evaluate: Native evaluator consuming normalized inputs.
+
+    Returns:
+        A callable with only the primary operands of the selected family.
+    """
+    if name in KINEMATICS:
+        return _KinematicsQuery(runtime, name, evaluate)
+    if name == "forward_dynamics":
+        return _ForwardDynamicsQuery(runtime, name, evaluate)
+    if name == "inverse_dynamics":
+        return _InverseDynamicsQuery(runtime, name, evaluate)
+    return _TermsQuery(runtime, name, evaluate)

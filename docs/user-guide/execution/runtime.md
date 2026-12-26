@@ -21,7 +21,10 @@ The default precision is `float32`. Enable `jax_enable_x64` in JAX before
 requesting `dtype="float64"`.
 
 Use `run.explain("forward_kinematics")` to inspect support and
-`run.query("forward_kinematics")` to obtain the operation. Unsupported
+`run.query("forward_kinematics")` to obtain the operation. A cached query accepts
+the same arguments as the corresponding runtime method. For example,
+`run.query("forward_kinematics")(params, state, target=rod.tip)` gives the
+same pose as `run.forward_kinematics(params, state, target=rod.tip)`. Unsupported
 operations raise `UnsupportedQueryError`, including branches and closures.
 A pose has no time step dependency. A viewer can call
 `GeometryRequest(layers=("centerline",)).bind(run)` from
@@ -148,8 +151,8 @@ rounding the holding load before the forward solve.
     import jax.numpy as jnp
 
     zero = jnp.zeros_like(state.v[:1])
-    hold = run.inverse_dynamics(params, state, zero)
-    acceleration = run.forward_dynamics(params, state, tau=hold)
+    hold = run.inverse_dynamics(params, state, acceleration=zero)
+    acceleration = run.forward_dynamics(params, state, external_force=hold)
     ```
 
 === "Warp"
@@ -158,12 +161,14 @@ rounding the holding load before the forward solve.
     import warp as wp
 
     zero = wp.zeros((1, state.v.shape[1]), dtype=state.v.dtype, device=run.device)
-    hold = run.inverse_dynamics(params, state, zero)
-    acceleration = run.forward_dynamics(params, state, tau=hold)
+    hold = run.inverse_dynamics(params, state, acceleration=zero)
+    acceleration = run.forward_dynamics(params, state, external_force=hold)
     ```
 
-`forward_dynamics` returns generalized accelerations. Its external load
-`tau` defaults to zero. Loads and prescribed accelerations accept native
+`forward_dynamics` returns generalized accelerations. Pass actuator commands as
+`control` and additional generalized effort as `external_force=`. This effort
+defaults to zero and pairs with `state.v` in the power product. The equation
+above uses `tau` for total applied effort. Loads and prescribed accelerations accept native
 arrays of shape `(1, nv)` or `(W, nv)`. Passing nonempty actuator commands
 currently raises `UnsupportedQueryError`.
 
@@ -176,7 +181,7 @@ for acceleration requires a nonsingular matrix.
 ## Reuse Warp buffers
 
 A downstream solver can allocate outputs and temporary storage once per
-operation. For a pose or Jacobian, pass the same `target` to the allocation
+operation. JAX rejects `workspace`, `out` and `status` buffers. For a pose or Jacobian, pass the same `target` to the allocation
 functions and the query. Reuse a workspace sequentially on one stream.
 
 ```python
@@ -204,7 +209,7 @@ model's output shape, ordered input fields and global `world_ids`.
 `allocate_output` returns a dictionary keyed by model. Pass targets in the
 same form for frame queries. Status rows always follow global world order.
 
-For different velocity counts, pass acceleration or `tau` as a dictionary
+For different velocity counts, pass `acceleration` or `external_force` as a dictionary
 keyed by model. Each array has one row or one row per local world. For
 example, with a two-joint `arm` and a six-coordinate `rod`:
 
@@ -216,8 +221,8 @@ desired = {
     arm: wp.zeros((2, 2), dtype=wp.float64, device="cpu"),
     rod: wp.zeros((1, 6), dtype=wp.float64, device="cpu"),
 }
-effort = run.inverse_dynamics(params, state, desired)
-acceleration = run.forward_dynamics(params, state, tau=effort)
+effort = run.inverse_dynamics(params, state, acceleration=desired)
+acceleration = run.forward_dynamics(params, state, external_force=effort)
 terms = run.dynamics_terms(params, state)
 assert terms[arm].inertia_matrix.shape == (2, 2, 2)
 ```

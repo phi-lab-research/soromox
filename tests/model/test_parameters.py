@@ -25,15 +25,15 @@ def test_link_fields_preserve_explicit_entity_axis() -> None:
     )
     assert params[proximal, distal].reference_strain.shape == (2, 6)
     assert params[proximal].young_modulus.shape == ()
-    assert params[proximal].section_height.shape == ()
-    assert params[distal].section_radius.shape == ()
+    assert params[proximal].cross_section_height.shape == ()
+    assert params[distal].cross_section_radius.shape == ()
     keys = {field: 1, params[proximal,].density: 2}
     assert keys[params[model[proximal]].density] == 1
     assert keys[params[model[proximal],].density] == 2
     other = spec.build(spatial_discretization=smx.GVS.rigid())
     assert other.parameters[proximal].density not in keys
-    with pytest.raises(ValueError, match="section_height"):
-        _ = params[proximal, distal].section_height
+    with pytest.raises(ValueError, match="cross_section_height"):
+        _ = params[proximal, distal].cross_section_height
     with pytest.raises(ValueError, match="mass"):
         _ = params[proximal].mass
     with pytest.raises(ValueError, match="Duplicate"):
@@ -60,10 +60,10 @@ def test_profile_fields_keep_the_knot_axis() -> None:
         spatial_discretization=smx.GVS.rigid()
     )
     params = model.parameters
-    assert params[tapered].section_semi_major.shape == (3,)
-    assert params[tapered,].section_semi_minor.shape == (1, 3)
+    assert params[tapered].cross_section_semi_major.shape == (3,)
+    assert params[tapered,].cross_section_semi_minor.shape == (1, 3)
     with pytest.raises(ValueError, match="Incompatible shapes"):
-        _ = params[root, tapered].section_angle
+        _ = params[root, tapered].cross_section_angle
 
 
 def test_joint_and_body_fields() -> None:

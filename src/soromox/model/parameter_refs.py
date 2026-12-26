@@ -121,17 +121,17 @@ class ParameterSelection:
     """Isotropic Young's modulus [Pa]."""
     poisson_ratio = _Field()
     """Poisson's ratio."""
-    section_radius = _Field()
+    cross_section_radius = _Field()
     """Circular outer radius [m]."""
-    section_height = _Field()
+    cross_section_height = _Field()
     """Rectangular height along y [m]."""
-    section_width = _Field()
+    cross_section_width = _Field()
     """Rectangular width along z [m]."""
-    section_semi_major = _Field()
+    cross_section_semi_major = _Field()
     """First elliptical semiaxis [m]."""
-    section_semi_minor = _Field()
+    cross_section_semi_minor = _Field()
     """Second elliptical semiaxis [m]."""
-    section_angle = _Field()
+    cross_section_angle = _Field()
     """Orientation of the cross section [rad]."""
     mass = _Field()
     """Prescribed body or attached mass [kg]."""
@@ -209,18 +209,18 @@ def _field_shape(entity: Entity, name: str) -> tuple[int, ...]:
             return ()
         if name == "reference_strain":
             return (6,)
-        section = entity.spec.cross_section
+        cross_section = entity.spec.cross_section
         shape: tuple[int, ...] = ()
-        if isinstance(section, CrossSectionProfile):
-            shape = (len(section.knots),)
-            section = section.cross_sections[0]
+        if isinstance(cross_section, CrossSectionProfile):
+            shape = (len(cross_section.knots),)
+            cross_section = cross_section.cross_sections[0]
         dimensions = {
-            "circular": ("section_radius",),
-            "rectangular": ("section_height", "section_width"),
-            "elliptical": ("section_semi_major", "section_semi_minor"),
+            "circular": ("cross_section_radius",),
+            "rectangular": ("cross_section_height", "cross_section_width"),
+            "elliptical": ("cross_section_semi_major", "cross_section_semi_minor"),
         }
-        if section is not None and (
-            name == "section_angle" or name in dimensions[section.shape]
+        if cross_section is not None and (
+            name == "cross_section_angle" or name in dimensions[cross_section.shape]
         ):
             return shape
     elif isinstance(entity, Joint):

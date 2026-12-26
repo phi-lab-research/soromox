@@ -39,14 +39,14 @@ class Layout:
 @dataclass(frozen=True)
 class _Buffers:
     layout: Layout
-    rows: wp.array
-    active: wp.array
-    tip: wp.vec3d
+    world_ids: wp.array
+    strain_indices: wp.array
+    elbow_position: wp.vec3d
     sites: wp.array
-    coupling: wp.array
-    packed: wp.array
+    joint_coupling: wp.array
+    packed_params: wp.array
     result: wp.array
-    codes: wp.array
+    status_codes: wp.array
 
 
 @dataclass(frozen=True)
@@ -58,50 +58,52 @@ class Workspace:
         name: Query name.
         target: Frame or per-model frame mapping.
         groups: Native buffers by model.
-        codes: Scratch codes in global order.
+        status_codes: Scratch codes in global order.
     """
 
     runtime: ModelRuntime
     name: str
     target: Any
     groups: dict
-    codes: wp.array
+    status_codes: wp.array
 
 
 def _describe(
-    model: sm.Model, ids: tuple[int, ...], name: str, target: sm.Frame | None
+    model: sm.Model, world_ids: tuple[int, ...], name: str, target: sm.Frame | None
 ) -> tuple[Layout, np.ndarray]:
     """Encode frames, resolved quadrature and body offsets once per binding.
 
     Args:
         model: One homogeneous build.
-        ids: Its global world indices.
+        world_ids: Its global world indices.
         name: Bound operation.
         target: Optional frame and sample grid.
 
     Returns:
         Output description and packed site rows in group order.
     """
-    n = model.num_generalized_velocities
+    num_dofs = model.num_generalized_velocities
     rod = bool(mech.components(model))
-    count = len(ids)
+    num_worlds = len(world_ids)
     rows = []
 
-    def add(site: mech.Site, coord: Any, base: int = -1, weight: float = 0.0) -> None:
+    def add(
+        site: mech.Site, coordinate: Any, base: int = -1, weight: float = 0.0
+    ) -> None:
         """Append one frame to the host site table.
 
         Args:
             site: Body or material attachment.
-            coord: Absolute or fractional coordinates of the frame.
+            coordinate: Absolute or fractional coordinates of the frame.
             base: Body offset in each packed row, negative for distributed mass.
             weight: Quadrature coefficient on the normalized interval.
 
         Returns:
             None. Append one record for each world to rows.
         """
-        block = np.zeros((count, 17))
-        block[:, 0] = site.depth
-        block[:, 1] = coord
+        block = np.zeros((num_worlds, 17))
+        block[:, 0] = site.joint_depth
+        block[:, 1] = coordinate
         block[:, 2] = site.fraction
         block[:, 3:6] = site.transform.xyz
         block[:, 6:15] = np.ravel(site.transform.rotation)
@@ -115,21 +117,21 @@ def _describe(
             raise TypeError("Supply a target Frame")
         mount = mech.site(model, target)
         grid = np.atleast_1d(mount.coordinate)
-        if grid.shape[0] not in (1, count):
+        if grid.shape[0] not in (1, num_worlds):
             raise ValueError("Incorrect number of frame rows")
-        shape = mech.output_shape(name, count, n, grid.shape[1:])
+        shape = mech.output_shape(name, num_worlds, num_dofs, grid.shape[1:])
         for samples in grid.reshape(grid.shape[0], -1).T:
             add(mount, samples)
     else:
         if target is not None:
             raise TypeError("Unexpected frame")
-        shape = mech.output_shape(name, count, n)
+        shape = mech.output_shape(name, num_worlds, num_dofs)
         if rod:
             grid = model.link_layouts[0].quadrature
             assert grid is not None
-            tip = mech.site(model, model.spec.root.tip)
-            for coord, weight in zip(grid.fractions, grid.weights, strict=True):
-                add(tip, coord, weight=weight)
+            tip_site = mech.site(model, model.spec.root.tip)
+            for coordinate, weight in zip(grid.fractions, grid.weights, strict=True):
+                add(tip_site, coordinate, weight=weight)
         for i, (_, mount) in enumerate(mech.bodies(model)):
             add(
                 mount,
@@ -137,7 +139,9 @@ def _describe(
                 (offsets.ROD_END if rod else offsets.JOINTS_END)
                 + offsets.BODY_WIDTH * i,
             )
-    return Layout(model, ids, shape, tuple(mech.fields(model))), np.stack(rows, axis=1)
+    return Layout(model, world_ids, shape, tuple(mech.fields(model))), np.stack(
+        rows, axis=1
+    )
 
 
 def _descriptions(
@@ -159,8 +163,8 @@ def _descriptions(
     if isinstance(target, dict) and target.keys() != runtime.groups.keys():
         raise ValueError("Expected one frame per model")
     return [
-        _describe(m, ids, name, target[m] if isinstance(target, dict) else target)
-        for m, ids in runtime.groups.items()
+        _describe(m, world_ids, name, target[m] if isinstance(target, dict) else target)
+        for m, world_ids in runtime.groups.items()
     ]
 
 
@@ -232,32 +236,34 @@ def allocate_workspace(
     groups = {}
     for layout, sites in _descriptions(runtime, name, target):
         model = layout.model
-        active = mech.components(model)
-        n = model.num_generalized_velocities
-        count = len(layout.world_ids)
+        strain_indices = mech.components(model)
+        num_dofs = model.num_generalized_velocities
+        num_worlds = len(layout.world_ids)
         size = (
-            offsets.ROD_END if active else offsets.JOINTS_END
+            offsets.ROD_END if strain_indices else offsets.JOINTS_END
         ) + offsets.BODY_WIDTH * len(mech.bodies(model))
-        if active:
-            tip = (0.0, 0.0, 0.0)
+        if strain_indices:
+            elbow_position = (0.0, 0.0, 0.0)
         else:
             assert model.spec.root.tip_transform is not None
-            tip = model.spec.root.tip_transform.xyz
+            elbow_position = model.spec.root.tip_transform.xyz
         width = (
-            n * n + 3 * n
+            num_dofs * num_dofs + 3 * num_dofs
             if isinstance(layout.shape, DynamicsTerms)
             else prod(layout.shape[1:])
         )
         groups[model] = _Buffers(
             layout,
             wp.array(layout.world_ids, dtype=wp.int32, device=device),
-            wp.array(np.asarray(active, np.int32), device=device),
-            wp.vec3d(*tip),
+            wp.array(np.asarray(strain_indices, np.int32), device=device),
+            wp.vec3d(*elbow_position),
             wp.array(sites, dtype=wp.float64, device=device),
             wp.array(mech.coupling(model), dtype=wp.float64, device=device),
-            wp.empty((count, size + 3 * n), dtype=wp.float64, device=device),
-            wp.empty((count, width), dtype=wp.float64, device=device),
-            wp.empty(count, dtype=wp.int32, device=device),
+            wp.empty(
+                (num_worlds, size + 3 * num_dofs), dtype=wp.float64, device=device
+            ),
+            wp.empty((num_worlds, width), dtype=wp.float64, device=device),
+            wp.empty(num_worlds, dtype=wp.int32, device=device),
         )
     return Workspace(
         runtime,

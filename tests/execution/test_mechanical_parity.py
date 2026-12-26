@@ -34,11 +34,11 @@ def test_spatial_motion(device):
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         j = model.prepare(backend="jax", num_worlds=2, device="cpu", dtype="float64")
         w = model.prepare(backend="warp", num_worlds=2, device=device, dtype="float64")
-        jp = j.parameters().at[spec.root].set(section_angle=jnp.array([0.3]))
+        jp = j.parameters().at[spec.root].set(cross_section_angle=jnp.array([0.3]))
         wp_params = (
             w.parameters()
             .at[spec.root]
-            .set(section_angle=wp.array([0.3], dtype=wp.float64, device=device))
+            .set(cross_section_angle=wp.array([0.3], dtype=wp.float64, device=device))
         )
         jx = j.state(jp, q=jnp.asarray(q), v=jnp.asarray(v))
         wx = w.state(

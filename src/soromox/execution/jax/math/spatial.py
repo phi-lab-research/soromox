@@ -3,25 +3,25 @@
 from jax import Array
 
 
-def angular_part(x: Array) -> Array:
+def angular_part(spatial_vector: Array) -> Array:
     """Extract angular components.
 
     Args:
-        x: Spatial vector or matrix with six rows, angular components first.
+        spatial_vector: Spatial vector or matrix with six rows, angular components first.
 
     Returns:
         The first three rows, preserving any columns.
     """
-    return x[:3]
+    return spatial_vector[:3]
 
 
-def linear_part(x: Array) -> Array:
+def linear_part(spatial_vector: Array) -> Array:
     """Extract linear components.
 
     Args:
-        x: Spatial vector or matrix with six rows, angular components first.
+        spatial_vector: Spatial vector or matrix with six rows, angular components first.
 
     Returns:
         The last three rows, preserving any columns.
     """
-    return x[3:]
+    return spatial_vector[3:]
