@@ -167,3 +167,37 @@ def filtered_flexor() -> smx.ModelSpec:
         command_filter=smx.FirstOrderFilter(time_constant=case.time_constant),
     )
     return smx.ModelSpec(link, actuators=(drive,))
+
+
+def serial_model(intervals: int = 3) -> smx.Model:
+    """Build an eight coordinate mixed chain.
+
+    Args:
+        intervals: Integration intervals on the variable strain link.
+
+    Returns:
+        Two constant cells, a mounted hinge, four Legendre coordinates
+        and a slide carrying a rigid tool.
+    """
+    spec = hinged_rod()
+    proximal, distal = spec.links
+    tool = smx.LinkSpec(
+        "tool",
+        mass=0.12,
+        com=(0.015, 0, 0),
+        inertia_com=smx.diagonal_inertia(0.0001, 0.0002, 0.0002),
+        tip=(0.03, 0, 0),
+    )
+    slide = smx.JointSpec.prismatic("slide", axis=(1, 0, 0), armature=0.01)
+    return spec.attach(tool, parent=distal.tip, joint=slide).build(
+        spatial_discretization={
+            proximal: smx.GVS.legendre(
+                order=0, cells=2, strain_components=("kappa_z",)
+            ),
+            distal: smx.GVS.legendre(
+                order=1,
+                strain_components=("kappa_y", "kappa_z"),
+                quadrature=smx.GaussLegendre(points=4, intervals=intervals),
+            ),
+        }
+    )

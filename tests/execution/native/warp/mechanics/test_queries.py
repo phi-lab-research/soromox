@@ -12,14 +12,28 @@ from soromox.execution.warp import api
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
 from tests.execution.mechanical_cases import (
     check_arm,
+    check_rigid_backbone,
     check_rod,
     check_rotary_stage,
+    check_serial_frames,
     check_singular,
+    check_spatial_refinement,
+    check_variable_strain,
 )
 
 
 @pytest.mark.parametrize(
-    "case", [check_arm, check_rod, check_rotary_stage, check_singular]
+    "case",
+    [
+        check_arm,
+        check_rod,
+        check_rotary_stage,
+        check_singular,
+        check_serial_frames,
+        check_variable_strain,
+        check_rigid_backbone,
+        check_spatial_refinement,
+    ],
 )
 def test_mechanical_reference(device: str, case: Callable) -> None:
     """Compare native computations with independent equations.

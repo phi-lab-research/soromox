@@ -1,0 +1,58 @@
+"""Sample material strain along a backbone interval."""
+
+import warp as wp
+
+from ...mechanics import serial as s
+from .magnus import Samples
+from .strain import basis_column
+
+
+@wp.func
+def eval_link_motion(
+    steps: wp.array2d[wp.float64],
+    components: wp.array[int],
+    packed_params: wp.array2d[wp.float64],
+    local_world_id: int,
+    node: int,
+    offset: int,
+    coordinate: wp.float64,
+) -> tuple[Samples, bool]:
+    """Clip the interval and evaluate two spatial strains.
+
+    Args:
+        steps: Increment descriptors.
+        components: Component index of each coefficient.
+        packed_params: World rows of physical fields followed by state.
+        local_world_id: Group row.
+        node: Current step.
+        offset: First configuration column.
+        coordinate: Endpoint in meters or fractions.
+
+    Returns:
+        Interval samples and the material domain check.
+    """
+    field = int(steps[node, s.FIELD])
+    length = packed_params[local_world_id, field]
+    end = coordinate
+    if int(steps[node, s.METRIC]) == 1:
+        end = coordinate / length
+    lo = steps[node, s.LOWER]
+    span = wp.clamp(end, lo, steps[node, s.UPPER]) - lo
+    samples = Samples()
+    samples.length = length * span
+    samples.first = lo + span * wp.float64(0.21132486540518713)
+    samples.second = lo + span * wp.float64(0.7886751345948129)
+    for i in range(6):
+        samples.left[i] = packed_params[local_world_id, field + 1 + i]
+    samples.right = samples.left
+    for k in range(int(steps[node, s.START]), int(steps[node, s.STOP])):
+        q = packed_params[local_world_id, offset + k]
+        samples.left = (
+            samples.left + basis_column(steps, components, node, k, samples.first) * q
+        )
+        samples.right = (
+            samples.right + basis_column(steps, components, node, k, samples.second) * q
+        )
+    return samples, length > wp.float64(0.0) and end >= wp.float64(
+        0.0
+    ) and end <= wp.float64(1.0)

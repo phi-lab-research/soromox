@@ -7,7 +7,7 @@ import numpy as np
 from soromox import DynamicsTerms
 from soromox import model as sm
 from soromox.execution import defaults
-from soromox.execution.mechanics import layout, output_shape
+from soromox.execution.mechanics import layout, output_shape, serial
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
 
 
@@ -60,3 +60,23 @@ def test_output_shapes() -> None:
     assert output_shape("jacobian", 3, 2, (5,)) == (3, 5, 6, 2)
     terms = output_shape("dynamics_terms", 3, 2)
     assert terms == DynamicsTerms((3, 2, 2), (3, 2), (3, 2), (3, 2))
+
+
+def test_serial_coordinate_widths() -> None:
+    """Keep rigid reference shapes and variable basis widths in the same layout."""
+    spec = filtered_flexor()
+    for width in (0, 1, 2, 3, 6, 8):
+        choice = (
+            sm.GVS.legendre(
+                order=width - 1,
+                strain_components=("kappa_z",),
+                quadrature=sm.GaussLegendre(points=8),
+            )
+            if width
+            else sm.GVS.rigid()
+        )
+        model = spec.build(spatial_discretization=choice)
+        path = serial.kinematics(model, 2, spec.root.tip)
+        assert len(path.components) == width
+        assert path.steps[-1, serial.STOP] == width
+        assert path.steps[-1, serial.KIND] == serial.BACKBONE

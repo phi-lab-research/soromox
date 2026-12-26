@@ -8,6 +8,7 @@ import warp as wp
 from ...mechanics import OPERATIONS, layout
 from ...status import StatusCode
 from ..math.spatial import Vec6d
+from ._reference import eval_frame_motion, frame_jacobian
 from .assembly import (
     RodSection,
     Terms,
@@ -17,7 +18,8 @@ from .assembly import (
     site_inertia,
 )
 from .dynamics import eval_forward_dynamics, eval_inverse_dynamics
-from .kinematics import eval_frame_motion, frame_jacobian
+from .kinematics import Path, point_column
+from .kinematics import eval_frame_motion as eval_serial
 
 wp.set_module_options({"enable_backward": False})
 _FORWARD_KINEMATICS = wp.constant(OPERATIONS.index("forward_kinematics") + 1)
@@ -303,3 +305,57 @@ def cast_output_kernel(
     """
     local_world_id, j = wp.tid()
     target[local_world_id, j] = wp.float32(source[local_world_id, j])
+
+
+@wp.kernel
+def evaluate_frames_kernel(
+    path: Path,
+    packed_params: wp.array2d[wp.float64],
+    offset: int,
+    num_dofs: int,
+    compute_columns: bool,
+    result: wp.array2d[wp.float64],
+    status_codes: wp.array[int],
+) -> None:
+    """Write poses or Jacobians for each requested node.
+
+    Args:
+        path: Resolved increments and scratch.
+        packed_params: Physical and state inputs.
+        offset: Configuration start.
+        num_dofs: Active velocity count.
+        compute_columns: Request Jacobians.
+        result: Flattened native results.
+        status_codes: One diagnostic per group row.
+
+    Returns:
+        None. Store results and flag invalid worlds.
+    """
+    world = wp.tid()
+    valid = eval_serial(path, packed_params, world, offset, num_dofs, compute_columns)
+    for i in range(path.targets.shape[0]):
+        node = path.targets[i]
+        frame = path.poses[world, node]
+        if compute_columns:
+            for j in range(num_dofs):
+                col = point_column(path.columns[world, node, j], frame.position)
+                for k in range(6):
+                    result[world, (6 * i + k) * num_dofs + j] = col[k]
+        else:
+            for a in range(4):
+                for b in range(4):
+                    value = wp.float64(0.0)
+                    if a < 3 and b < 3:
+                        value = frame.rotation[a, b]
+                    elif a < 3:
+                        value = frame.position[a]
+                    elif b == 3:
+                        value = wp.float64(1.0)
+                    result[world, 16 * i + 4 * a + b] = value
+    for j in range(result.shape[1]):
+        if not wp.isfinite(result[world, j]):
+            valid = False
+    status_codes[world] = wp.where(valid, 0, _INVALID_INPUT)
+    if not valid:
+        for j in range(result.shape[1]):
+            result[world, j] = wp.float64(wp.nan)

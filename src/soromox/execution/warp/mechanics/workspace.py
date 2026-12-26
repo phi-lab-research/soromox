@@ -5,6 +5,8 @@ explicit workspace. Reuse workspace sequentially on the same device stream.
 Each evaluation refreshes physical fields from the supplied operands.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from math import prod
 from typing import Any
@@ -14,9 +16,10 @@ import warp as wp
 
 from .... import model as sm
 from ... import mechanics as mech
-from ...mechanics import DynamicsTerms
+from ...mechanics import DynamicsTerms, serial
 from ...mechanics import layout as offsets
 from ...runtime import ModelRuntime
+from .kinematics import Motion, Path, Vec6d
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,7 @@ class _Buffers:
     packed_params: wp.array
     result: wp.array
     status_codes: wp.array
+    path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -70,7 +74,7 @@ class Workspace:
 
 def _describe(
     model: sm.Model, world_ids: tuple[int, ...], name: str, target: sm.Frame | None
-) -> tuple[Layout, np.ndarray]:
+) -> tuple[Layout, np.ndarray | serial.Traversal]:
     """Encode frames, resolved quadrature and body offsets once per binding.
 
     Args:
@@ -115,13 +119,9 @@ def _describe(
     if name in mech.KINEMATICS:
         if target is None:
             raise TypeError("Supply a target Frame")
-        mount = mech.site(model, target)
-        grid = np.atleast_1d(mount.coordinate)
-        if grid.shape[0] not in (1, num_worlds):
-            raise ValueError("Incorrect number of frame rows")
-        shape = mech.output_shape(name, num_worlds, num_dofs, grid.shape[1:])
-        for samples in grid.reshape(grid.shape[0], -1).T:
-            add(mount, samples)
+        plan = serial.kinematics(model, num_worlds, target)
+        shape = mech.output_shape(name, num_worlds, num_dofs, plan.sample_shape)
+        return Layout(model, world_ids, shape, plan.fields), plan
     else:
         if target is not None:
             raise TypeError("Unexpected frame")
@@ -146,7 +146,7 @@ def _describe(
 
 def _descriptions(
     runtime: ModelRuntime, name: str, target: Any
-) -> list[tuple[Layout, np.ndarray]]:
+) -> list[tuple[Layout, np.ndarray | serial.Traversal]]:
     """Resolve the device contract for all groups before launching.
 
     Args:
@@ -242,7 +242,14 @@ def allocate_workspace(
         size = (
             offsets.ROD_END if strain_indices else offsets.JOINTS_END
         ) + offsets.BODY_WIDTH * len(mech.bodies(model))
-        if strain_indices:
+        path = None
+        if isinstance(sites, serial.Traversal):
+            path = allocate_path(
+                sites, num_worlds, num_dofs, device, name == "jacobian"
+            )
+            size = sites.width
+            sites = np.zeros((1, 1, 1))
+        if strain_indices or path is not None:
             second_joint_position = (0.0, 0.0, 0.0)
         else:
             assert model.spec.root.tip_transform is not None
@@ -264,6 +271,7 @@ def allocate_workspace(
             ),
             wp.empty((num_worlds, width), dtype=wp.float64, device=device),
             wp.empty(num_worlds, dtype=wp.int32, device=device),
+            path,
         )
     return Workspace(
         runtime,
@@ -272,3 +280,38 @@ def allocate_workspace(
         groups,
         wp.empty(runtime.num_worlds, dtype=wp.int32, device=device),
     )
+
+
+def allocate_path(
+    plan: serial.Traversal,
+    num_worlds: int,
+    num_dofs: int,
+    device: Any,
+    compute_columns: bool,
+) -> Path:
+    """Upload static descriptors and preallocate reusable spatial buffers.
+
+    Args:
+        plan: Resolved mechanical path.
+        num_worlds: Local world count.
+        num_dofs: Active velocity width.
+        device: Warp device.
+        compute_columns: Allocate velocity columns.
+
+    Returns:
+        Device arrays shared across evaluations.
+    """
+    path = Path()
+    path.steps = wp.array(plan.steps, dtype=wp.float64, device=device)
+    path.coordinates = wp.array(plan.coordinates, dtype=wp.float64, device=device)
+    path.components = wp.array(plan.components, dtype=wp.int32, device=device)
+    path.targets = wp.array(plan.targets, dtype=wp.int32, device=device)
+    path.poses = wp.empty(  # type: ignore[assignment]
+        (num_worlds, len(plan.steps)), dtype=Motion, device=device
+    )
+    path.columns = wp.empty(  # type: ignore[assignment]
+        (num_worlds, len(plan.steps), max(1, num_dofs) if compute_columns else 1),
+        dtype=Vec6d,
+        device=device,
+    )
+    return path

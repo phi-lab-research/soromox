@@ -1,0 +1,324 @@
+"""Lower serial connectivity and material frames to shared SE(3) increments."""
+
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+from ... import model as sm
+from ...model.spatial_discretization import _COMPONENTS
+from ..queries import UnsupportedQueryError
+
+# Scalar columns of a step. The last 16 entries hold a row-major fixed pose.
+PARENT, KIND, FIELD, START, STOP, DEGREE, CELLS, CELL, LOWER, UPPER, METRIC, POSE = (
+    range(12)
+)
+FIXED, REVOLUTE, PRISMATIC, BACKBONE = range(4)
+
+
+@dataclass
+class Traversal:
+    """Parent ordered increments and the nodes selected by one query.
+
+    Node zero is the identity. Coordinates are stored separately because a
+    material attachment can occupy a different position in each world.
+    """
+
+    fields: tuple
+    width: int
+    steps: np.ndarray
+    coordinates: np.ndarray
+    components: np.ndarray
+    targets: np.ndarray
+    sample_shape: tuple[int, ...]
+    max_degree: int
+
+
+class Builder:
+    """Share common ancestors across sampled frames and inertias."""
+
+    def __init__(self, model: sm.Model, num_worlds: int) -> None:
+        """Resolve field offsets in traversal order.
+
+        Args:
+            model: Built serial model.
+            num_worlds: Number of worlds in this group.
+
+        Returns:
+            None. Initialize the identity node and physical fields.
+        """
+        self.model = model
+        self.num_worlds = num_worlds
+        self.fields: list[tuple] = []
+        self.width = 0
+        self.offsets: dict[Any, int] = {}
+        self.steps: list[tuple] = []
+        self.coordinates: list[np.ndarray] = []
+        self.indices: dict[tuple, int] = {}
+        self.components = np.zeros(model.num_generalized_velocities, np.int32)
+        self.max_degree = 0
+        self.add(0)
+        self.add_field(None, "gravity", 3)
+        self.edges = {edge.child: edge for edge in model.spec.connections}
+        self.bases = []
+        self.anchors = []
+        for link_layout, joint_layout in zip(
+            model.link_layouts, model.joint_layouts, strict=True
+        ):
+            joint = joint_layout.joint
+            link = link_layout.link
+            parent = (
+                0
+                if link_layout.parent_index is None
+                else self.frame(self.edges[link].parent)
+            )
+            before = self.fixed(parent, joint.parent_xform)
+            after = before
+            if joint.kind != "fixed":
+                self.offsets[joint] = self.width
+                self.add_field(joint, "axis", 3)
+                kind = REVOLUTE if joint.kind == "revolute" else PRISMATIC
+                after = self.add(
+                    before,
+                    kind,
+                    self.offsets[joint],
+                    joint_layout.q.start,
+                    joint_layout.q.stop,
+                )
+            self.anchors.append((before, after))
+            self.bases.append(self.fixed(after, joint.child_xform.inverse()))
+            choice = link_layout.spatial_discretization
+            if choice is not None:
+                self.offsets[link] = self.width
+                self.add_field(link, "length")
+                self.add_field(link, "reference_strain", 6)
+                if choice.basis is not None:
+                    order = choice.basis.order
+                    self.max_degree = max(self.max_degree, order)
+                    self.components[link_layout.q] = [
+                        _COMPONENTS.index(component)
+                        for _ in range(choice.cells)
+                        for component in choice.basis.strain_components
+                        for _ in range(order + 1)
+                    ]
+
+    def add_field(self, owner: Any, name: str, width: int = 1) -> None:
+        """Register physical storage shared by all worlds.
+
+        Args:
+            owner: Physical entity or None for the model.
+            name: Parameter selector.
+            width: Scalars per world.
+
+        Returns:
+            None. Advance the packed row offset.
+        """
+        self.fields.append((self.model, owner, name))
+        self.width += width
+
+    def add(
+        self,
+        parent: int,
+        kind: int = FIXED,
+        field: int = 0,
+        start: int = 0,
+        stop: int = 0,
+        *,
+        degree: int = 0,
+        cells: int = 1,
+        cell: int = 0,
+        lower: float = 0.0,
+        upper: float = 1.0,
+        metric: bool = False,
+        coordinate: Any = 1.0,
+        transform: sm.Transform = sm.Transform(),
+    ) -> int:
+        """Intern a local motion and its incoming frame.
+
+        Args:
+            parent: Preceding pose index.
+            kind: Joint, backbone or fixed motion.
+            field: Physical field offset.
+            start: First coordinate.
+            stop: Exclusive coordinate limit.
+            degree: Maximum Legendre degree.
+            cells: Strain cells on this link.
+            cell: Current strain cell.
+            lower: Interval start as a link fraction.
+            upper: Interval end as a link fraction.
+            metric: Whether the endpoint is in meters.
+            coordinate: Shared or per-world endpoint.
+            transform: Fixed relative pose.
+
+        Returns:
+            Index of the resulting world pose.
+        """
+        row = (
+            parent,
+            kind,
+            field,
+            start,
+            stop,
+            degree,
+            cells,
+            cell,
+            lower,
+            upper,
+            int(metric),
+            *transform.matrix.ravel(),
+        )
+        samples = np.atleast_1d(coordinate)
+        if samples.shape not in ((1,), (self.num_worlds,)):
+            raise ValueError("Incorrect number of frame rows")
+        key = (row, tuple(samples))
+        if key not in self.indices:
+            self.indices[key] = len(self.steps)
+            self.steps.append(row)
+            self.coordinates.append(np.broadcast_to(samples, (self.num_worlds,)))
+        return self.indices[key]
+
+    def fixed(self, parent: int, transform: sm.Transform) -> int:
+        """Compose a rigid offset, eliding identity transforms.
+
+        Args:
+            parent: Preceding pose.
+            transform: Relative pose.
+
+        Returns:
+            Index of the composed pose.
+        """
+        return (
+            parent
+            if transform == sm.Transform()
+            else self.add(parent, transform=transform)
+        )
+
+    def frame(self, frame: sm.Frame, coordinate: Any = None) -> int:
+        """Resolve the path to a single site in every world.
+
+        Args:
+            frame: Target or physical mount.
+            coordinate: One column of a sample grid, if present.
+
+        Returns:
+            Node at the requested attachment.
+        """
+        binding = frame.binding
+        if binding == sm.FrameBinding.CHORD:
+            raise UnsupportedQueryError(
+                "USD chord binding requires simulation geometry"
+            )
+        if frame.owner is None:
+            return self.fixed(0, frame.local_transform)
+        handle = self.model[frame.owner]
+        if isinstance(handle, sm.Joint):
+            node = self.anchors[handle.index][
+                int(binding == sm.FrameBinding.CHILD_ANCHOR)
+            ]
+        else:
+            link = handle.spec
+            node = self.bases[handle.index]
+            if binding != sm.FrameBinding.BASE:
+                if link.length is None:
+                    assert link.tip_transform is not None
+                    node = self.fixed(node, link.tip_transform)
+                else:
+                    endpoint = (
+                        coordinate if coordinate is not None else frame.coordinate
+                    )
+                    node = self.backbone(
+                        node,
+                        handle.index,
+                        1.0 if endpoint is None else endpoint,
+                        binding == sm.FrameBinding.ABSCISSA,
+                    )
+        return self.fixed(node, frame.local_transform)
+
+    def backbone(self, parent: int, index: int, endpoint: Any, metric: bool) -> int:
+        """Split an integration path at cell and quadrature boundaries.
+
+        Args:
+            parent: Link entrance.
+            index: Link traversal index.
+            endpoint: Requested coordinate.
+            metric: Use meters for the endpoint.
+
+        Returns:
+            Pose node after the last clipped interval.
+        """
+        link = self.model.link_layouts[index]
+        gvs = link.spatial_discretization
+        assert gvs is not None and link.quadrature is not None
+        degree = gvs.basis.order if gvs.basis else 0
+        width = gvs.num_coordinates // gvs.cells
+        boundaries = (
+            link.quadrature.boundaries if degree else np.linspace(0, 1, gvs.cells + 1)
+        )
+        for left, right in zip(boundaries[:-1], boundaries[1:], strict=True):
+            cell = int((left + right) * 0.5 * gvs.cells)
+            start = link.q.start + cell * width
+            # Refine variable strain transport independently of mass weights.
+            points = np.linspace(
+                left, right, (gvs.quadrature.points if degree else 1) + 1
+            )
+            for lo, hi in zip(points[:-1], points[1:], strict=True):
+                if not metric and np.max(endpoint) <= lo:
+                    return parent
+                end = 1.0 if not metric and np.min(endpoint) >= hi else endpoint
+                parent = self.add(
+                    parent,
+                    BACKBONE,
+                    self.offsets[link.link],
+                    start,
+                    start + width,
+                    degree=degree,
+                    cells=gvs.cells,
+                    cell=cell,
+                    lower=lo,
+                    upper=hi,
+                    metric=metric,
+                    coordinate=end,
+                )
+        return parent
+
+    def finish(self, targets: list[int], shape: tuple[int, ...] = ()) -> Traversal:
+        """Freeze numeric tables for a backend binding.
+
+        Args:
+            targets: Selected nodes in output order.
+            shape: Frame sample axes after the world axis.
+
+        Returns:
+            Packed steps, field keys and requested output nodes.
+        """
+        return Traversal(
+            tuple(self.fields),
+            self.width,
+            np.asarray(self.steps, float),
+            np.stack(self.coordinates, axis=1).astype(float),
+            self.components,
+            np.array(targets, np.int32),
+            shape,
+            self.max_degree,
+        )
+
+
+def kinematics(model: sm.Model, num_worlds: int, target: sm.Frame) -> Traversal:
+    """Build the pose and Jacobian traversal for a frame grid.
+
+    Args:
+        model: Owner of the selection.
+        num_worlds: Local world count.
+        target: One frame or a sample grid.
+
+    Returns:
+        One path per sample with common ancestors shared.
+    """
+    if not isinstance(target, sm.Frame):
+        raise TypeError("Supply a target Frame")
+    builder = Builder(model, num_worlds)
+    grid = np.atleast_1d(target.coordinate if target.coordinate is not None else 1.0)
+    nodes = [
+        builder.frame(target, column) for column in grid.reshape(grid.shape[0], -1).T
+    ]
+    return builder.finish(nodes, grid.shape[1:])

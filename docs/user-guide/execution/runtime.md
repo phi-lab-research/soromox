@@ -99,8 +99,56 @@ Use `run.explain("forward_dynamics")` to check whether the selected backend
 can evaluate your model. A query that requires an unsupported layout raises
 `UnsupportedQueryError` before numerical work begins.
 
-The initial JAX and Warp implementations cover two layouts. These are limits of the
-current mechanical queries. You can build other models and edit their data.
+### Serial kinematics
+
+JAX and Warp evaluate poses and Jacobians along chains of fixed, revolute
+and prismatic joints. Each joint composes its parent transform, relative
+motion and inverse child transform. Combine rigid bodies, rigid backbones
+and Legendre strain fields of different orders. Use `fraction` for a material
+point that follows length edits and `s` for a distance in meters.
+
+For example, given two rod links `proximal` and `distal` connected by a
+revolute joint in a fixed base `spec`, sample three sites in each world.
+
+```python
+import soromox.model as smx
+
+model = spec.build(spatial_discretization={
+    proximal: smx.GVS.legendre(order=0, cells=2, strain_components=("kappa_z",)),
+    distal: smx.GVS.legendre(
+        order=2, strain_components=("kappa_y", "kappa_z"),
+        quadrature=smx.GaussLegendre(points=5, intervals=4),
+    ),
+})
+```
+
+=== "JAX"
+
+    ```python
+    run = model.prepare(backend="jax", device="cpu", num_worlds=2)
+    ```
+
+=== "Warp"
+
+    ```python
+    run = model.prepare(backend="warp", device="cpu", num_worlds=2)
+    ```
+
+```python
+params = run.parameters()
+state = run.state(params)
+target = distal.frame(fraction=((0.0, 0.4, 1.0),))
+assert run.forward_kinematics(params, state, target).shape == (2, 3, 4, 4)
+assert run.jacobian(params, state, target).shape == (2, 3, 6, 9)
+```
+
+Spatial velocity has six components. The nine columns correspond to the
+two proximal strain coefficients, the joint angle and six distal coefficients.
+Increase the integration intervals to check convergence for varying strain.
+
+### Dynamics
+
+The initial dynamics operations support two layouts.
 
 - A fixed rod with one constant strain cell and a solid rectangular cross
   section. Choose any subset of the six strain components.

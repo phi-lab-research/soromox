@@ -40,6 +40,11 @@ def unsupported(model: Model, name: str) -> str | None:
     if name not in OPERATIONS:
         return "unknown mechanical operation"
     spec = model.spec
+    if name in KINEMATICS:
+        for joint in spec.joints:
+            if joint.kind not in ("fixed", "revolute", "prismatic"):
+                return f"unsupported joint kind {joint.kind}"
+        return None
     if any(
         j.parent_xform != Transform() or j.child_xform != Transform()
         for j in spec.joints

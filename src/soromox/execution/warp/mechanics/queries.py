@@ -57,6 +57,8 @@ def launch_mechanics(
         """
         nonlocal first
         width = prod(value.shape[1:])
+        if width == 0:
+            return
         wp.launch(
             kernels.pack_operands_kernel,
             dim=(num_worlds, width),
@@ -79,27 +81,43 @@ def launch_mechanics(
     put(state[model].q)
     put(state[model].v)
     if generalized_input is None:
-        group.packed_params[:, first:].zero_()
+        if num_dofs:
+            group.packed_params[:, first:].zero_()
     elif isinstance(generalized_input, dict):
         put(generalized_input[model])
     else:
         put(generalized_input, True)
-    wp.launch(
-        kernels.evaluate_mechanics_kernel,
-        dim=num_worlds,
-        inputs=[
-            group.packed_params,
-            offset,
-            num_dofs,
-            group.strain_indices,
-            group.second_joint_position,
-            group.sites,
-            group.joint_coupling,
-            operation_id,
-        ],
-        outputs=[group.result, group.status_codes],
-        device=device,
-    )
+    if group.path is not None:
+        wp.launch(
+            kernels.evaluate_frames_kernel,
+            dim=num_worlds,
+            inputs=[
+                group.path,
+                group.packed_params,
+                offset,
+                num_dofs,
+                operation_id == mech.OPERATIONS.index("jacobian") + 1,
+            ],
+            outputs=[group.result, group.status_codes],
+            device=device,
+        )
+    else:
+        wp.launch(
+            kernels.evaluate_mechanics_kernel,
+            dim=num_worlds,
+            inputs=[
+                group.packed_params,
+                offset,
+                num_dofs,
+                group.strain_indices,
+                group.second_joint_position,
+                group.sites,
+                group.joint_coupling,
+                operation_id,
+            ],
+            outputs=[group.result, group.status_codes],
+            device=device,
+        )
     wp.launch(
         kernels.scatter_status_codes_kernel,
         dim=num_worlds,
@@ -110,6 +128,8 @@ def launch_mechanics(
     offset = 0
     for dest in _arrays(output):
         width = prod(dest.shape[1:])
+        if not width:
+            continue
         source = group.result[:, offset : offset + width]
         target = dest.reshape((num_worlds, width))
         if dest.dtype == wp.float64:
@@ -148,6 +168,8 @@ def _storage(array: wp.array) -> tuple[int, int]:
     Returns:
         First device address and exclusive upper bound in bytes.
     """
+    if not array.size:
+        return (0, 0)
     return array.ptr, array.ptr + array.size * (8 if array.dtype == wp.float64 else 4)
 
 

@@ -8,7 +8,7 @@ from jax import Array
 from .... import model as sm
 from ... import mechanics as mech
 from ...arrays import Parameters, State
-from ...mechanics import layout
+from ...mechanics import serial
 from ...queries import Query, UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ...status import Status, StatusCode
@@ -16,7 +16,7 @@ from ..operands import map_worlds
 from ..status import make_status
 from .assembly import assemble
 from .dynamics import eval_forward_dynamics, eval_inverse_dynamics
-from .kinematics import frame_jacobian, frame_pose
+from .kinematics import sample_frames
 
 jax.tree_util.register_dataclass(mech.DynamicsTerms)
 _Result = Array | mech.DynamicsTerms[Array]
@@ -25,7 +25,7 @@ _Result = Array | mech.DynamicsTerms[Array]
 def _one(
     model: sm.Model,
     name: str,
-    target: mech.Site | None,
+    target: serial.Traversal | None,
     packed_params: Array,
     q: Array,
     v: Array,
@@ -49,53 +49,10 @@ def _one(
     code = jnp.asarray(StatusCode.OK, dtype=jnp.int32)
     result: _Result
     if target is not None:
-        valid = jnp.isfinite(q).all() & jnp.isfinite(data).all()
-        if mech.components(model):
-            valid &= (packed_params[layout.LENGTH] > 0) & jnp.all(
-                (data >= 0)
-                & (data <= (1.0 if target.fraction else packed_params[layout.LENGTH]))
-            )
-
-        def sample(coordinate: Array) -> Array:
-            """Evaluate the requested frame at a material coordinate.
-
-            Args:
-                coordinate: Reference abscissa in meters or normalized fraction.
-
-            Returns:
-                A world transform of shape ``(4, 4)`` or Jacobian of shape ``(6, nv)``.
-            """
-
-            def pose(x: Array) -> tuple[Array, Array]:
-                """Locate the target for differentiation.
-
-                Args:
-                    x: One configuration of shape ``(nq,)``.
-
-                Returns:
-                    World rotation matrix and origin in meters.
-                """
-                return frame_pose(
-                    model,
-                    packed_params,
-                    x,
-                    target,
-                    coordinate,
-                    jnp.zeros(3, dtype=q.dtype),
-                )
-
-            if name == "jacobian":
-                return frame_jacobian(pose, q)
-            rotation, position = pose(q)
-            return (
-                jnp.eye(4, dtype=q.dtype)
-                .at[:3, :3]
-                .set(rotation)
-                .at[:3, 3]
-                .set(position)
-            )
-
-        result = jax.vmap(sample)(data) if data.ndim else sample(data)
+        result, valid = sample_frames(
+            target, packed_params, q, data, name == "jacobian"
+        )
+        valid &= jnp.isfinite(q).all()
     else:
         terms, valid = assemble(model, name, packed_params, q, v)
         if name == "forward_dynamics":
@@ -125,7 +82,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         Callable yielding a native value and status.
     """
     model = runtime.models[0]
-    keys = mech.fields(model)
+    keys = mech.fields(model) if name not in mech.KINEMATICS else []
 
     def evaluate(
         params: Parameters,
@@ -159,20 +116,21 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             raise UnsupportedQueryError(
                 "JAX does not support workspace, out or status buffers"
             )
-        values = [params._leaves[k] for k in keys]
-        for _, attachment in mech.bodies(model):
-            coords = runtime._ops.array(runtime, np.atleast_1d(attachment.coordinate))
-            if coords.shape[0] not in (1, runtime.num_worlds):
-                raise ValueError("Incorrect number of attachment rows")
-            values.append(coords)
         mount = None
         if name in mech.KINEMATICS:
             assert target is not None
-            mount = mech.site(model, target)
-            data = runtime._ops.array(runtime, np.atleast_1d(mount.coordinate))
-            if data.shape[0] not in (1, runtime.num_worlds):
-                raise ValueError("Incorrect number of frame rows")
+            mount = serial.kinematics(model, runtime.num_worlds, target)
+            values = [params._leaves[k] for k in mount.fields]
+            data = runtime._ops.array(runtime, mount.coordinates)
         else:
+            values = [params._leaves[k] for k in keys]
+            for _, attachment in mech.bodies(model):
+                coords = runtime._ops.array(
+                    runtime, np.atleast_1d(attachment.coordinate)
+                )
+                if coords.shape[0] not in (1, runtime.num_worlds):
+                    raise ValueError("Incorrect number of attachment rows")
+                values.append(coords)
             data = (
                 jnp.zeros(
                     (1, model.num_generalized_velocities),
