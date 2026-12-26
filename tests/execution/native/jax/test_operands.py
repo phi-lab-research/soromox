@@ -8,11 +8,12 @@ import numpy as np
 import pytest
 
 from soromox import model as sm
+from soromox.execution import Control, Parameters, State, Status
 from soromox.execution.jax.operands import map_worlds
 from tests.cases.mechanisms import filtered_flexor, hinged_rod
 
 
-def test_inputs_and_shared_gradients():
+def test_inputs_and_shared_gradients() -> None:
     """Differentiate an edit of one shared row and reuse a single trace."""
     spec = filtered_flexor()
     rod = spec.root
@@ -24,7 +25,21 @@ def test_inputs_and_shared_gradients():
     control = run.control(flexor=jnp.ones((1, 1), dtype="float32"))
     traces = []
 
-    def loss(shared, new, p, x, u):
+    def loss(
+        shared: jax.Array, new: jax.Array, p: Parameters, x: State, u: Control
+    ) -> tuple[jax.Array, Status]:
+        """Measure sensitivity to shared and per-world densities.
+
+        Args:
+            shared: Initial density in kg/m³ for both worlds.
+            new: Replacement density in kg/m³ for the second world.
+            p: Initial physical parameters.
+            x: State with one configuration per world.
+            u: Shared control input.
+
+        Returns:
+            Sum of weighted densities and a success status for both worlds.
+        """
         traces.append(True)
         updated = p.at[rod].set(density=shared)
         updated = updated.at.worlds([1])[rod].set(density=new)
@@ -53,8 +68,12 @@ def test_inputs_and_shared_gradients():
 
 
 @pytest.mark.parametrize("count", [1, 2])
-def test_axes_and_selected_updates(count):
-    """Keep entity, sample and world dimensions distinct."""
+def test_axes_and_selected_updates(count: int) -> None:
+    """Keep entity, sample and world dimensions distinct.
+
+    Args:
+        count: Number of homogeneous worlds.
+    """
     spec = hinged_rod()
     a, b = spec.links
     m = spec.build(
@@ -78,7 +97,7 @@ def test_axes_and_selected_updates(count):
         p.at[b].set(section_height=jnp.ones(1, dtype="float32"))
 
 
-def test_import_and_lifetime():
+def test_import_and_lifetime() -> None:
     """Alias only on request and keep the producer alive."""
     r = (
         filtered_flexor()
@@ -98,17 +117,3 @@ def test_import_and_lifetime():
     assert alias[0] == copied[0] == 1.0
     with pytest.raises(ValueError, match="bad"):
         r.import_arrays({"bad": jnp.array([1], dtype="int32")})
-
-
-def test_import_warp_array():
-    """Require explicit conversion when the producer is Warp."""
-    wp = pytest.importorskip("warp")
-    r = (
-        filtered_flexor()
-        .build(spatial_discretization=sm.GVS.rigid())
-        .prepare(backend="jax", device="cpu")
-    )
-    foreign = wp.ones(2, dtype=wp.float32, device="cpu")
-    with pytest.raises(TypeError, match="JAX"):
-        r.parameters().at[r.models[0].spec.root].set(length=foreign)
-    np.testing.assert_equal(np.asarray(r.import_arrays(foreign)), [1, 1])

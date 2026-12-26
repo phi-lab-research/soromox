@@ -12,11 +12,13 @@ from .config import (
     PCSBackendParams,
     default_gvs_block_dim,
 )
+from .mechanics import DynamicsTerms
 from .queries import UnsupportedQueryError
 from .runtime import ModelRuntime
 from .status import NumericalError, Status, StatusCode
 
 __all__ = [
+    "DynamicsTerms",
     "Parameters",
     "State",
     "Control",

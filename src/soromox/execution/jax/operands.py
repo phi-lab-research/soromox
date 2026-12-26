@@ -7,7 +7,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from ..arrays import Control, Parameters, State
+from ..mechanics import unsupported as unsupported
 from ..runtime import ModelRuntime
+from .mechanics import resolve as resolve
 from .status import make_status
 
 for cls in (Parameters, Control, State):
@@ -42,19 +44,6 @@ def select_device(device: str | None, dtype: str) -> jax.Device:
     if index and (not index.isdigit() or int(index) >= len(devices)):
         raise ValueError(f"Unknown JAX device {device}")
     return devices[int(index or 0)]
-
-
-def unsupported(model: object, name: str) -> str:
-    """Report operations awaiting a backend implementation.
-
-    Args:
-        model: Built mechanism.
-        name: Requested operation.
-
-    Returns:
-        Reason the operation cannot be bound.
-    """
-    return "operation unavailable"
 
 
 def array(run: ModelRuntime, value: Any) -> jax.Array:

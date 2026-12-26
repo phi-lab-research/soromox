@@ -14,16 +14,12 @@ from tests.cases.inputs import FIVE_WORLDS
 from tests.cases.mechanisms import filtered_flexor, hinged_rod
 
 
-@pytest.fixture(params=["cpu", "cuda:0"])
-def device(request):
-    """Use every available device."""
-    if request.param != "cpu" and not wp.is_cuda_available():
-        pytest.skip("CUDA unavailable")
-    return request.param
+def test_five_worlds(device: str) -> None:
+    """Check table values before integration and preserve row order during resets.
 
-
-def test_five_worlds(device):
-    """Check table values before integration and preserve row order during resets."""
+    Args:
+        device: Warp device alias.
+    """
     bend = sm.GVS.legendre(order=0, strain_components=("kappa_z",))
     spec = filtered_flexor()
     a = spec.root
@@ -44,7 +40,15 @@ def test_five_worlds(device):
         [short, long, short, long, short], backend="warp", device=device
     )
 
-    def rows(x):
+    def rows(x: list) -> wp.array:
+        """Copy the requested rows to the test device.
+
+        Args:
+            x: Nested values with a leading world axis.
+
+        Returns:
+            Contiguous array of single precision values.
+        """
         return wp.array(x, dtype=wp.float32, device=device)
 
     p = (
@@ -93,8 +97,12 @@ def test_five_worlds(device):
     np.testing.assert_equal(buf.numpy(), [[7], [7]])
 
 
-def test_status_and_import(device):
-    """Retain producer storage and commit only successful rows."""
+def test_status_and_import(device: str) -> None:
+    """Retain producer storage and commit only successful rows.
+
+    Args:
+        device: Warp device alias.
+    """
     m = filtered_flexor().build(spatial_discretization=sm.GVS.rigid())
     run = m.prepare(backend="warp", device=device, num_worlds=2)
     source = wp.ones((2, 1), dtype=wp.float32, device=device)
