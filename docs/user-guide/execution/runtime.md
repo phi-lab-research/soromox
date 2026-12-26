@@ -90,10 +90,20 @@ explicitly with `status.clear()`.
 
 ## Mechanical queries
 
-JAX supports a fixed rod with a solid rectangular cross section and one
-constant strain cell, and a two-body arm with two revolute joints. Use identity
-mounts and place the elbow on the unrotated upper tip. Attached inertias can
-sit on a material frame or either joint anchor.
+Use `run.explain("forward_dynamics")` to check whether the selected backend
+can evaluate your model. A query that requires an unsupported layout raises
+`UnsupportedQueryError` before numerical work begins.
+
+The first JAX implementation covers two layouts. These are limits of the
+current mechanical queries. You can build other models and edit their data.
+
+- A fixed rod with one constant strain cell and a solid rectangular cross
+  section. Choose any subset of the six strain components.
+- Two rigid links with revolute joints at the base and elbow. Place the elbow
+  at the unrotated tip of the first link.
+
+Both layouts use identity joint mounts. You can attach extra inertia to a
+material frame on the rod or to either anchor of a moving joint.
 
 ```python
 params = run.parameters()
@@ -101,17 +111,21 @@ state = run.state(params)
 pose = run.forward_kinematics(params, state, model.spec.root.tip)
 jac = run.jacobian(params, state, model.spec.root.tip)
 matrix = run.inertia(params, state)
+passive = run.passive_forces(params, state)
 acceleration, status = run.forward_dynamics(params, state, errors="return")
 status.raise_if_failed()
 ```
 
 Poses map local points to world coordinates. Jacobians give angular
 velocity followed by the frame origin velocity in world axes. The acceleration
-solves `M a = tau + gravity + joint_impedance - bias`. Here `gravity` is the
-applied load and `joint_impedance` includes passive rod elasticity or joint
-spring and damping forces. The default applied load is zero. Pass a native
-`tau` with shape `(1, nv)` or `(W, nv)` to supply generalized forces.
-Nonempty command projection requires actuator support in a subsequent PR.
+solves `M a = tau + gravity + passive_forces - bias`. Here `gravity` is the
+applied gravitational load. `passive_forces` returns generalized forces in
+the same order as `state.v`. This includes rod elasticity and contributions
+from joint springs, dampers and coupled `JointImpedance` elements.
+
+The external generalized load `tau` defaults to zero. Supply a native array
+of shape `(1, nv)` or `(W, nv)` to apply a load. Passing nonempty actuator
+commands currently raises `UnsupportedQueryError`.
 
 For JAX transformations use `errors="return"` and keep diagnostics in the
 auxiliary result. Each failed world returns NaNs. A valid neighboring world

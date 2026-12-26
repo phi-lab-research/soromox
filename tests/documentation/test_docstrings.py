@@ -1,9 +1,11 @@
-"""Check public Python signatures against their docstrings."""
+"""Check Python signatures against their docstrings."""
 
+import ast
 import inspect
 import re
 from collections.abc import Callable
 from dataclasses import is_dataclass
+from pathlib import Path
 from types import ModuleType
 
 import pytest
@@ -18,6 +20,9 @@ def _check_signature(function: Callable, doc: str) -> None:
         function: Constructor, factory, method or property getter to check.
         doc: Dedented documentation for that callable.
 
+    Returns:
+        None. Assert that the signature agrees with its documentation.
+
     Raises:
         AssertionError: If annotations, argument order or result details are missing.
     """
@@ -29,12 +34,50 @@ def _check_signature(function: Callable, doc: str) -> None:
             name,
             parameter.name,
         )
-    args = doc.partition("Args:\n")[2].split("\n\n", 1)[0]
-    documented = re.findall(r"^    \**(\w+):", args, re.MULTILINE)
-    assert documented == [p.name for p in parameters], name
+    _check_arguments(name, [p.name for p in parameters], doc)
     if not inspect.isclass(function):
         assert signature.return_annotation is not inspect.Signature.empty, name
         assert "Returns:\n" in doc, name
+
+
+def _check_arguments(name: str, parameters: list[str], doc: str) -> None:
+    """Compare the documented argument names against the declaration.
+
+    Args:
+        name: Callable name for a failed assertion.
+        parameters: Parameter names in signature order.
+        doc: Dedented Google style docstring.
+
+    Returns:
+        None. Assert that all arguments appear in order.
+    """
+    args = doc.partition("Args:\n")[2].split("\n\n", 1)[0]
+    documented = re.findall(r"^    \**(\w+):", args, re.MULTILINE)
+    assert documented == parameters, name
+
+
+def test_mechanics_docstrings() -> None:
+    """Check private and nested functions without importing a numerical backend."""
+    execution = Path(__file__).parents[2] / "src" / "soromox" / "execution"
+    files = [execution / "mechanics.py", *(execution / "jax/mechanics").glob("*.py")]
+    for path in files:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            name = f"{path.name}:{node.lineno} {node.name}"
+            doc = ast.get_docstring(node) or ""
+            args = node.args
+            fields = [
+                *args.posonlyargs,
+                *args.args,
+                args.vararg,
+                *args.kwonlyargs,
+                args.kwarg,
+            ]
+            params = [arg for arg in fields if arg and arg.arg not in ("self", "cls")]
+            assert all(arg.annotation for arg in params), name
+            _check_arguments(name, [arg.arg for arg in params], doc)
+            assert node.returns and "Returns:\n" in doc, name
 
 
 @pytest.mark.parametrize("module", [model, model.routing])

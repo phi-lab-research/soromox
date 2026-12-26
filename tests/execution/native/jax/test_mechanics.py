@@ -1,18 +1,26 @@
 """JAX mechanical reference and transformation checks."""
 
+from collections.abc import Callable
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from tests.cases.mechanisms import Arm, compliant_arm
+from soromox import model as sm
+from soromox.execution import Status, UnsupportedQueryError
+from tests.cases.mechanisms import Arm, compliant_arm, filtered_flexor
 from tests.cases.references import arm_at_rest
 from tests.execution.mechanical_cases import check_arm, check_rod, check_singular
 
 
 @pytest.mark.parametrize("case", [check_arm, check_rod, check_singular])
-def test_mechanical_reference(case):
-    """Compare with independent physical calculations in double precision."""
+def test_mechanical_reference(case: Callable) -> None:
+    """Compare with independent physical calculations in double precision.
+
+    Args:
+        case: Reference calculation shared by JAX and Warp.
+    """
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         case(
             lambda model: model.prepare(
@@ -23,7 +31,7 @@ def test_mechanical_reference(case):
         )
 
 
-def test_compiled_arm():
+def test_compiled_arm() -> None:
     """Keep shared field derivatives and status available under JIT."""
     spec = compliant_arm()
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
@@ -33,7 +41,15 @@ def test_compiled_arm():
         params = run.parameters()
         x = run.state(params)
 
-        def loss(m):
+        def loss(m: jax.Array) -> tuple[jax.Array, Status]:
+            """Sum accelerations while retaining diagnostics.
+
+            Args:
+                m: Forearm masses in kg, one per world.
+
+            Returns:
+                Scalar sum of angular accelerations and per-world status.
+            """
             p = params.at[spec.links[-1]].set(mass=m)
             a, status = run.forward_dynamics(
                 p, x, tau=jnp.array([[1.0, 0.0]]), errors="return"
@@ -45,3 +61,15 @@ def test_compiled_arm():
         np.testing.assert_allclose(
             gradient, arm_at_rest(Arm(), [0.7, 0.9])[1].sum(axis=1)
         )
+
+
+def test_layout_support_is_checked_at_query_binding() -> None:
+    """Allow variable strain data while rejecting unsupported mechanics before tracing."""
+    spec = filtered_flexor()
+    model = spec.build(spatial_discretization=sm.GVS.legendre(order=1))
+    run = model.prepare(backend="jax", device="cpu")
+    state = run.state(run.parameters())
+    assert state.q.shape == (1, model.num_generalized_coordinates)
+    assert "constant strain" in run.explain("forward_dynamics")["unsupported"]
+    with pytest.raises(UnsupportedQueryError, match="constant strain"):
+        run.query("forward_dynamics")

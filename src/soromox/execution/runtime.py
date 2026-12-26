@@ -269,8 +269,8 @@ class ModelRuntime:
         """
         return self.query("gravity")(params, state, **options)
 
-    def joint_impedance(self, params: Parameters, state: State, **options: Any) -> Any:
-        """Compute applied passive spring and damping forces.
+    def passive_forces(self, params: Parameters, state: State, **options: Any) -> Any:
+        """Project rod elasticity and joint spring and damping loads onto generalized coordinates.
 
         Args:
             params: Physical inputs.
@@ -278,9 +278,11 @@ class ModelRuntime:
             **options: Query options including errors and backend output storage.
 
         Returns:
-            Native applied passive spring and damping forces, optionally paired with status.
+            Applied forces of shape ``(W, nv)`` in generalized velocity order,
+            optionally paired with status. Positive entries do positive work
+            along the corresponding positive velocities.
         """
-        return self.query("joint_impedance")(params, state, **options)
+        return self.query("passive_forces")(params, state, **options)
 
     def forward_dynamics(
         self,
