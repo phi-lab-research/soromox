@@ -43,6 +43,23 @@ robot = PCS.from_links(
         - DEFAULT_PLANAR_PCS_BLOCK_DIM
         - DEFAULT_PCS_BLOCK_DIM
 
+## Model runtime and mechanical queries
+
+See [Model runtime](../../user-guide/execution/runtime.md) for device
+selection, world dimensions and force signs.
+
+::: soromox.execution.runtime.ModelRuntime
+    options:
+      show_root_heading: true
+      show_source: false
+      heading_level: 3
+
+::: soromox.execution.mechanics.DynamicsTerms
+    options:
+      show_root_heading: true
+      show_source: false
+      heading_level: 3
+
 ## Child modules
 
 - [`soromox.execution.config`](configuration.md) defines stable typed

@@ -11,6 +11,7 @@ from .autodiff import (
     strict_singularities_mode,
 )
 from .execution import (
+    DynamicsTerms,
     ExecutionBackend,
     InertiaSolver,
     ModelRuntime,
@@ -21,6 +22,7 @@ from .execution import (
 __version__ = version("soromox")
 
 __all__ = [
+    "DynamicsTerms",
     "ExecutionBackend",
     "InertiaSolver",
     "ModelRuntime",

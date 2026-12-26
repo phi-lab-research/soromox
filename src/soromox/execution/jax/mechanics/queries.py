@@ -17,6 +17,9 @@ from ..status import make_status
 from .assembly import assemble
 from .kinematics import frame_jacobian, frame_pose
 
+jax.tree_util.register_dataclass(mech.DynamicsTerms)
+_Result = Array | mech.DynamicsTerms[Array]
+
 
 def _one(
     model: sm.Model,
@@ -26,7 +29,7 @@ def _one(
     q: Array,
     v: Array,
     data: Array,
-) -> tuple[Array, Array]:
+) -> tuple[_Result, Array]:
     """Evaluate a mechanical query in one world.
 
     Args:
@@ -36,13 +39,14 @@ def _one(
         p: Physical fields followed by body coordinates in model order.
         q: Generalized configuration of shape ``(nq,)``.
         v: Velocity of shape ``(nv,)``.
-        data: Scalar or vector of frame coordinates, or applied load of shape ``(nv,)``.
+        data: Scalar or vector of frame coordinates, or load or acceleration of shape ``(nv,)``.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.
         A failed result has NaNs in every component.
     """
     code = jnp.asarray(StatusCode.OK, dtype=jnp.int32)
+    result: _Result
     if target is not None:
         valid = jnp.isfinite(q).all() & jnp.isfinite(data).all()
         if mech.components(model):
@@ -80,7 +84,7 @@ def _one(
 
         result = jax.vmap(sample)(data) if data.ndim else sample(data)
     else:
-        M, bias, gravity, passive, valid = assemble(model, p, q, v)
+        M, coriolis, gravity, passive, valid = assemble(model, name, p, q, v)
         if name == "forward_dynamics":
             valid &= jnp.isfinite(data).all()
             factor = jnp.linalg.cholesky(M)
@@ -88,24 +92,22 @@ def _one(
             code = jnp.where(singular, int(StatusCode.SINGULAR), 0)
             safe = jnp.where(singular, jnp.eye(q.size, dtype=q.dtype), factor)
             result = jax.scipy.linalg.cho_solve(
-                (safe, True), data + gravity + passive - bias
+                (safe, True), data - coriolis - gravity - passive
             )
+        elif name == "inverse_dynamics":
+            result = M @ data + coriolis + gravity + passive
         else:
-            result = {
-                "inertia": M,
-                "bias": bias,
-                "gravity": gravity,
-                "passive_forces": passive,
-            }[name]
-    code = jnp.where(
-        valid & ((code != 0) | jnp.isfinite(result).all()),
-        code,
-        int(StatusCode.INVALID_INPUT),
-    )
-    return jnp.where(code == 0, result, jnp.nan), code
+            terms = mech.DynamicsTerms(M, coriolis, gravity, passive)
+            result = terms if name == "dynamics_terms" else getattr(terms, name)
+    for leaf in jax.tree_util.tree_leaves(result):
+        valid &= (code != 0) | jnp.isfinite(leaf).all()
+    code = jnp.where(valid, code, int(StatusCode.INVALID_INPUT))
+    return jax.tree_util.tree_map(
+        lambda x: jnp.where(code == 0, x, jnp.nan), result
+    ), code
 
 
-def resolve(run: ModelRuntime, name: str) -> Callable[..., tuple[Array, Status]]:
+def resolve(run: ModelRuntime, name: str) -> Callable[..., tuple[_Result, Status]]:
     """Build a mapped operation without compiling it.
 
     Args:
@@ -126,35 +128,30 @@ def resolve(run: ModelRuntime, name: str) -> Callable[..., tuple[Array, Status]]
         target: sm.Frame | None = None,
         control: Control | None = None,
         tau: jax.Array | None = None,
-    ) -> tuple[Array, Status]:
+        acceleration: jax.Array | None = None,
+    ) -> tuple[_Result, Status]:
         """Validate operands and map the query across homogeneous worlds.
 
         Args:
             params: Physical leaves with one shared row or one row per world.
             state: Independent configurations and velocities on the runtime device.
-            argument: Positional frame or control, according to the query.
+            argument: Positional frame, acceleration or control, according to the query.
             target: Frame with optional shared or per-world samples.
             control: Optional empty commands for unactuated dynamics.
             tau: Generalized loads of shape ``(1, nv)`` or ``(W, nv)``.
+            acceleration: Desired accelerations with the same row convention.
 
         Returns:
-            A JAX array with leading world axis and diagnostics in world order.
+            A JAX array or DynamicsTerms with a leading world axis and diagnostics in world order.
 
         Raises:
             TypeError: If an operand is incompatible or supplied twice.
             ValueError: If the device or world dimensions are incompatible.
             UnsupportedQueryError: If actuator projection is required.
         """
-        if argument is not None:
-            if name in mech.KINEMATICS:
-                if target is not None:
-                    raise TypeError("Duplicate target")
-                target = argument
-            elif control is None:
-                control = argument
-            else:
-                raise TypeError("Duplicate control")
-        mech.inputs(run, name, params, state, control, tau)
+        target, vector = mech.inputs(
+            run, name, params, state, argument, target, control, tau, acceleration
+        )
         values = [params._leaves[k] for k in keys]
         for _, attachment in mech.bodies(model):
             coords = run._ops.array(run, np.atleast_1d(attachment.coordinate))
@@ -163,34 +160,30 @@ def resolve(run: ModelRuntime, name: str) -> Callable[..., tuple[Array, Status]]
             values.append(coords)
         mount = None
         if name in mech.KINEMATICS:
-            if target is None:
-                raise TypeError("Supply a target Frame")
             mount = mech.site(model, target)
             data = run._ops.array(run, np.atleast_1d(mount.coordinate))
             if data.shape[0] not in (1, run.num_worlds):
                 raise ValueError("Incorrect number of frame rows")
         else:
-            if target is not None:
-                raise TypeError("Unexpected target")
             data = (
                 jnp.zeros(
                     (1, model.num_generalized_velocities),
                     dtype=run.dtype,
                     device=run.device,
                 )
-                if tau is None
-                else tau
+                if vector is None
+                else vector
             )
 
         def one(
             q: Array, v: Array, operand: Array, *leaves: Array
-        ) -> tuple[Array, Array]:
+        ) -> tuple[_Result, Array]:
             """Pack the physical fields selected by the world map.
 
             Args:
                 q: One configuration vector.
                 v: One generalized velocity vector.
-                operand: Frame coordinates or generalized loads for this world.
+                operand: Frame coordinates, applied load or acceleration for this world.
                 *leaves: Physical fields and attachment coordinates in model order.
 
             Returns:

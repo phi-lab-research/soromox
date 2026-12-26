@@ -1,7 +1,8 @@
 """Shared structural checks and physical field order for mechanical queries."""
 
 from dataclasses import dataclass
-from typing import Any
+from dataclasses import fields as dataclass_fields
+from typing import Any, Generic, TypeVar
 
 import numpy as np
 
@@ -10,16 +11,44 @@ from ..model.spatial_discretization import _COMPONENTS
 from .arrays import Control, Parameters, State
 from .queries import UnsupportedQueryError
 
+_Array = TypeVar("_Array")
+
+
+@dataclass(frozen=True, slots=True)
+class DynamicsTerms(Generic[_Array]):
+    """Group the four terms in the unconstrained manipulator equation.
+
+    Each array has the runtime precision and device. The world axis W is
+    local to one model. All forces are efforts conjugate to the nv velocity
+    components, with the signs in ``M @ a + Cv + G + P = tau``. Warp can
+    fill caller-owned arrays without replacing the container.
+
+    Args:
+        inertia_matrix: Generalized inertia M of shape ``(W, nv, nv)``.
+        coriolis_force: Coriolis and centrifugal effort Cv of shape ``(W, nv)``.
+        gravity_force: Gravity compensation G of shape ``(W, nv)``.
+        passive_force: Elastic and damping compensation P of shape ``(W, nv)``.
+    """
+
+    inertia_matrix: _Array
+    """Map generalized accelerations to inertial effort."""
+    coriolis_force: _Array
+    """Velocity dependent effort excluding damping and gravity."""
+    gravity_force: _Array
+    """Effort required to balance gravity."""
+    passive_force: _Array
+    """Effort required to balance passive elements."""
+
+
+TERM_NAMES = tuple(field.name for field in dataclass_fields(DynamicsTerms))
+KINEMATICS = ("forward_kinematics", "jacobian")
 OPERATIONS = (
-    "forward_kinematics",
-    "jacobian",
-    "inertia",
-    "bias",
-    "gravity",
-    "passive_forces",
+    *KINEMATICS,
+    *TERM_NAMES,
     "forward_dynamics",
+    "inverse_dynamics",
+    "dynamics_terms",
 )
-KINEMATICS = OPERATIONS[:2]
 
 
 def unsupported(model: sm.Model, name: str) -> str | None:
@@ -233,9 +262,12 @@ def inputs(
     name: str,
     params: Parameters,
     state: State,
+    argument: Any,
+    target: Any,
     control: Control | None,
     tau: Any,
-) -> None:
+    acceleration: Any,
+) -> tuple[Any, Any]:
     """Check operation inputs before dispatch.
 
     Args:
@@ -243,11 +275,16 @@ def inputs(
         name: Operation name.
         params: Physical parameters.
         state: Current mechanical state.
+        argument: Optional third positional argument to the query.
+        target: Frame or per-model frames for kinematic queries.
         control: Optional zero-width commands.
         tau: Explicit applied generalized load.
+        acceleration: Prescribed generalized acceleration for inverse dynamics.
 
     Returns:
-        None. Inputs remain unchanged.
+        Validated frame target and external load or acceleration. A missing
+        forward load denotes zero. Mixed Warp groups can supply a dictionary
+        of native arrays with one or the local number of rows per model.
 
     Raises:
         TypeError: If an operand has the wrong type or precision.
@@ -256,6 +293,19 @@ def inputs(
     """
     if not isinstance(params, Parameters) or not isinstance(state, State):
         raise TypeError("Expected Parameters and State")
+    if argument is not None:
+        if name in KINEMATICS and target is None:
+            target = argument
+        elif name == "inverse_dynamics" and acceleration is None:
+            acceleration = argument
+        elif name == "forward_dynamics" and control is None:
+            control = argument
+        else:
+            raise TypeError(f"Duplicate or unexpected argument for {name}")
+    if name in KINEMATICS and target is None:
+        raise TypeError("Supply a target Frame")
+    if name not in KINEMATICS and target is not None:
+        raise TypeError("Unexpected target")
     if control is not None:
         if not isinstance(control, Control) or name != "forward_dynamics":
             raise TypeError("Control is only valid for forward_dynamics")
@@ -263,16 +313,28 @@ def inputs(
             raise UnsupportedQueryError(
                 "Actuator projection is unavailable. Supply explicit generalized forces via tau"
             )
-    if tau is not None:
-        if name != "forward_dynamics":
-            raise TypeError("tau is only valid for forward_dynamics")
-        run._ops.validate(run, tau, "tau")
-        widths = {m.num_generalized_velocities for m in run.groups}
-        if len(widths) != 1 or tau.shape not in (
-            (1, run.models[0].num_generalized_velocities),
-            (run.num_worlds, run.models[0].num_generalized_velocities),
-        ):
-            raise ValueError("Expected tau with one or W rows and nv columns")
+    if tau is not None and name != "forward_dynamics":
+        raise TypeError("tau is only valid for forward_dynamics")
+    if name == "inverse_dynamics" and acceleration is None:
+        raise TypeError("inverse_dynamics requires acceleration")
+    if name != "inverse_dynamics" and acceleration is not None:
+        raise TypeError("acceleration is only valid for inverse_dynamics")
+    field = "acceleration" if name == "inverse_dynamics" else "tau"
+    vector = acceleration if name == "inverse_dynamics" else tau
+    if vector is not None:
+        grouped = isinstance(vector, dict)
+        if grouped and (len(run.groups) == 1 or vector.keys() != run.groups.keys()):
+            raise ValueError(f"Supply {field} for each distinct model")
+        for model, ids in run.groups.items():
+            value = vector[model] if grouped else vector
+            run._ops.validate(run, value, field)
+            count = len(ids) if grouped else run.num_worlds
+            nv = model.num_generalized_velocities
+            if value.shape not in ((1, nv), (count, nv)):
+                raise ValueError(
+                    f"Expected {field} with one or {count} rows and {nv} columns"
+                )
     for data in (params, state):
         for (_, _owner, key), leaf in data._leaves.items():
             run._ops.validate(run, leaf, key)
+    return target, vector

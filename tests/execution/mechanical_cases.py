@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from soromox import ModelRuntime, NumericalError
+from soromox import DynamicsTerms, ModelRuntime, NumericalError
 from soromox import model as sm
 from soromox.execution import StatusCode
 from tests.cases.mechanisms import Arm, compliant_arm, filtered_flexor
@@ -16,6 +16,48 @@ from tests.cases.references import arm_at_rest
 Prepare = Callable[[sm.Model], ModelRuntime]
 ArrayFactory = Callable[[Any], Any]
 ToHost = Callable[[Any], np.ndarray]
+
+
+def _check_terms(
+    run: ModelRuntime, params: Any, state: Any, array: ArrayFactory, host: ToHost
+) -> None:
+    """Compare the named terms and recover a known acceleration.
+
+    Args:
+        run: Two homogeneous worlds.
+        params: Physical operands for the model.
+        state: Nonzero configuration and velocity.
+        array: Create native arrays in runtime precision.
+        host: Read results on the host.
+
+    Returns:
+        None. Check the complete equation and each term independently.
+    """
+    terms = run.dynamics_terms(params, state)
+    assert isinstance(terms, DynamicsTerms)
+    for name in ("inertia_matrix", "coriolis_force", "gravity_force", "passive_force"):
+        np.testing.assert_allclose(
+            host(getattr(terms, name)), host(run.query(name)(params, state)), atol=1e-11
+        )
+    matrix = host(terms.inertia_matrix)
+    assert matrix.shape == (2, 2, 2)
+    acceleration = np.array([[0.6, -0.7]])
+    expected = (
+        matrix @ acceleration[0]
+        + host(terms.coriolis_force)
+        + host(terms.gravity_force)
+        + host(terms.passive_force)
+    )
+    effort = run.inverse_dynamics(params, state, array(acceleration))
+    np.testing.assert_allclose(host(effort), expected, atol=1e-11)
+    recovered = run.forward_dynamics(params, state, tau=effort)
+    np.testing.assert_allclose(
+        host(recovered), np.repeat(acceleration, 2, axis=0), atol=1e-10
+    )
+    with pytest.raises(ValueError, match="acceleration"):
+        run.inverse_dynamics(params, state, array([[0.0]]))
+    with pytest.raises(TypeError, match="acceleration"):
+        run.query("inverse_dynamics")(params, state)
 
 
 def check_arm(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
@@ -57,8 +99,8 @@ def check_arm(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
         ]
     )
     load = np.array([0.0, 9.81 * (0.8 * 0.2 + 0.08 * 0.02)])
-    np.testing.assert_allclose(host(run.inertia(p, x))[0], expected, atol=1e-11)
-    np.testing.assert_allclose(host(run.gravity(p, x))[0], load)
+    np.testing.assert_allclose(host(run.inertia_matrix(p, x))[0], expected, atol=1e-11)
+    np.testing.assert_allclose(host(run.gravity_force(p, x))[0], -load)
     np.testing.assert_allclose(
         host(run.forward_dynamics(p, x, u))[0], np.linalg.solve(expected, load)
     )
@@ -74,8 +116,9 @@ def check_arm(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     v = np.array([[0.3, 0.1], [0.8, -0.2]])
     x = run.state(p, q=array(q), v=array(v))
     np.testing.assert_allclose(
-        host(run.passive_forces(p, x)), -q * Arm().stiffness - v * Arm().damping
+        host(run.passive_force(p, x)), q * Arm().stiffness + v * Arm().damping
     )
+    _check_terms(run, p, x, array, host)
     # Reverse the declared joint order to exercise the coordinate mapping.
     stiffness = np.array([[0.6, -0.1], [-0.1, 0.4]])
     damping = np.array([[0.03, 0.01], [0.01, 0.02]])
@@ -94,9 +137,9 @@ def check_arm(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     coupled = prepare(graph.with_passive_elements(springs).build())
     params = coupled.parameters()
     state = coupled.state(params, q=array(q), v=array(v))
-    expected_load = (rest - q[:, ::-1]) @ stiffness - v[:, ::-1] @ damping
+    expected_load = (q[:, ::-1] - rest) @ stiffness + v[:, ::-1] @ damping
     np.testing.assert_allclose(
-        host(coupled.passive_forces(params, state)),
+        host(coupled.passive_force(params, state)),
         expected_load[:, ::-1],
     )
     # For the z/y arm only the shoulder inertia varies with elbow pitch.
@@ -107,7 +150,7 @@ def check_arm(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     bias = np.stack(
         [derivative * v[:, 0] * v[:, 1], -0.5 * derivative * v[:, 0] ** 2], axis=1
     )
-    np.testing.assert_allclose(host(run.bias(p, x)), bias, atol=1e-11)
+    np.testing.assert_allclose(host(run.coriolis_force(p, x)), bias, atol=1e-11)
     jac = host(run.jacobian(p, x, spec.links[-1].tip))
     np.testing.assert_allclose(jac[:, 5, 1], -0.4 * np.cos(b), atol=1e-11)
 
@@ -142,10 +185,16 @@ def check_rod(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
         rhoA * (L**5 / 20 + 0.008**2 / 12 * L**3 / 3) + 0.05 * s**4 / 4 + 2e-5 * s**2
     )
     gravity = 9.81 * (rhoA * L**3 / 6 + 0.05 * s**2 / 2)
-    np.testing.assert_allclose(host(run.gravity(p, x)), gravity, rtol=1e-10)
-    np.testing.assert_allclose(host(run.inertia(p, x)), inertia, rtol=1e-10)
+    np.testing.assert_allclose(host(run.gravity_force(p, x)), -gravity, rtol=1e-10)
+    np.testing.assert_allclose(host(run.inertia_matrix(p, x)), inertia, rtol=1e-10)
     np.testing.assert_allclose(
         host(run.forward_dynamics(p, x)), gravity / inertia, rtol=1e-10
+    )
+    zero = array([[0.0]])
+    hold = run.inverse_dynamics(p, x, zero)
+    np.testing.assert_allclose(host(hold), -gravity, rtol=1e-10)
+    np.testing.assert_allclose(
+        host(run.forward_dynamics(p, x, tau=hold)), 0, atol=1e-10
     )
     coords = link.frame(s=(s, L))
     jac = host(run.jacobian(p, x, coords))
@@ -155,7 +204,7 @@ def check_rod(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     # Bending about local y uses the second moment of area about that axis.
     stiffness = L * 2e6 * (0.012 * 0.008**3 / 12)
     np.testing.assert_allclose(
-        host(run.passive_forces(p, x)), -stiffness * np.array([[0.8], [1.2]])
+        host(run.passive_force(p, x)), stiffness * np.array([[0.8], [1.2]])
     )
     poses = host(run.forward_kinematics(p, x, target))
     k = np.array([[0.8], [1.2]])
@@ -203,6 +252,15 @@ def check_singular(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     assert np.isfinite(host(a)[0]).all()
     assert np.isnan(host(a)[1]).all()
     np.testing.assert_array_equal(host(status.code), [0, StatusCode.SINGULAR])
+    # A singular inertia is a valid result until a solve is requested.
+    terms = run.dynamics_terms(p, x)
+    np.testing.assert_array_equal(host(terms.inertia_matrix)[1], 0)
+    invalid = p.at[spec.root].set(density=array([1050.0, -1.0]))
+    terms, diagnostics = run.dynamics_terms(invalid, x, errors="return")
+    np.testing.assert_array_equal(host(diagnostics.code), [0, StatusCode.INVALID_INPUT])
+    for field in ("inertia_matrix", "coriolis_force", "gravity_force", "passive_force"):
+        result = host(getattr(terms, field))
+        assert np.isfinite(result[0]).all() and np.isnan(result[1]).all()
     with pytest.raises(NumericalError, match="world 1"):
         status.raise_if_failed()
     with pytest.raises(NumericalError):

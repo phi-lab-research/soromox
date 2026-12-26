@@ -110,23 +110,61 @@ params = run.parameters()
 state = run.state(params)
 pose = run.forward_kinematics(params, state, model.spec.root.tip)
 jac = run.jacobian(params, state, model.spec.root.tip)
-matrix = run.inertia(params, state)
-passive = run.passive_forces(params, state)
+terms = run.dynamics_terms(params, state)
 acceleration, status = run.forward_dynamics(params, state, errors="return")
 status.raise_if_failed()
+effort = run.inverse_dynamics(params, state, acceleration)
 ```
 
-Poses map local points to world coordinates. Jacobians give angular
-velocity followed by the frame origin velocity in world axes. The acceleration
-solves `M a = tau + gravity + passive_forces - bias`. Here `gravity` is the
-applied gravitational load. `passive_forces` returns generalized forces in
-the same order as `state.v`. This includes rod elasticity and contributions
-from joint springs, dampers and coupled `JointImpedance` elements.
+Poses map local points to world coordinates. Jacobians give angular velocity
+followed by the frame origin velocity in world axes.
 
-The external generalized load `tau` defaults to zero. Supply a native array
-of shape `(1, nv)` or `(W, nv)` to apply a load. Passing nonempty actuator
-commands currently raises `UnsupportedQueryError`.
+### Force convention
+
+For an unconstrained model the required generalized effort is
+`tau = M @ a + Cv + G + P` in each world. Use `run.dynamics_terms(params, state)`
+to assemble all four quantities together. Each field is also available as an
+individual query, for example `run.gravity_force(params, state)`.
+
+| Field and query | Meaning | Shape |
+|---|---|---|
+| `inertia_matrix` | Generalized inertia M | `(W, nv, nv)` |
+| `coriolis_force` | Coriolis and centrifugal effort Cv | `(W, nv)` |
+| `gravity_force` | Effort G needed to balance gravity | `(W, nv)` |
+| `passive_force` | Effort P needed to balance rod elasticity, joint springs and damping | `(W, nv)` |
+
+All forces use the ordering of `state.v`. The signs match the effort a
+controller must supply. For example, when the mechanism is stationary,
+`inverse_dynamics` at zero acceleration gives `G + P`. To hold the initial
+pose of a stationary model with two worlds, supply one shared acceleration.
+
+=== "JAX"
+
+    ```python
+    import jax.numpy as jnp
+
+    zero = jnp.zeros_like(state.v[:1])
+    hold = run.inverse_dynamics(params, state, zero)
+    acceleration = run.forward_dynamics(params, state, tau=hold)
+    ```
+
+=== "Warp"
+
+    ```python
+    import warp as wp
+
+    zero = wp.zeros((1, state.v.shape[1]), dtype=state.v.dtype, device=run.device)
+    hold = run.inverse_dynamics(params, state, zero)
+    acceleration = run.forward_dynamics(params, state, tau=hold)
+    ```
+
+`forward_dynamics` returns generalized accelerations. Its external load
+`tau` defaults to zero. Loads and prescribed accelerations accept native
+arrays of shape `(1, nv)` or `(W, nv)`. Passing nonempty actuator commands
+currently raises `UnsupportedQueryError`.
 
 For JAX transformations use `errors="return"` and keep diagnostics in the
-auxiliary result. Each failed world returns NaNs. A valid neighboring world
-still returns its computed result.
+auxiliary result. `DynamicsTerms` is a pytree with four array leaves.
+A numerical failure marks all fields of the failed world with NaNs.
+A singular inertia matrix can still be inspected and multiplied. Solving
+for acceleration requires a nonsingular matrix.

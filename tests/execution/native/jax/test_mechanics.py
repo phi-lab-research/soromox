@@ -73,3 +73,36 @@ def test_layout_support_is_checked_at_query_binding() -> None:
     assert "constant strain" in run.explain("forward_dynamics")["unsupported"]
     with pytest.raises(UnsupportedQueryError, match="constant strain"):
         run.query("forward_dynamics")
+
+
+def test_compiled_terms_and_inverse_dynamics() -> None:
+    """Differentiate the compensation torque and return all terms through JIT."""
+    spec = compliant_arm()
+    run = spec.build().prepare(backend="jax", device="cpu", num_worlds=2)
+    params = run.parameters()
+    state = run.state(params)
+
+    def loss(mass: jax.Array) -> tuple[jax.Array, tuple]:
+        """Evaluate the torque needed to hold the elbow still.
+
+        Args:
+            mass: One shared forearm mass in kg.
+
+        Returns:
+            Total elbow torque in N m, named terms and both diagnostics.
+        """
+        p = params.at[spec.links[1]].set(mass=mass)
+        terms, status = run.dynamics_terms(p, state, errors="return")
+        effort, inverse_status = run.inverse_dynamics(
+            p, state, jnp.zeros_like(state.v), errors="return"
+        )
+        return effort[:, 1].sum(), (terms, status, inverse_status)
+
+    grad, (terms, status, inverse_status) = jax.jit(jax.grad(loss, has_aux=True))(
+        jnp.array([0.8], dtype=jnp.float32)
+    )
+    status.raise_if_failed()
+    inverse_status.raise_if_failed()
+    assert len(jax.tree_util.tree_leaves(terms)) == 4
+    np.testing.assert_allclose(terms.gravity_force[:, 1], -0.8 * 9.81 * 0.2, rtol=1e-6)
+    np.testing.assert_allclose(grad, [-2 * 9.81 * 0.2], rtol=1e-6)

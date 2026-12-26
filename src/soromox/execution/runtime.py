@@ -230,59 +230,100 @@ class ModelRuntime:
         """
         return self.query("jacobian")(params, state, target, **options)
 
-    def inertia(self, params: Parameters, state: State, **options: Any) -> Any:
-        """Compute generalized inertia matrices.
+    def inertia_matrix(self, params: Parameters, state: State, **options: Any) -> Any:
+        """Compute the generalized inertia matrix.
 
         Args:
-            params: Physical inputs.
-            state: Current state.
-            **options: Query options including errors and backend output storage.
+            params: Physical inputs for this runtime.
+            state: Current configurations and velocities.
+            **options: Error handling and backend output storage.
 
         Returns:
-            Native generalized inertia matrices, optionally paired with status.
+            Inertia of shape ``(W, nv, nv)`` in velocity order.
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
         """
-        return self.query("inertia")(params, state, **options)
+        return self.query("inertia_matrix")(params, state, **options)
 
-    def bias(self, params: Parameters, state: State, **options: Any) -> Any:
-        """Compute velocity bias forces.
+    def coriolis_force(self, params: Parameters, state: State, **options: Any) -> Any:
+        """Compute Coriolis and centrifugal effort.
 
         Args:
-            params: Physical inputs.
-            state: Current state.
-            **options: Query options including errors and backend output storage.
+            params: Physical inputs for this runtime.
+            state: Current configurations and velocities.
+            **options: Error handling and backend output storage.
 
         Returns:
-            Native velocity bias forces, optionally paired with status.
+            The product ``C(q, v) @ v`` of shape ``(W, nv)``, excluding gravity.
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
         """
-        return self.query("bias")(params, state, **options)
+        return self.query("coriolis_force")(params, state, **options)
 
-    def gravity(self, params: Parameters, state: State, **options: Any) -> Any:
-        """Compute applied gravity loads.
+    def gravity_force(self, params: Parameters, state: State, **options: Any) -> Any:
+        """Compute the generalized effort required to balance gravity.
 
         Args:
-            params: Physical inputs.
-            state: Current state.
-            **options: Query options including errors and backend output storage.
+            params: Physical inputs for this runtime.
+            state: Current configurations and velocities.
+            **options: Error handling and backend output storage.
 
         Returns:
-            Native applied gravity loads, optionally paired with status.
+            Gravity compensation of shape ``(W, nv)`` in velocity order.
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
         """
-        return self.query("gravity")(params, state, **options)
+        return self.query("gravity_force")(params, state, **options)
 
-    def passive_forces(self, params: Parameters, state: State, **options: Any) -> Any:
-        """Project rod elasticity and joint spring and damping loads onto generalized coordinates.
+    def passive_force(self, params: Parameters, state: State, **options: Any) -> Any:
+        """Compute the effort required to balance passive loads.
 
         Args:
-            params: Physical inputs.
-            state: Current state.
-            **options: Query options including errors and backend output storage.
+            params: Physical inputs for this runtime.
+            state: Current configurations and velocities.
+            **options: Error handling and backend output storage.
 
         Returns:
-            Applied forces of shape ``(W, nv)`` in generalized velocity order,
-            optionally paired with status. Positive entries do positive work
-            along the corresponding positive velocities.
+            Rod elasticity and joint spring and damping effort of shape ``(W, nv)``.
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
         """
-        return self.query("passive_forces")(params, state, **options)
+        return self.query("passive_force")(params, state, **options)
+
+    def dynamics_terms(self, params: Parameters, state: State, **options: Any) -> Any:
+        """Assemble inertia and all three force terms together.
+
+        Args:
+            params: Physical inputs for this runtime.
+            state: Current configurations and velocities.
+            **options: Error handling and backend output storage.
+
+        Returns:
+            One ``DynamicsTerms`` with the signs in ``M @ a + Cv + G + P = tau``.
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("dynamics_terms")(params, state, **options)
+
+    def inverse_dynamics(
+        self, params: Parameters, state: State, acceleration: Any, **options: Any
+    ) -> Any:
+        """Compute the total generalized effort for a prescribed acceleration.
+
+        Args:
+            params: Physical inputs for this runtime.
+            state: Current configurations and velocities.
+            acceleration: Native array of shape ``(1, nv)`` or ``(W, nv)``, or a mapping
+                by model for mixed worlds.
+            **options: Error handling and backend output storage.
+
+        Returns:
+            Required ``M @ acceleration + Cv + G + P`` of shape ``(W, nv)``,
+            before subtracting known external loads.
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("inverse_dynamics")(params, state, acceleration, **options)
 
     def forward_dynamics(
         self,
@@ -291,15 +332,16 @@ class ModelRuntime:
         control: Control | None = None,
         **options: Any,
     ) -> Any:
-        """Compute accelerations for the applied generalized loads.
+        """Solve ``M @ a = tau - Cv - G - P`` for generalized accelerations.
 
         Args:
             params: Physical inputs.
             state: Current state.
-            control: Optional zero-width command container. Pass applied loads via tau.
-            **options: Query options including errors and backend output storage.
+            control: Optional zero-width command container.
+            **options: Applied ``tau`` of shape ``(1, nv)`` or ``(W, nv)`` or a per-model
+                mapping, error handling and backend output storage.
 
         Returns:
-            Native accelerations for the applied generalized loads, optionally paired with status.
+            Acceleration of shape ``(W, nv)`` per model, optionally paired with status.
         """
         return self.query("forward_dynamics")(params, state, control, **options)
