@@ -1,0 +1,187 @@
+"""Independent virtual work, filter and superposition checks."""
+
+from collections.abc import Callable
+from dataclasses import replace
+
+import numpy as np
+
+from soromox import ModelRuntime
+from soromox import model as sm
+from tests.cases.mechanisms import compliant_arm, filtered_flexor
+
+
+def check_actuation(prepare: Callable, array: Callable, host: Callable) -> None:
+    """Check both reference mechanisms at rest and under imposed rates.
+
+    Args:
+        prepare: Bind two double precision worlds.
+        array: Make a device array.
+        host: Copy a result for reference comparisons.
+    """
+    arm = compliant_arm()
+    drive = sm.ActuatorSpec(
+        "shoulder_motor",
+        transmission=sm.JointEffort(arm.joints[0], gear=-2.0),
+        model=sm.DirectEffort(),
+    )
+    run = prepare(arm.with_actuators(drive).build())
+    p = run.parameters()
+    x = run.state(p)
+    u = run.control(shoulder_motor=array([[-0.5]]))
+    external = array([[0.0, 0.0], [2.0, 0.0]])
+    a = run.forward_dynamics(p, x, u, external_force=external)
+    expected = np.array([1.0, 3.0]) / (0.04 + 1.0 * 0.25**2 + 0.03 + 0.8 * 0.7**2)
+    np.testing.assert_allclose(host(a)[:, 0], expected)
+    np.testing.assert_allclose(
+        host(run.inverse_dynamics(p, x, a)), [[1.0, 0.0], [3.0, 0.0]], atol=1e-12
+    )
+    for slope in (0.0, -0.005):
+        rod = filtered_flexor()
+        link = rod.root
+        span = sm.Span(
+            link.frame(fraction=0, offset_yz=(0.003, 0)),
+            link.frame(fraction=1, offset_yz=(0.003 + 0.2 * slope, 0)),
+            routing=sm.routing.PrescribedPath.linear(
+                intercept_yz=(0.003, 0), slope_yz=(slope, 0)
+            ),
+        )
+        rod = rod.with_actuators(
+            replace(rod.actuators[0], transmission=sm.Tendon(span))
+        )
+        run = prepare(
+            rod.build(
+                spatial_discretization=sm.GVS.legendre(
+                    order=0, strain_components=("kappa_z",)
+                )
+            )
+        )
+        p = run.parameters()
+        x = run.state(p, v=array([[2.0]]), actuator_state=array([[0.0], [1.0]]))
+        u = run.control(flexor=array([[1.0]]))
+        column = 0.2 * (0.003 + 0.1 * slope) / np.hypot(1, slope)
+        np.testing.assert_allclose(
+            host(run.transmission_coordinates(p, x)), -0.2 * np.hypot(1, slope)
+        )
+        np.testing.assert_allclose(host(run.actuation_matrix(p, x)), column)
+        np.testing.assert_allclose(host(run.transmission_rates(p, x)), 2 * column)
+        np.testing.assert_allclose(
+            host(run.actuation_force(p, x, u)), [[0.0], [column]]
+        )
+        rates = run.state_derivative(p, x, u)
+        np.testing.assert_allclose(host(rates.q_dot), 2.0)
+        np.testing.assert_allclose(host(rates.actuator_state_dot), [[50.0], [0.0]])
+        np.testing.assert_allclose(
+            host(rates.v_dot), host(run.forward_dynamics(p, x, u))
+        )
+        np.testing.assert_array_equal(host(x.actuator_state), [[0.0], [1.0]])
+
+
+def mixed_actuators() -> sm.Model:
+    """Build interleaved joint and tendon channels on a hinged rod.
+
+    Returns:
+        Two distinct motors and two drives sharing a reversed, split route.
+    """
+    spec = filtered_flexor()
+    link = spec.root
+    hinge = sm.JointSpec.revolute("hinge", axis=(0, 0, 1))
+    motor = sm.ActuatorSpec(
+        "motor",
+        transmission=sm.JointEffort(hinge, gear=-2.0),
+        model=sm.DirectEffort(),
+        command_ranges=((-1.0, 1.0),),
+    )
+    offset = (0.003, 0.0)
+    end, middle, start = (
+        link.frame(fraction=fraction, offset_yz=offset) for fraction in (1.0, 0.6, 0.25)
+    )
+    routing = sm.routing.PrescribedPath.linear(intercept_yz=offset)
+    route = sm.Route(
+        (sm.Span(end, middle, routing=routing), sm.Span(middle, start, routing=routing))
+    )
+    flexor = replace(
+        spec.actuators[0],
+        transmission=sm.Tendon(route),
+        command_ranges=((0.0, 2.0),),
+        effort_ranges=((0.0, 1.0),),
+    )
+    brake = replace(
+        motor,
+        name="brake",
+        transmission=sm.JointEffort(hinge, gear=3.0),
+        command_filter=sm.FirstOrderFilter(time_constant=0.5),
+    )
+    assist = replace(
+        flexor, name="assist", transmission=sm.Tendon(route), command_filter=None
+    )
+    return sm.ModelSpec(
+        link, root_joint=hinge, actuators=(motor, flexor, brake, assist)
+    ).build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, cells=2, strain_components=("kappa_z",)
+        )
+    )
+
+
+def check_mixed_actuation(
+    runtime: ModelRuntime, array: Callable, host: Callable
+) -> None:
+    """Verify independent channels, overlapping nodes and shared world fields.
+
+    Args:
+        runtime: Two worlds of the mixed mechanism.
+        array: Create native device arrays.
+        host: Read results on the host.
+    """
+    model = runtime.models[0]
+    motor, flexor, _, _ = model.spec.actuators
+    params = runtime.parameters().at[motor].set(gear=array([-2.0, 4.0]))
+    params = params.at[flexor].set(time_constant=array([0.1, 0.2]))
+    params = params.at[model.spec.root].set(length=array([0.2, 0.4]))
+    state = runtime.state(
+        params,
+        q=array([[0.2, 0, 0, 0, 0]]),
+        v=array([[1.0, 1.0, 2.0, 3.0, 4.0]]),
+        actuator_state=array([[0.5, -0.25], [1.5, 0.25]]),
+    )
+    control = runtime.control(
+        motor=array([[-2.0]]),
+        flexor=array([[3.0], [0.5]]),
+        brake=array([[-0.75]]),
+        assist=array([[0.25], [-1.0]]),
+    )
+    # Integrals of (1, P1) over fractions [.25,.5] and [.5,1].
+    moment_arm = np.array([[0.2], [0.4]]) * 0.003 * np.array([0.25, 0.125, 0.5, 0.0])
+    expected = np.zeros((2, 5, 4))
+    expected[:, 0, 0] = [-2.0, 4.0]
+    expected[:, 0, 2] = 3.0
+    expected[:, 1:, 1] = expected[:, 1:, 3] = moment_arm
+    np.testing.assert_allclose(
+        host(runtime.actuation_matrix(params, state)), expected, atol=1e-14
+    )
+    np.testing.assert_allclose(
+        host(runtime.transmission_coordinates(params, state)),
+        [[-0.4, -0.15, 0.6, -0.15], [0.8, -0.3, 0.6, -0.3]],
+    )
+    np.testing.assert_allclose(
+        host(runtime.transmission_rates(params, state)),
+        np.einsum("wve,v->we", expected, [1.0, 1.0, 2.0, 3.0, 4.0]),
+    )
+    efforts = np.array([[-1.0, 0.5, -0.25, 0.25], [-1.0, 1.0, 0.25, 0.0]])
+    np.testing.assert_allclose(
+        host(runtime.actuation_force(params, state, control)),
+        np.einsum("wve,we->wv", expected, efforts),
+        atol=1e-14,
+    )
+    rates = runtime.state_derivative(params, state, control)
+    np.testing.assert_allclose(
+        host(rates.actuator_state_dot), [[15.0, -1.0], [-5.0, -2.0]]
+    )
+    invalid = params.at[flexor].set(time_constant=array([0.0, 0.2]))
+    force, status = runtime.actuation_force(invalid, state, control, errors="return")
+    np.testing.assert_array_equal(host(status.code), [1, 0])
+    assert np.isnan(host(force)[0]).all()
+    # Geometry requires neither a valid filter nor a control input.
+    np.testing.assert_allclose(
+        host(runtime.actuation_matrix(invalid, state)), expected, atol=1e-14
+    )

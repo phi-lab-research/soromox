@@ -28,3 +28,16 @@ def make_status(code: jax.Array, operation: int = 0, field: int = -1) -> Status:
         jnp.full_like(code, -1),
         jnp.full(code.shape, jnp.nan),
     )
+
+
+def merge_status(first: Status, second: Status) -> Status:
+    """Keep the earliest failure in each world.
+
+    Args:
+        first: Earlier diagnostics.
+        second: Later diagnostics.
+
+    Returns:
+        Selected diagnostic rows.
+    """
+    return jax.tree.map(lambda a, b: jnp.where(first.code != 0, a, b), first, second)

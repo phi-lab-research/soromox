@@ -153,3 +153,17 @@ def allocate(num_worlds: int, device: Any) -> WarpStatus:
     )
     status.clear()
     return status
+
+
+def merge_status(first: WarpStatus, second: WarpStatus) -> WarpStatus:
+    """Append mechanical failures to actuator diagnostics.
+
+    Args:
+        first: Projection diagnostics.
+        second: Solve diagnostics.
+
+    Returns:
+        Updated status in world order.
+    """
+    first.record(second.code, 7)
+    return first

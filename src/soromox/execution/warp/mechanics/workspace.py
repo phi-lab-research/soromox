@@ -7,6 +7,7 @@ Each evaluation refreshes physical fields from the supplied operands.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from math import prod
 from typing import Any
@@ -18,6 +19,7 @@ from ... import mechanics as mech
 from ...mechanics import DynamicsTerms, serial
 from ...mechanics import layout as offsets
 from ...runtime import ModelRuntime
+from ..fields import bind_fields
 from .assembly import Dynamics
 from .kinematics import Motion, Path, Vec6d
 
@@ -42,6 +44,8 @@ class Layout:
 @dataclass(frozen=True)
 class _Buffers:
     layout: Layout
+    bind_params: Callable
+    config_start: int
     world_ids: wp.array
     path: Path
     dynamics: Dynamics | None
@@ -153,6 +157,20 @@ def allocate_output(runtime: ModelRuntime, name: str, *, target: Any = None) -> 
         arrays. Mixed batches return a dictionary keyed by model.
     """
 
+    return _allocate_output(runtime, layouts(runtime, name, target=target))
+
+
+def _allocate_output(runtime: ModelRuntime, descriptions: Iterable[Layout]) -> Any:
+    """Allocate independent results from already resolved group shapes.
+
+    Args:
+        runtime: Precision and device owner.
+        descriptions: One layout for each model group.
+
+    Returns:
+        A new array, term container or mapping in model order.
+    """
+
     def empty(shape: tuple[int, ...]) -> wp.array:
         """Allocate one output field.
 
@@ -165,7 +183,7 @@ def allocate_output(runtime: ModelRuntime, name: str, *, target: Any = None) -> 
         return wp.empty(shape, dtype=getattr(wp, runtime.dtype), device=runtime.device)
 
     outputs: dict[sm.Model, Any] = {}
-    for desc in layouts(runtime, name, target=target):
+    for desc in descriptions:
         if isinstance(desc.shape, DynamicsTerms):
             outputs[desc.model] = DynamicsTerms(
                 *(empty(getattr(desc.shape, key)) for key in mech.TERM_NAMES)
@@ -221,6 +239,8 @@ def allocate_workspace(
         )
         groups[model] = _Buffers(
             layout,
+            bind_fields(runtime, layout.fields),
+            size,
             wp.array(layout.world_ids, dtype=wp.int32, device=device),
             path,
             dynamics,

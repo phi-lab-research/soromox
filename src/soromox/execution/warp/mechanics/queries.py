@@ -1,6 +1,7 @@
 """Validate and launch mechanical queries in Warp model groups."""
 
 from math import prod
+from threading import local
 from typing import Any
 
 import warp as wp
@@ -13,7 +14,7 @@ from ...queries import Query
 from ...runtime import ModelRuntime
 from ..status import WarpStatus
 from . import kernels
-from .workspace import Workspace, _Buffers, allocate_output, allocate_workspace
+from .workspace import Workspace, _allocate_output, _Buffers, allocate_workspace
 
 
 def launch_mechanics(
@@ -43,50 +44,28 @@ def launch_mechanics(
     device = group.packed_params.device
     num_dofs = model.num_generalized_velocities
     num_worlds = len(group.layout.world_ids)
-    first = 0
-
-    def put(value: wp.array, use_global_ids: bool = False) -> None:
-        """Append a field to the workspace.
-
-        Args:
-            value: Native field with one shared row or one row per world.
-            use_global_ids: Gather by global ID instead of local group index.
-
-        Returns:
-            None. Write the next columns and advance the offset.
-        """
-        nonlocal first
-        width = prod(value.shape[1:])
-        if width == 0:
-            return
-        wp.launch(
-            kernels.pack_operands_kernel,
-            dim=(num_worlds, width),
-            inputs=[
-                value.flatten(),
-                width,
-                first,
-                value.shape[0] == 1,
-                group.world_ids,
-                use_global_ids,
-            ],
-            outputs=[group.packed_params],
-            device=device,
-        )
-        first += width
-
-    for key in group.layout.fields:
-        put(params._leaves[key])
-    offset = first
-    put(state[model].q)
-    put(state[model].v)
-    if generalized_input is None:
-        if num_dofs:
-            group.packed_params[:, first:].zero_()
-    elif isinstance(generalized_input, dict):
-        put(generalized_input[model])
-    else:
-        put(generalized_input, True)
+    offset = group.config_start + model.num_generalized_coordinates - num_dofs
+    q = state[model].q
+    v = state[model].v
+    is_grouped = isinstance(generalized_input, dict)
+    operand = generalized_input[model] if is_grouped else generalized_input
+    fields = group.bind_params(params)
+    wp.launch(
+        kernels.pack_operands_kernel,
+        dim=(num_worlds, len(group.layout.fields) + 3),
+        inputs=[
+            group.world_ids,
+            fields,
+            q,
+            v,
+            v if operand is None else operand,
+            operand is not None,
+            not is_grouped,
+            group.config_start,
+        ],
+        outputs=[group.packed_params],
+        device=device,
+    )
     if group.dynamics is None:
         wp.launch(
             kernels.evaluate_frames_kernel,
@@ -183,6 +162,10 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
     """
     operation_id = mech.OPERATIONS.index(name) + 1
 
+    # Keep scratch private to the calling thread and stream. Only retain
+    # the latest target, so varying frame grids cannot grow an unbounded cache.
+    scratch = local()
+
     def evaluate(
         params: Parameters,
         state: State,
@@ -212,7 +195,16 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             ValueError: If a shape, owner or address range is incompatible.
         """
         if workspace is None:
-            workspace = allocate_workspace(runtime, name, target=target)
+            stream = wp.get_stream(runtime.device) if runtime.device.is_cuda else None
+            workspace = getattr(scratch, "workspace", None)
+            if (
+                workspace is None
+                or workspace.target != target
+                or scratch.stream != stream
+            ):
+                workspace = allocate_workspace(runtime, name, target=target)
+                scratch.workspace = workspace
+                scratch.stream = stream
         elif (
             workspace.runtime is not runtime
             or workspace.name != name
@@ -220,7 +212,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         ):
             raise ValueError("Workspace does not match the query")
         if out is None:
-            out = allocate_output(runtime, name, target=target)
+            out = _allocate_output(
+                runtime, (group.layout for group in workspace.groups.values())
+            )
         outputs = {runtime.models[0]: out} if len(runtime.groups) == 1 else out
         if not isinstance(outputs, dict) or outputs.keys() != runtime.groups.keys():
             raise ValueError("Supply one output per model")
