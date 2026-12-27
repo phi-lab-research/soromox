@@ -1,7 +1,9 @@
 """Bind Warp array operations and query families to ModelRuntime."""
 
-from ..mechanics.queries import unsupported
-from .mechanics.queries import resolve
+from ..actuation import queries as actuation
+from ..mechanics import queries as mechanics
+from .actuation import queries as projection
+from .mechanics.queries import resolve as resolve_mechanics
 from .operands import (
     array,
     broadcast,
@@ -14,6 +16,7 @@ from .operands import (
     update,
     validate,
 )
+from .status import merge_status
 
 __all__ = [
     "array",
@@ -27,5 +30,37 @@ __all__ = [
     "update",
     "validate",
     "resolve",
+    "project",
+    "merge_status",
     "unsupported",
 ]
+
+project = actuation.project
+
+
+def unsupported(model, name):
+    """Check the requested family.
+
+    Args:
+        model: Built mechanism.
+        name: Operation identifier.
+
+    Returns:
+        Capability error or None.
+    """
+    if name in actuation.OPERATIONS:
+        return actuation.unsupported(model) or mechanics.unsupported(model, "jacobian")
+    return mechanics.unsupported(model, name)
+
+
+def resolve(runtime, name):
+    """Bind an operation.
+
+    Args:
+        runtime: Prepared world groups.
+        name: Operation identifier.
+
+    Returns:
+        Backend query.
+    """
+    return actuation.resolve(runtime, name, resolve_mechanics, projection.resolve)

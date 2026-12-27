@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...model import CrossSection, Frame, JointImpedance, Model
 from ..arrays import Control, Parameters, State
-from ..queries import ErrorPolicy, Query, UnsupportedQueryError
+from ..queries import ErrorPolicy, Query
 from ..status import Status
 from .types import DynamicsTerms
 
@@ -265,7 +265,7 @@ class _ForwardDynamicsQuery(_MechanicalQuery):
         Args:
             params: Physical parameters of the bound runtime.
             state: Current configuration and velocities.
-            control: Optional empty commands until actuator projection is available.
+            control: Commands applied through the configured actuator models.
             external_force: Applied generalized effort conjugate to velocity, with shape
                 ``(1, nv)`` or ``(W, nv)``, or a dictionary by model. Defaults to zero.
             errors: Use "raise" for a host check or "return" for device diagnostics.
@@ -282,10 +282,13 @@ class _ForwardDynamicsQuery(_MechanicalQuery):
                 raise TypeError("Expected Control")
             if control.runtime is not self.runtime:
                 raise ValueError("Operands must belong to this runtime")
-            if any(model.num_control_inputs for model in self.runtime.groups):
-                raise UnsupportedQueryError(
-                    "Actuator projection is unavailable. Supply external_force instead"
-                )
+        if any(model.num_control_inputs for model in self.runtime.groups):
+            groups, _ = self.runtime._ops.project(
+                self.runtime, params, state, control, external_force
+            )
+            external_force = {model: g[0] for model, g in groups.items()}
+            if len(groups) == 1:
+                external_force = next(iter(external_force.values()))
         if external_force is not None:
             _validate_vector(self.runtime, "external_force", external_force)
         return self._execute(

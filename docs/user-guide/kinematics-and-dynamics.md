@@ -125,8 +125,30 @@ rounding the holding load before the forward solve.
 `control` and additional generalized effort as `external_force=`. This effort
 defaults to zero and pairs with `state.v` in the power product. The equation
 above uses `tau` for total applied effort. Loads and prescribed accelerations accept native
-arrays of shape `(1, nv)` or `(W, nv)`. Passing nonempty actuator commands
-currently raises `UnsupportedQueryError`.
+arrays of shape `(1, nv)` or `(W, nv)`.
+
+## Actuator forces and rates
+
+Use `DirectEffort` with a signed `JointEffort` or a frictionless `Tendon`
+following a linear prescribed material profile. Specify the ends of each
+span at scalar material fractions. A positive tendon tension pulls in the
+direction of shortening. Its transmission coordinate is the negative length.
+For the projection matrix B, the transmission rates are `B.T @ v` per world.
+Each column of B converts one unit of effort into generalized force.
+
+```python
+control = run.control()
+matrix = run.actuation_matrix(params, state)
+force = run.actuation_force(params, state, control)
+rates = run.state_derivative(params, state, control)
+```
+
+Pass commands through `run.control()` on an actuated model. Command limits
+apply before filtering and effort limits apply before projection. A first
+order filter uses its current value for the effort and returns
+`(command - value) / time_constant` in `rates.actuator_state_dot`.
+The other fields are `rates.q_dot` and `rates.v_dot`. A query leaves
+the input state intact. Pass `external_force` to add a separate load once.
 
 For JAX transformations use `errors="return"` and keep diagnostics in the
 auxiliary result. `DynamicsTerms` is a pytree with four array leaves.

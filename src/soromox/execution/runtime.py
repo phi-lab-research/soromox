@@ -464,12 +464,12 @@ class ModelRuntime:
         out: Any = None,
         status: Status | None = None,
     ) -> Any:
-        """Solve ``M @ a = external_force - Cv - G - P`` for generalized accelerations.
+        """Solve ``M @ a = actuation_force + external_force - Cv - G - P`` for generalized accelerations.
 
         Args:
             params: Physical inputs.
             state: Current state.
-            control: Optional zero-width command container.
+            control: Commands, defaulting to zero. Filtered channels use the current actuator state.
             external_force: Applied generalized effort conjugate to velocity, with shape
                 ``(1, nv)`` or ``(W, nv)``, or a dictionary by model. Defaults to zero.
             errors: Use "raise" for a host check or "return" for device diagnostics.
@@ -489,4 +489,95 @@ class ModelRuntime:
             workspace=workspace,
             out=out,
             status=status,
+        )
+
+    def actuation_matrix(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Evaluate the effort projection in velocity by effort order.
+
+        Args:
+            params: Physical fields.
+            state: Current configuration, velocity and actuator state.
+            errors: Raise on failure or return device status.
+
+        Returns:
+            Native arrays in world order, optionally paired with diagnostics.
+        """
+        return self.query("actuation_matrix")(params, state, errors=errors)
+
+    def transmission_coordinates(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Evaluate signed transmission coordinates in effort order.
+
+        Args:
+            params: Physical fields.
+            state: Current configuration, velocity and actuator state.
+            errors: Raise on failure or return device status.
+
+        Returns:
+            Native arrays in world order, optionally paired with diagnostics.
+        """
+        return self.query("transmission_coordinates")(params, state, errors=errors)
+
+    def transmission_rates(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Evaluate transmission speeds in effort order.
+
+        Args:
+            params: Physical fields.
+            state: Current configuration, velocity and actuator state.
+            errors: Raise on failure or return device status.
+
+        Returns:
+            Native arrays in world order, optionally paired with diagnostics.
+        """
+        return self.query("transmission_rates")(params, state, errors=errors)
+
+    def actuation_force(
+        self,
+        params: Parameters,
+        state: State,
+        control: Control | None = None,
+        *,
+        errors: ErrorPolicy = "raise",
+    ) -> Any:
+        """Evaluate the generalized actuator force.
+
+        Args:
+            params: Physical fields.
+            state: Current configuration, velocity and actuator state.
+            control: Commands, defaulting to zero.
+            errors: Raise on failure or return device status.
+
+        Returns:
+            Native arrays in world order, optionally paired with diagnostics.
+        """
+        return self.query("actuation_force")(params, state, control, errors=errors)
+
+    def state_derivative(
+        self,
+        params: Parameters,
+        state: State,
+        control: Control | None = None,
+        *,
+        external_force: Any = None,
+        errors: ErrorPolicy = "raise",
+    ) -> Any:
+        """Evaluate configuration, velocity and actuator rates.
+
+        Args:
+            params: Physical fields.
+            state: Current configuration, velocity and actuator state.
+            control: Commands, defaulting to zero.
+            external_force: Additional generalized effort.
+            errors: Raise on failure or return device status.
+
+        Returns:
+            Native arrays in world order, optionally paired with diagnostics.
+        """
+        return self.query("state_derivative")(
+            params, state, control, external_force=external_force, errors=errors
         )
