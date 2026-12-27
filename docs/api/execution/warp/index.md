@@ -177,45 +177,11 @@ the segment entrance. Only the segment tips propagate motion to the next
 segment. GVS integrates strain in order through the cells of each segment.
 Both approaches share the state calculations across all requested directions.
 
-For direct cell evaluation, pass `PlanarCellOperands` or `SpatialCellOperands`
-to `prepare_inertial_force_and_jvp`. Both layouts describe a joint followed
-by integration cells for each segment. Joint and link maps index internal
-coordinates from zero for either base. Use `-1` for padding. Each coordinate
-belongs to one joint or link and can affect multiple cells in that link.
-Multiply `cell_widths` by the corresponding `segment_lengths` to get lengths
-in metres. Supply the reference strains and basis values at both Gauss nodes
-and weighted inertias at the cell exits.
-
-Use `link_basis_rows` when each coordinate affects a single strain component.
-For coupled columns, set `link_basis_rows=None` and supply all strain
-components per column at both Gauss nodes. Each of `link_basis_z1_values`
-and `link_basis_z2_values` then has shape
-`(num_segments, num_cells, max_dof, K)`. Here `K` is 3 for SE(2) and 6 for
-SE(3), with angular components first. The prepared analytical launch selects
-the basis operations once.
-
-For a single link with dense columns, use `PlanarCellOperands.from_samples`
-or `SpatialCellOperands.from_samples`. Both accept host arrays. For `C` cells
-and `N` internal coordinates, supply physical cell lengths in metres,
-`reference` of shape `(C, 2, K)`, `basis` of shape `(C, 2, N, K)` and
-`gravity` of shape `(K,)`. Each inertia row contains `K` diagonal or
-`K * K` row-major entries.
-
-```python
-from soromox.execution.warp.rod.inverse_dynamics import prepare_inertial_force_and_jvp
-from soromox.execution.warp.rod.operands import SpatialCellOperands
-
-cells = SpatialCellOperands.from_samples(
-    lengths, reference, basis, weighted_inertias, gravity, floating=True
-)
-launch = prepare_inertial_force_and_jvp(
-    cells, batch_size=q.shape[0], device=q.device, directions=dq.shape[0] // q.shape[0]
-)
-launch(q, v, a, dq, dv, da, (force, dforce))
-```
-
-The prepared launch writes the inertial force and its analytical JVP to
-the two output arrays you supply.
+For GVS cell grids, pass `PlanarCellOperands` or `SpatialCellOperands` to
+`prepare_inertial_force_and_jvp`. Both support fixed and floating bases
+and sparse or dense strain bases. For a single link with a dense basis,
+use `from_samples()` with the reference strain and basis at both Gauss
+nodes of each cell and the weighted inertia at its exit.
 
 Reuse a single `WarpEvaluator` for operations on the same PCS model. It
 prepares the point arrays once and shares compatible data across forward

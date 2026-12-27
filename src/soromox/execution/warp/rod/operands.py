@@ -68,10 +68,19 @@ class _CellOperands(eqx.Module):
     of its length. For constant strain, repeat the reference and basis at
     both nodes and set ``link_constant_strain`` for that segment.
 
-    Joint and link maps index internal coordinates. Use -1 for unused
-    slots. Each coordinate belongs to one joint or link and can affect
-    all cells in that link. Gravity uses world axes for floating rods
-    and mount axes for fixed rods.
+    Joint and link maps index internal coordinates from zero for either
+    base. Use ``-1`` for padding. Each coordinate belongs to one joint or
+    link and can affect all cells in that link.
+
+    For sparse columns, ``link_basis_rows`` selects one strain component
+    per column. Each Gauss node stores one value per column in
+    ``link_basis_z1_values`` or ``link_basis_z2_values``, each of shape
+    ``(num_segments, num_cells, max_dof)``. For dense columns, set
+    ``link_basis_rows=None`` and append a final axis of length K for all
+    strain components, where K is 3 for SE(2) and 6 for SE(3).
+
+    Each weighted inertia has K diagonal or K² entries in row-major order.
+    Gravity uses world axes for floating rods and mount axes for fixed rods.
     """
 
     _dimension: ClassVar[int]
@@ -117,16 +126,18 @@ class _CellOperands(eqx.Module):
     ) -> Self:
         """Build a single link with dense affine samples and an identity joint.
 
-        The strain dimension K is three for SE(2) and six for SE(3).
-        Use angular components first in both geometries.
+        Supply host arrays with angular components first. The strain dimension
+        K is 3 for SE(2) and 6 for SE(3). Sample each cell at fractions
+        ``0.5 ± sqrt(3)/6`` in order from base to tip.
 
         Args:
-            lengths: Physical lengths in metres of the C cells from base to tip.
+            lengths: Physical cell lengths in metres, shape (C,).
             reference: Reference strains at both Gauss nodes, shape (C, 2, K).
             basis: Columns for N internal coordinates, shape (C, 2, N, K).
-            weighted_inertias: Inertia at each cell exit, shape (C, K) or (C, K*K).
-                Use a zero row for an interval that only transports motion.
-            gravity: Gravity in world axes for a floating base or mount axes otherwise.
+            weighted_inertias: Diagonal (C, K) or full (C, K*K) inertias in
+                row-major order at cell exits. Use a zero row for a massless cell.
+            gravity: Vector of shape (K,) in world axes for a floating base
+                or mount axes otherwise.
             floating: Whether the base moves.
 
         Returns:
@@ -189,37 +200,19 @@ class _CellOperands(eqx.Module):
 
 
 class PlanarCellOperands(_CellOperands):
-    """Ordered SE(2) cells and joints in angular, x, y order.
+    """SE(2) cells and joints in angular, x, y order.
 
-    Each segment starts with a joint. The two Gauss nodes of every cell
-    store reference strains and basis values. Use identical samples for
-    constant strain. A floating base adds three entries to both configuration
-    and velocity before the internal coordinates.
-
-    Each link column selects a strain component with ``link_basis_rows``.
-    For columns that affect several components, set ``link_basis_rows`` to
-    None and supply three values per column at each Gauss node.
-    Weighted inertias have three diagonal or nine row-major entries.
-    Gravity uses world axes for floating rods and mount axes for fixed rods.
+    A floating base prepends three entries to both configuration and velocity.
     """
 
     _dimension = 3
 
 
 class SpatialCellOperands(_CellOperands):
-    """Ordered SE(3) cells and joints with angular components first.
+    """SE(3) cells and joints with angular components first.
 
-    Each segment starts with a joint. The two Gauss nodes of every cell
-    store reference strains and basis values. Use identical samples for
-    constant strain. A floating base adds seven configuration entries
-    and six velocities before the internal coordinates.
-
-    Each link column selects a strain component with ``link_basis_rows``
-    and stores one value per Gauss node. For columns that affect several
-    components, set ``link_basis_rows`` to None and supply six values per
-    column at each Gauss node. Weighted inertias have six
-    diagonal or 36 row-major entries. Gravity uses world axes for floating
-    rods and mount axes for fixed rods.
+    A floating base prepends seven configuration entries (quaternion and
+    position) and six velocity entries.
     """
 
     _dimension = 6
