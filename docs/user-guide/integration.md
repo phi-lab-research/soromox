@@ -125,6 +125,18 @@ number of worlds and recorded operations. Requesting both directions in
 and frame coordinates that vary across worlds currently raise
 `UnsupportedQueryError` on the Warp expression path.
 
+For a free base, request a tangent linearization to vary the rotation with
+three coordinates. The following direction corresponds to an infinitesimal
+shift along the current velocity. The output variation uses the same
+velocity width for its configuration.
+
+```python
+op = solver.query("step", coordinates="tangent", wrt=("state",))
+direction = state.tangent(coordinates="tangent", q=state.v)
+result, delta = op.jvp(params, state, control, tangents={"state": direction})
+assert delta.q.shape == state.v.shape
+```
+
 ## Adaptive integration on JAX
 
 Pass the native solver, PID controller and adjoint to `Diffrax`. The

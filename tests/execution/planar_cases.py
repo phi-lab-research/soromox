@@ -77,6 +77,14 @@ def check_planar(backend, device, host):
                     )
                 else:
                     jac = host(run.jacobian(params, state, link.tip))
+                    _, variation = run.query(
+                        "forward_kinematics", wrt=("state",), modes=("jvp",)
+                    ).jvp(
+                        params, state, link.tip, tangents={"state": state.tangent(q=v)}
+                    )
+                    np.testing.assert_allclose(
+                        host(variation)[0, :3, 3], jac[0, 3:, 0], atol=1.0e-12
+                    )
                     np.testing.assert_allclose(
                         jac[0, :, 0], [0, 0, 0.15, 0, 0.15**2 / 2, 0], atol=1.0e-12
                     )

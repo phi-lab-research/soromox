@@ -61,6 +61,24 @@ Strain uses the same frame argument at a rod base, tip or grid of material
 fractions. It includes the reference strain. The first three components are
 angular strain in rad/m and the last three are dimensionless translational
 strain in material axes. Use a frame per model for mixed Warp worlds.
+ 
+### Frame motion
+
+Use `run.jacobian(params, state, target, expressed_in="local")` for angular
+and linear velocity in the moving frame. The origin stays at the selected
+point. `run.jacobian_time_derivative(params, state, target)` differentiates
+the velocity map along the current motion. It accepts the same choice of
+axes and requires all worlds to share one model. Warp requires shared sample locations
+for this derivative.
+
+Declare `strain_plane="xy"` on a link to limit strain to bending about z
+and translation along x and y. An intrinsic twist violates that declaration.
+A rotating parent can still take the link out of the world xy plane.
+The solver carries its spatial inertia and reactions through the parent.
+Inspect `run.query("dynamics_terms").explain()["links"]` for the local
+motion of each link. A constant basis uses one exponential per clipped
+cell. A rigid backbone combines its distributed inertia at its base and
+retains the original material frames.
 
 ## Generalized coordinates and velocities
 
@@ -96,6 +114,7 @@ can have one shared row or one row per world. For a free root, the
 difference uses the shortest rotation. A zero quaternion or an ambiguous
 rotation at π raises `ValueError` in eager execution. Under JAX tracing
 or CUDA graph capture the affected rotation contains NaNs.
+
 
 ## Dynamics
 
@@ -294,6 +313,17 @@ auxiliary result. `DynamicsTerms` is a pytree with four array leaves.
 A numerical failure marks all fields of the failed world with NaNs.
 A singular inertia matrix can still be inspected and multiplied. Solving
 for acceleration requires a nonsingular matrix.
+
+## Recursive dynamics
+
+To apply inertia without assembling the matrix, call
+`run.inertia_product(params, state, acceleration)`. Use
+`recursive_inverse_dynamics` to include velocity, gravity and passive terms.
+`recursive_forward_dynamics` accepts the same control and external effort
+as `forward_dynamics`. It solves by conjugate gradients. Check the returned
+status for convergence, particularly with very different inertia scales.
+Warp derivative products through these operations use the equivalent dense
+equations.
 
 ## Combine a rotary stage and a rod in Warp
 
