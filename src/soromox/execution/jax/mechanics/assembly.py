@@ -68,8 +68,9 @@ def _mass_properties(
         len(bodies), 3, 3
     )
     valid = jnp.all(mass >= 0)
-    for offset in plan.plane_offsets:
-        valid &= jnp.all(params[offset + jnp.array([1, 2, 6])] == 0.0)
+    if plan.plane_offsets:
+        offsets = np.asarray(plan.plane_offsets, dtype=np.int32)[:, None]
+        valid &= jnp.all(params[offsets + np.array([1, 2, 6])] == 0.0)
     if not len(rods):
         return mass, com, inertia, jnp.zeros_like(q), valid
     field = rods[:, layout.FIELD].astype(int)

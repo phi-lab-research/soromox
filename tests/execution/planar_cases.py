@@ -65,6 +65,8 @@ def check_planar(backend, device, host):
                 )
                 with pytest.raises(NumericalError):
                     run.forward_kinematics(invalid, state, link.tip)
+                with pytest.raises(NumericalError):
+                    run.passive_force(invalid, state)
                 if rolling:
                     np.testing.assert_allclose(
                         results[0][0][0, 0, 0], 3.38593e-6, rtol=2.0e-6
