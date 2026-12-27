@@ -1,4 +1,4 @@
-"""Rod arrays shared by the forward and derivative Warp paths."""
+"""Rod data for direct point evaluation and ordered cell integration."""
 
 from __future__ import annotations
 
@@ -15,11 +15,12 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class PlanarPointOperands:
-    """Device arrays for the constant-strain SE(2) recurrence.
+    """SE(2) quadrature points and tips for segments with constant strain.
 
-    Each segment has one strain sample in angular, x, y order. Indices cover
-    each internal velocity column exactly once, starting at 3 for a floating
-    base and 0 otherwise. Inactive components use -1. Points include the segment tip.
+    Each segment has one strain sample in angular, x, y order. Point distances
+    are measured in metres from the segment entrance and include the tip.
+    Indices cover each internal velocity column exactly once, starting at 3
+    for a floating base and 0 otherwise. Inactive components use -1.
     Gravity uses world axes for floating rods and mount axes for fixed rods.
     """
 
@@ -36,13 +37,15 @@ class PlanarPointOperands:
 
 @dataclass(frozen=True, slots=True)
 class SpatialPointOperands:
-    """Device arrays shared by spatial PCS forward dynamics and its point JVP.
+    """SE(3) quadrature points and tips for segments with constant strain.
 
+    Point distances are measured in metres from the segment entrance and
+    include the tip, which may carry an inertia. Mass rows hold six
+    diagonal or 36 dense entries.
     Indices cover each internal velocity column exactly once, starting at 0
     for either base. Inactive components use -1. Floating configurations have
-    seven base entries and velocities have six. Each segment's last point is its
-    tip, with an optional inertia. Mass rows hold six diagonal or 36 dense
-    entries. Distances are measured in metres from the segment entrance.
+    seven base entries and velocities have six. Gravity uses world axes for
+    floating rods and mount axes for fixed rods.
     """
 
     num_velocities: int
@@ -57,16 +60,19 @@ class SpatialPointOperands:
 
 @dataclass(frozen=True, slots=True)
 class PlanarCellOperands:
-    """Sampled affine SE(2) strain field for ordered GVS cells.
+    """Ordered SE(2) integration cells for rod dynamics.
 
-    Sample each cell at fractions ``0.5 ± sqrt(3)/6`` of its length, in order
-    from base to tip. The strain is the reference plus the basis applied to
-    the internal coordinates. Columns may span several cells. Use zero
-    inertia for an interval that only transports motion.
+    Store cells from base to tip. Each cell has two Gauss nodes at fractions
+    ``0.5 ± sqrt(3)/6`` of its length. At each node, strain is the reference
+    plus the dense basis applied to the internal coordinates. Columns may
+    span several cells. For constant strain, repeat the reference and basis
+    at both nodes.
+    Use zero inertia for an interval that only transports motion.
 
     Attributes:
-        num_velocities: Total velocity count, including any base coordinates.
-        floating: Whether angle and world x and y precede the internal coordinates.
+        num_velocities: Total velocity count, including any base velocities.
+        floating: Whether three base entries precede the internal entries
+            in both configuration and velocity, in angular, x, y order.
         lengths: Physical cell lengths in metres, shape (cells,).
         reference: Reference strains in angular, x, y order, shape (cells, 2).
         basis: Strain columns at each sample, shape (cells, 2, internal DOFs).
@@ -86,7 +92,15 @@ class PlanarCellOperands:
 
 
 class SpatialCellOperands(eqx.Module):
-    """SE(3) cells and joints for GVS dynamics and recorded PCS dynamics.
+    """Ordered SE(3) integration cells and joints for rod dynamics.
+
+    Each segment stores a joint followed by cells in order from base to tip.
+    Multiply each normalized cell width by its segment length to obtain the
+    physical length in metres. Each cell has two Gauss nodes at fractions
+    ``0.5 ± sqrt(3)/6`` of its length. Each node stores a reference strain
+    and sparse basis values.
+    For constant strain, repeat the reference and basis at both nodes and
+    set ``link_constant_strain`` for the segment.
 
     Joint and link indices address internal coordinates. A floating base adds
     seven configuration entries and six velocities before those coordinates.
