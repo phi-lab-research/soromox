@@ -42,7 +42,7 @@ from soromox.execution.warp.common.spatial import (
     transport_joint_motion,
 )
 from soromox.execution.warp.common.spatial_inertia import spatial_mass_action
-from soromox.execution.warp.rod.cell import (
+from soromox.execution.warp.rod.cells.spatial import (
     RodCellTermsData,
     _prepare_affine_cell,
     _write_affine_cell_column,

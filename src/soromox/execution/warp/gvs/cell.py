@@ -18,7 +18,7 @@ from soromox.execution.warp.gvs.strain_parameterization import (
     strain_columns_from_derivatives,
     strain_sample_with_derivatives,
 )
-from soromox.execution.warp.rod.cell import (
+from soromox.execution.warp.rod.cells.spatial import (
     _ALPHA,
     _ANGLE_SQ,
     _COMMUTATOR,

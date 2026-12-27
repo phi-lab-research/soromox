@@ -5,19 +5,21 @@ import warp as wp
 
 from ..common.magnus import (
     _bracket,
-    magnus_acceleration,
     magnus_jacobian_action,
-    magnus_kinematics,
 )
 from ..common.planar_inertia import planar_mass_action, planar_momentum_wrench
 from ..common.se2 import _load_planar_vector, _planar_spin, _rotate_planar_vector
-from ..rod.cells import PlanarCellGrid, make_planar_samples
-from ..rod.inverse_dynamics.planar_motion import local_motion
+from ..rod.cells.grid import GVSCellGrid
+from ..rod.cells.planar import (
+    PlanarCellData,
+    cell_kinematics_from_samples,
+    make_planar_samples,
+)
 
 wp.set_module_options({"enable_backward": False})
 
 
-planar_samples = make_planar_samples(PlanarCellGrid, with_acceleration=False)
+planar_samples = make_planar_samples(PlanarCellData, with_acceleration=False)
 
 
 @wp.struct
@@ -31,7 +33,7 @@ class _Motion:
 
 @wp.kernel
 def _local(
-    grid: PlanarCellGrid,
+    grid: PlanarCellData,
     q: wp.array2d[wp.float64],
     v: wp.array2d[wp.float64],
     motion: wp.array2d[_Motion],
@@ -42,11 +44,9 @@ def _local(
     x1, x2, v1, v2, a1, a2 = planar_samples(grid, q, v, v, e, node)
     x1 += grid.reference[node, 0]
     x2 += grid.reference[node, 1]
-    omega, rate, alpha, weight = magnus_kinematics(
-        x1, x2, v1, v2, grid.lengths[node], 0
+    X, T, vel, bias, _, _, _, alpha, weight = cell_kinematics_from_samples(
+        x1, x2, v1, v2, a1, a2, grid.lengths[node]
     )
-    acc = magnus_acceleration(x1, x2, v1, v2, a1, a2, alpha, weight)
-    X, T, vel, bias = local_motion(omega, rate, acc)
     motion[e, node] = _Motion(X, X * vel, X * bias)
     tangent = X * T
     for i in range(grid.columns.shape[1]):
@@ -57,7 +57,7 @@ def _local(
 
 @wp.kernel
 def _propagate(
-    grid: PlanarCellGrid,
+    grid: PlanarCellData,
     q: wp.array2d[wp.float64],
     v: wp.array2d[wp.float64],
     motion: wp.array2d[_Motion],
@@ -125,13 +125,14 @@ def _project(
         gravity[e, row] = total
 
 
-def dynamics(grid, batch_size, device):
+def dynamics(grid: GVSCellGrid, batch_size: int):
     """Allocate per-operation storage and bind the immutable cell grid once."""
-    n = grid.ranges.shape[0] + 3 * int(grid.floating)
-    nodes = grid.lengths.shape[0]
+    data, device = grid.data, grid.device
+    n = grid.operands.num_velocities
+    nodes = data.lengths.shape[0]
     motion = wp.empty((batch_size, nodes), dtype=_Motion, device=device)
     columns = wp.empty(
-        (*motion.shape, grid.columns.shape[1]), dtype=wp.vec3d, device=device
+        (*motion.shape, data.columns.shape[1]), dtype=wp.vec3d, device=device
     )
     jac = wp.empty((batch_size, n, nodes), dtype=wp.vec3d, device=device)
     forces = wp.empty((batch_size, n + 2, nodes), dtype=wp.vec3d, device=device)
@@ -139,12 +140,12 @@ def dynamics(grid, batch_size, device):
     def launch(q, v, outputs):
         if n:
             wp.launch(
-                _local, motion.shape, [grid, q, v, motion, columns], device=device
+                _local, motion.shape, [data, q, v, motion, columns], device=device
             )
             wp.launch(
                 _propagate,
                 (batch_size, n + 2),
-                [grid, q, v, motion, columns, jac, forces],
+                [data, q, v, motion, columns, jac, forces],
                 device=device,
             )
             wp.launch(

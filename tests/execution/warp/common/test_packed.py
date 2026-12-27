@@ -16,7 +16,7 @@ from soromox.execution.warp.gvs.cell import (
     packed_cell_terms_kernel,
     packed_cooperative_cell_terms_kernel,
 )
-from soromox.execution.warp.rod.cell import RodCellTermsData
+from soromox.execution.warp.rod.cells.spatial import RodCellTermsData
 
 
 def device() -> Any:

@@ -20,7 +20,7 @@ internal state use `q_internal` and `v_internal`. These arrays contain both
 joint coordinates and link strain coefficients, or their rates.
 `JointTermsData` takes the internal arrays and selects individual joint values
 (`q_joint`, `v_joint`) through the joint index map. `RodCellTermsData` from
-`soromox.execution.warp.rod.cell` takes the padded arrays `q_link` and
+`soromox.execution.warp.rod.cells.spatial` takes the padded arrays `q_link` and
 `v_link` gathered for each link.
 
 Cell integration and dense sampling share `link_constant_strain`, one INT32

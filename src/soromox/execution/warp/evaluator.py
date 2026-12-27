@@ -23,7 +23,6 @@ from .design.directions import (
 )
 from .design.jacobian import prepare_material_jacobian
 from .design.material import MaterialResponseEvaluator
-from .gvs import planar_dynamics
 from .gvs import prepared_launches as gvs_launches
 from .gvs import recording as gvs_recording
 from .gvs.packed_launches import PackedGVSLaunches
@@ -40,8 +39,6 @@ from .recording.dynamics import (
 from .recording.kinematics import DenseKinematicsBatch, RecordedKinematicsBatch
 from .recording.vjp import DynamicsVJP
 from .rod import forward_dynamics, inverse_dynamics
-from .rod.cells import planar_cell_grid
-from .rod.inverse_dynamics.gvs import planar as planar_cells
 from .rod.jets import (
     DynamicsJVP,
     J,
@@ -253,7 +250,7 @@ class WarpEvaluator:
         """Report whether the selected model family supports native dynamics AD.
 
         Returns:
-            True for PlanarPCS, PCS and GVS.
+            True for PCS in both geometries and for spatial GVS.
         """
         return (
             all(child.supports_recording for child in self._rods)
@@ -263,8 +260,8 @@ class WarpEvaluator:
 
     @cached_property
     def _cell_grid(self):
-        """Pack planar cells once across forward and derivative operations."""
-        return planar_cell_grid(self.model.cells, self.device)
+        """Share planar or spatial cells across forward and derivative operations."""
+        return gvs_launches.cell_grid(self.model, self.device)
 
     @cached_property
     def _point_grid(self):
@@ -466,12 +463,8 @@ class DynamicsEvaluator:
         self._matrix = (*self._v, model.num_velocities)
         self._planar_base = model.is_planar and model.floating_base
         if not packed:
-            if owner._planar_gvs:
-                self._launch = planar_dynamics.dynamics(
-                    owner._cell_grid, n, owner.device
-                )
-            elif owner._is_gvs:
-                self._launch = gvs_launches.dynamics(model, n, owner.device)
+            if owner._is_gvs:
+                self._launch = gvs_launches.dynamics(owner._cell_grid, n)
             else:
                 self._launch = pcs_launches.dynamics(
                     model, n, owner.device, point_grid=owner._point_grid
@@ -488,20 +481,11 @@ class DynamicsEvaluator:
             workspace.
         """
         owner = self.owner
-        if owner._planar_gvs:
-            return planar_cells.prepare_inertial_force_and_jvp(
-                owner.model.cells,
-                owner.batch_size,
-                owner.device,
-                directions=directions,
-                grid=owner._cell_grid,
-            )
-        if owner._is_gvs:
-            return gvs_launches.inertial_force_and_jvp(
-                owner.model, owner.batch_size, owner.device, directions=directions
-            )
+        operands = (
+            owner._cell_grid if owner._is_gvs else owner._point_grid.derivative_operands
+        )
         return inverse_dynamics.prepare_inertial_force_and_jvp(
-            owner._point_grid.derivative_operands,
+            operands,
             owner.batch_size,
             owner.device,
             directions=directions,
@@ -533,7 +517,7 @@ class DynamicsEvaluator:
         """Report whether the prepared dynamics can run on a tape.
 
         Returns:
-            True for PlanarPCS, PCS and GVS.
+            True for PCS in both geometries and for spatial GVS.
         """
         return self.owner.supports_recording
 
@@ -575,7 +559,7 @@ class DynamicsEvaluator:
         include_inertia: bool = True,
         derivative_method: DerivativeMethod = DerivativeMethod.AUTODIFF,
     ) -> PreparedDynamicsJVP:
-        """Prepare reusable dynamics and tangent storage for PlanarPCS, PCS, PlanarGVS or GVS.
+        """Prepare reusable dynamics and tangent storage for models supporting Jets.
 
         Args:
             directions: Consecutive seed rows per state. Use smaller batches of
@@ -757,6 +741,8 @@ class DynamicsEvaluator:
         Returns:
             Prepared directional evaluation with private workspaces.
         """
+        if self.owner._planar_gvs:
+            raise NotImplementedError("Planar GVS Jets require a cell schedule")
         n = self._v[1]
         device = self.owner.device
         if action_only:
@@ -775,8 +761,6 @@ class DynamicsEvaluator:
                 )
                 for _ in range(2)
             )
-        if self.owner._planar_gvs:
-            raise NotImplementedError("Planar GVS Jets require a cell schedule")
         state_data = None
         if self.owner.model.is_planar:
             recorder, kernels = self.owner._planar_recording, planar_jets
@@ -821,6 +805,8 @@ class DynamicsEvaluator:
                 inertia, bias or gravity. It returns fresh configuration and
                 velocity gradients ordered by state row and then direction.
         """
+        if not self.supports_recording:
+            raise NotImplementedError("Planar GVS recording is unavailable")
         if DerivativeMethod(derivative_method) is not DerivativeMethod.AUTODIFF:
             raise NotImplementedError(
                 "prepare_vjp differentiates through the recorded tape. The "

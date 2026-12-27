@@ -701,7 +701,7 @@ def test_cell_preparation_replays_current_state(
         project_parameterized_cell_columns_kernel,
         serial_parameterized_cell_terms_kernel,
     )
-    from soromox.execution.warp.rod.cell import RodCellTermsData
+    from soromox.execution.warp.rod.cells.spatial import RodCellTermsData
 
     operands = GVSOperands.from_model(
         make_gvs_model("jax", strain=strain), block_dim=32

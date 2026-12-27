@@ -11,18 +11,16 @@ from collections.abc import Callable
 
 import warp as wp
 
-from ....common.magnus import (
-    magnus_acceleration,
-    magnus_kinematics,
-)
 from ....common.motion_subspace.se2 import (
     local_motion_directional_derivatives,
     wrench_projection_directional_derivative,
 )
-from ...cells import PlanarCellGrid, make_planar_samples, planar_cell_grid
-from ...operands import PlanarCellOperands
+from ...cells.grid import GVSCellGrid
+from ...cells.planar import (
+    cell_kinematics_from_samples,
+    make_planar_samples,
+)
 from ..common import direction_rows, prepare_launch
-from ..planar_motion import local_motion
 from . import chain
 
 wp.set_module_options({"enable_backward": False})
@@ -86,11 +84,9 @@ def _state_terms(data: PlanarInertialForceAndJVPData, state: int, node: int):
     xi1, xi2, v1, v2, a1, a2 = planar_samples(data, data.q, data.v, data.a, state, node)
     xi1 += data.reference[node, 0]
     xi2 += data.reference[node, 1]
-    omega, rate, alpha, weight = magnus_kinematics(
-        xi1, xi2, v1, v2, data.lengths[node], 0
+    transform, jacobian, velocity, acceleration, omega, rate, acc, alpha, weight = (
+        cell_kinematics_from_samples(xi1, xi2, v1, v2, a1, a2, data.lengths[node])
     )
-    acc = magnus_acceleration(xi1, xi2, v1, v2, a1, a2, alpha, weight)
-    transform, jacobian, velocity, acceleration = local_motion(omega, rate, acc)
     data.node_transform[state, node] = transform
     data.node_jacobian[state, node] = jacobian
     data.node_state[state, node, chain.SCALARS] = wp.vec3d(
@@ -292,21 +288,17 @@ def _coordinates_kernel(data: PlanarInertialForceAndJVPData):
 
 
 def prepare_inertial_force_and_jvp(
-    operands: PlanarCellOperands,
+    grid: GVSCellGrid,
     batch_size: int,
-    device,
     *,
     directions: int = 1,
-    grid=None,
 ) -> Callable[..., None]:
     """Prepare a planar GVS inertial force and its analytical JVP.
 
     Args:
-        operands: Ordered joints and cells with affine strain samples.
+        grid: Prepared planar joints and cells with affine strain samples.
         batch_size: Number of independent states.
-        device: Target device for the prepared arrays.
         directions: Consecutive seed rows per state.
-        grid: Optional packed constants shared with forward assembly.
 
     Returns:
         Callable accepting q, v, a, dq, dv, da and a pair of output arrays.
@@ -316,15 +308,19 @@ def prepare_inertial_force_and_jvp(
         ValueError: Invalid dimensions, lengths, device or operand layouts.
     """
     rows = direction_rows(batch_size, directions)
-    device = wp.get_device(device)
-    nv = operands.num_velocities
-    internal = operands.num_internal_dofs
+    device = grid.device
+    nv = grid.operands.num_velocities
+    internal = grid.operands.num_internal_dofs
     data = PlanarInertialForceAndJVPData()
-    if grid is None:
-        grid = planar_cell_grid(operands, device)
-    for field in PlanarCellGrid.vars:
-        setattr(data, field, getattr(grid, field))
-    nodes = grid.lengths.shape[0]
+    data.floating = grid.data.floating
+    data.columns = grid.data.columns
+    data.ranges = grid.data.ranges
+    data.lengths = grid.data.lengths
+    data.reference = grid.data.reference
+    data.basis = grid.data.basis
+    data.weighted_inertias = grid.data.weighted_inertias
+    data.gravity = grid.data.gravity
+    nodes = grid.data.lengths.shape[0]
     chain.allocate_workspace(data, batch_size, rows, nodes, device, planar=True)
     if directions == 1 and device.is_cuda:
         stages = [

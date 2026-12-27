@@ -1,77 +1,26 @@
-"""Host preparation of joint and cell traversals shared by dynamics and JVPs."""
+"""Planar integration nodes and local motion for forward dynamics and JVPs."""
 
 import numpy as np
 import warp as wp
 
-from ..common.buffers import array
+from ...common.buffers import array
+from ...common.lie_algebra.jacobian_coefficients import (
+    planar_left_jacobian_coefficients,
+    planar_left_jacobian_derivatives,
+)
+from ...common.magnus import magnus_acceleration, magnus_kinematics
+from ...common.se2 import (
+    _inverse_adjoint,
+    _left_jacobian_directional_derivative,
+    _small_adjoint,
+)
+from .topology import active_nodes, coordinate_maps
 
-
-def coordinate_maps(operands, *, planar):
-    """Check the internal column maps before either geometry applies base offsets.
-
-    Args:
-        operands: Planar or spatial segment data.
-        planar: Whether the floating base contributes three velocities.
-
-    Returns:
-        Padded joint and link indices with one writer per internal coordinate.
-    """
-    segments, width = operands.num_segments, operands.max_dof
-    internal = operands.num_internal_dofs
-    if min(segments, operands.num_cells) < 1 or min(width, internal) < 0:
-        raise ValueError("Invalid segment, cell or coordinate count")
-    base = (3 if planar else 6) if operands.floating else 0
-    if operands.num_velocities != internal + base:
-        raise ValueError(
-            "Velocity count does not match the base and internal coordinates"
-        )
-    joints = np.asarray(operands.joint_local_to_global)
-    links = np.asarray(operands.link_local_to_global)
-    for mapping in (joints, links):
-        if mapping.shape != (segments, width) or mapping.dtype.kind not in "iu":
-            raise ValueError(
-                "Expected integer joint and link maps of shape (segments, max_dof)"
-            )
-    indices = np.stack((joints, links), axis=1)
-    if (indices < -1).any() or not np.array_equal(
-        np.sort(indices[indices >= 0]), np.arange(internal)
-    ):
-        raise ValueError(
-            "Joint and link maps must cover each internal coordinate exactly once"
-        )
-    return joints, links
-
-
-def active_nodes(operands, mass_points):
-    """Map each active joint or cell to its workspace and inertia rows.
-
-    Args:
-        operands: Planar or spatial cell data with internal joint indices.
-        mass_points: Number of cell exits carrying inertia per segment.
-
-    Returns:
-        Ordered pairs of node and inertia indices. A negative inertia index
-        denotes pure transport. Skip identity joints and the massless tail.
-    """
-    segments, cells = operands.num_segments, operands.num_cells
-    if not 0 <= mass_points <= cells:
-        raise ValueError("Inertia rows must correspond to cell exits")
-    joints = (np.asarray(operands.joint_local_to_global) >= 0).any(axis=1) | (
-        np.asarray(operands.joint_reference).reshape(segments, -1) != 0
-    ).any(axis=1)
-    nodes = []
-    for segment, active in enumerate(joints):
-        joint = segment * (cells + 1)
-        if active:
-            nodes.append((joint, -1))
-        for cell in range(mass_points if segment == segments - 1 else cells):
-            item = segment * mass_points + cell if cell < mass_points else -1
-            nodes.append((joint + cell + 1, item))
-    return nodes
+wp.set_module_options({"enable_backward": False})
 
 
 @wp.struct
-class PlanarCellGrid:
+class PlanarCellData:
     """Immutable node samples, masses and column ranges for one planar rod."""
 
     floating: bool
@@ -84,7 +33,7 @@ class PlanarCellGrid:
     gravity: wp.array[wp.vec3d]
 
 
-def planar_cell_grid(op, device):
+def planar_cell_data(op, device):
     """Pack the shared joint and link layout into planar node arrays.
 
     Args:
@@ -94,7 +43,7 @@ def planar_cell_grid(op, device):
     Returns:
         Device constants shared by independent prepared operations.
     """
-    data = PlanarCellGrid()
+    data = PlanarCellData()
     data.floating = op.floating
     segments, cells, width = op.num_segments, op.num_cells, op.max_dof
     internal = op.num_internal_dofs
@@ -238,3 +187,55 @@ def make_planar_samples(data_type, *, with_acceleration):
         return q1, q2, v1, v2, a1, a2
 
     return planar_samples
+
+
+@wp.func
+def local_motion(omega: wp.vec3d, omega_dot: wp.vec3d, omega_ddot: wp.vec3d):
+    """Evaluate the exponential and local motion for an integrated planar twist.
+
+    Args:
+        omega: Cell twist in angular, x and y order.
+        omega_dot: First time derivative of the twist.
+        omega_ddot: Second time derivative including Magnus curvature.
+
+    Returns:
+        Inverse adjoint, left Jacobian and local velocity and acceleration in
+        the entrance frame.
+    """
+    z = omega[0]
+    values = planar_left_jacobian_coefficients(z, wp.float64(0.0))
+    slopes = planar_left_jacobian_derivatives(z, values)
+    A = _small_adjoint(omega)
+    A2 = A * A
+    T = wp.identity(n=3, dtype=wp.float64) + values[1] * A + values[2] * A2
+    Td = _left_jacobian_directional_derivative(
+        A,
+        A2,
+        _small_adjoint(omega_dot),
+        wp.float64(2.0) * z * omega_dot[0],
+        values,
+        slopes,
+    )
+    inverse = _inverse_adjoint(omega, wp.float64(1.0), values)
+    return inverse, T, T * omega_dot, T * omega_ddot + Td * omega_dot
+
+
+@wp.func
+def cell_kinematics_from_samples(
+    xi1: wp.vec3d,
+    xi2: wp.vec3d,
+    v1: wp.vec3d,
+    v2: wp.vec3d,
+    a1: wp.vec3d,
+    a2: wp.vec3d,
+    distance: wp.float64,
+):
+    """Integrate a joint or link cell and evaluate motion in its entrance frame.
+
+    Constant cells have coincident samples. The acceleration includes the
+    quadratic strain rate term even when the supplied accelerations are zero.
+    """
+    omega, rate, alpha, weight = magnus_kinematics(xi1, xi2, v1, v2, distance, 0)
+    acc = magnus_acceleration(xi1, xi2, v1, v2, a1, a2, alpha, weight)
+    transform, tangent, velocity, bias = local_motion(omega, rate, acc)
+    return transform, tangent, velocity, bias, omega, rate, acc, alpha, weight
