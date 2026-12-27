@@ -101,9 +101,17 @@ bound choices with `op.explain()`.
 
 | `derivative_mode` | JAX | Warp |
 |---|---|---|
-| `"mixed"` (default) | Combine JAX differentiation with the implicit solve rule. | Reuse the inertia factor for external force products alone. Otherwise replay the local derivative rules. |
+| `"mixed"` (default) | Combine JAX differentiation with the implicit solve rule. | Differentiate the force residual and reuse each stage's inertia factors. |
 | `"analytic"` | Reject queries without full analytical coverage. | Support forward dynamics with only `external_force` active. Reject incomplete coverage. |
 | `"autodiff"` | Differentiate the underlying operations with JAX. | Use Warp Jets for JVPs and `wp.Tape` for VJPs on the scalar operations of the query. |
+
+In mixed mode, each stage retains its solved acceleration and the factors
+from the selected forward solver. At that acceleration, differentiate
+applied effort minus inverse dynamics. For a JVP, solve for the acceleration
+variation using this change in effort. For a VJP, solve with the acceleration
+cotangent first, then propagate through the force residual. Both directions
+reuse the same factors because the inertia matrix is symmetric. A recursive
+solve retains local blocks and a dense solve retains the Cholesky factor.
 
 The Warp solver reuses temporary arrays during a step. To preserve the
 inputs needed for reverse mode, the linearization saves each operation's

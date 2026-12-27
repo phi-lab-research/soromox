@@ -4,10 +4,10 @@ import numpy as np
 
 from ...mechanics import layout
 from ...mechanics import serial as s
-from ...mechanics.blocks import elimination_schedule
 from ..math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin
 from ..math.expressions.graph import Scalar
 from ..math.expressions.spatial import configuration_rate, normalize_configuration
+from .forward_dynamics import record_elimination
 
 
 def _basis(path: s.Traversal, row: np.ndarray, f: Scalar) -> np.ndarray:
@@ -19,7 +19,7 @@ def _basis(path: s.Traversal, row: np.ndarray, f: Scalar) -> np.ndarray:
         f: Dimensionless position along the link, possibly symbolic.
 
     Returns:
-        A (6, nq) map from coordinates to strain increments, angular first.
+        A six-row map from the local cell coordinates to strain increments, angular first.
     """
     n = int(row[s.DEGREE])
     start = int(row[s.START])
@@ -27,9 +27,9 @@ def _basis(path: s.Traversal, row: np.ndarray, f: Scalar) -> np.ndarray:
     values = [1.0, x]
     for k in range(1, n):
         values.append(((2 * k + 1) * x * values[-1] - k * values[-2]) / (k + 1))
-    basis = np.zeros((6, len(path.components)), object)
+    basis = np.zeros((6, int(row[s.STOP]) - start), object)
     for j in range(start, int(row[s.STOP])):
-        basis[path.components[j], j] = values[(j - start) % (n + 1)]
+        basis[path.components[j], j - start] = values[(j - start) % (n + 1)]
     return basis
 
 
@@ -72,9 +72,9 @@ def _increments(
             lo, hi = row[s.LOWER], row[s.UPPER]
             span = positive(end - lo) - positive(end - hi)
             h = length * span
+            cell = reduced[int(row[s.START]) : int(row[s.STOP])]
             a, b = [
-                packed[field + 1 : field + 7]
-                + _basis(path, row, lo + span * f) @ reduced
+                packed[field + 1 : field + 7] + _basis(path, row, lo + span * f) @ cell
                 for f in (0.21132486540518713, 0.7886751345948129)
             ]
             bracket = np.r_[
@@ -222,33 +222,14 @@ def _site(
         axes = np.array([[1.0, 0.0, 0.0], [0.0, c, -b], [0.0, b, c]], object)
         tensor = (axes @ np.diag([iy + iz, iy, iz]) @ axes.T) * (rho * ds)
         basis = _basis(path, path.steps[node], fraction)
-        strain = basis @ reduced
+        row = path.steps[node]
+        cell = slice(int(row[s.START]), int(row[s.STOP]))
+        strain = basis @ reduced[cell]
         shear = young / (2 * (1 + nu))
         angular = axes @ np.diag([shear * torsion, young * iy, young * iz]) @ axes.T
         linear = np.diag([young, shear * 5 / 6, shear * 5 / 6]) * area
-        passive += basis.T @ np.r_[angular @ strain[:3], linear @ strain[3:]] * ds
+        passive[cell] += basis.T @ np.r_[angular @ strain[:3], linear @ strain[3:]] * ds
     return pose, m, tensor
-
-
-def _solve(matrix: np.ndarray, rhs: np.ndarray) -> np.ndarray:
-    """Record elimination and back substitution on private copies.
-
-    Args:
-        matrix: Positive definite generalized inertia of shape (nv, nv).
-        rhs: Net generalized force of shape (nv,).
-
-    Returns:
-        Symbolic generalized accelerations in velocity order.
-    """
-    a, b = matrix.copy(), rhs.copy()
-    for i in range(len(b)):
-        for j in range(i + 1, len(b)):
-            ratio = a[j, i] / a[i, i]
-            b[j] -= ratio * b[i]
-            a[j, i + 1 :] -= a[i, i + 1 :] * ratio
-    for i in reversed(range(len(b))):
-        b[i] = (b[i] - a[i, i + 1 :] @ b[i + 1 :]) / a[i, i]
-    return b
 
 
 def _lift(pose: np.ndarray, screw: np.ndarray) -> np.ndarray:
@@ -367,75 +348,4 @@ def inverse_action(
         wrench[int(path.steps[i, s.PARENT])] += wrench[i]
     if effort is None:
         return loads
-    return _eliminate(path, columns, sites, armature, effort - loads)
-
-
-def _eliminate(
-    path: s.Traversal,
-    columns: dict[int, np.ndarray],
-    sites: list[tuple[np.ndarray, Scalar, np.ndarray]],
-    armature: np.ndarray,
-    rhs: np.ndarray,
-) -> np.ndarray:
-    """Record block elimination explicitly for the autodiff policy.
-
-    Args:
-        path: Traversal in parent order.
-        columns: World motion columns of each local increment.
-        sites: Mass centers, masses and tensors in world axes.
-        armature: Diagonal joint inertia.
-        rhs: Applied effort less bias and passive loads.
-
-    Returns:
-        Acceleration reconstructed from each local solve.
-    """
-    schedule = elimination_schedule(path)
-    # Motion columns accumulate within a cell and across clipped cells that
-    # share an entrance. Fixed transforms preserve world screws.
-    for node, previous, shift, width in schedule.prefixes:
-        old = columns[previous]
-        merged = np.zeros((6, max(old.shape[1], shift + width)), object)
-        merged[:, : old.shape[1]] = old
-        merged[:, shift : shift + width] += columns[node]
-        columns[node] = merged
-    reduced = {}
-    recovery = {}
-    for i in reversed(range(len(schedule.blocks))):
-        first, stop, _, _, begin, end = schedule.blocks[i]
-        width = 6 + stop - first
-        matrix = np.zeros((width, width), object)
-        matrix[6:, 6:] = np.diag(armature[first:stop])
-        load = np.r_[np.zeros(6, object), rhs[first:stop]]
-        for node, site, child in schedule.sources[begin:end]:
-            basis = np.eye(6, width, dtype=object)
-            basis[:, 6 : 6 + columns[node].shape[1]] = columns[node]
-            if site >= 0:
-                r, m, tensor = sites[site]
-                angular = basis[:3]
-                linear = basis[3:] + np.column_stack(
-                    [cross(col, r) for col in angular.T]
-                )
-                matrix += angular.T @ tensor @ angular + (linear.T @ linear) * m
-            else:
-                inertia, force = reduced[child]
-                matrix += basis.T @ inertia @ basis
-                load += basis.T @ force
-        solved = _solve(matrix[6:, 6:], np.column_stack((matrix[6:, :6], load[6:])))
-        recovery[i] = solved
-        reduced[i] = (
-            matrix[:6, :6] - matrix[:6, 6:] @ solved[:, :6],
-            load[:6] - matrix[:6, 6:] @ solved[:, 6],
-        )
-    result = np.empty_like(rhs)
-    bases = []
-    for i, (first, stop, parent, attach, _, _) in enumerate(schedule.blocks):
-        base = np.zeros(6, object)
-        if parent >= 0:
-            start = schedule.blocks[parent, 0]
-            base = (
-                bases[parent]
-                + columns[attach] @ result[start : start + columns[attach].shape[1]]
-            )
-        bases.append(base)
-        result[first:stop] = recovery[i][:, 6] - recovery[i][:, :6] @ base
-    return result
+    return record_elimination(path, columns, sites, armature, effort - loads)

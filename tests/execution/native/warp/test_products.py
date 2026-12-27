@@ -3,6 +3,7 @@
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 import warp as wp
 
 from soromox import model as sm
@@ -11,30 +12,42 @@ from tests.cases.mechanisms import compliant_arm, filtered_flexor
 from tests.execution.derivative_cases import check_products
 
 
-def test_products(device: str) -> None:
+@pytest.mark.parametrize("solver", ["recursive", "dense"])
+def test_products(solver: str, device: str) -> None:
     """Check articulated dynamics and filtered actuator products on Warp.
 
     Args:
+        solver: Forward dynamics method.
         device: CPU or CUDA device.
     """
     check_products(
         lambda m: m.prepare(
-            backend="warp", device=device, num_worlds=2, dtype="float64"
+            forward_dynamics_solver=solver,
+            backend="warp",
+            device=device,
+            num_worlds=2,
+            dtype="float64",
         ),
         lambda x: wp.array(x, dtype=wp.float64, device=device),
         lambda x: x.numpy(),
     )
 
 
-def test_independent_recordings(device: str) -> None:
+@pytest.mark.parametrize("solver", ["recursive", "dense"])
+def test_independent_recordings(device: str, solver: str) -> None:
     """Reuse static instructions while keeping live partials independent.
 
     Args:
         device: CPU or CUDA device.
+        solver: Method used for the primal acceleration.
     """
     model = compliant_arm().build()
     runtime = model.prepare(
-        backend="warp", device=device, dtype="float64", num_worlds=2
+        forward_dynamics_solver=solver,
+        backend="warp",
+        device=device,
+        dtype="float64",
+        num_worlds=2,
     )
     params = runtime.parameters()
     state = runtime.state(params)
@@ -134,16 +147,24 @@ def test_autodiff_directions(device: str) -> None:
             assert record.call_args.kwargs["modes"] == (mode,)
 
 
-def test_variable_strain_autodiff(device: str) -> None:
+@pytest.mark.parametrize("solver", ["recursive", "dense"])
+def test_variable_strain_autodiff(device: str, solver: str) -> None:
     """Compare Warp Jets to finite differences and the tape to the transpose.
 
     Args:
         device: CPU or CUDA device.
+        solver: Method used for the primal acceleration.
     """
     model = filtered_flexor().build(
         spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
     )
-    run = model.prepare(backend="warp", device=device, num_worlds=2, dtype="float64")
+    run = model.prepare(
+        forward_dynamics_solver=solver,
+        backend="warp",
+        device=device,
+        num_worlds=2,
+        dtype="float64",
+    )
     params = run.parameters()
     q = np.array([[0.7, 0.8], [9.0, -0.7]])
     direction = np.array([[0.2, -0.15], [0.1, 0.35]])

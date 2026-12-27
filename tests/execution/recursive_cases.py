@@ -150,3 +150,75 @@ def check_rod(
     np.testing.assert_allclose(
         np.einsum("wij,wj->wi", matrix, a), rhs, rtol=1e-7, atol=1e-8
     )
+
+
+def check_implicit(
+    model: sm.Model, backend: str, device: str, host: Callable[[Any], np.ndarray]
+) -> None:
+    """Compare the mixed solve with independent inverse dynamics differences.
+
+    Args:
+        model: Serial model with a rod at its root.
+        backend: Backend name.
+        device: Execution device.
+        host: Copy a native array to the host.
+
+    Returns:
+        None. Verify the implicit residual, transpose and shared load reduction.
+    """
+    run = model.prepare(
+        backend=backend,
+        device=device,
+        num_worlds=2,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    array = run.import_arrays
+    rng = np.random.default_rng(42)
+    shape = (2, model.num_generalized_velocities)
+    link = model.spec.root
+    length = model.parameters[link].length
+    params = run.parameters()
+    lengths = np.array([0.15, 0.23])
+    p = params.at[link].set(length=array(lengths))
+    q = host(
+        run.retract_configuration(run.state(p).q, array(rng.normal(0, 0.1, shape)))
+    )
+    v = rng.normal(0, 0.2, shape)
+    x = run.state(p, q=array(q), v=array(v))
+    dq = rng.normal(0, 0.05, q.shape)
+    dv = rng.normal(0, 0.1, shape)
+    dl = np.array([0.02, -0.03])
+    df = rng.normal(0, 0.001, (1, shape[1]))
+    force = array(rng.normal(0, 0.002, df.shape))
+    op = run.query("forward_dynamics", wrt=("state", length, "external_force"))
+    a, record = op.linearize(p, x, external_force=force)
+    seed = rng.normal(size=shape)
+    with record:
+        da = host(
+            record.jvp(
+                state=x.tangent(q=array(dq), v=array(dv)),
+                params=p.tangent({length: array(dl)}),
+                external_force=array(df),
+            )
+        )
+        grad = record.vjp(array(seed))
+        pairing = (
+            np.sum(host(grad.state.q) * dq)
+            + np.sum(host(grad.state.v) * dv)
+            + np.sum(host(grad.params[link].length) * dl)
+            + np.sum(host(grad.external_force) * df)
+        )
+        np.testing.assert_allclose(np.sum(da * seed), pairing, rtol=1e-8, atol=1e-8)
+    # Evaluate the assembled equations at fixed acceleration, including the
+    # moving material point and its contribution to the gravity force.
+    h = 1e-5
+    loads = []
+    for t in (h, -h):
+        fields = p.at[link].set(length=array(lengths + t * dl))
+        trial = run.state(fields, q=array(q + t * dq), v=array(v + t * dv))
+        loads.append(host(run.inverse_dynamics(fields, trial, a)))
+    action = host(run.inertia_matrix(p, x)) @ da[..., None]
+    np.testing.assert_allclose(
+        action[..., 0], df - (loads[0] - loads[1]) / (2 * h), rtol=3e-5, atol=2e-7
+    )

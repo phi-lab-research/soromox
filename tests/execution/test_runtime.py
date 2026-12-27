@@ -181,7 +181,13 @@ def test_operation_ids() -> None:
         2: SYSTEM_MATRICES,
         3: ("coriolis_force", "gravity_force", "passive_force", *FORCE_COMPONENTS),
         4: ENERGIES,
-        5: ("dynamics_terms", "inverse_dynamics", "forward_dynamics", "inertia_product", "recursive_inverse_dynamics"),
+        5: (
+            "dynamics_terms",
+            "inverse_dynamics",
+            "forward_dynamics",
+            "inertia_product",
+            "recursive_inverse_dynamics",
+        ),
         6: ("actuation",),
         7: ("fixed_step", "diffrax"),
     }

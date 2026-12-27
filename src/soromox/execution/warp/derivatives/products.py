@@ -460,6 +460,8 @@ def linearize(
             value = binding.operation(**values)
         finally:
             observe_solve.reset(token)
+        if run.models[0].num_generalized_velocities and not stages:
+            raise RuntimeError("Missing forward dynamics factors for mixed products")
     else:
         value = binding.operation(**values)
     leaves = []

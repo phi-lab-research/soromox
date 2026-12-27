@@ -1,12 +1,20 @@
 """Native recursive dynamics."""
 
 from collections.abc import Callable
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
-from tests.cases.mechanisms import serial_model
-from tests.execution.recursive_cases import check_recursion, check_rod, moving_rod
+from soromox import model as sm
+from soromox.execution.warp.derivatives import forward_dynamics, mechanics
+from tests.cases.mechanisms import filtered_flexor, serial_model
+from tests.execution.recursive_cases import (
+    check_implicit,
+    check_recursion,
+    check_rod,
+    moving_rod,
+)
 
 
 def test_recursion(device: str) -> None:
@@ -62,3 +70,74 @@ def test_saved_rod_factors(device: str) -> None:
             np.testing.assert_allclose(
                 record.vjp(seed).external_force.numpy(), expected, rtol=1.0e-8
             )
+
+
+@pytest.mark.parametrize("case", [serial_model, moving_rod])
+def test_implicit(device: str, case: Callable) -> None:
+    """Validate derivatives of the recursive solution without dense recording.
+
+    Args:
+        device: Warp execution device.
+        case: Serial or floating rod factory.
+    """
+    with (
+        patch.object(mechanics, "_terms", side_effect=AssertionError),
+        patch.object(forward_dynamics, "record_solve", side_effect=AssertionError),
+    ):
+        check_implicit(case(), "warp", device, lambda x: x.numpy())
+
+
+def test_recording_size() -> None:
+    """Bound the scalar work per cell as the chain grows."""
+    sizes = []
+    for cells in (2, 4, 8):
+        model = (
+            filtered_flexor()
+            .with_actuators()
+            .build(
+                spatial_discretization=sm.GVS.legendre(
+                    order=1, cells=cells, strain_components=("kappa_z",)
+                )
+            )
+        )
+        run = model.prepare(
+            backend="warp",
+            device="cpu",
+            dtype="float64",
+            num_worlds=1,
+            forward_dynamics_solver="recursive",
+        )
+        p = run.parameters()
+        op = run.query("forward_dynamics", wrt=("state",))
+        with op.linearize(p, run.state(p))[1]:
+            assert len(op._cache.program.boundaries) == 1
+            sizes.append(op._cache.program.rows.shape[0])
+    assert sizes[2] - sizes[1] <= 2.1 * (sizes[1] - sizes[0])
+
+
+@pytest.mark.parametrize("name", ["inertia_product", "recursive_inverse_dynamics"])
+def test_effort_actions(name: str, device: str) -> None:
+    """Check both acceleration products without recording a dense matrix.
+
+    Args:
+        name: Required or inertial effort query.
+        device: Execution device.
+    """
+    model = serial_model()
+    run = model.prepare(backend="warp", num_worlds=2, dtype="float64", device=device)
+    p = run.parameters()
+    x = run.state(p)
+    rng = np.random.default_rng(9)
+    seed = run.import_arrays(rng.normal(size=(2, model.num_generalized_velocities)))
+    expected = run.inertia_product(p, x, seed).numpy()
+    op = run.query(name, wrt=("acceleration",))
+    with (
+        patch.object(mechanics, "_terms", side_effect=AssertionError),
+        op.linearize(p, x, seed)[1] as record,
+    ):
+        np.testing.assert_allclose(
+            record.jvp(acceleration=seed).numpy(), expected, atol=1e-10
+        )
+        np.testing.assert_allclose(
+            record.vjp(seed).acceleration.numpy(), expected, atol=1e-10
+        )

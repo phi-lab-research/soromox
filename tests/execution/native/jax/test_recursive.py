@@ -10,7 +10,12 @@ import pytest
 from soromox import model as sm
 from soromox.execution.status import StatusCode
 from tests.cases.mechanisms import filtered_flexor, serial_model
-from tests.execution.recursive_cases import check_recursion, check_rod, moving_rod
+from tests.execution.recursive_cases import (
+    check_implicit,
+    check_recursion,
+    check_rod,
+    moving_rod,
+)
 
 
 def test_recursion() -> None:
@@ -48,3 +53,18 @@ def test_singular_zero_load() -> None:
     )
     np.testing.assert_array_equal(status.code, [0, StatusCode.SINGULAR])
     assert np.isnan(a[1]).all()
+
+
+def test_implicit() -> None:
+    """Check the residual and its transpose on a variable strain rod."""
+    with jax.enable_x64(True):
+        model = (
+            filtered_flexor()
+            .with_actuators()
+            .build(
+                spatial_discretization=sm.GVS.legendre(
+                    order=1, cells=2, strain_components=("kappa_z",)
+                )
+            )
+        )
+        check_implicit(model, "jax", "cpu", np.asarray)

@@ -82,12 +82,20 @@ def check_products(
     u = run.control(flexor=array([[1.0]]))
     solver = run.integrator(smx.RK4(), dt=0.0001)
     for mode in ("mixed", "autodiff"):
-        step = solver.query("step", derivative_mode=mode, wrt=("state", density))
+        step = solver.query(
+            "step", derivative_mode=mode, wrt=("state", density, "control")
+        )
         assert step.explain()["derivative_mode"] == mode
         y, linear = step.linearize(p, x, u)
         with linear:
             dy = linear.jvp(state=x.tangent(q=array([[1.0], [1.0]])))
             grad = linear.vjp(y.tangent(v=array([[1.0], [1.0]])))
+            du = u.tangent(flexor=array([[1.0]]))
+            response = host(linear.jvp(control=du).v)
+            assert np.any(response)
+            np.testing.assert_allclose(
+                host(grad.control.flexor), response.sum(), rtol=1e-8
+            )
             np.testing.assert_allclose(host(dy.v), -0.02851443, rtol=2e-6)
             np.testing.assert_allclose(host(grad.state.q), host(dy.v), rtol=1e-9)
             np.testing.assert_allclose(
@@ -100,6 +108,15 @@ def check_products(
     x = run.state(p)
     u = run.control(motor=array([[1.0], [2.0]]))
     seed = array([[1.0], [1.0]])
+    rates = run.query("state_derivative", wrt=("state", "control"))
+    with rates.linearize(p, x, u)[1] as record:
+        change = record.jvp(
+            state=x.tangent(actuator_state=seed), control=u.tangent(motor=seed)
+        )
+        np.testing.assert_allclose(host(change.v_dot), 1.0)
+        np.testing.assert_allclose(host(change.actuator_state_dot), 0.0)
+        adjoint = record.vjp(change)
+        np.testing.assert_allclose(host(adjoint.state.actuator_state), 1.0)
     # Only the partitioned step feeds the new velocity into q for Euler.
     explicit = smx.ExplicitRungeKutta(stages=(), weights=(1.0,))
     for method, dq, dv in (

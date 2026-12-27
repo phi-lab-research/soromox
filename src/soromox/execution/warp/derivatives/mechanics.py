@@ -15,12 +15,10 @@ from ...mechanics.strain import strain_map
 from ...queries import UnsupportedQueryError
 from ..math.expressions import ExpressionGraph, cross, positive, sqrt
 from ..math.expressions.graph import Scalar
-from ..math.expressions.spatial import (
-    configuration_rate,
-)
+from ..math.expressions.spatial import configuration_rate
 from . import integration
-from .forward_dynamics import SavedSolve
-from .inverse_dynamics import _frames, _jacobian, _site, _solve, inverse_action
+from .forward_dynamics import SavedSolve, record_solve
+from .inverse_dynamics import _frames, _jacobian, _site, inverse_action
 
 
 def _terms(
@@ -272,7 +270,7 @@ def record(
                 )
             else:
                 mass, c, g, p, *_ = _terms(graph, plan, packed, q, v)
-                a = _solve(mass, force - c - g - p)
+                a = record_solve(mass, force - c - g - p)
             return (
                 (a,)
                 if name == "forward_dynamics"
