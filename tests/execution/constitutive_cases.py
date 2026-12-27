@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 
 from soromox import model as sm
+from soromox.execution.status import OPERATION_IDS, StatusCode
 from tests.cases.mechanisms import compliant_arm
 
 
@@ -53,6 +54,10 @@ def check_observables(
     m = 1000 * da @ (0.2 * f) ** 2
     strain = run.strain(params, state, tube.frame(fraction=[[0.1, 0.9]]))
     np.testing.assert_allclose(host(strain)[0, :, 3], 1.2)
+    invalid = run.state(params, q=run._ops.array(run, [[np.nan]]))
+    _, diagnostics = run.strain(params, invalid, tube.tip, errors="return")
+    assert host(diagnostics.code)[0] == StatusCode.INVALID_INPUT
+    assert host(diagnostics.operation)[0] == OPERATION_IDS["strain"]
     np.testing.assert_allclose(host(run.stiffness_matrix(params, state)), k)
     np.testing.assert_allclose(
         host(run.total_energy(params, state)),

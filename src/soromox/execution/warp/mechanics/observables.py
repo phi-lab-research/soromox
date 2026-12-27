@@ -12,6 +12,7 @@ from ....model import Frame
 from ...arrays import Parameters, State
 from ...mechanics import layout, observables
 from ...runtime import ModelRuntime
+from ...status import OPERATION_IDS
 from ..math.spatial import angular_part, linear_part
 from ..status import WarpStatus
 from .assembly import Dynamics, accumulate_point_inertia, joint_terms, section_terms
@@ -23,16 +24,16 @@ from .workspace import allocate_workspace
 # of the full motion traversal for these value kernels.
 wp.set_module_options({"enable_backward": False})
 
-_STIFFNESS = wp.constant(observables.OPERATIONS.index("stiffness_matrix"))
-_DAMPING = wp.constant(observables.OPERATIONS.index("damping_matrix"))
-_CORIOLIS = wp.constant(observables.OPERATIONS.index("coriolis_matrix"))
-_ELASTIC_FORCE = wp.constant(observables.OPERATIONS.index("elastic_force"))
-_DAMPING_FORCE = wp.constant(observables.OPERATIONS.index("damping_force"))
-_KINETIC = wp.constant(observables.OPERATIONS.index("kinetic_energy"))
-_GRAVITY = wp.constant(observables.OPERATIONS.index("gravitational_energy"))
-_ELASTIC = wp.constant(observables.OPERATIONS.index("elastic_energy"))
-_POTENTIAL = wp.constant(observables.OPERATIONS.index("potential_energy"))
-_TOTAL = wp.constant(observables.OPERATIONS.index("total_energy"))
+_STIFFNESS = wp.constant(OPERATION_IDS["stiffness_matrix"])
+_DAMPING = wp.constant(OPERATION_IDS["damping_matrix"])
+_CORIOLIS = wp.constant(OPERATION_IDS["coriolis_matrix"])
+_ELASTIC_FORCE = wp.constant(OPERATION_IDS["elastic_force"])
+_DAMPING_FORCE = wp.constant(OPERATION_IDS["damping_force"])
+_KINETIC = wp.constant(OPERATION_IDS["kinetic_energy"])
+_GRAVITY = wp.constant(OPERATION_IDS["gravitational_energy"])
+_ELASTIC = wp.constant(OPERATION_IDS["elastic_energy"])
+_POTENTIAL = wp.constant(OPERATION_IDS["potential_energy"])
+_TOTAL = wp.constant(OPERATION_IDS["total_energy"])
 
 
 @wp.kernel
@@ -371,13 +372,13 @@ def bind_observable() -> Callable:
                     group.path,
                     group.dynamics,
                     model.num_generalized_coordinates != width,
-                    observables.OPERATIONS.index(name),
+                    OPERATION_IDS[name],
                 ],
                 outputs=[result, codes],
                 device=device,
             )
             result = result.reshape((num_worlds, *shape))
-        status.record(codes, 10 + observables.OPERATIONS.index(name))
+        status.record(codes, OPERATION_IDS[name])
         return result, status
 
     return evaluate

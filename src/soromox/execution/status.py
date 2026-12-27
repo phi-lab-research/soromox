@@ -21,6 +21,17 @@ OPERATION_IDS = {
     "actuation": 10,
     "fixed_step": 11,
     "diffrax": 12,
+    "stiffness_matrix": 13,
+    "damping_matrix": 14,
+    "coriolis_matrix": 15,
+    "elastic_force": 16,
+    "damping_force": 17,
+    "kinetic_energy": 18,
+    "gravitational_energy": 19,
+    "elastic_energy": 20,
+    "potential_energy": 21,
+    "total_energy": 22,
+    "strain": 23,
 }
 
 
