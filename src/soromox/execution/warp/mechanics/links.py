@@ -17,7 +17,7 @@ def eval_link_motion(
     offset: int,
     coordinate: wp.float64,
 ) -> tuple[Samples, bool]:
-    """Clip the interval and evaluate two spatial strains.
+    """Clip a backbone interval and evaluate its strain samples.
 
     Args:
         steps: Increment descriptors.
@@ -29,7 +29,9 @@ def eval_link_motion(
         coordinate: Endpoint in meters or fractions.
 
     Returns:
-        Interval samples and the material domain check.
+        Interval length in meters, sample locations and strains in a Samples
+        record, then the domain validity flag. Constant strain uses only
+        the left strain. Variable strain uses both Gauss points.
     """
     field = int(steps[node, s.FIELD])
     length = packed_params[local_world_id, field]
@@ -44,6 +46,12 @@ def eval_link_motion(
     samples.second = lo + span * wp.float64(0.7886751345948129)
     for i in range(6):
         samples.left[i] = packed_params[local_world_id, field + 1 + i]
+    if int(steps[node, s.DEGREE]) == 0:
+        for k in range(int(steps[node, s.START]), int(steps[node, s.STOP])):
+            samples.left[components[k]] += packed_params[local_world_id, offset + k]
+        return samples, length > wp.float64(0.0) and end >= wp.float64(
+            0.0
+        ) and end <= wp.float64(1.0)
     samples.right = samples.left
     for k in range(int(steps[node, s.START]), int(steps[node, s.STOP])):
         q = packed_params[local_world_id, offset + k]

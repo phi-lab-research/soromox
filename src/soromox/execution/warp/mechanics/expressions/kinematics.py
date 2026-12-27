@@ -76,15 +76,21 @@ def eval_relative_motion(
             span = positive(end - lo) - positive(end - hi)
             h = length * span
             cell = reduced[int(row[s.START]) : int(row[s.STOP])]
-            a, b = [
-                packed[field + 1 : field + 7]
-                + eval_strain_basis(path, row, lo + span * f) @ cell
-                for f in (0.21132486540518713, 0.7886751345948129)
-            ]
-            bracket = np.r_[
-                cross(a[:3], b[:3]), cross(a[:3], b[3:]) + cross(a[3:], b[:3])
-            ]
-            increments[i] = (a + b) * (0.5 * h) + bracket * ((3**0.5 / 12) * h * h)
+            if row[s.DEGREE] == 0:
+                increments[i] = (
+                    packed[field + 1 : field + 7]
+                    + eval_strain_basis(path, row, lo) @ cell
+                ) * h
+            else:
+                a, b = [
+                    packed[field + 1 : field + 7]
+                    + eval_strain_basis(path, row, lo + span * f) @ cell
+                    for f in (0.21132486540518713, 0.7886751345948129)
+                ]
+                bracket = np.r_[
+                    cross(a[:3], b[:3]), cross(a[:3], b[3:]) + cross(a[3:], b[:3])
+                ]
+                increments[i] = (a + b) * (0.5 * h) + bracket * ((3**0.5 / 12) * h * h)
             motion = exp_se3(increments[i])
         else:
             xi = np.zeros(6, object)

@@ -21,7 +21,7 @@ from ...runtime import ModelRuntime
 from ...status import OPERATION_IDS, Status, StatusCode
 from ..operands import map_worlds
 from ..status import make_status
-from .assembly import assemble
+from .assembly import assemble, mass_path
 from .dense import eval_forward_dynamics
 from .dynamics_terms import eval_dynamics_term
 from .kinematics import sample_frames
@@ -122,7 +122,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         name == "forward_dynamics" and runtime.forward_dynamics_solver == "recursive"
     ):
         assert plan is not None
-        schedule = elimination_schedule(plan.path)
+        schedule = elimination_schedule(mass_path(plan))
 
     def evaluate(
         params: Parameters,

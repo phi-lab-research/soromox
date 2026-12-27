@@ -161,6 +161,7 @@ def eval_increment(
     kind = int(steps[node, s.KIND])
     start = int(steps[node, s.START])
     stop = int(steps[node, s.STOP])
+    constant = int(steps[node, s.DEGREE]) == 0
     xi = Vec6d()
     screw = Vec6d()
     samples = magnus.Samples()
@@ -232,7 +233,10 @@ def eval_increment(
             )
             if not ok:
                 valid = False
-            xi = magnus.increment(samples)
+            if constant:
+                xi = samples.left * samples.length
+            else:
+                xi = magnus.increment(samples)
         else:
             screw = eval_joint_motion(
                 packed_params, local_world_id, int(steps[node, s.FIELD]), kind
@@ -265,27 +269,41 @@ def eval_increment(
             if j >= start and j < stop:
                 local = screw
                 if kind == s.BACKBONE:
-                    left = basis_column(steps, path.components, node, j, samples.first)
-                    right = basis_column(
-                        steps, path.components, node, j, samples.second
-                    )
+                    left = Vec6d()
+                    right = Vec6d()
+                    if constant:
+                        left[path.components[j]] = wp.float64(1.0)
+                    else:
+                        left = basis_column(
+                            steps, path.components, node, j, samples.first
+                        )
+                        right = basis_column(
+                            steps, path.components, node, j, samples.second
+                        )
                     if compute_bias:
                         speed = packed_params[local_world_id, offset + num_dofs + j]
                         left_rate += left * speed
-                        right_rate += right * speed
-                    local = se3.left_jacobian_action(
-                        xi, magnus.direction(samples, left, right), coeff
-                    )
+                        if not constant:
+                            right_rate += right * speed
+                    delta = left * samples.length
+                    if not constant:
+                        delta = magnus.direction(samples, left, right)
+                    local = se3.left_jacobian_action(xi, delta, coeff)
                 col = col + transport(base, local)
             path.columns[local_world_id, node, j - shift_col] = col
         if compute_bias:
             local_velocity = Vec6d()
             local_bias = Vec6d()
             if kind == s.BACKBONE:
-                xi_dot = magnus.direction(samples, left_rate, right_rate)
-                xi_ddot = se3._ad_action(left_rate, right_rate) * (
-                    samples.length * samples.length * wp.float64(0.28867513459481287)
-                )
+                xi_dot = left_rate * samples.length
+                xi_ddot = Vec6d()
+                if not constant:
+                    xi_dot = magnus.direction(samples, left_rate, right_rate)
+                    xi_ddot = se3._ad_action(left_rate, right_rate) * (
+                        samples.length
+                        * samples.length
+                        * wp.float64(0.28867513459481287)
+                    )
                 derivative = spatial_left_jacobian_derivatives(
                     wp.dot(angular_part(xi), angular_part(xi))
                 ) * (wp.float64(2.0) * wp.dot(angular_part(xi), angular_part(xi_dot)))

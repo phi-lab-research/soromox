@@ -14,11 +14,10 @@ from tests.cases.mechanisms import (
     Arm,
     compliant_arm,
     filtered_flexor,
-    floating_rod_with_payload,
-    serial_model,
+    uniform_rod,
 )
 from tests.cases.references import arm_at_rest
-from tests.execution.mechanical_cases import check_rod_dynamics
+from tests.execution.mechanical_cases import ROD_DYNAMICS_CASES, check_rod_dynamics
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
@@ -148,12 +147,12 @@ def test_serial_material_gradient() -> None:
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
-@pytest.mark.parametrize("case", [serial_model, floating_rod_with_payload])
+@pytest.mark.parametrize("case", ROD_DYNAMICS_CASES)
 def test_compiled_rod(case: Callable, solver: str) -> None:
     """Check a compiled solve against the assembled equation.
 
     Args:
-        case: Mixed or floating model factory.
+        case: Serial rod model factory.
         solver: Forward dynamics algorithm.
     """
     with jax.enable_x64(True):
@@ -190,3 +189,33 @@ def test_singular_zero_load(solver: str) -> None:
     )
     np.testing.assert_array_equal(status.code, [0, StatusCode.SINGULAR])
     assert np.isnan(a[1]).all()
+
+
+def test_rigid_inertia_scatter_count() -> None:
+    """Check that welded rigid links share a batch of scatter operations."""
+    counts = []
+    for count in (1, 4):
+        root = uniform_rod("root", 0.1)
+        spec = sm.ModelSpec(root)
+        parent = root
+        for i in range(count):
+            child = uniform_rod(f"rod_{i}", 0.1)
+            spec = spec.attach(child, parent=parent.tip)
+            parent = child
+        flexible = sm.GVS.legendre(order=0, strain_components=("kappa_z",))
+        model = spec.build(
+            spatial_discretization={
+                link: flexible if link is root else sm.GVS.rigid()
+                for link in spec.links
+            }
+        )
+        run = model.prepare(backend="jax", device="cpu", num_worlds=2)
+        params = run.parameters()
+        state = run.state(params)
+        graph = jax.make_jaxpr(
+            lambda p, x, run=run: run.inertia_matrix(p, x, errors="return")
+        )(params, state)
+        counts.append(
+            sum(e.primitive.name.startswith("scatter") for e in graph.jaxpr.eqns)
+        )
+    assert counts[0] == counts[1]

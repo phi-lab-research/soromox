@@ -32,11 +32,12 @@ class Query(ABC):
     name: str
     evaluate: Callable
 
-    def explain(self) -> dict:
+    def explain(self) -> dict[str, Any]:
         """Describe the binding without launching numerical work.
 
         Returns:
-            Backend, operation, dtype, device and world groups.
+            Operation, backend, precision, device, world groups and a
+            mapping from link names to motion models for each group.
         """
         runtime = self.runtime
         return {
@@ -45,6 +46,19 @@ class Query(ABC):
             "device": str(runtime.device),
             "dtype": runtime.dtype,
             "worlds": tuple(runtime.groups.values()),
+            "links": tuple(
+                {
+                    item.link.name: "rigid body"
+                    if item.spatial_discretization is None
+                    else "rigid reference shape"
+                    if item.spatial_discretization.basis is None
+                    else "constant strain"
+                    if item.spatial_discretization.basis.order == 0
+                    else "variable strain"
+                    for item in model.link_layouts
+                }
+                for model in runtime.groups
+            ),
         }
 
     @abstractmethod

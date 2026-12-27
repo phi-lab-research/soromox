@@ -386,7 +386,21 @@ def allocate_workspace(
                 sites.impedance, dtype=wp.float64, device=device
             )
             dynamics.recursive = recursive
-            if recursive:
+            rigid_group_sizes = np.zeros(len(plan.targets), dtype=np.int32)
+            for first, stop in sites.rigid_groups:
+                rigid_group_sizes[first] = stop - first
+                rigid_group_sizes[first + 1 : stop] = -1
+            dynamics.rigid_group_sizes = wp.array(
+                rigid_group_sizes, dtype=int, device=device
+            )
+            if sites.rigid_groups:
+                dynamics.cached_physical_params = wp.empty(
+                    (num_worlds, plan.width), dtype=wp.float64, device=device
+                )
+                dynamics.has_cached_params = wp.zeros(
+                    num_worlds, dtype=int, device=device
+                )
+            if recursive or sites.rigid_groups:
                 dynamics.masses = wp.empty(
                     (num_worlds, len(plan.targets)), dtype=Mass, device=device
                 )
@@ -434,6 +448,8 @@ def allocate_workspace(
             and name == "forward_dynamics"
             and not recursive
             and not fused
+            and isinstance(sites, offsets.Dynamics)
+            and not sites.rigid_groups
             and _use_stages(num_dofs, plan)
         ):
             stages = _allocate_stages(num_worlds, num_dofs, plan, device)

@@ -15,10 +15,13 @@ from tests.cases.mechanisms import (
     Arm,
     compliant_arm,
     filtered_flexor,
+    floating_rod_with_payload,
+    rod_with_rigid_spacer,
     rotary_stage,
     serial_model,
+    uniform_rod,
 )
-from tests.cases.references import arm_at_rest
+from tests.cases.references import arm_at_rest, pinned_rod_inertia
 
 Prepare = Callable[[sm.Model], ModelRuntime]
 ArrayFactory = Callable[[Any], Any]
@@ -623,3 +626,92 @@ def check_rod_dynamics(
         host(invalid_status.code), [0, StatusCode.INVALID_INPUT]
     )
     assert host(invalid_status.operation)[1] == OPERATION_IDS["forward_dynamics"]
+
+
+def check_constant_strain(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Compare a circular arc across a welded seam and two strain cells.
+
+    Args:
+        prepare: Create two worlds in double precision.
+        array: Create an array on the selected device.
+        host: Read results on the host.
+    """
+    results = []
+    a, b = uniform_rod("a", 0.1), uniform_rod("b", 0.1)
+    link = uniform_rod("tube", 0.2)
+    for spec, tip, cells in [
+        (sm.ModelSpec(a).attach(b, parent=a.tip), b.tip, 1),
+        (sm.ModelSpec(link), link.tip, 2),
+    ]:
+        choice = sm.GVS.legendre(order=0, strain_components=("kappa_z",), cells=cells)
+        run = prepare(spec.build(spatial_discretization=choice))
+        params = run.parameters()
+        state = run.state(params, q=array([[2.0, 2.0]]))
+        pose = host(run.forward_kinematics(params, state, tip))
+        np.testing.assert_allclose(
+            pose[0, :2, 3], [np.sin(0.4) / 2, (1 - np.cos(0.4)) / 2], atol=1.0e-12
+        )
+        results.append(host(run.inertia_matrix(params, state)))
+    np.testing.assert_allclose(*results, atol=1.0e-12)
+
+
+def check_rigid_inertia(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Check material points and the inertia of one or two welded cylinders.
+
+    Args:
+        prepare: Create two worlds in double precision.
+        array: Create an array on the selected device.
+        host: Read results on the host.
+    """
+    link = uniform_rod("tube", 0.2)
+    model = sm.ModelSpec(
+        link, root_joint=sm.JointSpec.revolute("pin", axis=(0, 0, 1))
+    ).build(spatial_discretization=sm.GVS.rigid())
+    run = prepare(model)
+    params = run.parameters()
+    state = run.state(params)
+    for length in (0.2, 0.3):
+        params = params.at[link].set(length=array([length]))
+        np.testing.assert_allclose(
+            host(run.inertia_matrix(params, state)),
+            pinned_rod_inertia(length),
+            rtol=1.0e-10,
+        )
+        samples = host(
+            run.forward_kinematics(
+                params, state, link.frame(fraction=[[0.0, 0.5, 1.0]])
+            )
+        )
+        np.testing.assert_allclose(samples[0, :, 0, 3], [0.0, length / 2, length])
+
+    # Two welded rigid rods have the same inertia as one longer cylinder.
+    a, b = uniform_rod("a", 0.1), uniform_rod("b", 0.1)
+    spec = sm.ModelSpec(a, root_joint=sm.JointSpec.revolute("pin", axis=(0, 0, 1)))
+    model = spec.attach(b, parent=a.tip).build(spatial_discretization=sm.GVS.rigid())
+    run = prepare(model)
+    params = run.parameters()
+    state = run.state(params, v=array([[2.0]]))
+    for lengths in ([0.1, 0.2], [0.3, 0.1]):
+        params = params.at[b].set(length=array(lengths))
+        length = np.asarray(lengths) + 0.1
+        inertia = pinned_rod_inertia(length)
+        np.testing.assert_allclose(
+            host(run.inertia_matrix(params, state))[:, 0, 0], inertia
+        )
+        np.testing.assert_allclose(host(run.kinetic_energy(params, state)), 2 * inertia)
+
+
+MECHANICAL_CASES = (
+    check_arm,
+    check_axial_modes,
+    check_rod,
+    check_rotary_stage,
+    check_singular,
+    check_serial_frames,
+    check_variable_strain,
+    check_rigid_backbone,
+    check_spatial_refinement,
+    check_constant_strain,
+    check_rigid_inertia,
+)
+ROD_DYNAMICS_CASES = (serial_model, floating_rod_with_payload, rod_with_rigid_spacer)

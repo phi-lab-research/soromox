@@ -12,11 +12,10 @@ from soromox.execution.warp import api
 from tests.cases.mechanisms import (
     compliant_arm,
     filtered_flexor,
-    floating_rod_with_payload,
     rotary_stage,
     serial_model,
 )
-from tests.execution.mechanical_cases import check_rod_dynamics
+from tests.execution.mechanical_cases import ROD_DYNAMICS_CASES, check_rod_dynamics
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
@@ -104,13 +103,13 @@ def test_variable_width_scratch(device: str) -> None:
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
-@pytest.mark.parametrize("case", [serial_model, floating_rod_with_payload])
+@pytest.mark.parametrize("case", ROD_DYNAMICS_CASES)
 def test_rod(device: str, case: Callable, solver: str) -> None:
     """Check forward and inverse dynamics on both Warp devices.
 
     Args:
         device: Warp device alias.
-        case: Mixed or floating model factory.
+        case: Serial rod model factory.
         solver: Forward dynamics algorithm.
     """
     run = case().prepare(
