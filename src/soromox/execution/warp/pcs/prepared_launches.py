@@ -59,6 +59,16 @@ class PCSPointGrid:
     """Bind one model's immutable quadrature data for all prepared operations."""
 
     def __init__(self, model, device):
+        """Bind the model constants used by the PCS point kernels.
+
+        Args:
+            model: Planar or spatial PCS rod with a fixed or floating base.
+            device: Warp device that owns the point arrays.
+
+        Returns:
+            None. Stores strain data, local distances, weighted inertias and gravity
+            on the grid.
+        """
         self.device = device
         self.floating = model.floating_base
         self.num_velocities = model.num_velocities
@@ -76,7 +86,13 @@ class PCSPointGrid:
 
     @cached_property
     def derivative_operands(self) -> PlanarPointOperands | SpatialPointOperands:
-        """Prepare derivative layouts on first use, sharing compatible arrays."""
+        """Prepare the derivative layout on first use.
+
+        Returns:
+            Planar or spatial point operands sharing the forward arrays where
+            possible. Planar derivatives require dense inertias and velocity indices
+            that include the base.
+        """
         indices, scales, reference = self.strain
         if not self.operands.is_planar:
             return SpatialPointOperands(

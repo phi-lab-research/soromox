@@ -98,11 +98,27 @@ class SpatialPointJVPData:
 
 @wp.func
 def _directions(data: SpatialPointJVPData):
+    """Count the directions associated with each state.
+
+    Args:
+        data: Configuration rows and their consecutive direction rows.
+
+    Returns:
+        Number of seed rows per state.
+    """
     return data.dq.shape[0] // data.q.shape[0]
 
 
 @wp.func
 def _aligned(size: int):
+    """Align the second task in a combined launch to a block boundary.
+
+    Args:
+        size: Number of threads needed by the first task.
+
+    Returns:
+        First thread index available to the second task.
+    """
     # Match the block size in prepare_launch so each block has one task.
     return ((size + BLOCK_DIM - 1) // BLOCK_DIM) * BLOCK_DIM
 
@@ -117,7 +133,21 @@ def _twist(
     a: wp.array2d[wp.float64],
     reference: Vec6d,
 ):
-    """Map a state or direction to a twist and its two time derivatives."""
+    """Integrate strain and its time derivatives up to one point.
+
+    Args:
+        data: Segment distances, strain mapping and base layout.
+        node: Flattened point index in segment order.
+        row: Row shared by the three supplied arrays.
+        q: Configurations or their directions.
+        v: Velocities or their directions.
+        a: Accelerations or their directions.
+        reference: Reference strain for a state, or zero for a direction.
+
+    Returns:
+        Integrated twist and its first two time derivatives, each scaled by the
+        distance from the segment entrance.
+    """
     count = data.points.shape[1]
     segment = node // count
     distance = data.points[segment, node % count]
@@ -137,6 +167,15 @@ def _twist(
 
 @wp.kernel
 def _point_terms(data: SpatialPointJVPData):
+    """Evaluate local motion once per state and point.
+
+    Args:
+        data: State rows, strain mapping and point distances.
+
+    Returns:
+        None. Stores transforms, integrated twists, rates, second derivatives and
+        local motion for the entrance and force sweeps.
+    """
     state, node = wp.tid()
     reference = _load_spatial_vector(data.reference, node // data.points.shape[1])
     omega, rate, acceleration = _twist(
@@ -154,7 +193,19 @@ def _point_terms(data: SpatialPointJVPData):
 
 @wp.func
 def _motion(data: SpatialPointJVPData, state: int, node: int, v: Vec6d, a: Vec6d):
-    """Transport entrance motion and retain acceleration before transport."""
+    """Transport motion from the segment entrance to a point.
+
+    Args:
+        data: Cached point transforms and local motion for this batch.
+        state: Index of the primal state.
+        node: Flattened point index in segment order.
+        v: Entrance velocity.
+        a: Entrance acceleration.
+
+    Returns:
+        Point velocity, point acceleration and the acceleration before transport
+        needed by the directional sweep.
+    """
     r = data.local_velocity[state, node]
     entry = a + data.local_acceleration[state, node] + _ad_action(v, r)
     rotation = data.rotation[state, node]
@@ -170,7 +221,19 @@ def _motion(data: SpatialPointJVPData, state: int, node: int, v: Vec6d, a: Vec6d
 def _motion_direction(
     data: SpatialPointJVPData, state: int, row: int, node: int, dv: Vec6d, da: Vec6d
 ):
-    """Differentiate transport X using dX = -X ad(pose_direction)."""
+    """Differentiate motion transport using ``dX = -X ad(pose_direction)``.
+
+    Args:
+        data: Cached state, pose variations and local motion variations.
+        state: Index of the primal state.
+        row: Index of the direction row for this state.
+        node: Flattened point index in segment order.
+        dv: Variation of the entrance velocity.
+        da: Variation of the entrance acceleration.
+
+    Returns:
+        Point velocity and acceleration variations in the point frame.
+    """
     v = data.entrance_velocity[state, node // data.points.shape[1]]
     r = data.local_velocity[state, node]
     dr = data.local_dv[row, node]
@@ -192,6 +255,16 @@ def _motion_direction(
 
 @wp.func
 def _entrances(data: SpatialPointJVPData, state: int):
+    """Propagate motion between segment entrances through their tips.
+
+    Args:
+        data: Cached point transforms and local motion for this batch.
+        state: Index of the primal state.
+
+    Returns:
+        None. Writes entrance velocities and accelerations and caches the acceleration
+        before transport at each interior tip.
+    """
     v = Vec6d()
     a = Vec6d()
     if data.floating:
@@ -211,6 +284,15 @@ def _entrances(data: SpatialPointJVPData, state: int):
 
 @wp.kernel
 def _entrances_and_local_directions(data: SpatialPointJVPData):
+    """Sweep state entrances and differentiate local point motion in parallel.
+
+    Args:
+        data: State rows and direction seeds with their shared point terms.
+
+    Returns:
+        None. Stores entrance motion per state and twist, pose and local motion
+        variations per direction and point.
+    """
     job = wp.tid()
     states = data.q.shape[0]
     if job < states:
@@ -238,6 +320,16 @@ def _entrances_and_local_directions(data: SpatialPointJVPData):
 
 @wp.func
 def _entrance_directions(data: SpatialPointJVPData, row: int):
+    """Propagate one direction through the segment tips.
+
+    Args:
+        data: Cached state, pose variations and local motion variations.
+        row: Direction row whose state is determined by the seed count.
+
+    Returns:
+        None. Stores the velocity and acceleration variations at each segment
+        entrance.
+    """
     state = row // _directions(data)
     dv = Vec6d()
     da = Vec6d()
@@ -255,6 +347,15 @@ def _entrance_directions(data: SpatialPointJVPData, row: int):
 
 @wp.func
 def _point_node(data: SpatialPointJVPData, item: int):
+    """Map an inertia row to its point on the quadrature grid.
+
+    Args:
+        data: Point grid and weighted inertias, with optional tip masses.
+        item: Flattened row in the weighted inertia array.
+
+    Returns:
+        Segment index and flattened point index, accounting for tips without inertia.
+    """
     massive = data.masses.shape[0] // data.points.shape[0]
     segment = item // massive
     return segment, segment * data.points.shape[1] + item % massive
@@ -262,6 +363,15 @@ def _point_node(data: SpatialPointJVPData, item: int):
 
 @wp.kernel
 def _forces_and_entrance_directions(data: SpatialPointJVPData):
+    """Evaluate point loads and propagate entrance variations in parallel.
+
+    Args:
+        data: Weighted inertias, entrance motion and local point variations.
+
+    Returns:
+        None. Writes point velocities, transported wrenches and entrance variations.
+        Retains the acceleration cached at interior tips.
+    """
     job = wp.tid()
     rows = data.dq.shape[0]
     if job < rows:
@@ -297,7 +407,16 @@ def _forces_and_entrance_directions(data: SpatialPointJVPData):
 
 @wp.func
 def _wrenches(data: SpatialPointJVPData, state: int):
-    """Accumulate transported point loads and the downstream load at each tip."""
+    """Accumulate point loads from the last segment back to the base.
+
+    Args:
+        data: Point wrenches in entrance frames and tip transforms.
+        state: Index of the primal state.
+
+    Returns:
+        None. Stores the downstream wrench at each tip. For a floating base, also
+        caches the root wrench in body axes and writes the base effort in world axes.
+    """
     count = data.points.shape[1]
     massive = data.masses.shape[0] // data.points.shape[0]
     wrench = Vec6d()
@@ -322,6 +441,15 @@ def _wrenches(data: SpatialPointJVPData, state: int):
 
 @wp.kernel
 def _wrenches_and_force_directions(data: SpatialPointJVPData):
+    """Accumulate state wrenches and differentiate point loads in parallel.
+
+    Args:
+        data: Point motion, inertias, transported loads and entrance variations.
+
+    Returns:
+        None. Writes downstream state wrenches and the variation of each transported
+        point wrench.
+    """
     job = wp.tid()
     states = data.q.shape[0]
     if job < states:
@@ -356,6 +484,15 @@ def _wrenches_and_force_directions(data: SpatialPointJVPData):
 
 @wp.kernel
 def _wrench_directions(data: SpatialPointJVPData):
+    """Sweep wrench variations back to the base for each direction.
+
+    Args:
+        data: Tip transforms, downstream wrenches and point load variations.
+
+    Returns:
+        None. Writes downstream wrench variations and, for a floating base, the
+        variation of the base effort in world axes.
+    """
     row = wp.tid()
     state = row // _directions(data)
     count = data.points.shape[1]
@@ -385,6 +522,15 @@ def _wrench_directions(data: SpatialPointJVPData):
 
 @wp.kernel
 def _project(data: SpatialPointJVPData):
+    """Project point and downstream tip loads onto segment strain.
+
+    Args:
+        data: Point distances, twists, loads and their directional variations.
+
+    Returns:
+        None. Stores each distance-weighted projection once per state and its
+        variation once per direction.
+    """
     row, node = wp.tid()
     directions = _directions(data)
     state = row // directions
@@ -410,6 +556,15 @@ def _project(data: SpatialPointJVPData):
 
 @wp.kernel
 def _coordinates(data: SpatialPointJVPData):
+    """Sum point projections and apply the active strain scales.
+
+    Args:
+        data: Segment strain indices, scales and point projections for all rows.
+
+    Returns:
+        None. Writes internal effort columns in ``force`` and ``force_jvp``. Only the
+        first direction writes the primal result.
+    """
     row, segment = wp.tid()
     directions = _directions(data)
     state = row // directions
@@ -470,6 +625,17 @@ def prepare_inertial_force_and_jvp(
         setattr(data, name, values)
 
     def workspace(size, width, dtype=Vec6d):
+        """Allocate a workspace for one field of the spatial recurrence.
+
+        Args:
+            size: Number of state or direction rows.
+            width: Number of points or segments per row.
+            dtype: Warp element type of the field.
+
+        Returns:
+            An array of shape ``(size, width)`` with adjacent rows contiguous along
+            the first axis on CUDA.
+        """
         # CUDA chain sweeps advance many states or directions at the same
         # point. CPU sweeps visit consecutive points within a single row.
         if device.is_cuda:

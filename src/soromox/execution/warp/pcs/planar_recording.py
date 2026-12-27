@@ -17,6 +17,7 @@ from ..common.recorded import (
 from ..common.se2 import _constant_strain_operators, planar_pose_step
 from ..common.so2 import _rotate_vector_transpose, _rotation_matrix
 from ..rod.jets import J, seeded
+from .prepared_launches import PCSPointGrid
 from .serial_chain import _planar_point_motion
 
 
@@ -586,7 +587,7 @@ def _physical_operands(jets):
 class PlanarRecording:
     """Shared SE(2) constants for planar state derivatives."""
 
-    def __init__(self, model, device, *, point_grid=None):
+    def __init__(self, model, device, *, point_grid: PCSPointGrid | None = None):
         """Bind planar point arrays and build the active coordinate map.
 
         Args:
@@ -598,8 +599,6 @@ class PlanarRecording:
             None. Stores the constant arrays shared by all batch rows.
         """
         if point_grid is None:
-            from .prepared_launches import PCSPointGrid
-
             point_grid = PCSPointGrid(model, device)
         op = point_grid.derivative_operands
         self.device = device

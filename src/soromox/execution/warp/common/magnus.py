@@ -43,14 +43,30 @@ def magnus_weights(distance: Any):
 
 @wp.func
 def _bracket(left: wp.vec3d, right: wp.vec3d):
-    """SE(2) twists have a zero angular commutator."""
+    """Compute the SE(2) Lie bracket.
+
+    Args:
+        left: First planar twist in angular, x, y order.
+        right: Second planar twist in the same order.
+
+    Returns:
+        A planar twist with zero angular component.
+    """
     x, y = planar_bracket_linear(left, right)
     return wp.vec3d(wp.float64(0.0), x, y)
 
 
 @wp.func
 def _bracket(left: Vec6d, right: Vec6d):  # noqa: F811 - Warp overload
-    """SE(3) twists use the spatial Lie bracket."""
+    """Compute the SE(3) Lie bracket.
+
+    Args:
+        left: First spatial twist with angular components first.
+        right: Second spatial twist in the same order.
+
+    Returns:
+        The spatial twist ``ad(left) @ right``.
+    """
     return _ad_action(left, right)
 
 
@@ -58,7 +74,17 @@ def _bracket(left: Vec6d, right: Vec6d):  # noqa: F811 - Warp overload
 def magnus_increment(
     xi1: Any, xi2: Any, alpha: wp.float64, commutator_coefficient: wp.float64
 ):
-    """Integrate two SE(2) or SE(3) strain samples using the same Magnus rule."""
+    """Integrate two SE(2) or SE(3) strain samples over one cell.
+
+    Args:
+        xi1: Strain at the first Gauss node.
+        xi2: Strain at the second Gauss node.
+        alpha: Half the physical length of the cell.
+        commutator_coefficient: Weight of the Lie bracket from ``magnus_weights``.
+
+    Returns:
+        Integrated twist in the same representation as the samples.
+    """
     return alpha * (xi1 + xi2) + commutator_coefficient * _bracket(xi1, xi2)
 
 

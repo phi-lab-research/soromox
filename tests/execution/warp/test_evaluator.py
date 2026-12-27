@@ -578,7 +578,18 @@ def test_prepared_jvp_bindings(request, factory, native_warp_device, monkeypatch
 @pytest.mark.parametrize("floating", [False, True])
 @pytest.mark.parametrize("full", [False, True])
 def test_pcs_point_operands(request, factory, floating, full, native_warp_device):
-    """Share authored arrays across independent plans without sharing output buffers."""
+    """Share authored arrays across independent plans without sharing output buffers.
+
+    Args:
+        request: Pytest request used to resolve the model fixture.
+        factory: Name of the planar or spatial PCS fixture.
+        floating: Whether to include a floating base.
+        full: Whether to supply full sectional inertia matrices.
+        native_warp_device: Device for the prepared plans.
+
+    Returns:
+        None. Checks lazy construction, shared inputs and independent outputs.
+    """
     model = request.getfixturevalue(factory)("jax")
     if full:
         model = model.update_link_params(sectional_inertia=model.M_segments)
@@ -623,10 +634,28 @@ def test_pcs_point_operands(request, factory, floating, full, native_warp_device
 
 @pytest.mark.parametrize("planar", [True, False], ids=["se2", "se3"])
 def test_inertial_force_and_jvp_from_operands(native_warp_device, planar):
-    """Run both PCS recurrences directly from arrays without a model or recorder."""
+    """Run both PCS recurrences directly from arrays without a model or recorder.
+
+    Args:
+        native_warp_device: Device for the point arrays and kernel launches.
+        planar: Whether to exercise the planar recurrence.
+
+    Returns:
+        None. Checks the effort and its JVP against the effective mass of a point
+        load.
+    """
     device = native_warp_device
 
     def array(values, dtype=wp.float64):
+        """Copy the test data to the launch device.
+
+        Args:
+            values: Host values for the array.
+            dtype: Warp element type.
+
+        Returns:
+            A Warp array on the selected device.
+        """
         return wp.array(np.asarray(values), dtype=dtype, device=device)
 
     # A 2 kg mass halfway along a unit rod with a single extension coordinate.
@@ -672,7 +701,17 @@ def test_inertial_force_and_jvp_from_operands(native_warp_device, planar):
 def test_inertial_force_jvp_coordinate_map(
     request, factory, floating, native_warp_device
 ):
-    """Reject missing, repeated and invalid columns before launching point kernels."""
+    """Reject missing, repeated and invalid columns before launching point kernels.
+
+    Args:
+        request: Pytest request used to resolve the model fixture.
+        factory: Name of the planar or spatial PCS fixture.
+        floating: Whether to include a floating base.
+        native_warp_device: Device for the point arrays.
+
+    Returns:
+        None. Checks that permutations are accepted and invalid maps raise ValueError.
+    """
     model = request.getfixturevalue(factory)("jax")
     if floating:
         model = type(model)(model.params, floating_base=True)
@@ -684,6 +723,15 @@ def test_inertial_force_jvp_coordinate_map(
     start = 3 if floating and model.is_planar else 0
 
     def prepare(mapping, dtype=wp.int32):
+        """Prepare an analytical launch with a replacement strain map.
+
+        Args:
+            mapping: Strain indices for each segment.
+            dtype: Warp element type for the indices.
+
+        Returns:
+            A prepared force and JVP launch for a valid map.
+        """
         arrays = replace(
             operands, indices=wp.array(mapping, dtype=dtype, device=device)
         )

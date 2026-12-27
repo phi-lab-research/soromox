@@ -221,13 +221,27 @@ class SpatialInertialForceAndJVPData:
 
 @wp.func
 def _directions(data: SpatialInertialForceAndJVPData) -> int:
-    """Directions per state, from the rows of the direction inputs."""
+    """Count the directions associated with each state.
+
+    Args:
+        data: Configuration rows and their consecutive direction rows.
+
+    Returns:
+        Number of seed rows per state.
+    """
     return data.dq.shape[0] // data.q.shape[0]
 
 
 @wp.func
 def _mass_points(data: SpatialInertialForceAndJVPData) -> int:
-    """Massive cells per segment, from the rows of the weighted inertias."""
+    """Count cells with inertia in each segment.
+
+    Args:
+        data: Segment lengths and flattened rows of weighted inertias.
+
+    Returns:
+        Number of inertia rows per segment, including a tip row when present.
+    """
     return data.weighted_inertias.shape[0] // data.segment_lengths.shape[0]
 
 
@@ -650,6 +664,13 @@ def homogeneous_inertial_projection_kernel(data: SpatialInertialForceAndJVPData)
     Differentiate T.T W once per node, then apply the transpose of the
     Magnus Jacobian. Its two blocks are alpha I - c ad(xi2).T and
     alpha I + c ad(xi1).T. Varying the blocks accounts for D(B)[dq].
+
+    Args:
+        data: Node twists, strain samples, accumulated wrenches and their variations.
+
+    Returns:
+        None. Stores joint or strain sample projections once per state and the
+        corresponding variations for each direction.
     """
     row, slot = wp.tid()
     node = data.chain[slot][0]
@@ -701,6 +722,12 @@ def homogeneous_inertial_coordinates_kernel(data: SpatialInertialForceAndJVPData
 
     Each joint or link coordinate belongs to a single segment. Only the first
     direction row writes its state, so the reduction needs no atomics.
+
+    Args:
+        data: Joint and link bases, coordinate indices and projected wrenches.
+
+    Returns:
+        None. Writes joint and link columns of the generalized force and its JVP.
     """
     row, index = wp.tid()
     width = data.link_local_to_global.shape[1]
@@ -750,42 +777,93 @@ def homogeneous_inertial_coordinates_kernel(data: SpatialInertialForceAndJVPData
 
 @wp.kernel(enable_backward=False)
 def homogeneous_inertial_gather_kernel(data: SpatialInertialForceAndJVPData):
-    """Launch over ``(E * D, S * W)``: stage 1, the padded link values."""
+    """Gather link inputs for each direction and padded coordinate.
+
+    Launch over ``(E * D, S * W)``.
+
+    Args:
+        data: Global state and seed arrays with segment coordinate indices.
+
+    Returns:
+        None. Fills local link arrays, zeroes padding and copies state values only on
+        the first direction row.
+    """
     row, index = wp.tid()
     inertial_gather_at(data, row, index)
 
 
 @wp.kernel(enable_backward=False)
 def homogeneous_inertial_state_terms_kernel(data: SpatialInertialForceAndJVPData):
-    """Stage 2. Evaluate each active node of each state."""
+    """Evaluate each active joint or cell for every state.
+
+    Args:
+        data: Chain indices, joint and strain bases, and state inputs.
+
+    Returns:
+        None. Caches node transforms, local motion and strain samples.
+    """
     state, slot = wp.tid()
     inertial_state_terms_at(data, state, data.chain[slot][0])
 
 
 @wp.kernel(enable_backward=False)
 def homogeneous_inertial_direction_terms_kernel(data: SpatialInertialForceAndJVPData):
-    """Stage 3. Evaluate each active node of each direction row."""
+    """Differentiate local terms at each active joint or cell.
+
+    Args:
+        data: Chain indices, cached state terms and direction rows.
+
+    Returns:
+        None. Stores twist, pose and local motion variations for the chain sweep.
+    """
     row, slot = wp.tid()
     inertial_direction_terms_at(data, row, data.chain[slot][0])
 
 
 @wp.kernel(enable_backward=False)
 def homogeneous_inertial_state_chain_kernel(data: SpatialInertialForceAndJVPData):
-    """Launch over ``(E, 1)``: stage 4, the chain sweep of each state."""
+    """Sweep motion and wrenches along the active chain once per state.
+
+    Launch over ``(E, 1)``.
+
+    Args:
+        data: Ordered nodes, local motion, weighted inertias and base data.
+
+    Returns:
+        None. Writes node motion and composite wrenches, plus the base effort for
+        floating rods.
+    """
     state, unused = wp.tid()
     inertial_state_chain_at(data, state, unused)
 
 
 @wp.kernel(enable_backward=False)
 def homogeneous_inertial_direction_chain_kernel(data: SpatialInertialForceAndJVPData):
-    """Launch over ``(E * D, 1)``: stage 5, the chain variations."""
+    """Differentiate both chain sweeps for each direction row.
+
+    Launch over ``(E * D, 1)``.
+
+    Args:
+        data: Primal chain motion, wrenches and local directional terms.
+
+    Returns:
+        None. Writes composite wrench variations and the base effort variation for
+        floating rods.
+    """
     row, unused = wp.tid()
     inertial_direction_chain_at(data, row, unused)
 
 
 @wp.kernel(enable_backward=False)
 def _single_terms_kernel(data: SpatialInertialForceAndJVPData):
-    """Evaluate each node and its sole direction in the same thread."""
+    """Evaluate each node and its sole direction in the same thread.
+
+    Args:
+        data: Active nodes, strain bases and a single seed per state.
+
+    Returns:
+        None. Caches node transforms, local terms and their directional variations.
+    """
     state, slot = wp.tid()
     node = data.chain[slot][0]
     inertial_state_terms_at(data, state, node)
@@ -794,7 +872,16 @@ def _single_terms_kernel(data: SpatialInertialForceAndJVPData):
 
 @wp.kernel(enable_backward=False)
 def _single_chain_kernel(data: SpatialInertialForceAndJVPData):
-    """Propagate each state and its sole direction together."""
+    """Propagate each state and its sole direction together.
+
+    Args:
+        data: Ordered nodes, weighted inertias and local terms for one direction per
+            state.
+
+    Returns:
+        None. Writes motion, wrenches and their variations, including floating base
+        forces and their JVP when present.
+    """
     state, unused = wp.tid()
     _single_chain_at(data, state, unused)
 
@@ -840,6 +927,15 @@ def prepare_inertial_force_and_jvp(
     # Keep padding at -1. Coordinate and velocity offsets differ by one
     # because the base quaternion has four stored components.
     def indices(mapping, offset):
+        """Offset active coordinates while preserving the padding sentinel.
+
+        Args:
+            mapping: Local to global coordinate map with negative padding entries.
+            offset: Number of base configuration or velocity columns.
+
+        Returns:
+            An integer array on the launch device with inactive entries set to -1.
+        """
         values = np.asarray(mapping)
         return array(np.where(values < 0, -1, values + offset), device)
 
@@ -896,6 +992,16 @@ def prepare_inertial_force_and_jvp(
         )
 
     def workspace(shape, dtype=Vec6d):
+        """Allocate scratch storage for a spatial chain field.
+
+        Args:
+            shape: Logical array dimensions with state or direction rows first.
+            dtype: Warp element type for each entry.
+
+        Returns:
+            An array with the requested shape. On CUDA the first index varies fastest
+            to group adjacent rows at a node.
+        """
         # Adjacent lanes of a chain sweep visit the same node in different
         # worlds or directions. Keep those rows adjacent in device memory.
         if device.is_cuda:

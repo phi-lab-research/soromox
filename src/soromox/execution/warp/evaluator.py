@@ -254,7 +254,11 @@ class WarpEvaluator:
 
     @cached_property
     def _point_grid(self):
-        """Share immutable point data across all operations on this PCS rod."""
+        """Prepare the PCS quadrature grid once per evaluator.
+
+        Returns:
+            Device arrays shared by forward dynamics and derivative plans.
+        """
         return pcs_launches.PCSPointGrid(self.model, self.device)
 
     @cached_property
@@ -456,7 +460,15 @@ class DynamicsEvaluator:
                 )
 
     def _prepare_inertial_force_and_jvp(self, *, directions):
-        """Share model data and give each analytical plan a private workspace."""
+        """Prepare the analytical inertial force recurrence for this rod.
+
+        Args:
+            directions: Number of consecutive seed rows per state.
+
+        Returns:
+            A callable that writes the inertial force and its JVP using a private
+            workspace.
+        """
         owner = self.owner
         if owner._is_gvs:
             return gvs_launches.inertial_force_and_jvp(

@@ -545,7 +545,19 @@ def test_acceleration_jvp_rigid_rod(rod, structure, link, floating, native_warp_
 def test_spatial_tip_loads_and_acceleration_jvp(
     make_pcs_model, native_warp_device, floating, points, directions
 ):
-    """Test tip inertia and downstream loads together, including a partial CUDA block."""
+    """Test tip inertia and downstream loads together, including a partial CUDA block.
+
+    Args:
+        make_pcs_model: Fixture that builds a spatial PCS model.
+        native_warp_device: Device for the Warp launches.
+        floating: Whether to include a floating base.
+        points: Number of Gauss points per segment.
+        directions: Number of tangent directions per state.
+
+    Returns:
+        None. Checks agreement with Jets and the primal and differentiated force
+        balances.
+    """
     model = make_pcs_model("jax", num_gauss_points=points)
     # Offset center of mass. Both the first tip's inertia and the next
     # segment contribute at the same point and must be projected once.

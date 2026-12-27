@@ -34,6 +34,16 @@ def validate_point_indices(
     Planar indices include the base offset. Spatial kernels add it at launch.
     The map is immutable for the lifetime of the launch. Read device indices
     only during preparation, before allocating workspaces or capturing graphs.
+
+    Args:
+        operands: Immutable strain indices and velocity count for one PCS rod.
+
+    Returns:
+        None. Checks the map before the launch is recorded.
+
+    Raises:
+        ValueError: The map has the wrong shape or type, or fails to cover every
+            internal velocity column exactly once.
     """
     planar = isinstance(operands, PlanarPointOperands)
     width = 3 if planar else 6

@@ -3,6 +3,7 @@
 
 import os
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -454,7 +455,15 @@ def test_body_motion_directions(kernel, vector, width, columns, native_warp_devi
 
 @wp.kernel
 def _planar_magnus(data: wp.array[wp.vec3d], out: wp.array[wp.vec3d]):
-    """Exercise the planar increment, first variation and mixed variation."""
+    """Exercise the planar increment, first variation and mixed variation.
+
+    Args:
+        data: Two strain samples followed by two pairs of tangent vectors.
+        out: Destination for the increment, first variation and mixed variation.
+
+    Returns:
+        None. Writes one planar vector per result.
+    """
     half, weight = magnus_weights(wp.float64(0.37))
     out[0] = magnus_increment(data[0], data[1], half, weight)
     out[1] = magnus_jacobian_action(data[0], data[1], data[2], data[3], half, weight)
@@ -462,14 +471,36 @@ def _planar_magnus(data: wp.array[wp.vec3d], out: wp.array[wp.vec3d]):
 
 
 def test_planar_magnus_actions(native_warp_device):
-    """Check the SE(2) commutator sign and both derivatives by differentiating matrices."""
-    import jax
+    """Check the SE(2) commutator sign and both derivatives by differentiating matrices.
+
+    Args:
+        native_warp_device: Warp device for the SE(2) kernel.
+
+    Returns:
+        None. Checks the three results against nested JAX JVPs.
+    """
 
     def hat(x):
+        """Build the matrix representation of a planar twist.
+
+        Args:
+            x: Angular component followed by the two linear components.
+
+        Returns:
+            A 3 by 3 Lie algebra matrix.
+        """
         w, u, v = x
         return jnp.array([[0, -w, u], [w, 0, v], [0, 0, 0]])
 
     def increment(pair):
+        """Integrate the two Gauss samples using a matrix commutator.
+
+        Args:
+            pair: Two planar strains in node order.
+
+        Returns:
+            Angular and linear components of the integrated twist.
+        """
         a, b = hat(pair[0]), hat(pair[1])
         matrix = 0.185 * (a + b) + jnp.sqrt(3.0) * 0.37**2 / 12 * (a @ b - b @ a)
         return matrix[jnp.array([1, 0, 1]), jnp.array([0, 2, 2])]
