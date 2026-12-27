@@ -97,7 +97,7 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch: Substitute an evaluator that records every launch.
 
     Returns:
-        None. Verify all nine direct methods and their cached callables.
+        None. Verify the direct methods and their cached callables.
     """
     probe = Probe()
     monkeypatch.setattr(backends, "load_backend", lambda name: probe)
@@ -123,6 +123,7 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         "dynamics_terms": (),
         "inverse_dynamics": ("acceleration",),
         "forward_dynamics": ("control",),
+        "inertia_product": ("acceleration",),
     }
     assert tuple(families) == mechanics.OPERATIONS
     expected_order = list(families)
@@ -179,7 +180,12 @@ def test_operation_ids() -> None:
         2: SYSTEM_MATRICES,
         3: ("coriolis_force", "gravity_force", "passive_force", *FORCE_COMPONENTS),
         4: ENERGIES,
-        5: ("dynamics_terms", "inverse_dynamics", "forward_dynamics"),
+        5: (
+            "dynamics_terms",
+            "inverse_dynamics",
+            "forward_dynamics",
+            "inertia_product",
+        ),
         6: ("actuation",),
         7: ("fixed_step", "diffrax"),
     }
@@ -188,6 +194,7 @@ def test_operation_ids() -> None:
     assert OPERATION_IDS["dynamics_terms"] == 501
     assert OPERATION_IDS["inverse_dynamics"] == 502
     assert OPERATION_IDS["forward_dynamics"] == 503
+    assert OPERATION_IDS["inertia_product"] == 504
 
 
 def test_actuation_signatures(monkeypatch: pytest.MonkeyPatch) -> None:

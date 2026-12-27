@@ -16,8 +16,14 @@ from ...queries import UnsupportedQueryError
 from ..fields import describe_fields
 from ..math.expressions import ExpressionGraph
 from ..math.expressions import graph as ops
-from ..mechanics.workspace import allocate_workspace
+from ..math.expressions.evaluation import eval_operation
+from ..mechanics.factors import ForwardDynamicsStage, InertiaFactors
+from ..mechanics.workspace import allocate_workspace, observe_solve
 from .autodiff import local_partials
+from .forward_dynamics import (
+    ImplicitSolveSlots,
+    apply_inverse_inertia,
+)
 from .mechanics import record
 
 zeros_like = wp.zeros_like
@@ -86,31 +92,24 @@ def _record_kernel(
         db = zero
         if op == ops.INPUT:
             y = x[w, int(y)]
-        elif op == ops.ADD:
-            y = a + b
-            da = one
-            db = one
-        elif op == ops.MUL:
-            y = a * b
-            da = b
-            db = a
-        elif op == ops.INV:
-            y = one / a
-            da = -y * y
-        elif op == ops.ROOT:
-            y = wp.sqrt(a)
-            da = wp.float64(0.5) / y
-        elif op == ops.SIN:
-            y = wp.sin(a)
-            da = wp.cos(a)
-        elif op == ops.COS:
-            y = wp.cos(a)
-            da = -wp.sin(a)
-        elif op == ops.POSITIVE:
-            y = wp.max(a, zero)
-            da = wp.where(a > zero, one, zero)
-        elif op == ops.STEP:
-            y = wp.where(a > zero, one, zero)
+        elif op != ops.CONSTANT:
+            y = eval_operation(op, a, b)
+            if op == ops.ADD:
+                da = one
+                db = one
+            elif op == ops.MUL:
+                da = b
+                db = a
+            elif op == ops.INV:
+                da = -y * y
+            elif op == ops.ROOT:
+                da = wp.float64(0.5) / y
+            elif op == ops.SIN:
+                da = wp.cos(a)
+            elif op == ops.COS:
+                da = -wp.sin(a)
+            elif op == ops.POSITIVE:
+                da = wp.where(a > zero, one, zero)
         values[w, i] = y
         partials[w, i] = wp.vec2d(da, db)
 
@@ -120,6 +119,8 @@ def _replay_kernel(
     rows: wp.array2d[wp.float64],
     partials: wp.array2d[wp.vec2d],
     reverse: bool,
+    start: int,
+    stop: int,
     d: wp.array2d[wp.float64],
 ) -> None:
     """Replay a tangent or its transpose without modifying the recording.
@@ -132,14 +133,16 @@ def _replay_kernel(
         rows: Static instruction rows.
         partials: Recorded slopes.
         reverse: Traverse children before parents.
+        start: First scalar instruction in the range.
+        stop: Exclusive end of this range.
         d: Freshly seeded scratch array.
 
     Returns:
         None. Update d in place while preserving rows and partials.
     """
     w = wp.tid()
-    for k in range(rows.shape[0]):
-        i = wp.where(reverse, rows.shape[0] - k - 1, k)
+    for k in range(start, stop):
+        i = wp.where(reverse, stop - 1 - (k - start), k)
         if int(rows[i, 0]) >= ops.ADD:
             a = int(rows[i, 1])
             b = int(rows[i, 2])
@@ -256,13 +259,14 @@ def _parts(x: _Result) -> list[wp.array]:
 
 
 @dataclass(frozen=True)
-class _Program:
+class _DerivativeProgram:
     """Immutable device program for a single operation and input layout.
 
     Args:
         rows: Compacted instructions in dependency order.
         sources: Slot indices for the selected input scalars.
         targets: Slot indices for the output scalars.
+        boundaries: Implicit solve sites between scalar instruction ranges.
         input_width: Number of primal scalars packed per world.
     """
 
@@ -272,6 +276,8 @@ class _Program:
     """Input slots in tangent order."""
     targets: wp.array
     """Result slots in output order, allowing repeated indices."""
+    boundaries: tuple[ImplicitSolveSlots, ...]
+    """Solve boundaries in chronological order, with compact slot indices."""
     input_width: int
     """Packed row width including inactive primal inputs."""
 
@@ -280,13 +286,15 @@ def _compile(
     binding: DifferentiableQuery,
     values: dict[str, Any],
     selected: tuple[tuple[str, tuple | None], ...],
-) -> _Program:
+    stages: list[ForwardDynamicsStage],
+) -> _DerivativeProgram:
     """Resolve scalar dependencies once for the requested input and output layout.
 
     Args:
         binding: Fixed query or step.
         values: Primal containers supplying shapes and static choices.
         selected: Active field keys in tangent order.
+        stages: Primal accelerations and factors for this operation.
 
     Returns:
         Device program independent of numerical values and buffer addresses.
@@ -303,54 +311,30 @@ def _compile(
             args[name] = symbols[name, None] = graph.input(x)
         else:
             args[name] = x
-    result = record(graph, binding, args)
+    boundaries = []
+    result = record(graph, binding, args, stages, boundaries)
+    if len(boundaries) != len(stages):
+        raise RuntimeError("Integration and derivative stages disagree")
     sources = [
         graph.scalar(a).index for key in selected for a in np.ravel(symbols[key])
     ]
     targets = [graph.scalar(a).index for x in result for a in np.ravel(x)]
-    rows, slots = graph.compact(sources + targets)
+    roots = [slot for pair in boundaries for indices in pair for slot in indices]
+    rows, slots = graph.compact(sources + targets + roots)
     device = binding.runtime.device
-    return _Program(
+    return _DerivativeProgram(
         wp.array(rows, dtype=wp.float64, device=device),
         wp.array([slots[i] for i in sources], dtype=int, device=device),
         wp.array([slots[i] for i in targets], dtype=int, device=device),
+        tuple(
+            ImplicitSolveSlots(
+                slots[outputs[0]],
+                wp.array([slots[i] for i in inputs], dtype=int, device=device),
+            )
+            for inputs, outputs in boundaries
+        ),
         graph.input_width,
     )
-
-
-@wp.kernel(enable_backward=False)
-def _solve_force_kernel(
-    factor: wp.array2d[wp.float64],
-    seed: wp.array2d[Any],
-    result: wp.array2d[wp.float64],
-) -> None:
-    """Apply the inverse inertia using the primal Cholesky factor.
-
-    Launch one thread per world. Each thread performs both triangular
-    solves in its own result row. The factor is read only and must be
-    ready on this stream. Symmetry permits the same solve in both directions.
-
-    Args:
-        factor: One lower triangle per world in the original terms layout.
-        seed: Force direction or acceleration cotangent.
-        result: Double precision work array for triangular substitution.
-
-    Returns:
-        None. Write each solution to its row of result.
-    """
-    world = wp.tid()
-    width = result.shape[1]
-    for i in range(width):
-        rhs = wp.float64(seed[world % seed.shape[0], i])
-        for j in range(i):
-            rhs -= factor[world, i * width + j] * result[world, j]
-        result[world, i] = rhs / factor[world, i * width + i]
-    for k in range(width):
-        i = width - 1 - k
-        rhs = result[world, i]
-        for j in range(i + 1, width):
-            rhs -= factor[world, j * width + i] * result[world, j]
-        result[world, i] = rhs / factor[world, i * width + i]
 
 
 def _force_products(
@@ -381,7 +365,8 @@ def _force_products(
         cache.stream = stream
     value = binding.operation(**values, workspace=cache.workspace)
     force = values["external_force"]
-    factor = wp.clone(cache.workspace.groups[run.models[0]].dynamics.terms)
+    group = cache.workspace.groups[run.models[0]]
+    factors = InertiaFactors.capture(group)
     indices = cache.indices
 
     def solve(seed: wp.array, target: wp.array) -> wp.array:
@@ -397,13 +382,7 @@ def _force_products(
         result = wp.empty_like(target)
         if result.size:
             scratch = wp.empty(value.shape, dtype=wp.float64, device=run.device)
-            wp.launch(
-                _solve_force_kernel,
-                run.num_worlds,
-                inputs=[factor, seed],
-                outputs=[scratch],
-                device=run.device,
-            )
+            factors.solve(seed, scratch)
             wp.launch(
                 _read_kernel,
                 result.shape,
@@ -460,7 +439,23 @@ def linearize(
     ):
         return _force_products(binding, values, pack)
     arrays = tuple(selected.values())
-    value = binding.operation(**values)
+    stages: list[ForwardDynamicsStage] = []
+    if binding.derivative_mode == "mixed" and binding.name in (
+        "forward_dynamics",
+        "state_derivative",
+        "step",
+    ):
+        token = observe_solve.set(
+            lambda group: stages.append(ForwardDynamicsStage.capture(group))
+        )
+        try:
+            value = binding.operation(**values)
+        finally:
+            observe_solve.reset(token)
+        if run.models[0].num_generalized_velocities and not stages:
+            raise RuntimeError("Missing forward dynamics factors for mixed products")
+    else:
+        value = binding.operation(**values)
     leaves = []
     signature = []
     for name, x in values.items():
@@ -480,7 +475,7 @@ def linearize(
     )
     cache = binding._cache
     if getattr(cache, "key", None) != key:
-        cache.program = _compile(binding, values, tuple(selected))
+        cache.program = _compile(binding, values, tuple(selected), stages)
         cache.key = key
         cache.leaves = ()
     if len(cache.leaves) != len(leaves) or any(
@@ -501,6 +496,17 @@ def linearize(
         outputs=[packed],
         device=device,
     )
+    if stages:
+        # Pack the same primal twice. The first slot holds acceleration fixed
+        # inside the residual. Only the second receives the implicit tangent.
+        offset = program.input_width - 2 * sum(
+            stage.acceleration.shape[1] for stage in stages
+        )
+        for stage in stages:
+            width = stage.acceleration.shape[1]
+            for _ in range(2):
+                wp.copy(packed[:, offset : offset + width], stage.acceleration)
+                offset += width
     if binding.derivative_mode == "autodiff":
         forward, transpose = local_partials(rows, packed, modes=binding.modes)
     else:
@@ -540,8 +546,24 @@ def linearize(
             ],
             device=device,
         )
+        cursor = rows.shape[0] if reverse else 0
+        for i in reversed(range(len(stages))) if reverse else range(len(stages)):
+            boundary = program.boundaries[i]
+            start, stop = sorted((cursor, boundary.output))
+            wp.launch(
+                _replay_kernel,
+                num_worlds,
+                inputs=[rows, slopes, reverse, start, stop, d],
+                device=device,
+            )
+            apply_inverse_inertia(stages[i], boundary, d, reverse)
+            cursor = boundary.output
+        start, stop = (0, cursor) if reverse else (cursor, rows.shape[0])
         wp.launch(
-            _replay_kernel, num_worlds, inputs=[rows, slopes, reverse, d], device=device
+            _replay_kernel,
+            num_worlds,
+            inputs=[rows, slopes, reverse, start, stop, d],
+            device=device,
         )
         outputs = []
         start = 0

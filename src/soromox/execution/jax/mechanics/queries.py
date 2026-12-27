@@ -8,7 +8,13 @@ from .... import model as sm
 from ... import mechanics as mech
 from ...arrays import Parameters, State
 from ...mechanics import layout, serial
-from ...mechanics.queries import DERIVED_MATRICES, ENERGIES, FORCE_COMPONENTS
+from ...mechanics.blocks import BlockSchedule, elimination_schedule
+from ...mechanics.queries import (
+    DERIVED_MATRICES,
+    EFFORT_QUERIES,
+    ENERGIES,
+    FORCE_COMPONENTS,
+)
 from ...mechanics.strain import strain_map
 from ...queries import Query, UnsupportedQueryError
 from ...runtime import ModelRuntime
@@ -16,9 +22,10 @@ from ...status import OPERATION_IDS, Status, StatusCode
 from ..operands import map_worlds
 from ..status import make_status
 from .assembly import assemble
-from .dynamics import eval_forward_dynamics, eval_inverse_dynamics
+from .dense import eval_forward_dynamics
 from .dynamics_terms import eval_dynamics_term
 from .kinematics import sample_frames
+from .recursive import eval_recursive_dynamics
 from .strain import sample_strain
 
 jax.tree_util.register_dataclass(mech.DynamicsTerms)
@@ -34,6 +41,7 @@ def _one(
     v: Array,
     data: Array,
     coordinates: Array,
+    schedule: BlockSchedule | None,
 ) -> tuple[_Result, Array]:
     """Evaluate a mechanical query in one world.
 
@@ -46,6 +54,7 @@ def _one(
         v: Velocity of shape ``(nv,)``.
         data: Prescribed force or acceleration.
         coordinates: Endpoint coordinates for the current world.
+        schedule: Static block partition for recursive dynamics and inertia products.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.
@@ -63,13 +72,22 @@ def _one(
         result, valid = eval_dynamics_term(plan, name, packed_params, q, v, coordinates)
     else:
         assert plan is not None
+        if schedule is not None:
+            return eval_recursive_dynamics(
+                plan,
+                schedule,
+                packed_params,
+                q,
+                v,
+                name=name,
+                generalized_input=data,
+                coordinates=coordinates,
+            )
         terms, valid = assemble(plan, name, packed_params, q, v, coordinates)
         if name in mech.TERM_NAMES:
             result = getattr(terms, name)
         elif name == "dynamics_terms":
             result = terms
-        elif name == "inverse_dynamics":
-            result = eval_inverse_dynamics(terms, data)
         elif name == "forward_dynamics":
             valid &= jnp.isfinite(data).all()
             result, singular = eval_forward_dynamics(terms, data)
@@ -98,6 +116,13 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
     plan = (
         None if name in mech.KINEMATICS else layout.dynamics(model, runtime.num_worlds)
     )
+
+    schedule = None
+    if name in EFFORT_QUERIES or (
+        name == "forward_dynamics" and runtime.forward_dynamics_solver == "recursive"
+    ):
+        assert plan is not None
+        schedule = elimination_schedule(plan.path)
 
     def evaluate(
         params: Parameters,
@@ -177,7 +202,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 One query value and scalar failure code.
             """
             packed_params = jnp.concatenate([jnp.ravel(x) for x in leaves])
-            return _one(plan, name, mount, packed_params, q, v, operand, endpoints)
+            return _one(
+                plan, name, mount, packed_params, q, v, operand, endpoints, schedule
+            )
 
         result, code = map_worlds(
             one, runtime.num_worlds, state.q, state.v, data, coordinates, *values

@@ -5,10 +5,15 @@ from typing import Any
 
 import warp as wp
 
-from ...status import OPERATION_IDS, StatusCode
-from .assembly import Dynamics, accumulate_point_inertia, joint_terms, section_terms
-from .dynamics import eval_forward_dynamics, eval_inverse_dynamics
-from .kinematics import Path, eval_frame_motion, point_column
+from ....status import OPERATION_IDS, StatusCode
+from ..assembly import (
+    Dynamics,
+    accumulate_point_inertia,
+    accumulate_site_terms,
+    joint_terms,
+)
+from ..dense import eval_forward_dynamics
+from ..kinematics import Path, eval_frame_motion, point_column
 
 wp.set_module_options({"enable_backward": False})
 _INERTIA_MATRIX = wp.constant(OPERATION_IDS["inertia_matrix"])
@@ -16,7 +21,6 @@ _CORIOLIS_FORCE = wp.constant(OPERATION_IDS["coriolis_force"])
 _GRAVITY_FORCE = wp.constant(OPERATION_IDS["gravity_force"])
 _PASSIVE_FORCE = wp.constant(OPERATION_IDS["passive_force"])
 _DYNAMICS_TERMS = wp.constant(OPERATION_IDS["dynamics_terms"])
-_INVERSE_DYNAMICS = wp.constant(OPERATION_IDS["inverse_dynamics"])
 _FORWARD_DYNAMICS = wp.constant(OPERATION_IDS["forward_dynamics"])
 _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 _SINGULAR = wp.constant(int(StatusCode.SINGULAR))
@@ -207,7 +211,6 @@ def evaluate_mechanics_kernel(
     world = wp.tid()
     combined = (
         operation_id == _DYNAMICS_TERMS  # noqa: SIM109 - Warp requires scalar comparisons.
-        or operation_id == _INVERSE_DYNAMICS
         or operation_id == _FORWARD_DYNAMICS
     )
     compute_inertia = combined or operation_id == _INERTIA_MATRIX
@@ -232,7 +235,9 @@ def evaluate_mechanics_kernel(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
     )
     for i in range(data.sites.shape[0]):
-        body = section_terms(data, path, packed_params, world, offset, num_dofs, i)
+        body = accumulate_site_terms(
+            data, path, packed_params, world, offset, num_dofs, i
+        )
         if body.mass < wp.float64(0.0):
             status = _INVALID_INPUT
         if operation_id != _PASSIVE_FORCE:
@@ -248,11 +253,7 @@ def evaluate_mechanics_kernel(
                 compute_coriolis,
                 compute_gravity,
             )
-    if operation_id == _INVERSE_DYNAMICS:
-        eval_inverse_dynamics(
-            data.terms, packed_params, world, num_dofs, offset + 2 * num_dofs, result
-        )
-    elif operation_id == _FORWARD_DYNAMICS:
+    if operation_id == _FORWARD_DYNAMICS:
         solved = eval_forward_dynamics(
             data.terms, packed_params, world, num_dofs, offset + 2 * num_dofs, result
         )

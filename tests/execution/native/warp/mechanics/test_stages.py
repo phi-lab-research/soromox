@@ -1,0 +1,213 @@
+"""Check staged Warp solves against the fused equations and launch contract."""
+
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+import warp as wp
+
+from soromox import model as sm
+from soromox.execution.mechanics import layout
+from soromox.execution.status import StatusCode
+from soromox.execution.warp import api
+from soromox.execution.warp.mechanics import kernels, workspace
+from tests.cases.mechanisms import filtered_flexor, serial_model
+
+_FORWARD = "forward_dynamics"
+_STAGES = (
+    kernels.evaluate_increments_kernel,
+    kernels.compose_motion_kernel,
+    kernels.project_sites_kernel,
+    kernels.assemble_terms_kernel,
+    kernels.solve_forward_dynamics_kernel,
+)
+
+
+def test_rod_eligibility() -> None:
+    """Bind staged execution by motion and mass layout alone."""
+    plan = layout.dynamics(serial_model(), 1).path
+    assert workspace._use_stages(8, plan)
+    assert not workspace._use_stages(0, plan)
+
+
+@pytest.mark.parametrize("intervals", [1, 4])
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_staged_solve(device: str, intervals: int, dtype: str) -> None:
+    """Compare mixed motion, scratch reuse and stage count under refinement.
+
+    Args:
+        device: Warp device alias.
+        intervals: Subdivisions of the Legendre link.
+        dtype: Storage precision.
+    """
+    model = serial_model(intervals)
+    run = model.prepare(backend="warp", device=device, num_worlds=7, dtype=dtype)
+    work = api.allocate_workspace(run, _FORWARD)
+    stages = work.groups[model].stages
+    if not run.device.is_cuda:
+        assert stages is None
+        return
+    assert stages is not None
+    fused = api.allocate_workspace(run, _FORWARD, fused=True)
+    params = run.parameters()
+    rng = np.random.default_rng(51)
+    values = rng.normal(size=(7, model.num_generalized_velocities)).astype(dtype)
+    initial = run.state(
+        params,
+        q=wp.array(values * 0.1, device=device),
+        v=wp.array(values, device=device),
+    )
+    out = api.allocate_output(run, _FORWARD)
+    status = run.status()
+    for scale in (0.2, -0.3):
+        force = wp.array(values * scale, device=device)
+        reference = run.forward_dynamics(
+            params, initial, external_force=force, workspace=fused
+        )
+        with patch.object(wp, "launch", wraps=wp.launch) as launches:
+            run.forward_dynamics(
+                params,
+                initial,
+                external_force=force,
+                workspace=work,
+                out=out,
+                status=status,
+            )
+        selected = [c for c in launches.call_args_list if c.args[0] in _STAGES]
+        assert tuple(c.args[0] for c in selected) == _STAGES
+        assert all(c.kwargs["block_dim"] == 32 for c in selected)
+        assert work.groups[model].stages is stages
+        np.testing.assert_allclose(
+            out.numpy(), reference.numpy(), rtol=1e-9, atol=1e-10
+        )
+
+
+@pytest.mark.parametrize(
+    "joint", [sm.JointSpec.fixed(), sm.JointSpec.planar(), sm.JointSpec.free()]
+)
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_replay(device: str, joint: sm.JointSpec, solver: str) -> None:
+    """Replay changed inputs, an invalid row and recovery on the same stream.
+
+    Args:
+        device: Warp device alias.
+        joint: Incoming joint of a rod with spatial bending and torsion.
+        solver: Runtime forward dynamics method.
+    """
+    if device == "cpu":
+        pytest.skip("CUDA graph replay requires CUDA")
+    spec = sm.ModelSpec(filtered_flexor().root, root_joint=joint)
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=2, strain_components=("kappa_x", "kappa_y", "kappa_z")
+        )
+    )
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=3,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    params = run.parameters()
+    rates = np.random.default_rng(52).normal(size=(3, model.num_generalized_velocities))
+    velocity = wp.array(rates, dtype=wp.float64, device=device)
+    q = run.retract_configuration(run.state(params).q, velocity)
+    state = run.state(params, q=q, v=velocity)
+    work = api.allocate_workspace(run, _FORWARD)
+    assert (work.groups[model].stages is not None) == (solver == "dense")
+    if solver == "recursive":
+        with pytest.raises(ValueError, match="dense"):
+            api.allocate_workspace(run, _FORWARD, fused=True)
+    reference = model.prepare(
+        backend="warp", device=device, num_worlds=3, dtype="float64"
+    )
+    dense_params = reference.parameters()
+    fused = api.allocate_workspace(reference, _FORWARD, fused=True)
+    out = api.allocate_output(run, _FORWARD)
+    status = run.status()
+
+    def evaluate() -> None:
+        """Record a reset and one forward solve using caller storage."""
+        status.clear()
+        run.forward_dynamics(
+            params, state, workspace=work, out=out, status=status, errors="return"
+        )
+
+    evaluate()
+    with wp.ScopedCapture(device=device) as capture:
+        evaluate()
+    for value in (0.3, np.nan, -0.1):
+        rates[1, -1] = value
+        state.v.assign(rates)
+        expected, diagnostic = reference.forward_dynamics(
+            dense_params,
+            reference.state(dense_params, q=state.q, v=state.v),
+            workspace=fused,
+            errors="return",
+        )
+        wp.capture_launch(capture.graph)
+        code = StatusCode.INVALID_INPUT if np.isnan(value) else 0
+        np.testing.assert_array_equal(status.code.numpy(), [0, code, 0])
+        np.testing.assert_array_equal(status.code.numpy(), diagnostic.code.numpy())
+        # Compare replay with a fresh evaluation separately from the
+        # independent dense factorization of the floating system.
+        fresh, _ = run.forward_dynamics(params, state, errors="return")
+        np.testing.assert_array_equal(out.numpy(), fresh.numpy())
+        np.testing.assert_allclose(
+            out.numpy(),
+            expected.numpy(),
+            rtol=5e-9 if solver == "recursive" else 1e-9,
+            atol=1e-10,
+            equal_nan=True,
+        )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_rod_products_and_failures(device: str, solver: str) -> None:
+    """Compare force products to the inertia solve and isolate invalid sites.
+
+    Args:
+        device: Warp device alias.
+        solver: Runtime forward dynamics method.
+    """
+    model = filtered_flexor().build(
+        spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
+    )
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=3,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    params = run.parameters()
+    force = wp.array([[0.1, -0.2]], dtype=wp.float64, device=device)
+    state = run.state(params, q=force)
+    op = run.query(_FORWARD, wrt=("external_force",))
+    value, record = op.linearize(params, state, external_force=force)
+    with record:
+        direction = record.jvp(external_force=force)
+        gradient = record.vjp(value).external_force
+    inertia = run.inertia_matrix(params, state).numpy()
+    expected = np.linalg.solve(inertia, value.numpy()[..., None])[..., 0]
+    np.testing.assert_allclose(gradient.numpy(), expected.sum(axis=0, keepdims=True))
+    np.testing.assert_allclose(
+        (inertia @ direction.numpy()[..., None])[..., 0],
+        np.repeat(force.numpy(), 3, axis=0),
+    )
+    density = wp.array([1000.0, 0.0, -1.0], dtype=wp.float64, device=device)
+    edited = params.at[model.spec.root].set(density=density)
+    work = api.allocate_workspace(run, _FORWARD)
+    failed, status = run.forward_dynamics(
+        edited, state, workspace=work, errors="return"
+    )
+    np.testing.assert_array_equal(
+        status.code.numpy(), [0, StatusCode.SINGULAR, StatusCode.INVALID_INPUT]
+    )
+    assert np.isfinite(failed.numpy()[0]).all()
+    assert np.isnan(failed.numpy()[1:]).all()
+    recovered = run.forward_dynamics(
+        params, state, external_force=force, workspace=work
+    )
+    np.testing.assert_allclose(recovered.numpy(), value.numpy())

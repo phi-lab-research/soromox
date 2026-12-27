@@ -1,0 +1,108 @@
+"""Dense variable width solves in preallocated device storage."""
+
+from typing import Any
+
+import warp as wp
+
+
+@wp.func
+def _back_substitute(
+    terms: wp.array2d[wp.float64],
+    result: wp.array2d[wp.float64],
+    world: int,
+    num_dofs: int,
+) -> None:
+    """Solve with the transpose of a packed Cholesky factor in place.
+
+    Args:
+        terms: Lower triangle in the dynamics term layout.
+        result: Intermediate vector from the forward substitution.
+        world: Local world index.
+        num_dofs: Width of the factor.
+
+    Returns:
+        None. Overwrite the selected row with the solution.
+    """
+    for index in range(num_dofs):
+        i = num_dofs - index - 1
+        rhs = result[world, i]
+        for j in range(i + 1, num_dofs):
+            rhs -= terms[world, j * num_dofs + i] * result[world, j]
+        result[world, i] = rhs / terms[world, i * num_dofs + i]
+
+
+@wp.func
+def eval_forward_dynamics(
+    terms: wp.array2d[wp.float64],
+    packed_params: wp.array2d[wp.float64],
+    world: int,
+    num_dofs: int,
+    offset: int,
+    result: wp.array2d[wp.float64],
+) -> bool:
+    """Factor the private inertia scratch and solve the compensated system.
+
+    Args:
+        terms: Scratch containing matrix followed by three effort vectors.
+        packed_params: Physical and state inputs with applied force.
+        world: Group row.
+        num_dofs: Velocity width.
+        offset: First applied force column.
+        result: Destination for forward and backward substitution.
+
+    Returns:
+        Whether the Cholesky factorization succeeded.
+    """
+    for i in range(num_dofs):
+        bias = num_dofs * num_dofs + i
+        rhs = (
+            packed_params[world, offset + i]
+            - terms[world, bias]
+            - terms[world, bias + num_dofs]
+            - terms[world, bias + 2 * num_dofs]
+        )
+        for j in range(i + 1):
+            entry = terms[world, i * num_dofs + j]
+            for k in range(j):
+                entry -= terms[world, i * num_dofs + k] * terms[world, j * num_dofs + k]
+            if i == j:
+                if entry <= wp.float64(0.0) or not wp.isfinite(entry):
+                    return False
+                terms[world, i * num_dofs + i] = wp.sqrt(entry)
+            else:
+                factor = entry / terms[world, j * num_dofs + j]
+                terms[world, i * num_dofs + j] = factor
+                rhs -= factor * result[world, j]
+        result[world, i] = rhs / terms[world, i * num_dofs + i]
+    _back_substitute(terms, result, world, num_dofs)
+    return True
+
+
+@wp.kernel(enable_backward=False)
+def solve_dense_inertia_kernel(
+    factor: wp.array2d[wp.float64],
+    seed: wp.array2d[Any],
+    result: wp.array2d[wp.float64],
+) -> None:
+    """Apply the inverse inertia using the primal Cholesky factor.
+
+    Launch one thread per world. Each thread performs both triangular
+    solves in its own result row. The factor is read only and must be
+    ready on this stream. Symmetry permits the same solve in both directions.
+
+    Args:
+        factor: One lower triangle per world in the original terms layout.
+        seed: Force direction or acceleration cotangent.
+        result: Double precision work array for triangular substitution.
+
+    Returns:
+        None. Write each solution to its row of result.
+    """
+    world = wp.tid()
+    width = result.shape[1]
+    for i in range(width):
+        rhs = wp.float64(seed[world % seed.shape[0], i])
+        for j in range(i):
+            rhs -= factor[world, i * width + j] * result[world, j]
+        result[world, i] = rhs / factor[world, i * width + i]
+    _back_substitute(factor, result, world, width)

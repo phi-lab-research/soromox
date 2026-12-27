@@ -51,6 +51,11 @@ selection and world dimensions. See
 for pose and Jacobian conventions, force signs and worked examples.
 
 Frame queries evaluate poses, Jacobians, Jacobian rates and strain.
+Choose the [forward dynamics solver](../../user-guide/kinematics-and-dynamics.md#choosing-a-forward-dynamics-solver)
+when preparing the runtime. Both methods share the same query and status.
+Use `inertia_product` for inertial effort and `inverse_dynamics` for total required effort.
+Both queries use recursive evaluation with either forward solver.
+
 Individual matrices, forces and energies precede `dynamics_terms`, followed by
 `inverse_dynamics` and `forward_dynamics`. In array shapes, `nq` denotes
 `model.num_generalized_coordinates` and `nv` denotes

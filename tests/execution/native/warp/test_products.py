@@ -3,38 +3,60 @@
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 import warp as wp
 
 from soromox import model as sm
 from soromox.execution.warp.derivatives import products
-from tests.cases.mechanisms import compliant_arm, filtered_flexor
-from tests.execution.derivative_cases import check_products
+from soromox.execution.warp.mechanics.expressions import assembly
+from tests.cases.mechanisms import (
+    compliant_arm,
+    filtered_flexor,
+    floating_rod_with_payload,
+    serial_model,
+)
+from tests.execution.derivative_cases import (
+    check_forward_dynamics_derivatives,
+    check_products,
+)
 
 
-def test_products(device: str) -> None:
+@pytest.mark.parametrize("solver", ["recursive", "dense"])
+def test_products(solver: str, device: str) -> None:
     """Check articulated dynamics and filtered actuator products on Warp.
 
     Args:
+        solver: Forward dynamics method.
         device: CPU or CUDA device.
     """
     check_products(
         lambda m: m.prepare(
-            backend="warp", device=device, num_worlds=2, dtype="float64"
+            forward_dynamics_solver=solver,
+            backend="warp",
+            device=device,
+            num_worlds=2,
+            dtype="float64",
         ),
         lambda x: wp.array(x, dtype=wp.float64, device=device),
         lambda x: x.numpy(),
     )
 
 
-def test_independent_recordings(device: str) -> None:
+@pytest.mark.parametrize("solver", ["recursive", "dense"])
+def test_independent_recordings(device: str, solver: str) -> None:
     """Reuse static instructions while keeping live partials independent.
 
     Args:
         device: CPU or CUDA device.
+        solver: Method used for the primal acceleration.
     """
     model = compliant_arm().build()
     runtime = model.prepare(
-        backend="warp", device=device, dtype="float64", num_worlds=2
+        forward_dynamics_solver=solver,
+        backend="warp",
+        device=device,
+        dtype="float64",
+        num_worlds=2,
     )
     params = runtime.parameters()
     state = runtime.state(params)
@@ -134,16 +156,24 @@ def test_autodiff_directions(device: str) -> None:
             assert record.call_args.kwargs["modes"] == (mode,)
 
 
-def test_variable_strain_autodiff(device: str) -> None:
+@pytest.mark.parametrize("solver", ["recursive", "dense"])
+def test_variable_strain_autodiff(device: str, solver: str) -> None:
     """Compare Warp Jets to finite differences and the tape to the transpose.
 
     Args:
         device: CPU or CUDA device.
+        solver: Method used for the primal acceleration.
     """
     model = filtered_flexor().build(
         spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
     )
-    run = model.prepare(backend="warp", device=device, num_worlds=2, dtype="float64")
+    run = model.prepare(
+        forward_dynamics_solver=solver,
+        backend="warp",
+        device=device,
+        num_worlds=2,
+        dtype="float64",
+    )
     params = run.parameters()
     q = np.array([[0.7, 0.8], [9.0, -0.7]])
     direction = np.array([[0.2, -0.15], [0.1, 0.35]])
@@ -169,3 +199,89 @@ def test_variable_strain_autodiff(device: str) -> None:
         (direction * cotangent).sum(axis=1),
         rtol=1e-9,
     )
+
+
+@pytest.mark.parametrize("mode", ["mixed", "autodiff"])
+def test_rod_motion_derivatives(device: str, mode: str) -> None:
+    """Check shared SE(3) weights for coupled twist, bending and shear.
+
+    Args:
+        device: Warp execution device.
+        mode: Implicit differentiation or explicit elimination.
+    """
+    model = (
+        filtered_flexor()
+        .with_actuators()
+        .build(
+            spatial_discretization=sm.GVS.legendre(
+                order=1, cells=2, strain_components=("kappa_x", "kappa_z", "sigma_y")
+            )
+        )
+    )
+    check_forward_dynamics_derivatives(
+        model.prepare(
+            backend="warp",
+            device=device,
+            num_worlds=2,
+            dtype="float64",
+            forward_dynamics_solver="recursive",
+        ),
+        lambda x: x.numpy(),
+        derivative_mode=mode,
+    )
+
+
+@pytest.mark.parametrize("name", ["inertia_product", "inverse_dynamics"])
+def test_effort_actions(name: str, device: str) -> None:
+    """Check both acceleration products without recording a dense matrix.
+
+    Args:
+        name: Required or inertial effort query.
+        device: Execution device.
+    """
+    model = serial_model()
+    run = model.prepare(backend="warp", num_worlds=2, dtype="float64", device=device)
+    p = run.parameters()
+    x = run.state(p)
+    rng = np.random.default_rng(9)
+    seed = run.import_arrays(rng.normal(size=(2, model.num_generalized_velocities)))
+    expected = run.inertia_product(p, x, seed).numpy()
+    op = run.query(name, wrt=("acceleration",))
+    with (
+        patch.object(assembly, "assemble", side_effect=AssertionError),
+        op.linearize(p, x, seed)[1] as record,
+    ):
+        np.testing.assert_allclose(
+            record.jvp(acceleration=seed).numpy(), expected, atol=1e-10
+        )
+        np.testing.assert_allclose(
+            record.vjp(seed).acceleration.numpy(), expected, atol=1e-10
+        )
+
+
+@pytest.mark.parametrize("mode", ["mixed", "autodiff"])
+def test_root_translation(mode: str) -> None:
+    """Keep the free root translation out of the mechanical residual.
+
+    Args:
+        mode: Implicit or explicit differentiation of the block solve.
+    """
+    model = floating_rod_with_payload()
+    run = model.prepare(
+        backend="warp",
+        device="cpu",
+        num_worlds=1,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    p = run.parameters()
+    rng = np.random.default_rng(7)
+    delta = run.import_arrays(
+        rng.normal(0, 0.02, (1, model.num_generalized_velocities))
+    )
+    x = run.state(p, q=run.retract_configuration(run.state(p).q, delta), v=delta)
+    op = run.query("forward_dynamics", wrt=("state",), derivative_mode=mode)
+    with op.linearize(p, x, external_force=delta)[1] as record:
+        gradient = record.vjp(delta).state
+        np.testing.assert_array_equal(gradient.q.numpy()[:, 4:7], 0.0)
+        np.testing.assert_array_equal(gradient.v.numpy()[:, 3:6], 0.0)

@@ -5,7 +5,7 @@ from math import factorial
 import numpy as np
 
 from .elementary import cos, positive, sin, sqrt, step
-from .graph import Scalar
+from .graph import ExpressionGraph, Scalar
 
 
 def rotation_coefficients(x: Scalar) -> list[Scalar]:
@@ -38,6 +38,19 @@ def rotation_coefficients(x: Scalar) -> list[Scalar]:
     return result
 
 
+def skew_matrix(vector: np.ndarray) -> np.ndarray:
+    """Build the matrix for a cross product with a numeric or symbolic vector.
+
+    Args:
+        vector: Three components in the local coordinate frame.
+
+    Returns:
+        Matrix whose product with ``v`` equals ``vector × v``.
+    """
+    x, y, z = vector
+    return np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]], object)
+
+
 def exp_se3(xi: np.ndarray) -> np.ndarray:
     """Evaluate a rigid transform from exponential coordinates.
 
@@ -50,7 +63,7 @@ def exp_se3(xi: np.ndarray) -> np.ndarray:
     """
     x, y, z = xi[:3]
     a, b, c = rotation_coefficients(x * x + y * y + z * z)
-    skew = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]], object)
+    skew = skew_matrix(xi[:3])
     square = skew @ skew
     pose = np.eye(4, dtype=object)
     pose[:3, :3] += skew * a + square * b
@@ -75,6 +88,45 @@ def cross(a: np.ndarray, b: np.ndarray) -> np.ndarray:
             a[0] * b[1] - a[1] * b[0],
         ],
         object,
+    )
+
+
+def left_jacobian_columns(
+    graph: ExpressionGraph, xi: np.ndarray, directions: np.ndarray
+) -> np.ndarray:
+    """Apply the SE(3) left Jacobian to every local increment direction.
+
+    For the angular block use the two weights of the SO(3) left Jacobian.
+    The linear block follows by varying the rotation vector along the
+    translation. Its correction uses the same two weight derivatives for
+    all columns, including at zero rotation.
+
+    Args:
+        graph: Owner of the increment expressions.
+        xi: Angular and linear exponential coordinates.
+        directions: Increment variations in columns, angular first.
+
+    Returns:
+        Spatial motion columns expressed about the parent origin.
+    """
+    omega, translation = xi[:3], xi[3:]
+    angle_sq = graph.scalar(omega @ omega)
+    _, b, c = rotation_coefficients(angle_sq)
+    db, dc = graph.jvp(
+        np.array([angle_sq], object),
+        np.array([b, c], object),
+        tangent=[2 * (omega @ translation)],
+    )
+    angular, linear = directions[:3], directions[3:]
+    first = cross(omega, angular)
+    second = cross(omega, first)
+    lower = cross(translation, angular) + cross(omega, linear)
+    lower_second = cross(translation, first) + cross(omega, lower)
+    return np.vstack(
+        (
+            angular + first * b + second * c,
+            linear + lower * b + lower_second * c + first * db + second * dc,
+        )
     )
 
 

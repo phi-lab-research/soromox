@@ -16,11 +16,20 @@ from tests.execution.integration_cases import (
 )
 
 
-def test_fixed_steps():
-    """Check the CPU scan and rollback."""
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_fixed_steps(solver: str) -> None:
+    """Check the CPU scan and rollback.
+
+    Args:
+        solver: Forward method used at each integration stage.
+    """
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         run = rotor().prepare(
-            backend="jax", device="cpu", num_worlds=2, dtype="float64"
+            backend="jax",
+            device="cpu",
+            num_worlds=2,
+            dtype="float64",
+            forward_dynamics_solver=solver,
         )
         check_steps(run, jnp.asarray, np.asarray)
 

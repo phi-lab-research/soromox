@@ -201,3 +201,26 @@ def serial_model(intervals: int = 3) -> smx.Model:
             ),
         }
     )
+
+
+def floating_rod_with_payload() -> smx.Model:
+    """Build a free rod with an offset inertia at a fixed material distance.
+
+    Returns:
+        A rod whose attachment can change cells when the length changes.
+    """
+    link = filtered_flexor().root
+    spec = smx.ModelSpec(link, root_joint=smx.JointSpec.free()).with_inertias(
+        smx.InertiaSpec(
+            "plate",
+            link.frame(s=0.09),
+            mass=0.035,
+            com=(0.01, 0.02, 0.0),
+            inertia_com=smx.diagonal_inertia(1e-5, 2e-5, 2e-5),
+        )
+    )
+    return spec.build(
+        spatial_discretization=smx.GVS.legendre(
+            order=2, cells=2, strain_components=("kappa_y", "kappa_z")
+        )
+    )

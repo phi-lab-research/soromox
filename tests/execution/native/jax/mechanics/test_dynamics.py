@@ -1,5 +1,7 @@
 """JAX mechanical reference and transformation checks."""
 
+from collections.abc import Callable
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -7,16 +9,33 @@ import pytest
 
 from soromox import model as sm
 from soromox.execution import Status, UnsupportedQueryError
-from tests.cases.mechanisms import Arm, compliant_arm, filtered_flexor
+from soromox.execution.status import StatusCode
+from tests.cases.mechanisms import (
+    Arm,
+    compliant_arm,
+    filtered_flexor,
+    floating_rod_with_payload,
+    serial_model,
+)
 from tests.cases.references import arm_at_rest
+from tests.execution.mechanical_cases import check_rod_dynamics
 
 
-def test_compiled_arm() -> None:
-    """Keep shared field derivatives and status available under JIT."""
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_compiled_arm(solver: str) -> None:
+    """Keep shared field derivatives and status available under JIT.
+
+    Args:
+        solver: Forward method differentiated through the mass update.
+    """
     spec = compliant_arm()
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         run = spec.build().prepare(
-            backend="jax", device="cpu", dtype="float64", num_worlds=2
+            backend="jax",
+            device="cpu",
+            dtype="float64",
+            num_worlds=2,
+            forward_dynamics_solver=solver,
         )
         params = run.parameters()
         x = run.state(params)
@@ -97,13 +116,16 @@ def test_serial_material_gradient() -> None:
     Returns:
         None. Verify the analytic axial stiffness integral under JIT.
     """
-    spec=filtered_flexor().with_actuators()
-    rod=spec.root
-    model=spec.build(spatial_discretization=sm.GVS.legendre(order=2,strain_components=("sigma_x",)))
-    runtime=model.prepare(backend="jax",device="cpu",num_worlds=2)
-    params=runtime.parameters()
-    state=runtime.state(params,q=jnp.array([[0.,0.,0.1]],dtype=jnp.float32))
-    def loss(length:jax.Array,modulus:jax.Array)->jax.Array:
+    spec = filtered_flexor().with_actuators()
+    rod = spec.root
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(order=2, strain_components=("sigma_x",))
+    )
+    runtime = model.prepare(backend="jax", device="cpu", num_worlds=2)
+    params = runtime.parameters()
+    state = runtime.state(params, q=jnp.array([[0.0, 0.0, 0.1]], dtype=jnp.float32))
+
+    def loss(length: jax.Array, modulus: jax.Array) -> jax.Array:
         """Sum the second order restoring effort.
 
         Args:
@@ -113,12 +135,58 @@ def test_serial_material_gradient() -> None:
         Returns:
             Sum of the degree two generalized forces.
         """
-        values=params.at[rod].set(length=length,young_modulus=modulus)
-        passive,_=runtime.passive_force(values,state,errors="return")
-        return passive[:,2].sum()
-    lengths=jnp.array([0.15,0.25],dtype=jnp.float32)
-    modulus=jnp.array([2e6],dtype=jnp.float32)
-    dl,de=jax.jit(jax.grad(loss,argnums=(0,1)))(lengths,modulus)
-    scale=np.prod(rod.cross_section.dimensions)*0.1/5
-    np.testing.assert_allclose(dl,np.full(2,scale*2e6),rtol=1e-5)
-    np.testing.assert_allclose(de,[scale*0.4],rtol=1e-5)
+        values = params.at[rod].set(length=length, young_modulus=modulus)
+        passive, _ = runtime.passive_force(values, state, errors="return")
+        return passive[:, 2].sum()
+
+    lengths = jnp.array([0.15, 0.25], dtype=jnp.float32)
+    modulus = jnp.array([2e6], dtype=jnp.float32)
+    dl, de = jax.jit(jax.grad(loss, argnums=(0, 1)))(lengths, modulus)
+    scale = np.prod(rod.cross_section.dimensions) * 0.1 / 5
+    np.testing.assert_allclose(dl, np.full(2, scale * 2e6), rtol=1e-5)
+    np.testing.assert_allclose(de, [scale * 0.4], rtol=1e-5)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+@pytest.mark.parametrize("case", [serial_model, floating_rod_with_payload])
+def test_compiled_rod(case: Callable, solver: str) -> None:
+    """Check a compiled solve against the assembled equation.
+
+    Args:
+        case: Mixed or floating model factory.
+        solver: Forward dynamics algorithm.
+    """
+    with jax.enable_x64(True):
+        run = case().prepare(
+            backend="jax",
+            device="cpu",
+            num_worlds=2,
+            dtype="float64",
+            forward_dynamics_solver=solver,
+        )
+        check_rod_dynamics(run, np.asarray, jax.jit)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_singular_zero_load(solver: str) -> None:
+    """Require positive pivots even when the generalized load vanishes.
+
+    Args:
+        solver: Forward method under test.
+    """
+    model = filtered_flexor().build(
+        spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
+    )
+    run = model.prepare(
+        backend="jax", device="cpu", num_worlds=2, forward_dynamics_solver=solver
+    )
+    p = (
+        run.parameters()
+        .at[model.spec.root]
+        .set(density=jnp.array([1000.0, 0.0], dtype=jnp.float32))
+    )
+    a, status = jax.jit(run.forward_dynamics, static_argnames=("errors",))(
+        p, run.state(p), errors="return"
+    )
+    np.testing.assert_array_equal(status.code, [0, StatusCode.SINGULAR])
+    assert np.isnan(a[1]).all()

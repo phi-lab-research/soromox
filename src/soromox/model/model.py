@@ -85,6 +85,7 @@ class Model:
         num_worlds: int = 1,
         device: str | None = None,
         dtype: str = "float32",
+        forward_dynamics_solver: str = "dense",
     ) -> execution.ModelRuntime:
         """Bind identical model layouts to a numerical backend.
 
@@ -93,6 +94,8 @@ class Model:
             num_worlds: Number of independent instances.
             device: Device name, for example cpu or cuda:0.
             dtype: Floating point precision, float32 or float64.
+            forward_dynamics_solver: Use "dense" for Cholesky or "recursive" for
+                direct elimination of joint and strain coordinates.
 
         Returns:
             A runtime for dispatching queries on the selected device.
@@ -100,7 +103,11 @@ class Model:
         if type(num_worlds) is not int or num_worlds < 1:
             raise ValueError("num_worlds must be a positive integer")
         return execution.ModelRuntime.from_models(
-            (self,) * num_worlds, backend=backend, device=device, dtype=dtype
+            (self,) * num_worlds,
+            backend=backend,
+            device=device,
+            dtype=dtype,
+            forward_dynamics_solver=forward_dynamics_solver,
         )
 
     @property

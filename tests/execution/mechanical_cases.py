@@ -48,6 +48,19 @@ def _check_terms(
         )
     matrix = host(terms.inertia_matrix)
     assert matrix.shape == (2, 2, 2)
+    prescribed = run.import_arrays(np.array([[0.3, -0.7], [0.2, 0.6]]))
+    np.testing.assert_allclose(
+        host(run.inertia_product(params, state, prescribed)),
+        np.einsum("wij,wj->wi", matrix, host(prescribed)),
+        atol=1.0e-10,
+    )
+    invalid = array([[0.1, 0.4], [np.nan, -0.2]])
+    for name in ("inertia_product", "inverse_dynamics"):
+        _, status = run.query(name)(
+            params, state, acceleration=invalid, errors="return"
+        )
+        np.testing.assert_array_equal(host(status.code), [0, StatusCode.INVALID_INPUT])
+        assert host(status.operation)[1] == OPERATION_IDS[name]
     acceleration = np.array([[0.6, -0.7]])
     expected = (
         matrix @ acceleration[0]
@@ -544,3 +557,69 @@ def check_axial_modes(prepare: Prepare, array: ArrayFactory, host: ToHost) -> No
     np.testing.assert_allclose(host(terms.gravity_force), gravity, atol=1e-12)
     np.testing.assert_allclose(host(terms.coriolis_force), 0.0, atol=1e-12)
     np.testing.assert_allclose(host(terms.passive_force), elastic, atol=1e-11)
+
+
+def check_rod_dynamics(
+    run: ModelRuntime,
+    host: Callable[[Any], np.ndarray],
+    compile_solve: Callable | None = None,
+) -> None:
+    """Compare the selected forward solver with the assembled equation at nonzero speed.
+
+    Args:
+        run: Two double precision worlds of a rod model.
+        host: Convert an array for comparison.
+        compile_solve: Optional native JIT wrapper.
+
+    Returns:
+        None. Check acceleration and per-world residuals.
+    """
+    model = run.models[0]
+    params = (
+        run.parameters()
+        .at[model.spec.root]
+        .set(length=run.import_arrays(np.array([0.15, 0.23])))
+    )
+    shape = (2, model.num_generalized_velocities)
+    rng = np.random.default_rng(16)
+    delta = run.import_arrays(rng.normal(0, 0.1, shape))
+    q = run.retract_configuration(run.state(params).q, delta)
+    state = run.state(params, q=q, v=run.import_arrays(rng.normal(0, 0.02, shape)))
+    force = run.import_arrays(rng.normal(0, 0.003, shape))
+    terms = run.dynamics_terms(params, state)
+    bias = (
+        host(terms.coriolis_force)
+        + host(terms.gravity_force)
+        + host(terms.passive_force)
+    )
+    rhs = host(force) - bias
+    matrix = host(terms.inertia_matrix)
+    prescribed = run.import_arrays(rng.normal(0, 0.3, shape))
+    required = run.inverse_dynamics(params, state, prescribed)
+    np.testing.assert_allclose(
+        host(required),
+        (matrix @ host(prescribed)[..., None])[..., 0] + bias,
+        rtol=1e-8,
+        atol=1e-8,
+    )
+    solve = run.query("forward_dynamics")
+    if compile_solve is not None:
+        solve = compile_solve(solve, static_argnames=("errors",))
+    actual, status = solve(params, state, external_force=force, errors="return")
+    status.raise_if_failed()
+    a = host(actual)
+    np.testing.assert_allclose(
+        a, np.linalg.solve(matrix, rhs[..., None])[..., 0], rtol=1e-7, atol=1e-7
+    )
+    np.testing.assert_allclose(
+        np.einsum("wij,wj->wi", matrix, a), rhs, rtol=1e-7, atol=1e-8
+    )
+    invalid = host(force).copy()
+    invalid[1, 0] = np.nan
+    _, invalid_status = solve(
+        params, state, external_force=run.import_arrays(invalid), errors="return"
+    )
+    np.testing.assert_array_equal(
+        host(invalid_status.code), [0, StatusCode.INVALID_INPUT]
+    )
+    assert host(invalid_status.operation)[1] == OPERATION_IDS["forward_dynamics"]

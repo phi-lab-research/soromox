@@ -35,6 +35,7 @@ class ModelRuntime:
         backend: str,
         device: str | None = None,
         dtype: str = "float32",
+        forward_dynamics_solver: str = "dense",
     ) -> None:
         """Prepare layout and device metadata.
 
@@ -43,6 +44,8 @@ class ModelRuntime:
             backend: Explicit numerical backend.
             device: Backend device name or its default.
             dtype: Floating point precision, float32 or float64.
+            forward_dynamics_solver: Use "dense" for Cholesky or "recursive" for
+                direct elimination of joint and strain coordinates.
         """
         self.models = tuple(models)
         self.groups = group_worlds(self.models)
@@ -53,11 +56,23 @@ class ModelRuntime:
             )
         if dtype not in ("float32", "float64"):
             raise ValueError("Choose float32 or float64")
+        if forward_dynamics_solver not in ("dense", "recursive"):
+            raise ValueError("forward_dynamics_solver must be 'dense' or 'recursive'")
+        self._forward_dynamics_solver = forward_dynamics_solver
         self.dtype = dtype
         self.backend = backend
         self._ops = backends.load_backend(backend)
         self.device = self._ops.select_device(device, dtype)
         self._queries: dict[str, Query] = {}
+
+    @property
+    def forward_dynamics_solver(self) -> str:
+        """Return the method bound to forward dynamics and integration stages.
+
+        Returns:
+            The fixed solver choice for all model groups in this runtime.
+        """
+        return self._forward_dynamics_solver
 
     @classmethod
     def from_models(
@@ -67,6 +82,7 @@ class ModelRuntime:
         backend: str,
         device: str | None = None,
         dtype: str = "float32",
+        forward_dynamics_solver: str = "dense",
     ) -> ModelRuntime:
         """Bind an ordered batch of built models.
 
@@ -75,11 +91,19 @@ class ModelRuntime:
             backend: Explicit numerical backend.
             device: Backend device name or its default.
             dtype: Floating point precision.
+            forward_dynamics_solver: Use "dense" for Cholesky or "recursive" for
+                direct elimination of joint and strain coordinates.
 
         Returns:
             A runtime with stable global world IDs.
         """
-        return cls(models, backend=backend, device=device, dtype=dtype)
+        return cls(
+            models,
+            backend=backend,
+            device=device,
+            dtype=dtype,
+            forward_dynamics_solver=forward_dynamics_solver,
+        )
 
     def query(
         self,
@@ -855,6 +879,8 @@ class ModelRuntime:
     ) -> Any:
         """Compute the total generalized effort for a prescribed acceleration.
 
+        Both forward solvers use the same recursive inverse dynamics.
+
         Args:
             params: Physical inputs for this runtime.
             state: Current configurations and velocities.
@@ -914,6 +940,45 @@ class ModelRuntime:
             state,
             control,
             external_force=external_force,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
+
+    def inertia_product(
+        self,
+        params: Parameters,
+        state: State,
+        acceleration: Any,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Apply the generalized inertia to an acceleration.
+
+        Args:
+            params: Physical inputs for this runtime.
+            state: Current configurations and velocities.
+            acceleration: Native array of shape ``(1, nv)`` or ``(W, nv)``, or a mapping
+                by model for mixed worlds.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Required ``M @ acceleration`` of shape ``(W, nv)``,
+            in velocity order.
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("inertia_product")(
+            params,
+            state,
+            acceleration,
             errors=errors,
             workspace=workspace,
             out=out,

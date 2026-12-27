@@ -8,7 +8,12 @@ import warp as wp
 from ...mechanics import layout
 from ...status import OPERATION_IDS, StatusCode
 from ..math.spatial import angular_part, linear_part
-from .assembly import Dynamics, accumulate_point_inertia, joint_terms, section_terms
+from .assembly import (
+    Dynamics,
+    accumulate_point_inertia,
+    accumulate_site_terms,
+    joint_terms,
+)
 from .kinematics import Path, eval_frame_motion, point_column
 
 # Products use the explicit derivative program. Avoid generating a second adjoint
@@ -70,7 +75,9 @@ def _coriolis_matrix(
             if not eval_frame_motion(path, params, world, offset, num_dofs, True, True):
                 valid = False
             for site in range(data.sites.shape[0]):
-                body = section_terms(data, path, params, world, offset, num_dofs, site)
+                body = accumulate_site_terms(
+                    data, path, params, world, offset, num_dofs, site
+                )
                 if body.mass < wp.float64(0.0):
                     valid = False
                 accumulate_point_inertia(
@@ -170,7 +177,9 @@ def evaluate_dynamics_term_kernel(
                 for k in range(num_dofs):
                     data.terms[world, j * num_dofs + k] = data.impedance[j, start + k]
         for site in range(data.sites.shape[0]):
-            body = section_terms(data, path, params, world, offset, num_dofs, site)
+            body = accumulate_site_terms(
+                data, path, params, world, offset, num_dofs, site
+            )
             if body.mass < zero:
                 valid = False
             if kinetic or gravity:

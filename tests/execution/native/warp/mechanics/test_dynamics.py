@@ -1,5 +1,7 @@
 """Native mechanics on the CPU and each available GPU."""
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 import warp as wp
@@ -10,21 +12,29 @@ from soromox.execution.warp import api
 from tests.cases.mechanisms import (
     compliant_arm,
     filtered_flexor,
+    floating_rod_with_payload,
     rotary_stage,
     serial_model,
 )
+from tests.execution.mechanical_cases import check_rod_dynamics
 
 
-def test_mixed_inverse_dynamics(device: str) -> None:
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_mixed_inverse_dynamics(device: str, solver: str) -> None:
     """Recover per-model accelerations and keep diagnostic rows in world order.
 
     Args:
         device: Warp device alias.
+        solver: Forward method shared across both groups.
     """
     arm = compliant_arm().build()
     rod = filtered_flexor().build(spatial_discretization=sm.GVS.legendre(order=0))
     run = ModelRuntime.from_models(
-        [arm, rod, arm, rod], backend="warp", device=device, dtype="float64"
+        [arm, rod, arm, rod],
+        backend="warp",
+        device=device,
+        dtype="float64",
+        forward_dynamics_solver=solver,
     )
     params = run.parameters()
     state = run.state(params)
@@ -91,3 +101,23 @@ def test_variable_width_scratch(device: str) -> None:
         ]
         for model in runtime.groups:
             np.testing.assert_allclose(actual[model].numpy(), 1, atol=1e-6)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+@pytest.mark.parametrize("case", [serial_model, floating_rod_with_payload])
+def test_rod(device: str, case: Callable, solver: str) -> None:
+    """Check forward and inverse dynamics on both Warp devices.
+
+    Args:
+        device: Warp device alias.
+        case: Mixed or floating model factory.
+        solver: Forward dynamics algorithm.
+    """
+    run = case().prepare(
+        backend="warp",
+        device=device,
+        num_worlds=2,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    check_rod_dynamics(run, lambda x: x.numpy())
