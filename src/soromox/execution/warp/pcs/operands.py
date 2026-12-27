@@ -752,7 +752,7 @@ def _spatial(values):
     return np.pad(values, [(0, 0)] * (values.ndim - 1) + [(2, 1)])
 
 
-def _cell_endpoints(model):
+def point_fractions(model):
     """Normalize quadrature and tip distances in each segment.
 
     Args:
@@ -776,7 +776,7 @@ def recorded_dynamics_operands(model, device) -> SpatialCellOperands:
     """
     count, dofs = model.num_segments, model.num_internal_dofs
     lengths = np.asarray(model.L)
-    points = _cell_endpoints(model)
+    points = point_fractions(model)
     cells = points.shape[1]
     indices = np.asarray(model.active_strain_indices)
     scales = np.asarray(model.active_strain_scales)
@@ -863,7 +863,7 @@ def recorded_kinematics_operands(model) -> RodKinematicsOperands:
     active = np.asarray(model.active_strain_indices) >= 0
     if model.is_planar:
         active = _spatial(active)
-    grid = _cell_endpoints(model)
+    grid = point_fractions(model)
     return RodKinematicsOperands(
         base_transform=base,
         integration_points=np.pad(grid, ((0, 0), (1, 0))),

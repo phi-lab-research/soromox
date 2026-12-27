@@ -49,7 +49,7 @@ def planar_cell_data(op, device):
         device: Target Warp device.
 
     Returns:
-        Device constants shared by independent prepared operations.
+        Complete node arrays and coordinate ranges through the tip.
     """
     data = PlanarCellData()
     data.floating = op.floating
@@ -134,21 +134,19 @@ def planar_cell_data(op, device):
 
     # Pack the active chain once so the device walks consecutive nodes.
     # A zero inertia transports motion through a joint or a massless cell.
-    active, items = np.asarray(active_nodes(op, points)).T
+    active, items = np.asarray(active_nodes(op, points, include_tail=True)).T
     data.sources = wp.array(
         np.column_stack((active, items)), dtype=wp.vec2i, device=device
     )
     inertias = np.zeros((len(active), masses.shape[-1]))
     inertias[items >= 0] = masses.reshape(-1, masses.shape[-1])[items[items >= 0]]
-    # A coordinate reduces just its own joint or link. The final link may
-    # omit terminal cells beyond the last inertia in the active sweep.
+    # Sampling needs the full link even when dynamics skips its massless tail.
     ranges = np.empty((internal, 3), dtype=np.int32)
     indices = np.stack((joints, links), axis=1)
     segment, link, local = np.nonzero(indices >= 0)
-    counts = np.where(segment == segments - 1, points, cells)
     starts = np.searchsorted(active, segment * stride + link)
     ranges[indices[segment, link, local]] = np.column_stack(
-        (starts, np.where(link, counts, 1), local)
+        (starts, np.where(link, cells, 1), local)
     )
     nodes = segments * stride
     data.ranges = wp.array(ranges, dtype=wp.vec3i, device=device)
@@ -315,6 +313,39 @@ class RodCellGrid:
 
         Returns:
             Planar node arrays or the shared spatial cell arrays.
+        """
+        if not self.is_planar:
+            return self.spatial_data
+        full = self.sampling_data
+        tail = self.operands.num_cells - self.operands.weighted_inertias.shape[1]
+        if not tail:
+            return full
+        # Dynamics stops at the final inertia. Slice the same device storage
+        # so sampling can continue to the tip without another grid upload.
+        data = PlanarCellData()
+        data.floating, data.gravity, data.ranges = (
+            full.floating,
+            full.gravity,
+            full.ranges,
+        )
+        end = full.sources.shape[0] - tail
+        for name in (
+            "sources",
+            "columns",
+            "lengths",
+            "reference",
+            "basis",
+            "weighted_inertias",
+        ):
+            setattr(data, name, getattr(full, name)[:end])
+        return data
+
+    @cached_property
+    def sampling_data(self):
+        """Bind every node needed to reach the tip.
+
+        Returns:
+            Complete device arrays shared with the dynamics traversal.
         """
         if self.is_planar:
             return planar_cell_data(self.operands, self.device)

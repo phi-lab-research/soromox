@@ -11,22 +11,86 @@ import warp as wp
 
 from ....common.magnus import magnus_weights
 from ....common.planar_inertia import planar_momentum_components
-from ....derivative_method import DERIVATIVE_METHOD_AUTODIFF
+from ....derivative_method import (
+    DERIVATIVE_METHOD_AUTODIFF,
+    DerivativeMethod,
+    derivative_method_code,
+)
 from ...cells.grid import PlanarCellData, RodCellGrid
-from ..common import InertiaAction, J, action_entry, model_at, write_projection
+from ..common import (
+    InertiaAction,
+    J,
+    action_entry,
+    model_at,
+    physical_operand,
+    seeded,
+    write_projection,
+)
 from ..motion import planar
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
 
+@wp.struct
+class PlanarCellJetData:
+    """Planar basis and physical arrays shared by dynamics and sampling.
+
+    Attributes:
+        cells: Padded cell count per segment.
+        link_basis_rows: Planar component of each active column, or minus one.
+        cell_widths: Normalized widths in segment order.
+        segment_lengths: Current lengths in metres.
+        link_basis_z1_values: First scaled basis samples.
+        link_basis_z2_values: Second scaled basis samples.
+        weighted_masses: Physical inertia rows in the original design layout.
+        derivative_method: Method for differentiating convective acceleration.
+    """
+
+    cells: int
+    link_basis_rows: wp.array2d[wp.int32]
+    cell_widths: wp.array2d[wp.float64]
+    segment_lengths: wp.array[J.scalar]
+    link_basis_z1_values: wp.array2d[J.scalar]
+    link_basis_z2_values: wp.array2d[J.scalar]
+    weighted_masses: wp.array2d[J.scalar]
+    derivative_method: int
+
+
+def model_data(recorder, parameters, *, derivative_method=DerivativeMethod.AUTODIFF):
+    """Bind planar geometry without creating a spatial dynamics recorder.
+
+    Args:
+        recorder: Shared planar cell bindings.
+        parameters: Optional prepared physical Jets.
+        derivative_method: Rule for local acceleration derivatives.
+
+    Returns:
+        Jet descriptor in the planar coordinate layout.
+    """
+    model = PlanarCellJetData()
+    model.cells = recorder.cells
+    model.link_basis_rows = recorder.rows
+    model.cell_widths = recorder.widths
+    model.derivative_method = derivative_method_code(derivative_method)
+    for name in recorder.defaults._cls.vars:
+        setattr(
+            model,
+            name,
+            seeded(
+                physical_operand(parameters, name, getattr(recorder.defaults, name))
+            ),
+        )
+    return model
+
+
 @wp.func
-def _basis(
+def basis_pair(
     model: Any, grid: PlanarCellData, node: int, segment: int, cell: int, local: int
 ):
     """Read both authored samples or the current length-dependent physical Jets.
 
     Args:
-        model: Spatial descriptor holding the physical inputs for this planar rod.
+        model: Planar descriptor with physical inputs in the authored layout.
         grid: Planar joint and cell data in integration order.
         node: Packed node index.
         segment: Source segment index.
@@ -38,8 +102,8 @@ def _basis(
     """
     first = J.constant_vec3(grid.basis[node, 0, local])
     second = J.constant_vec3(grid.basis[node, 1, local])
-    if cell >= 0 and model.link_local_to_global[segment, local] >= 0:
-        axis = model.link_basis_rows[segment, local] - 2
+    if cell >= 0 and model.link_basis_rows[segment, local] >= 0:
+        axis = model.link_basis_rows[segment, local]
         item = segment * model.cells + cell
         first[axis] = model.link_basis_z1_values[item, local]
         second[axis] = model.link_basis_z2_values[item, local]
@@ -77,16 +141,13 @@ def _local(
     cell = source % (model.cells + 1) - 1
     length = J.constant(wp.float64(1.0))
     if cell >= 0:
-        length = (
-            model.segment_lengths[segment]
-            * model.cell_widths[segment * model.cells + cell]
-        )
+        length = model.segment_lengths[segment] * model.cell_widths[segment, cell]
     x = J.constant_vec3(grid.reference[node, 0])
     y = J.constant_vec3(grid.reference[node, 1])
     u, w = J.vec3(), J.vec3()
     for i in range(grid.columns.shape[1]):
         idx = grid.columns[node, i]
-        a, b = _basis(model, grid, node, segment, cell, i)
+        a, b = basis_pair(model, grid, node, segment, cell, i)
         x += a * q[e, idx]
         y += b * q[e, idx]
         u += a * v[e, idx]
@@ -108,7 +169,7 @@ def _local(
     )
     rates[e, node] = rate
     for i in range(grid.columns.shape[1]):
-        first, second = _basis(model, grid, node, segment, cell, i)
+        first, second = basis_pair(model, grid, node, segment, cell, i)
         columns[e, node, i] = h * (first + second) + k * (
             planar.bracket(first, y) + planar.bracket(x, second)
         )
@@ -119,7 +180,7 @@ def _mass(model: Any, item: int, x: J.vec3):
     """Apply the planar submatrix of a diagonal or full sectional inertia.
 
     Args:
-        model: Spatial descriptor holding the physical inputs for this planar rod.
+        model: Planar descriptor with physical inputs in the authored layout.
         item: Spatial mass row, or minus one for an unloaded joint.
         x: Planar motion vector.
 
@@ -258,7 +319,7 @@ def schedule(
 
     Args:
         record: Append a launch with its bound descriptor.
-        model: Spatial descriptor holding the physical inputs for this planar rod.
+        model: Planar descriptor with physical inputs in the authored layout.
         q: Planar configurations and their directions.
         v: Planar velocities and their directions.
         outputs: Term and derivative buffers.

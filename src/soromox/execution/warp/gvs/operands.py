@@ -311,14 +311,9 @@ class GVSPipelineShapes:
             Mapping from public cell output argument names to array shapes.
         """
 
-        rows = self.batch_size * self.num_segments * self.num_cells * 6
-        return {
-            "adjoint": (rows, 6),
-            "tangent_local": (rows, self.max_dof),
-            "link_velocity": (rows, 1),
-            "step_velocity": (rows, 1),
-            "tangent_velocity_dot": (rows, 1),
-        }
+        return cell_output_shapes(
+            self.batch_size, self.num_segments, self.num_cells, self.max_dof
+        )
 
     def chain_outputs(self) -> dict[str, tuple[int, ...]]:
         """Return scratch and final output shapes for a persistent-chain launch.
@@ -339,6 +334,30 @@ class GVSPipelineShapes:
             "coriolis_v": (self.batch_size, self.num_velocities),
             "gravity_force": (self.batch_size, self.num_velocities),
         }
+
+
+def cell_output_shapes(
+    batch_size: int, num_segments: int, num_cells: int, max_dof: int
+) -> dict[str, tuple[int, ...]]:
+    """Size the local cell maps shared by kinematics and dynamics.
+
+    Args:
+        batch_size: Number of independent rods.
+        num_segments: Segments per rod.
+        num_cells: Integration cells per segment.
+        max_dof: Padded local coordinate width.
+
+    Returns:
+        Output shapes for the five spatial cell quantities.
+    """
+    rows = batch_size * num_segments * num_cells * 6
+    return {
+        "adjoint": (rows, 6),
+        "tangent_local": (rows, max_dof),
+        "link_velocity": (rows, 1),
+        "step_velocity": (rows, 1),
+        "tangent_velocity_dot": (rows, 1),
+    }
 
 
 class GVSKinematicsOperands(eqx.Module):

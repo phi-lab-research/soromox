@@ -297,7 +297,9 @@ def _coordinates_kernel(data: PlanarInertialForceAndJVPData):
     state = row // directions
     total, dtotal = wp.float64(0.0), wp.float64(0.0)
     span = data.ranges[column]
-    first, count, local = span[0], span[1], span[2]
+    # Sampling reaches the tip, but the force sweep ends at the last inertia.
+    first, local = span[0], span[2]
+    count = wp.min(span[1], data.basis.shape[0] - first)
     for offset in range(count):
         node = first + count - 1 - offset
         for sample in range(2):

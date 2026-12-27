@@ -20,12 +20,12 @@ from soromox.execution.warp.pcs.operands import (
     PCSKinematicsOperands,
     PCSKinematicsShapes,
 )
-from soromox.execution.warp.pcs.planar_kinematics import (
+from soromox.execution.warp.rod.samples.planar_points import (
     planar_forward_kinematics,
     planar_inertial_jacobians,
     planar_kinematics,
 )
-from soromox.execution.warp.pcs.spatial_kinematics import (
+from soromox.execution.warp.rod.samples.spatial_points import (
     spatial_cooperative_inertial_jacobians,
     spatial_cooperative_kinematics,
     spatial_forward_kinematics,

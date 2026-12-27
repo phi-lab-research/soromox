@@ -23,6 +23,7 @@ from ..common import (
     action_entry,
     as_jet,
     model_at,
+    physical_operand,
     seeded,
     write_projection,
 )
@@ -63,7 +64,7 @@ class SpatialRodJetData:
         link_reference_z2: Reference strain at the second Magnus node.
         link_constant_strain: Segments that use one constant strain sample.
         segment_lengths: Segment lengths in meters and their directions.
-        cell_widths: Normalized widths of integration cells.
+        cell_widths: Normalized GVS cell widths or PCS distances from the segment entrance.
         weighted_masses: Weighted diagonal or full spatial inertias at mass samples.
         gravity: Root gravity in spatial coordinates.
         strain: Coefficients and coordinate maps for nonlinear strain fields.
@@ -952,34 +953,6 @@ def project(
     )
 
 
-def physical_operand(parameters, name, default):
-    """Validate replacement buffers before the kernels use topology indices.
-
-    Args:
-        parameters: Prepared physical inputs or None for authored values.
-        name: Canonical operand name.
-        default: Array defining the expected device and shape.
-
-    Returns:
-        Matching FP64 or Jet array.
-    """
-    if parameters is None:
-        return default
-    x = getattr(parameters, name)
-    if (
-        not isinstance(x, wp.array)
-        or x.dtype not in (wp.float64, J.scalar)
-        or x.device != default.device
-        or not x.is_contiguous
-        or not (
-            x.shape == default.shape
-            or (name == "weighted_masses" and x.shape == (default.shape[0], 36))
-        )
-    ):
-        raise ValueError(f"Incompatible {name} for this rod on {default.device}")
-    return x
-
-
 def model_data(recorder, parameters, *, derivative_method=DerivativeMethod.AUTODIFF):
     """Bind immutable topology and the current physical arrays.
 
@@ -1040,7 +1013,6 @@ def schedule(record, model, q, v, outputs, states, *, action, primal=None):
     )
     record(cell_transforms, (batch, cells), q, v, transforms)
     action_only = outputs.bias is None
-    forces = 1 if action_only else 2
     record(
         propagate,
         batch * (n if action_only else n + 2),
@@ -1050,6 +1022,29 @@ def schedule(record, model, q, v, outputs, states, *, action, primal=None):
         history,
         action_only,
     )
+    return project_history(
+        record, history, outputs, states, action=action, primal=primal
+    )
+
+
+def project_history(record, history, outputs, states, *, action, primal):
+    """Project spatial point or cell histories with a common force and solve schedule.
+
+    Args:
+        record: Launch recorder.
+        history: Body Jacobians and motion at the mass points.
+        outputs: Requested values and directions.
+        states: Number of independent configurations.
+        action: Optional inertia product.
+        primal: Optional forward solve and terms.
+
+    Returns:
+        Body history retained by the projection kernels.
+    """
+    batch, _, width = history.shape
+    n = width - 3
+    action_only = outputs.bias is None
+    forces = 1 if action_only else 2
     if primal is not None:
         terms, solve = primal
         record(

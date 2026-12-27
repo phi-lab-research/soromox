@@ -189,9 +189,11 @@ nodes of each cell and the weighted inertia at its exit.
 
 Reuse a single `WarpEvaluator` for operations on the same model. Forward
 dynamics and analytical JVPs share the PCS quadrature points or GVS cell
-grid. Jets reuse the same topology. Each operation
-owns its output buffers and workspace. Prepare separate operations for
-concurrent calls.
+grid. Jets use the same traversal. Planar rods use
+SE(2) throughout. Spatial rods use SE(3). Sampling includes the complete
+interval to the tip, even when the dynamics sweep ends at the last mass.
+Each operation owns its output buffers and workspace. Prepare separate
+operations for concurrent calls.
 
 ## Batch worlds and directions
 
@@ -240,6 +242,12 @@ prepare physical operands outside capture. Evaluate full material
 Jacobians outside capture.
 
 ## API reference
+
+::: soromox.execution.warp.gvs.planar.PlanarGVS
+    options:
+      heading_level: 3
+      show_root_full_path: false
+      members: false
 
 ::: soromox.execution.warp.evaluator
     options:

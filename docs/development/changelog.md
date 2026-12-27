@@ -50,10 +50,16 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Breaking changes
 
+- In direct Warp kernels, use `SpatialCellSamplesData` from
+  `soromox.execution.warp.rod.samples.spatial_cells` in place of
+  `RodSamplesData`. The PCS sampling kernels now live in
+  `rod.samples.planar_points` and `rod.samples.spatial_points`.
+  Their public imports from `soromox.execution.warp.pcs` are unchanged.
+
 - For direct Warp calls to `prepared_launches.dynamics(grid, batch_size)`,
   prepare the grid with `point_grid(model, device)` for PCS or
   `cell_grid(model, device)` for GVS. Pass the same PCS grid to
-  `PlanarRecording(model, grid)`
+  `PlanarPointRecording(model, grid)`
   ([#365](https://github.com/phi-lab-research/soromox/pull/365),
   [#366](https://github.com/phi-lab-research/soromox/pull/366)).
 - In custom spatial kernels, replace `RodCellTermsData` with
@@ -80,7 +86,7 @@ Describe the delta from the last release, not intermediate development changes.
 - Custom Warp kernels should import `SpatialRodJetData` from
   `soromox.execution.warp.rod.jets` in place of `RodJetData`. For spatial
   sampling, replace `rod.samples._DirectionalSamples` with
-  `rod.jets.samples.spatial._SpatialSamplingData`
+  `rod.jets.samples.spatial_cells._SpatialSamplingData`
   ([#336](https://github.com/phi-lab-research/soromox/pull/336),
   [#339](https://github.com/phi-lab-research/soromox/pull/339)).
 

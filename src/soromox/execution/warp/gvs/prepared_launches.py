@@ -296,7 +296,7 @@ def inertial_force_and_jvp(model, batch_size, device, directions=1):
 
 
 def kinematics(owner, count, operation):
-    """Prepare material sampling using the evaluator's original spatial cells.
+    """Prepare sampling in the native geometry of the cell grid.
 
     Args:
         owner: Evaluator providing the model, cell grid and batch size.
@@ -308,15 +308,11 @@ def kinematics(owner, count, operation):
         model’s coordinates.
     """
     grid = owner._cell_grid
-    model = owner.model.spatial if grid.is_planar else owner.model
-    sample = _spatial_kinematics(
-        model, grid.spatial_data, owner.batch_size, count, operation
-    )
     if grid.is_planar:
-        return prepare_planar_kinematics(
-            sample, owner.model, owner.batch_size, grid.device, count, operation
-        )
-    return sample
+        return prepare_planar_kinematics(owner, operation)
+    return _spatial_kinematics(
+        owner.model, grid.spatial_data, owner.batch_size, count, operation
+    )
 
 
 def _spatial_kinematics(model, cells, batch_size, count, operation):

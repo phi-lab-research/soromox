@@ -1252,12 +1252,22 @@ def test_shared_gvs_grid(planar_gvs_model, planar, native_warp_device, monkeypat
     sample = rod.kinematics(material_points=[0.04, 0.34])
     sample.prepare_jvp(directions=2)
     first.prepare_jvp(directions=2)
-    recorder = rod._recorders[0]
-    assert recorder.arrays["joint_basis"] is grid.spatial_data.joint_basis
-    assert recorder.masses is grid.spatial_data.weighted_inertias
-    assert recorder.gravity is grid.spatial_data.gravity
-    if not planar:
+    if planar:
+        recorder = rod._planar_recording
+        assert recorder.grid is grid
+        assert grid.data.sources.ptr == grid.sampling_data.sources.ptr
+        assert grid.data.basis.ptr == grid.sampling_data.basis.ptr
+        assert grid.sampling_data.sources.numpy()[-1, 0] == (
+            grid.operands.num_segments * (grid.operands.num_cells + 1) - 1
+        )
+        assert "_recorders" not in vars(rod)
+        assert "spatial_data" not in vars(grid)
+    else:
+        recorder = rod._recorders[0]
         assert grid.spatial_data is grid.data
+        assert recorder.arrays["joint_basis"] is grid.data.joint_basis
+        assert recorder.masses is grid.data.weighted_inertias
+        assert recorder.gravity is grid.data.gravity
     assert grids == [grid]
     assert rod._cell_grid.is_planar == planar
     assert first._launch is not second._launch
@@ -1927,16 +1937,14 @@ def test_pcs_passive_segment(request, factory):
         assert_allclose(actual.numpy()[0], expected, rtol=2e-8, atol=2e-9)
 
 
-@pytest.mark.parametrize(
-    "factory", ["make_planar_pcs_model", "make_pcs_model", "make_gvs_model"]
-)
+@pytest.mark.parametrize("family", ["planar_pcs", "pcs", "gvs", "planar_gvs"])
 @pytest.mark.parametrize("floating", [False, True])
-def test_recording_adapters(request, factory, floating):
+def test_recording_adapters(make_rod_model, family, floating):
     """Check that each family prepares the same recorders only when requested.
 
     Args:
-        request: Fixture resolver for the model builder.
-        factory: PlanarPCS, PCS or GVS fixture name.
+        make_rod_model: Reference rod factory.
+        family: Rod family.
         floating: Whether to include a floating base.
 
     Returns:
@@ -1945,20 +1953,28 @@ def test_recording_adapters(request, factory, floating):
     from soromox.execution.warp.recording.dynamics import RecordedDynamics
     from soromox.execution.warp.recording.kinematics import RecordedKinematics
 
-    make = request.getfixturevalue(factory)
-    model = make("jax")
-    if floating:
-        model = (
-            make("jax", floating_base=True)
-            if factory == "make_gvs_model"
-            else type(model)(model.params, floating_base=True)
-        )
+    model = make_rod_model(family, floating_base=floating)
     evaluator = WarpEvaluator(model, device="cpu", batch_size=2)
     evaluator.dynamics()
     samples = evaluator.kinematics(material_points=[0.0, float(model.length)])
     assert "_recorders" not in vars(evaluator)
     assert "_sampler" not in vars(samples)
 
+    if model.is_planar:
+        from soromox.execution.warp.pcs.recording import PlanarPointRecording
+        from soromox.execution.warp.recording.planar_cells import PlanarCellRecording
+
+        plan = evaluator._planar_recording
+        assert isinstance(
+            plan,
+            PlanarCellRecording if family == "planar_gvs" else PlanarPointRecording,
+        )
+        samples.prepare_jvp()
+        assert "_sampler" not in vars(samples)
+        assert "_recorders" not in vars(evaluator)
+        if family == "planar_gvs":
+            assert "spatial_data" not in vars(evaluator._cell_grid)
+        return
     first, second = samples._sampler.evaluators
     assert type(first) is RecordedKinematics
     assert first is second
@@ -1967,13 +1983,21 @@ def test_recording_adapters(request, factory, floating):
     cells = first.dynamics.operands
     assert cells.floating is floating
     assert cells.num_internal_dofs == model.num_internal_dofs
-    # Planar PCS also uses six root velocities in the spatial recorder.
+    assert first.dynamics.direct_points == (family == "pcs")
+    if family == "pcs":
+        # Distances start at each segment entrance, including the terminal tip.
+        expected_points = (
+            np.asarray(model.dynamics_local_points) / np.asarray(model.L)[:, None]
+        )
+        assert_allclose(
+            first.dynamics.arrays["cell_widths"].numpy(), expected_points.ravel()
+        )
+        np.testing.assert_array_equal(first.sample_cells.numpy(), 0)
     assert cells.num_velocities == model.num_internal_dofs + (6 if floating else 0)
     mask = first.dynamics.arrays["link_constant_strain"]
     assert first.constants["link_constant_strain"] is mask
-    np.testing.assert_array_equal(
-        mask.numpy(), np.full(first.dynamics.segments, factory != "make_gvs_model")
-    )
+    expected = np.full(first.dynamics.segments, family == "pcs")
+    np.testing.assert_array_equal(mask.numpy(), expected)
 
 
 @pytest.mark.parametrize(

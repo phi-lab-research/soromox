@@ -18,6 +18,7 @@ from ..common.se2 import _constant_strain_operators, planar_pose_step
 from ..common.so2 import _rotate_vector_transpose, _rotation_matrix
 from ..rod.jets import J, seeded
 from ..rod.points.grid import RodPointGrid
+from ..rod.samples.locations import prepare_point_sample_locations
 from .serial_chain import _planar_point_motion
 
 
@@ -592,7 +593,7 @@ def _physical_operands(jets):
     return convert
 
 
-class PlanarRecording:
+class PlanarPointRecording:
     """Shared SE(2) constants for planar state derivatives."""
 
     def __init__(self, model, grid: RodPointGrid):
@@ -619,7 +620,7 @@ class PlanarRecording:
             device,
         )
         self.lengths = array(model.L, device)
-        self.ends = np.cumsum(np.asarray(model.L))
+        self.reference_lengths = np.asarray(model.L)
         indices = np.asarray(model.active_strain_indices)
         active = np.full((op.num_velocities, 2), -1, dtype=np.int32)
         offset = 3 if op.floating else 0
@@ -869,11 +870,7 @@ class PlanarRecording:
         Returns:
             Device arrays of segment indices and fractions of segment length.
         """
-        indices = np.minimum(np.searchsorted(self.ends, s, side="left"), self.count - 1)
-        local = np.asarray(s) - np.r_[0.0, self.ends[:-1]][indices]
-        return array(indices, self.device), array(
-            local / np.diff(np.r_[0.0, self.ends])[indices], self.device
-        )
+        return prepare_point_sample_locations(self.reference_lengths, s, self.device)
 
     def sample(self, nodes, locations, *, pose_only):
         """Record planar samples on the same tape as their boundary states.

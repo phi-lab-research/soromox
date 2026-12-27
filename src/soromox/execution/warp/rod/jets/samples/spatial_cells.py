@@ -1,14 +1,14 @@
 """Spatial poses and inertial Jacobians at fixed material points."""
 
-from dataclasses import dataclass
-
 import warp as wp
 
 from ....common.magnus import magnus_weights
 from ...basis import _unscaled_column
 from ..cells import spatial as cells
-from ..common import J, direction_rows, model_at, model_rows, reusable_rows, seed_states
+from ..common import J, model_at, seed_states
 from ..motion import spatial
+from .bindings import SampleBindings
+from .spatial_points import point_increment
 
 
 @wp.struct
@@ -16,6 +16,7 @@ class _SpatialSamplingData:
     """Fixed material locations and sampling constants for a spatial rod.
 
     Attributes:
+        direct_points: Evaluate a single step per PCS segment.
         sample_segments: Segment index of each sample.
         sample_cells: Cell containing each sample.
         sample_fractions: Normalized distance within the segment.
@@ -28,6 +29,7 @@ class _SpatialSamplingData:
         scale_rotations_array: Whether to scale angular basis functions by length.
     """
 
+    direct_points: bool
     sample_segments: wp.array[wp.int32]
     sample_cells: wp.array[wp.int32]
     sample_fractions: wp.array[wp.float64]
@@ -227,11 +229,18 @@ def sample_column_jvp(
         + samples.sample_cells[sample]
         + 1
     )
+    if samples.direct_points:
+        last = samples.sample_segments[sample]
     for node in range(last + 1):
         segment = node // (model.cells + 1)
         cell = node % (model.cells + 1) - 1
         x, b = spatial.SpatialVectorJet(), spatial.SpatialVectorJet()
-        if node == last:
+        if samples.direct_points:
+            fraction = (
+                samples.sample_fractions[sample] if node == last else wp.float64(1.0)
+            )
+            x, b = point_increment(model, q, environment, node, fraction, coordinate)
+        elif node == last:
             x, b = _directional_sample_cell(
                 model, samples, q, environment, sample, coordinate
             )
@@ -329,85 +338,45 @@ def _sample_jvp(
     )
 
 
-@dataclass
-class _SampleWorkspace:
-    """Retain descriptor arrays and their Jet views for CUDA graph replay.
+class SampleJVP:
+    """Prepared SE(3) sampling with direct PCS points or ordered GVS cells."""
 
-    Attributes:
-        samples: Fixed sample locations and basis metadata.
-        nominal: Descriptors for the original physical values.
-        physical: Cached descriptors for the current physical Jets.
-        rows: Bindings kept alive for graph replay, when reusable.
-    """
+    def __init__(self, sampler, shape):
+        """Retain sample locations and physical Jet views for graph replay.
 
-    samples: _SpatialSamplingData
-    nominal: wp.array
-    physical: wp.array | None = None
-    rows: tuple | None = None
-
-
-def directional_samples(sampler):
-    """Bind the fixed locations and basis metadata for a single rod.
-
-    Args:
-        sampler: Prepared spatial sampler with fixed material points.
-
-    Returns:
-        Device views of the sample locations and basis coefficients.
-    """
-    samples = _SpatialSamplingData()
-    for name in _SpatialSamplingData.vars:
-        setattr(
-            samples,
-            name,
-            sampler.constants[name]
-            if name in sampler.constants
-            else getattr(sampler, name),
-        )
-    # A captured graph replays the same array addresses. Retain the table
-    # and its Jet arrays for the lifetime of this prepared operation.
-    return _SampleWorkspace(
-        samples, model_rows(cells.model_data, sampler.dynamics, None, 1, 1)
-    )
-
-
-def launch_kinematics_jvp(
-    sampler, q, dq, outputs, tangents, parameters, state, workspace
-):
-    """Bind fixed material locations and launch one thread per sample column.
-
-    Args:
-        sampler: Prepared material sampler for one spatial model.
-        q: FP64 configurations.
-        dq: Configuration directions.
-        outputs: Destination poses and Jacobians.
-        tangents: Destination variations of the same arrays.
-        parameters: Optional physical operands for the model.
-        state: Reusable configuration Jets.
-        workspace: Planar boundary buffers or spatial sampling constants.
-
-    Returns:
-        None. Writes both result bundles.
-    """
-    samples, model = workspace.samples, workspace.nominal
-    if parameters is not None:
-        worlds, rows = q.shape[0], dq.shape[0]
-        ordered = tuple(direction_rows(parameters, worlds, rows // worlds))
-        if workspace.rows is None or not all(
-            a is b for a, b in zip(workspace.rows, ordered, strict=True)
-        ):
-            if q.device.is_capturing:
-                raise RuntimeError(
-                    "Bind prepared Jet designs before CUDA graph capture"
-                )
-            workspace.physical = model_rows(
-                cells.model_data, sampler.dynamics, ordered, worlds, rows
+        Args:
+            sampler: Spatial sampler with fixed material points.
+            shape: Direction rows and configuration width.
+        """
+        self.samples = _SpatialSamplingData()
+        for name in _SpatialSamplingData.vars:
+            value = (
+                sampler.constants[name]
+                if name in sampler.constants
+                else getattr(sampler, name)
             )
-            workspace.rows = reusable_rows(ordered)
-        model = workspace.physical
-    wp.launch(
-        _sample_jvp,
-        (dq.shape[0], sampler.num_samples, sampler.dynamics.velocities),
-        [model, samples, seed_states(q, dq, state), *outputs, *tangents],
-        device=q.device,
-    )
+            setattr(self.samples, name, value)
+        self.bindings = SampleBindings(cells.model_data, sampler.dynamics)
+        self.state = wp.empty(shape, dtype=J.scalar, device=sampler.device)
+        self.dim = (shape[0], sampler.num_samples, sampler.dynamics.velocities)
+
+    def __call__(self, q, dq, outputs, tangents, parameters):
+        """Launch one thread per sample column.
+
+        Args:
+            q: Configuration rows.
+            dq: Configuration directions grouped by state.
+            outputs: Spatial poses and inertial Jacobians.
+            tangents: Pose and Jacobian variations.
+            parameters: Optional physical Jets.
+
+        Returns:
+            None. Writes both supplied output bundles.
+        """
+        model = self.bindings.resolve(parameters, q, dq)
+        wp.launch(
+            _sample_jvp,
+            self.dim,
+            [model, self.samples, seed_states(q, dq, self.state), *outputs, *tangents],
+            device=q.device,
+        )

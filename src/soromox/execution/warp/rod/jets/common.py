@@ -655,3 +655,31 @@ def seeded(values, directions=None):
             device=values.device,
         )
     return out.reshape(values.shape)
+
+
+def physical_operand(parameters, name, default):
+    """Validate replacement buffers before the kernels use topology indices.
+
+    Args:
+        parameters: Prepared physical inputs or None for authored values.
+        name: Canonical operand name.
+        default: Array defining the expected device and shape.
+
+    Returns:
+        Matching FP64 or Jet array.
+    """
+    if parameters is None:
+        return default
+    x = getattr(parameters, name)
+    if (
+        not isinstance(x, wp.array)
+        or x.dtype not in (wp.float64, J.scalar)
+        or x.device != default.device
+        or not x.is_contiguous
+        or not (
+            x.shape == default.shape
+            or (name == "weighted_masses" and x.shape == (default.shape[0], 36))
+        )
+    ):
+        raise ValueError(f"Incompatible {name} for this rod on {default.device}")
+    return x

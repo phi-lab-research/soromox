@@ -174,6 +174,38 @@ def rotation_coefficients(angle: wp.float64, cutoff: wp.float64, with_rates: boo
 
 
 @wp.func
+def integrated_step(x: J.vec3, length: Any, coeff: RotationJacobianCoefficients):
+    """Form the planar exponential, adjoint and tangent for one integrated twist.
+
+    Args:
+        x: Integrated twist.
+        length: Scale of the tangent with respect to strain.
+        coeff: Rotation coefficients for the angular component.
+
+    Returns:
+        Relative pose, inverse adjoint, body tangent and tanc coefficient.
+    """
+    z = x[0]
+    pose, tangent, tanc = segment_step(x, length, coeff)
+    # Recover the signed planar rotation from the same sinc and cosc.
+    sine = z.value * coeff.values[0]
+    cosine = wp.float64(1.0) - z.value * z.value * coeff.values[1]
+    c = J.directional(cosine, -sine * z.grad[0])
+    s = J.directional(sine, cosine * z.grad[0])
+    zero = J.scalar()
+    transform = J.make_mat33(
+        J.make_vec3(
+            J.constant(wp.float64(1.0)),
+            s * pose[1] - c * pose[2],
+            c * pose[1] + s * pose[2],
+        ),
+        J.make_vec3(zero, c, -s),
+        J.make_vec3(zero, s, c),
+    )
+    return pose, transform, tangent, tanc
+
+
+@wp.func
 def motion_operator(
     x: J.vec3,
     rate: J.vec3,
@@ -194,22 +226,7 @@ def motion_operator(
         Adjoint, tangent and their local motion terms.
     """
     z = x[0]
-    pose, tangent, tanc = segment_step(x, length, coeff)
-    # Recover the signed planar rotation from the same sinc and cosc.
-    sine = z.value * coeff.values[0]
-    cosine = wp.float64(1.0) - z.value * z.value * coeff.values[1]
-    c = J.directional(cosine, -sine * z.grad[0])
-    s = J.directional(sine, cosine * z.grad[0])
-    zero = J.scalar()
-    transform = J.make_mat33(
-        J.make_vec3(
-            J.constant(wp.float64(1.0)),
-            s * pose[1] - c * pose[2],
-            c * pose[1] + s * pose[2],
-        ),
-        J.make_vec3(zero, c, -s),
-        J.make_vec3(zero, s, c),
-    )
+    _, transform, tangent, tanc = integrated_step(x, length, coeff)
     bias = J.vec3()
     if derivative_method == DERIVATIVE_METHOD_ANALYTICAL:
         bias = convective_motion_jet(x, rate, coeff)

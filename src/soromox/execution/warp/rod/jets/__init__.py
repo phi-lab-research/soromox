@@ -13,15 +13,15 @@ from .cells import spatial as spatial_cells
 from .cells.spatial import (
     SpatialRodJetData,
     model_data,
-    physical_operand,
     project_entry,
     propagate_column,
     strain_pair,
     transform_cell,
 )
-from .common import DynamicsJVP, J, seed_rows, seeded
+from .common import DynamicsJVP, J, physical_operand, seed_rows, seeded
 from .motion.spatial import SpatialVectorJet, accumulate, component
 from .points import planar as planar_points
+from .points import spatial as spatial_points
 
 __all__ = [
     "DynamicsJVP",
@@ -78,13 +78,15 @@ def prepare_dynamics_jvp(
         )
         schedule = planar_points.schedule
     elif isinstance(grid, RodCellGrid) and grid.is_planar:
-        # Planar cells use the original six physical rows with an SE(2) sweep.
-        bind = spatial_cells.model_data
+        bind = planar_cells.model_data
         schedule = partial(planar_cells.schedule, grid=grid)
     else:
-        # Spatial PCS and GVS both integrate the recorder's cells.
         bind = spatial_cells.model_data
-        schedule = spatial_cells.schedule
+        schedule = (
+            spatial_points.schedule
+            if isinstance(grid, RodPointGrid)
+            else spatial_cells.schedule
+        )
     return DynamicsJVP(
         recorder,
         q_shape,

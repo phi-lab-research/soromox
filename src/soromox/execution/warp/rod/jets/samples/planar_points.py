@@ -169,34 +169,49 @@ def _samples(
                     djacobians[environment, sample, r, index] = column.grad[r, 0]
 
 
-def launch_kinematics_jvp(
-    recorder, locations, q, dq, outputs, tangents, parameters, state, workspace
-):
-    """Evaluate planar poses and Jacobians at fixed material points.
+class SampleJVP:
+    """Prepared planar PCS sampling at fixed reference locations."""
 
-    Args:
-        recorder: Planar recorder holding the segment constants.
-        locations: Segment indices and segment fractions of the fixed samples.
-        q: FP64 configurations.
-        dq: Configuration directions.
-        outputs: Destination poses and Jacobians.
-        tangents: Destination variations of the same arrays.
-        parameters: Optional physical operands.
-        state: Reusable configuration Jets.
-        workspace: Planar boundary buffers or spatial sampling constants.
+    def __init__(self, recorder, locations, shape):
+        """Bind the authored rod and allocate the segment boundary history.
 
-    Returns:
-        None. Writes both result bundles.
-    """
-    model = model_rows(model_data, recorder, parameters, q.shape[0], dq.shape[0])
-    rows = dq.shape[0]
-    seed_states(q, dq, state)
-    poses, columns = workspace
-    args = [model, state, poses, columns]
-    wp.launch(_boundaries, rows, args, device=q.device)
-    wp.launch(
-        _samples,
-        (rows, locations[0].size),
-        [*args, *locations, *outputs, *tangents],
-        device=q.device,
-    )
+        Args:
+            recorder: Planar PCS point bindings.
+            locations: Segment indices and normalized distances.
+            shape: Direction rows and configuration width.
+        """
+        self.recorder, self.locations = recorder, locations
+        self.nominal = model_rows(model_data, recorder, None, 1, 1)
+        device, rows = recorder.device, shape[0]
+        self.state = wp.empty(shape, dtype=J.scalar, device=device)
+        self.poses = wp.empty((rows, recorder.count + 1), dtype=J.vec3, device=device)
+        self.columns = wp.empty((rows, recorder.count), dtype=J.mat33, device=device)
+
+    def __call__(self, q, dq, outputs, tangents, parameters):
+        """Sample all points from the current segment entrances.
+
+        Args:
+            q: Configuration rows.
+            dq: Configuration directions grouped by state.
+            outputs: Planar poses and inertial Jacobians.
+            tangents: Pose and Jacobian variations.
+            parameters: Optional physical Jets.
+
+        Returns:
+            None. Writes both supplied output bundles.
+        """
+        model = self.nominal
+        if parameters is not None:
+            # Planar PCS converts masses and scales into fresh Jet arrays.
+            model = model_rows(
+                model_data, self.recorder, parameters, q.shape[0], dq.shape[0]
+            )
+        seed_states(q, dq, self.state)
+        args = [model, self.state, self.poses, self.columns]
+        wp.launch(_boundaries, dq.shape[0], args, device=q.device)
+        wp.launch(
+            _samples,
+            (dq.shape[0], self.locations.segments.size),
+            [*args, *self.locations, *outputs, *tangents],
+            device=q.device,
+        )
