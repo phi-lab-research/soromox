@@ -9,12 +9,12 @@ from typing import Any
 
 import warp as wp
 
-from ...common.magnus import magnus_weights
-from ...common.planar_inertia import planar_momentum_components
-from ...derivative_method import DERIVATIVE_METHOD_AUTODIFF
-from ..cells.grid import PlanarCellData, RodCellGrid
-from . import planar
-from .common import InertiaAction, J, action_entry, model_at, write_projection
+from ....common.magnus import magnus_weights
+from ....common.planar_inertia import planar_momentum_components
+from ....derivative_method import DERIVATIVE_METHOD_AUTODIFF
+from ...cells.grid import PlanarCellData, RodCellGrid
+from ..common import InertiaAction, J, action_entry, model_at, write_projection
+from ..motion import planar
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
@@ -23,7 +23,19 @@ wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 def _basis(
     model: Any, grid: PlanarCellData, node: int, segment: int, cell: int, local: int
 ):
-    """Read both authored samples or the current length-dependent physical Jets."""
+    """Read both authored samples or the current length-dependent physical Jets.
+
+    Args:
+        model: Spatial descriptor holding the physical inputs for this planar rod.
+        grid: Planar joint and cell data in integration order.
+        node: Packed node index.
+        segment: Source segment index.
+        cell: Cell within the segment, or minus one for the joint.
+        local: Local basis column.
+
+    Returns:
+        Basis Jets at the two Gauss nodes.
+    """
     first = J.constant_vec3(grid.basis[node, 0, local])
     second = J.constant_vec3(grid.basis[node, 1, local])
     if cell >= 0 and model.link_local_to_global[segment, local] >= 0:
@@ -44,7 +56,20 @@ def _local(
     rates: wp.array2d[J.vec3],
     columns: wp.array3d[J.vec3],
 ):
-    """Differentiate both Gauss samples, including the second time derivative."""
+    """Differentiate both Gauss samples, including the second time derivative.
+
+    Args:
+        models: Physical descriptors for the state and direction rows.
+        grid: Planar joint and cell data in integration order.
+        q: Planar configurations and their directions.
+        v: Planar velocities and their directions.
+        operators: Local SE(2) motion operators for each node.
+        rates: Integrated twist rates for each node.
+        columns: Local basis columns of the integrated twist.
+
+    Returns:
+        None. Writes the motion operators, rates and basis columns.
+    """
     e, node = wp.tid()
     model = model_at(models, e)
     source = grid.sources[node][0]
@@ -67,9 +92,9 @@ def _local(
         u += a * v[e, idx]
         w += b * v[e, idx]
     h, k = magnus_weights(length)
-    omega = h * (x + y) + k * planar._bracket(x, y)
-    rate = h * (u + w) + k * (planar._bracket(u, y) + planar._bracket(x, w))
-    curvature = wp.float64(2.0) * k * planar._bracket(u, w)
+    omega = h * (x + y) + k * planar.bracket(x, y)
+    rate = h * (u + w) + k * (planar.bracket(u, y) + planar.bracket(x, w))
+    curvature = wp.float64(2.0) * k * planar.bracket(u, w)
     coeff = planar.rotation_coefficients(
         omega[0].value,
         wp.float64(0.0),
@@ -85,13 +110,22 @@ def _local(
     for i in range(grid.columns.shape[1]):
         first, second = _basis(model, grid, node, segment, cell, i)
         columns[e, node, i] = h * (first + second) + k * (
-            planar._bracket(first, y) + planar._bracket(x, second)
+            planar.bracket(first, y) + planar.bracket(x, second)
         )
 
 
 @wp.func
 def _mass(model: Any, item: int, x: J.vec3):
-    """Apply the planar submatrix of a diagonal or full sectional inertia."""
+    """Apply the planar submatrix of a diagonal or full sectional inertia.
+
+    Args:
+        model: Spatial descriptor holding the physical inputs for this planar rod.
+        item: Spatial mass row, or minus one for an unloaded joint.
+        x: Planar motion vector.
+
+    Returns:
+        Planar momentum in angular, x and y order.
+    """
     result = J.vec3()
     if item >= 0:
         for i in range(3):
@@ -117,7 +151,22 @@ def _propagate(
     history: wp.array3d[J.vec3],
     forces: wp.array3d[J.vec3],
 ):
-    """Propagate all body Jacobian columns, bias and gravity in parallel."""
+    """Propagate all body Jacobian columns, bias and gravity in parallel.
+
+    Args:
+        models: Physical descriptors for the state and direction rows.
+        grid: Planar joint and cell data in integration order.
+        q: Planar configurations and their directions.
+        v: Planar velocities and their directions.
+        operators: Local SE(2) motion operators for each node.
+        rates: Integrated twist rates for each node.
+        columns: Local basis columns of the integrated twist.
+        history: Body columns at each node.
+        forces: Inertial, bias and gravity wrenches at each node.
+
+    Returns:
+        None. Writes the body columns and the corresponding wrenches.
+    """
     e, col = wp.tid()
     model = model_at(models, e)
     n = v.shape[1]
@@ -132,7 +181,7 @@ def _propagate(
             rate = rates[e, node]
         elif node >= span[0] and node < span[0] + span[1]:
             rate = columns[e, node, span[2]]
-        value, acc = planar._point_motion(
+        value, acc = planar.propagate_motion(
             operators[e, node], value, acc, rate, col == n
         )
         item = grid.sources[node][1]
@@ -159,7 +208,24 @@ def _project(
     dbias: wp.array2d[wp.float64],
     dgravity: wp.array2d[wp.float64],
 ):
-    """Contract body columns with each wrench, including optional inertia actions."""
+    """Contract body columns with each wrench, including optional inertia actions.
+
+    Args:
+        models: Physical descriptors for the state and direction rows.
+        history: Body columns at each node.
+        forces: Wrenches from the forward sweep.
+        action: Optional generalized vector and its directions.
+        states: Number of distinct states before broadcasting directions.
+        inertia: Generalized inertia output, if requested.
+        bias: Velocity bias output, if requested.
+        gravity: Gravity or inertia action output.
+        dinertia: Directional inertia output, if requested.
+        dbias: Directional velocity bias output, if requested.
+        dgravity: Directional gravity or inertia action output, if requested.
+
+    Returns:
+        None. Writes each requested projection.
+    """
     index, i, slot = wp.tid()
     n = history.shape[1]
     row = index
@@ -188,7 +254,22 @@ def _project(
 def schedule(
     record, model, q, v, outputs, states, *, grid: RodCellGrid, action, primal=None
 ):
-    """Share the sampled motion across terms, products and implicit solves."""
+    """Share the sampled motion across terms, products and implicit solves.
+
+    Args:
+        record: Append a launch with its bound descriptor.
+        model: Spatial descriptor holding the physical inputs for this planar rod.
+        q: Planar configurations and their directions.
+        v: Planar velocities and their directions.
+        outputs: Term and derivative buffers.
+        states: Number of distinct states before broadcasting directions.
+        grid: Prepared cell grid with a planar view.
+        action: Optional generalized vector and its directions.
+        primal: Optional primal outputs and acceleration solve.
+
+    Returns:
+        Body columns and wrenches for physical parameter derivatives.
+    """
     rows, n = v.shape
     data = grid.data
     nodes = data.lengths.shape[0]

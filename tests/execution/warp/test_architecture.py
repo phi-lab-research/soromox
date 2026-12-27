@@ -747,7 +747,7 @@ def test_rod_jet_descriptor_names() -> None:
     """Expose the canonical spatial descriptor without compatibility aliases."""
     pytest.importorskip("warp")
     from soromox.execution.warp.rod import jets, samples
-    from soromox.execution.warp.rod.jets import spatial
+    from soromox.execution.warp.rod.jets.cells import spatial
 
     assert jets.SpatialRodJetData is spatial.SpatialRodJetData
     assert "SpatialRodJetData" in jets.__all__
@@ -769,7 +769,8 @@ def test_rod_jet_derivative_method() -> None:
         DERIVATIVE_METHOD_AUTODIFF,
         derivative_method_code,
     )
-    from soromox.execution.warp.rod.jets import planar, spatial
+    from soromox.execution.warp.rod.jets.cells import spatial
+    from soromox.execution.warp.rod.jets.points import planar
 
     assert derivative_method_code("autodiff") == DERIVATIVE_METHOD_AUTODIFF
     assert derivative_method_code("analytical") == DERIVATIVE_METHOD_ANALYTICAL
@@ -797,17 +798,17 @@ def test_rod_derivative_docstrings() -> None:
     from soromox.execution.warp.rod.forward_dynamics import jvp as forward_jvp
     from soromox.execution.warp.rod.forward_dynamics import solve
     from soromox.execution.warp.rod.inverse_dynamics import jvp
-    from soromox.execution.warp.rod.jets import (
-        common,
-        inertia,
-        planar,
-        planar_samples,
-        spatial,
-        spatial_samples,
-    )
+    from soromox.execution.warp.rod.jets import common, inertia, prepare_dynamics_jvp
+    from soromox.execution.warp.rod.jets.cells import planar as planar_cell_jets
+    from soromox.execution.warp.rod.jets.cells import spatial as spatial_cell_jets
+    from soromox.execution.warp.rod.jets.motion import planar, spatial
+    from soromox.execution.warp.rod.jets.points import planar as planar_point_jets
+    from soromox.execution.warp.rod.jets.samples import planar as planar_samples
+    from soromox.execution.warp.rod.jets.samples import spatial as spatial_samples
 
     functions = [
         planar_cell_data,
+        prepare_dynamics_jvp,
         forward_jvp.JetAccelerationJVP.__call__,
         forward_jvp.AnalyticalAccelerationJVP.__call__,
         inertia.InertiaActionJVP.__call__,
@@ -826,8 +827,11 @@ def test_rod_derivative_docstrings() -> None:
         inertia,
         jvp,
         planar,
+        planar_cell_jets,
+        planar_point_jets,
         planar_samples,
         spatial,
+        spatial_cell_jets,
         spatial_samples,
         vjp,
     ):

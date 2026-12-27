@@ -2,13 +2,11 @@
 
 import warp as wp
 
-from .common import J, model_at, model_rows, seed_states
-from .planar import (
+from ..common import J, model_at, model_rows, seed_states
+from ..motion.planar import rotate, rotation_coefficients, segment_step
+from ..points.planar import (
     PlanarRodJetData,
     model_data,
-    rotate,
-    rotation_coefficients,
-    segment_step,
     segment_strain,
 )
 

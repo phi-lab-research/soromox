@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from functools import cached_property, partial
+from functools import cached_property
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -41,16 +41,10 @@ from .recording.kinematics import DenseKinematicsBatch, RecordedKinematicsBatch
 from .recording.vjp import DynamicsVJP
 from .rod import forward_dynamics, inverse_dynamics
 from .rod import planar_projection as planar
-from .rod.jets import (
-    DynamicsJVP,
-    J,
-    planar_samples,
-    spatial_samples,
-)
-from .rod.jets import planar as planar_jets
-from .rod.jets import planar_cells as cell_jets
-from .rod.jets import spatial as spatial_jets
+from .rod.jets import J, prepare_dynamics_jvp
 from .rod.jets.inertia import InertiaActionJVP, KineticEnergyJVP
+from .rod.jets.samples import planar as planar_samples
+from .rod.jets.samples import spatial as spatial_samples
 
 if TYPE_CHECKING:
     from .gvs.operands import GVSOperandSource
@@ -759,26 +753,18 @@ class DynamicsEvaluator:
                 )
                 for _ in range(2)
             )
-        state_data = None
-        if self.owner._planar_recording is not None:
-            recorder, kernels = self.owner._planar_recording, planar_jets
-            state_data = partial(
-                kernels.state_data, derivative_method=derivative_method
-            )
-        else:
-            recorder, kernels = self.owner._recorders[0], spatial_jets
-        model_data = partial(kernels.model_data, derivative_method=derivative_method)
-        return DynamicsJVP(
+        recorder = self.owner._planar_recording
+        if recorder is None:
+            recorder = self.owner._recorders[0]
+        grid = self.owner._cell_grid if self.owner._is_gvs else self.owner._point_grid
+        return prepare_dynamics_jvp(
             recorder,
+            grid,
             self._q,
             self._v,
             results,
+            derivative_method=derivative_method,
             action_only=action_only,
-            model_data=model_data,
-            state_data=state_data,
-            schedule=partial(cell_jets.schedule, grid=self.owner._cell_grid)
-            if self.owner._planar_gvs
-            else kernels.schedule,
             action=action,
             primal=primal,
         )

@@ -1229,14 +1229,15 @@ def test_spatial_cell_columns(make_gvs_model, native_warp_device):
     Returns:
         None. Checks active columns, their variations and untouched padding.
     """
-    from soromox.execution.warp.rod.jets import J, seeded, spatial
+    from soromox.execution.warp.rod.jets import J, SpatialVectorJet, seeded
+    from soromox.execution.warp.rod.jets.cells import spatial
 
     @wp.kernel(enable_backward=False)
     def columns(
         model: spatial.SpatialRodJetData,
         q: wp.array2d[J.scalar],
         v: wp.array2d[J.scalar],
-        out: wp.array3d[spatial.SpatialVectorJet],
+        out: wp.array3d[SpatialVectorJet],
     ):
         """Write the map one slot per thread.
 
@@ -1263,9 +1264,7 @@ def test_spatial_cell_columns(make_gvs_model, native_warp_device):
     data = op.kernel.model
     items = data.segment_lengths.shape[0] * (data.cells + 1)
     width = data.link_local_to_global.shape[1]
-    full = wp.zeros(
-        (1, items, 8 + width), dtype=spatial.SpatialVectorJet, device=device
-    )
+    full = wp.zeros((1, items, 8 + width), dtype=SpatialVectorJet, device=device)
     packed = wp.zeros_like(full)
     args = [data, seeded(q, dq), seeded(v, dv)]
     wp.launch(spatial.cell_transforms, (1, items), [*args, full], device=device)

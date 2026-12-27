@@ -4,10 +4,11 @@ from dataclasses import dataclass
 
 import warp as wp
 
-from ...common.magnus import magnus_weights
-from ..basis import _unscaled_column
-from . import spatial
-from .common import J, direction_rows, model_at, model_rows, reusable_rows, seed_states
+from ....common.magnus import magnus_weights
+from ...basis import _unscaled_column
+from ..cells import spatial as cells
+from ..common import J, direction_rows, model_at, model_rows, reusable_rows, seed_states
+from ..motion import spatial
 
 
 @wp.struct
@@ -41,7 +42,7 @@ class _SpatialSamplingData:
 
 @wp.func
 def _directional_strain_at(
-    model: spatial.SpatialRodJetData,
+    model: cells.SpatialRodJetData,
     samples: _SpatialSamplingData,
     q: wp.array2d[J.scalar],
     environment: int,
@@ -67,7 +68,7 @@ def _directional_strain_at(
     base = 6 if model.floating else 0
     offset = 7 if model.floating else 0
     if model.strain.kinds.shape[0] > 0:
-        return spatial.strain_pair(
+        return cells.strain_pair(
             model.strain,
             model.link_local_to_global,
             q,
@@ -103,7 +104,7 @@ def _directional_strain_at(
 
 @wp.func
 def _directional_sample_cell(
-    model: spatial.SpatialRodJetData,
+    model: cells.SpatialRodJetData,
     samples: _SpatialSamplingData,
     q: wp.array2d[J.scalar],
     environment: int,
@@ -159,14 +160,14 @@ def _directional_sample_cell(
     if model.link_constant_strain[segment] != 0:
         return spatial.scale(x, h), spatial.scale(b, h)
     half, k = magnus_weights(h)
-    return spatial.magnus_increment(x, y, half, k), spatial.magnus_direction(
+    return cells.magnus_increment(x, y, half, k), cells.magnus_direction(
         x, y, b, g, half, k
     )
 
 
 @wp.func
 def sample_column_jvp(
-    model: spatial.SpatialRodJetData,
+    model: cells.SpatialRodJetData,
     samples: _SpatialSamplingData,
     q: wp.array2d[J.scalar],
     poses: wp.array4d[wp.float64],
@@ -235,7 +236,7 @@ def sample_column_jvp(
                 model, samples, q, environment, sample, coordinate
             )
         else:
-            x, _rate, _bias, left, right = spatial.strain_increment(
+            x, _rate, _bias, left, right = cells.strain_increment(
                 model, segment, cell, q, q, environment
             )
             mapping = model.link_local_to_global
@@ -244,7 +245,7 @@ def sample_column_jvp(
             for local in range(mapping.shape[1]):
                 index = mapping[segment, local]
                 if index >= 0 and index + 6 * int(model.floating) == coordinate:
-                    b = spatial.local_source(
+                    b = cells.local_source(
                         model, segment, cell, local, q, environment, left, right
                     )
         rot = rot * J.exp_map(x.w)
@@ -290,7 +291,7 @@ def sample_column_jvp(
 
 @wp.kernel(enable_backward=False, module="unique", module_options={"max_unroll": 1})
 def _sample_jvp(
-    models: wp.array[spatial.SpatialRodJetData],
+    models: wp.array[cells.SpatialRodJetData],
     samples: _SpatialSamplingData,
     q: wp.array2d[J.scalar],
     poses: wp.array4d[wp.float64],
@@ -359,7 +360,7 @@ def directional_samples(sampler):
     # A captured graph replays the same array addresses. Retain the table
     # and its Jet arrays for the lifetime of this prepared operation.
     return _SampleWorkspace(
-        samples, model_rows(spatial.model_data, sampler.dynamics, None, 1, 1)
+        samples, model_rows(cells.model_data, sampler.dynamics, None, 1, 1)
     )
 
 
@@ -393,7 +394,7 @@ def launch_kinematics_jvp(
                     "Bind prepared Jet designs before CUDA graph capture"
                 )
             workspace.physical = model_rows(
-                spatial.model_data, sampler.dynamics, ordered, worlds, rows
+                cells.model_data, sampler.dynamics, ordered, worlds, rows
             )
             workspace.rows = reusable_rows(ordered)
         model = workspace.physical

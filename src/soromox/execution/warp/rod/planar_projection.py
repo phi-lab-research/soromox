@@ -1,4 +1,10 @@
-"""Map between planar and spatial rod coordinates."""
+"""Adapt planar states and outputs for the spatial sampler and tape recorder.
+
+The planar twist (wz, vx, vy) occupies rows 2 through 4 in a spatial twist.
+For a floating base, embed yaw and XY in a quaternion and XYZ position and
+select the corresponding velocity columns on return. A fixed base keeps the
+original internal coordinates. Native SE(2) sweeps use planar states directly.
+"""
 
 import warp as wp
 

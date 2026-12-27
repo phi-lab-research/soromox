@@ -80,7 +80,7 @@ Describe the delta from the last release, not intermediate development changes.
 - Custom Warp kernels should import `SpatialRodJetData` from
   `soromox.execution.warp.rod.jets` in place of `RodJetData`. For spatial
   sampling, replace `rod.samples._DirectionalSamples` with
-  `rod.jets.spatial_samples._SpatialSamplingData`
+  `rod.jets.samples.spatial._SpatialSamplingData`
   ([#336](https://github.com/phi-lab-research/soromox/pull/336),
   [#339](https://github.com/phi-lab-research/soromox/pull/339)).
 

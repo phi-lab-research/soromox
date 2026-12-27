@@ -5,7 +5,8 @@ import warp as wp
 
 from ...outputs import Kinematics
 from ...rod import planar_projection as planar
-from ...rod.jets import J, spatial_samples
+from ...rod.jets import J
+from ...rod.jets.samples import spatial as spatial_samples
 
 
 @wp.kernel(enable_backward=False)
