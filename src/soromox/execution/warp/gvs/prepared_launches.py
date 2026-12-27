@@ -14,7 +14,7 @@ from soromox.execution.warp.common.floating_kinematics import (
 from soromox.execution.warp.gvs.strain_parameterization import native_strain_data
 
 from ..config import gvs_block_dim
-from ..rod.cells.grid import GVSCellGrid, SpatialCellGeometry
+from ..rod.cells.grid import RodCellGrid, SpatialCellGeometry
 from ..rod.inverse_dynamics import prepare_inertial_force_and_jvp
 from . import (
     launch_homogeneous_cell_terms,
@@ -208,15 +208,15 @@ class _LocalTerms:
         self.cell(self.q_link, self.v_link, *self.cell_args)
 
 
-def cell_grid(model, device) -> GVSCellGrid:
+def cell_grid(model, device) -> RodCellGrid:
     """Prepare planar or spatial GVS constants once on the selected device."""
     device = wp.get_device(device)
     source = recorded_dynamics_operands(model, device)
     project = planar_operands if isinstance(model, PlanarGVS) else None
-    return GVSCellGrid(source, device, project=project)
+    return RodCellGrid(source, device, project=project)
 
 
-def dynamics(grid: GVSCellGrid, batch_size: int):
+def dynamics(grid: RodCellGrid, batch_size: int):
     """Prepare forward assembly with shared geometry and private scratch arrays.
 
     Args:

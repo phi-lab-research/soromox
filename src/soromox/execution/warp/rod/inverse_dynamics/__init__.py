@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 import warp as wp
 
-from ..cells.grid import GVSCellGrid
+from ..cells.grid import RodCellGrid
 from ..operands import (
     PlanarCellOperands,
     PlanarPointOperands,
@@ -34,7 +34,7 @@ def prepare_inertial_force_and_jvp(
     | SpatialPointOperands
     | PlanarCellOperands
     | SpatialCellOperands
-    | GVSCellGrid,
+    | RodCellGrid,
     batch_size: int,
     device,
     *,
@@ -61,12 +61,12 @@ def prepare_inertial_force_and_jvp(
         return spatial_points.prepare_inertial_force_and_jvp(
             operands, batch_size, device, directions=directions
         )
-    if isinstance(operands, GVSCellGrid):
+    if isinstance(operands, RodCellGrid):
         grid = operands
         if grid.device != wp.get_device(device):
             raise ValueError("Cell grid belongs to a different device")
     elif isinstance(operands, (PlanarCellOperands, SpatialCellOperands)):
-        grid = GVSCellGrid(operands, device)
+        grid = RodCellGrid(operands, device)
     else:
         raise TypeError("Expected planar or spatial rod operands")
     if getattr(grid.operands, "strain_parameterization", None) is not None:

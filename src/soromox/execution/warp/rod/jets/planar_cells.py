@@ -12,7 +12,7 @@ import warp as wp
 from ...common.magnus import magnus_weights
 from ...common.planar_inertia import planar_momentum_components
 from ...derivative_method import DERIVATIVE_METHOD_AUTODIFF
-from ..cells.grid import GVSCellGrid, PlanarCellData
+from ..cells.grid import PlanarCellData, RodCellGrid
 from . import planar
 from .common import InertiaAction, J, action_entry, model_at, write_projection
 
@@ -186,7 +186,7 @@ def _project(
 
 
 def schedule(
-    record, model, q, v, outputs, states, *, grid: GVSCellGrid, action, primal=None
+    record, model, q, v, outputs, states, *, grid: RodCellGrid, action, primal=None
 ):
     """Share the sampled motion across terms, products and implicit solves."""
     rows, n = v.shape

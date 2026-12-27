@@ -28,7 +28,7 @@ from soromox.execution.warp.recording.dynamics import (
     RecordedDynamicsBatch,
 )
 from soromox.execution.warp.recording.kinematics import RecordedKinematicsBatch
-from soromox.execution.warp.rod.cells.grid import GVSCellGrid
+from soromox.execution.warp.rod.cells.grid import RodCellGrid
 from soromox.execution.warp.rod.forward_dynamics import (
     AnalyticalAccelerationJVP,
     JetAccelerationJVP,
@@ -1138,13 +1138,13 @@ def test_unsupported_analytical_requests(operation, make_pcs_model, native_warp_
 def test_shared_gvs_grid(planar_gvs_model, planar, native_warp_device, monkeypatch):
     """Each evaluator uploads the model only once across operations."""
     grids = []
-    prepare = GVSCellGrid.__post_init__
+    prepare = RodCellGrid.__post_init__
 
     def track(grid):
         prepare(grid)
         grids.append(grid)
 
-    monkeypatch.setattr(GVSCellGrid, "__post_init__", track)
+    monkeypatch.setattr(RodCellGrid, "__post_init__", track)
     model = planar_gvs_model if planar else planar_gvs_model.spatial
     rod = WarpEvaluator(model, device=native_warp_device)
     first, second = rod.dynamics(), rod.dynamics()

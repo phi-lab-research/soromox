@@ -256,7 +256,7 @@ class SpatialCellData(SpatialCellGeometry):
 
 
 @dataclass(frozen=True, eq=False)
-class GVSCellGrid:
+class RodCellGrid:
     """One rod's topology and immutable device arrays for all batch sizes.
 
     A planar view projects the original spatial operands once. The spatial

@@ -55,7 +55,7 @@ from soromox.execution.warp.rod.cells.spatial import (
     evaluate_cell_kinematics,
 )
 
-from ...cells.grid import GVSCellGrid
+from ...cells.grid import RodCellGrid
 from ..common import direction_rows, prepare_launch
 from ..spatial_motion import (
     local_motion,
@@ -788,7 +788,7 @@ def _single_chain_kernel(data: SpatialInertialForceAndJVPData):
 
 
 def prepare_inertial_force_and_jvp(
-    grid: GVSCellGrid,
+    grid: RodCellGrid,
     batch_size: int,
     *,
     directions: int = 1,

@@ -15,7 +15,7 @@ from ....common.motion_subspace.se2 import (
     local_motion_directional_derivatives,
     wrench_projection_directional_derivative,
 )
-from ...cells.grid import GVSCellGrid
+from ...cells.grid import RodCellGrid
 from ...cells.planar import (
     cell_kinematics_from_samples,
     make_planar_samples,
@@ -288,7 +288,7 @@ def _coordinates_kernel(data: PlanarInertialForceAndJVPData):
 
 
 def prepare_inertial_force_and_jvp(
-    grid: GVSCellGrid,
+    grid: RodCellGrid,
     batch_size: int,
     *,
     directions: int = 1,
