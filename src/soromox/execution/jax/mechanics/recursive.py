@@ -1,7 +1,5 @@
 """Project station forces by transposing the forward velocity recursion."""
 
-from collections.abc import Callable
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -164,7 +162,6 @@ def apply(
                 tensor,
                 armature,
                 operand - loads,
-                product,
             )
             singular = ~jnp.isfinite(value).all()
     code = jnp.where(
@@ -186,7 +183,6 @@ def _solve(
     tensor: Array,
     armature: Array,
     rhs: Array,
-    product: Callable[[Array], Array],
 ) -> Array:
     """Project each mass into its local block and eliminate from tip to base.
 
@@ -201,7 +197,6 @@ def _solve(
         tensor: Central inertia in world axes.
         armature: Joint armature in velocity order.
         rhs: Applied effort less all generalized bias and passive terms.
-        product: Inertia action for the implicit derivative.
 
     Returns:
         Generalized acceleration, with nonfinite entries for a failed pivot.
@@ -285,6 +280,67 @@ def _solve(
 
     reduced = jax.lax.fori_loop(0, count, eliminate, blocks)
 
+    def local_rows(vector: Array) -> Array:
+        """Pack generalized coordinates beside empty boundary entries.
+
+        Args:
+            vector: One direction or load in velocity order.
+
+        Returns:
+            One padded row per local block.
+        """
+        return (
+            jnp.zeros((count, 6 + width), q.dtype)
+            .at[:, 6:]
+            .set(jnp.append(vector, 0)[indices])
+        )
+
+    def inertia_action(direction: Array) -> Array:
+        """Apply the original local inertia blocks to a velocity direction.
+
+        Reuse the same kinetic forms and attachment maps as elimination.
+        This supplies the derivative of inertia times the solved acceleration
+        without a second traversal of the material samples.
+
+        Args:
+            direction: Acceleration in velocity order.
+
+        Returns:
+            Inertial effort including armature.
+        """
+
+        def propagate(i: int, values: Array) -> Array:
+            """Evaluate the incoming motion of one block.
+
+            Args:
+                i: Index in parent order.
+                values: Boundary and local motion directions.
+
+            Returns:
+                Motion rows including the current boundary.
+            """
+            base = jnp.where(parents[i] >= 0, transport[i] @ values[parents[i]], 0)
+            return values.at[i, :6].set(base)
+
+        def project(step: int, values: Array) -> Array:
+            """Accumulate the transpose action at a child attachment.
+
+            Args:
+                step: Index from the tip.
+                values: Accumulated spatial and local efforts.
+
+            Returns:
+                Efforts with the current boundary projected into its parent.
+            """
+            i = count - 1 - step
+            dest = jnp.where(parents[i] < 0, count, parents[i])
+            return values.at[dest].add(transport[i].T @ values[i, :6], mode="drop")
+
+        motions = jax.lax.fori_loop(0, count, propagate, local_rows(direction))
+        loads = jnp.einsum("ijk,ik->ij", blocks, motions)
+        result = jax.lax.fori_loop(0, count, project, loads)
+        return result[:, 6:].reshape(-1)[np.flatnonzero(active)]
+
     def apply_factors(force: Array) -> Array:
         """Solve for a new load with the retained local factors.
 
@@ -294,11 +350,7 @@ def _solve(
         Returns:
             Accelerations in velocity order.
         """
-        loads = (
-            jnp.zeros((count, 6 + width), q.dtype)
-            .at[:, 6:]
-            .set(jnp.append(force, 0)[indices])
-        )
+        loads = local_rows(force)
 
         def condense(step: int, values: Array) -> Array:
             """Transfer a child load to its parent boundary.
@@ -341,4 +393,4 @@ def _solve(
         result = jax.lax.fori_loop(0, count, recover, jnp.zeros_like(loads))
         return result[:, 6:].reshape(-1)[np.flatnonzero(active)]
 
-    return solve_with_factors(product, apply_factors, rhs)
+    return solve_with_factors(inertia_action, apply_factors, rhs)
