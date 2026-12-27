@@ -1,7 +1,7 @@
 # ruff: noqa: UP018
 """Forward and transpose replay of local partials on Warp."""
 
-from math import prod
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -9,9 +9,11 @@ import warp as wp
 
 from ...actuation.queries import StateDerivative
 from ...arrays import Data, State
-from ...derivatives import Gradients, Linearization, inputs
+from ...derivatives import Differentiable, Gradients, Linearization, inputs
 from ...mechanics import OPERATIONS, DynamicsTerms
 from ...queries import UnsupportedQueryError
+from ..fields import describe_fields
+from ..mechanics.workspace import allocate_workspace
 from . import recording as rec
 from .serial import record
 
@@ -24,6 +26,12 @@ def check(binding):
     Args:
         binding: Requested operation and derivative policy.
     """
+    if (
+        binding.name == "forward_dynamics"
+        and binding.wrt == ("external_force",)
+        and binding.derivatives == "analytic"
+    ):
+        return
     if binding.derivatives != "mixed" or binding.name not in (
         *OPERATIONS,
         "step",
@@ -120,25 +128,45 @@ def _replay_kernel(
 
 
 @wp.kernel
-def _seed_kernel(
-    data: wp.array[Any],
-    width: int,
-    shared: bool,
-    indices: wp.array[int],
-    scratch: wp.array2d[wp.float64],
-):
-    """Scatter seeds, expanding shared input rows.
+def _pack_inputs_kernel(fields: wp.array[Any], packed: wp.array2d[wp.float64]) -> None:
+    """Read all primal fields in recording order in one launch.
 
     Args:
-        data: Input array.
-        width: Per-world column count.
-        shared: Expand one row across all worlds.
-        indices: Slots in the recording.
-        scratch: Tangent or cotangent buffer.
+        fields: Native views retaining singleton or local world rows.
+        packed: Dynamic input values for the scalar program.
     """
-    w = wp.tid()
-    for j in range(width):
-        scratch[w, indices[j]] += wp.float64(data[wp.where(shared, 0, w) * width + j])
+    local_world_id, index = wp.tid()
+    field = fields[index]
+    if field.width > 0:
+        values = field.values
+        first = (local_world_id * field.width) % values.shape[0]
+        for column in range(field.width):
+            packed[local_world_id, field.start + column] = wp.float64(
+                values[first + column]
+            )
+
+
+@wp.kernel
+def _seed_kernel(
+    fields: wp.array[Any], indices: wp.array[int], scratch: wp.array2d[wp.float64]
+) -> None:
+    """Accumulate shared or distinct seeds including repeated output indices.
+
+    Args:
+        fields: Tangent or adjoint fields.
+        indices: One slot per scalar in packed order.
+        scratch: Zeroed derivative workspace.
+    """
+    local_world_id = wp.tid()
+    for index in range(fields.shape[0]):
+        field = fields[index]
+        if field.width > 0:
+            values = field.values
+            first = (local_world_id * field.width) % values.shape[0]
+            for column in range(field.width):
+                scratch[local_world_id, indices[field.start + column]] += wp.float64(
+                    values[first + column]
+                )
 
 
 @wp.kernel
@@ -174,8 +202,157 @@ def _parts(x):
     return [x]
 
 
+@dataclass(frozen=True)
+class _Program:
+    """Immutable instructions and source and target maps for a single signature."""
+
+    rows: wp.array
+    sources: wp.array
+    targets: wp.array
+    input_width: int
+
+
+def _compile(binding: Differentiable, values: dict, selected: tuple) -> _Program:
+    """Resolve scalar dependencies once for the requested input and output layout.
+
+    Args:
+        binding: Fixed query or step.
+        values: Primal containers supplying shapes and static choices.
+        selected: Active field keys in tangent order.
+
+    Returns:
+        Device program independent of numerical values and buffer addresses.
+    """
+    graph = rec.Graph()
+    symbols = {}
+    args = {}
+    for name, x in values.items():
+        if isinstance(x, Data):
+            args[name] = {}
+            for key, leaf in x._leaves.items():
+                args[name][key] = symbols[name, key] = graph.input(leaf)
+        elif isinstance(x, wp.array):
+            args[name] = symbols[name, None] = graph.input(x)
+        else:
+            args[name] = x
+    result = record(graph, binding, args)
+    sources = [graph.scalar(a).i for key in selected for a in np.ravel(symbols[key])]
+    targets = [graph.scalar(a).i for x in result for a in np.ravel(x)]
+    rows, slots = graph.compact(sources + targets)
+    device = binding.runtime.device
+    return _Program(
+        wp.array(rows, dtype=wp.float64, device=device),
+        wp.array([slots[i] for i in sources], dtype=int, device=device),
+        wp.array([slots[i] for i in targets], dtype=int, device=device),
+        graph.input_width,
+    )
+
+
+@wp.kernel(enable_backward=False)
+def _solve_force_kernel(
+    factor: wp.array2d[wp.float64],
+    seed: wp.array2d[Any],
+    result: wp.array2d[wp.float64],
+) -> None:
+    """Apply the inverse inertia using the primal Cholesky factor.
+
+    Args:
+        factor: One lower triangle per world in the original terms layout.
+        seed: Force direction or acceleration cotangent.
+        result: Double precision work array for triangular substitution.
+
+    Returns:
+        None. Writes the solved rows.
+    """
+    world = wp.tid()
+    width = result.shape[1]
+    for i in range(width):
+        rhs = wp.float64(seed[world % seed.shape[0], i])
+        for j in range(i):
+            rhs -= factor[world, i * width + j] * result[world, j]
+        result[world, i] = rhs / factor[world, i * width + i]
+    for k in range(width):
+        i = width - 1 - k
+        rhs = result[world, i]
+        for j in range(i + 1, width):
+            rhs -= factor[world, j * width + i] * result[world, j]
+        result[world, i] = rhs / factor[world, i * width + i]
+
+
+def _force_products(binding, values, pack):
+    """Retain a private factor for both directions of the external force map.
+
+    Args:
+        binding: Homogeneous forward dynamics query.
+        values: Physical inputs, state and applied force.
+        pack: Validate and extract the force tangent.
+
+    Returns:
+        Acceleration and a reusable linearization of the symmetric solve.
+    """
+    run = binding.runtime
+    cache = binding._cache
+    stream = wp.get_stream(run.device) if run.device.is_cuda else None
+    if not hasattr(cache, "workspace") or cache.stream != stream:
+        cache.workspace = allocate_workspace(run, binding.name)
+        cache.indices = wp.array(
+            np.arange(run.models[0].num_generalized_velocities),
+            dtype=int,
+            device=run.device,
+        )
+        cache.stream = stream
+    value = binding.operation(**values, workspace=cache.workspace)
+    force = values["external_force"]
+    factor = wp.clone(cache.workspace.groups[run.models[0]].dynamics.terms)
+    indices = cache.indices
+
+    def solve(seed, target):
+        """Solve all worlds, summing cotangents for shared commands.
+
+        Args:
+            seed: Validated input direction.
+            target: Array defining the result shape and precision.
+
+        Returns:
+            New product in the target storage layout.
+        """
+        result = wp.empty_like(target)
+        if result.size:
+            scratch = wp.empty(value.shape, dtype=wp.float64, device=run.device)
+            wp.launch(
+                _solve_force_kernel,
+                run.num_worlds,
+                inputs=[factor, seed],
+                outputs=[scratch],
+                device=run.device,
+            )
+            wp.launch(
+                _read_kernel,
+                result.shape,
+                inputs=[scratch, indices, result.shape[0] == 1, result.flatten()],
+                device=run.device,
+            )
+        return result
+
+    def pull(seed):
+        """Apply the transpose solve to the acceleration cotangent.
+
+        Args:
+            seed: One row per world.
+
+        Returns:
+            Force cotangent in the original storage layout.
+        """
+        run._ops.validate(run, seed, "cotangent")
+        if seed.shape != value.shape:
+            raise ValueError("Cotangent shape mismatch")
+        return Gradients(external_force=solve(seed, force))
+
+    return value, Linearization(binding.modes, lambda d: solve(pack(d)[0], value), pull)
+
+
 def linearize(binding, values, active):
-    """Bind native recording slots and issue a single primal replay.
+    """Reuse the static program and evaluate fresh partials at the current point.
 
     Args:
         binding: Resolved homogeneous operation.
@@ -183,64 +360,55 @@ def linearize(binding, values, active):
         active: Requested operands for products.
 
     Returns:
-        Original query result and a reusable recording.
+        Original query result and an independent reusable recording.
     """
     run = binding.runtime
     device = run.device
     n = run.num_worlds
     selected, pack, unpack = inputs(binding, active)
+    if binding.name == "forward_dynamics" and tuple(active) == ("external_force",):
+        return _force_products(binding, values, pack)
     arrays = tuple(selected.values())
     value = binding.operation(**values)
-    graph = rec.Graph()
-    symbols = {}
-
-    def enter(name, key, x):
-        result = graph.input(x)
-        symbols[name, key] = result
-        return result
-
-    args = {}
-    for key, x in values.items():
+    leaves = []
+    signature = []
+    for name, x in values.items():
         if isinstance(x, Data):
-            args[key] = {k: enter(key, k, v) for k, v in x._leaves.items()}
+            signature.append((name, tuple(x._leaves)))
+            leaves.extend(x._leaves.values())
         elif isinstance(x, wp.array):
-            args[key] = enter(key, None, x)
+            signature.append((name, None))
+            leaves.append(x)
         else:
-            args[key] = x
-    result = record(graph, binding, args)
-
-    def slots(x):
-        return wp.array(
-            [graph.scalar(a).i for a in np.ravel(x)], dtype=int, device=device
-        )
-
-    sources = [slots(symbols[k]) for k in selected]
-    targets = [slots(x) for x in result]
-    rows = wp.array(np.array(graph.rows), dtype=wp.float64, device=device)
-    size = (n, len(graph.rows))
+            signature.append((name, x))
+    key = (
+        signature,
+        tuple(x.shape[1:] for x in leaves),
+        tuple(selected),
+        wp.get_stream(device) if device.is_cuda else None,
+    )
+    cache = binding._cache
+    if getattr(cache, "key", None) != key:
+        cache.program = _compile(binding, values, tuple(selected))
+        cache.key = key
+        cache.leaves = ()
+    if len(cache.leaves) != len(leaves) or any(
+        a is not b for a, b in zip(cache.leaves, leaves, strict=True)
+    ):
+        cache.fields = describe_fields(run, tuple(leaves))
+        cache.leaves = tuple(leaves)
+    program = cache.program
+    rows, sources, targets = program.rows, program.sources, program.targets
+    size = (n, rows.shape[0])
     slopes = wp.empty(size, dtype=wp.vec2d, device=device)
-
-    def seed(data, indices, shape):
-        scratch = wp.zeros(shape, dtype=wp.float64, device=device)
-        for x, idx in zip(data, indices, strict=True):
-            if x.size:
-                wp.launch(
-                    _seed_kernel,
-                    n,
-                    inputs=[x.flatten(), idx.size, x.shape[0] == 1, idx, scratch],
-                    device=device,
-                )
-        return scratch
-
-    offset = 0
-    columns = []
-    for x in graph.inputs:
-        width = prod(x.shape[1:])
-        columns.append(
-            wp.array(np.arange(offset, offset + width), dtype=int, device=device)
-        )
-        offset += width
-    packed = seed(graph.inputs, columns, (n, offset))
+    packed = wp.empty((n, program.input_width), dtype=wp.float64, device=device)
+    wp.launch(
+        _pack_inputs_kernel,
+        dim=(n, len(leaves)),
+        inputs=[cache.fields],
+        outputs=[packed],
+        device=device,
+    )
     wp.launch(
         _record_kernel,
         n,
@@ -249,14 +417,25 @@ def linearize(binding, values, active):
     )
 
     def replay(data, reverse):
-        d = seed(data, targets if reverse else sources, size)
+        d = wp.zeros(size, dtype=wp.float64, device=device)
+        wp.launch(
+            _seed_kernel,
+            n,
+            inputs=[
+                describe_fields(run, tuple(data)),
+                targets if reverse else sources,
+                d,
+            ],
+            device=device,
+        )
         wp.launch(_replay_kernel, n, inputs=[rows, slopes, reverse, d], device=device)
         outputs = []
-        for x, idx in zip(
-            arrays if reverse else _parts(value),
-            sources if reverse else targets,
-            strict=True,
-        ):
+        start = 0
+        slots = sources if reverse else targets
+        for x in arrays if reverse else _parts(value):
+            width = x.size // x.shape[0]
+            idx = slots[start : start + width] if width else None
+            start += width
             out = wp.empty_like(x)
             if x.size:
                 wp.launch(

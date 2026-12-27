@@ -17,7 +17,7 @@ class Graph:
     def __init__(self):
         self.rows = []
         self.memo = {}
-        self.inputs = []
+        self.input_width = 0
 
     def node(self, op, a=0, b=0, value=0.0):
         """Register one scalar expression.
@@ -49,8 +49,8 @@ class Graph:
         Returns:
             Symbolic row retaining the trailing shape.
         """
-        offset = sum(int(np.prod(x.shape[1:])) for x in self.inputs)
-        self.inputs.append(array)
+        offset = self.input_width
+        self.input_width += int(np.prod(array.shape[1:]))
         return np.array(
             [
                 self.node(INPUT, value=offset + i)
@@ -58,6 +58,31 @@ class Graph:
             ],
             object,
         ).reshape(array.shape[1:])
+
+    def compact(self, roots: list[int]) -> tuple[np.ndarray, dict[int, int]]:
+        """Retain only instructions reachable from a requested result or seed.
+
+        Args:
+            roots: Original scalar indices of output and active input leaves.
+
+        Returns:
+            Topologically ordered instruction rows and the old to new slot map.
+        """
+        needed = set(roots)
+        for i in reversed(range(len(self.rows))):
+            if i not in needed:
+                continue
+            op, a, b, _ = self.rows[i]
+            if op not in (INPUT, CONSTANT):
+                needed.add(a)
+            if op in (ADD, MUL):
+                needed.add(b)
+        slots = {old: new for new, old in enumerate(sorted(needed))}
+        rows = np.empty((len(slots), 4), dtype=np.float64)
+        for old, new in slots.items():
+            op, a, b, literal = self.rows[old]
+            rows[new] = (op, slots.get(a, 0), slots.get(b, 0), literal)
+        return rows, slots
 
     def direction(self, outputs, variables, tangent):
         """Differentiate a kinematic expression before device replay.

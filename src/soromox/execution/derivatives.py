@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from inspect import signature
+from threading import local
 from typing import Any
 
 from . import arrays as storage
@@ -73,6 +74,8 @@ class Differentiable:
     runtime: Any
     name: str
     operation: Any
+    _cache: local = field(default_factory=local, init=False, compare=False, repr=False)
+    """Private backend plans for the calling thread, excluding numerical partials."""
     derivatives: str
     modes: tuple
     wrt: tuple

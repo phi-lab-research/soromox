@@ -42,7 +42,6 @@ def bind_fields(runtime: ModelRuntime, keys: tuple[tuple, ...]) -> Callable:
     Returns:
         Accessor that reads in-place edits and rebinds replaced operands.
     """
-    field_type = _Field64 if runtime.dtype == "float64" else _Field32
 
     @lru_cache(maxsize=1)
     def bind(data: Data) -> wp.array:
@@ -54,16 +53,29 @@ def bind_fields(runtime: ModelRuntime, keys: tuple[tuple, ...]) -> Callable:
         Returns:
             Device array of contiguous field views.
         """
-        fields = []
-        start = 0
-        for key in keys:
-            field = field_type()
-            source = data._leaves[key]
-            field.start = start
-            field.width = prod(source.shape[1:])
-            start += field.width
-            field.values = source.flatten()
-            fields.append(field)
-        return wp.array(fields, dtype=field_type, device=runtime.device)
+        return describe_fields(runtime, tuple(data._leaves[key] for key in keys))
 
     return bind
+
+
+def describe_fields(runtime: ModelRuntime, arrays: tuple[wp.array, ...]) -> wp.array:
+    """Describe the scalar columns of a sequence of native arrays.
+
+    Args:
+        runtime: Device and precision.
+        arrays: Contiguous inputs in packed order, owned by the caller.
+
+    Returns:
+        A device table of view descriptors with per-world widths.
+    """
+    field_type = _Field64 if runtime.dtype == "float64" else _Field32
+    fields = []
+    start = 0
+    for source in arrays:
+        field = field_type()
+        field.start = start
+        field.width = prod(source.shape[1:])
+        start += field.width
+        field.values = source.flatten()
+        fields.append(field)
+    return wp.array(fields, dtype=field_type, device=runtime.device)
