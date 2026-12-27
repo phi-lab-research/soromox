@@ -14,11 +14,7 @@ from ..common.lie_algebra.jacobian_coefficients import (
 )
 from ..common.planar_inertia import planar_mass_action, planar_momentum_wrench
 from ..common.relative_kinematics import _transport
-from ..common.se2 import (
-    PlanarMotion,
-    _constant_strain_operators,
-    compose_planar_motion,
-)
+from ..common.se2 import _planar_point_motion
 from ..common.se3 import (
     SpatialMotion,
     _exponential_transform,
@@ -65,41 +61,6 @@ def _planar_root(
     velocity = wp.vec3d(omega, linear[0], linear[1])
     bias = wp.vec3d(wp.float64(0.0), omega * linear[1], -omega * linear[0])
     return velocity, bias, wp.vec3d(gravity[0], g[0], g[1])
-
-
-@wp.func
-def _planar_point_motion(
-    xi: wp.vec3d,
-    xid: wp.vec3d,
-    s: wp.float64,
-    velocity: wp.vec3d,
-    acceleration: wp.vec3d,
-    adjoint_eps: wp.float64,
-    tangent_eps: wp.float64,
-) -> tuple[wp.mat33d, wp.mat33d, wp.vec3d, wp.vec3d]:
-    """Propagate planar motion from the segment entrance to one sample.
-
-    Args:
-        xi: Constant segment strain.
-        xid: Segment strain rate.
-        s: Distance from the segment entrance.
-        velocity: Body velocity at the entrance.
-        acceleration: Bias acceleration at the entrance.
-        adjoint_eps: Tolerance for the planar exponential.
-        tangent_eps: Tolerance for the tangent coefficients.
-
-    Returns:
-        Inverse adjoint and strain tangent for the Jacobian, followed by
-        velocity and bias acceleration in the sample frame.
-    """
-    transform, tangent, local, local_bias = _constant_strain_operators(
-        xi, xid, s, adjoint_eps, tangent_eps
-    )
-    step = PlanarMotion(transform, local, local_bias)
-    twist, bias = compose_planar_motion(
-        step, transform * velocity, transform * acceleration
-    )
-    return transform, tangent, twist, bias
 
 
 @wp.func
