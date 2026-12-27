@@ -116,7 +116,7 @@ def test_terms_storage(device: str, dtype: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["dynamics_terms", "forward_dynamics", "inverse_dynamics"]
+    "name", ["dynamics_terms", "inverse_dynamics", "forward_dynamics"]
 )
 def test_fused_evaluation(device: str, name: str) -> None:
     """Count mechanical launches separately from data transfers and diagnostics.

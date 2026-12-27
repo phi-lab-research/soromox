@@ -7,6 +7,24 @@ from ...mechanics import DynamicsTerms
 from ..math.linear_algebra import cholesky_solve, implicit_solve, solve_policy
 
 
+def eval_inverse_dynamics(terms: DynamicsTerms[Array], acceleration: Array) -> Array:
+    """Compute the effort needed for a prescribed acceleration.
+
+    Args:
+        terms: Inertia and compensation forces in generalized coordinates.
+        acceleration: Generalized acceleration of shape ``(nv,)``.
+
+    Returns:
+        Total generalized effort of shape ``(nv,)`` before actuator allocation.
+    """
+    return (
+        terms.inertia_matrix @ acceleration
+        + terms.coriolis_force
+        + terms.gravity_force
+        + terms.passive_force
+    )
+
+
 def eval_forward_dynamics(
     terms: DynamicsTerms[Array], tau: Array
 ) -> tuple[Array, Array]:
@@ -25,21 +43,3 @@ def eval_forward_dynamics(
         result = implicit_solve(terms.inertia_matrix, rhs)
         return result, ~jax.numpy.isfinite(result).all()
     return cholesky_solve(terms.inertia_matrix, rhs)
-
-
-def eval_inverse_dynamics(terms: DynamicsTerms[Array], acceleration: Array) -> Array:
-    """Compute the effort needed for a prescribed acceleration.
-
-    Args:
-        terms: Inertia and compensation forces in generalized coordinates.
-        acceleration: Generalized acceleration of shape ``(nv,)``.
-
-    Returns:
-        Total generalized effort of shape ``(nv,)`` before actuator allocation.
-    """
-    return (
-        terms.inertia_matrix @ acceleration
-        + terms.coriolis_force
-        + terms.gravity_force
-        + terms.passive_force
-    )

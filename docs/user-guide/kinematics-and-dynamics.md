@@ -58,8 +58,16 @@ Increase the integration intervals to check convergence for varying strain.
 
 ## Generalized coordinates and velocities
 
-For worlds sharing one model, `state.q` stores `nq` coordinates per world
-and `state.v` stores `nv` generalized velocities. A free root contributes
+In array shapes, `nq` is the number of stored coordinates in `state.q`
+and `nv` is the number of generalized velocities in `state.v`. Read the
+counts from the model for each group of worlds.
+
+```python
+num_coordinates = model.num_generalized_coordinates
+num_dofs = model.num_generalized_velocities
+```
+
+A free root contributes
 seven coordinates (an xyzw quaternion and a translation) and six velocities
 (angular then linear). A planar root contributes heading, x and y.
 In the example above, apply a 0.1 radian increment to the hinge in
@@ -102,9 +110,12 @@ params = run.parameters()
 state = run.state(params)
 terms = run.dynamics_terms(params, state)
 assert terms.inertia_matrix.shape == (2, 9, 9)
-acceleration, status = run.forward_dynamics(params, state, errors="return")
+desired = run.import_arrays(np.zeros((1, num_dofs), dtype=np.float32))
+effort = run.inverse_dynamics(params, state, acceleration=desired)
+acceleration, status = run.forward_dynamics(
+    params, state, external_force=effort, errors="return"
+)
 status.raise_if_failed()
-effort = run.inverse_dynamics(params, state, acceleration)
 ```
 
 ### Force convention

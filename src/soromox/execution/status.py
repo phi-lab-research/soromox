@@ -6,6 +6,23 @@ from typing import Any
 
 import numpy as np
 
+# Device kernels and diagnostics use the same IDs. Keep these stable when
+# changing the presentation order of queries or adding a new query family.
+OPERATION_IDS = {
+    "forward_kinematics": 1,
+    "jacobian": 2,
+    "inertia_matrix": 3,
+    "coriolis_force": 4,
+    "gravity_force": 5,
+    "passive_force": 6,
+    "dynamics_terms": 9,
+    "inverse_dynamics": 8,
+    "forward_dynamics": 7,
+    "actuation": 10,
+    "fixed_step": 11,
+    "diffrax": 12,
+}
+
 
 class StatusCode(IntEnum):
     """First numerical failure of a world."""

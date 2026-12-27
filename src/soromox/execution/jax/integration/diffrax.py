@@ -13,7 +13,7 @@ import numpy as np
 from ...arrays import Control, Parameters, State
 from ...integration import Continuation, Diffrax, Rollout
 from ...queries import ErrorPolicy, UnsupportedQueryError
-from ...status import Status, StatusCode
+from ...status import OPERATION_IDS, Status, StatusCode
 from ..status import make_status
 
 if TYPE_CHECKING:
@@ -479,7 +479,7 @@ class DiffraxIntegrator:
             return sol.ts, sol.ys, history, code
 
         times, values, hist, codes = jax.vmap(solve)(jnp.arange(run.num_worlds))
-        status = make_status(codes, 12)
+        status = make_status(codes, OPERATION_IDS["diffrax"])
         values = jax.tree.map(
             lambda y: jnp.where(codes[:, None, None] == 0, y, jnp.nan), values
         )

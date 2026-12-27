@@ -172,8 +172,8 @@ def assemble(
     rate = None
     if name in (
         "dynamics_terms",
-        "forward_dynamics",
         "inverse_dynamics",
+        "forward_dynamics",
         "coriolis_force",
     ):
         J, rate, (frames, ok) = jax.jvp(

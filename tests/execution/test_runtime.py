@@ -15,6 +15,7 @@ from soromox.execution import (
     backends,
     mechanics,
 )
+from soromox.execution.status import OPERATION_IDS
 from tests.cases.mechanisms import compliant_arm
 
 
@@ -106,6 +107,16 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         "inverse_dynamics": ("acceleration",),
         "forward_dynamics": ("control",),
     }
+    assert tuple(families) == mechanics.OPERATIONS
+    expected_order = list(families)
+    expected_order.insert(
+        expected_order.index("jacobian") + 1, "jacobian_time_derivative"
+    )
+    assert [
+        name for name in vars(ModelRuntime) if name in expected_order
+    ] == expected_order
+    with pytest.raises(UnsupportedQueryError, match="unregistered"):
+        mechanics.bind(runtime, "unregistered", probe.resolve)
     for name, operands in families.items():
         direct = getattr(runtime, name)
         cached = runtime.query(name)
@@ -137,3 +148,13 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         with pytest.raises(TypeError, match="tau"):
             forward(None, None, tau=None)
     assert probe.calls == 0
+
+
+def test_operation_ids() -> None:
+    """Keep operation IDs distinct and independent of method order."""
+    assert set(mechanics.OPERATIONS) <= OPERATION_IDS.keys()
+    assert len(set(OPERATION_IDS.values())) == len(OPERATION_IDS)
+    assert 0 not in OPERATION_IDS.values()
+    assert OPERATION_IDS["dynamics_terms"] == 9
+    assert OPERATION_IDS["inverse_dynamics"] == 8
+    assert OPERATION_IDS["forward_dynamics"] == 7

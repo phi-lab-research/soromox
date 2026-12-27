@@ -270,37 +270,6 @@ class ModelRuntime:
             status=status,
         )
 
-    def cross_section_contours(
-        self,
-        params: Parameters,
-        state: State,
-        target: Frame | dict[Model, Frame],
-        *,
-        points: int = 32,
-        errors: ErrorPolicy = "raise",
-    ) -> Any | tuple[Any, Status]:
-        """Sample the outer boundary of a uniform rod cross section.
-
-        Args:
-            params: Current physical dimensions and cross section angles.
-            state: Current configuration and velocities.
-            target: Material frame or grid, one per model for heterogeneous worlds.
-            points: Number of vertices around each contour, divisible by four.
-            errors: Use "raise" for a host check or "return" for device diagnostics.
-
-        Returns:
-            Native world positions in meters shaped (worlds, *samples, points, 3),
-            grouped by model for mixed layouts, optionally paired with pose status.
-
-        Raises:
-            ValueError: If the vertex count, model keys or error policy are invalid.
-            UnsupportedQueryError: If a frame lacks a uniform rod cross section.
-            NumericalError: If a pose fails and errors is "raise".
-        """
-        return self.query("cross_section_contours")(
-            params, state, target, points=points, errors=errors
-        )
-
     def jacobian(
         self,
         params: Parameters,
@@ -369,6 +338,37 @@ class ModelRuntime:
             expressed_in=expressed_in,
             tangents={"state": direction},
         )[1]
+
+    def cross_section_contours(
+        self,
+        params: Parameters,
+        state: State,
+        target: Frame | dict[Model, Frame],
+        *,
+        points: int = 32,
+        errors: ErrorPolicy = "raise",
+    ) -> Any | tuple[Any, Status]:
+        """Sample the outer boundary of a uniform rod cross section.
+
+        Args:
+            params: Current physical dimensions and cross section angles.
+            state: Current configuration and velocities.
+            target: Material frame or grid, one per model for heterogeneous worlds.
+            points: Number of vertices around each contour, divisible by four.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+
+        Returns:
+            Native world positions in meters shaped (worlds, *samples, points, 3),
+            grouped by model for mixed layouts, optionally paired with pose status.
+
+        Raises:
+            ValueError: If the vertex count, model keys or error policy are invalid.
+            UnsupportedQueryError: If a frame lacks a uniform rod cross section.
+            NumericalError: If a pose fails and errors is "raise".
+        """
+        return self.query("cross_section_contours")(
+            params, state, target, points=points, errors=errors
+        )
 
     def inertia_matrix(
         self,
@@ -750,14 +750,18 @@ class ModelRuntime:
                 "Configuration operations require all worlds to share one model"
             )
         model = self.models[0]
-        nq = model.num_generalized_coordinates
-        nv = model.num_generalized_velocities
+        num_coordinates = model.num_generalized_coordinates
+        num_dofs = model.num_generalized_velocities
         operand_name = {"rate": "v", "retract": "displacement", "difference": "q_to"}[
             operation
         ]
         for name, values, width in (
-            ("q_from" if operation == "difference" else "q", q, nq),
-            (operand_name, operand, nq if operation == "difference" else nv),
+            ("q_from" if operation == "difference" else "q", q, num_coordinates),
+            (
+                operand_name,
+                operand,
+                num_coordinates if operation == "difference" else num_dofs,
+            ),
         ):
             self._ops.validate(self, values, name)
             if values.shape not in ((1, width), (self.num_worlds, width)):

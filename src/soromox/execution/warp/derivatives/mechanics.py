@@ -102,7 +102,7 @@ def _frames(path: s.Traversal, packed: np.ndarray, q: np.ndarray) -> list[np.nda
 
 
 def _jacobian(
-    graph: ExpressionGraph, pose: np.ndarray, q: np.ndarray, nv: int
+    graph: ExpressionGraph, pose: np.ndarray, q: np.ndarray, num_dofs: int
 ) -> np.ndarray:
     """Convert variations of a target pose into a geometric Jacobian.
 
@@ -110,14 +110,14 @@ def _jacobian(
         graph: Owner of the symbolic pose and configuration.
         pose: Homogeneous transform from target to world.
         q: Generalized configuration in storage order.
-        nv: Velocity width, excluding the extra quaternion coordinate.
+        num_dofs: Velocity width, excluding the extra quaternion coordinate.
 
     Returns:
         A (6, nv) matrix mapping generalized velocities to world angular
         velocity and target origin velocity, in rad/s and m/s respectively.
     """
-    result = np.empty((6, nv), object)
-    for i, seed in enumerate(np.eye(nv)):
+    result = np.empty((6, num_dofs), object)
+    for i, seed in enumerate(np.eye(num_dofs)):
         variation = graph.jvp(q, pose, tangent=configuration_rate(q, seed))
         spin = variation[:3, :3] @ pose[:3, :3].T
         result[:3, i] = spin[[2, 0, 1], [1, 2, 0]]
@@ -146,11 +146,11 @@ def _terms(
         vectors (nv,). Subtract all three vectors from the applied force.
     """
     path = plan.path
-    nv = len(v)
-    mass = np.zeros((nv, nv), object)
-    coriolis = np.zeros(nv, object)
-    gravity = np.zeros(nv, object)
-    reduced = q[len(q) - nv :]
+    num_dofs = len(v)
+    mass = np.zeros((num_dofs, num_dofs), object)
+    coriolis = np.zeros(num_dofs, object)
+    gravity = np.zeros(num_dofs, object)
+    reduced = q[len(q) - num_dofs :]
     passive = plan.impedance[:, 1:] @ np.r_[reduced, v] - plan.impedance[:, 0]
     for j, _, offset in plan.joints:
         rest, k, d, armature = p[offset : offset + 4]
@@ -194,7 +194,7 @@ def _terms(
             angular = axes @ np.diag([shear * torsion, young * iy, young * iz]) @ axes.T
             linear = np.diag([young, shear * 5 / 6, shear * 5 / 6]) * area
             passive += basis.T @ np.r_[angular @ strain[:3], linear @ strain[3:]] * ds
-        jac = _jacobian(graph, pose, q, nv)
+        jac = _jacobian(graph, pose, q, num_dofs)
         bias = graph.jvp(q, jac, tangent=configuration_rate(q, v)) @ v
         a, b = jac[:3], jac[3:]
         omega = a @ v
@@ -253,8 +253,8 @@ def _actuation(
     Raises:
         UnsupportedQueryError: If a drive specifies command or effort limits.
     """
-    nv = model.num_generalized_velocities
-    force = np.zeros(nv, object)
+    num_dofs = model.num_generalized_velocities
+    force = np.zeros(num_dofs, object)
     rates = []
     for drive in model.spec.actuators:
         target = drive.transmission
@@ -288,7 +288,7 @@ def _actuation(
                     )
                     tangent = (strain[3:] + cross(strain[:3], offset)) * sign + slope
                     coordinate -= length * weight * sqrt(tangent @ tangent)
-            for j, direction in enumerate(np.eye(nv)):
+            for j, direction in enumerate(np.eye(num_dofs)):
                 force[j] += (
                     positive(u)
                     * graph.jvp(

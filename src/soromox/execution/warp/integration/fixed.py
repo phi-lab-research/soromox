@@ -8,6 +8,7 @@ import warp as wp
 
 from ...arrays import Control, Parameters, State
 from ...integration import Continuation, Rollout
+from ...status import OPERATION_IDS
 from .. import commands as submit
 from ..mechanics.workspace import Workspace, allocate_workspace
 from ..status import WarpStatus
@@ -213,7 +214,7 @@ def commit(state, proposal, status, out, *, scratch=None):
             outputs=[*fields[8:], codes],
             device=run.device,
         )
-    status.record(codes, 11)
+    status.record(codes, OPERATION_IDS["fixed_step"])
     return out, status
 
 
@@ -361,7 +362,7 @@ class _PreparedRollout:
                 inputs=[valid, self.codes],
                 device=valid.device,
             )
-            self.status.record(self.codes, 11)
+            self.status.record(self.codes, OPERATION_IDS["fixed_step"])
 
     def execute(
         self, owner: Any, count: int, ids: tuple[int, ...]

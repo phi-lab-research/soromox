@@ -10,6 +10,7 @@ import pytest
 from soromox import DynamicsTerms, ModelRuntime, NumericalError
 from soromox import model as sm
 from soromox.execution import StatusCode
+from soromox.execution.status import OPERATION_IDS
 from tests.cases.mechanisms import (
     Arm,
     compliant_arm,
@@ -300,12 +301,17 @@ def check_singular(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     assert np.isfinite(host(a)[0]).all()
     assert np.isnan(host(a)[1]).all()
     np.testing.assert_array_equal(host(status.code), [0, StatusCode.SINGULAR])
+    assert host(status.operation)[1] == OPERATION_IDS["forward_dynamics"]
     # A singular inertia is a valid result until a solve is requested.
     terms = run.dynamics_terms(p, x)
     np.testing.assert_array_equal(host(terms.inertia_matrix)[1], 0)
     invalid = p.at[spec.root].set(density=array([1050.0, -1.0]))
     terms, diagnostics = run.dynamics_terms(invalid, x, errors="return")
     np.testing.assert_array_equal(host(diagnostics.code), [0, StatusCode.INVALID_INPUT])
+    assert host(diagnostics.operation)[1] == OPERATION_IDS["dynamics_terms"]
+    prescribed = array(np.zeros((1, x.v.shape[1])))
+    _, inverse_status = run.inverse_dynamics(invalid, x, prescribed, errors="return")
+    assert host(inverse_status.operation)[1] == OPERATION_IDS["inverse_dynamics"]
     for field in ("inertia_matrix", "coriolis_force", "gravity_force", "passive_force"):
         result = host(getattr(terms, field))
         assert np.isfinite(result[0]).all() and np.isnan(result[1]).all()

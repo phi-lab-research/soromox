@@ -5,20 +5,19 @@ from typing import Any
 
 import warp as wp
 
-from ...mechanics import OPERATIONS
-from ...status import StatusCode
+from ...status import OPERATION_IDS, StatusCode
 from .assembly import Dynamics, accumulate_point_inertia, joint_terms, section_terms
 from .dynamics import eval_forward_dynamics, eval_inverse_dynamics
 from .kinematics import Path, eval_frame_motion, point_column
 
 wp.set_module_options({"enable_backward": False})
-_INERTIA_MATRIX = wp.constant(OPERATIONS.index("inertia_matrix") + 1)
-_CORIOLIS_FORCE = wp.constant(OPERATIONS.index("coriolis_force") + 1)
-_GRAVITY_FORCE = wp.constant(OPERATIONS.index("gravity_force") + 1)
-_PASSIVE_FORCE = wp.constant(OPERATIONS.index("passive_force") + 1)
-_FORWARD_DYNAMICS = wp.constant(OPERATIONS.index("forward_dynamics") + 1)
-_INVERSE_DYNAMICS = wp.constant(OPERATIONS.index("inverse_dynamics") + 1)
-_DYNAMICS_TERMS = wp.constant(OPERATIONS.index("dynamics_terms") + 1)
+_INERTIA_MATRIX = wp.constant(OPERATION_IDS["inertia_matrix"])
+_CORIOLIS_FORCE = wp.constant(OPERATION_IDS["coriolis_force"])
+_GRAVITY_FORCE = wp.constant(OPERATION_IDS["gravity_force"])
+_PASSIVE_FORCE = wp.constant(OPERATION_IDS["passive_force"])
+_DYNAMICS_TERMS = wp.constant(OPERATION_IDS["dynamics_terms"])
+_INVERSE_DYNAMICS = wp.constant(OPERATION_IDS["inverse_dynamics"])
+_FORWARD_DYNAMICS = wp.constant(OPERATION_IDS["forward_dynamics"])
 _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 _SINGULAR = wp.constant(int(StatusCode.SINGULAR))
 
@@ -208,8 +207,8 @@ def evaluate_mechanics_kernel(
     world = wp.tid()
     combined = (
         operation_id == _DYNAMICS_TERMS  # noqa: SIM109 - Warp requires scalar comparisons.
-        or operation_id == _FORWARD_DYNAMICS
         or operation_id == _INVERSE_DYNAMICS
+        or operation_id == _FORWARD_DYNAMICS
     )
     compute_inertia = combined or operation_id == _INERTIA_MATRIX
     compute_coriolis = combined or operation_id == _CORIOLIS_FORCE
@@ -249,16 +248,16 @@ def evaluate_mechanics_kernel(
                 compute_coriolis,
                 compute_gravity,
             )
-    if operation_id == _FORWARD_DYNAMICS:
+    if operation_id == _INVERSE_DYNAMICS:
+        eval_inverse_dynamics(
+            data.terms, packed_params, world, num_dofs, offset + 2 * num_dofs, result
+        )
+    elif operation_id == _FORWARD_DYNAMICS:
         solved = eval_forward_dynamics(
             data.terms, packed_params, world, num_dofs, offset + 2 * num_dofs, result
         )
         if status == 0 and not solved:
             status = _SINGULAR
-    elif operation_id == _INVERSE_DYNAMICS:
-        eval_inverse_dynamics(
-            data.terms, packed_params, world, num_dofs, offset + 2 * num_dofs, result
-        )
     else:
         start = int(0)
         if operation_id == _CORIOLIS_FORCE:
