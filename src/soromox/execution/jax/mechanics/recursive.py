@@ -8,10 +8,9 @@ from jax import Array
 from ...mechanics import layout
 from ...mechanics.blocks import BlockSchedule
 from ...status import StatusCode
-from ..derivatives.forward_dynamics import solve_with_factors
 from ..math.lie_algebra.so3 import skew as skew_matrix
-from ..math.linear_algebra import factor_block, solve_block
-from .assembly import _mass_properties
+from ..math.linear_algebra import factor_block, solve_block, solve_with_factors
+from .assembly import _mass_properties, eval_joint_terms
 from .motion import eval_motion
 
 
@@ -44,15 +43,10 @@ def eval_recursive_dynamics(
     free = q.size != v.size
     reduced = q[1:] if free else q
     mass, com, inertia, passive, valid = _mass_properties(plan, packed_params, reduced)
-    joints, axes, fields = plan.joints.T
-    valid &= jnp.all(
-        jnp.abs(
-            jnp.linalg.norm(packed_params[axes[:, None] + jnp.arange(3)], axis=1) - 1
-        )
-        < 1.0e-5
+    armature, passive, joints_valid = eval_joint_terms(
+        plan, packed_params, reduced, v, passive
     )
-    armature = jnp.zeros_like(v).at[joints].set(packed_params[fields + layout.ARMATURE])
-
+    valid &= joints_valid
     width = max(schedule.width, 1)
     first, stop, parents, anchors, begin, end = schedule.blocks.T
     count = len(first)
@@ -129,13 +123,6 @@ def eval_recursive_dynamics(
             angular.mT @ moment[sites, :, None] + linear.mT @ force[sites, :, None]
         )[..., 0]
         loads -= jax.ops.segment_sum(bias, jnp.asarray(owners), num_segments=count)
-        impedance = jnp.asarray(plan.impedance, dtype=q.dtype)
-        passive += impedance[:, 1:] @ jnp.concatenate((reduced, v)) - impedance[:, 0]
-        passive = passive.at[joints].add(
-            packed_params[fields + layout.STIFFNESS]
-            * (reduced[joints] - packed_params[fields + layout.REST])
-            + packed_params[fields + layout.DAMPING] * v[joints]
-        )
         loads -= pack_local_loads(passive)
 
     def recover_accelerations(factors: Array, maps: Array, solved: Array) -> Array:

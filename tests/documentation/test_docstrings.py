@@ -74,6 +74,8 @@ def test_execution_docstrings() -> None:
     files.append(execution / "jax/integration/diffrax.py")
     files.append(execution / "jax/backend.py")
     files.append(execution / "warp/backend.py")
+    files.append(execution / "warp/actuation/expressions.py")
+    files.append(execution / "warp/integration/expressions.py")
     files.append(execution / "jax/integration/partitioned.py")
     files.append(execution / "warp/integration/partitioned.py")
     files.append(execution / "jax/integration/runge_kutta.py")

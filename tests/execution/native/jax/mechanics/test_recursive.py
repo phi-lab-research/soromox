@@ -1,63 +1,18 @@
 """Native recursive dynamics."""
 
-from collections.abc import Callable
 from unittest.mock import patch
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from soromox import model as sm
 from soromox.execution.jax.mechanics import motion, recursive
-from soromox.execution.status import StatusCode
-from tests.cases.mechanisms import filtered_flexor, serial_model
-from tests.execution.recursive_dynamics_cases import (
-    check_forward_dynamics_derivatives,
-    check_recursive_dynamics,
-    check_rod_dynamics,
-    floating_rod_with_payload,
-)
+from tests.cases.mechanisms import filtered_flexor
+from tests.execution.derivative_cases import check_forward_dynamics_derivatives
 
 
-def test_recursive_dynamics() -> None:
-    """Exercise JAX recursive dynamics."""
-    with jax.enable_x64(True):
-        check_recursive_dynamics("jax", "cpu", np.asarray)
-
-
-@pytest.mark.parametrize("case", [serial_model, floating_rod_with_payload])
-def test_compiled_rod(case: Callable) -> None:
-    """Check a compiled recursive solve against the assembled equation.
-
-    Args:
-        case: Mixed or floating model factory.
-    """
-    with jax.enable_x64(True):
-        check_rod_dynamics(case(), "jax", "cpu", np.asarray, jax.jit)
-
-
-def test_singular_zero_load() -> None:
-    """Require positive pivots even when the generalized load vanishes."""
-    model = filtered_flexor().build(
-        spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
-    )
-    run = model.prepare(
-        backend="jax", device="cpu", num_worlds=2, forward_dynamics_solver="recursive"
-    )
-    p = (
-        run.parameters()
-        .at[model.spec.root]
-        .set(density=jnp.array([1000.0, 0.0], dtype=jnp.float32))
-    )
-    a, status = jax.jit(run.forward_dynamics, static_argnames=("errors",))(
-        p, run.state(p), errors="return"
-    )
-    np.testing.assert_array_equal(status.code, [0, StatusCode.SINGULAR])
-    assert np.isnan(a[1]).all()
-
-
-def test_implicit() -> None:
+def test_factor_reuse() -> None:
     """Check the residual and its transpose on a variable strain rod."""
     with jax.enable_x64(True):
         model = (
@@ -72,7 +27,14 @@ def test_implicit() -> None:
         with patch.object(
             recursive, "factor_block", wraps=recursive.factor_block
         ) as factor:
-            check_forward_dynamics_derivatives(model, "jax", "cpu", np.asarray)
+            run = model.prepare(
+                backend="jax",
+                device="cpu",
+                num_worlds=2,
+                dtype="float64",
+                forward_dynamics_solver="recursive",
+            )
+            check_forward_dynamics_derivatives(run, np.asarray)
         factor.assert_called_once()
 
 

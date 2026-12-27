@@ -1,0 +1,203 @@
+"""Bind scalar mechanics expressions once for a homogeneous batch."""
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+import numpy as np
+
+from ....integration.fixed import FixedStepIntegrator
+from ....mechanics import TERM_NAMES, layout
+from ....mechanics import serial as s
+from ....mechanics.queries import (
+    DERIVED_MATRICES,
+    EFFORT_QUERIES,
+    ENERGIES,
+    FORCE_COMPONENTS,
+)
+from ....mechanics.strain import strain_map
+from ....queries import UnsupportedQueryError
+from ....runtime import ModelRuntime
+from ...actuation.expressions import eval_actuation
+from ...integration import expressions as integration
+from ...math.expressions import ExpressionGraph, linear_algebra
+from ...math.expressions.graph import Scalar
+from ...math.expressions.spatial import configuration_rate
+from . import assembly
+from .kinematics import eval_frame_jacobian, eval_frame_poses
+from .recursive import record_recursive_dynamics
+
+
+def eval_query(
+    run: ModelRuntime,
+    graph: ExpressionGraph,
+    name: str,
+    values: dict[str, Any],
+    *,
+    integrator: FixedStepIntegrator | None = None,
+    implicit_solve: Callable[
+        [layout.Dynamics, np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray
+    ]
+    | None = None,
+) -> Sequence[np.ndarray | Scalar]:
+    """Build a query from symbolic operands and an optional implicit solve.
+
+    Args:
+        run: Homogeneous runtime providing the model and forward method.
+        graph: Scalar expressions shared by all worlds.
+        name: Mechanical query or coupled step.
+        values: Symbolic inputs and static query options.
+        integrator: Proposal operator and time increment for a step.
+        implicit_solve: Supply the solved acceleration at each trial state.
+            By default build the selected forward solve explicitly.
+
+    Returns:
+        Symbolic results in query order.
+
+    Raises:
+        UnsupportedQueryError: If the query or its sampling layout is unsupported.
+        ValueError: If a step is requested without its integrator.
+    """
+    model = run.models[0]
+    state, params = values["state"], values["params"]
+    q, v, z, time = (
+        state[model, None, key] for key in ("q", "v", "actuator_state", "time")
+    )
+    if name == "strain":
+        link, basis = strain_map(model, values["target"], run.num_worlds)
+        if not np.all(basis == basis[:1]):
+            raise UnsupportedQueryError("Warp strain requires shared samples")
+        return [
+            params[model, link.spec, "reference_strain"] + basis[0] @ q[link.layout.q]
+        ]
+    kinematic = name in ("forward_kinematics", "jacobian")
+    plan = None if kinematic else layout.dynamics(model, run.num_worlds)
+    path = (
+        s.kinematics(model, run.num_worlds, values["target"])
+        if kinematic
+        else plan.path
+    )
+    if not np.all(path.coordinates == path.coordinates[:1]):
+        raise UnsupportedQueryError("Warp expressions require shared frame coordinates")
+    packed = np.concatenate([params[k].ravel() for k in path.fields])
+    if kinematic:
+        poses = eval_frame_poses(path, packed, q)
+        if values.get("expressed_in") == "local":
+            result = []
+            for pose in poses:
+                jac = eval_frame_jacobian(graph, pose, q, len(v))
+                rotation = pose[:3, :3].T
+                result.append(np.vstack((rotation @ jac[:3], rotation @ jac[3:])))
+            return [np.stack(result)]
+        return [
+            np.stack(
+                poses
+                if name == "forward_kinematics"
+                else [eval_frame_jacobian(graph, p, q, len(v)) for p in poses]
+            )
+        ]
+
+    def rhs(
+        q: np.ndarray, v: np.ndarray, z: np.ndarray
+    ) -> tuple[np.ndarray | Scalar, ...]:
+        """Build the requested mechanical outputs at a trial state.
+
+        Args:
+            q: Generalized configuration.
+            v: Generalized velocity.
+            z: Continuous actuator memory.
+
+        Returns:
+            Requested scalar or array terms in query order or, for a coupled rate,
+            configuration rates, accelerations and actuator rates.
+        """
+        if name in EFFORT_QUERIES:
+            return (
+                record_recursive_dynamics(
+                    graph,
+                    plan,
+                    packed,
+                    q,
+                    v,
+                    values["acceleration"],
+                    inertia_only=name == "inertia_product",
+                ),
+            )
+        if name in ("forward_dynamics", "state_derivative", "step"):
+            force, zdot = eval_actuation(
+                graph, model, params, q, z, values.get("control")
+            )
+            external = values.get("external_force")
+            if external is not None:
+                force += external
+            if implicit_solve is not None:
+                a = implicit_solve(plan, packed, q, v, force)
+            elif run.forward_dynamics_solver == "recursive":
+                a = record_recursive_dynamics(
+                    graph, plan, packed, q, v, np.zeros_like(v), effort=force
+                )
+            else:
+                mass, c, g, p, *_ = assembly.assemble(graph, plan, packed, q, v)
+                a = linear_algebra.record_linear_solve(mass, force - c - g - p)
+            return (
+                (a,)
+                if name == "forward_dynamics"
+                else (configuration_rate(q, v), a, zdot)
+            )
+        mass, c, g, p, d, elastic, gravity = assembly.assemble(
+            graph, plan, packed, q, v
+        )
+        if name in DERIVED_MATRICES:
+            rows = []
+            for unit in np.eye(len(v)):
+                if name == "stiffness_matrix":
+                    rows.append(graph.jvp(q, p, tangent=configuration_rate(q, unit)))
+                elif name == "damping_matrix":
+                    rows.append(graph.jvp(v, d, tangent=unit))
+                else:
+                    rows.append(0.5 * graph.jvp(v, c, tangent=unit))
+            return (np.array(rows, object).reshape(len(v), len(v)).T,)
+        if name in FORCE_COMPONENTS or name in ENERGIES:
+            kinetic = 0.5 * (v @ mass @ v)
+            return (
+                {
+                    "elastic_force": p - d,
+                    "damping_force": d,
+                    "gravitational_energy": gravity,
+                    "elastic_energy": elastic,
+                    "kinetic_energy": kinetic,
+                    "potential_energy": elastic + gravity,
+                    "total_energy": kinetic + elastic + gravity,
+                }[name],
+            )
+        terms = mass, c, g, p
+        for key, term in zip(TERM_NAMES, terms, strict=True):
+            if name == key:
+                return (term,)
+        if name == "dynamics_terms":
+            return terms
+        raise UnsupportedQueryError(f"Unknown Warp mechanical query: {name}")
+
+    if name != "step":
+        return rhs(q, v, z)
+    if integrator is None:
+        raise ValueError("A step requires a fixed step integrator")
+
+    def rates(current: tuple[np.ndarray, ...], index: int) -> tuple[np.ndarray, ...]:
+        """Build the coupled rates for one symbolic state.
+
+        Args:
+            current: Trial clock, configuration, velocity and actuator memory.
+            index: Rate slot, unused for symbolic storage.
+
+        Returns:
+            Configuration, velocity and actuator rates.
+        """
+        return rhs(*current[1:])
+
+    return integrator.operator.propose(
+        (time, q, v, z),
+        integrator.dt,
+        rates=rates,
+        updates=integration,
+        trial=lambda index: None,
+    )

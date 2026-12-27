@@ -16,13 +16,13 @@ from ...queries import UnsupportedQueryError
 from ..fields import describe_fields
 from ..math.expressions import ExpressionGraph
 from ..math.expressions import graph as ops
+from ..math.expressions.evaluation import eval_operation
+from ..mechanics.factors import ForwardDynamicsStage, InertiaFactors
 from ..mechanics.workspace import allocate_workspace, observe_solve
 from .autodiff import local_partials
 from .forward_dynamics import (
-    ForwardDynamicsStage,
     ImplicitSolveSlots,
     apply_inverse_inertia,
-    save_inertia_factors,
 )
 from .mechanics import record
 
@@ -92,31 +92,24 @@ def _record_kernel(
         db = zero
         if op == ops.INPUT:
             y = x[w, int(y)]
-        elif op == ops.ADD:
-            y = a + b
-            da = one
-            db = one
-        elif op == ops.MUL:
-            y = a * b
-            da = b
-            db = a
-        elif op == ops.INV:
-            y = one / a
-            da = -y * y
-        elif op == ops.ROOT:
-            y = wp.sqrt(a)
-            da = wp.float64(0.5) / y
-        elif op == ops.SIN:
-            y = wp.sin(a)
-            da = wp.cos(a)
-        elif op == ops.COS:
-            y = wp.cos(a)
-            da = -wp.sin(a)
-        elif op == ops.POSITIVE:
-            y = wp.max(a, zero)
-            da = wp.where(a > zero, one, zero)
-        elif op == ops.STEP:
-            y = wp.where(a > zero, one, zero)
+        elif op != ops.CONSTANT:
+            y = eval_operation(op, a, b)
+            if op == ops.ADD:
+                da = one
+                db = one
+            elif op == ops.MUL:
+                da = b
+                db = a
+            elif op == ops.INV:
+                da = -y * y
+            elif op == ops.ROOT:
+                da = wp.float64(0.5) / y
+            elif op == ops.SIN:
+                da = wp.cos(a)
+            elif op == ops.COS:
+                da = -wp.sin(a)
+            elif op == ops.POSITIVE:
+                da = wp.where(a > zero, one, zero)
         values[w, i] = y
         partials[w, i] = wp.vec2d(da, db)
 
@@ -373,7 +366,7 @@ def _force_products(
     value = binding.operation(**values, workspace=cache.workspace)
     force = values["external_force"]
     group = cache.workspace.groups[run.models[0]]
-    kernel, operands = save_inertia_factors(group)
+    factors = InertiaFactors.capture(group)
     indices = cache.indices
 
     def solve(seed: wp.array, target: wp.array) -> wp.array:
@@ -389,13 +382,7 @@ def _force_products(
         result = wp.empty_like(target)
         if result.size:
             scratch = wp.empty(value.shape, dtype=wp.float64, device=run.device)
-            wp.launch(
-                kernel,
-                run.num_worlds,
-                inputs=[*operands, seed],
-                outputs=[scratch],
-                device=run.device,
-            )
+            factors.solve(seed, scratch)
             wp.launch(
                 _read_kernel,
                 result.shape,

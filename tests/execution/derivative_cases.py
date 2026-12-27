@@ -30,6 +30,24 @@ def check_products(
     """
     model = compliant_arm().build()
     run = prepare(model)
+    params = run.parameters()
+    q = array([[0.1, 0.4], [0.5, -0.2]])
+    v = array([[0.6, 0.3], [-0.7, 0.6]])
+    state = run.state(params, q=q, v=v)
+    prescribed = run.import_arrays(np.array([[0.3, -0.7], [0.2, 0.6]]))
+    matrix = host(run.inertia_matrix(params, state))
+    effort = run.inverse_dynamics(params, state, prescribed)
+    solve = run.query("forward_dynamics", wrt=("external_force",))
+    a, record = solve.linearize(params, state, external_force=effort)
+    np.testing.assert_allclose(host(a), host(prescribed), atol=1.0e-8)
+    with record:
+        grad = record.vjp(prescribed).external_force
+        np.testing.assert_allclose(
+            host(grad),
+            np.linalg.solve(matrix, host(prescribed)[..., None])[..., 0],
+            atol=1.0e-8,
+        )
+
     link = model.spec.links[1]
     mass = model.parameters[link].mass
     p = run.parameters().at[link].set(mass=array([0.7, 0.9]))
@@ -134,3 +152,81 @@ def check_products(
             np.testing.assert_allclose(host(dy.v), dv)
             np.testing.assert_allclose(host(grad.state.actuator_state), dq + dv)
             np.testing.assert_allclose(host(grad.state.v), 1.01)
+
+
+def check_forward_dynamics_derivatives(
+    run: ModelRuntime,
+    host: Callable[[Any], np.ndarray],
+    *,
+    derivative_mode: str = "mixed",
+) -> None:
+    """Check solve derivatives against differences of independently assembled terms.
+
+    Args:
+        run: Two double precision worlds of a rod model.
+        host: Copy a native array to the host.
+        derivative_mode: Differentiate the residual or the explicit elimination.
+
+    Returns:
+        None. Verify the implicit residual, transpose and shared load reduction.
+    """
+    model = run.models[0]
+    array = run.import_arrays
+    rng = np.random.default_rng(42)
+    shape = (2, model.num_generalized_velocities)
+    link = model.spec.root
+    length = model.parameters[link].length
+    params = run.parameters()
+    lengths = np.array([0.15, 0.23])
+    p = params.at[link].set(length=array(lengths))
+    q = host(
+        run.retract_configuration(run.state(p).q, array(rng.normal(0, 0.1, shape)))
+    )
+    v = rng.normal(0, 0.2, shape)
+    x = run.state(p, q=array(q), v=array(v))
+    dq = rng.normal(0, 0.05, q.shape)
+    dv = rng.normal(0, 0.1, shape)
+    dl = np.array([0.02, -0.03])
+    df = rng.normal(0, 0.001, (1, shape[1]))
+    force = array(rng.normal(0, 0.002, df.shape))
+    op = run.query(
+        "forward_dynamics",
+        wrt=("state", length, "external_force"),
+        derivative_mode=derivative_mode,
+    )
+    a, record = op.linearize(p, x, external_force=force)
+    seed = rng.normal(size=shape)
+    with record:
+        da = host(
+            record.jvp(
+                state=x.tangent(q=array(dq), v=array(dv)),
+                params=p.tangent({length: array(dl)}),
+                external_force=array(df),
+            )
+        )
+        grad = record.vjp(array(seed))
+        pairing = (
+            np.sum(host(grad.state.q) * dq)
+            + np.sum(host(grad.state.v) * dv)
+            + np.sum(host(grad.params[link].length) * dl)
+            + np.sum(host(grad.external_force) * df)
+        )
+        np.testing.assert_allclose(np.sum(da * seed), pairing, rtol=1e-8, atol=1e-8)
+    # Evaluate the assembled equations at fixed acceleration, including the
+    # moving material point and its contribution to the gravity force.
+    h = 1e-5
+    loads = []
+    for t in (h, -h):
+        fields = p.at[link].set(length=array(lengths + t * dl))
+        trial = run.state(fields, q=array(q + t * dq), v=array(v + t * dv))
+        terms = run.dynamics_terms(fields, trial)
+        loads.append(
+            (host(terms.inertia_matrix) @ host(a)[..., None])[..., 0]
+            + host(terms.coriolis_force)
+            + host(terms.gravity_force)
+            + host(terms.passive_force)
+        )
+    action = host(run.inertia_matrix(p, x)) @ da[..., None]
+    np.testing.assert_allclose(
+        action[..., 0], df - (loads[0] - loads[1]) / (2 * h), rtol=3e-5, atol=2e-7
+    )

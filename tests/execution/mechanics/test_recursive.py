@@ -6,8 +6,7 @@ from soromox import ModelRuntime
 from soromox.execution import UnsupportedQueryError, backends
 from soromox.execution.mechanics import layout
 from soromox.execution.mechanics.blocks import elimination_schedule
-from tests.cases.mechanisms import serial_model
-from tests.execution.recursive_dynamics_cases import floating_rod_with_payload
+from tests.cases.mechanisms import floating_rod_with_payload, serial_model
 from tests.execution.test_runtime import Probe
 
 

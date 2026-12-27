@@ -1,6 +1,34 @@
 """Dense variable width solves in preallocated device storage."""
 
+from typing import Any
+
 import warp as wp
+
+
+@wp.func
+def _back_substitute(
+    terms: wp.array2d[wp.float64],
+    result: wp.array2d[wp.float64],
+    world: int,
+    num_dofs: int,
+) -> None:
+    """Solve with the transpose of a packed Cholesky factor in place.
+
+    Args:
+        terms: Lower triangle in the dynamics term layout.
+        result: Intermediate vector from the forward substitution.
+        world: Local world index.
+        num_dofs: Width of the factor.
+
+    Returns:
+        None. Overwrite the selected row with the solution.
+    """
+    for index in range(num_dofs):
+        i = num_dofs - index - 1
+        rhs = result[world, i]
+        for j in range(i + 1, num_dofs):
+            rhs -= terms[world, j * num_dofs + i] * result[world, j]
+        result[world, i] = rhs / terms[world, i * num_dofs + i]
 
 
 @wp.func
@@ -46,10 +74,35 @@ def eval_forward_dynamics(
                 terms[world, i * num_dofs + j] = factor
                 rhs -= factor * result[world, j]
         result[world, i] = rhs / terms[world, i * num_dofs + i]
-    for index in range(num_dofs):
-        i = num_dofs - index - 1
-        rhs = result[world, i]
-        for j in range(i + 1, num_dofs):
-            rhs -= terms[world, j * num_dofs + i] * result[world, j]
-        result[world, i] = rhs / terms[world, i * num_dofs + i]
+    _back_substitute(terms, result, world, num_dofs)
     return True
+
+
+@wp.kernel(enable_backward=False)
+def solve_dense_inertia_kernel(
+    factor: wp.array2d[wp.float64],
+    seed: wp.array2d[Any],
+    result: wp.array2d[wp.float64],
+) -> None:
+    """Apply the inverse inertia using the primal Cholesky factor.
+
+    Launch one thread per world. Each thread performs both triangular
+    solves in its own result row. The factor is read only and must be
+    ready on this stream. Symmetry permits the same solve in both directions.
+
+    Args:
+        factor: One lower triangle per world in the original terms layout.
+        seed: Force direction or acceleration cotangent.
+        result: Double precision work array for triangular substitution.
+
+    Returns:
+        None. Write each solution to its row of result.
+    """
+    world = wp.tid()
+    width = result.shape[1]
+    for i in range(width):
+        rhs = wp.float64(seed[world % seed.shape[0], i])
+        for j in range(i):
+            rhs -= factor[world, i * width + j] * result[world, j]
+        result[world, i] = rhs / factor[world, i * width + i]
+    _back_substitute(factor, result, world, width)

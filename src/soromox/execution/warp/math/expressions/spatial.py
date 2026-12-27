@@ -38,6 +38,19 @@ def rotation_coefficients(x: Scalar) -> list[Scalar]:
     return result
 
 
+def skew_matrix(vector: np.ndarray) -> np.ndarray:
+    """Build the matrix for a cross product with a numeric or symbolic vector.
+
+    Args:
+        vector: Three components in the local coordinate frame.
+
+    Returns:
+        Matrix whose product with ``v`` equals ``vector × v``.
+    """
+    x, y, z = vector
+    return np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]], object)
+
+
 def exp_se3(xi: np.ndarray) -> np.ndarray:
     """Evaluate a rigid transform from exponential coordinates.
 
@@ -50,7 +63,7 @@ def exp_se3(xi: np.ndarray) -> np.ndarray:
     """
     x, y, z = xi[:3]
     a, b, c = rotation_coefficients(x * x + y * y + z * z)
-    skew = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]], object)
+    skew = skew_matrix(xi[:3])
     square = skew @ skew
     pose = np.eye(4, dtype=object)
     pose[:3, :3] += skew * a + square * b

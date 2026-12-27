@@ -1,47 +1,13 @@
 # ruff: noqa: UP018
 """Differentiate independent scalar operations before replaying the chain rule."""
 
-from typing import Any
-
 import warp as wp
 
 from ..math.expressions import graph as ops
+from ..math.expressions.evaluation import eval_operation
 
 # Each instruction has at most two inputs, regardless of the mechanism size.
 _Jet = wp.JetSpace(2, dtype=wp.float64)
-
-
-@wp.func
-def _evaluate(op: int, left: Any, right: Any) -> Any:
-    """Evaluate one instruction on native scalars or Warp Jets.
-
-    Args:
-        op: Arithmetic operation from the expression graph.
-        left: First input.
-        right: Second input for a binary operation.
-
-    Returns:
-        Scalar or Jet with zero slope at a positive part switch.
-    """
-    if op == ops.ADD:
-        return left + right
-    if op == ops.MUL:
-        return left * right
-    if op == ops.INV:
-        return wp.float64(1.0) / left
-    if op == ops.ROOT:
-        return wp.sqrt(left)
-    if op == ops.SIN:
-        return wp.sin(left)
-    if op == ops.COS:
-        return wp.cos(left)
-    zero = left * wp.float64(0.0)
-    if wp.value(left) > wp.float64(0.0):
-        if op == ops.POSITIVE:
-            return left
-        if op == ops.STEP:
-            return zero + wp.float64(1.0)
-    return zero
 
 
 @wp.kernel(enable_backward=False)
@@ -85,11 +51,13 @@ def _evaluate_kernel(
             left = values[world, int(rows[i, 1])]
             right = values[world, int(rows[i, 2])]
             if use_jets:
-                result = _evaluate(op, _Jet.variable(left, 0), _Jet.variable(right, 1))
+                result = eval_operation(
+                    op, _Jet.variable(left, 0), _Jet.variable(right, 1)
+                )
                 value = result.value
                 gradient = result.grad
             else:
-                value = _evaluate(op, left, right)
+                value = eval_operation(op, left, right)
         values[world, i] = value
         if use_jets:
             partials[world, i] = gradient
@@ -119,7 +87,7 @@ def _independent_operations_kernel(
     """
     world, i = wp.tid()
     pair = operands[world, i]
-    results[world, i] = _evaluate(int(rows[i, 0]), pair[0], pair[1])
+    results[world, i] = eval_operation(int(rows[i, 0]), pair[0], pair[1])
 
 
 def local_partials(

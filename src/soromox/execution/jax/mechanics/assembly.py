@@ -128,6 +128,35 @@ def _mass_properties(
     )
 
 
+def eval_joint_terms(
+    plan: layout.Dynamics, params: Array, q: Array, v: Array, passive: Array
+) -> tuple[Array, Array, Array]:
+    """Combine joint and distributed terms for either dynamics algorithm.
+
+    Args:
+        plan: Joint offsets and impedance layout.
+        params: Packed physical inputs.
+        q: Configuration aligned with the velocity indices.
+        v: Generalized velocity.
+        passive: Distributed elastic effort in velocity order.
+
+    Returns:
+        Diagonal armature, total passive effort and joint axis validity.
+    """
+    indices, axes, fields = plan.joints.T
+    axis = params[axes[:, None] + np.arange(3)]
+    valid = jnp.all(jnp.abs(jnp.linalg.norm(axis, axis=1) - 1) < 1e-5)
+    impedance = jnp.asarray(plan.impedance, dtype=q.dtype)
+    passive = passive + impedance[:, 1:] @ jnp.concatenate((q, v)) - impedance[:, 0]
+    passive = passive.at[indices].add(
+        params[fields + layout.STIFFNESS] * (q[indices] - params[fields + layout.REST])
+        + params[fields + layout.DAMPING] * v[indices]
+    )
+
+    armature = jnp.zeros_like(v).at[indices].set(params[fields + layout.ARMATURE])
+    return armature, passive, valid
+
+
 def assemble(
     plan: layout.Dynamics,
     name: str,
@@ -165,15 +194,8 @@ def assemble(
         & jnp.isfinite(physical).all()
         & jnp.isfinite(v).all()
     )
-    indices, axes, fields = plan.joints.T
-    axis = params[axes[:, None] + np.arange(3)]
-    valid &= jnp.all(jnp.abs(jnp.linalg.norm(axis, axis=1) - 1) < 1e-5)
-    impedance = jnp.asarray(plan.impedance, dtype=q.dtype)
-    passive = passive + impedance[:, 1:] @ jnp.concatenate((q, v)) - impedance[:, 0]
-    passive = passive.at[indices].add(
-        params[fields + layout.STIFFNESS] * (q[indices] - params[fields + layout.REST])
-        + params[fields + layout.DAMPING] * v[indices]
-    )
+    armature, passive, joints_valid = eval_joint_terms(plan, params, q, v, passive)
+    valid &= joints_valid
 
     def poses(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
         """Shift body frames to their moving centers.
@@ -193,6 +215,8 @@ def assemble(
     if components is not None:
         energy = jnp.zeros((), dtype=v.dtype)
         if "elastic" in components:
+            indices, _, fields = plan.joints.T
+            impedance = jnp.asarray(plan.impedance, dtype=q.dtype)
             preload = (
                 impedance[:, 0]
                 .at[indices]
@@ -219,7 +243,7 @@ def assemble(
             energy += 0.5 * (
                 jnp.einsum("si,sij,sj->", omega, inertia, omega)
                 + jnp.einsum("s,si,si->", mass, linear, linear)
-                + jnp.sum(params[fields + layout.ARMATURE] * v[indices] ** 2)
+                + armature @ (v**2)
             )
         if "gravitational" in components:
             if "kinetic" not in components:
@@ -228,9 +252,7 @@ def assemble(
             energy -= mass @ (frames[:, :3, 3] @ params[:3])
         return energy, valid
 
-    matrix = jnp.diag(
-        jnp.zeros_like(v).at[indices].set(params[fields + layout.ARMATURE])
-    )
+    matrix = jnp.diag(armature)
     coriolis = jnp.zeros_like(v)
     gravity = jnp.zeros_like(v)
     if name == "passive_force":
