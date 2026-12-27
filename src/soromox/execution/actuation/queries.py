@@ -147,6 +147,7 @@ def project(
     external_force: Any = None,
     *,
     compute_efforts: bool = True,
+    stage: Any = None,
 ) -> tuple[dict[Model, ActuationTerms], Status]:
     """Evaluate each model group with its own physical layout.
 
@@ -157,6 +158,7 @@ def project(
         control: Commands, or zero.
         external_force: Optional added load.
         compute_efforts: Apply commands, filters and effort bounds.
+        stage: Optional private storage for a fixed integration stage.
 
     Returns:
         Per-model force, rates, matrix, coordinates and diagnostics.
@@ -171,6 +173,15 @@ def project(
     if external_force is not None:
         _validate_vector(runtime, "external_force", external_force)
     op = runtime.query("actuation_matrix")
+    if stage is not None:
+        return op.evaluate(
+            params,
+            state,
+            control,
+            external_force,
+            compute_efforts=compute_efforts,
+            stage=stage,
+        )
     return op.evaluate(
         params, state, control, external_force, compute_efforts=compute_efforts
     )
@@ -183,6 +194,8 @@ def evaluate(
     control: Control | None,
     external_force: Any,
     errors: ErrorPolicy,
+    *,
+    stage: Any = None,
 ) -> Any:
     """Select the requested result and check diagnostics at the host boundary.
 
@@ -193,6 +206,7 @@ def evaluate(
         control: Commands, or zero.
         external_force: Additional load for the acceleration solve.
         errors: Host or device error handling.
+        stage: Optional private storage for a fixed integration stage.
 
     Returns:
         Native result in world order, optionally with status.
@@ -207,6 +221,7 @@ def evaluate(
         control,
         external_force,
         compute_efforts=name in ("actuation_force", "state_derivative"),
+        stage=stage,
     )
 
     def select(field: str) -> Any:
@@ -227,11 +242,12 @@ def evaluate(
             state,
             generalized_input=select("generalized_force"),
             errors="return",
-            workspace=None,
-            out=None,
-            status=None,
+            workspace=None if stage is None else stage.workspace,
+            out=None if stage is None else stage.acceleration,
+            status=None if stage is None else status,
         )
-        status = run._ops.merge_status(status, solve_status)
+        if solve_status is not status:
+            status = run._ops.merge_status(status, solve_status)
         velocity = state.v if len(groups) == 1 else {m: state[m].v for m in groups}
         value = StateDerivative(velocity, acceleration, select("actuator_state_dot"))
     else:

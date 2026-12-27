@@ -166,6 +166,7 @@ def test_fused_evaluation(device: str, name: str) -> None:
         for call in launches.call_args_list:
             kernel = call.args[0] if call.args else call.kwargs["kernel"]
             if kernel not in auxiliary:
+                assert call.kwargs["block_dim"] == 32
                 evaluations.append((kernel, call.kwargs["dim"]))
         assert evaluations == [
             (kernels.evaluate_mechanics_kernel, 2),

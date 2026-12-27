@@ -2,6 +2,7 @@
 
 from ..actuation import queries as actuation
 from ..mechanics import queries as mechanics
+from . import integration
 from .actuation import queries as projection
 from .mechanics.queries import resolve as resolve_mechanics
 from .operands import (
@@ -19,6 +20,7 @@ from .operands import (
 from .status import merge_status
 
 __all__ = [
+    "integration",
     "array",
     "broadcast",
     "combine",

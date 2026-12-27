@@ -18,10 +18,22 @@ from .execution import (
     NumericalError,
     UnsupportedQueryError,
 )
+from .execution.integration import (
+    RK4,
+    ExplicitRungeKutta,
+    IntegrationMethod,
+    Integrator,
+    SemiImplicitEuler,
+)
 
 __version__ = version("soromox")
 
 __all__ = [
+    "ExplicitRungeKutta",
+    "IntegrationMethod",
+    "Integrator",
+    "RK4",
+    "SemiImplicitEuler",
     "DynamicsTerms",
     "ExecutionBackend",
     "InertiaSolver",

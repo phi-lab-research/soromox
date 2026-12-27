@@ -261,7 +261,7 @@ class Selection:
             if not drives:
                 return [(model, None, "u")], None, "single"
             return [(model, drive, "u") for drive in drives], None, "concat"
-        if name not in ("q", "v", "actuator_state"):
+        if name not in ("q", "v", "actuator_state", "time"):
             raise ValueError(f"Unknown state field {name}")
         columns = None if self.key is None else self._indices(name + "_indices")
         return [(model, None, name)], columns, "single"

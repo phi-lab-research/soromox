@@ -1,0 +1,45 @@
+"""JAX combinations of explicit rates."""
+
+from ...integration.runge_kutta import RK4_WEIGHTS
+from ...queries import UnsupportedQueryError
+from .state_updates import candidate
+
+
+def combine(state, dt, stages, weights, *, elapsed, out=None):
+    """Apply stage weights to the original state.
+
+    Args:
+        state: Start of step.
+        dt: Full step duration.
+        stages: Coupled derivatives available so far.
+        weights: Coefficients for the current trial or final update.
+        elapsed: Time offset from the initial state in seconds.
+        out: Must be None on JAX.
+
+    Returns:
+        Trial state in native precision.
+    """
+
+    if out is not None:
+        raise UnsupportedQueryError("JAX does not accept out")
+
+    def add(x, i):
+        """Accumulate a single field with the requested weights.
+
+        Args:
+            x: Initial field value.
+            i: Field index in each coupled rate.
+
+        Returns:
+            Updated field with its native shape.
+        """
+        if weights == RK4_WEIGHTS:
+            a, b, c, d = stages
+            return x + (dt / 6) * (a[i] + 2 * (b[i] + c[i]) + d[i])
+        for weight, stage in zip(weights, stages, strict=True):
+            if weight:
+                x = x + (dt * weight) * stage[i]
+        return x
+
+    q = add(state.q, 0)
+    return candidate(state, q, add(state.v, 1), add(state.actuator_state, 2), elapsed)
