@@ -138,3 +138,45 @@ def test_staged_replay(device: str, joint: sm.JointSpec) -> None:
         np.testing.assert_allclose(
             out.numpy(), expected.numpy(), rtol=1e-9, atol=1e-10, equal_nan=True
         )
+
+
+def test_rod_products_and_failures(device: str) -> None:
+    """Compare force products to the inertia solve and isolate invalid sites.
+
+    Args:
+        device: Warp device alias.
+    """
+    model = filtered_flexor().build(
+        spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
+    )
+    run = model.prepare(backend="warp", device=device, num_worlds=3, dtype="float64")
+    params = run.parameters()
+    force = wp.array([[0.1, -0.2]], dtype=wp.float64, device=device)
+    state = run.state(params, q=force)
+    op = run.query(_FORWARD, wrt=("external_force",))
+    value, record = op.linearize(params, state, external_force=force)
+    with record:
+        direction = record.jvp(external_force=force)
+        gradient = record.vjp(value).external_force
+    inertia = run.inertia_matrix(params, state).numpy()
+    expected = np.linalg.solve(inertia, value.numpy()[..., None])[..., 0]
+    np.testing.assert_allclose(gradient.numpy(), expected.sum(axis=0, keepdims=True))
+    np.testing.assert_allclose(
+        (inertia @ direction.numpy()[..., None])[..., 0],
+        np.repeat(force.numpy(), 3, axis=0),
+    )
+    density = wp.array([1000.0, 0.0, -1.0], dtype=wp.float64, device=device)
+    edited = params.at[model.spec.root].set(density=density)
+    work = api.allocate_workspace(run, _FORWARD)
+    failed, status = run.forward_dynamics(
+        edited, state, workspace=work, errors="return"
+    )
+    np.testing.assert_array_equal(
+        status.code.numpy(), [0, StatusCode.SINGULAR, StatusCode.INVALID_INPUT]
+    )
+    assert np.isfinite(failed.numpy()[0]).all()
+    assert np.isnan(failed.numpy()[1:]).all()
+    recovered = run.forward_dynamics(
+        params, state, external_force=force, workspace=work
+    )
+    np.testing.assert_allclose(recovered.numpy(), value.numpy())
