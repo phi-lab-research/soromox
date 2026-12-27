@@ -120,6 +120,9 @@ def state(runtime: ModelRuntime) -> State:
             for field in getattr(drive.model, "state", ()):
                 values.extend(field.values)
             z[:, model[drive].actuator_state] = values
+        leaves[model, None, "time"] = runtime._ops.array(
+            runtime, np.zeros((len(world_ids), 1))
+        )
         for field, value in (("q", q), ("v", v), ("actuator_state", z)):
             leaves[model, None, field] = runtime._ops.array(runtime, value)
     return State(runtime, leaves)

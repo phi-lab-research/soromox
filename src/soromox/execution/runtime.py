@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from . import backends, defaults
 from .arrays import Control, Parameters, State, import_tree
+from .integration import Integrator
 from .queries import ErrorPolicy, Query, UnsupportedQueryError
 from .status import Status
 from .worlds import group_worlds
@@ -581,3 +582,23 @@ class ModelRuntime:
         return self.query("state_derivative")(
             params, state, control, external_force=external_force, errors=errors
         )
+
+    def integrator(self, method, *, dt: float) -> Integrator:
+        """Bind a time integration method.
+
+        Args:
+            method: Numerical method specification.
+            dt: Duration of one fixed step in seconds.
+
+        Returns:
+            Integrator with step and rollout operations.
+        """
+        return Integrator(self, method, dt)
+
+    def allocate_state(self) -> State:
+        """Allocate independent storage for a Warp step.
+
+        Returns:
+            State with the default initial values.
+        """
+        return defaults.state(self)
