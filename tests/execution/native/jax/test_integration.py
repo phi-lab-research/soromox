@@ -1,9 +1,12 @@
 """JAX integration tests."""
 
+from unittest.mock import patch
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 
+import soromox as smx
 from tests.execution.integration_cases import check_steps, rotor
 
 
@@ -14,3 +17,37 @@ def test_fixed_steps():
             backend="jax", device="cpu", num_worlds=2, dtype="float64"
         )
         check_steps(run, jnp.asarray, np.asarray)
+
+
+def test_repeated_rollout_trace() -> None:
+    """Reuse the compiled scan while changing commands and differentiating."""
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        runtime = rotor().prepare(backend="jax", device="cpu", dtype="float64")
+        solver = runtime.integrator(smx.SemiImplicitEuler(), dt=0.001)
+        params = runtime.parameters()
+        state = runtime.state(params)
+
+        def velocity(command: jax.Array) -> jax.Array:
+            """Read the terminal velocity of the filtered rotor.
+
+            Args:
+                command: Scalar motor command.
+
+            Returns:
+                Velocity after three steps.
+            """
+            control = runtime.control(motor=command.reshape(1, 1))
+            result, _ = solver.rollout(
+                params, state, control, duration=0.003, errors="return"
+            )
+            return result.continuation.state.v[0, 0]
+
+        with patch.object(
+            type(solver), "_advance", autospec=True, side_effect=type(solver)._advance
+        ) as traced:
+            first = velocity(jnp.array(1.0))
+            before = traced.call_count
+            second = velocity(jnp.array(2.0))
+            assert before > 0 and traced.call_count == before
+        np.testing.assert_allclose(second, 2 * first)
+        np.testing.assert_allclose(jax.jit(jax.grad(velocity))(jnp.array(1.0)), first)

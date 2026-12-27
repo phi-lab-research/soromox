@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from math import isclose, isfinite
 from typing import Any, NamedTuple
 
+from ..actuation import queries as actuation
 from ..arrays import State
 from ..queries import UnsupportedQueryError
 
@@ -116,7 +117,9 @@ class Integrator:
             raise ValueError("dt must be positive and finite")
         self.runtime.query("state_derivative")
 
-    def _advance(self, params, state, control, previous=None, out=None):
+    def _advance(
+        self, params, state, control, previous=None, out=None, *, scratch=None
+    ):
         """Propose all coupled stages, then commit successful rows together.
 
         Args:
@@ -124,31 +127,61 @@ class Integrator:
             state: Last accepted state.
             control: Held commands.
             previous: Earlier failures to preserve.
+            scratch: Optional rollout storage for stage values and trial states.
             out: Optional Warp destination.
 
         Returns:
             Accepted state and accumulated diagnostics.
         """
         ops = self.runtime._ops
-        rates = self.runtime.state_derivative
-        first, status = rates(params, state, control, errors="return")
-        if previous is not None:
+        query = self.runtime.query("state_derivative")
+
+        def rates(current: State, index: int) -> tuple:
+            """Evaluate this stage with its own derivative storage.
+
+            Args:
+                current: Initial or trial state.
+                index: Stage position within the integration formula.
+
+            Returns:
+                Coupled state rates and accumulated diagnostics.
+            """
+            stage = None if scratch is None else scratch.stages[index]
+            return actuation.evaluate(
+                query, params, current, control, None, "return", stage=stage
+            )
+
+        first, status = rates(state, 0)
+        if previous is not None and status is not previous:
             status = ops.merge_status(previous, status)
         if isinstance(self.method, SemiImplicitEuler):
             proposal = ops.integration.advance(
-                state, self.dt, (first,), semi_implicit=True
+                state,
+                self.dt,
+                (first,),
+                semi_implicit=True,
+                out=None if scratch is None else scratch.trials[0],
             )
         else:
             stages = [first]
-            for fraction in (0.5, 0.5, 1.0):
+            for index, fraction in enumerate((0.5, 0.5, 1.0)):
                 trial = ops.integration.advance(
-                    state, self.dt * fraction, (stages[-1],)
+                    state,
+                    self.dt * fraction,
+                    (stages[-1],),
+                    out=None if scratch is None else scratch.trials[index],
                 )
-                stage, diagnostics = rates(params, trial, control, errors="return")
+                stage, diagnostics = rates(trial, index + 1)
                 stages.append(stage)
-                status = ops.merge_status(status, diagnostics)
-            proposal = ops.integration.advance(state, self.dt, tuple(stages))
-        return ops.integration.commit(state, proposal, status, out)
+                if diagnostics is not status:
+                    status = ops.merge_status(status, diagnostics)
+            proposal = ops.integration.advance(
+                state,
+                self.dt,
+                tuple(stages),
+                out=None if scratch is None else scratch.trials[-1],
+            )
+        return ops.integration.commit(state, proposal, status, out, scratch=scratch)
 
     def step(self, params, state, control=None, *, errors="raise", out=None):
         """Advance by the bound dt.

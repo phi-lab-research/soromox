@@ -292,6 +292,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
         status_codes: wp.array,
         *,
         compute_efforts: bool,
+        stage: Any = None,
     ) -> ActuationTerms:
         """Launch the batched projection for this group.
 
@@ -302,24 +303,48 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
             external_force: Additional generalized force.
             status_codes: Diagnostics in global world order.
             compute_efforts: Apply commands, filters and effort bounds.
+            stage: Optional stage buffers reused across steps.
 
         Returns:
             Outputs in local world order.
         """
         group = state[model]
         q, v, actuator_state = group.q, group.v, group.actuator_state
-        matrix = wp.zeros(
-            (num_worlds, num_dofs, num_efforts), dtype=dtype, device=device
-        )
-        coordinates = wp.empty((num_worlds, num_efforts), dtype=dtype, device=device)
-        transmission_rates, effort = (
-            wp.zeros_like(coordinates),
-            wp.zeros_like(coordinates),
-        )
-        actuator_state_dot, generalized_force = (
-            wp.zeros_like(actuator_state),
-            wp.empty_like(v),
-        )
+        if stage is not None and model in stage.projection:
+            terms, effort = stage.projection[model]
+            (
+                generalized_force,
+                actuator_state_dot,
+                matrix,
+                coordinates,
+                transmission_rates,
+            ) = terms
+            matrix.zero_()
+            transmission_rates.zero_()
+        else:
+            matrix = wp.zeros(
+                (num_worlds, num_dofs, num_efforts), dtype=dtype, device=device
+            )
+            coordinates = wp.empty(
+                (num_worlds, num_efforts), dtype=dtype, device=device
+            )
+            transmission_rates, effort = (
+                wp.zeros_like(coordinates),
+                wp.zeros_like(coordinates),
+            )
+            actuator_state_dot, generalized_force = (
+                wp.zeros_like(actuator_state),
+                wp.empty_like(v),
+            )
+            terms = ActuationTerms(
+                generalized_force,
+                actuator_state_dot,
+                matrix,
+                coordinates,
+                transmission_rates,
+            )
+            if stage is not None:
+                stage.projection[model] = (terms, effort)
         if num_efforts:
             fields = bind_params(params)
             has_control = compute_efforts and control is not None
@@ -361,13 +386,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
             outputs=[generalized_force, transmission_rates, status_codes],
             device=device,
         )
-        return ActuationTerms(
-            generalized_force,
-            actuator_state_dot,
-            matrix,
-            coordinates,
-            transmission_rates,
-        )
+        return terms
 
     return launch_actuation
 
@@ -390,6 +409,7 @@ def resolve(runtime: ModelRuntime) -> Callable:
         external_force: wp.array | dict | None,
         *,
         compute_efforts: bool,
+        stage: Any = None,
     ) -> tuple[dict[Model, ActuationTerms], Status]:
         """Evaluate the projection once per distinct model.
 
@@ -399,12 +419,20 @@ def resolve(runtime: ModelRuntime) -> Callable:
             control: Optional command channels.
             external_force: Additional generalized force.
             compute_efforts: Apply commands, filters and effort bounds.
+            stage: Optional stage buffers reused across steps.
 
         Returns:
             Per-model outputs and global diagnostics.
         """
-        status = runtime.status()
-        status_codes = wp.zeros(runtime.num_worlds, dtype=int, device=runtime.device)
+        if stage is None:
+            status = runtime.status()
+            status_codes = wp.zeros(
+                runtime.num_worlds, dtype=int, device=runtime.device
+            )
+        else:
+            status = stage.status
+            status_codes = stage.codes
+            status_codes.zero_()
         groups = {
             model: launch(
                 params,
@@ -413,6 +441,7 @@ def resolve(runtime: ModelRuntime) -> Callable:
                 external_force,
                 status_codes,
                 compute_efforts=compute_efforts,
+                stage=stage,
             )
             for model, launch in launchers.items()
         }

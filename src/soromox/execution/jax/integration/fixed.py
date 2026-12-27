@@ -1,5 +1,7 @@
 """Differentiable fixed step execution and recording on JAX."""
 
+from functools import partial
+
 import jax
 import jax.numpy as jnp
 
@@ -15,7 +17,7 @@ jax.tree_util.register_dataclass(
 )
 
 
-def advance(state, dt, stages, semi_implicit=False):
+def advance(state, dt, stages, semi_implicit=False, *, out=None):
     """Apply stage weights to the original state.
 
     Args:
@@ -23,10 +25,14 @@ def advance(state, dt, stages, semi_implicit=False):
         dt: Stage interval.
         stages: One derivative or the four RK stages.
         semi_implicit: Retract with updated velocity.
+        out: Must be None on JAX.
 
     Returns:
         Trial state in native precision.
     """
+
+    if out is not None:
+        raise UnsupportedQueryError("JAX does not accept out")
 
     def add(x, i):
         if len(stages) == 1:
@@ -44,13 +50,14 @@ def advance(state, dt, stages, semi_implicit=False):
     return State(state.runtime, {key: values[key[2]] for key in state._leaves})
 
 
-def commit(state, proposal, status, out):
+def commit(state, proposal, status, out, *, scratch=None):
     """Commit all finite fields together.
 
     Args:
         state: Last accepted rows.
         proposal: Trial endpoint.
         status: Accumulated diagnostics.
+        scratch: Reserved for mutable backends.
         out: Must be None on JAX.
 
     Returns:
@@ -67,8 +74,12 @@ def commit(state, proposal, status, out):
     ), status
 
 
+@partial(jax.jit, static_argnames=("owner", "count", "ids"))
 def rollout(owner, params, state, control, count, ids, valid):
-    """Scan the fixed schedule with device side recording.
+    """Compile one scan per integrator, schedule and operand signature.
+
+    Only the bound integrator and save schedule are static. The physical
+    parameters, initial conditions, commands and restart mask stay dynamic.
 
     Args:
         owner: Bound integrator.
