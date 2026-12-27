@@ -54,7 +54,7 @@ def _one(
         v: Velocity of shape ``(nv,)``.
         data: Prescribed force or acceleration.
         coordinates: Endpoint coordinates for the current world.
-        schedule: Static block partition for a direct recursive solve.
+        schedule: Static block partition for recursive dynamics and inertia products.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.
@@ -72,7 +72,7 @@ def _one(
         result, valid = eval_dynamics_term(plan, name, packed_params, q, v, coordinates)
     else:
         assert plan is not None
-        if name in RECURSIVE or schedule is not None:
+        if schedule is not None:
             return apply(plan, name, packed_params, q, v, data, coordinates, schedule)
         terms, valid = assemble(plan, name, packed_params, q, v, coordinates)
         if name in mech.TERM_NAMES:
@@ -111,7 +111,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
     )
 
     schedule = None
-    if name == "forward_dynamics" and runtime.forward_dynamics_solver == "recursive":
+    if name in RECURSIVE or (
+        name == "forward_dynamics" and runtime.forward_dynamics_solver == "recursive"
+    ):
         assert plan is not None
         schedule = elimination_schedule(plan.path)
 

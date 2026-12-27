@@ -12,10 +12,10 @@ from .joints import eval_joint_motion
 from .links import eval_link_motion
 
 
-def eval_node_motion(
+def eval_relative_motion(
     plan: serial.Traversal, params: Array, q: Array, coordinates: Array
 ) -> tuple[Array, Array]:
-    """Compose relative increments in parent order.
+    """Evaluate independent local increments before composing the chain.
 
     Args:
         plan: Resolved steps and target indices.
@@ -24,7 +24,7 @@ def eval_node_motion(
         coordinates: Endpoints for the world.
 
     Returns:
-        Homogeneous poses in traversal order and a scalar validity flag.
+        Parent relative poses in traversal order and a scalar validity flag.
     """
     steps = jnp.asarray(plan.steps, dtype=q.dtype)
     fixed = steps[:, serial.POSE :].reshape(-1, 4, 4)
@@ -45,7 +45,25 @@ def eval_node_motion(
             )
         if kind == serial.PLANAR:
             increments = increments.at[i].set(se2.pose(q[0], q[1], q[2]))
-    parents = steps[:, serial.PARENT].astype(int)
+    return increments, valid
+
+
+def eval_node_motion(
+    plan: serial.Traversal, params: Array, q: Array, coordinates: Array
+) -> tuple[Array, Array]:
+    """Compose relative increments in parent order.
+
+    Args:
+        plan: Resolved steps and target indices.
+        params: Physical fields in one world.
+        q: One configuration.
+        coordinates: Endpoints for the world.
+
+    Returns:
+        Homogeneous poses in traversal order and a scalar validity flag.
+    """
+    increments, valid = eval_relative_motion(plan, params, q, coordinates)
+    parents = jnp.asarray(plan.steps[:, serial.PARENT], dtype=int)
 
     def compose(index: int, poses: Array) -> Array:
         """Propagate an increment from its parent.
@@ -59,7 +77,7 @@ def eval_node_motion(
         """
         return poses.at[index].set(poses[parents[index]] @ increments[index])
 
-    poses = jax.lax.fori_loop(1, steps.shape[0], compose, increments)
+    poses = jax.lax.fori_loop(1, increments.shape[0], compose, increments)
     return poses, valid
 
 

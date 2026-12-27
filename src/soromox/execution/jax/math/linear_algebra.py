@@ -58,3 +58,43 @@ def _solve_jvp(
     factor = jnp.linalg.cholesky(matrix)
     a = jax.scipy.linalg.cho_solve((factor, True), rhs)
     return a, jax.scipy.linalg.cho_solve((factor, True), dr - dm @ a)
+
+
+def factor_block(matrix: Array) -> Array:
+    """Factor a positive definite block using its static width.
+
+    Args:
+        matrix: Square local inertia with unit diagonal padding.
+
+    Returns:
+        Lower Cholesky factor. A failed pivot produces a nonfinite entry.
+    """
+    if matrix.shape[0] > 2:
+        return jnp.linalg.cholesky(matrix)
+    first = jnp.sqrt(jnp.where(matrix[0, 0] > 0, matrix[0, 0], jnp.nan))
+    if matrix.shape[0] == 1:
+        return first.reshape(1, 1)
+    lower = (matrix[0, 1] + matrix[1, 0]) * (0.5 / first)
+    pivot = matrix[1, 1] - lower * lower
+    second = jnp.sqrt(jnp.where(pivot > 0, pivot, jnp.nan))
+    return jnp.array([[first, 0.0], [lower, second]], dtype=matrix.dtype)
+
+
+def solve_block(factor: Array, rhs: Array) -> Array:
+    """Apply an existing local Cholesky factor to one or more loads.
+
+    Args:
+        factor: Lower triangular factor of a local kinetic block.
+        rhs: One vector or a matrix with one load per column.
+
+    Returns:
+        Solution with the same shape as the right hand side.
+    """
+    if factor.shape[0] > 2:
+        return jax.scipy.linalg.cho_solve((factor, True), rhs)
+    first = rhs[0] / factor[0, 0]
+    if factor.shape[0] == 1:
+        return (first / factor[0, 0])[None]
+    last = (rhs[1] - factor[1, 0] * first) / factor[1, 1]
+    second = last / factor[1, 1]
+    return jnp.stack(((first - factor[1, 0] * second) / factor[0, 0], second))

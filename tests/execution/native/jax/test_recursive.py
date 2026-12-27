@@ -1,6 +1,7 @@
 """Native recursive dynamics."""
 
 from collections.abc import Callable
+from unittest.mock import patch
 
 import jax
 import jax.numpy as jnp
@@ -8,6 +9,7 @@ import numpy as np
 import pytest
 
 from soromox import model as sm
+from soromox.execution.jax.mechanics import motion, recursive
 from soromox.execution.status import StatusCode
 from tests.cases.mechanisms import filtered_flexor, serial_model
 from tests.execution.recursive_cases import (
@@ -67,4 +69,37 @@ def test_implicit() -> None:
                 )
             )
         )
-        check_implicit(model, "jax", "cpu", np.asarray)
+        with patch.object(
+            recursive, "factor_block", wraps=recursive.factor_block
+        ) as factor:
+            check_implicit(model, "jax", "cpu", np.asarray)
+        factor.assert_called_once()
+
+
+def test_inward_pass() -> None:
+    """Trace one motion traversal and a single solve for coupling and load."""
+    model = (
+        filtered_flexor()
+        .with_actuators()
+        .build(
+            spatial_discretization=sm.GVS.legendre(
+                order=1, cells=4, strain_components=("kappa_z",)
+            )
+        )
+    )
+    run = model.prepare(
+        backend="jax", device="cpu", forward_dynamics_solver="recursive"
+    )
+    params = run.parameters()
+    state = run.state(params)
+    with (
+        patch.object(motion, "_traverse", wraps=motion._traverse) as traversal,
+        patch.object(recursive, "solve_block", wraps=recursive.solve_block) as solve,
+        patch.object(jnp.linalg, "cholesky", side_effect=AssertionError),
+    ):
+        jax.eval_shape(
+            lambda p, x: run.forward_dynamics(p, x, errors="return"), params, state
+        )
+    traversal.assert_called_once()
+    solve.assert_called_once()
+    assert solve.call_args.args[1].shape == (2, 7)
