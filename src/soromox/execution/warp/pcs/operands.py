@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import ClassVar, Protocol
 
 import equinox as eqx
 import numpy as np
@@ -104,6 +104,18 @@ class PCSOperands(eqx.Module):
     global_eps: float
     tangent_eps: float
 
+    floating: ClassVar[bool] = False
+
+    @property
+    def num_velocities(self) -> int:
+        """Return the internal velocity count for a fixed base."""
+        return self.num_dofs
+
+    @property
+    def gravity(self) -> Array:
+        """Return gravity in the axes used by the point kernels."""
+        return self.gravity_base
+
     @classmethod
     def from_model(cls, model: PCSOperandSource) -> PCSOperands:
         """Build an operand view over a precomputed PCS-compatible model.
@@ -184,6 +196,13 @@ class PCSFloatingOperands(eqx.Module):
     gravity_world: Array
     global_eps: float
     tangent_eps: float
+
+    floating: ClassVar[bool] = True
+
+    @property
+    def gravity(self) -> Array:
+        """Return gravity in the axes used by the point kernels."""
+        return self.gravity_world
 
     @classmethod
     def from_model(cls, model: PCSOperandSource) -> PCSFloatingOperands:

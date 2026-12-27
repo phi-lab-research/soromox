@@ -275,7 +275,7 @@ class WarpEvaluator:
         Returns:
             Device arrays shared by forward dynamics and derivative plans.
         """
-        return pcs_launches.PCSPointGrid(self.model, self.device)
+        return pcs_launches.point_grid(self.model, self.device)
 
     @cached_property
     def _planar_recording(self):
@@ -286,9 +286,7 @@ class WarpEvaluator:
         """
         if self._rods or self._is_gvs or not self.model.is_planar:
             return None
-        return pcs_recording.PlanarRecording(
-            self.model, self.device, point_grid=self._point_grid
-        )
+        return pcs_recording.PlanarRecording(self.model, self._point_grid)
 
     @cached_property
     def _recorders(self) -> tuple[RecordedDynamics, ...]:
@@ -472,9 +470,7 @@ class DynamicsEvaluator:
             if owner._is_gvs:
                 self._launch = gvs_launches.dynamics(owner._cell_grid, n)
             else:
-                self._launch = pcs_launches.dynamics(
-                    model, n, owner.device, point_grid=owner._point_grid
-                )
+                self._launch = pcs_launches.dynamics(owner._point_grid, n)
 
     def _prepare_inertial_force_and_jvp(self, *, directions):
         """Prepare the analytical inertial force recurrence for this rod.
@@ -487,11 +483,9 @@ class DynamicsEvaluator:
             workspace.
         """
         owner = self.owner
-        operands = (
-            owner._cell_grid if owner._is_gvs else owner._point_grid.derivative_operands
-        )
+        grid = owner._cell_grid if owner._is_gvs else owner._point_grid
         return inverse_dynamics.prepare_inertial_force_and_jvp(
-            operands,
+            grid,
             owner.batch_size,
             owner.device,
             directions=directions,

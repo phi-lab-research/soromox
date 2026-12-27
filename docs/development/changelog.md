@@ -50,6 +50,12 @@ Describe the delta from the last release, not intermediate development changes.
 
 ### Breaking changes
 
+- For direct Warp calls to `prepared_launches.dynamics(grid, batch_size)`,
+  prepare the grid with `point_grid(model, device)` for PCS or
+  `cell_grid(model, device)` for GVS. Pass the same PCS grid to
+  `PlanarRecording(model, grid)`
+  ([#365](https://github.com/phi-lab-research/soromox/pull/365),
+  [#366](https://github.com/phi-lab-research/soromox/pull/366)).
 - In custom spatial kernels, replace `RodCellTermsData` with
   `SpatialCellTermsData` from `soromox.execution.warp.rod.cells.spatial` ([#365](https://github.com/phi-lab-research/soromox/pull/365)).
 - Custom Warp kernels that import `Vec6d` from `soromox.execution.warp.common.se3`

@@ -1,6 +1,7 @@
 """Contracts shared by prepared native PCS and GVS operations."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
@@ -41,6 +42,7 @@ from soromox.execution.warp.rod.operands import (
     PlanarPointOperands,
     SpatialPointOperands,
 )
+from soromox.execution.warp.rod.points.grid import RodPointGrid
 from soromox.systems import GVS, PCSStructure, PlanarPCSStructure
 
 from ._equivalence import (
@@ -580,15 +582,25 @@ def test_pcs_point_operands(request, factory, floating, full, native_warp_device
     owner = WarpEvaluator(model, device=native_warp_device, batch_size=2)
     dynamics = owner.dynamics()
     grid = owner._point_grid
+    assert isinstance(grid, RodPointGrid)
+    assert grid.device == owner.device
+    assert grid.operands.floating == floating
+    assert grid.operands.num_velocities == model.num_velocities
+    if grid.device.is_cuda:
+        with pytest.raises(ValueError, match="different device"):
+            prepare_inertial_force_and_jvp(grid, 2, "cpu")
     assert "derivative_operands" not in vars(grid)
     assert "_recorders" not in vars(owner)
     assert "_planar_recording" not in vars(owner)
+    dynamics.prepare_inverse_dynamics_jvp(derivative_method="analytical")
+    shared = grid.derivative_operands
     first = dynamics.prepare_jvp().kernel
     second = owner.dynamics().prepare_jvp().kernel
     assert first.recorder is second.recorder
     assert first.results[0].bias.ptr != second.results[0].bias.ptr
     assert owner._point_grid is grid
     points = grid.derivative_operands
+    assert points is shared
     assert isinstance(
         points, PlanarPointOperands if model.is_planar else SpatialPointOperands
     )
@@ -642,40 +654,38 @@ def test_inertial_force_and_jvp_from_operands(native_warp_device, planar):
 
     # A 2 kg mass halfway along a unit rod with a single extension coordinate.
     # The effective inertia is 2 * 0.5**2, independent of the extension.
-    if planar:
-        operands = PlanarPointOperands(
-            num_velocities=1,
-            floating=False,
-            indices=array([[-1, 0, -1]], wp.int32),
-            scales=array([[0.0, 1.0, 0.0]]),
-            reference=array([[0.0, 1.0, 0.0]], wp.vec3d),
-            points=array([[0.5, 1.0]]),
-            masses=array(np.diag([0.0, 2.0, 2.0])[None, None], wp.mat33d),
-            gravity=array([[0.0, 0.0, 0.0]], wp.vec3d),
-            eps=array([1e-6, 1e-6]),
-        )
-    else:
-        operands = SpatialPointOperands(
-            num_velocities=1,
-            floating=False,
-            indices=array([[-1, -1, -1, 0, -1, -1]], wp.int32),
-            scales=array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]]),
-            reference=array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]]),
-            points=array([[0.5, 1.0]]),
-            masses=array([[0.0, 0.0, 0.0, 2.0, 2.0, 2.0]]),
-            gravity=array(np.zeros(6)),
-        )
+    dim = 3 if planar else 6
+    extension = 1 if planar else 3
+    direction = np.eye(dim)[extension]
+    source = SimpleNamespace(
+        is_planar=planar,
+        floating=False,
+        num_segments=1,
+        num_velocities=1,
+        active_strain_indices=np.where(direction[None], 0, -1),
+        active_strain_scales=direction[None],
+        reference_strain=direction[None],
+        local_points=np.array([[0.5, 1.0]]),
+        weighted_inertias=np.where(np.arange(dim) >= extension, 2.0, 0.0)[None, None],
+        gravity=np.zeros(dim),
+        global_eps=1e-6,
+        tangent_eps=1e-6,
+    )
+    grid = RodPointGrid(source, device)
+    operands = grid.derivative_operands
+    if not planar:
         # Missing masses or a second tip would break the point to row mapping.
         invalid = replace(operands, masses=array(np.zeros((3, 6))))
         with pytest.raises(ValueError, match="inertia per point"):
             prepare_inertial_force_and_jvp(invalid, 1, device)
-    launch = prepare_inertial_force_and_jvp(operands, 1, device, directions=2)
     q, v, a = array([[0.1]]), array([[0.0]]), array([[3.0]])
     dq, dv, da = array([[1.0], [0.0]]), array([[0.0], [0.0]]), array([[0.0], [2.0]])
-    force, dforce = wp.empty_like(a), wp.empty_like(da)
-    launch(q, v, a, dq, dv, da, (force, dforce))
-    assert_allclose(force.numpy(), [[1.5]])
-    assert_allclose(dforce.numpy(), [[0.0], [1.0]])
+    for inputs in (grid, operands):
+        launch = prepare_inertial_force_and_jvp(inputs, 1, device, directions=2)
+        force, dforce = wp.empty_like(a), wp.empty_like(da)
+        launch(q, v, a, dq, dv, da, (force, dforce))
+        assert_allclose(force.numpy(), [[1.5]])
+        assert_allclose(dforce.numpy(), [[0.0], [1.0]])
 
 
 @pytest.mark.parametrize("factory", ["make_planar_pcs_model", "make_pcs_model"])
@@ -698,7 +708,7 @@ def test_inertial_force_jvp_coordinate_map(
     if floating:
         model = type(model)(model.params, floating_base=True)
     device = native_warp_device
-    operands = pcs_launches.PCSPointGrid(model, device).derivative_operands
+    operands = pcs_launches.point_grid(model, device).derivative_operands
     indices = operands.indices.numpy().copy()
     flat = indices.ravel()
     first, second = np.flatnonzero(flat >= 0)[:2]

@@ -11,6 +11,7 @@ from ..operands import (
     SpatialCellOperands,
     SpatialPointOperands,
 )
+from ..points.grid import RodPointGrid
 from .gvs import planar as planar_cells
 from .gvs import spatial as spatial_cells
 from .jvp import (
@@ -34,6 +35,7 @@ def prepare_inertial_force_and_jvp(
     | SpatialPointOperands
     | PlanarCellOperands
     | SpatialCellOperands
+    | RodPointGrid
     | RodCellGrid,
     batch_size: int,
     device,
@@ -43,7 +45,7 @@ def prepare_inertial_force_and_jvp(
     """Prepare a launch for the inertial force and its analytical JVP.
 
     Args:
-        operands: Planar or spatial point data, cell operands or a prepared cell grid.
+        operands: Planar or spatial operands or a prepared point or cell grid.
         batch_size: Number of states.
         device: Target Warp device.
         directions: Consecutive direction rows per state.
@@ -53,6 +55,12 @@ def prepare_inertial_force_and_jvp(
         one force row per state and one JVP row per direction into the supplied
         output arrays.
     """
+    if isinstance(
+        operands, (RodPointGrid, RodCellGrid)
+    ) and operands.device != wp.get_device(device):
+        raise ValueError("Rod grid belongs to a different device")
+    if isinstance(operands, RodPointGrid):
+        operands = operands.derivative_operands
     if isinstance(operands, PlanarPointOperands):
         return planar_points.prepare_inertial_force_and_jvp(
             operands, batch_size, device, directions=directions
@@ -63,8 +71,6 @@ def prepare_inertial_force_and_jvp(
         )
     if isinstance(operands, RodCellGrid):
         grid = operands
-        if grid.device != wp.get_device(device):
-            raise ValueError("Cell grid belongs to a different device")
     elif isinstance(operands, (PlanarCellOperands, SpatialCellOperands)):
         grid = RodCellGrid(operands, device)
     else:

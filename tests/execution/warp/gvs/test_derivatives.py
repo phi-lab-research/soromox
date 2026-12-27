@@ -26,7 +26,7 @@ from soromox.execution.warp.gvs.operands import (
     GVSOperands,
     dynamics_operands,
 )
-from soromox.execution.warp.pcs.prepared_launches import PCSPointGrid
+from soromox.execution.warp.pcs import prepared_launches as pcs_launches
 from soromox.execution.warp.rod.inverse_dynamics import prepare_inertial_force_and_jvp
 from soromox.execution.warp.rod.operands import PlanarCellOperands, SpatialCellOperands
 from soromox.systems import GVS, FixedBasisStrainParameterization, GVSSegment, JointSpec
@@ -786,7 +786,7 @@ def test_planar_cells_match_pcs(make_planar_pcs_model, native_warp_device, float
     if floating:
         model = type(model)(model.params, floating_base=True)
     device = native_warp_device
-    points = PCSPointGrid(model, device).derivative_operands
+    points = pcs_launches.point_grid(model, device).derivative_operands
     locations = points.points.numpy()
     segments, count = locations.shape
     lengths = locations[:, -1]
