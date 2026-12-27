@@ -3,10 +3,11 @@
 from collections.abc import Callable
 from typing import Any, Literal
 
+import numpy as np
+
 import soromox.model as sm
 from soromox import RK4
 from soromox.execution.integration import Rollout
-from soromox.rendering.geometry import GeometryRequest
 
 
 def bending_rod() -> sm.Model:
@@ -95,26 +96,25 @@ def simulate(
     )
     params = run.parameters()
     link = model.spec.links[-1]
+    world_ids = np.arange(worlds)
     if link.length:
-        params = params.at[link].set(
-            density=array([1050.0 + 50 * i for i in range(worlds)])
-        )
-        geometry = GeometryRequest(("centerline", "surface")).bind(run)
-        target = link.frame(fraction=((0.0, 0.5, 1.0),))
-        vertices = geometry["section_contours"](
-            params, run.state(params), target, points=4
-        )
-        assert vertices.shape == (worlds, 3, 4, 3)
+        params = params.at[link].set(density=array(1050.0 + 50 * world_ids))
     else:
-        params = params.at[link].set(mass=array([0.7 + 0.2 * i for i in range(worlds)]))
-        geometry = GeometryRequest(("joint_frames",)).bind(run)
-        target = model.spec.joints[-1].child_anchor
+        params = params.at[link].set(mass=array(0.7 + 0.2 * world_ids))
     state = run.state(params)
     control = run.control(motor=array([[1.0]]))
-    pose = geometry["forward_kinematics"](params, state, target)
-    assert pose.shape[0] == worlds
     rates = run.state_derivative(params, state, control)
     effort = run.inverse_dynamics(params, state, rates.v_dot)
     assert effort.shape == state.v.shape
     solver = run.integrator(RK4(), dt=0.0001)
-    return solver.rollout(params, state, control, duration=0.01, save_dt=0.001)
+    history = solver.rollout(params, state, control, duration=0.01, save_dt=0.001)
+    final_state = history.continuation.state
+    if link.length:
+        grid = link.frame(fraction=((0.0, 0.5, 1.0),))
+        vertices = run.cross_section_contours(params, final_state, grid, points=4)
+        assert vertices.shape == (worlds, 3, 4, 3)
+    else:
+        anchor = model.spec.joints[-1].child_anchor
+        pose = run.forward_kinematics(params, final_state, anchor)
+        assert pose.shape == (worlds, 4, 4)
+    return history

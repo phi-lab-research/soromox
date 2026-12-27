@@ -94,5 +94,16 @@ in both worlds. Each trajectory has eleven samples including the initial
 state. See [Time integration](integration.md) to change methods, resume
 a rollout or differentiate one step.
 
+## Inspect the final cross sections
+
+Use the same call on either backend. Sample the four corners of the
+rectangular rod at its base, midpoint and tip in both worlds.
+
+```python
+grid = rod.frame(fraction=((0.0, 0.5, 1.0),))
+vertices = run.cross_section_contours(params, history.continuation.state, grid, points=4)
+assert vertices.shape == (2, 3, 4, 3)
+```
+
 Run `examples/runtime/run_jax.py` or `examples/runtime/run_warp.py` for
 this example and a mechanism with two revolute joints.

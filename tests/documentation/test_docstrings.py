@@ -72,9 +72,6 @@ def test_execution_docstrings() -> None:
     files.extend([execution / "derivatives.py", execution / "warp" / "fields.py"])
     files.append(execution / "integration/diffrax.py")
     files.append(execution / "jax/integration/diffrax.py")
-    files.append(execution / "geometry.py")
-    files.append(execution / "jax/geometry.py")
-    files.append(execution / "warp/geometry.py")
     files.append(execution / "jax/backend.py")
     files.append(execution / "warp/backend.py")
     for path in files:
@@ -101,6 +98,7 @@ def test_execution_docstrings() -> None:
     "operation",
     [
         ModelRuntime.query,
+        ModelRuntime.cross_section_contours,
         FixedStepIntegrator.query,
         Data.tangent,
         field_key,
@@ -108,11 +106,11 @@ def test_execution_docstrings() -> None:
         InputCotangents,
     ],
 )
-def test_derivative_signatures(operation: Callable) -> None:
+def test_execution_signatures(operation: Callable) -> None:
     """Check query options, directions and generated derivative constructors.
 
     Args:
-        operation: Public derivative method, field selector or dataclass.
+        operation: Public execution method, field selector or dataclass.
     """
     _check_signature(operation, inspect.getdoc(operation) or "")
 

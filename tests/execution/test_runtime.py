@@ -15,7 +15,6 @@ from soromox.execution import (
     backends,
     mechanics,
 )
-from soromox.rendering.geometry import GeometryRequest
 from tests.cases.mechanisms import compliant_arm
 
 
@@ -44,16 +43,14 @@ class Probe:
 
 
 def test_binding_and_numerical_errors(monkeypatch):
-    """Resolve only requested layers and preserve nested return values."""
+    """Reuse query bindings and preserve nested return values."""
     probe = Probe()
     monkeypatch.setattr(backends, "load_backend", lambda name: probe)
     model = compliant_arm().build()
     run = model.prepare(backend="warp", num_worlds=2)
-    op = GeometryRequest().bind(run)["forward_kinematics"]
+    op = run.query("forward_kinematics")
     assert op is run.query("forward_kinematics")
     assert op.explain()["worlds"] == ((0, 1),)
-    with pytest.raises(UnsupportedQueryError, match="surface.*section_contours"):
-        GeometryRequest(("centerline", "surface")).bind(run)
     with pytest.raises(UnsupportedQueryError, match="integrator"):
         run.query("step")
     args = Parameters(run, {}), State(run, {}), model.spec.root.tip

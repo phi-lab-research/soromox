@@ -8,7 +8,7 @@ from ..execution.queries import Query
 _REQUIREMENTS = {
     "centerline": ("forward_kinematics",),
     "joint_frames": ("forward_kinematics",),
-    "surface": ("forward_kinematics", "section_contours"),
+    "surface": ("forward_kinematics", "cross_section_contours"),
     "routes": ("route_geometry",),
     "actuators": ("actuator_efforts",),
 }
@@ -35,12 +35,15 @@ class GeometryRequest:
 
         Raises:
             UnsupportedQueryError: If any layer is unavailable.
+            ValueError: If a layer name is unknown.
         """
         queries = {}
         for layer in self.layers:
             if layer not in _REQUIREMENTS:
                 raise ValueError(f"Unknown layer {layer}")
             for name in _REQUIREMENTS[layer]:
+                if name in queries:
+                    continue
                 try:
                     queries[name] = runtime.query(name)
                 except UnsupportedQueryError as error:

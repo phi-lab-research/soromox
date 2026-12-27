@@ -29,9 +29,53 @@ operations raise `UnsupportedQueryError`, including branches and closures.
 See [Kinematics and Dynamics](../kinematics-and-dynamics.md) for frame
 selection, Jacobian shapes and the signs of generalized forces.
 
-A pose has no time step dependency. A viewer can call
-`GeometryRequest(layers=("centerline",)).bind(run)` from
-`soromox.rendering.geometry` to check its requirements.
+## Sample rod cross sections
+
+For a rod with a uniform circular, elliptical or rectangular cross section,
+sample the outer boundary directly on the runtime device.
+
+```python
+grid = rod.frame(fraction=((0.0, 0.25, 0.5, 0.75, 1.0),))
+vertices = run.cross_section_contours(params, state, grid, points=32)
+assert vertices.shape == (run.num_worlds, 5, 32, 3)
+```
+
+The last axis contains world coordinates in meters. Use a multiple of four
+vertices, starting at positive local y for circles and ellipses or the
+positive y and z corner for rectangles. A single frame such as `rod.tip`
+gives shape `(W, points, 3)`. The runtime reuses the reference contour
+and applies the current dimensions, angle and frame poses. For mixed
+Warp worlds, pass a frame per model and read the result by model.
+
+Use `run.forward_kinematics(params, state, grid)` for the material poses
+alone, or pass a joint anchor for its pose. These queries work without a
+viewer or time integrator.
+
+For repeated evaluation at the same frames, bind the operation outside the
+loop. Return diagnostics on the device and check them when reading the results.
+
+=== "JAX"
+
+    ```python
+    import jax
+
+    @jax.jit
+    def sample(params, state):
+        return run.cross_section_contours(params, state, grid, errors="return")
+
+    vertices, status = sample(params, state)
+    status.raise_if_failed()
+    ```
+
+=== "Warp"
+
+    ```python
+    sample = run.query("cross_section_contours")
+    vertices, status = sample(params, state, grid, errors="return")
+    status.raise_if_failed()
+    ```
+
+## Diagnostics
 
 Eager queries raise `NumericalError` on a failed world. Pass
 `errors="return"` to get the value and device status. Call

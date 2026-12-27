@@ -1,10 +1,11 @@
 """Run the rod and articulated examples with the Warp extra."""
 
+import numpy as np
 import warp as wp
 from mechanisms import articulated, bending_rod, simulate
 
 
-def array(values: list[float] | list[list[float]]) -> wp.array:
+def array(values: np.ndarray | list[list[float]]) -> wp.array:
     """Create double precision device operands.
 
     Args:

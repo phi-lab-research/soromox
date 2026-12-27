@@ -37,6 +37,8 @@ def unsupported(model: Model, name: str) -> str | None:
     Returns:
         Missing requirement or None for a supported binding.
     """
+    if name == "cross_section_contours":
+        name = "forward_kinematics"
     if name not in OPERATIONS:
         return "unknown mechanical operation"
     spec = model.spec
