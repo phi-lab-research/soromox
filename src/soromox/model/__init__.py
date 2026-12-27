@@ -27,7 +27,12 @@ from .actuation.transmissions.routing.route import (
     Span,
     Spool,
 )
-from .cross_sections import CrossSection, CrossSectionProfile, IsotropicMaterial
+from .cross_sections import (
+    CrossSection,
+    CrossSectionProfile,
+    IsotropicMaterial,
+    MaterialProfile,
+)
 from .frames import Frame, FrameBinding, Transform, world_frame
 from .graph import Closure, Connection, ModelSpec
 from .layout import JointLayout, LinkLayout
@@ -71,6 +76,7 @@ __all__ = [
     "Inertia",
     "InertiaSpec",
     "IsotropicMaterial",
+    "MaterialProfile",
     "Joint",
     "JointEffort",
     "JointImpedance",

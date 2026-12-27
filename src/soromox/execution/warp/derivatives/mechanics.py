@@ -8,7 +8,7 @@ import numpy as np
 from .... import model as sm
 from ...actuation.layout import span_layout
 from ...derivatives import DifferentiableQuery
-from ...mechanics import TERM_NAMES, layout
+from ...mechanics import TERM_NAMES, layout, observables
 from ...mechanics import serial as s
 from ...queries import UnsupportedQueryError
 from ..math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin, sqrt
@@ -131,8 +131,8 @@ def _terms(
     p: np.ndarray,
     q: np.ndarray,
     v: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Assemble symbolic inertia and force terms for one world.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, Scalar, Scalar]:
+    """Assemble symbolic inertia, forces and potential energies for one world.
 
     Args:
         graph: Graph receiving frame Jacobians and their directional derivatives.
@@ -142,8 +142,9 @@ def _terms(
         v: Generalized velocities in model order.
 
     Returns:
-        Inertia matrix (nv, nv), then Coriolis, gravity and passive force
-        vectors (nv,). Subtract all three vectors from the applied force.
+        Inertia matrix (nv, nv), Coriolis, gravity, passive and damping
+        vectors (nv,), then elastic and gravitational energies in joules.
+        Passive force already includes the damping contribution.
     """
     path = plan.path
     num_dofs = len(v)
@@ -152,14 +153,21 @@ def _terms(
     gravity = np.zeros(num_dofs, object)
     reduced = q[len(q) - num_dofs :]
     passive = plan.impedance[:, 1:] @ np.r_[reduced, v] - plan.impedance[:, 0]
+    damping = plan.impedance[:, 1 + num_dofs :] @ v
+    preload = plan.impedance[:, 0].astype(object)
+    rest_energy = plan.rest_energy
+    gravitational = 0.0
     for j, _, offset in plan.joints:
         rest, k, d, armature = p[offset : offset + 4]
         passive[j] += k * (reduced[j] - rest) + d * v[j]
         mass[j, j] += armature
+        damping[j] += d * v[j]
+        preload[j] += k * rest
+        rest_energy += 0.5 * k * rest**2
     for node, pose, site in zip(
         path.targets, _frames(path, p, q), plan.sites, strict=True
     ):
-        shape, field, length, fraction, weight = site
+        shape, field, length, fraction, weight, n, left, t, m, index, u, hi, wi = site
         field = int(field)
         rotation = pose[:3, :3]
         if shape == layout.BODY:
@@ -169,8 +177,27 @@ def _terms(
             pose[:3, 3] += rotation @ p[field + 1 : field + 4]
         else:
             ds = p[int(length)] * weight
-            rho, young, nu, angle, h = p[field : field + 5]
-            w = h if shape == layout.CIRCLE else p[field + 5]
+            rho = p[field]
+
+            def sample(start: int, i: int, ratio: float, p: np.ndarray = p) -> Scalar:
+                """Interpolate one profile at the current quadrature point.
+
+                Args:
+                    start: First packed column of this profile.
+                    i: Left sample index within the profile.
+                    ratio: Fraction from the left to the right sample.
+                    p: Symbolic parameter row bound at this point.
+
+                Returns:
+                    Interpolated scalar, using a single sample at a knot.
+                """
+                k = int(start + i)
+                return p[k] + (p[k + 1] - p[k]) * ratio if ratio else p[k]
+
+            young, nu = [sample(field + 1 + j * m, index, u) for j in range(2)]
+            base = field + 1 + 2 * m
+            angle, h = [sample(base + j * n, left, t) for j in range(2)]
+            w = h if shape == layout.CIRCLE else sample(base + 2 * n, left, t)
             if shape == layout.RECTANGLE:
                 area = h * w
                 moment = area / 12
@@ -184,6 +211,23 @@ def _terms(
                 moment = area / 4
                 torsion = area * h * h * w * w / (h * h + w * w)
             iy, iz = moment * w * w, moment * h * h
+            if hi > 0:
+                cavity = hi * wi
+                if shape == layout.RECTANGLE:
+                    ti = min(hi, wi) * 0.5
+                    perimeter = 2 * (hi + wi - 2 * ti)
+                    torsion -= (
+                        4 * ((hi - ti) * (wi - ti)) ** 2 * ti / perimeter
+                        + perimeter * ti**3 / 3
+                    )
+                    factor = cavity / 12
+                else:
+                    cavity *= np.pi
+                    torsion -= cavity * hi * hi * wi * wi / (hi * hi + wi * wi)
+                    factor = cavity / 4
+                area -= cavity
+                iy -= factor * wi**2
+                iz -= factor * hi**2
             m = area * rho * ds
             c, b = cos(angle), sin(angle)
             axes = np.array([[1.0, 0.0, 0.0], [0.0, c, -b], [0.0, b, c]], object)
@@ -194,6 +238,7 @@ def _terms(
             angular = axes @ np.diag([shear * torsion, young * iy, young * iz]) @ axes.T
             linear = np.diag([young, shear * 5 / 6, shear * 5 / 6]) * area
             passive += basis.T @ np.r_[angular @ strain[:3], linear @ strain[3:]] * ds
+        gravitational -= m * (pose[:3, 3] @ p[:3])
         jac = _jacobian(graph, pose, q, num_dofs)
         bias = graph.jvp(q, jac, tangent=configuration_rate(q, v)) @ v
         a, b = jac[:3], jac[3:]
@@ -205,7 +250,16 @@ def _terms(
             a.T @ (world @ bias[:3] + cross(omega, world @ omega))
             + (b.T @ bias[3:]) * m
         )
-    return mass, coriolis, gravity, passive
+    elastic = passive - damping
+    return (
+        mass,
+        coriolis,
+        gravity,
+        passive,
+        damping,
+        0.5 * (reduced @ (elastic - preload)) + rest_energy,
+        gravitational,
+    )
 
 
 def _solve(matrix: np.ndarray, rhs: np.ndarray) -> np.ndarray:
@@ -300,7 +354,7 @@ def _actuation(
 
 def record(
     graph: ExpressionGraph, binding: DifferentiableQuery, values: dict[str, Any]
-) -> Sequence[np.ndarray]:
+) -> Sequence[np.ndarray | Scalar]:
     """Construct a world-independent recording in input and result field order.
 
     Args:
@@ -322,6 +376,13 @@ def record(
     q, v, z, time = (
         state[model, None, key] for key in ("q", "v", "actuator_state", "time")
     )
+    if name == "strain":
+        link, basis = observables.strain_map(model, values["target"], run.num_worlds)
+        if not np.all(basis == basis[:1]):
+            raise UnsupportedQueryError("Warp strain requires shared samples")
+        return [
+            params[model, link.spec, "reference_strain"] + basis[0] @ q[link.layout.q]
+        ]
     kinematic = name in ("forward_kinematics", "jacobian")
     plan = None if kinematic else layout.dynamics(model, run.num_worlds)
     path = (
@@ -349,7 +410,9 @@ def record(
             )
         ]
 
-    def rhs(q: np.ndarray, v: np.ndarray, z: np.ndarray) -> tuple[np.ndarray, ...]:
+    def rhs(
+        q: np.ndarray, v: np.ndarray, z: np.ndarray
+    ) -> tuple[np.ndarray | Scalar, ...]:
         """Build the requested mechanical outputs at a trial state.
 
         Args:
@@ -358,10 +421,35 @@ def record(
             z: Continuous actuator memory.
 
         Returns:
-            Requested term arrays in query order or, for a coupled rate,
+            Requested scalar or array terms in query order or, for a coupled rate,
             configuration rates, accelerations and actuator rates.
         """
-        mass, c, g, p = _terms(graph, plan, packed, q, v)
+        mass, c, g, p, d, elastic, gravity = _terms(graph, plan, packed, q, v)
+        if name in observables.OPERATIONS:
+            if name.endswith("_matrix"):
+                rows = []
+                for unit in np.eye(len(v)):
+                    if name == "stiffness_matrix":
+                        rows.append(
+                            graph.jvp(q, p, tangent=configuration_rate(q, unit))
+                        )
+                    elif name == "damping_matrix":
+                        rows.append(graph.jvp(v, d, tangent=unit))
+                    else:
+                        rows.append(0.5 * graph.jvp(v, c, tangent=unit))
+                return (np.array(rows, object).reshape(len(v), len(v)).T,)
+            kinetic = 0.5 * (v @ mass @ v)
+            return (
+                {
+                    "elastic_force": p - d,
+                    "damping_force": d,
+                    "gravitational_energy": gravity,
+                    "elastic_energy": elastic,
+                    "kinetic_energy": kinetic,
+                    "potential_energy": elastic + gravity,
+                    "total_energy": kinetic + elastic + gravity,
+                }[name],
+            )
         terms = mass, c, g, p
         for key, term in zip(TERM_NAMES, terms, strict=True):
             if name == key:

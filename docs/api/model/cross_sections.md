@@ -5,3 +5,5 @@
 ::: soromox.model.CrossSectionProfile
 
 ::: soromox.model.IsotropicMaterial
+
+::: soromox.model.MaterialProfile

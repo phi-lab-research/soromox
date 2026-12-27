@@ -217,3 +217,38 @@ class IsotropicMaterial:
         if not -1 < ratio < 0.5:
             raise ValueError("Poisson ratio must be in (-1, 0.5)")
         object.__setattr__(self, "poisson_ratio", ratio)
+
+
+@dataclass(frozen=True, slots=True)
+class MaterialProfile:
+    """Interpolate isotropic properties linearly in material coordinates.
+
+    Args:
+        knots: Strictly increasing link fractions including zero and one.
+        materials: Elastic constants at each corresponding knot.
+
+    Raises:
+        ValueError: If the knots do not partition the full link.
+        TypeError: If the material family is unsupported.
+    """
+
+    knots: tuple[float, ...]
+    """Normalized material positions."""
+    materials: tuple[IsotropicMaterial, ...]
+    """Isotropic Young moduli and Poisson ratios."""
+
+    def __post_init__(self) -> None:
+        """Check the interval and freeze the knot values."""
+        materials = tuple(self.materials)
+        knots = _as_vector(self.knots, len(materials), "material knots")
+        if (
+            len(knots) < 2
+            or knots[0] != 0
+            or knots[-1] != 1
+            or any(b <= a for a, b in zip(knots[:-1], knots[1:], strict=True))
+        ):
+            raise ValueError("Material knots must increase from 0 to 1")
+        if not all(isinstance(x, IsotropicMaterial) for x in materials):
+            raise TypeError("Expected isotropic material at each knot")
+        object.__setattr__(self, "materials", materials)
+        object.__setattr__(self, "knots", knots)

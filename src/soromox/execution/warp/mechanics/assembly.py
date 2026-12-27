@@ -13,6 +13,8 @@ from .strain import basis_column
 
 @wp.struct
 class Dynamics:
+    rest_energy: wp.float64
+    compute_stiffness: bool
     sites: wp.array2d[wp.float64]
     joints: wp.array2d[int]
     impedance: wp.array2d[wp.float64]
@@ -76,6 +78,35 @@ def joint_terms(
 
 
 @wp.func
+def sample(
+    data: Dynamics,
+    params: wp.array2d[wp.float64],
+    site: int,
+    world: int,
+    start: int,
+    column: int,
+) -> wp.float64:
+    """Interpolate one packed physical property.
+
+    Args:
+        data: Profile metadata.
+        params: Physical values.
+        site: Quadrature index.
+        world: Group row.
+        start: Offset of the first value.
+        column: Offset of interpolation metadata.
+
+    Returns:
+        The property at the quadrature point.
+    """
+    left = start + int(data.sites[site, column + 1])
+    value = params[world, left]
+    if int(data.sites[site, column]) > 1:
+        value += data.sites[site, column + 2] * (params[world, left + 1] - value)
+    return value
+
+
+@wp.func
 def section_terms(
     data: Dynamics,
     path: Path,
@@ -117,20 +148,26 @@ def section_terms(
         * data.sites[site, layout.WEIGHT]
     )
     rho = params[world, field + layout.DENSITY]
-    young = params[world, field + layout.YOUNG]
-    nu = params[world, field + layout.POISSON]
-    h = params[world, field + layout.HEIGHT]
+    m = int(data.sites[site, layout.MATERIAL_COUNT])
+    n = int(data.sites[site, layout.SECTION_COUNT])
+    base = field + 1 + 2 * m
+    young = sample(data, params, site, world, field + 1, layout.MATERIAL_COUNT)
+    nu = sample(data, params, site, world, field + 1 + m, layout.MATERIAL_COUNT)
+    angle = sample(data, params, site, world, base, layout.SECTION_COUNT)
+    h = sample(data, params, site, world, base + n, layout.SECTION_COUNT)
     w = h
     if shape != layout.CIRCLE:
-        w = params[world, field + layout.WIDTH]
+        w = sample(data, params, site, world, base + 2 * n, layout.SECTION_COUNT)
+    hi = data.sites[site, layout.INNER_Y]
+    wi = data.sites[site, layout.INNER_Z]
     zero = wp.float64(0.0)
     one = wp.float64(1.0)
     two = wp.float64(2.0)
     four = wp.float64(4.0)
     if (
         ds <= zero
-        or h <= zero
-        or w <= zero
+        or h <= hi
+        or w <= wi
         or rho < zero
         or young <= zero
         or nu <= -one
@@ -154,7 +191,25 @@ def section_terms(
         torsion = area * h * h * w * w / (h * h + w * w)
     iy = moment * w * w
     iz = moment * h * h
-    rotation = so3.exp(wp.vec3d(params[world, field + layout.ANGLE], zero, zero))
+    if hi > zero:
+        cavity = hi * wi
+        factor = cavity / wp.float64(12.0)
+        if shape == layout.RECTANGLE:
+            t_inner = wp.min(hi, wi) * wp.float64(0.5)
+            perimeter_inner = two * (hi + wi - two * t_inner)
+            middle = (hi - t_inner) * (wi - t_inner)
+            torsion -= (
+                four * middle * middle * t_inner / perimeter_inner
+                + perimeter_inner * t_inner * t_inner * t_inner / wp.float64(3.0)
+            )
+        else:
+            cavity *= wp.float64(3.141592653589793)
+            factor = cavity / four
+            torsion -= cavity * hi * hi * wi * wi / (hi * hi + wi * wi)
+        area -= cavity
+        iy -= factor * wi * wi
+        iz -= factor * hi * hi
+    rotation = so3.exp(wp.vec3d(angle, zero, zero))
     out.mass = rho * area * ds
     out.inertia_com = (
         rotation
@@ -172,16 +227,31 @@ def section_terms(
             * params[world, offset + j]
         )
     shear = young / (two * (one + nu))
-    bending = (
+    angular_modulus = (
         rotation
         * wp.diag(wp.vec3d(shear * torsion, young * iy, young * iz))
         * wp.transpose(rotation)
-        * angular_part(delta_xi)
     )
     transverse = shear * wp.float64(5.0) / wp.float64(6.0)
-    tension = (
-        wp.diag(wp.vec3d(young, transverse, transverse)) * linear_part(delta_xi) * area
-    )
+    linear_modulus = wp.diag(wp.vec3d(young, transverse, transverse)) * area
+    if data.compute_stiffness:
+        # The constitutive law is linear in the active strain coefficients.
+        # Contract only the basis columns belonging to this material cell.
+        for j in range(first, stop):
+            row_basis = basis_column(path.steps, path.components, node, j, fraction)
+            column_moment = angular_modulus * angular_part(row_basis)
+            force = linear_modulus * linear_part(row_basis)
+            for k in range(first, stop):
+                column_basis = basis_column(
+                    path.steps, path.components, node, k, fraction
+                )
+                data.terms[world, j * num_dofs + k] += ds * (
+                    wp.dot(angular_part(column_basis), column_moment)
+                    + wp.dot(linear_part(column_basis), force)
+                )
+        return out
+    bending = angular_modulus * angular_part(delta_xi)
+    tension = linear_modulus * linear_part(delta_xi)
     stress = Vec6d(
         bending[0], bending[1], bending[2], tension[0], tension[1], tension[2]
     )

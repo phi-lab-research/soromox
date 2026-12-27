@@ -834,3 +834,174 @@ class ModelRuntime:
                     "Undefined configuration difference at a zero quaternion or the pi cut"
                 )
         return displacement
+
+    def stiffness_matrix(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Derivative of elastic compensation in velocity coordinates.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Raise or return diagnostics.
+
+        Returns:
+            One matrix per world in velocity order.
+        """
+        return self.query("stiffness_matrix")(params, state, errors=errors)
+
+    def damping_matrix(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Derivative of passive effort with respect to velocity.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Raise or return diagnostics.
+
+        Returns:
+            One matrix per world in velocity order.
+        """
+        return self.query("damping_matrix")(params, state, errors=errors)
+
+    def coriolis_matrix(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Half the velocity derivative of the quadratic Coriolis effort.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Raise or return diagnostics.
+
+        Returns:
+            One matrix per world in velocity order.
+        """
+        return self.query("coriolis_matrix")(params, state, errors=errors)
+
+    def elastic_force(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Restoring compensation including preload.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Raise or return diagnostics.
+
+        Returns:
+            One generalized force per world.
+        """
+        return self.query("elastic_force")(params, state, errors=errors)
+
+    def damping_force(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Viscous compensation.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Raise or return diagnostics.
+
+        Returns:
+            One generalized force per world.
+        """
+        return self.query("damping_force")(params, state, errors=errors)
+
+    def kinetic_energy(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Kinetic energy including joint armature.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Raise or return diagnostics.
+
+        Returns:
+            One scalar per world.
+        """
+        return self.query("kinetic_energy")(params, state, errors=errors)
+
+    def gravitational_energy(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Gravitational potential relative to the world origin.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Raise or return diagnostics.
+
+        Returns:
+            One scalar per world.
+        """
+        return self.query("gravitational_energy")(params, state, errors=errors)
+
+    def elastic_energy(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Elastic energy relative to the unloaded strains and joint rest positions.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Raise or return diagnostics.
+
+        Returns:
+            One scalar per world.
+        """
+        return self.query("elastic_energy")(params, state, errors=errors)
+
+    def potential_energy(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Sum of elastic and gravitational energy.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Raise or return diagnostics.
+
+        Returns:
+            One scalar per world.
+        """
+        return self.query("potential_energy")(params, state, errors=errors)
+
+    def total_energy(
+        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
+    ) -> Any:
+        """Sum of kinetic and potential energy.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Raise or return diagnostics.
+
+        Returns:
+            One scalar per world.
+        """
+        return self.query("total_energy")(params, state, errors=errors)
+
+    def strain(
+        self,
+        params: Parameters,
+        state: State,
+        target: Frame,
+        *,
+        errors: ErrorPolicy = "raise",
+    ) -> Any:
+        """Sample total reference plus deformation strain.
+
+        Args:
+            params: Physical fields.
+            state: Current configuration.
+            target: Link base, tip or fractional grid.
+            errors: Raise or return diagnostics.
+
+        Returns:
+            Angular and linear strain at each material point.
+        """
+        return self.query("strain")(params, state, target, errors=errors)

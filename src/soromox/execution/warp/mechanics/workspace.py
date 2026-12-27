@@ -219,6 +219,8 @@ def allocate_workspace(
         if isinstance(sites, offsets.Dynamics):
             plan = sites.path
             dynamics = Dynamics()
+            dynamics.rest_energy = sites.rest_energy
+            dynamics.compute_stiffness = False
             dynamics.sites = wp.array(sites.sites, dtype=wp.float64, device=device)
             dynamics.joints = wp.array(sites.joints, dtype=wp.int32, device=device)
             dynamics.impedance = wp.array(

@@ -19,6 +19,46 @@ from . import kernels
 from .workspace import Workspace, _allocate_output, _Buffers, allocate_workspace
 
 
+def launch_pack_operands(
+    group: _Buffers, params: Parameters, state: State, generalized_input: Any
+) -> None:
+    """Refresh this model's packed fields in a single launch.
+
+    Args:
+        group: Mechanical workspace for this model.
+        params: Current physical fields.
+        state: Current state.
+        generalized_input: Optional generalized effort or acceleration.
+
+    Returns:
+        None. Writes the current values into the group buffer.
+    """
+    model = group.layout.model
+    num_worlds = len(group.layout.world_ids)
+    device = group.packed_params.device
+    q = state[model].q
+    v = state[model].v
+    is_grouped = isinstance(generalized_input, dict)
+    operand = generalized_input[model] if is_grouped else generalized_input
+    fields = submit.fields(group.bind_params, params)
+    submit.launch(
+        kernels.pack_operands_kernel,
+        dim=(num_worlds, len(group.layout.fields) + 3),
+        inputs=[
+            group.world_ids,
+            fields,
+            q,
+            v,
+            v if operand is None else operand,
+            operand is not None,
+            not is_grouped,
+            group.config_start,
+        ],
+        outputs=[group.packed_params],
+        device=device,
+    )
+
+
 def launch_mechanics(
     group: _Buffers,
     params: Parameters,
@@ -47,27 +87,7 @@ def launch_mechanics(
     num_dofs = model.num_generalized_velocities
     num_worlds = len(group.layout.world_ids)
     offset = group.config_start + model.num_generalized_coordinates - num_dofs
-    q = state[model].q
-    v = state[model].v
-    is_grouped = isinstance(generalized_input, dict)
-    operand = generalized_input[model] if is_grouped else generalized_input
-    fields = submit.fields(group.bind_params, params)
-    submit.launch(
-        kernels.pack_operands_kernel,
-        dim=(num_worlds, len(group.layout.fields) + 3),
-        inputs=[
-            group.world_ids,
-            fields,
-            q,
-            v,
-            v if operand is None else operand,
-            operand is not None,
-            not is_grouped,
-            group.config_start,
-        ],
-        outputs=[group.packed_params],
-        device=device,
-    )
+    launch_pack_operands(group, params, state, generalized_input)
     if group.dynamics is None:
         submit.launch(
             kernels.evaluate_frames_kernel,

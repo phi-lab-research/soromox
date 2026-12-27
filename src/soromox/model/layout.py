@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .cross_sections import CrossSectionProfile
+from .cross_sections import CrossSectionProfile, MaterialProfile
 from .quadrature import QuadratureLayout
 from .spatial_discretization import GVS
 from .specs import JointSpec, LinkSpec
@@ -165,6 +165,8 @@ def resolve_layout(
                 if isinstance(cross_section, CrossSectionProfile)
                 else ()
             )
+            if isinstance(link.material, MaterialProfile):
+                splits = tuple(sorted(set(splits) | set(link.material.knots[1:-1])))
             grid = choice._resolve(strain_plane=link.strain_plane, breakpoints=splits)
             width = choice.num_coordinates
 

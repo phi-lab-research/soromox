@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
-from ...model import CrossSection, Frame, JointImpedance, Model
+from ...model import Frame, JointImpedance, Model
 from ..arrays import Control, Parameters, State
 from ..queries import ErrorPolicy, Query, UnsupportedQueryError
 from ..status import Status
@@ -45,17 +45,10 @@ def unsupported(model: Model, name: str) -> str | None:
     for joint in spec.joints:
         if joint.kind not in ("fixed", "revolute", "prismatic", "planar", "free"):
             return f"unsupported joint kind {joint.kind}"
-    if name not in KINEMATICS:
-        if any(
-            not isinstance(element, JointImpedance) for element in spec.passive_elements
-        ):
-            return "unsupported passive element"
-        for link in spec.links:
-            section = link.cross_section
-            if section is not None and (
-                not isinstance(section, CrossSection) or section.inner_dimensions
-            ):
-                return "serial dynamics requires solid uniform cross sections"
+    if name not in KINEMATICS and any(
+        not isinstance(element, JointImpedance) for element in spec.passive_elements
+    ):
+        return "unsupported passive element"
     return None
 
 

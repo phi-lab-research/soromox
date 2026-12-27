@@ -43,11 +43,33 @@ def _mass_properties(
     kind = rods[:, layout.SHAPE]
     rect = kind == layout.RECTANGLE
     rho = params[field + layout.DENSITY]
-    young = params[field + layout.YOUNG]
-    nu = params[field + layout.POISSON]
-    h = params[field + layout.HEIGHT]
-    w = params[field + np.where(kind == layout.CIRCLE, layout.HEIGHT, layout.WIDTH)]
-    angle = params[field + layout.ANGLE]
+
+    def sample(start: np.ndarray, column: int) -> Array:
+        """Interpolate a packed operand at all quadrature sites.
+
+        Args:
+            start: First knot indices.
+            column: Profile metadata offset.
+
+        Returns:
+            One physical value per sample.
+        """
+        left = start + rods[:, column + 1].astype(int)
+        weight = jnp.asarray(rods[:, column + 2], dtype=q.dtype)
+        return params[left] + weight * (
+            params[left + (rods[:, column] > 1)] - params[left]
+        )
+
+    m = rods[:, layout.MATERIAL_COUNT].astype(int)
+    n = rods[:, layout.SECTION_COUNT].astype(int)
+    base = field + 1 + 2 * m
+    young = sample(field + 1, layout.MATERIAL_COUNT)
+    nu = sample(field + 1 + m, layout.MATERIAL_COUNT)
+    angle = sample(base, layout.SECTION_COUNT)
+    h = sample(base + n, layout.SECTION_COUNT)
+    w = sample(base + np.where(kind == layout.CIRCLE, n, 2 * n), layout.SECTION_COUNT)
+    hi, wi = jnp.asarray(rods[:, layout.INNER_Y : layout.INNER_Z + 1].T, dtype=q.dtype)
+    valid &= jnp.all((hi < h) & (wi < w))
     valid &= jnp.all(
         (rho >= 0) & (h > 0) & (w > 0) & (young > 0) & (nu > -1) & (nu < 0.5) & (ds > 0)
     )
@@ -61,6 +83,18 @@ def _mass_properties(
         rect,
         4 * ((h - t) * (w - t)) ** 2 * t / perimeter + perimeter * t**3 / 3,
         jnp.pi * (h * w) ** 3 / (h * h + w * w),
+    )
+    inner = hi * wi * jnp.where(rect, 1.0, jnp.pi)
+    inner_moment = inner / jnp.where(rect, 12.0, 4.0)
+    area -= inner
+    iy -= inner_moment * wi**2
+    iz -= inner_moment * hi**2
+    ti = jnp.minimum(hi, wi) * 0.5
+    pi = jnp.where(hi > 0, 2 * (hi + wi - 2 * ti), 1.0)
+    torsion -= jnp.where(
+        rect,
+        4 * ((hi - ti) * (wi - ti)) ** 2 * ti / pi + pi * ti**3 / 3,
+        inner * hi**2 * wi**2 / jnp.where(hi > 0, hi**2 + wi**2, 1.0),
     )
     c, s = jnp.cos(angle), jnp.sin(angle)
     zero = jnp.zeros_like(c)
@@ -99,7 +133,7 @@ def assemble(
     q: Array,
     v: Array,
     coordinates: Array,
-) -> tuple[DynamicsTerms[Array], Array]:
+) -> tuple[DynamicsTerms[Array] | Array, Array]:
     """Assemble compensation efforts and generalized inertia.
 
     Args:
@@ -132,6 +166,20 @@ def assemble(
     )
     coriolis = jnp.zeros_like(v)
     gravity = jnp.zeros_like(v)
+    if name.endswith("_energy"):
+        preload = (
+            impedance[:, 0]
+            .at[indices]
+            .add(params[fields + layout.STIFFNESS] * params[fields + layout.REST])
+        )
+        rest = plan.rest_energy + 0.5 * jnp.sum(
+            params[fields + layout.STIFFNESS] * params[fields + layout.REST] ** 2
+        )
+        damping = impedance[:, 1 + v.size :] @ v
+        damping = damping.at[indices].add(params[fields + layout.DAMPING] * v[indices])
+        elastic = 0.5 * q @ (passive - damping - preload) + rest
+        if name == "elastic_energy":
+            return elastic, valid
     if name == "passive_force":
         return DynamicsTerms(matrix, coriolis, gravity, passive), valid
 
@@ -185,6 +233,12 @@ def assemble(
     else:
         J, (frames, ok) = jacobians(q)
     valid &= ok
+    if name.endswith("_energy"):
+        potential = -mass @ (frames[:, :3, 3] @ params[:3])
+        if name == "gravitational_energy":
+            return potential, valid
+        if name == "potential_energy":
+            return potential + elastic, valid
     angular, linear = J[:, :3], J[:, 3:]
     gravity = -jnp.einsum("s,sin,i->n", mass, linear, params[:3])
     if name != "gravity_force":
@@ -202,4 +256,9 @@ def assemble(
             coriolis = jnp.einsum("sin,si->n", angular, moment) + jnp.einsum(
                 "s,sin,si->n", mass, linear, acceleration[:, 3:]
             )
+    if name.endswith("_energy"):
+        kinetic = 0.5 * v @ matrix @ v
+        return (
+            kinetic if name == "kinetic_energy" else kinetic + potential + elastic
+        ), valid
     return DynamicsTerms(matrix, coriolis, gravity, passive), valid

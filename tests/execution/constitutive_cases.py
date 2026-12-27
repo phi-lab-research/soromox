@@ -1,0 +1,78 @@
+"""Checks for varying geometry, material and controller operators."""
+
+import numpy as np
+
+from soromox import model as sm
+from tests.cases.mechanisms import compliant_arm
+
+
+def check_observables(backend, device, host):
+    """Compare tube energies to independent polynomial integrals.
+
+    Args:
+        backend: Native array backend.
+        device: Target device.
+        host: Conversion for assertions.
+    """
+    tube = sm.LinkSpec(
+        "tube",
+        length=0.2,
+        density=1000.0,
+        cross_section=sm.CrossSectionProfile(
+            (0.0, 1.0),
+            tuple(
+                sm.CrossSection("circular", (r,), inner_dimensions=(0.003,))
+                for r in [0.01, 0.02]
+            ),
+        ),
+        material=sm.MaterialProfile(
+            (0.0, 1.0), tuple(sm.IsotropicMaterial(x, 0.3) for x in [1.0e6, 2.0e6])
+        ),
+    )
+    model = sm.ModelSpec(tube, gravity=(-9.81, 0.0, 0.0)).build(
+        spatial_discretization=sm.GVS.legendre(order=0, strain_components=("sigma_x",))
+    )
+    run = model.prepare(backend=backend, device=device, dtype="float64")
+    params = run.parameters()
+    state = run.state(
+        params, q=run._ops.array(run, [[0.2]]), v=run._ops.array(run, [[0.1]])
+    )
+    points, weights = np.polynomial.legendre.leggauss(12)
+    f = (points + 1) / 2
+    da = 0.1 * weights * np.pi * ((0.01 * (1 + f)) ** 2 - 0.003**2)
+    k = da @ (1.0e6 * (1 + f))
+    g = 1000 * 9.81 * (da @ (0.2 * f))
+    m = 1000 * da @ (0.2 * f) ** 2
+    strain = run.strain(params, state, tube.frame(fraction=[[0.1, 0.9]]))
+    np.testing.assert_allclose(host(strain)[0, :, 3], 1.2)
+    np.testing.assert_allclose(host(run.stiffness_matrix(params, state)), k)
+    np.testing.assert_allclose(
+        host(run.total_energy(params, state)),
+        0.5 * 0.2**2 * k + 1.2 * g + 0.5 * 0.1**2 * m,
+    )
+    _, gradient = run.query("potential_energy", wrt=("state",)).vjp(
+        params, state, seed=run._ops.array(run, [1.0])
+    )
+    np.testing.assert_allclose(host(gradient.state.q), k * 0.2 + g)
+    run = (
+        compliant_arm().build().prepare(backend=backend, device=device, dtype="float64")
+    )
+    params = run.parameters()
+    state = run.state(
+        params,
+        q=run._ops.array(run, [[0.1, 0.2]]),
+        v=run._ops.array(run, [[0.5, -0.3]]),
+    )
+    terms = run.dynamics_terms(params, state)
+    for name, expected in (
+        ("coriolis", terms.coriolis_force),
+        ("damping", run.damping_force(params, state)),
+    ):
+        matrix = host(run.query(name + "_matrix")(params, state))[0]
+        np.testing.assert_allclose(
+            matrix @ host(state.v)[0], host(expected)[0], atol=1.0e-10
+        )
+    np.testing.assert_allclose(
+        host(run.elastic_force(params, state)) + host(run.damping_force(params, state)),
+        host(terms.passive_force),
+    )
