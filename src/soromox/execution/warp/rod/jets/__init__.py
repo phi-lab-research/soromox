@@ -11,9 +11,6 @@ from ..points.grid import RodPointGrid
 from .cells import planar as planar_cells
 from .cells import spatial as spatial_cells
 from .cells.spatial import (
-    SpatialRodJetData,
-    model_data,
-    project_entry,
     propagate_column,
     strain_pair,
     transform_cell,
@@ -22,6 +19,8 @@ from .common import DynamicsJVP, J, physical_operand, seed_rows, seeded
 from .motion.spatial import SpatialVectorJet, accumulate, component
 from .points import planar as planar_points
 from .points import spatial as spatial_points
+from .projection.spatial import project_entry
+from .spatial import SpatialRodJetData, model_data
 
 __all__ = [
     "DynamicsJVP",
@@ -71,7 +70,7 @@ def prepare_dynamics_jvp(
         Prepared Jet evaluation with private workspaces.
     """
     state_data = None
-    if isinstance(grid, RodPointGrid) and grid.operands.is_planar:
+    if isinstance(grid, RodPointGrid) and grid.is_planar:
         bind = planar_points.model_data
         state_data = partial(
             planar_points.state_data, derivative_method=derivative_method
@@ -81,7 +80,7 @@ def prepare_dynamics_jvp(
         bind = planar_cells.model_data
         schedule = partial(planar_cells.schedule, grid=grid)
     else:
-        bind = spatial_cells.model_data
+        bind = model_data
         schedule = (
             spatial_points.schedule
             if isinstance(grid, RodPointGrid)

@@ -1,5 +1,6 @@
 """Prepare planar and spatial rod point data for dynamics and derivatives."""
 
+from collections.abc import Callable
 from functools import cached_property
 from typing import Protocol
 
@@ -90,7 +91,13 @@ def point_strain_data(op, device):
 class RodPointGrid:
     """Share a rod's point arrays across batch sizes and derivative plans."""
 
-    def __init__(self, operands: PointGridSource, device):
+    def __init__(
+        self,
+        operands: PointGridSource,
+        device,
+        *,
+        sampling_factory: Callable | None = None,
+    ):
         """Prepare the forward arrays once, retaining the source for derivatives.
 
         Args:
@@ -98,6 +105,7 @@ class RodPointGrid:
             device: Target Warp device or alias.
         """
         self.operands = operands
+        self.sampling_factory = sampling_factory
         self.device = wp.get_device(device)
         self.strain, self.eps = point_strain_data(operands, self.device)
         self.points = array(operands.local_points, self.device)
@@ -105,6 +113,25 @@ class RodPointGrid:
         weighted = np.asarray(operands.weighted_inertias)
         self.masses = array(weighted.reshape(-1, weighted.shape[-1]), self.device)
         self.gravity = array(operands.gravity, self.device)
+
+    @property
+    def is_planar(self):
+        """Whether the rod uses planar kinematics."""
+        return self.operands.is_planar
+
+    @cached_property
+    def sampling(self):
+        """Bind model-specific kinematics data once across sample plans.
+
+        Returns:
+            The sampling geometry prepared by the model adapter.
+
+        Raises:
+            ValueError: If the grid contains only dynamics operands.
+        """
+        if self.sampling_factory is None:
+            raise ValueError("Sampling requires a grid prepared from a rod model")
+        return self.sampling_factory(self)
 
     @cached_property
     def derivative_operands(self) -> PlanarPointOperands | SpatialPointOperands:

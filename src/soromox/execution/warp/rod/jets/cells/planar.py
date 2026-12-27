@@ -10,7 +10,6 @@ from typing import Any
 import warp as wp
 
 from ....common.magnus import magnus_weights
-from ....common.planar_inertia import planar_momentum_components
 from ....derivative_method import (
     DERIVATIVE_METHOD_AUTODIFF,
     DerivativeMethod,
@@ -27,6 +26,7 @@ from ..common import (
     write_projection,
 )
 from ..motion import planar
+from ..projection.planar import apply_sectional_inertia, bias_wrench
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
@@ -175,31 +175,6 @@ def _local(
         )
 
 
-@wp.func
-def _mass(model: Any, item: int, x: J.vec3):
-    """Apply the planar submatrix of a diagonal or full sectional inertia.
-
-    Args:
-        model: Planar descriptor with physical inputs in the authored layout.
-        item: Spatial mass row, or minus one for an unloaded joint.
-        x: Planar motion vector.
-
-    Returns:
-        Planar momentum in angular, x and y order.
-    """
-    result = J.vec3()
-    if item >= 0:
-        for i in range(3):
-            if model.weighted_masses.shape[1] == 6:
-                result[i] = model.weighted_masses[item, i + 2] * x[i]
-            else:
-                entry = J.scalar()
-                for j in range(3):
-                    entry += model.weighted_masses[item, (i + 2) * 6 + j + 2] * x[j]
-                result[i] = entry
-    return result
-
-
 @wp.kernel
 def _propagate(
     models: Any,
@@ -246,10 +221,9 @@ def _propagate(
             operators[e, node], value, acc, rate, col == n
         )
         item = grid.sources[node][1]
-        force = _mass(model, item, value)
+        force = apply_sectional_inertia(model, item, value)
         if col == n:
-            z, x, y = planar_momentum_components(value, force)
-            force = _mass(model, item, acc) + J.make_vec3(z, x, y)
+            force = bias_wrench(value, force, apply_sectional_inertia(model, item, acc))
         if col < n:
             history[e, col, node] = value
         forces[e, col, node] = force

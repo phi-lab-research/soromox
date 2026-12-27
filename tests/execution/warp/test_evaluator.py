@@ -1990,8 +1990,9 @@ def test_recording_adapters(make_rod_model, family, floating):
             np.asarray(model.dynamics_local_points) / np.asarray(model.L)[:, None]
         )
         assert_allclose(
-            first.dynamics.arrays["cell_widths"].numpy(), expected_points.ravel()
+            first.dynamics.arrays["point_fractions"].numpy(), expected_points
         )
+        assert "cell_widths" not in first.dynamics.arrays
         np.testing.assert_array_equal(first.sample_cells.numpy(), 0)
     assert cells.num_velocities == model.num_internal_dofs + (6 if floating else 0)
     mask = first.dynamics.arrays["link_constant_strain"]

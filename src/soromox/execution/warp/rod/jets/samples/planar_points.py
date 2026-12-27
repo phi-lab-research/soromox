@@ -2,10 +2,11 @@
 
 import warp as wp
 
-from ..common import J, model_at, model_rows, seed_states
+from ..bindings import SampleBindings
+from ..common import J, model_at, seed_states
 from ..motion.planar import rotate, rotation_coefficients, segment_step
 from ..points.planar import (
-    PlanarRodJetData,
+    PlanarPointJetData,
     model_data,
     segment_strain,
 )
@@ -15,7 +16,7 @@ wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
 @wp.func
 def _endpoint(
-    model: PlanarRodJetData,
+    model: PlanarPointJetData,
     q: wp.array2d[J.scalar],
     environment: int,
     segment: int,
@@ -46,7 +47,7 @@ def _endpoint(
 
 @wp.kernel
 def _boundaries(
-    models: wp.array[PlanarRodJetData],
+    models: wp.array[PlanarPointJetData],
     q: wp.array2d[J.scalar],
     poses: wp.array2d[J.vec3],
     tangents: wp.array2d[J.mat33],
@@ -98,7 +99,7 @@ def _lever(origin: J.vec3, sample: J.vec3, twist: J.vec3):
 
 @wp.kernel
 def _samples(
-    models: wp.array[PlanarRodJetData],
+    models: wp.array[PlanarPointJetData],
     q: wp.array2d[J.scalar],
     boundaries: wp.array2d[J.vec3],
     tangents: wp.array2d[J.mat33],
@@ -180,8 +181,8 @@ class SampleJVP:
             locations: Segment indices and normalized distances.
             shape: Direction rows and configuration width.
         """
-        self.recorder, self.locations = recorder, locations
-        self.nominal = model_rows(model_data, recorder, None, 1, 1)
+        self.locations = locations
+        self.bindings = SampleBindings(model_data, recorder)
         device, rows = recorder.device, shape[0]
         self.state = wp.empty(shape, dtype=J.scalar, device=device)
         self.poses = wp.empty((rows, recorder.count + 1), dtype=J.vec3, device=device)
@@ -200,12 +201,7 @@ class SampleJVP:
         Returns:
             None. Writes both supplied output bundles.
         """
-        model = self.nominal
-        if parameters is not None:
-            # Planar PCS converts masses and scales into fresh Jet arrays.
-            model = model_rows(
-                model_data, self.recorder, parameters, q.shape[0], dq.shape[0]
-            )
+        model = self.bindings.resolve(parameters, q.shape[0], dq.shape[0])
         seed_states(q, dq, self.state)
         args = [model, self.state, self.poses, self.columns]
         wp.launch(_boundaries, dq.shape[0], args, device=q.device)

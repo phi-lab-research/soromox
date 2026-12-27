@@ -36,13 +36,11 @@ from .recording.dynamics import (
     RecordedDynamicsBatch,
 )
 from .recording.kinematics import DenseKinematicsBatch, RecordedKinematicsBatch
-from .recording.planar_cells import PlanarCellRecording
 from .recording.vjp import DynamicsVJP
 from .rod import forward_dynamics, inverse_dynamics
 from .rod.jets import prepare_dynamics_jvp
 from .rod.jets.inertia import InertiaActionJVP, KineticEnergyJVP
-from .rod.jets.samples import planar_cells, planar_points
-from .rod.jets.samples import spatial_cells as spatial_samples
+from .rod.jets.samples import planar_cells, planar_points, spatial_cells, spatial_points
 
 if TYPE_CHECKING:
     from .gvs.operands import GVSOperandSource
@@ -292,7 +290,7 @@ class WarpEvaluator:
         if self._rods or not self.model.is_planar:
             return None
         if self._is_gvs:
-            return PlanarCellRecording(self.model, self._cell_grid)
+            return self._cell_grid.sampling
         return pcs_recording.PlanarPointRecording(self.model, self._point_grid)
 
     @cached_property
@@ -1212,10 +1210,12 @@ class KinematicsEvaluator:
         self._jac = (n, count, 3 if is_planar else 6, model.num_velocities)
         if not packed:
             if owner._is_gvs:
-                self._launch = gvs_launches.kinematics(owner, count, operation)
+                self._launch = gvs_launches.kinematics(
+                    owner._cell_grid, n, count, operation
+                )
             else:
                 self._launch = pcs_launches.kinematics(
-                    model, n, device, count, operation
+                    owner._point_grid, n, count, operation
                 )
 
     def prepare_jvp(self, *, directions=1):
@@ -1273,7 +1273,8 @@ class KinematicsEvaluator:
                 self.owner._planar_recording, self._planar_locations, shape
             )
         else:
-            sample = spatial_samples.SampleJVP(self._sampler.evaluators[0], shape)
+            module = spatial_cells if self.owner._is_gvs else spatial_points
+            sample = module.SampleJVP(self._sampler.evaluators[0], shape)
         return self._allocate(rows), self._allocate(rows), sample
 
     def _jvp(self, q, dq, parameters, workspace):

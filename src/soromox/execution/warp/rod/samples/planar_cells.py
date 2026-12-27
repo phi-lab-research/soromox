@@ -161,7 +161,7 @@ def _strain_pair(
         length: Current link length.
 
     Returns:
-        The two strains and, for dynamics, their rates.
+        The two planar strains at the shortened interval’s Gauss nodes.
     """
     x = wp.vec3d(grid.reference[node, 0])
     y = wp.vec3d(grid.reference[node, 1])

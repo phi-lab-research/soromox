@@ -5,7 +5,7 @@ import warp as wp
 from ..common.buffers import array, chain_workspace, workspace
 from ..common.floating_kinematics import prepare_floating_kinematics
 from ..rod.inverse_dynamics import prepare_inertial_force_and_jvp
-from ..rod.points.grid import RodPointGrid, point_strain_data
+from ..rod.points.grid import RodPointGrid
 from . import (
     launch_planar_floating_persistent_chain,
     launch_planar_forward_kinematics,
@@ -43,7 +43,16 @@ def point_grid(model, device) -> RodPointGrid:
     Returns:
         The point grid shared by forward, recording and derivative plans.
     """
-    return RodPointGrid(dynamics_operands(model, device), device)
+
+    def sampling(grid):
+        """Use the mounting frame for fixed rods and the root frame for floating rods."""
+        if grid.operands.floating:
+            return PCSFloatingKinematicsOperands.from_model(model).relative
+        return PCSKinematicsOperands.from_model(model)
+
+    return RodPointGrid(
+        dynamics_operands(model, device), device, sampling_factory=sampling
+    )
 
 
 def dynamics(grid: RodPointGrid, batch_size: int):
@@ -174,29 +183,23 @@ def inertial_force_and_jvp(model, batch_size, device, directions=1):
     )
 
 
-def kinematics(model, batch_size, device, count, operation):
-    """Select the reduced or combined PCS sample pipeline.
+def kinematics(grid: RodPointGrid, batch_size, num_samples, operation):
+    """Prepare the reduced or combined PCS sample pipeline.
 
     Args:
-        model: Planar or spatial PCS model.
+        grid: Shared point grid from point_grid().
         batch_size: Number of configurations.
-        device: Target Warp device.
-        count: Number of samples per configuration.
+        num_samples: Samples per configuration.
         operation: Requested pose, Jacobian or combined output.
 
     Returns:
         Callable writing the requested world quantities.
     """
-    floating = model.floating_base
-    op = (
-        PCSFloatingKinematicsOperands.from_model(model).relative
-        if floating
-        else PCSKinematicsOperands.from_model(model)
-    )
+    device, floating, op = grid.device, grid.operands.floating, grid.sampling
     shapes = PCSKinematicsShapes.from_operands(
-        op, batch_size=batch_size, num_samples=count
+        op, batch_size=batch_size, num_samples=num_samples
     )
-    strain, eps = point_strain_data(op, device)
+    strain, eps = grid.strain, grid.eps
     if operation == "pose":
         sample = (
             launch_planar_forward_kinematics

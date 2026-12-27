@@ -291,6 +291,7 @@ class RodCellGrid:
         source: Original planar or spatial operands in chain order.
         device: Warp device that owns the arrays.
         project: Optional conversion from spatial to planar operands.
+        sampling_factory: Bind sampling geometry lazily for model-backed grids.
         operands: Operands used by the native forward and analytical kernels.
     """
 
@@ -299,6 +300,7 @@ class RodCellGrid:
     project: Callable[[SpatialCellOperands], PlanarCellOperands] | None = field(
         default=None, kw_only=True
     )
+    sampling_factory: Callable | None = field(default=None, kw_only=True, repr=False)
     operands: PlanarCellOperands | SpatialCellOperands = field(init=False)
 
     def __post_init__(self):
@@ -339,6 +341,20 @@ class RodCellGrid:
         ):
             setattr(data, name, getattr(full, name)[:end])
         return data
+
+    @cached_property
+    def sampling(self):
+        """Bind model-specific kinematics data once across sample plans.
+
+        Returns:
+            The sampling geometry prepared by the model adapter.
+
+        Raises:
+            ValueError: If the grid contains only dynamics operands.
+        """
+        if self.sampling_factory is None:
+            raise ValueError("Sampling requires a grid prepared from a rod model")
+        return self.sampling_factory(self)
 
     @cached_property
     def sampling_data(self):

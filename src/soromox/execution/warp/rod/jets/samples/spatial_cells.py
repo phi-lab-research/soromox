@@ -5,46 +5,15 @@ import warp as wp
 from ....common.magnus import magnus_weights
 from ...basis import _unscaled_column
 from ..cells import spatial as cells
-from ..common import J, model_at, seed_states
+from ..common import J
 from ..motion import spatial
-from .bindings import SampleBindings
-from .spatial_points import point_increment
-
-
-@wp.struct
-class _SpatialSamplingData:
-    """Fixed material locations and sampling constants for a spatial rod.
-
-    Attributes:
-        direct_points: Evaluate a single step per PCS segment.
-        sample_segments: Segment index of each sample.
-        sample_cells: Cell containing each sample.
-        sample_fractions: Normalized distance within the segment.
-        base_transform: Transform of the mounted base.
-        integration_points: Normalized integration nodes per segment.
-        magnus_points: Two Magnus quadrature fractions.
-        basis_type_index: Basis family for each segment.
-        basis_active_params: Active component flags for each segment.
-        basis_order_params: Polynomial orders for each active component.
-        scale_rotations_array: Whether to scale angular basis functions by length.
-    """
-
-    direct_points: bool
-    sample_segments: wp.array[wp.int32]
-    sample_cells: wp.array[wp.int32]
-    sample_fractions: wp.array[wp.float64]
-    base_transform: wp.array2d[wp.float64]
-    integration_points: wp.array2d[wp.float64]
-    magnus_points: wp.array[wp.float64]
-    basis_type_index: wp.array[wp.int32]
-    basis_active_params: wp.array2d[wp.float64]
-    basis_order_params: wp.array2d[wp.float64]
-    scale_rotations_array: wp.array[wp.int32]
+from ..spatial import SpatialRodJetData
+from .spatial import SpatialSampleJVP, _SpatialSamplingData, sample_kernel
 
 
 @wp.func
 def _directional_strain_at(
-    model: cells.SpatialRodJetData,
+    model: SpatialRodJetData,
     samples: _SpatialSamplingData,
     q: wp.array2d[J.scalar],
     environment: int,
@@ -106,7 +75,7 @@ def _directional_strain_at(
 
 @wp.func
 def _directional_sample_cell(
-    model: cells.SpatialRodJetData,
+    model: SpatialRodJetData,
     samples: _SpatialSamplingData,
     q: wp.array2d[J.scalar],
     environment: int,
@@ -168,215 +137,74 @@ def _directional_sample_cell(
 
 
 @wp.func
-def sample_column_jvp(
-    model: cells.SpatialRodJetData,
-    samples: _SpatialSamplingData,
-    q: wp.array2d[J.scalar],
-    poses: wp.array4d[wp.float64],
-    jacobians: wp.array4d[wp.float64],
-    dposes: wp.array4d[wp.float64],
-    djacobians: wp.array4d[wp.float64],
-    environment: int,
-    sample: int,
-    coordinate: int,
-):
-    """Transport one directional body column to a fixed material sample.
+def _last_node(model: SpatialRodJetData, samples: _SpatialSamplingData, sample: int):
+    """Locate the last cell of the sample traversal.
 
     Args:
-        model: Spatial rod geometry, strain data and coordinate maps.
-        samples: Material locations and basis metadata.
-        q: Configuration Jets, one row per state and direction.
-        poses: Output poses in world coordinates.
-        jacobians: Output inertial Jacobians.
-        dposes: Directional poses.
-        djacobians: Directional inertial Jacobians.
-        environment: Row of the state and direction batch.
-        sample: Material sample index.
-        coordinate: Velocity column including the optional floating base.
+        model: Spatial rod descriptor.
+        samples: Fixed sample data.
+        sample: Index of the material point.
 
     Returns:
-        None. Writes one Jacobian column and its variation. Column zero also writes
-        the pose and its variation.
+        Inclusive index of the final step.
     """
-    root = wp.mat33d()
-    for r in range(3):
-        for j in range(3):
-            root[r, j] = samples.base_transform[r, j]
-    rot = J.constant_quat(wp.quat_from_matrix(root))
-    pos = J.constant_vec3(
-        wp.vec3d(
-            samples.base_transform[0, 3],
-            samples.base_transform[1, 3],
-            samples.base_transform[2, 3],
-        )
-    )
-    origin = J.constant_vec3(wp.vec3d())
-    if model.floating:
-        base = wp.normalize(
-            J.make_quat(
-                q[environment, 0],
-                q[environment, 1],
-                q[environment, 2],
-                q[environment, 3],
-            )
-        )
-        origin = J.make_vec3(q[environment, 4], q[environment, 5], q[environment, 6])
-        pos = origin + wp.quat_rotate(base, pos)
-        rot = base * rot
-    y = spatial.SpatialVectorJet()
-    last = (
+    return (
         samples.sample_segments[sample] * (model.cells + 1)
         + samples.sample_cells[sample]
         + 1
     )
-    if samples.direct_points:
-        last = samples.sample_segments[sample]
-    for node in range(last + 1):
-        segment = node // (model.cells + 1)
-        cell = node % (model.cells + 1) - 1
-        x, b = spatial.SpatialVectorJet(), spatial.SpatialVectorJet()
-        if samples.direct_points:
-            fraction = (
-                samples.sample_fractions[sample] if node == last else wp.float64(1.0)
-            )
-            x, b = point_increment(model, q, environment, node, fraction, coordinate)
-        elif node == last:
-            x, b = _directional_sample_cell(
-                model, samples, q, environment, sample, coordinate
-            )
-        else:
-            x, _rate, _bias, left, right = cells.strain_increment(
-                model, segment, cell, q, q, environment
-            )
-            mapping = model.link_local_to_global
-            if cell < 0:
-                mapping = model.joint_local_to_global
-            for local in range(mapping.shape[1]):
-                index = mapping[segment, local]
-                if index >= 0 and index + 6 * int(model.floating) == coordinate:
-                    b = cells.local_source(
-                        model, segment, cell, local, q, environment, left, right
-                    )
-        rot = rot * J.exp_map(x.w)
-        inverse, tangent, _weight_rate = spatial.transport_weights(
-            x, spatial.SpatialVectorJet()
-        )
-        # J_r applied to pure translation gives the shift in child axes.
-        translation = spatial.SpatialVectorJet(spatial.SpatialVectorJet().w, x.u)
-        shift = spatial.transport_column(x, translation, tangent)
-        pos = pos + wp.quat_rotate(rot, shift.u)
-        y = spatial.add(
-            spatial.transport_column(x, y, inverse),
-            spatial.transport_column(x, b, tangent),
-        )
-    result = spatial.SpatialVectorJet(
-        wp.quat_rotate(rot, y.w), wp.quat_rotate(rot, y.u)
-    )
-    if model.floating and coordinate < 6:
-        axis = spatial.accumulate(
-            spatial.SpatialVectorJet(), coordinate, J.constant(wp.float64(1.0))
-        )
-        result = spatial.SpatialVectorJet(
-            axis.w, axis.u + wp.cross(axis.w, pos - origin)
-        )
-    for r in range(6):
-        entry = spatial.component(result, r)
-        jacobians[environment, sample, r, coordinate] = entry.value
-        djacobians[environment, sample, r, coordinate] = entry.grad[0]
-    if coordinate == 0:
-        for j in range(4):
-            column = pos
-            if j < 3:
-                unit = wp.vec3d()
-                unit[j] = wp.float64(1.0)
-                column = wp.quat_rotate(rot, unit)
-            for r in range(3):
-                value = column[r]
-                poses[environment, sample, r, j] = value.value
-                dposes[environment, sample, r, j] = value.grad[0]
-            poses[environment, sample, 3, j] = wp.float64(int(j == 3))
-            dposes[environment, sample, 3, j] = wp.float64(0.0)
 
 
-@wp.kernel(enable_backward=False, module="unique", module_options={"max_unroll": 1})
-def _sample_jvp(
-    models: wp.array[cells.SpatialRodJetData],
+@wp.func
+def _increment(
+    model: SpatialRodJetData,
     samples: _SpatialSamplingData,
     q: wp.array2d[J.scalar],
-    poses: wp.array4d[wp.float64],
-    jacobians: wp.array4d[wp.float64],
-    dposes: wp.array4d[wp.float64],
-    djacobians: wp.array4d[wp.float64],
+    environment: int,
+    sample: int,
+    coordinate: int,
+    node: int,
+    last: int,
 ):
-    """Transport a body column to a sample, rotating the result into world axes.
+    """Evaluate a full step or the final partial step.
 
     Args:
-        models: Geometry and strain data.
-        samples: Material locations and basis metadata.
-        q: Configuration Jets by environment.
-        poses: Destination world transforms.
-        jacobians: Destination geometric Jacobians.
-        dposes: Directional world transforms.
-        djacobians: Directional geometric Jacobians.
+        model: Spatial rod descriptor.
+        samples: Fixed sample data.
+        q: Configuration Jets.
+        environment: Direction row.
+        sample: Index of the material point.
+        coordinate: Velocity column.
+        node: Current joint or cell.
+        last: Final step of this sample.
 
     Returns:
-        None. Writes each world transform and Jacobian and its variation.
+        Integrated twist and its local Jacobian column.
     """
-    environment, sample, coordinate = wp.tid()
-    model = model_at(models, environment)
-    sample_column_jvp(
-        model,
-        samples,
-        q,
-        poses,
-        jacobians,
-        dposes,
-        djacobians,
-        environment,
-        sample,
-        coordinate,
-    )
-
-
-class SampleJVP:
-    """Prepared SE(3) sampling with direct PCS points or ordered GVS cells."""
-
-    def __init__(self, sampler, shape):
-        """Retain sample locations and physical Jet views for graph replay.
-
-        Args:
-            sampler: Spatial sampler with fixed material points.
-            shape: Direction rows and configuration width.
-        """
-        self.samples = _SpatialSamplingData()
-        for name in _SpatialSamplingData.vars:
-            value = (
-                sampler.constants[name]
-                if name in sampler.constants
-                else getattr(sampler, name)
-            )
-            setattr(self.samples, name, value)
-        self.bindings = SampleBindings(cells.model_data, sampler.dynamics)
-        self.state = wp.empty(shape, dtype=J.scalar, device=sampler.device)
-        self.dim = (shape[0], sampler.num_samples, sampler.dynamics.velocities)
-
-    def __call__(self, q, dq, outputs, tangents, parameters):
-        """Launch one thread per sample column.
-
-        Args:
-            q: Configuration rows.
-            dq: Configuration directions grouped by state.
-            outputs: Spatial poses and inertial Jacobians.
-            tangents: Pose and Jacobian variations.
-            parameters: Optional physical Jets.
-
-        Returns:
-            None. Writes both supplied output bundles.
-        """
-        model = self.bindings.resolve(parameters, q, dq)
-        wp.launch(
-            _sample_jvp,
-            self.dim,
-            [model, self.samples, seed_states(q, dq, self.state), *outputs, *tangents],
-            device=q.device,
+    segment = node // (model.cells + 1)
+    cell = node % (model.cells + 1) - 1
+    x, b = spatial.SpatialVectorJet(), spatial.SpatialVectorJet()
+    if node == last:
+        x, b = _directional_sample_cell(
+            model, samples, q, environment, sample, coordinate
         )
+    else:
+        x, _rate, _bias, left, right = cells.strain_increment(
+            model, segment, cell, q, q, environment
+        )
+        mapping = model.link_local_to_global
+        if cell < 0:
+            mapping = model.joint_local_to_global
+        for local in range(mapping.shape[1]):
+            index = mapping[segment, local]
+            if index >= 0 and index + 6 * int(model.floating) == coordinate:
+                b = cells.local_source(
+                    model, segment, cell, local, q, environment, left, right
+                )
+    return x, b
+
+
+class SampleJVP(SpatialSampleJVP):
+    """Sample ordered GVS cells with the shared SE(3) transport kernel."""
+
+    kernel = sample_kernel(_last_node, _increment)

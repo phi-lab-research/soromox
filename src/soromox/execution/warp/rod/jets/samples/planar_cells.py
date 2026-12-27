@@ -6,10 +6,10 @@ import warp as wp
 from ....common.magnus import magnus_weights
 from ...cells.grid import PlanarCellData
 from ...samples.planar_cells import PlanarCellSamplesData, partial_basis
+from ..bindings import SampleBindings
 from ..cells.planar import PlanarCellJetData, basis_pair, model_data
 from ..common import J, model_at, seed_states
 from ..motion.planar import bracket, integrated_step, rotate, rotation_coefficients
-from .bindings import SampleBindings
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
@@ -291,7 +291,7 @@ class SampleJVP:
         Returns:
             None. Writes both supplied output bundles.
         """
-        model = self.bindings.resolve(parameters, q, dq)
+        model = self.bindings.resolve(parameters, q.shape[0], dq.shape[0])
         rows = dq.shape[0]
         state = seed_states(q, dq, self.state)
         wp.launch(

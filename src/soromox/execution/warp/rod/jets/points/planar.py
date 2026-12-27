@@ -9,7 +9,6 @@ from typing import Any
 
 import warp as wp
 
-from ....common.planar_inertia import planar_momentum_components
 from ....derivative_method import (
     DERIVATIVE_METHOD_AUTODIFF,
     DerivativeMethod,
@@ -33,12 +32,13 @@ from ..motion.planar import (
     rotate,
     rotation_coefficients,
 )
+from ..projection.planar import point_force, project_segment, segment_forces
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
 
 @wp.struct
-class PlanarRodJetData:
+class PlanarPointJetData:
     """Planar constants shared by dynamics and material point derivatives.
 
     Attributes:
@@ -128,8 +128,8 @@ def model_data(
     Returns:
         Planar rod data referencing the existing device arrays.
     """
-    rod = PlanarRodJetData()
-    for name in PlanarRodJetData.vars:
+    rod = PlanarPointJetData()
+    for name in PlanarPointJetData.vars:
         if name not in ("scales", "points", "masses", "derivative_method"):
             setattr(rod, name, getattr(recorder, name))
     rod.scales, rod.points, rod.masses = recorder.prepare_physical_operands(
@@ -234,35 +234,6 @@ def _segment_motion(
     )
 
 
-@wp.func
-def _point_force(
-    operator: PlanarMotionJet,
-    mass: Any,
-    velocity: J.vec3,
-    acceleration: J.vec3,
-    motion: bool,
-):
-    """Project the wrench of one mass point.
-
-    Args:
-        operator: Local motion map.
-        mass: Weighted sectional inertia.
-        velocity: Body column at the point.
-        acceleration: Convective acceleration at the point.
-        motion: Whether to compute the bias force.
-
-    Returns:
-        Reactions at the segment entrance and in strain coordinates.
-    """
-    force = mass * velocity
-    if motion:
-        moment, x, y = planar_momentum_components(velocity, force)
-        force = mass * acceleration + J.make_vec3(moment, x, y)
-    return wp.transpose(operator.transform) * force, wp.transpose(
-        operator.tangent
-    ) * force
-
-
 @wp.struct
 class _SegmentEntranceMotion:
     """Inputs shared by all quadrature points of a segment.
@@ -363,7 +334,7 @@ def _outward_sweep(
                     operator, entrance, entrance_acceleration, rate, is_motion
                 )
                 if point < model.masses.shape[1]:
-                    f, g = _point_force(
+                    f, g = point_force(
                         operator,
                         model.masses[segment, point],
                         velocity,
@@ -464,62 +435,9 @@ def _quadrature_forces(
     velocity, acceleration = propagate_motion(
         op, start.value, start.acceleration, start.rate, motion
     )
-    f, g = _point_force(op, model.masses[segment, p], velocity, acceleration, motion)
+    f, g = point_force(op, model.masses[segment, p], velocity, acceleration, motion)
     parent[environment, index, slot] = f
     local[environment, index, slot] = g
-
-
-@wp.func
-def segment_forces(
-    parent: wp.array3d[J.vec3],
-    local: wp.array3d[J.vec3],
-    samples: int,
-    environment: int,
-    segment: int,
-    slot: int,
-):
-    """Sum a single column of the quadrature forces for one segment.
-
-    Args:
-        parent: Forces in entrance coordinates.
-        local: Forces in strain coordinates.
-        samples: Number of quadrature points per segment.
-        environment: Batch row.
-        segment: Segment index.
-        slot: Velocity or force column.
-
-    Returns:
-        Entrance and strain forces in the same order as the input arrays.
-    """
-    parent_force, local_force = J.vec3(), J.vec3()
-    for p in range(samples):
-        index = segment * samples + p
-        parent_force += parent[environment, index, slot]
-        local_force += local[environment, index, slot]
-    return parent_force, local_force
-
-
-@wp.func
-def project_segment(
-    tip: PlanarMotionJet,
-    child: J.vec3,
-    parent_force: J.vec3,
-    local_force: J.vec3,
-):
-    """Project a downstream wrench and add the segment's own forces.
-
-    Args:
-        tip: Segment tip motion map.
-        child: Wrench transmitted by downstream segments.
-        parent_force: Integrated force in entrance coordinates.
-        local_force: Integrated force in strain coordinates.
-
-    Returns:
-        Generalized wrench and reaction at the segment entrance.
-    """
-    wrench = local_force + wp.transpose(tip.tangent) * child
-    reaction = parent_force + wp.transpose(tip.transform) * child
-    return wrench, reaction
 
 
 @wp.kernel

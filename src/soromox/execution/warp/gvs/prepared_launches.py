@@ -13,7 +13,7 @@ from soromox.execution.warp.common.floating_kinematics import (
 )
 from soromox.execution.warp.gvs.strain_parameterization import native_strain_data
 
-from ..config import gvs_block_dim
+from ..recording.planar_cells import PlanarCellRecording
 from ..rod.cells.grid import RodCellGrid, SpatialCellGeometry
 from ..rod.inverse_dynamics import prepare_inertial_force_and_jvp
 from . import (
@@ -221,7 +221,18 @@ def cell_grid(model, device) -> RodCellGrid:
     device = wp.get_device(device)
     source = recorded_dynamics_operands(model, device)
     project = planar_operands if isinstance(model, PlanarGVS) else None
-    return RodCellGrid(source, device, project=project)
+
+    def sampling(grid):
+        """Bind just the geometry used by this rod's native sampler."""
+        if grid.is_planar:
+            return PlanarCellRecording(model, grid)
+        if grid.operands.floating:
+            return GVSFloatingKinematicsOperands.from_model(
+                model, block_dim=source.block_dim
+            ).relative
+        return GVSKinematicsOperands.from_model(model, block_dim=source.block_dim)
+
+    return RodCellGrid(source, device, project=project, sampling_factory=sampling)
 
 
 def dynamics(grid: RodCellGrid, batch_size: int):
@@ -295,51 +306,27 @@ def inertial_force_and_jvp(model, batch_size, device, directions=1):
     )
 
 
-def kinematics(owner, count, operation):
+def kinematics(grid: RodCellGrid, batch_size, num_samples, operation):
     """Prepare sampling in the native geometry of the cell grid.
 
     Args:
-        owner: Evaluator providing the model, cell grid and batch size.
-        count: Material points per rod.
-        operation: Requested outputs: pose, Jacobian or both.
-
-    Returns:
-        A launch accepting configurations, sample distances and output arrays in the
-        model’s coordinates.
-    """
-    grid = owner._cell_grid
-    if grid.is_planar:
-        return prepare_planar_kinematics(owner, operation)
-    return _spatial_kinematics(
-        owner.model, grid.spatial_data, owner.batch_size, count, operation
-    )
-
-
-def _spatial_kinematics(model, cells, batch_size, count, operation):
-    """Prepare the selected world sample outputs.
-
-    Args:
-        model: GVS model.
+        grid: Shared cell grid from cell_grid().
         batch_size: Number of configurations.
-        cells: Spatial geometry shared with the dynamics recorder.
-        count: Samples per rod.
+        num_samples: Samples per configuration.
         operation: Requested pose, Jacobian or combined output.
 
     Returns:
-        Callable sampling directly from configurations.
+        Callable writing the requested world quantities.
     """
-    device = cells.device
-    floating = model.floating_base
-    block = gvs_block_dim(model.num_velocities, gpu=device.is_cuda)
-    op = (
-        GVSFloatingKinematicsOperands if floating else GVSKinematicsOperands
-    ).from_model(model, block_dim=block)
-    if floating:
-        op = op.relative
+    if grid.is_planar:
+        return prepare_planar_kinematics(grid.sampling, batch_size, operation)
+    cells, op = grid.spatial_data, grid.sampling
+    device, floating = grid.device, grid.operands.floating
+    block = grid.operands.block_dim
     local = _LocalTerms(cells, batch_size, op.num_dofs)
     zero = wp.zeros((batch_size, op.num_dofs), dtype=wp.float64, device=device)
     shapes = GVSKinematicsShapes.from_operands(
-        op, batch_size=batch_size, num_samples=count
+        op, batch_size=batch_size, num_samples=num_samples
     )
     args = (
         local.cells.link_basis_rows,

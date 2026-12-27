@@ -237,9 +237,11 @@ terms, dterms = dynamics.jvp(q, v, parameters=parameters)
 ```
 
 Use `design.prepare_evaluation()` for ordinary values. For CUDA graph
-capture, warm up the operations with the arrays used for replay and
-prepare physical operands outside capture. Evaluate full material
-Jacobians outside capture.
+capture, prepare the physical operands and warm up the operation with
+those buffers before capture. Keep the prepared call and its bindings alive.
+Refresh the same buffers before replay. Use a separate call for a different
+set of buffers. A `None` entry in a design batch uses that rod’s defaults.
+Evaluate full material Jacobians outside capture.
 
 ## API reference
 

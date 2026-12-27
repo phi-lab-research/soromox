@@ -737,17 +737,19 @@ class RecordedDynamics:
             "segment_lengths": None,
             "cell_widths": (self.segments * self.cells,),
         }
+        if self.direct_points:
+            # Keep PCS abscissae distinct from incremental GVS widths.
+            del names["cell_widths"]
+            self.arrays["point_fractions"] = wp.array(
+                point_fractions, dtype=wp.float64, device=self.device
+            )
         for name, shape in names.items():
             if cells is not None:
                 shared = getattr(cells, name, None)
                 if shared is not None:
                     self.arrays[name] = shared
                     continue
-            value = np.asarray(
-                point_fractions
-                if self.direct_points and name == "cell_widths"
-                else getattr(operands, name)
-            )
+            value = np.asarray(getattr(operands, name))
             if shape is not None:
                 value = value.reshape(shape)
             dtype = wp.int32 if value.dtype.kind in "iu" else wp.float64
@@ -918,10 +920,14 @@ class RecordedDynamics:
             ("reference_z1", "link_reference_z1"),
             ("reference_z2", "link_reference_z2"),
             ("segment_lengths", "segment_lengths"),
-            ("cell_widths", "cell_widths"),
             ("link_constant_strain", "link_constant_strain"),
         ]:
             setattr(cell, field, a[name])
+        # The recorded local exponential takes a step from its parent.
+        # A PCS point always has the segment entrance as its parent.
+        cell.cell_widths = (
+            a["point_fractions"].flatten() if self.direct_points else a["cell_widths"]
+        )
         cell.num_cells = self.cell_count
         cell.adjoint, cell.tangent_local = buffers["ca"], buffers["ct"]
         cell.link_velocity, cell.step_velocity, cell.tangent_velocity_dot = (

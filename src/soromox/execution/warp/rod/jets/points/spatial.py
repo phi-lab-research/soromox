@@ -4,9 +4,18 @@ from typing import Any
 
 import warp as wp
 
-from ..cells.spatial import project_history, transform_cell
 from ..common import J, model_at
-from ..motion.spatial import SpatialVectorJet, add, apply_transform, initial_column
+from ..motion.spatial import (
+    SpatialVectorJet,
+    accumulate,
+    add,
+    apply_transform,
+    initial_column,
+    scale,
+    store_motion_map,
+    transport_column,
+)
+from ..projection.spatial import project_history
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
@@ -27,12 +36,44 @@ def _point_maps(
         transforms: Relative maps in the shared spatial layout.
 
     Returns:
-        None. Leaves the unused joint slot empty.
+        None. Writes one motion map per point including each required tip.
     """
     e, point = wp.tid()
     model = model_at(models, e)
-    item = point + point // model.cells + 1
-    transform_cell(model, q, v, transforms, e, item)
+    segment = point // model.point_fractions.shape[1]
+    local_point = point % model.point_fractions.shape[1]
+    length = (
+        model.segment_lengths[segment] * model.point_fractions[segment, local_point]
+    )
+    base = 6 if model.floating else 0
+    offset = 7 if model.floating else 0
+    x, xd = SpatialVectorJet(), SpatialVectorJet()
+    for axis in range(6):
+        x = accumulate(x, axis, J.constant(model.link_reference_z1[point, axis]))
+    for local in range(model.link_local_to_global.shape[1]):
+        i = model.link_local_to_global[segment, local]
+        if i >= 0:
+            axis = model.link_basis_rows[segment, local]
+            value = model.link_basis_z1_values[point, local]
+            x = accumulate(x, axis, q[e, i + offset] * value)
+            xd = accumulate(xd, axis, v[e, i + base] * value)
+    x = scale(x, length)
+    tangent = store_motion_map(
+        x,
+        scale(xd, length),
+        SpatialVectorJet(),
+        model.derivative_method,
+        transforms,
+        e,
+        point,
+        -1,
+    )
+    for local in range(model.link_local_to_global.shape[1]):
+        if model.link_local_to_global[segment, local] >= 0:
+            axis = model.link_basis_rows[segment, local]
+            value = model.link_basis_z1_values[point, local]
+            source = accumulate(SpatialVectorJet(), axis, value * length)
+            transforms[e, point, 8 + local] = transport_column(x, source, tangent)
 
 
 @wp.kernel
@@ -70,6 +111,7 @@ def _propagate(
     base = 6 if model.floating else 0
     # An internal PCS coordinate first contributes at its own segment.
     # Earlier columns vanish, and on that segment the local column is exact.
+    stride = model.point_fractions.shape[1]
     upstream = col < base or col >= n
     for segment in range(model.segment_lengths.shape[0]):
         local = wp.int32(-1)
@@ -78,12 +120,10 @@ def _propagate(
                 if model.link_local_to_global[segment, k] == col - base:
                     local = k
         count = (
-            model.points
-            if segment + 1 == model.segment_lengths.shape[0]
-            else model.cells
+            model.points if segment + 1 == model.segment_lengths.shape[0] else stride
         )
         for point in range(count):
-            item = segment * (model.cells + 1) + point + 1
+            item = segment * stride + point
             value = SpatialVectorJet()
             bias = SpatialVectorJet()
             if upstream:
@@ -112,7 +152,7 @@ def _propagate(
                 history[e, row, col] = value
                 if col == n:
                     history[e, row, n + 2] = bias
-            if point == model.cells - 1:
+            if point == stride - 1:
                 y, a = value, bias
         upstream = upstream or local >= 0
 
@@ -140,12 +180,12 @@ def schedule(record, model, q, v, outputs, states, *, action, primal=None):
         dtype=SpatialVectorJet,
         device=v.device,
     )
+    count = (segments - 1) * model.point_fractions.shape[1] + model.points
     transforms = wp.empty(
-        (batch, segments * (model.cells + 1), 8 + model.link_local_to_global.shape[1]),
+        (batch, count, 8 + model.link_local_to_global.shape[1]),
         dtype=SpatialVectorJet,
         device=v.device,
     )
-    count = (segments - 1) * model.cells + model.points
     record(_point_maps, (batch, count), q, v, transforms)
     only = outputs.bias is None
     record(_propagate, batch * (n if only else n + 2), q, v, transforms, history, only)

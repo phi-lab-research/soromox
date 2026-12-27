@@ -10,6 +10,7 @@ from ....common.lie_algebra.jacobian_coefficients import (
     spatial_left_jacobian_second_derivatives,
 )
 from ....common.motion_subspace.se3 import motion_and_directions
+from ....derivative_method import DERIVATIVE_METHOD_ANALYTICAL
 from ..common import (
     J,
     RotationJacobianCoefficients,
@@ -432,3 +433,66 @@ def apply_transform(
         x.w * w[0] + y.w * w[1] + z.w * w[2],
         x.u * w[0] + y.u * w[1] + z.u * w[2] + x.w * u[0] + y.w * u[1] + z.w * u[2],
     )
+
+
+@wp.func
+def store_motion_map(
+    x: SpatialVectorJet,
+    xd: SpatialVectorJet,
+    xdd: SpatialVectorJet,
+    derivative_method: int,
+    transforms: wp.array3d[SpatialVectorJet],
+    environment: int,
+    item: int,
+    slot: int,
+):
+    """Store the shared SE(3) motion map for a joint, cell or direct point.
+
+    Args:
+        x: Integrated twist.
+        xd: Integrated twist rate.
+        xdd: Bias in the second time derivative of the twist.
+        derivative_method: Local motion differentiation rule.
+        transforms: Output maps in body coordinates.
+        environment: State and direction row.
+        item: Index of the local motion map.
+        slot: Minus one for all columns, or the packed column to compute.
+
+    Returns:
+        Tangent weights used to transport the local basis columns.
+    """
+    inverse, tangent, rate = transport_weights(x, xd)
+    if slot < 4:
+        bias = SpatialVectorJet()
+        if derivative_method == DERIVATIVE_METHOD_ANALYTICAL:
+            motion, bias = local_motion_jets(
+                x, xd, xdd, tangent, rate, slot < 0 or slot == 3
+            )
+        else:
+            # The local velocity is J_r(x) xd. Differentiate its two brackets
+            # and the coefficients separately to obtain the convective bias.
+            first = bracket(x, xd)
+            second = bracket(x, first)
+            motion = add(xd, weighted_adjoint_powers(first, second, tangent))
+            if slot < 0 or slot == 3:
+                dfirst = bracket(x, xdd)
+                dsecond = add(bracket(xd, first), bracket(x, dfirst))
+                bias = add(
+                    xdd,
+                    add(
+                        weighted_adjoint_powers(dfirst, dsecond, tangent),
+                        weighted_adjoint_powers(first, second, rate),
+                    ),
+                )
+        if slot < 0 or slot == 3:
+            transforms[environment, item, 3] = motion
+            transforms[environment, item, 7] = bias
+        for axis in range(3):
+            if slot < 0 or slot == axis:
+                initial = accumulate(
+                    SpatialVectorJet(), axis, J.constant(wp.float64(1.0))
+                )
+                column = transport_column(x, initial, inverse)
+                transforms[environment, item, axis] = column
+                transforms[environment, item, axis + 4] = bracket(column, motion)
+    return tangent
