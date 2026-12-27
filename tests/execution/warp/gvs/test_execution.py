@@ -706,7 +706,7 @@ def test_cell_preparation_replays_current_state(
         project_parameterized_cell_columns_kernel,
         serial_parameterized_cell_terms_kernel,
     )
-    from soromox.execution.warp.rod.cells.spatial import RodCellTermsData
+    from soromox.execution.warp.rod.cells.spatial import SpatialCellTermsData
 
     operands = GVSOperands.from_model(
         make_gvs_model("jax", strain=strain), block_dim=32
@@ -742,7 +742,7 @@ def test_cell_preparation_replays_current_state(
         """
         return wp.array(np.asarray(value), dtype=dtype, device=device_alias)
 
-    data = RodCellTermsData()
+    data = SpatialCellTermsData()
     data.q_link, data.v_link = array(q), array(v)
     data.strain.kinds = array(kinds, wp.int32)
     data.strain.coordinates = array(coordinates, wp.int32)

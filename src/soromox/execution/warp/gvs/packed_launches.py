@@ -9,7 +9,7 @@ from soromox.execution.warp.common.buffers import (
     named_workspace,
 )
 from soromox.execution.warp.common.packed_launches import PackedLaunches, descriptor
-from soromox.execution.warp.rod.cells.spatial import RodCellTermsData
+from soromox.execution.warp.rod.cells.spatial import SpatialCellTermsData
 from soromox.execution.warp.rod.samples import RodSamplesData
 from soromox.execution.warp.rod.strain import sample_strain_data
 
@@ -31,7 +31,7 @@ from .prepared_launches import _LocalTerms
 class _ParameterizedCells:
     """Cell inputs and strain derivatives shared by a rod's tangent columns."""
 
-    data: RodCellTermsData
+    data: SpatialCellTermsData
     projection: wp.array[cell.CellProjection]
     derivatives: wp.array3d[wp.float64]
 
@@ -259,7 +259,7 @@ class PackedGVSLaunches(PackedLaunches):
         cells, links = [], []
         parameterized, cell_work, column_work = [], [], []
         for op, local in zip(self.ops, self.local, strict=True):
-            data = RodCellTermsData()
+            data = SpatialCellTermsData()
             data.q_link, data.v_link = local.q_link, local.v_link
             for name, value in local.cell_outputs.items():
                 setattr(data, name, value)
@@ -297,7 +297,7 @@ class PackedGVSLaunches(PackedLaunches):
                 self._stage(_evaluate_cells, table, cell_work)
         if not cells:
             return
-        cell_table = self._table(cells, RodCellTermsData)
+        cell_table = self._table(cells, SpatialCellTermsData)
         if self.device.is_cuda:
             self._stage(
                 cell.packed_cooperative_cell_terms_kernel,

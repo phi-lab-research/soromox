@@ -674,11 +674,11 @@ def test_rod_strain_bindings() -> None:
     """
     pytest.importorskip("warp")
     from soromox.execution.warp.gvs import native_strain_data
-    from soromox.execution.warp.rod.cells.spatial import RodCellTermsData
+    from soromox.execution.warp.rod.cells.spatial import SpatialCellTermsData
     from soromox.execution.warp.rod.samples import RodSamplesData
     from soromox.execution.warp.rod.strain import RodStrainData
 
-    for descriptor in (RodCellTermsData, RodSamplesData):
+    for descriptor in (SpatialCellTermsData, RodSamplesData):
         assert descriptor.vars["strain"].type is RodStrainData
         data = descriptor()
         data.strain = native_strain_data(None, device="cpu")

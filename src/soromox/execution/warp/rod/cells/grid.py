@@ -1,4 +1,4 @@
-"""Pack planar and spatial device data shared by GVS assembly and derivatives."""
+"""Prepare planar and spatial rod cell data for dynamics, kinematics and derivatives."""
 
 from __future__ import annotations
 
