@@ -61,7 +61,7 @@ Strain uses the same frame argument at a rod base, tip or grid of material
 fractions. It includes the reference strain. The first three components are
 angular strain in rad/m and the last three are dimensionless translational
 strain in material axes. Use a frame per model for mixed Warp worlds.
- 
+
 ### Frame motion
 
 Use `run.jacobian(params, state, target, expressed_in="local")` for angular
@@ -91,8 +91,8 @@ num_coordinates = model.num_generalized_coordinates
 num_dofs = model.num_generalized_velocities
 ```
 
-A free root contributes
-seven coordinates (an xyzw quaternion and a translation) and six velocities
+A free root contributes seven coordinates (an xyzw quaternion and a
+translation) and six velocities
 (angular then linear). A planar root contributes heading, x and y.
 In the example above, apply a 0.1 radian increment to the hinge in
 both worlds. The third velocity column belongs to the hinge.
@@ -100,7 +100,7 @@ both worlds. The third velocity column belongs to the hinge.
 ```python
 import numpy as np
 
-increment = np.zeros((1, 9), dtype=np.float32)
+increment = np.zeros((1, num_dofs), dtype=np.float32)
 increment[0, 2] = 0.1
 delta = run.import_arrays(increment)
 q_dot = run.configuration_derivative(state.q, state.v)
@@ -114,7 +114,6 @@ can have one shared row or one row per world. For a free root, the
 difference uses the shortest rotation. A zero quaternion or an ambiguous
 rotation at π raises `ValueError` in eager execution. Under JAX tracing
 or CUDA graph capture the affected rotation contains NaNs.
-
 
 ## Dynamics
 
@@ -140,7 +139,7 @@ Use the same two worlds and nine coordinates as in [Serial kinematics](#serial-k
 params = run.parameters()
 state = run.state(params)
 terms = run.dynamics_terms(params, state)
-assert terms.inertia_matrix.shape == (2, 9, 9)
+assert terms.inertia_matrix.shape == (2, num_dofs, num_dofs)
 desired = run.import_arrays(np.zeros((1, num_dofs), dtype=np.float32))
 effort = run.inverse_dynamics(params, state, acceleration=desired)
 acceleration, status = run.forward_dynamics(
@@ -255,6 +254,12 @@ defaults to zero and pairs with `state.v` in the power product. The equation
 above uses `tau` for total applied effort. Loads and prescribed accelerations accept native
 arrays of shape `(1, nv)` or `(W, nv)`.
 
+For JAX transformations use `errors="return"` and keep diagnostics in the
+auxiliary result. `DynamicsTerms` is a pytree with four array leaves.
+A numerical failure marks all fields of the failed world with NaNs.
+A singular inertia matrix can still be inspected and multiplied. Solving
+for acceleration requires a nonsingular matrix.
+
 ### System matrices and energies
 
 Use the system matrices for vibration analysis, parameter identification
@@ -285,6 +290,17 @@ worlds, results are keyed by model and diagnostics keep global world order.
 JAX accepts `errors="return"` for use inside a transformation and rejects
 caller buffers.
 
+## Recursive dynamics
+
+To apply inertia without assembling the matrix, call
+`run.inertia_product(params, state, acceleration)`. Use
+`recursive_inverse_dynamics` to include velocity, gravity and passive terms.
+`recursive_forward_dynamics` accepts the same control and external effort
+as `forward_dynamics`. It solves by conjugate gradients. Check the returned
+status for convergence, particularly with very different inertia scales.
+Warp derivative products through these operations use the equivalent dense
+equations.
+
 ## Actuator forces and rates
 
 Use `DirectEffort` with a signed `JointEffort` or a frictionless `Tendon`
@@ -297,33 +313,19 @@ Each column of B converts one unit of effort into generalized force.
 ```python
 control = run.control()
 matrix = run.actuation_matrix(params, state)
+coordinates = run.transmission_coordinates(params, state)
+velocities = run.transmission_rates(params, state)
 force = run.actuation_force(params, state, control)
 rates = run.state_derivative(params, state, control)
 ```
 
+The hinge example has no actuators, so the matrix has zero columns.
 Pass commands through `run.control()` on an actuated model. Command limits
 apply before filtering and effort limits apply before projection. A first
 order filter uses its current value for the effort and returns
 `(command - value) / time_constant` in `rates.actuator_state_dot`.
 The other fields are `rates.q_dot` and `rates.v_dot`. A query leaves
 the input state intact. Pass `external_force` to add a separate load once.
-
-For JAX transformations use `errors="return"` and keep diagnostics in the
-auxiliary result. `DynamicsTerms` is a pytree with four array leaves.
-A numerical failure marks all fields of the failed world with NaNs.
-A singular inertia matrix can still be inspected and multiplied. Solving
-for acceleration requires a nonsingular matrix.
-
-## Recursive dynamics
-
-To apply inertia without assembling the matrix, call
-`run.inertia_product(params, state, acceleration)`. Use
-`recursive_inverse_dynamics` to include velocity, gravity and passive terms.
-`recursive_forward_dynamics` accepts the same control and external effort
-as `forward_dynamics`. It solves by conjugate gradients. Check the returned
-status for convergence, particularly with very different inertia scales.
-Warp derivative products through these operations use the equivalent dense
-equations.
 
 ## Combine a rotary stage and a rod in Warp
 
