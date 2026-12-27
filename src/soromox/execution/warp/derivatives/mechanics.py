@@ -10,15 +10,25 @@ from ...actuation.layout import span_layout
 from ...derivatives import DifferentiableQuery
 from ...mechanics import TERM_NAMES, layout
 from ...mechanics import serial as s
-from ...mechanics.queries import DERIVED_MATRICES, ENERGIES, FORCE_COMPONENTS
+from ...mechanics.queries import (
+    DERIVED_MATRICES,
+    EFFORT_QUERIES,
+    ENERGIES,
+    FORCE_COMPONENTS,
+)
 from ...mechanics.strain import strain_map
 from ...queries import UnsupportedQueryError
 from ..math.expressions import ExpressionGraph, cross, positive, sqrt
 from ..math.expressions.graph import Scalar
 from ..math.expressions.spatial import configuration_rate
 from . import integration
-from .forward_dynamics import SavedSolve, record_solve
-from .inverse_dynamics import _frames, _jacobian, _site, inverse_action
+from .forward_dynamics import ForwardDynamicsStage, record_linear_solve
+from .inverse_dynamics import (
+    eval_frame_jacobian,
+    eval_frame_poses,
+    eval_mass_site,
+    record_recursive_dynamics,
+)
 
 
 def _terms(
@@ -61,12 +71,12 @@ def _terms(
         preload[j] += k * rest
         rest_energy += 0.5 * k * rest**2
     for node, pose, site in zip(
-        path.targets, _frames(path, p, q), plan.sites, strict=True
+        path.targets, eval_frame_poses(path, p, q), plan.sites, strict=True
     ):
-        pose, m, tensor = _site(path, p, reduced, node, pose, site, passive)
+        pose, m, tensor = eval_mass_site(path, p, reduced, node, pose, site, passive)
         rotation = pose[:3, :3]
         gravitational -= m * (pose[:3, 3] @ p[:3])
-        jac = _jacobian(graph, pose, q, num_dofs)
+        jac = eval_frame_jacobian(graph, pose, q, num_dofs)
         bias = graph.jvp(q, jac, tangent=configuration_rate(q, v)) @ v
         a, b = jac[:3], jac[3:]
         omega = a @ v
@@ -162,7 +172,7 @@ def record(
     graph: ExpressionGraph,
     binding: DifferentiableQuery,
     values: dict[str, Any],
-    stages: Sequence[SavedSolve],
+    stages: Sequence[ForwardDynamicsStage],
     boundaries: list[tuple[list[int], list[int]]],
 ) -> Sequence[np.ndarray | Scalar]:
     """Construct a world-independent recording in input and result field order.
@@ -206,11 +216,11 @@ def record(
         raise UnsupportedQueryError("Warp products require shared frame coordinates")
     packed = np.concatenate([params[k].ravel() for k in path.fields])
     if kinematic:
-        poses = _frames(path, packed, q)
+        poses = eval_frame_poses(path, packed, q)
         if values.get("expressed_in") == "local":
             result = []
             for pose in poses:
-                jac = _jacobian(graph, pose, q, len(v))
+                jac = eval_frame_jacobian(graph, pose, q, len(v))
                 rotation = pose[:3, :3].T
                 result.append(np.vstack((rotation @ jac[:3], rotation @ jac[3:])))
             return [np.stack(result)]
@@ -218,7 +228,7 @@ def record(
             np.stack(
                 poses
                 if name == "forward_kinematics"
-                else [_jacobian(graph, p, q, len(v)) for p in poses]
+                else [eval_frame_jacobian(graph, p, q, len(v)) for p in poses]
             )
         ]
 
@@ -236,13 +246,9 @@ def record(
             Requested scalar or array terms in query order or, for a coupled rate,
             configuration rates, accelerations and actuator rates.
         """
-        if name in (
-            "inverse_dynamics",
-            "recursive_inverse_dynamics",
-            "inertia_product",
-        ):
+        if name in EFFORT_QUERIES:
             return (
-                inverse_action(
+                record_recursive_dynamics(
                     graph,
                     plan,
                     packed,
@@ -260,17 +266,19 @@ def record(
             if stages:
                 stage = stages[len(boundaries)]
                 fixed = graph.input(stage.acceleration)
-                residual = force - inverse_action(graph, plan, packed, q, v, fixed)
+                residual = force - record_recursive_dynamics(
+                    graph, plan, packed, q, v, fixed
+                )
                 slots = [graph.scalar(x).index for x in residual]
                 a = graph.input(stage.acceleration)
                 boundaries.append((slots, [x.index for x in a]))
             elif run.forward_dynamics_solver == "recursive":
-                a = inverse_action(
+                a = record_recursive_dynamics(
                     graph, plan, packed, q, v, np.zeros_like(v), effort=force
                 )
             else:
                 mass, c, g, p, *_ = _terms(graph, plan, packed, q, v)
-                a = record_solve(mass, force - c - g - p)
+                a = record_linear_solve(mass, force - c - g - p)
             return (
                 (a,)
                 if name == "forward_dynamics"

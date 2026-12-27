@@ -6,11 +6,15 @@ from ...mechanics import layout
 from ...mechanics import serial as s
 from ..math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin
 from ..math.expressions.graph import Scalar
-from ..math.expressions.spatial import configuration_rate, normalize_configuration
-from .forward_dynamics import record_elimination
+from ..math.expressions.spatial import (
+    configuration_rate,
+    left_jacobian_columns,
+    normalize_configuration,
+)
+from .forward_dynamics import record_block_elimination
 
 
-def _basis(path: s.Traversal, row: np.ndarray, f: Scalar) -> np.ndarray:
+def _strain_basis(path: s.Traversal, row: np.ndarray, f: Scalar) -> np.ndarray:
     """Evaluate the strain basis within one backbone cell.
 
     Args:
@@ -33,9 +37,9 @@ def _basis(path: s.Traversal, row: np.ndarray, f: Scalar) -> np.ndarray:
     return basis
 
 
-def _increments(
+def _relative_motion(
     path: s.Traversal, packed: np.ndarray, q: np.ndarray
-) -> list[np.ndarray]:
+) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
     """Compose mounts, joint motions and fourth order Magnus increments.
 
     Args:
@@ -44,10 +48,11 @@ def _increments(
         q: Generalized configuration for one world.
 
     Returns:
-        One local transform per traversal node, starting with identity.
+        Local transforms starting with identity and the Magnus increments by node.
     """
     reduced = q[len(q) - len(path.components) :]
     poses = [np.eye(4, dtype=object)]
+    increments = {}
     for i, row in enumerate(path.steps[1:], 1):
         field = int(row[s.FIELD])
         kind = row[s.KIND]
@@ -74,13 +79,15 @@ def _increments(
             h = length * span
             cell = reduced[int(row[s.START]) : int(row[s.STOP])]
             a, b = [
-                packed[field + 1 : field + 7] + _basis(path, row, lo + span * f) @ cell
+                packed[field + 1 : field + 7]
+                + _strain_basis(path, row, lo + span * f) @ cell
                 for f in (0.21132486540518713, 0.7886751345948129)
             ]
             bracket = np.r_[
                 cross(a[:3], b[:3]), cross(a[:3], b[3:]) + cross(a[3:], b[:3])
             ]
-            motion = exp_se3((a + b) * (0.5 * h) + bracket * ((3**0.5 / 12) * h * h))
+            increments[i] = (a + b) * (0.5 * h) + bracket * ((3**0.5 / 12) * h * h)
+            motion = exp_se3(increments[i])
         else:
             xi = np.zeros(6, object)
             start = 3 if kind == s.PRISMATIC else 0
@@ -89,10 +96,10 @@ def _increments(
             )
             motion = exp_se3(xi)
         poses.append(motion)
-    return poses
+    return poses, increments
 
 
-def _jacobian(
+def eval_frame_jacobian(
     graph: ExpressionGraph, pose: np.ndarray, q: np.ndarray, num_dofs: int
 ) -> np.ndarray:
     """Convert variations of a target pose into a geometric Jacobian.
@@ -116,7 +123,9 @@ def _jacobian(
     return result
 
 
-def _frames(path: s.Traversal, packed: np.ndarray, q: np.ndarray) -> list[np.ndarray]:
+def eval_frame_poses(
+    path: s.Traversal, packed: np.ndarray, q: np.ndarray
+) -> list[np.ndarray]:
     """Compose the local motions in parent order.
 
     Args:
@@ -127,13 +136,13 @@ def _frames(path: s.Traversal, packed: np.ndarray, q: np.ndarray) -> list[np.nda
     Returns:
         World poses in target order.
     """
-    poses = _increments(path, packed, q)
+    poses, _ = _relative_motion(path, packed, q)
     for i, row in enumerate(path.steps[1:], 1):
         poses[i] = poses[int(row[s.PARENT])] @ poses[i]
     return [poses[i] for i in path.targets]
 
 
-def _site(
+def eval_mass_site(
     path: s.Traversal,
     p: np.ndarray,
     reduced: np.ndarray,
@@ -221,7 +230,7 @@ def _site(
         c, b = cos(angle), sin(angle)
         axes = np.array([[1.0, 0.0, 0.0], [0.0, c, -b], [0.0, b, c]], object)
         tensor = (axes @ np.diag([iy + iz, iy, iz]) @ axes.T) * (rho * ds)
-        basis = _basis(path, path.steps[node], fraction)
+        basis = _strain_basis(path, path.steps[node], fraction)
         row = path.steps[node]
         cell = slice(int(row[s.START]), int(row[s.STOP]))
         strain = basis @ reduced[cell]
@@ -232,25 +241,25 @@ def _site(
     return pose, m, tensor
 
 
-def _lift(pose: np.ndarray, screw: np.ndarray) -> np.ndarray:
+def _world_motion(pose: np.ndarray, motion: np.ndarray) -> np.ndarray:
     """Transform a motion to world axes about the world origin.
 
     Args:
         pose: Parent frame pose in the world.
-        screw: Angular and linear motion in the parent frame.
+        motion: One or more columns of angular and linear motion in the parent frame.
 
     Returns:
         Spatial motion in world coordinates.
     """
     rot = pose[:3, :3]
-    spin = rot @ screw[:3]
-    return np.r_[spin, rot @ screw[3:] + cross(pose[:3, 3], spin)]
+    spin = rot @ motion[:3]
+    return np.concatenate((spin, rot @ motion[3:] + cross(pose[:3, 3], spin)))
 
 
-def inverse_action(
+def record_recursive_dynamics(
     graph: ExpressionGraph,
     plan: layout.Dynamics,
-    p: np.ndarray,
+    packed_params: np.ndarray,
     q: np.ndarray,
     v: np.ndarray,
     a: np.ndarray,
@@ -263,7 +272,7 @@ def inverse_action(
     Args:
         graph: Scalar recording for one world.
         plan: Mass sites and serial motions.
-        p: Packed physical parameters.
+        packed_params: Packed physical parameters.
         q: Configuration in storage order.
         v: Velocity in tangent coordinates.
         a: Prescribed acceleration, zero when solving for acceleration.
@@ -275,7 +284,7 @@ def inverse_action(
     """
     path = plan.path
     reduced = q[len(q) - len(v) :]
-    poses = _increments(path, p, q)
+    poses, increments = _relative_motion(path, packed_params, q)
     velocity = np.zeros((len(poses), 6), object)
     acceleration = np.zeros_like(velocity)
     columns = {}
@@ -297,7 +306,7 @@ def inverse_action(
             stop = 6 if free else 3
             poses[i][:3, 3] = base[:3, 3]
             local = np.eye(6, dtype=object) if free else np.eye(6, dtype=object)[:, 2:5]
-            basis = np.column_stack([_lift(base, col) for col in local.T])
+            basis = _world_motion(base, local)
             columns[i] = basis
             ranges[i] = slice(0, stop)
             acceleration[i] += basis @ a[:stop]
@@ -309,10 +318,22 @@ def inverse_action(
             continue
         sl = slice(first, stop)
         x = reduced[sl]
-        local = _jacobian(graph, motion, x, stop - first)
-        for col in local.T:
-            col[3:] += cross(motion[:3, 3], col[:3])
-        basis = np.column_stack([_lift(base, col) for col in local.T])
+        if row[s.KIND] == s.BACKBONE:
+            # Differentiate the six Magnus coordinates, then reuse the
+            # same tangent weights across all columns of this increment.
+            xi = increments[i]
+            directions = np.column_stack(
+                [graph.jvp(x, xi, tangent=seed) for seed in np.eye(stop - first)]
+            )
+            local = left_jacobian_columns(graph, xi, directions)
+        else:
+            # A revolute or prismatic increment has a constant screw in
+            # its parent frame. Keep the axis symbolic for parameter edits.
+            offset = int(row[s.FIELD])
+            start = 3 if row[s.KIND] == s.PRISMATIC else 0
+            local = np.zeros((6, 1), object)
+            local[start : start + 3, 0] = packed_params[offset : offset + 3]
+        basis = _world_motion(base, local)
         columns[i] = basis
         ranges[i] = sl
         acceleration[i] += basis @ a[sl]
@@ -320,26 +341,25 @@ def inverse_action(
             delta = basis @ v[sl]
             velocity[i] += delta
             u = velocity[parent]
-            derivative = graph.jvp(x, local, tangent=configuration_rate(x, v[sl]))
-            acceleration[i] += (
-                _lift(base, derivative @ v[sl])
-                + np.r_[
-                    cross(u[:3], delta[:3]),
-                    cross(u[:3], delta[3:]) + cross(u[3:], delta[:3]),
-                ]
-            )
+            if row[s.KIND] == s.BACKBONE:
+                derivative = graph.jvp(x, local, tangent=v[sl])
+                acceleration[i] += _world_motion(base, derivative @ v[sl])
+            acceleration[i, :3] += cross(u[:3], delta[:3])
+            acceleration[i, 3:] += cross(u[:3], delta[3:]) + cross(u[3:], delta[:3])
     passive = -plan.impedance[:, 0].astype(object)
     coords = np.r_[reduced, v]
     for i, j in zip(*np.nonzero(plan.impedance[:, 1:]), strict=True):
         passive[i] += plan.impedance[i, j + 1] * coords[j]
     armature = np.zeros_like(v)
     for j, _, offset in plan.joints:
-        rest, k, d, armature[j] = p[offset : offset + 4]
+        rest, k, d, armature[j] = packed_params[offset : offset + 4]
         passive[j] += k * (reduced[j] - rest) + d * v[j]
     wrench = np.zeros_like(velocity)
     sites = []
     for node, site in zip(path.targets, plan.sites, strict=True):
-        pose, m, tensor = _site(path, p, reduced, node, poses[node], site, passive)
+        pose, m, tensor = eval_mass_site(
+            path, packed_params, reduced, node, poses[node], site, passive
+        )
         r = pose[:3, 3]
         inertia = pose[:3, :3] @ tensor @ pose[:3, :3].T
         if effort is not None:
@@ -348,7 +368,9 @@ def inverse_action(
         alpha = acceleration[node, :3]
         linear = acceleration[node, 3:] + cross(alpha, r)
         if not inertia_only:
-            linear += cross(omega, velocity[node, 3:] + cross(omega, r)) - p[:3]
+            linear += (
+                cross(omega, velocity[node, 3:] + cross(omega, r)) - packed_params[:3]
+            )
         force = linear * m
         moment = inertia @ alpha + cross(omega, inertia @ omega) + cross(r, force)
         wrench[node] += np.r_[moment, force]
@@ -361,4 +383,4 @@ def inverse_action(
         wrench[int(path.steps[i, s.PARENT])] += wrench[i]
     if effort is None:
         return loads
-    return record_elimination(path, columns, sites, armature, effort - loads)
+    return record_block_elimination(path, columns, sites, armature, effort - loads)

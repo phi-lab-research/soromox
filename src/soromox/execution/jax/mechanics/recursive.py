@@ -15,40 +15,43 @@ from .assembly import _mass_properties
 from .motion import eval_motion
 
 
-def apply(
+def eval_recursive_dynamics(
     plan: layout.Dynamics,
-    name: str,
-    params: Array,
+    schedule: BlockSchedule,
+    packed_params: Array,
     q: Array,
     v: Array,
-    operand: Array,
-    grid: Array,
-    schedule: BlockSchedule,
+    *,
+    name: str,
+    generalized_input: Array,
+    coordinates: Array,
 ) -> tuple[Array, Array]:
     """Evaluate serial dynamics without materializing station Jacobians or M.
 
     Args:
         plan: Mass points and traversal.
-        name: Product or dynamics operation.
-        params: Packed physical fields.
+        schedule: Joint and strain blocks for this traversal.
+        packed_params: Packed physical fields.
         q: Configuration in storage coordinates.
         v: Generalized velocities.
-        operand: Acceleration or applied effort.
-        grid: Material positions.
-        schedule: Joint and strain blocks for the recursive queries.
+        name: Mechanical query to evaluate.
+        generalized_input: Prescribed acceleration or applied effort.
+        coordinates: Material positions.
 
     Returns:
         Generalized effort or acceleration and status code.
     """
     free = q.size != v.size
     reduced = q[1:] if free else q
-    mass, com, inertia, passive, valid = _mass_properties(plan, params, reduced)
+    mass, com, inertia, passive, valid = _mass_properties(plan, packed_params, reduced)
     joints, axes, fields = plan.joints.T
     valid &= jnp.all(
-        jnp.abs(jnp.linalg.norm(params[axes[:, None] + jnp.arange(3)], axis=1) - 1)
+        jnp.abs(
+            jnp.linalg.norm(packed_params[axes[:, None] + jnp.arange(3)], axis=1) - 1
+        )
         < 1.0e-5
     )
-    armature = jnp.zeros_like(v).at[joints].set(params[fields + layout.ARMATURE])
+    armature = jnp.zeros_like(v).at[joints].set(packed_params[fields + layout.ARMATURE])
 
     width = max(schedule.width, 1)
     first, stop, parents, anchors, begin, end = schedule.blocks.T
@@ -60,19 +63,19 @@ def apply(
     # incoming spatial motion to isolate the current block's columns.
     seeds = jnp.eye(width, dtype=q.dtype)[np.broadcast_to(local, active.shape)[active]]
     poses, columns, omega, alpha, acceleration, ok = eval_motion(
-        plan.path, params, q, v, grid, seeds, com
+        plan.path, packed_params, q, v, coordinates, seeds, com
     )
     valid &= (
         ok
-        & jnp.isfinite(params).all()
+        & jnp.isfinite(packed_params).all()
         & jnp.isfinite(q).all()
         & jnp.isfinite(v).all()
-        & jnp.isfinite(operand).all()
+        & jnp.isfinite(generalized_input).all()
     )
     rotation = poses[:, :3, :3]
     tensor = rotation @ inertia @ rotation.mT
     if not v.size:
-        return operand, jnp.where(valid, 0, int(StatusCode.INVALID_INPUT))
+        return generalized_input, jnp.where(valid, 0, int(StatusCode.INVALID_INPUT))
 
     incoming = columns[anchors]
     # One six-dimensional boundary plus the local coordinates. Discard
@@ -99,7 +102,7 @@ def apply(
     attach = incoming - incoming[parents]
     transport = jnp.concatenate((jnp.broadcast_to(eye, (count, 6, 6)), attach), axis=-1)
 
-    def local_rows(vector: Array) -> Array:
+    def pack_local_loads(vector: Array) -> Array:
         """Pack generalized loads beside empty boundary entries.
 
         Args:
@@ -117,11 +120,11 @@ def apply(
     # Project bias wrenches onto boundary and local coordinates. The inward
     # pass transmits both to the parent alongside the condensed inertia.
     forward = name == "forward_dynamics"
-    loads = local_rows(operand if forward else jnp.zeros_like(v))
+    loads = pack_local_loads(generalized_input if forward else jnp.zeros_like(v))
     if name != "inertia_product":
         spin = (tensor @ omega[..., None])[..., 0]
         moment = (tensor @ alpha[..., None])[..., 0] + jnp.cross(omega, spin)
-        force = mass[:, None] * (acceleration - params[:3])
+        force = mass[:, None] * (acceleration - packed_params[:3])
         bias = (
             angular.mT @ moment[sites, :, None] + linear.mT @ force[sites, :, None]
         )[..., 0]
@@ -129,13 +132,13 @@ def apply(
         impedance = jnp.asarray(plan.impedance, dtype=q.dtype)
         passive += impedance[:, 1:] @ jnp.concatenate((reduced, v)) - impedance[:, 0]
         passive = passive.at[joints].add(
-            params[fields + layout.STIFFNESS]
-            * (reduced[joints] - params[fields + layout.REST])
-            + params[fields + layout.DAMPING] * v[joints]
+            packed_params[fields + layout.STIFFNESS]
+            * (reduced[joints] - packed_params[fields + layout.REST])
+            + packed_params[fields + layout.DAMPING] * v[joints]
         )
-        loads -= local_rows(passive)
+        loads -= pack_local_loads(passive)
 
-    def recover(factors: Array, maps: Array, solved: Array) -> Array:
+    def recover_accelerations(factors: Array, maps: Array, solved: Array) -> Array:
         """Recover local accelerations in parent order.
 
         Args:
@@ -164,7 +167,9 @@ def apply(
         result = jax.lax.fori_loop(0, count, advance, jnp.zeros_like(solved))
         return result[:, 6:].reshape(-1)[np.flatnonzero(active)]
 
-    def factor(matrices: Array, maps: Array, forces: Array) -> tuple[Array, Array]:
+    def eliminate_blocks(
+        matrices: Array, maps: Array, forces: Array
+    ) -> tuple[Array, Array]:
         """Combine elimination and load condensation in one inward pass.
 
         Args:
@@ -204,9 +209,9 @@ def apply(
             )
 
         factors, solved = jax.lax.fori_loop(0, count, eliminate, (matrices, forces))
-        return recover(factors, maps, solved), factors
+        return recover_accelerations(factors, maps, solved), factors
 
-    def residual(
+    def effort_residual(
         matrices: Array, maps: Array, forces: Array, direction: Array
     ) -> Array:
         """Evaluate inertial effort minus applied loads.
@@ -248,12 +253,12 @@ def apply(
             dest = jnp.where(parents[i] < 0, count, parents[i])
             return values.at[dest].add(maps[i].T @ values[i, :6], mode="drop")
 
-        motions = jax.lax.fori_loop(0, count, propagate, local_rows(direction))
+        motions = jax.lax.fori_loop(0, count, propagate, pack_local_loads(direction))
         loads = jnp.einsum("ijk,ik->ij", matrices, motions) - forces
         result = jax.lax.fori_loop(0, count, project, loads)
         return result[:, 6:].reshape(-1)[np.flatnonzero(active)]
 
-    def apply_factors(reduced: Array, maps: Array, force: Array) -> Array:
+    def solve_with_saved_factors(reduced: Array, maps: Array, force: Array) -> Array:
         """Solve for a new load with the retained local factors.
 
         Args:
@@ -264,7 +269,7 @@ def apply(
         Returns:
             Accelerations in velocity order.
         """
-        loads = local_rows(force)
+        loads = pack_local_loads(force)
 
         def condense(step: int, values: Array) -> Array:
             """Transfer a child load to its parent boundary.
@@ -279,25 +284,30 @@ def apply(
             i = count - 1 - step
             load = values[i]
             solved = solve_block(reduced[i, 6:, 6:], load[6:])
-            residual = load[:6] - reduced[i, 6:, :6].T @ load[6:]
+            boundary_load = load[:6] - reduced[i, 6:, :6].T @ load[6:]
             dest = jnp.where(parents[i] < 0, count, parents[i])
             return (
                 values.at[i, 6:]
                 .set(solved)
                 .at[dest]
-                .add(maps[i].T @ residual, mode="drop")
+                .add(maps[i].T @ boundary_load, mode="drop")
             )
 
         loads = jax.lax.fori_loop(0, count, condense, loads)
 
-        return recover(reduced, maps, loads)
+        return recover_accelerations(reduced, maps, loads)
 
     if forward:
         value = solve_with_factors(
-            factor, apply_factors, residual, blocks, transport, loads
+            eliminate_blocks,
+            solve_with_saved_factors,
+            effort_residual,
+            blocks,
+            transport,
+            loads,
         )
     else:
-        value = residual(blocks, transport, loads, operand)
+        value = effort_residual(blocks, transport, loads, generalized_input)
     singular = forward & ~jnp.isfinite(value).all()
     code = jnp.where(
         valid & (singular | jnp.isfinite(value).all()),

@@ -9,14 +9,13 @@ import warp as wp
 
 from ...mechanics import serial as s
 from ...mechanics.blocks import elimination_schedule
-from ..math.expressions import cross
 from ..math.expressions.graph import Scalar
-from ..mechanics.recursive import Factors, solve_force_kernel
+from ..mechanics.recursive import RecursiveFactors, solve_recursive_inertia_kernel
 from ..mechanics.workspace import _Buffers
 
 
 @wp.kernel(enable_backward=False)
-def _solve_force_kernel(
+def _solve_dense_inertia_kernel(
     factor: wp.array2d[wp.float64],
     seed: wp.array2d[Any],
     result: wp.array2d[wp.float64],
@@ -50,7 +49,7 @@ def _solve_force_kernel(
         result[world, i] = rhs / factor[world, i * width + i]
 
 
-def save_factors(group: _Buffers) -> tuple[Any, list[Any]]:
+def save_inertia_factors(group: _Buffers) -> tuple[Any, list[Any]]:
     """Detach the factorization from temporary primal storage.
 
     Args:
@@ -60,24 +59,24 @@ def save_factors(group: _Buffers) -> tuple[Any, list[Any]]:
         Symmetric solve kernel and independent operands for later replay.
     """
     if group.factors is None:
-        kernel = _solve_force_kernel
+        kernel = _solve_dense_inertia_kernel
         operands = [wp.clone(group.dynamics.terms)]
     else:
         # A later primal can reuse the workspace while this record is live.
-        saved = Factors()
+        saved = RecursiveFactors()
         saved.blocks = group.factors.blocks
         saved.sources = group.factors.sources
         saved.diagonal = wp.clone(group.factors.diagonal)
         saved.coupling = wp.clone(group.factors.coupling)
         saved.load = wp.empty_like(group.factors.load)
-        kernel = solve_force_kernel
+        kernel = solve_recursive_inertia_kernel
         operands = [saved, wp.clone(group.path.columns)]
     return kernel, operands
 
 
 @dataclass(frozen=True)
-class SavedSolve:
-    """One trial acceleration and its matching inverse inertia action.
+class ForwardDynamicsStage:
+    """Retain one trial acceleration and its inertia factors for mixed derivatives.
 
     Attributes:
         acceleration: Private copy of the primal acceleration in velocity order.
@@ -90,8 +89,8 @@ class SavedSolve:
     operands: list[Any]
 
     @classmethod
-    def capture(cls, group: _Buffers) -> "SavedSolve":
-        """Keep a stage alive across workspace reuse.
+    def capture(cls, group: _Buffers) -> "ForwardDynamicsStage":
+        """Copy one forward dynamics stage before its workspace is reused.
 
         Args:
             group: Primal storage for this model group.
@@ -99,11 +98,11 @@ class SavedSolve:
         Returns:
             Private acceleration and factors in double precision.
         """
-        return cls(wp.clone(group.result), *save_factors(group))
+        return cls(wp.clone(group.result), *save_inertia_factors(group))
 
 
 @dataclass(frozen=True)
-class SolveBoundary:
+class ImplicitSolveSlots:
     """Connect a scalar residual to the corresponding numerical solve.
 
     Attributes:
@@ -147,8 +146,11 @@ def _transfer_kernel(
             d[w, start + j] = vector[w, j]
 
 
-def replay_solve(
-    stage: SavedSolve, boundary: SolveBoundary, d: wp.array, reverse: bool
+def apply_inverse_inertia(
+    stage: ForwardDynamicsStage,
+    boundary: ImplicitSolveSlots,
+    d: wp.array,
+    reverse: bool,
 ) -> None:
     """Apply M inverse to a net effort tangent or an acceleration adjoint.
 
@@ -177,7 +179,7 @@ def replay_solve(
     wp.launch(_transfer_kernel, count, inputs=[*args, True, d, solved], device=device)
 
 
-def record_solve(matrix: np.ndarray, rhs: np.ndarray) -> np.ndarray:
+def record_linear_solve(matrix: np.ndarray, rhs: np.ndarray) -> np.ndarray:
     """Record elimination and back substitution on private copies.
 
     Args:
@@ -198,7 +200,31 @@ def record_solve(matrix: np.ndarray, rhs: np.ndarray) -> np.ndarray:
     return b
 
 
-def record_elimination(
+def _spatial_inertia(
+    position: np.ndarray, mass: Scalar, tensor: np.ndarray
+) -> np.ndarray:
+    """Shift the central inertia to the world origin for block projection.
+
+    Args:
+        position: Center of mass in world coordinates.
+        mass: Sample or body mass.
+        tensor: Rotational inertia at the center in world axes.
+
+    Returns:
+        Symmetric spatial inertia in angular, linear order.
+    """
+    x, y, z = position
+    skew = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]], object)
+    moment = skew * mass
+    inertia = np.zeros((6, 6), object)
+    inertia[:3, :3] = tensor + skew.T @ moment
+    inertia[:3, 3:] = moment
+    inertia[3:, :3] = moment.T
+    np.fill_diagonal(inertia[3:, 3:], mass)
+    return inertia
+
+
+def record_block_elimination(
     path: s.Traversal,
     columns: dict[int, np.ndarray],
     sites: list[tuple[np.ndarray, Scalar, np.ndarray]],
@@ -226,46 +252,56 @@ def record_elimination(
         merged[:, : old.shape[1]] = old
         merged[:, shift : shift + width] += columns[node]
         columns[node] = merged
-    reduced = {}
+    # The schedule is topological. Record each child before its parent,
+    # once per program, independently of the number of worlds.
+    condensed = {}
     recovery = {}
     for i in reversed(range(len(schedule.blocks))):
-        first, stop, _, _, begin, end = schedule.blocks[i]
-        width = 6 + stop - first
-        matrix = np.zeros((width, width), object)
-        matrix[6:, 6:] = np.diag(armature[first:stop])
-        load = np.r_[np.zeros(6, object), rhs[first:stop]]
+        first, stop, parent, _, begin, end = schedule.blocks[i]
+        width = stop - first
+        local_inertia = np.diag(armature[first:stop])
+        local_load = rhs[first:stop].copy()
+        boundary_inertia = np.zeros((6, 6), object)
+        boundary_load = np.zeros(6, object)
+        coupling = np.zeros((6, width), object)
         for node, site, child in schedule.sources[begin:end]:
-            basis = np.eye(6, width, dtype=object)
-            basis[:, 6 : 6 + columns[node].shape[1]] = columns[node]
+            motion = columns[node]
+            # Clipped cells may use only a prefix of the merged block.
+            active = slice(0, motion.shape[1])
             if site >= 0:
-                r, m, tensor = sites[site]
-                angular = basis[:3]
-                linear = basis[3:] + np.column_stack(
-                    [cross(col, r) for col in angular.T]
-                )
-                matrix += angular.T @ tensor @ angular + (linear.T @ linear) * m
+                inertia = _spatial_inertia(*sites[site])
             else:
-                inertia, force = reduced[child]
-                matrix += basis.T @ inertia @ basis
-                load += basis.T @ force
-        solved = record_solve(
-            matrix[6:, 6:], np.column_stack((matrix[6:, :6], load[6:]))
+                inertia, force = condensed.pop(child)
+                local_load[active] += motion.T @ force
+                boundary_load += force
+            # The boundary part of the projection is the identity. Only
+            # multiply the local columns and reuse their inertia action.
+            projected = inertia @ motion
+            local_inertia[active, active] += motion.T @ projected
+            if parent >= 0:
+                boundary_inertia += inertia
+                coupling[:, active] += projected
+        if parent < 0:
+            recovery[i] = record_linear_solve(local_inertia, local_load)
+            continue
+        solved = record_linear_solve(
+            local_inertia, np.column_stack((coupling.T, local_load))
         )
         recovery[i] = solved
-        reduced[i] = (
-            matrix[:6, :6] - matrix[:6, 6:] @ solved[:, :6],
-            load[:6] - matrix[:6, 6:] @ solved[:, 6],
+        condensed[i] = (
+            boundary_inertia - coupling @ solved[:, :6],
+            boundary_load - coupling @ solved[:, 6],
         )
     result = np.empty_like(rhs)
     bases = []
     for i, (first, stop, parent, attach, _, _) in enumerate(schedule.blocks):
-        base = np.zeros(6, object)
-        if parent >= 0:
-            start = schedule.blocks[parent, 0]
-            base = (
-                bases[parent]
-                + columns[attach] @ result[start : start + columns[attach].shape[1]]
-            )
+        if parent < 0:
+            bases.append(np.zeros(6, object))
+            result[first:stop] = recovery[i]
+            continue
+        start = schedule.blocks[parent, 0]
+        motion = columns[attach]
+        base = bases[parent] + motion @ result[start : start + motion.shape[1]]
         bases.append(base)
         result[first:stop] = recovery[i][:, 6] - recovery[i][:, :6] @ base
     return result

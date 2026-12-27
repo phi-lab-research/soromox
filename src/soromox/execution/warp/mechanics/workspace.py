@@ -23,9 +23,9 @@ from ...mechanics import layout as offsets
 from ...mechanics.blocks import elimination_schedule
 from ...mechanics.queries import (
     DERIVED_MATRICES,
+    EFFORT_QUERIES,
     ENERGIES,
     FORCE_COMPONENTS,
-    RECURSIVE,
 )
 from ...mechanics.strain import StrainMap, strain_map
 from ...queries import UnsupportedQueryError
@@ -34,7 +34,7 @@ from ..fields import bind_fields
 from .assembly import Dynamics, Mass
 from .kernels import SiteContributions
 from .kinematics import Motion, Path, Vec6d
-from .recursive import Factors, allocate_factors
+from .recursive import RecursiveFactors, allocate_recursive_factors
 
 
 @dataclass(frozen=True)
@@ -165,7 +165,7 @@ class _Buffers:
     """Double precision scratch, omitted when a kernel writes the destination directly."""
     status_codes: wp.array
     """Group diagnostics before global scatter."""
-    factors: Factors | None
+    factors: RecursiveFactors | None
     """Private recursive factors for this model group."""
     stages: _Stages | None
     """Present only when the forward solve uses separate passes."""
@@ -371,7 +371,7 @@ def allocate_workspace(
             name == "forward_dynamics"
             and runtime.forward_dynamics_solver == "recursive"
         )
-        recursive = name in RECURSIVE or recursive_forward
+        recursive = name in EFFORT_QUERIES or recursive_forward
         factors = None
         width = num_dofs
         dynamics = None
@@ -395,7 +395,9 @@ def allocate_workspace(
                 terms_width = 2 * num_dofs
                 schedule = elimination_schedule(plan)
                 width = schedule.width
-                factors = allocate_factors(schedule, num_worlds, num_dofs, device)
+                factors = allocate_recursive_factors(
+                    schedule, num_worlds, num_dofs, device
+                )
             elif recursive:
                 terms_width = 4 * num_dofs
                 width = max(

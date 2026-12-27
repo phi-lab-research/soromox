@@ -9,7 +9,7 @@ from ...mechanics import serial as s
 from ...mechanics.blocks import BlockSchedule
 from ...status import OPERATION_IDS, StatusCode
 from ..math.spatial import Mat6, Vec6d, angular_part, linear_part
-from .assembly import Dynamics, joint_terms, point_dynamics, section_terms
+from .assembly import Dynamics, accumulate_site_terms, joint_terms, point_dynamics
 from .kinematics import (
     Path,
     active_columns,
@@ -25,7 +25,7 @@ _SINGULAR = wp.constant(int(StatusCode.SINGULAR))
 
 
 @wp.func
-def _action(
+def _project_generalized_effort(
     path: Path, data: Dynamics, world: int, num_dofs: int, gravity: wp.vec3d, bias: bool
 ) -> None:
     """Propagate accelerations outward and sum world origin wrenches inward.
@@ -96,7 +96,7 @@ def _action(
 
 
 @wp.func
-def _prepare(
+def _prepare_recursive_dynamics(
     params: wp.array2d[wp.float64],
     offset: int,
     num_dofs: int,
@@ -128,7 +128,7 @@ def _prepare(
         if not wp.isfinite(params[world, i]):
             code = _INVALID
     for i in range(data.sites.shape[0]):
-        body = section_terms(data, path, params, world, offset, num_dofs, i)
+        body = accumulate_site_terms(data, path, params, world, offset, num_dofs, i)
         if body.mass < zero:
             code = _INVALID
         data.masses[world, i] = body
@@ -136,7 +136,7 @@ def _prepare(
 
 
 @wp.kernel
-def evaluate_recursive_kernel(
+def generalized_effort_kernel(
     params: wp.array2d[wp.float64],
     offset: int,
     num_dofs: int,
@@ -165,13 +165,15 @@ def evaluate_recursive_kernel(
         None. Record the generalized effort and validity.
     """
     world = wp.tid()
-    code = _prepare(
+    code = _prepare_recursive_dynamics(
         params, offset, num_dofs, path, data, world, operation_id != _PRODUCT
     )
     gravity = wp.vec3d(params[world, 0], params[world, 1], params[world, 2])
     for j in range(num_dofs):
         data.terms[world, 2 * num_dofs + j] = params[world, offset + 2 * num_dofs + j]
-    _action(path, data, world, num_dofs, gravity, operation_id != _PRODUCT)
+    _project_generalized_effort(
+        path, data, world, num_dofs, gravity, operation_id != _PRODUCT
+    )
     for j in range(num_dofs):
         result[world, j] = data.terms[world, 3 * num_dofs + j]
     for j in range(num_dofs):
@@ -184,7 +186,7 @@ def evaluate_recursive_kernel(
 
 
 @wp.struct
-class Factors:
+class RecursiveFactors:
     """Device schedule, articulated inertia, reduced loads and local LDL factors."""
 
     prefix: wp.array2d[int]
@@ -196,9 +198,9 @@ class Factors:
     diagonal: wp.array3d[wp.float64]
 
 
-def allocate_factors(
+def allocate_recursive_factors(
     schedule: BlockSchedule, num_worlds: int, num_dofs: int, device: Any
-) -> Factors:
+) -> RecursiveFactors:
     """Allocate local elimination storage once for a model group.
 
     Args:
@@ -210,7 +212,7 @@ def allocate_factors(
     Returns:
         Per-world buffers and immutable traversal tables.
     """
-    result = Factors()
+    result = RecursiveFactors()
     result.prefix = wp.array(schedule.prefixes, dtype=int, device=device)
     result.blocks = wp.array(schedule.blocks, dtype=int, device=device)
     result.sources = wp.array(schedule.sources, dtype=int, device=device)
@@ -281,8 +283,8 @@ def spatial_inertia(position: wp.vec3d, tensor: wp.mat33d, mass: wp.float64) -> 
 
 
 @wp.func
-def _recover(
-    plan: Factors,
+def _recover_accelerations(
+    plan: RecursiveFactors,
     columns: wp.array3d[Vec6d],
     world: int,
     result: wp.array2d[wp.float64],
@@ -324,8 +326,8 @@ def _recover(
 
 
 @wp.kernel
-def solve_force_kernel(
-    plan: Factors,
+def solve_recursive_inertia_kernel(
+    plan: RecursiveFactors,
     columns: wp.array3d[Vec6d],
     seed: wp.array2d[Any],
     result: wp.array2d[wp.float64],
@@ -366,7 +368,7 @@ def solve_force_kernel(
             for k in range(a):
                 result[world, first + k] -= plan.diagonal[world, j, k] * scaled
         plan.load[world, b] = load
-    _recover(plan, columns, world, result)
+    _recover_accelerations(plan, columns, world, result)
 
 
 @wp.kernel
@@ -376,7 +378,7 @@ def forward_dynamics_kernel(
     num_dofs: int,
     path: Path,
     data: Dynamics,
-    plan: Factors,
+    plan: RecursiveFactors,
     result: wp.array2d[wp.float64],
     status_codes: wp.array[int],
 ) -> None:
@@ -403,7 +405,9 @@ def forward_dynamics_kernel(
         start, stop = active_columns(path, node)
         for col_index in range(stop - start, path.columns.shape[2]):
             path.columns[world, node, col_index] = Vec6d()
-    code = _prepare(params, offset, num_dofs, path, data, world, True)
+    code = _prepare_recursive_dynamics(
+        params, offset, num_dofs, path, data, world, True
+    )
     gravity = wp.vec3d(params[world, 0], params[world, 1], params[world, 2])
     # Motion due to this cell only, accumulated to each sample.
     for j in range(plan.prefix.shape[0]):
@@ -498,7 +502,7 @@ def forward_dynamics_kernel(
         plan.inertia[world, b] = inertia
         plan.load[world, b] = load
     if code == 0:
-        code = _recover(plan, path.columns, world, result)
+        code = _recover_accelerations(plan, path.columns, world, result)
     status_codes[world] = code
     if code != 0:
         for j in range(num_dofs):

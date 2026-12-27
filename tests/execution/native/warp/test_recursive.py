@@ -9,24 +9,24 @@ import pytest
 from soromox import model as sm
 from soromox.execution.warp.derivatives import forward_dynamics, mechanics
 from tests.cases.mechanisms import filtered_flexor, serial_model
-from tests.execution.recursive_cases import (
-    check_implicit,
-    check_recursion,
-    check_rod,
-    moving_rod,
+from tests.execution.recursive_dynamics_cases import (
+    check_forward_dynamics_derivatives,
+    check_recursive_dynamics,
+    check_rod_dynamics,
+    floating_rod_with_payload,
 )
 
 
-def test_recursion(device: str) -> None:
+def test_recursive_dynamics(device: str) -> None:
     """Exercise Warp recursive dynamics.
 
     Args:
         device: Execution device.
     """
-    check_recursion("warp", device, lambda x: x.numpy())
+    check_recursive_dynamics("warp", device, lambda x: x.numpy())
 
 
-@pytest.mark.parametrize("case", [serial_model, moving_rod])
+@pytest.mark.parametrize("case", [serial_model, floating_rod_with_payload])
 def test_rod(device: str, case: Callable) -> None:
     """Check local factors and inertia projection on both Warp devices.
 
@@ -34,7 +34,7 @@ def test_rod(device: str, case: Callable) -> None:
         device: Warp device alias.
         case: Mixed or floating model factory.
     """
-    check_rod(case(), "warp", device, lambda x: x.numpy())
+    check_rod_dynamics(case(), "warp", device, lambda x: x.numpy())
 
 
 def test_saved_rod_factors(device: str) -> None:
@@ -72,7 +72,7 @@ def test_saved_rod_factors(device: str) -> None:
             )
 
 
-@pytest.mark.parametrize("case", [serial_model, moving_rod])
+@pytest.mark.parametrize("case", [serial_model, floating_rod_with_payload])
 def test_implicit(device: str, case: Callable) -> None:
     """Validate derivatives of the recursive solution without dense recording.
 
@@ -82,9 +82,33 @@ def test_implicit(device: str, case: Callable) -> None:
     """
     with (
         patch.object(mechanics, "_terms", side_effect=AssertionError),
-        patch.object(forward_dynamics, "record_solve", side_effect=AssertionError),
+        patch.object(
+            forward_dynamics, "record_linear_solve", side_effect=AssertionError
+        ),
     ):
-        check_implicit(case(), "warp", device, lambda x: x.numpy())
+        check_forward_dynamics_derivatives(case(), "warp", device, lambda x: x.numpy())
+
+
+@pytest.mark.parametrize("mode", ["mixed", "autodiff"])
+def test_rod_motion_derivatives(device: str, mode: str) -> None:
+    """Check shared SE(3) weights for coupled twist, bending and shear.
+
+    Args:
+        device: Warp execution device.
+        mode: Implicit differentiation or explicit elimination.
+    """
+    model = (
+        filtered_flexor()
+        .with_actuators()
+        .build(
+            spatial_discretization=sm.GVS.legendre(
+                order=1, cells=2, strain_components=("kappa_x", "kappa_z", "sigma_y")
+            )
+        )
+    )
+    check_forward_dynamics_derivatives(
+        model, "warp", device, lambda x: x.numpy(), derivative_mode=mode
+    )
 
 
 def test_recording_size() -> None:
@@ -115,7 +139,7 @@ def test_recording_size() -> None:
     assert sizes[2] - sizes[1] <= 2.1 * (sizes[1] - sizes[0])
 
 
-@pytest.mark.parametrize("name", ["inertia_product", "recursive_inverse_dynamics"])
+@pytest.mark.parametrize("name", ["inertia_product", "inverse_dynamics"])
 def test_effort_actions(name: str, device: str) -> None:
     """Check both acceleration products without recording a dense matrix.
 
@@ -150,7 +174,7 @@ def test_root_translation(mode: str) -> None:
     Args:
         mode: Implicit or explicit differentiation of the block solve.
     """
-    model = moving_rod()
+    model = floating_rod_with_payload()
     run = model.prepare(
         backend="warp",
         device="cpu",

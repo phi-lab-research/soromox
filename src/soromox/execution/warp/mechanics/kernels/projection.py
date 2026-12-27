@@ -5,7 +5,7 @@ import warp as wp
 
 from ....mechanics import layout, serial
 from ...math.spatial import Vec6d, angular_part, linear_part
-from ..assembly import Dynamics, eval_section, point_dynamics
+from ..assembly import Dynamics, eval_mass_site, point_dynamics
 from ..kinematics import Path, point_column
 from ..strain import basis_column
 
@@ -56,7 +56,7 @@ def project_sites_kernel(
         None. Overwrite all contributions, including inactive passive entries.
     """
     site, world = wp.tid()
-    body, stress, ds = eval_section(
+    body, stress, ds = eval_mass_site(
         data, path, packed_params, world, offset, num_dofs, site
     )
     sites.loads[site, world, 3 * num_dofs] = body.mass

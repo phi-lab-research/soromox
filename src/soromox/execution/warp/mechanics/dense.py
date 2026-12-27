@@ -4,40 +4,6 @@ import warp as wp
 
 
 @wp.func
-def eval_inverse_dynamics(
-    terms: wp.array2d[wp.float64],
-    packed_params: wp.array2d[wp.float64],
-    world: int,
-    num_dofs: int,
-    offset: int,
-    result: wp.array2d[wp.float64],
-) -> None:
-    """Evaluate required generalized force for one world.
-
-    Args:
-        terms: Inertia, velocity, gravity and passive contributions.
-        packed_params: Input rows including prescribed accelerations.
-        world: Group row.
-        num_dofs: Velocity width.
-        offset: First acceleration column.
-        result: Output force buffer.
-
-    Returns:
-        None. Store total effort before actuator allocation.
-    """
-    for i in range(num_dofs):
-        bias = num_dofs * num_dofs + i
-        value = (
-            terms[world, bias]
-            + terms[world, bias + num_dofs]
-            + terms[world, bias + 2 * num_dofs]
-        )
-        for j in range(num_dofs):
-            value += terms[world, i * num_dofs + j] * packed_params[world, offset + j]
-        result[world, i] = value
-
-
-@wp.func
 def eval_forward_dynamics(
     terms: wp.array2d[wp.float64],
     packed_params: wp.array2d[wp.float64],

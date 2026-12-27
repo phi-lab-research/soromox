@@ -18,7 +18,12 @@ from ..math.expressions import ExpressionGraph
 from ..math.expressions import graph as ops
 from ..mechanics.workspace import allocate_workspace, observe_solve
 from .autodiff import local_partials
-from .forward_dynamics import SavedSolve, SolveBoundary, replay_solve, save_factors
+from .forward_dynamics import (
+    ForwardDynamicsStage,
+    ImplicitSolveSlots,
+    apply_inverse_inertia,
+    save_inertia_factors,
+)
 from .mechanics import record
 
 zeros_like = wp.zeros_like
@@ -261,7 +266,7 @@ def _parts(x: _Result) -> list[wp.array]:
 
 
 @dataclass(frozen=True)
-class _Program:
+class _DerivativeProgram:
     """Immutable device program for a single operation and input layout.
 
     Args:
@@ -278,7 +283,7 @@ class _Program:
     """Input slots in tangent order."""
     targets: wp.array
     """Result slots in output order, allowing repeated indices."""
-    boundaries: tuple[SolveBoundary, ...]
+    boundaries: tuple[ImplicitSolveSlots, ...]
     """Solve boundaries in chronological order, with compact slot indices."""
     input_width: int
     """Packed row width including inactive primal inputs."""
@@ -288,8 +293,8 @@ def _compile(
     binding: DifferentiableQuery,
     values: dict[str, Any],
     selected: tuple[tuple[str, tuple | None], ...],
-    stages: list[SavedSolve],
-) -> _Program:
+    stages: list[ForwardDynamicsStage],
+) -> _DerivativeProgram:
     """Resolve scalar dependencies once for the requested input and output layout.
 
     Args:
@@ -324,12 +329,12 @@ def _compile(
     roots = [slot for pair in boundaries for indices in pair for slot in indices]
     rows, slots = graph.compact(sources + targets + roots)
     device = binding.runtime.device
-    return _Program(
+    return _DerivativeProgram(
         wp.array(rows, dtype=wp.float64, device=device),
         wp.array([slots[i] for i in sources], dtype=int, device=device),
         wp.array([slots[i] for i in targets], dtype=int, device=device),
         tuple(
-            SolveBoundary(
+            ImplicitSolveSlots(
                 slots[outputs[0]],
                 wp.array([slots[i] for i in inputs], dtype=int, device=device),
             )
@@ -368,7 +373,7 @@ def _force_products(
     value = binding.operation(**values, workspace=cache.workspace)
     force = values["external_force"]
     group = cache.workspace.groups[run.models[0]]
-    kernel, operands = save_factors(group)
+    kernel, operands = save_inertia_factors(group)
     indices = cache.indices
 
     def solve(seed: wp.array, target: wp.array) -> wp.array:
@@ -447,14 +452,14 @@ def linearize(
     ):
         return _force_products(binding, values, pack)
     arrays = tuple(selected.values())
-    stages: list[SavedSolve] = []
+    stages: list[ForwardDynamicsStage] = []
     if binding.derivative_mode == "mixed" and binding.name in (
         "forward_dynamics",
         "state_derivative",
         "step",
     ):
         token = observe_solve.set(
-            lambda group: stages.append(SavedSolve.capture(group))
+            lambda group: stages.append(ForwardDynamicsStage.capture(group))
         )
         try:
             value = binding.operation(**values)
@@ -564,7 +569,7 @@ def linearize(
                 inputs=[rows, slopes, reverse, start, stop, d],
                 device=device,
             )
-            replay_solve(stages[i], boundary, d, reverse)
+            apply_inverse_inertia(stages[i], boundary, d, reverse)
             cursor = boundary.output
         start, stop = (0, cursor) if reverse else (cursor, rows.shape[0])
         wp.launch(

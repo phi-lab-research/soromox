@@ -7,7 +7,7 @@ from soromox.execution import UnsupportedQueryError, backends
 from soromox.execution.mechanics import layout
 from soromox.execution.mechanics.blocks import elimination_schedule
 from tests.cases.mechanisms import serial_model
-from tests.execution.recursive_cases import moving_rod
+from tests.execution.recursive_dynamics_cases import floating_rod_with_payload
 from tests.execution.test_runtime import Probe
 
 
@@ -49,5 +49,5 @@ def test_cell_partition() -> None:
         ]
         assert schedule.width == 4
     # The metric mounting point can cross a cell boundary after a length edit.
-    merged = elimination_schedule(layout.dynamics(moving_rod(), 2).path)
+    merged = elimination_schedule(layout.dynamics(floating_rod_with_payload(), 2).path)
     assert merged.blocks[:, :2].tolist() == [[0, 6], [6, 18]]

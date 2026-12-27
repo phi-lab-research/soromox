@@ -153,7 +153,7 @@ def assemble(
         UnsupportedQueryError: If no dynamics assembly is defined for the query.
     """
     components = ENERGY_COMPONENTS.get(name)
-    coupled = name in ("dynamics_terms", "inverse_dynamics", "forward_dynamics")
+    coupled = name in ("dynamics_terms", "forward_dynamics")
     if components is None and not coupled and name not in TERM_NAMES:
         raise UnsupportedQueryError(f"Unknown dynamics assembly: {name}")
     free = q.size != v.size

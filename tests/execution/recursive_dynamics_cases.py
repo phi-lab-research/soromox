@@ -10,7 +10,7 @@ from soromox.execution.status import OPERATION_IDS, StatusCode
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
 
 
-def check_recursion(
+def check_recursive_dynamics(
     backend: str, device: str, host: Callable[[Any], np.ndarray]
 ) -> None:
     """Compare recursive and dense serial dynamics.
@@ -23,8 +23,8 @@ def check_recursion(
     Returns:
         None. Check inverse effort, inertia products, accelerations and derivatives.
     """
-    m = compliant_arm().build()
-    run = m.prepare(
+    model = compliant_arm().build()
+    run = model.prepare(
         backend=backend,
         device=device,
         dtype="float64",
@@ -34,30 +34,38 @@ def check_recursion(
     params = run.parameters()
     q = run._ops.array(run, [[0.1, 0.4], [0.5, -0.2]])
     v = run._ops.array(run, [[0.6, 0.3], [-0.7, 0.6]])
-    x = run.state(params, q=q, v=v)
-    mtx = host(run.inertia_matrix(params, x))
+    state = run.state(params, q=q, v=v)
+    prescribed = run.import_arrays(np.array([[0.3, -0.7], [0.2, 0.6]]))
+    matrix = host(run.inertia_matrix(params, state))
     np.testing.assert_allclose(
-        host(run.inertia_product(params, x, q)),
-        np.einsum("wij,wj->wi", mtx, host(q)),
+        host(run.inertia_product(params, state, prescribed)),
+        np.einsum("wij,wj->wi", matrix, host(prescribed)),
         atol=1.0e-10,
     )
-    effort = run.recursive_inverse_dynamics(params, x, q)
-    np.testing.assert_allclose(
-        host(effort), host(run.inverse_dynamics(params, x, q)), atol=1.0e-10
+    effort = run.inverse_dynamics(params, state, prescribed)
+    terms = run.dynamics_terms(params, state)
+    expected = (
+        (matrix @ host(prescribed)[..., None])[..., 0]
+        + host(terms.coriolis_force)
+        + host(terms.gravity_force)
+        + host(terms.passive_force)
     )
+    np.testing.assert_allclose(host(effort), expected, atol=1.0e-10)
     solve = run.query("forward_dynamics", wrt=("external_force",))
-    a, record = solve.linearize(params, x, external_force=effort)
-    np.testing.assert_allclose(host(a), host(q), atol=1.0e-8)
+    a, record = solve.linearize(params, state, external_force=effort)
+    np.testing.assert_allclose(host(a), host(prescribed), atol=1.0e-8)
     with record:
-        grad = record.vjp(q).external_force
+        grad = record.vjp(prescribed).external_force
         np.testing.assert_allclose(
-            host(grad), np.linalg.solve(mtx, host(q)[..., None])[..., 0], atol=1.0e-8
+            host(grad),
+            np.linalg.solve(matrix, host(prescribed)[..., None])[..., 0],
+            atol=1.0e-8,
         )
 
     invalid = run._ops.array(run, [[0.1, 0.4], [np.nan, -0.2]])
     for name in (
         "inertia_product",
-        "recursive_inverse_dynamics",
+        "inverse_dynamics",
         "forward_dynamics",
     ):
         inputs = (
@@ -65,12 +73,12 @@ def check_recursion(
             if name == "forward_dynamics"
             else {"acceleration": invalid}
         )
-        _, status = run.query(name)(params, x, **inputs, errors="return")
+        _, status = run.query(name)(params, state, **inputs, errors="return")
         np.testing.assert_array_equal(host(status.code), [0, StatusCode.INVALID_INPUT])
         assert host(status.operation)[1] == OPERATION_IDS[name]
 
 
-def moving_rod() -> sm.Model:
+def floating_rod_with_payload() -> sm.Model:
     """Build a free rod with an offset inertia at a fixed material distance.
 
     Returns:
@@ -93,7 +101,7 @@ def moving_rod() -> sm.Model:
     )
 
 
-def check_rod(
+def check_rod_dynamics(
     model: sm.Model,
     backend: str,
     device: str,
@@ -131,13 +139,21 @@ def check_rod(
     state = run.state(params, q=q, v=run.import_arrays(rng.normal(0, 0.02, shape)))
     force = run.import_arrays(rng.normal(0, 0.003, shape))
     terms = run.dynamics_terms(params, state)
-    rhs = (
-        host(force)
-        - host(terms.coriolis_force)
-        - host(terms.gravity_force)
-        - host(terms.passive_force)
+    bias = (
+        host(terms.coriolis_force)
+        + host(terms.gravity_force)
+        + host(terms.passive_force)
     )
+    rhs = host(force) - bias
     matrix = host(terms.inertia_matrix)
+    prescribed = run.import_arrays(rng.normal(0, 0.3, shape))
+    required = run.inverse_dynamics(params, state, prescribed)
+    np.testing.assert_allclose(
+        host(required),
+        (matrix @ host(prescribed)[..., None])[..., 0] + bias,
+        rtol=1e-8,
+        atol=1e-8,
+    )
     solve = run.query("forward_dynamics")
     if compile_solve is not None:
         solve = compile_solve(solve, static_argnames=("errors",))
@@ -152,16 +168,22 @@ def check_rod(
     )
 
 
-def check_implicit(
-    model: sm.Model, backend: str, device: str, host: Callable[[Any], np.ndarray]
+def check_forward_dynamics_derivatives(
+    model: sm.Model,
+    backend: str,
+    device: str,
+    host: Callable[[Any], np.ndarray],
+    *,
+    derivative_mode: str = "mixed",
 ) -> None:
-    """Compare the mixed solve with independent inverse dynamics differences.
+    """Check solve derivatives against differences of independently assembled terms.
 
     Args:
         model: Serial model with a rod at its root.
         backend: Backend name.
         device: Execution device.
         host: Copy a native array to the host.
+        derivative_mode: Differentiate the residual or the explicit elimination.
 
     Returns:
         None. Verify the implicit residual, transpose and shared load reduction.
@@ -191,7 +213,11 @@ def check_implicit(
     dl = np.array([0.02, -0.03])
     df = rng.normal(0, 0.001, (1, shape[1]))
     force = array(rng.normal(0, 0.002, df.shape))
-    op = run.query("forward_dynamics", wrt=("state", length, "external_force"))
+    op = run.query(
+        "forward_dynamics",
+        wrt=("state", length, "external_force"),
+        derivative_mode=derivative_mode,
+    )
     a, record = op.linearize(p, x, external_force=force)
     seed = rng.normal(size=shape)
     with record:
@@ -217,7 +243,13 @@ def check_implicit(
     for t in (h, -h):
         fields = p.at[link].set(length=array(lengths + t * dl))
         trial = run.state(fields, q=array(q + t * dq), v=array(v + t * dv))
-        loads.append(host(run.inverse_dynamics(fields, trial, a)))
+        terms = run.dynamics_terms(fields, trial)
+        loads.append(
+            (host(terms.inertia_matrix) @ host(a)[..., None])[..., 0]
+            + host(terms.coriolis_force)
+            + host(terms.gravity_force)
+            + host(terms.passive_force)
+        )
     action = host(run.inertia_matrix(p, x)) @ da[..., None]
     np.testing.assert_allclose(
         action[..., 0], df - (loads[0] - loads[1]) / (2 * h), rtol=3e-5, atol=2e-7

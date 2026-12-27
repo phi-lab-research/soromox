@@ -37,16 +37,13 @@ TERM_QUERIES = (
     *ENERGIES,
     "dynamics_terms",
 )
-RECURSIVE = (
-    "inertia_product",
-    "recursive_inverse_dynamics",
-)
+EFFORT_QUERIES = ("inverse_dynamics", "inertia_product")
 OPERATIONS = (
     *KINEMATICS,
     *TERM_QUERIES,
     "inverse_dynamics",
     "forward_dynamics",
-    *RECURSIVE,
+    "inertia_product",
 )
 
 
@@ -353,8 +350,8 @@ class _TermsQuery(_MechanicalQuery):
         )
 
 
-class _InverseDynamicsQuery(_MechanicalQuery):
-    """Compute the total effort for a prescribed acceleration."""
+class _GeneralizedEffortQuery(_MechanicalQuery):
+    """Compute inertial or total generalized effort for a prescribed acceleration."""
 
     def __call__(
         self,
@@ -367,7 +364,7 @@ class _InverseDynamicsQuery(_MechanicalQuery):
         out: Any = None,
         status: Status | None = None,
     ) -> Any:
-        """Compute the total effort for a prescribed acceleration.
+        """Compute inertial or total generalized effort for a prescribed acceleration.
 
         Args:
             params: Physical parameters of the bound runtime.
@@ -383,7 +380,7 @@ class _InverseDynamicsQuery(_MechanicalQuery):
             optionally paired with diagnostics.
         """
         if acceleration is None:
-            raise TypeError("inverse_dynamics requires acceleration")
+            raise TypeError(f"{self.name} requires acceleration")
         _validate_vector(self.runtime, "acceleration", acceleration)
         return self._execute(
             params,
@@ -475,8 +472,8 @@ def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
         return _JacobianQuery(runtime, name, evaluate)
     if name in TERM_QUERIES:
         return _TermsQuery(runtime, name, evaluate)
-    if name in ("inverse_dynamics", "inertia_product", "recursive_inverse_dynamics"):
-        return _InverseDynamicsQuery(runtime, name, evaluate)
+    if name in EFFORT_QUERIES:
+        return _GeneralizedEffortQuery(runtime, name, evaluate)
     if name == "forward_dynamics":
         return _ForwardDynamicsQuery(runtime, name, evaluate)
     raise UnsupportedQueryError(f"Unknown mechanical query: {name}")

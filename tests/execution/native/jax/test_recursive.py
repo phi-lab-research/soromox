@@ -12,21 +12,21 @@ from soromox import model as sm
 from soromox.execution.jax.mechanics import motion, recursive
 from soromox.execution.status import StatusCode
 from tests.cases.mechanisms import filtered_flexor, serial_model
-from tests.execution.recursive_cases import (
-    check_implicit,
-    check_recursion,
-    check_rod,
-    moving_rod,
+from tests.execution.recursive_dynamics_cases import (
+    check_forward_dynamics_derivatives,
+    check_recursive_dynamics,
+    check_rod_dynamics,
+    floating_rod_with_payload,
 )
 
 
-def test_recursion() -> None:
+def test_recursive_dynamics() -> None:
     """Exercise JAX recursive dynamics."""
     with jax.enable_x64(True):
-        check_recursion("jax", "cpu", np.asarray)
+        check_recursive_dynamics("jax", "cpu", np.asarray)
 
 
-@pytest.mark.parametrize("case", [serial_model, moving_rod])
+@pytest.mark.parametrize("case", [serial_model, floating_rod_with_payload])
 def test_compiled_rod(case: Callable) -> None:
     """Check a compiled recursive solve against the assembled equation.
 
@@ -34,7 +34,7 @@ def test_compiled_rod(case: Callable) -> None:
         case: Mixed or floating model factory.
     """
     with jax.enable_x64(True):
-        check_rod(case(), "jax", "cpu", np.asarray, jax.jit)
+        check_rod_dynamics(case(), "jax", "cpu", np.asarray, jax.jit)
 
 
 def test_singular_zero_load() -> None:
@@ -72,7 +72,7 @@ def test_implicit() -> None:
         with patch.object(
             recursive, "factor_block", wraps=recursive.factor_block
         ) as factor:
-            check_implicit(model, "jax", "cpu", np.asarray)
+            check_forward_dynamics_derivatives(model, "jax", "cpu", np.asarray)
         factor.assert_called_once()
 
 

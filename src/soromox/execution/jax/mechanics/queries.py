@@ -11,9 +11,9 @@ from ...mechanics import layout, serial
 from ...mechanics.blocks import BlockSchedule, elimination_schedule
 from ...mechanics.queries import (
     DERIVED_MATRICES,
+    EFFORT_QUERIES,
     ENERGIES,
     FORCE_COMPONENTS,
-    RECURSIVE,
 )
 from ...mechanics.strain import strain_map
 from ...queries import Query, UnsupportedQueryError
@@ -22,10 +22,10 @@ from ...status import OPERATION_IDS, Status, StatusCode
 from ..operands import map_worlds
 from ..status import make_status
 from .assembly import assemble
-from .dense import eval_forward_dynamics, eval_inverse_dynamics
+from .dense import eval_forward_dynamics
 from .dynamics_terms import eval_dynamics_term
 from .kinematics import sample_frames
-from .recursive import apply
+from .recursive import eval_recursive_dynamics
 from .strain import sample_strain
 
 jax.tree_util.register_dataclass(mech.DynamicsTerms)
@@ -73,14 +73,21 @@ def _one(
     else:
         assert plan is not None
         if schedule is not None:
-            return apply(plan, name, packed_params, q, v, data, coordinates, schedule)
+            return eval_recursive_dynamics(
+                plan,
+                schedule,
+                packed_params,
+                q,
+                v,
+                name=name,
+                generalized_input=data,
+                coordinates=coordinates,
+            )
         terms, valid = assemble(plan, name, packed_params, q, v, coordinates)
         if name in mech.TERM_NAMES:
             result = getattr(terms, name)
         elif name == "dynamics_terms":
             result = terms
-        elif name == "inverse_dynamics":
-            result = eval_inverse_dynamics(terms, data)
         elif name == "forward_dynamics":
             valid &= jnp.isfinite(data).all()
             result, singular = eval_forward_dynamics(terms, data)
@@ -111,7 +118,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
     )
 
     schedule = None
-    if name in RECURSIVE or (
+    if name in EFFORT_QUERIES or (
         name == "forward_dynamics" and runtime.forward_dynamics_solver == "recursive"
     ):
         assert plan is not None

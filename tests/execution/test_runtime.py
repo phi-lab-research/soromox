@@ -124,7 +124,6 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         "inverse_dynamics": ("acceleration",),
         "forward_dynamics": ("control",),
         "inertia_product": ("acceleration",),
-        "recursive_inverse_dynamics": ("acceleration",),
     }
     assert tuple(families) == mechanics.OPERATIONS
     expected_order = list(families)
@@ -186,7 +185,6 @@ def test_operation_ids() -> None:
             "inverse_dynamics",
             "forward_dynamics",
             "inertia_product",
-            "recursive_inverse_dynamics",
         ),
         6: ("actuation",),
         7: ("fixed_step", "diffrax"),
@@ -197,7 +195,6 @@ def test_operation_ids() -> None:
     assert OPERATION_IDS["inverse_dynamics"] == 502
     assert OPERATION_IDS["forward_dynamics"] == 503
     assert OPERATION_IDS["inertia_product"] == 504
-    assert OPERATION_IDS["recursive_inverse_dynamics"] == 505
 
 
 def test_actuation_signatures(monkeypatch: pytest.MonkeyPatch) -> None:

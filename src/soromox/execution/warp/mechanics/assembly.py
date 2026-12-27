@@ -137,7 +137,7 @@ def sample(
 
 
 @wp.func
-def eval_section(
+def eval_mass_site(
     data: Dynamics,
     path: Path,
     params: wp.array2d[wp.float64],
@@ -290,7 +290,7 @@ def eval_section(
 
 
 @wp.func
-def section_terms(
+def accumulate_site_terms(
     data: Dynamics,
     path: Path,
     params: wp.array2d[wp.float64],
@@ -299,7 +299,10 @@ def section_terms(
     num_dofs: int,
     site: int,
 ) -> Mass:
-    """Evaluate central inertia and project the local elastic stress.
+    """Return the mass properties and add elastic effort at one mass site.
+
+    A site is either a rod quadrature point or an attached rigid body.
+    Only the quadrature point contributes elastic stress.
 
     Args:
         data: Mass site descriptors and term buffers.
@@ -313,7 +316,7 @@ def section_terms(
     Returns:
         Central mass properties with negative mass marking invalid input.
     """
-    out, stress, ds = eval_section(data, path, params, world, offset, num_dofs, site)
+    out, stress, ds = eval_mass_site(data, path, params, world, offset, num_dofs, site)
     if ds == wp.float64(0.0):
         return out
     node = path.targets[site]

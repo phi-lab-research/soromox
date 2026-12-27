@@ -167,9 +167,13 @@ preserve the coupling at that mount.
 fields = recursive.parameters()
 initial = recursive.state(fields)
 a = recursive.forward_dynamics(fields, initial)
-effort = recursive.recursive_inverse_dynamics(fields, initial, acceleration=a)
+effort = recursive.inverse_dynamics(fields, initial, acceleration=a)
 inertial_effort = recursive.inertia_product(fields, initial, acceleration=a)
 ```
+
+Both forward solvers use the same recursive effort queries.
+`inertia_product` computes `M @ a`. `inverse_dynamics` also includes Coriolis,
+gravity and passive forces. Neither query requires a forward solve.
 
 On CUDA the dense solver splits eligible deformable models into separate
 passes for motion, projection, assembly and solution. The choice depends on

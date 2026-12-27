@@ -238,7 +238,7 @@ def _launch_packed(group: _Buffers, operation_id: int, output: Any) -> None:
         submit.launch(
             recursive.forward_dynamics_kernel
             if group.factors is not None
-            else recursive.evaluate_recursive_kernel
+            else recursive.generalized_effort_kernel
             if group.dynamics.recursive
             else kernels.evaluate_mechanics_kernel,
             dim=num_worlds,

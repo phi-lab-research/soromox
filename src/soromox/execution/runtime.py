@@ -879,6 +879,8 @@ class ModelRuntime:
     ) -> Any:
         """Compute the total generalized effort for a prescribed acceleration.
 
+        Both forward solvers use the same recursive inverse dynamics.
+
         Args:
             params: Physical inputs for this runtime.
             state: Current configurations and velocities.
@@ -974,45 +976,6 @@ class ModelRuntime:
             the result is paired with diagnostics in global world order.
         """
         return self.query("inertia_product")(
-            params,
-            state,
-            acceleration,
-            errors=errors,
-            workspace=workspace,
-            out=out,
-            status=status,
-        )
-
-    def recursive_inverse_dynamics(
-        self,
-        params: Parameters,
-        state: State,
-        acceleration: Any,
-        *,
-        errors: ErrorPolicy = "raise",
-        workspace: Workspace | None = None,
-        out: Any = None,
-        status: Status | None = None,
-    ) -> Any:
-        """Use recursive motion and wrench transport to compute the total generalized effort for a prescribed acceleration.
-
-        Args:
-            params: Physical inputs for this runtime.
-            state: Current configurations and velocities.
-            acceleration: Native array of shape ``(1, nv)`` or ``(W, nv)``, or a mapping
-                by model for mixed worlds.
-            errors: Use "raise" for a host check or "return" for device diagnostics.
-            workspace: Reusable Warp scratch for this query and frame selection.
-            out: Independent Warp result buffers in runtime precision.
-            status: Warp diagnostics in global world order.
-
-        Returns:
-            Required ``M @ acceleration + Cv + G + P`` of shape ``(W, nv)``,
-            before subtracting known external loads.
-            Mixed Warp results use model keys. With ``errors="return"``,
-            the result is paired with diagnostics in global world order.
-        """
-        return self.query("recursive_inverse_dynamics")(
             params,
             state,
             acceleration,

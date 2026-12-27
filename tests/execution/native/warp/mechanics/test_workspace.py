@@ -11,7 +11,7 @@ from soromox import ModelRuntime
 from soromox import model as sm
 from soromox.execution.warp import api
 from soromox.execution.warp.actuation import queries as actuation
-from soromox.execution.warp.mechanics import kernels
+from soromox.execution.warp.mechanics import kernels, recursive
 from soromox.execution.warp.status import _record_kernel
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
 
@@ -168,9 +168,14 @@ def test_fused_evaluation(device: str, name: str) -> None:
             if kernel not in auxiliary:
                 assert call.kwargs["block_dim"] == 32
                 evaluations.append((kernel, call.kwargs["dim"]))
+        expected = (
+            recursive.generalized_effort_kernel
+            if name == "inverse_dynamics"
+            else kernels.evaluate_mechanics_kernel
+        )
         assert evaluations == [
-            (kernels.evaluate_mechanics_kernel, 2),
-            (kernels.evaluate_mechanics_kernel, 1),
+            (expected, 2),
+            (expected, 1),
         ]
 
 
