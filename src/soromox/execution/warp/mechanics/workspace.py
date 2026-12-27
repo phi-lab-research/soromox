@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from math import prod
 from typing import Any
 
-import numpy as np
 import warp as wp
 
 from .... import model as sm
@@ -19,6 +18,7 @@ from ... import mechanics as mech
 from ...mechanics import DynamicsTerms, serial
 from ...mechanics import layout as offsets
 from ...runtime import ModelRuntime
+from .assembly import Dynamics
 from .kinematics import Motion, Path, Vec6d
 
 
@@ -43,14 +43,11 @@ class Layout:
 class _Buffers:
     layout: Layout
     world_ids: wp.array
-    strain_indices: wp.array
-    second_joint_position: wp.vec3d
-    sites: wp.array
-    joint_coupling: wp.array
+    path: Path
+    dynamics: Dynamics | None
     packed_params: wp.array
     result: wp.array
     status_codes: wp.array
-    path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -74,7 +71,7 @@ class Workspace:
 
 def _describe(
     model: sm.Model, world_ids: tuple[int, ...], name: str, target: sm.Frame | None
-) -> tuple[Layout, np.ndarray | serial.Traversal]:
+) -> tuple[Layout, offsets.Dynamics | serial.Traversal]:
     """Encode frames, resolved quadrature and body offsets once per binding.
 
     Args:
@@ -86,67 +83,26 @@ def _describe(
     Returns:
         Output description and packed site rows in group order.
     """
-    num_dofs = model.num_generalized_velocities
-    rod = bool(mech.components(model))
     num_worlds = len(world_ids)
-    rows = []
-
-    def add(
-        site: mech.Site, coordinate: Any, base: int = -1, weight: float = 0.0
-    ) -> None:
-        """Append one frame to the host site table.
-
-        Args:
-            site: Body or material attachment.
-            coordinate: Absolute or fractional coordinates of the frame.
-            base: Body offset in each packed row, negative for distributed mass.
-            weight: Quadrature coefficient on the normalized interval.
-
-        Returns:
-            None. Append one record for each world to rows.
-        """
-        block = np.zeros((num_worlds, 17))
-        block[:, 0] = site.joint_depth
-        block[:, 1] = coordinate
-        block[:, 2] = site.fraction
-        block[:, 3:6] = site.transform.xyz
-        block[:, 6:15] = np.ravel(site.transform.rotation)
-        block[:, 15] = base
-        block[:, 16] = weight
-        rows.append(block)
-
-    shape: tuple[int, ...] | DynamicsTerms[tuple[int, ...]]
     if name in mech.KINEMATICS:
         if target is None:
             raise TypeError("Supply a target Frame")
-        plan = serial.kinematics(model, num_worlds, target)
-        shape = mech.output_shape(name, num_worlds, num_dofs, plan.sample_shape)
-        return Layout(model, world_ids, shape, plan.fields), plan
+        path = serial.kinematics(model, num_worlds, target)
+        description: serial.Traversal | offsets.Dynamics = path
     else:
         if target is not None:
-            raise TypeError("Unexpected frame")
-        shape = mech.output_shape(name, num_worlds, num_dofs)
-        if rod:
-            grid = model.link_layouts[0].quadrature
-            assert grid is not None
-            tip_site = mech.site(model, model.spec.root.tip)
-            for coordinate, weight in zip(grid.fractions, grid.weights, strict=True):
-                add(tip_site, coordinate, weight=weight)
-        for i, (_, mount) in enumerate(mech.bodies(model)):
-            add(
-                mount,
-                mount.coordinate,
-                (offsets.ROD_END if rod else offsets.JOINTS_END)
-                + offsets.BODY_WIDTH * i,
-            )
-    return Layout(model, world_ids, shape, tuple(mech.fields(model))), np.stack(
-        rows, axis=1
+            raise TypeError("Unexpected frame for a dynamics query")
+        description = offsets.dynamics(model, num_worlds)
+        path = description.path
+    shape = mech.output_shape(
+        name, num_worlds, model.num_generalized_velocities, path.sample_shape
     )
+    return Layout(model, world_ids, shape, path.fields), description
 
 
 def _descriptions(
     runtime: ModelRuntime, name: str, target: Any
-) -> list[tuple[Layout, np.ndarray | serial.Traversal]]:
+) -> list[tuple[Layout, offsets.Dynamics | serial.Traversal]]:
     """Resolve the device contract for all groups before launching.
 
     Args:
@@ -236,24 +192,28 @@ def allocate_workspace(
     groups = {}
     for layout, sites in _descriptions(runtime, name, target):
         model = layout.model
-        strain_indices = mech.components(model)
         num_dofs = model.num_generalized_velocities
         num_worlds = len(layout.world_ids)
-        size = (
-            offsets.ROD_END if strain_indices else offsets.JOINTS_END
-        ) + offsets.BODY_WIDTH * len(mech.bodies(model))
-        path = None
-        if isinstance(sites, serial.Traversal):
-            path = allocate_path(
-                sites, num_worlds, num_dofs, device, name == "jacobian"
+        dynamics = None
+        if isinstance(sites, offsets.Dynamics):
+            plan = sites.path
+            dynamics = Dynamics()
+            dynamics.sites = wp.array(sites.sites, dtype=wp.float64, device=device)
+            dynamics.joints = wp.array(sites.joints, dtype=wp.int32, device=device)
+            dynamics.impedance = wp.array(
+                sites.impedance, dtype=wp.float64, device=device
             )
-            size = sites.width
-            sites = np.zeros((1, 1, 1))
-        if strain_indices or path is not None:
-            second_joint_position = (0.0, 0.0, 0.0)
+            dynamics.terms = wp.empty(  # type: ignore[assignment]
+                (num_worlds, num_dofs * num_dofs + 3 * num_dofs),
+                dtype=wp.float64,
+                device=device,
+            )
         else:
-            assert model.spec.root.tip_transform is not None
-            second_joint_position = model.spec.root.tip_transform.xyz
+            plan = sites
+        path = allocate_path(
+            plan, num_worlds, num_dofs, device, name != "forward_kinematics"
+        )
+        size = plan.width
         width = (
             num_dofs * num_dofs + 3 * num_dofs
             if isinstance(layout.shape, DynamicsTerms)
@@ -262,16 +222,13 @@ def allocate_workspace(
         groups[model] = _Buffers(
             layout,
             wp.array(layout.world_ids, dtype=wp.int32, device=device),
-            wp.array(np.asarray(strain_indices, np.int32), device=device),
-            wp.vec3d(*second_joint_position),
-            wp.array(sites, dtype=wp.float64, device=device),
-            wp.array(mech.coupling(model), dtype=wp.float64, device=device),
+            path,
+            dynamics,
             wp.empty(
                 (num_worlds, size + 3 * num_dofs), dtype=wp.float64, device=device
             ),
             wp.empty((num_worlds, width), dtype=wp.float64, device=device),
             wp.empty(num_worlds, dtype=wp.int32, device=device),
-            path,
         )
     return Workspace(
         runtime,

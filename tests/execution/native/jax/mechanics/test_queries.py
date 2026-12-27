@@ -12,6 +12,7 @@ from soromox.execution import UnsupportedQueryError
 from tests.cases.mechanisms import filtered_flexor
 from tests.execution.mechanical_cases import (
     check_arm,
+    check_axial_modes,
     check_rigid_backbone,
     check_rod,
     check_rotary_stage,
@@ -26,6 +27,7 @@ from tests.execution.mechanical_cases import (
     "case",
     [
         check_arm,
+        check_axial_modes,
         check_rod,
         check_rotary_stage,
         check_singular,
@@ -52,12 +54,10 @@ def test_mechanical_reference(case: Callable) -> None:
 
 
 def test_layout_support_is_checked_at_query_binding() -> None:
-    """Allow variable strain data while rejecting unsupported mechanics before tracing."""
-    spec = filtered_flexor()
+    """Reject floating bases before tracing."""
+    spec = filtered_flexor().with_actuators()
+    spec = sm.ModelSpec(spec.root, root_joint=sm.JointSpec.free("base"))
     model = spec.build(spatial_discretization=sm.GVS.legendre(order=1))
     run = model.prepare(backend="jax", device="cpu")
-    state = run.state(run.parameters())
-    assert state.q.shape == (1, model.num_generalized_coordinates)
-    assert "constant strain" in run.explain("forward_dynamics")["unsupported"]
-    with pytest.raises(UnsupportedQueryError, match="constant strain"):
+    with pytest.raises(UnsupportedQueryError, match="free"):
         run.query("forward_dynamics")

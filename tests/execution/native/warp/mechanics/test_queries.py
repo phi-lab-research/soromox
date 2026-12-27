@@ -12,6 +12,7 @@ from soromox.execution.warp import api
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
 from tests.execution.mechanical_cases import (
     check_arm,
+    check_axial_modes,
     check_rigid_backbone,
     check_rod,
     check_rotary_stage,
@@ -26,6 +27,7 @@ from tests.execution.mechanical_cases import (
     "case",
     [
         check_arm,
+        check_axial_modes,
         check_rod,
         check_rotary_stage,
         check_singular,

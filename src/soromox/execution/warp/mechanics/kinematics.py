@@ -5,7 +5,10 @@ import warp as wp
 
 from ...mechanics import serial as s
 from ..math.lie_algebra import se3
-from ..math.lie_algebra.jacobian_coefficients import spatial_left_jacobian_coefficients
+from ..math.lie_algebra.jacobian_coefficients import (
+    spatial_left_jacobian_coefficients,
+    spatial_left_jacobian_derivatives,
+)
 from ..math.spatial import Vec6d, angular_part, linear_part
 from . import magnus
 from .joints import eval_joint_motion
@@ -17,6 +20,8 @@ from .strain import basis_column
 class Motion:
     rotation: wp.mat33d
     position: wp.vec3d
+    velocity: Vec6d
+    bias: Vec6d
 
 
 @wp.struct
@@ -85,6 +90,7 @@ def eval_frame_motion(
     offset: int,
     num_dofs: int,
     compute_columns: bool,
+    compute_bias: bool,
 ) -> bool:
     """Propagate poses and velocity columns through the shared path.
 
@@ -95,6 +101,7 @@ def eval_frame_motion(
         offset: Configuration start.
         num_dofs: Generalized velocity width.
         compute_columns: Evaluate the spatial Jacobian.
+        compute_bias: Propagate velocity and convective acceleration.
 
     Returns:
         Whether all increments were valid.
@@ -148,7 +155,8 @@ def eval_frame_motion(
             transform[0, 3], transform[1, 3], transform[2, 3]
         )
         current.rotation = base.rotation * se3.rotation(transform)
-        path.poses[local_world_id, node] = current
+        left_rate = Vec6d()
+        right_rate = Vec6d()
         if compute_columns:
             coeff = spatial_left_jacobian_coefficients(
                 wp.dot(angular_part(xi), angular_part(xi))
@@ -164,9 +172,44 @@ def eval_frame_motion(
                         right = basis_column(
                             steps, path.components, node, j, samples.second
                         )
+                        if compute_bias:
+                            speed = packed_params[local_world_id, offset + num_dofs + j]
+                            left_rate += left * speed
+                            right_rate += right * speed
                         local = se3.left_jacobian_action(
                             xi, magnus.direction(samples, left, right), coeff
                         )
                     col = col + transport(base, local)
                 path.columns[local_world_id, node, j] = col
+            if compute_bias:
+                local_velocity = Vec6d()
+                local_bias = Vec6d()
+                if kind == s.BACKBONE:
+                    xi_dot = magnus.direction(samples, left_rate, right_rate)
+                    xi_ddot = se3._ad_action(left_rate, right_rate) * (
+                        samples.length
+                        * samples.length
+                        * wp.float64(0.28867513459481287)
+                    )
+                    derivative = spatial_left_jacobian_derivatives(
+                        wp.dot(angular_part(xi), angular_part(xi))
+                    ) * (
+                        wp.float64(2.0) * wp.dot(angular_part(xi), angular_part(xi_dot))
+                    )
+                    local_velocity = se3.left_jacobian_action(xi, xi_dot, coeff)
+                    local_bias = se3.left_jacobian_derivative_action(
+                        xi, xi_dot, xi_dot, xi_ddot, coeff, derivative
+                    )
+                elif kind != s.FIXED:
+                    local_velocity = (
+                        screw * packed_params[local_world_id, offset + num_dofs + start]
+                    )
+                relative = transport(base, local_velocity)
+                current.velocity = base.velocity + relative
+                current.bias = (
+                    base.bias
+                    + transport(base, local_bias)
+                    + se3._ad_action(base.velocity, relative)
+                )
+        path.poses[local_world_id, node] = current
     return valid

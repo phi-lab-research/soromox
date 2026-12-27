@@ -494,3 +494,47 @@ def check_rigid_backbone(prepare: Prepare, array: ArrayFactory, host: ToHost) ->
     pose = host(runtime.forward_kinematics(params, state, target))
     np.testing.assert_allclose(pose[:, 0, 3], [0.1, 0.15])
     assert runtime.jacobian(params, state, target).shape == (2, 6, 0)
+
+
+def check_axial_modes(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Check quadratic extension modes against exact polynomial integrals.
+
+    Args:
+        prepare: Bind the model in two worlds.
+        array: Upload state and parameters.
+        host: Retrieve mechanical terms.
+
+    Returns:
+        None. Verify distributed mass, gravity, elasticity and length scaling.
+    """
+    rod = sm.LinkSpec(
+        "elliptical",
+        length=0.2,
+        density=1000.0,
+        material=sm.IsotropicMaterial(1.5e6, 0.4),
+        cross_section=sm.CrossSection.elliptical(semi_major=0.01, semi_minor=0.005),
+    )
+    model = sm.ModelSpec(rod, gravity=(-9.81, 0.0, 0.0)).build(
+        spatial_discretization=sm.GVS.legendre(order=2, strain_components=("sigma_x",))
+    )
+    runtime = prepare(model)
+    lengths = np.array([0.15, 0.25])
+    params = runtime.parameters().at[rod].set(length=array(lengths))
+    q = np.array([[0.01, -0.02, 0.03]])
+    state = runtime.state(params, q=array(q), v=array([[0.3, 0.4, -0.2]]))
+    terms = runtime.dynamics_terms(params, state)
+    # Integrals from 0 to x of P_k(2x-1) for k=0,1,2.
+    primitives = np.array([[1.0, 0.0, 0.0], [-1.0, 1.0, 0.0], [1.0, -3.0, 2.0]])
+    powers = np.arange(1, 4)
+    gram = primitives @ (1 / (1 + powers[:, None] + powers)) @ primitives.T
+    area = np.pi * 0.01 * 0.005
+    density = rod.density * area
+    mass = density * lengths[:, None, None] ** 3 * gram
+    gravity = 9.81 * density * lengths[:, None] ** 2 * (primitives @ (1 / (powers + 1)))
+    elastic = (
+        rod.material.young_modulus * area * lengths[:, None] * q / np.array([1, 3, 5])
+    )
+    np.testing.assert_allclose(host(terms.inertia_matrix), mass, atol=1e-13)
+    np.testing.assert_allclose(host(terms.gravity_force), gravity, atol=1e-12)
+    np.testing.assert_allclose(host(terms.coriolis_force), 0.0, atol=1e-12)
+    np.testing.assert_allclose(host(terms.passive_force), elastic, atol=1e-11)

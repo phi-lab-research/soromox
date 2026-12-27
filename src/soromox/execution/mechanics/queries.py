@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
-from ...model import CrossSection, Frame, JointImpedance, Model, Transform
+from ...model import CrossSection, Frame, JointImpedance, Model
 from ..arrays import Control, Parameters, State
 from ..queries import ErrorPolicy, Query, UnsupportedQueryError
 from ..status import Status
@@ -28,7 +28,7 @@ OPERATIONS = (
 
 
 def unsupported(model: Model, name: str) -> str | None:
-    """Check the first two supported fixed base families.
+    """Check serial joint and material support.
 
     Args:
         model: Resolved layout.
@@ -40,49 +40,21 @@ def unsupported(model: Model, name: str) -> str | None:
     if name not in OPERATIONS:
         return "unknown mechanical operation"
     spec = model.spec
-    if name in KINEMATICS:
-        for joint in spec.joints:
-            if joint.kind not in ("fixed", "revolute", "prismatic"):
-                return f"unsupported joint kind {joint.kind}"
-        return None
-    if any(
-        j.parent_xform != Transform() or j.child_xform != Transform()
-        for j in spec.joints
-    ):
-        return "joint mount transforms"
-    if name not in KINEMATICS and any(
-        not isinstance(p, JointImpedance) for p in spec.passive_elements
-    ):
-        return "unsupported passive element"
-    if (
-        len(spec.links) == 1
-        and spec.root.length is not None
-        and spec.root_joint.kind == "fixed"
-    ):
-        gvs = model.link_layouts[0].spatial_discretization
-        cross_section = spec.root.cross_section
-        if gvs is None or gvs.cells != 1 or gvs.basis is None or gvs.basis.order != 0:
-            return "requires one constant strain cell"
-        if (
-            not isinstance(cross_section, CrossSection)
-            or cross_section.shape != "rectangular"
-            or cross_section.inner_dimensions
+    for joint in spec.joints:
+        if joint.kind not in ("fixed", "revolute", "prismatic"):
+            return f"unsupported joint kind {joint.kind}"
+    if name not in KINEMATICS:
+        if any(
+            not isinstance(element, JointImpedance) for element in spec.passive_elements
         ):
-            return "requires a solid rectangular cross section"
-        return None
-    if (
-        len(spec.links) == 2
-        and all(link.length is None for link in spec.links)
-        and all(j.kind == "revolute" for j in spec.joints)
-    ):
-        if (
-            spec.connections[0].parent != spec.root.tip
-            or spec.root.tip_transform is None
-            or spec.root.tip_transform.rotation != Transform().rotation
-        ):
-            return "requires the second joint at the unrotated tip of the parent link"
-        return None
-    return "requires a fixed rectangular rod or a rigid serial chain with two revolute joints"
+            return "unsupported passive element"
+        for link in spec.links:
+            section = link.cross_section
+            if section is not None and (
+                not isinstance(section, CrossSection) or section.inner_dimensions
+            ):
+                return "serial dynamics requires solid uniform cross sections"
+    return None
 
 
 def output_shape(

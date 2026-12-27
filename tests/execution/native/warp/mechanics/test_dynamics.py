@@ -7,7 +7,12 @@ import warp as wp
 from soromox import ModelRuntime
 from soromox import model as sm
 from soromox.execution.warp import api
-from tests.cases.mechanisms import compliant_arm, filtered_flexor
+from tests.cases.mechanisms import (
+    compliant_arm,
+    filtered_flexor,
+    rotary_stage,
+    serial_model,
+)
 
 
 def test_mixed_inverse_dynamics(device: str) -> None:
@@ -45,3 +50,44 @@ def test_mixed_inverse_dynamics(device: str) -> None:
     )
     _, status = run.inverse_dynamics(params, state, desired, errors="return")
     np.testing.assert_array_equal(status.code.numpy(), [0, 0, 1, 0])
+
+
+def test_variable_width_scratch(device: str) -> None:
+    """Check scratch reuse for interleaved chains across the six velocity boundary.
+
+    Args:
+        device: Native test device.
+
+    Returns:
+        None. Verify heterogeneous results after editing physical parameters.
+    """
+    chain = serial_model()
+    rigid = rotary_stage().build()
+    runtime = ModelRuntime.from_models(
+        [chain, rigid, chain], backend="warp", device=device, dtype="float64"
+    )
+    params = runtime.parameters()
+    state = runtime.state(params)
+    desired = {
+        model: wp.ones(
+            (1, model.num_generalized_velocities), dtype=wp.float64, device=device
+        )
+        for model in runtime.groups
+    }
+    scratch = api.allocate_workspace(runtime, "forward_dynamics")
+    out = api.allocate_output(runtime, "forward_dynamics")
+    pointers = [group.dynamics.terms.ptr for group in scratch.groups.values()]
+    for length in (0.17, 0.23):
+        params = params.at[chain][chain.spec.root].set(
+            length=wp.array([length], dtype=wp.float64, device=device)
+        )
+        load = runtime.inverse_dynamics(params, state, desired)
+        actual = runtime.forward_dynamics(
+            params, state, external_force=load, workspace=scratch, out=out
+        )
+        assert actual is out
+        assert pointers == [
+            group.dynamics.terms.ptr for group in scratch.groups.values()
+        ]
+        for model in runtime.groups:
+            np.testing.assert_allclose(actual[model].numpy(), 1, atol=1e-6)

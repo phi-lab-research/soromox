@@ -1,9 +1,7 @@
 """Backend independent mechanical results and attachment descriptions."""
 
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
-
-from ... import model as sm
+from typing import Generic, TypeVar
 
 _Array = TypeVar("_Array")
 
@@ -32,24 +30,3 @@ class DynamicsTerms(Generic[_Array]):
     """Effort required to balance gravity."""
     passive_force: _Array
     """Effort required to balance passive elements."""
-
-
-@dataclass(frozen=True)
-class Site:
-    """A rigid offset from a body, joint anchor or rod section.
-
-    Args:
-        joint_depth: Active joint count or one for a moving rod section.
-        fraction: Scale the coordinate by current rod length.
-        coordinate: Scalar, vector or sample grid.
-        transform: Offset from the moving frame.
-    """
-
-    joint_depth: int
-    """Number of moving ancestors, including this body."""
-    fraction: bool
-    """Whether the coordinate scales with the reference length."""
-    coordinate: Any
-    """Material abscissa in meters or a dimensionless fraction."""
-    transform: sm.Transform
-    """Rigid transform from the attachment frame to its moving reference."""
