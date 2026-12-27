@@ -1,7 +1,5 @@
 """Record differentiable pose, virtual work and inertia expressions for Warp."""
 
-from math import factorial
-
 import numpy as np
 
 from .... import model as sm
@@ -10,43 +8,7 @@ from ...integration.fixed import RK4_WEIGHTS
 from ...mechanics import layout
 from ...mechanics import serial as s
 from ...queries import UnsupportedQueryError
-from .recording import STEP, Scalar, cos, positive, sin, sqrt
-
-
-def _coefficients(x):
-    """Evaluate the three SE(3) functions of squared rotation, smooth at zero."""
-    if not isinstance(x, Scalar):
-        return (1.0, 0.5, 1 / 6)
-    delta = x - 0.25
-    regular = x.graph.node(STEP, delta.i)
-    angle = sqrt(0.25 + positive(delta))
-    small = x - positive(delta)
-    result = []
-    for n, value in enumerate(
-        (
-            sin(angle) / angle,
-            (1 - cos(angle)) / angle**2,
-            (angle - sin(angle)) / angle**3,
-        ),
-        1,
-    ):
-        poly = 0.0
-        for k in reversed(range(10)):
-            poly = poly * (-small) + 1 / factorial(2 * k + n)
-        result.append(poly + (value - poly) * regular)
-    return result
-
-
-def _exp(xi):
-    """Record the same angular first exponential as the native pose query."""
-    x, y, z = xi[:3]
-    a, b, c = _coefficients(x * x + y * y + z * z)
-    skew = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]], object)
-    square = skew @ skew
-    pose = np.eye(4, dtype=object)
-    pose[:3, :3] += skew * a + square * b
-    pose[:3, 3] = (np.eye(3) + skew * b + square * c) @ xi[3:]
-    return pose
+from ..math.expressions import cos, cross, exp_se3, positive, sin, sqrt
 
 
 def _basis(path, row, f):
@@ -61,17 +23,6 @@ def _basis(path, row, f):
     for j in range(start, int(row[s.STOP])):
         basis[path.components[j], j] = values[(j - start) % (n + 1)]
     return basis
-
-
-def _cross(a, b):
-    return np.array(
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ],
-        object,
-    )
 
 
 def _frames(path, packed, q):
@@ -95,14 +46,14 @@ def _frames(path, packed, q):
                 for f in (0.21132486540518713, 0.7886751345948129)
             ]
             bracket = np.r_[
-                _cross(a[:3], b[:3]), _cross(a[:3], b[3:]) + _cross(a[3:], b[:3])
+                cross(a[:3], b[:3]), cross(a[:3], b[3:]) + cross(a[3:], b[:3])
             ]
-            motion = _exp((a + b) * (0.5 * h) + bracket * ((3**0.5 / 12) * h * h))
+            motion = exp_se3((a + b) * (0.5 * h) + bracket * ((3**0.5 / 12) * h * h))
         else:
             xi = np.zeros(6, object)
             start = 3 if kind == s.PRISMATIC else 0
             xi[start : start + 3] = packed[field : field + 3] * q[int(row[s.START])]
-            motion = _exp(xi)
+            motion = exp_se3(xi)
         poses.append(poses[int(row[s.PARENT])] @ motion)
     return [poses[i] for i in path.targets]
 
@@ -111,7 +62,7 @@ def _jacobian(graph, pose, q):
     """Convert pose variations into world angular and linear columns."""
     result = np.empty((6, len(q)), object)
     for i, seed in enumerate(np.eye(len(q))):
-        variation = graph.direction(pose, q, seed)
+        variation = graph.jvp(q, pose, tangent=seed)
         spin = variation[:3, :3] @ pose[:3, :3].T
         result[:3, i] = spin[[2, 0, 1], [1, 2, 0]]
         result[3:, i] = variation[:3, 3]
@@ -169,14 +120,14 @@ def _terms(graph, plan, p, q, v):
             linear = np.diag([young, shear * 5 / 6, shear * 5 / 6]) * area
             passive += basis.T @ np.r_[angular @ strain[:3], linear @ strain[3:]] * ds
         jac = _jacobian(graph, pose, q)
-        bias = graph.direction(jac, q, v) @ v
+        bias = graph.jvp(q, jac, tangent=v) @ v
         a, b = jac[:3], jac[3:]
         omega = a @ v
         world = rotation @ tensor @ rotation.T
         mass += a.T @ world @ a + (b.T @ b) * m
         gravity -= (b.T @ p[:3]) * m
         coriolis += (
-            a.T @ (world @ bias[:3] + _cross(omega, world @ omega))
+            a.T @ (world @ bias[:3] + cross(omega, world @ omega))
             + (b.T @ bias[3:]) * m
         )
     return mass, coriolis, gravity, passive
@@ -229,11 +180,11 @@ def _actuation(graph, model, params, q, z, control):
                     offset = np.array([0.0, y, z0], object) + slope * (
                         distance * length
                     )
-                    tangent = (strain[3:] + _cross(strain[:3], offset)) * sign + slope
+                    tangent = (strain[3:] + cross(strain[:3], offset)) * sign + slope
                     coordinate -= length * weight * sqrt(tangent @ tangent)
             for j, direction in enumerate(np.eye(len(q))):
                 force[j] += (
-                    positive(u) * graph.direction(coordinate, q, direction).item()
+                    positive(u) * graph.jvp(q, coordinate, tangent=direction).item()
                 )
     return force, np.asarray(rates, object)
 

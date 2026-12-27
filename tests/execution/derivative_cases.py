@@ -25,6 +25,9 @@ def check_products(prepare, array, host):
     x = run.state(p)
     direction = p.tangent({mass: array([1.0, 1.0])})
     op = run.query("forward_dynamics", wrt=(mass,))
+    assert op.explain()["derivative_mode"] == "mixed"
+    with pytest.raises(ValueError, match="mixed"):
+        run.query("forward_dynamics", derivative_mode="invalid")
     a, linear = op.linearize(p, x, external_force=array([[1.0, 0.0]]))
     expected = 9.81 * 0.2 * 0.02 / (0.02 + np.array([0.7, 0.9]) * 0.04) ** 2
     seed = array([[0.0, 1.0], [0.0, 1.0]])
@@ -41,10 +44,12 @@ def check_products(prepare, array, host):
     with pytest.raises(RuntimeError):
         linear.vjp(seed)
     with pytest.raises(smx.UnsupportedQueryError):
-        run.query("forward_dynamics", derivatives="analytic")
-    if run.backend == "warp":
-        with pytest.raises(smx.UnsupportedQueryError):
-            run.query("forward_dynamics", derivatives="autodiff")
+        run.query("forward_dynamics", derivative_mode="analytic")
+    automatic = run.query("forward_dynamics", derivative_mode="autodiff", wrt=(mass,))
+    assert automatic.explain()["derivative_mode"] == "autodiff"
+    with automatic.linearize(p, x, external_force=array([[1.0, 0.0]]))[1] as linear:
+        np.testing.assert_allclose(host(linear.jvp(params=direction))[:, 1], expected)
+        np.testing.assert_allclose(host(linear.vjp(seed).params[link].mass), expected)
     _, terms = run.query("dynamics_terms", wrt=(mass,)).jvp(
         p, x, tangents={"params": direction}
     )
@@ -64,16 +69,19 @@ def check_products(prepare, array, host):
     p = run.parameters()
     x = run.state(p, q=array([[0.02]]), v=array([[0.1]]))
     u = run.control(flexor=array([[1.0]]))
-    step = run.integrator(smx.RK4(), dt=0.0001).query("step", wrt=("state", density))
-    y, linear = step.linearize(p, x, u)
-    with linear:
-        dy = linear.jvp(state=x.tangent(q=array([[1.0], [1.0]])))
-        grad = linear.vjp(y.tangent(v=array([[1.0], [1.0]])))
-        np.testing.assert_allclose(host(dy.v), -0.02851443, rtol=2e-6)
-        np.testing.assert_allclose(host(grad.state.q), host(dy.v), rtol=1e-9)
-        np.testing.assert_allclose(
-            host(grad.params[model.spec.root].density), 2 * 4.55013874e-7, rtol=1e-6
-        )
+    solver = run.integrator(smx.RK4(), dt=0.0001)
+    for mode in ("mixed", "autodiff"):
+        step = solver.query("step", derivative_mode=mode, wrt=("state", density))
+        assert step.explain()["derivative_mode"] == mode
+        y, linear = step.linearize(p, x, u)
+        with linear:
+            dy = linear.jvp(state=x.tangent(q=array([[1.0], [1.0]])))
+            grad = linear.vjp(y.tangent(v=array([[1.0], [1.0]])))
+            np.testing.assert_allclose(host(dy.v), -0.02851443, rtol=2e-6)
+            np.testing.assert_allclose(host(grad.state.q), host(dy.v), rtol=1e-9)
+            np.testing.assert_allclose(
+                host(grad.params[model.spec.root].density), 2 * 4.55013874e-7, rtol=1e-6
+            )
 
     # For midpoint, dv_next/dz = dt * (1 - dt / (2 * time_constant)).
     run = prepare(rotor())

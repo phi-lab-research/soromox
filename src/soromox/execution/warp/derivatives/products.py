@@ -9,13 +9,15 @@ import warp as wp
 
 from ...actuation.queries import StateDerivative
 from ...arrays import Data, State
-from ...derivatives import Differentiable, Gradients, Linearization, inputs
+from ...derivatives import DifferentiableQuery, InputCotangents, Linearization, inputs
 from ...mechanics import OPERATIONS, DynamicsTerms
 from ...queries import UnsupportedQueryError
 from ..fields import describe_fields
+from ..math.expressions import ExpressionGraph
+from ..math.expressions import graph as ops
 from ..mechanics.workspace import allocate_workspace
-from . import recording as rec
-from .serial import record
+from .autodiff import local_partials
+from .mechanics import record
 
 zeros_like = wp.zeros_like
 
@@ -29,16 +31,16 @@ def check(binding):
     if (
         binding.name == "forward_dynamics"
         and binding.wrt == ("external_force",)
-        and binding.derivatives == "analytic"
+        and binding.derivative_mode == "analytic"
     ):
         return
-    if binding.derivatives != "mixed" or binding.name not in (
+    if binding.derivative_mode == "analytic" or binding.name not in (
         *OPERATIONS,
         "step",
         "state_derivative",
     ):
         raise UnsupportedQueryError(
-            f"{binding.name}: no complete {binding.derivatives} rule for {binding.modes}"
+            f"{binding.name}: no complete {binding.derivative_mode} rule for {binding.modes}"
         )
 
 
@@ -67,32 +69,32 @@ def _record_kernel(
         y = rows[i, 3]
         da = zero
         db = zero
-        if op == rec.INPUT:
+        if op == ops.INPUT:
             y = x[w, int(y)]
-        elif op == rec.ADD:
+        elif op == ops.ADD:
             y = a + b
             da = one
             db = one
-        elif op == rec.MUL:
+        elif op == ops.MUL:
             y = a * b
             da = b
             db = a
-        elif op == rec.INV:
+        elif op == ops.INV:
             y = one / a
             da = -y * y
-        elif op == rec.ROOT:
+        elif op == ops.ROOT:
             y = wp.sqrt(a)
             da = wp.float64(0.5) / y
-        elif op == rec.SIN:
+        elif op == ops.SIN:
             y = wp.sin(a)
             da = wp.cos(a)
-        elif op == rec.COS:
+        elif op == ops.COS:
             y = wp.cos(a)
             da = -wp.sin(a)
-        elif op == rec.POSITIVE:
+        elif op == ops.POSITIVE:
             y = wp.max(a, zero)
             da = wp.where(a > zero, one, zero)
-        elif op == rec.STEP:
+        elif op == ops.STEP:
             y = wp.where(a > zero, one, zero)
         values[w, i] = y
         partials[w, i] = wp.vec2d(da, db)
@@ -116,7 +118,7 @@ def _replay_kernel(
     w = wp.tid()
     for k in range(rows.shape[0]):
         i = wp.where(reverse, rows.shape[0] - k - 1, k)
-        if int(rows[i, 0]) >= rec.ADD:
+        if int(rows[i, 0]) >= ops.ADD:
             a = int(rows[i, 1])
             b = int(rows[i, 2])
             slope = partials[w, i]
@@ -212,7 +214,7 @@ class _Program:
     input_width: int
 
 
-def _compile(binding: Differentiable, values: dict, selected: tuple) -> _Program:
+def _compile(binding: DifferentiableQuery, values: dict, selected: tuple) -> _Program:
     """Resolve scalar dependencies once for the requested input and output layout.
 
     Args:
@@ -223,7 +225,7 @@ def _compile(binding: Differentiable, values: dict, selected: tuple) -> _Program
     Returns:
         Device program independent of numerical values and buffer addresses.
     """
-    graph = rec.Graph()
+    graph = ExpressionGraph()
     symbols = {}
     args = {}
     for name, x in values.items():
@@ -236,8 +238,10 @@ def _compile(binding: Differentiable, values: dict, selected: tuple) -> _Program
         else:
             args[name] = x
     result = record(graph, binding, args)
-    sources = [graph.scalar(a).i for key in selected for a in np.ravel(symbols[key])]
-    targets = [graph.scalar(a).i for x in result for a in np.ravel(x)]
+    sources = [
+        graph.scalar(a).index for key in selected for a in np.ravel(symbols[key])
+    ]
+    targets = [graph.scalar(a).index for x in result for a in np.ravel(x)]
     rows, slots = graph.compact(sources + targets)
     device = binding.runtime.device
     return _Program(
@@ -346,7 +350,7 @@ def _force_products(binding, values, pack):
         run._ops.validate(run, seed, "cotangent")
         if seed.shape != value.shape:
             raise ValueError("Cotangent shape mismatch")
-        return Gradients(external_force=solve(seed, force))
+        return InputCotangents(external_force=solve(seed, force))
 
     return value, Linearization(binding.modes, lambda d: solve(pack(d)[0], value), pull)
 
@@ -366,7 +370,11 @@ def linearize(binding, values, active):
     device = run.device
     n = run.num_worlds
     selected, pack, unpack = inputs(binding, active)
-    if binding.name == "forward_dynamics" and tuple(active) == ("external_force",):
+    if (
+        binding.derivative_mode != "autodiff"
+        and binding.name == "forward_dynamics"
+        and tuple(active) == ("external_force",)
+    ):
         return _force_products(binding, values, pack)
     arrays = tuple(selected.values())
     value = binding.operation(**values)
@@ -400,7 +408,6 @@ def linearize(binding, values, active):
     program = cache.program
     rows, sources, targets = program.rows, program.sources, program.targets
     size = (n, rows.shape[0])
-    slopes = wp.empty(size, dtype=wp.vec2d, device=device)
     packed = wp.empty((n, program.input_width), dtype=wp.float64, device=device)
     wp.launch(
         _pack_inputs_kernel,
@@ -409,14 +416,24 @@ def linearize(binding, values, active):
         outputs=[packed],
         device=device,
     )
-    wp.launch(
-        _record_kernel,
-        n,
-        inputs=[rows, packed, wp.zeros(size, dtype=wp.float64, device=device), slopes],
-        device=device,
-    )
+    if binding.derivative_mode == "autodiff":
+        forward, transpose = local_partials(rows, packed, modes=binding.modes)
+    else:
+        forward = transpose = wp.empty(size, dtype=wp.vec2d, device=device)
+        wp.launch(
+            _record_kernel,
+            n,
+            inputs=[
+                rows,
+                packed,
+                wp.zeros(size, dtype=wp.float64, device=device),
+                forward,
+            ],
+            device=device,
+        )
 
     def replay(data, reverse):
+        slopes = transpose if reverse else forward
         d = wp.zeros(size, dtype=wp.float64, device=device)
         wp.launch(
             _seed_kernel,
@@ -468,6 +485,6 @@ def linearize(binding, values, active):
             run._ops.validate(run, y, "cotangent")
             if x.shape != y.shape:
                 raise ValueError("Cotangent shape mismatch")
-        return Gradients(**unpack(replay(_parts(seed), True), gradients=True))
+        return InputCotangents(**unpack(replay(_parts(seed), True), gradients=True))
 
     return value, Linearization(binding.modes, push, pull)

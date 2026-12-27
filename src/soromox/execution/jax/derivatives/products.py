@@ -3,7 +3,7 @@
 import jax
 import jax.numpy as jnp
 
-from ...derivatives import Gradients, Linearization, inputs
+from ...derivatives import InputCotangents, Linearization, inputs
 from ...queries import UnsupportedQueryError
 from ..math.linear_algebra import solve_policy
 
@@ -16,7 +16,7 @@ def check(binding):
     Args:
         binding: Requested derivative policy.
     """
-    if binding.derivatives == "analytic":
+    if binding.derivative_mode == "analytic":
         raise UnsupportedQueryError(
             f"{binding.name}: no complete analytic rule for {binding.modes}"
         )
@@ -39,7 +39,7 @@ def linearize(binding, values, active):
     def operation(*xs):
         return binding.operation(**(values | unpack(xs)), errors="return")
 
-    token = solve_policy.set(binding.derivatives)
+    token = solve_policy.set(binding.derivative_mode)
     try:
         value, push, status = jax.linearize(operation, *arrays, has_aux=True)
     finally:
@@ -54,7 +54,7 @@ def linearize(binding, values, active):
             if x.shape != y.shape:
                 raise ValueError("Cotangent shape mismatch")
         gradients = jax.linear_transpose(push, *arrays)(seed)
-        return Gradients(**unpack(gradients, gradients=True))
+        return InputCotangents(**unpack(gradients, gradients=True))
 
     return value, Linearization(
         binding.modes, lambda directions: push(*pack(directions)), pull

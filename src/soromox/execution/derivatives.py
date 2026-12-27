@@ -12,8 +12,16 @@ from .queries import UnsupportedQueryError
 
 
 @dataclass
-class Gradients:
-    """Cotangents in source storage order, including reduced shared rows."""
+class InputCotangents:
+    """Reverse products in input storage order with shared rows summed.
+
+    Args:
+        params: Parameter cotangents.
+        state: State cotangents.
+        control: Command cotangents.
+        external_force: Generalized load cotangents.
+        acceleration: Acceleration cotangents for inverse dynamics.
+    """
 
     params: Any = None
     state: Any = None
@@ -23,7 +31,13 @@ class Gradients:
 
 
 class Linearization:
-    """Retain one primal evaluation until explicitly closed."""
+    """Retain one primal evaluation until explicitly closed.
+
+    Args:
+        modes: Requested derivative products.
+        push: Apply the linear map to input tangents.
+        pull: Apply the transpose map to an output cotangent.
+    """
 
     def __init__(self, modes, push, pull):
         self.modes = modes
@@ -60,7 +74,7 @@ class Linearization:
             seed: Cotangent matching the primal result.
 
         Returns:
-            Gradients keyed by primal arguments.
+            Cotangents keyed by primal argument.
         """
         if self._pull is None or "vjp" not in self.modes:
             raise RuntimeError("VJP unavailable or recording closed")
@@ -68,20 +82,29 @@ class Linearization:
 
 
 @dataclass(frozen=True)
-class Differentiable:
-    """Bind derivative coverage to a query or fixed step."""
+class DifferentiableQuery:
+    """Bind a runtime operation to its requested derivative products.
+
+    Args:
+        runtime: Prepared model and backend.
+        name: Public query name.
+        operation: Bound primal query or step.
+        derivative_mode: Mixed, analytic or autodiff rule selection.
+        modes: Requested JVP and VJP directions.
+        wrt: Active operands or typed parameter references.
+    """
 
     runtime: Any
     name: str
     operation: Any
-    _cache: local = field(default_factory=local, init=False, compare=False, repr=False)
-    """Private backend plans for the calling thread, excluding numerical partials."""
-    derivatives: str
+    derivative_mode: str
     modes: tuple
     wrt: tuple
+    _cache: local = field(default_factory=local, init=False, compare=False, repr=False)
+    """Private backend plans for the calling thread, excluding numerical partials."""
 
     def __post_init__(self):
-        if self.derivatives not in ("mixed", "analytic", "autodiff"):
+        if self.derivative_mode not in ("mixed", "analytic", "autodiff"):
             raise ValueError("Choose mixed, analytic or autodiff")
         if not self.modes or not set(self.modes) <= {"jvp", "vjp"}:
             raise ValueError("Expected jvp and/or vjp")
@@ -95,7 +118,7 @@ class Differentiable:
             if isinstance(ref, str):
                 if (
                     ref not in signature(self.operation).parameters
-                    or ref not in Gradients.__annotations__
+                    or ref not in InputCotangents.__annotations__
                 ):
                     raise ValueError(f"Invalid derivative operand {ref}")
             elif storage.field_key(ref)[0] not in self.runtime.groups:
@@ -114,7 +137,7 @@ class Differentiable:
         return {
             "operation": self.name,
             "backend": self.runtime.backend,
-            "derivatives": self.derivatives,
+            "derivative_mode": self.derivative_mode,
             "modes": self.modes,
             "wrt": self.wrt,
         }
@@ -135,7 +158,7 @@ class Differentiable:
         active = {
             k: v
             for k, v in values.items()
-            if k in Gradients.__annotations__ and v is not None
+            if k in InputCotangents.__annotations__ and v is not None
         }
         if self.wrt:
             names = {k if isinstance(k, str) else "params" for k in self.wrt}

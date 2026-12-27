@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from . import backends, defaults
 from .arrays import Control, Parameters, State, import_tree
-from .derivatives import Differentiable
+from .derivatives import DifferentiableQuery
 from .integration import IntegrationMethod, Integrator
 from .integration.protocols import SolverT
 from .queries import ErrorPolicy, Query, UnsupportedQueryError
@@ -80,15 +80,15 @@ class ModelRuntime:
         self,
         name: str,
         *,
-        derivatives: str = "mixed",
+        derivative_mode: str = "mixed",
         modes: tuple = (),
         wrt: tuple = (),
-    ) -> Query | Differentiable:
+    ) -> Query | DifferentiableQuery:
         """Resolve all structural requirements before any numerical launch.
 
         Args:
             name: Public query name.
-            derivatives: Mixed, analytic or autodiff rule selection.
+            derivative_mode: Mixed, analytic or autodiff rule selection.
             modes: Requested directional and transpose products.
             wrt: Active operand names or typed parameter references.
 
@@ -115,12 +115,12 @@ class ModelRuntime:
                         f"{self.backend} {name}, model {model.spec.root.name}, worlds {world_ids}: {reason}"
                     )
             self._queries[name] = self._ops.resolve(self, name)
-        if modes or wrt or derivatives != "mixed":
-            return Differentiable(
+        if modes or wrt or derivative_mode != "mixed":
+            return DifferentiableQuery(
                 self,
                 name,
                 self._queries[name],
-                derivatives,
+                derivative_mode,
                 tuple(modes or ("jvp", "vjp")),
                 tuple(wrt),
             )
@@ -131,9 +131,6 @@ class ModelRuntime:
 
         Args:
             name: Public query name.
-            derivatives: Mixed, analytic or autodiff rule selection.
-            modes: Requested directional and transpose products.
-            wrt: Active operand names or typed parameter references.
 
         Returns:
             Resolved binding or an explanation of missing support.
