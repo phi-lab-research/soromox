@@ -22,6 +22,13 @@ the configuration. On Warp, pass `out=run.allocate_state()` to `step` to write
 to an independent reusable state. With `errors="return"`, a failed world
 keeps its previous state and clock. Check the returned status before reuse.
 
+Reuse the same integrator for repeated rollouts. Warp prepares two alternating
+steps on the first call and reuses their launch commands and temporary storage.
+You can change parameter values, initial states, commands and save times.
+Changing the stream or switching between an explicit control and no control
+prepares new steps. Each call returns independent samples and a continuation.
+JAX reuses its compiled scan for compatible array shapes and schedules.
+
 For fixed steps, choose durations and offsets that are multiples of `dt`.
 `save_at` selects exact offsets and `save_dt` includes both endpoints.
 Omit both for the final sample alone. The example records the state at

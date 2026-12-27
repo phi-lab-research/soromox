@@ -242,7 +242,7 @@ def evaluate(
             state,
             generalized_input=select("generalized_force"),
             errors="return",
-            workspace=None,
+            workspace=None if stage is None else stage.workspace,
             out=None if stage is None else stage.acceleration,
             status=None if stage is None else status,
         )

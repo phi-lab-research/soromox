@@ -5,6 +5,7 @@ from typing import Any
 import warp as wp
 
 from ..status import Status
+from . import commands as submit
 
 
 @wp.kernel
@@ -99,7 +100,7 @@ class WarpStatus(Status):
             or codes.dtype != wp.int32
         ):
             raise ValueError("Incompatible status input")
-        wp.launch(
+        submit.launch(
             _record_kernel,
             dim=codes.size,
             inputs=[codes, operation, field, step, wp.float64(time)],

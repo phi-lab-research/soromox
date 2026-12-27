@@ -6,8 +6,10 @@ from typing import Any
 
 import warp as wp
 
-from ...arrays import State
+from ...arrays import Control, Parameters, State
 from ...integration import RK4, Continuation, Rollout
+from .. import commands as submit
+from ..mechanics.workspace import Workspace, allocate_workspace
 from ..status import WarpStatus
 
 
@@ -56,12 +58,13 @@ class _Stage:
     status: WarpStatus
     codes: wp.array
     acceleration: wp.array | dict
+    workspace: Workspace
     projection: dict = field(default_factory=dict)
 
 
 @dataclass
 class _StepStorage:
-    """Scratch local to a single rollout, shared across accepted steps."""
+    """Private stage storage reused by both step directions."""
 
     stages: tuple[_Stage, ...]
     trials: tuple[State, ...]
@@ -227,7 +230,7 @@ def advance(state, dt, stages, semi_implicit=False, *, out=None):
                 values.append(rate)
             if len(values) == 1:
                 values *= 4
-            wp.launch(
+            submit.launch(
                 _advance_kernel,
                 x.shape,
                 inputs=[
@@ -280,7 +283,7 @@ def commit(state, proposal, status, out, *, scratch=None):
             for source in (state, proposal, out)
             for key in ("q", "v", "actuator_state", "time")
         ]
-        wp.launch(
+        submit.launch(
             _commit_kernel,
             len(ids),
             inputs=[rows, status.code, *fields[:8]],
@@ -291,8 +294,209 @@ def commit(state, proposal, status, out, *, scratch=None):
     return out, status
 
 
+class _PreparedRollout:
+    """Keep two alternating steps and a single history layout per integrator."""
+
+    def __init__(
+        self, owner: Any, params: Parameters, state: State, control: Control | None
+    ) -> None:
+        """Bind a bounded number of commands regardless of rollout length.
+
+        Args:
+            owner: Fixed integrator owning this execution layout.
+            params: Initial parameter views.
+            state: Input field layout.
+            control: Optional held command views.
+        """
+        run = owner.runtime
+        self.tables = submit.FieldTables()
+        self.status = run.status()
+        self.codes = wp.empty_like(self.status.code)
+        self.valid = wp.empty(run.num_worlds, dtype=bool, device=run.device)
+        workspace = allocate_workspace(run, "forward_dynamics")
+
+        def empty_state() -> State:
+            """Allocate independent state fields.
+
+            Returns:
+                State with the caller's layout.
+            """
+            return State(
+                run, {key: wp.empty_like(x) for key, x in state._leaves.items()}
+            )
+
+        def stage() -> _Stage:
+            """Reserve one derivative with shared diagnostics and solve scratch.
+
+            Returns:
+                Stage with an independent acceleration for every model.
+            """
+            outputs = {m: wp.empty_like(state[m].v) for m in run.groups}
+            return _Stage(
+                self.status,
+                self.codes,
+                next(iter(outputs.values())) if len(outputs) == 1 else outputs,
+                workspace,
+            )
+
+        num_stages = 4 if isinstance(owner.method, RK4) else 1
+        self.scratch = _StepStorage(
+            tuple(stage() for _ in range(num_stages)),
+            tuple(empty_state() for _ in range(num_stages)),
+            {
+                m: wp.array(rows, dtype=int, device=run.device)
+                for m, rows in run.groups.items()
+            },
+        )
+        self.states = (empty_state(), empty_state())
+        self.steps = []
+        for index, source in enumerate(self.states):
+            with submit.prepare(self.tables) as calls:
+                owner._advance(
+                    params,
+                    source,
+                    control,
+                    self.status,
+                    self.states[1 - index],
+                    scratch=self.scratch,
+                )
+            self.steps.append(calls)
+        self.sample_count = 0
+        self.finish = wp.launch(
+            _valid_kernel,
+            run.num_worlds,
+            inputs=[self.status.code, self.valid],
+            device=run.device,
+            record_cmd=True,
+        )
+
+    def bind_history(self, count: int) -> None:
+        """Bind both save directions once per output shape.
+
+        Args:
+            count: Number of requested samples per world.
+
+        Returns:
+            None. The save index is selected at execution time.
+        """
+        if self.sample_count == count:
+            return
+        self.samples = {
+            k: wp.empty((x.shape[0], count, x.shape[1]), dtype=x.dtype, device=x.device)
+            for k, x in self.states[0]._leaves.items()
+        }
+        self.saves = [
+            [
+                wp.launch(
+                    _save_kernel,
+                    x.shape,
+                    inputs=[x, 0, self.samples[k]],
+                    device=x.device,
+                    record_cmd=True,
+                )
+                for k, x in state._leaves.items()
+                if x.size
+            ]
+            for state in self.states
+        ]
+        self.sample_count = count
+
+    def reset(
+        self,
+        params: Parameters,
+        state: State,
+        control: Control | None,
+        valid: wp.array | None,
+    ) -> None:
+        """Load the current state, parameter views and restart eligibility.
+
+        Args:
+            params: Current physical inputs.
+            state: Initial state or prior continuation.
+            control: Held commands.
+            valid: Optional continuation mask in global world order.
+
+        Returns:
+            None. Reset sticky diagnostics before applying the restart mask.
+        """
+        self.tables.refresh(params, control)
+        for key, target in self.states[0]._leaves.items():
+            source = state._leaves[key]
+            if (
+                source.shape != target.shape
+                or source.dtype != target.dtype
+                or source.device != target.device
+            ):
+                raise ValueError("State fields must match the prepared runtime")
+            if target.size:
+                wp.copy(target, source)
+        self.status.clear()
+        if valid is not None:
+            self.codes.zero_()
+            wp.launch(
+                _resume_kernel,
+                valid.size,
+                inputs=[valid, self.codes],
+                device=valid.device,
+            )
+            self.status.record(self.codes, 11)
+
+    def execute(
+        self, owner: Any, count: int, ids: tuple[int, ...]
+    ) -> tuple[Rollout, WarpStatus]:
+        """Advance to each sample and then to the requested endpoint.
+
+        Args:
+            owner: Integrator owning the returned continuation.
+            count: Total number of steps.
+            ids: Increasing sample indices including any initial sample.
+
+        Returns:
+            Independent history, continuation and diagnostic buffers.
+        """
+        run = owner.runtime
+        self.bind_history(len(ids))
+        step = 0
+        for slot, stop in enumerate((*ids, count)):
+            while step < stop:
+                for launch in self.steps[step % 2]:
+                    launch()
+                step += 1
+            if slot < len(ids):
+                for command in self.saves[step % 2]:
+                    command.set_param_at_index(1, slot)
+                    command.launch()
+        self.finish.launch()
+        samples = {key: wp.clone(x) for key, x in self.samples.items()}
+        times = {
+            m: samples[m, None, "time"].reshape((len(rows), len(ids)))
+            for m, rows in run.groups.items()
+        }
+        last = State(
+            run, {k: wp.clone(x) for k, x in self.states[count % 2]._leaves.items()}
+        )
+        status = WarpStatus(
+            *(
+                wp.clone(x)
+                for x in (
+                    self.status.world_id,
+                    self.status.code,
+                    self.status.operation,
+                    self.status.field,
+                    self.status.step,
+                    self.status.time,
+                )
+            )
+        )
+        return Rollout(
+            next(iter(times.values())) if len(times) == 1 else times,
+            State(run, samples),
+            Continuation(owner, last, wp.clone(self.valid)),
+        ), status
+
+
 def rollout(owner, params, state, control, count, ids, valid):
-    """Allocate recording buffers and advance the fixed grid.
+    """Reuse typed launches for one integrator on its current thread and stream.
 
     Args:
         owner: Bound integrator.
@@ -304,80 +508,21 @@ def rollout(owner, params, state, control, count, ids, valid):
         valid: Optional continuation mask.
 
     Returns:
-        History and world diagnostics.
+        History, continuation and status with independent storage.
     """
     run = owner.runtime
-    status = run.status()
-    if valid is not None:
-        codes = wp.zeros_like(status.code)
-        wp.launch(
-            _resume_kernel, run.num_worlds, inputs=[valid, codes], device=run.device
-        )
-        status.record(codes, 11)
-    samples = {
-        k: wp.empty((x.shape[0], len(ids), x.shape[1]), dtype=x.dtype, device=x.device)
-        for k, x in state._leaves.items()
-    }
-    slots = {i: j for j, i in enumerate(ids)}
-
-    def empty_state() -> State:
-        """Reserve storage overwritten by a full trial or commit.
-
-        Returns:
-            Independent storage with the input layout.
-        """
-        return State(
-            run, {key: wp.empty_like(value) for key, value in state._leaves.items()}
-        )
-
-    def stage() -> _Stage:
-        """Reserve one derivative with shared sticky diagnostics.
-
-        Returns:
-            Independent acceleration and projection destinations.
-        """
-        outputs = {model: wp.empty_like(state[model].v) for model in run.groups}
-        return _Stage(
-            status,
-            codes,
-            next(iter(outputs.values())) if len(outputs) == 1 else outputs,
-        )
-
-    buffers = (empty_state(), empty_state())
-    codes = wp.empty_like(status.code)
-    num_stages = 4 if isinstance(owner.method, RK4) else 1
-    scratch = _StepStorage(
-        tuple(stage() for _ in range(num_stages)),
-        tuple(empty_state() for _ in range(num_stages)),
-        {
-            m: wp.array(rows, dtype=int, device=run.device)
-            for m, rows in run.groups.items()
-        },
-    )
-    for i in range(count + 1):
-        if i:
-            state, status = owner._advance(
-                params, state, control, status, buffers[i % 2], scratch=scratch
-            )
-        if i in slots:
-            for k, x in state._leaves.items():
-                if x.size:
-                    wp.launch(
-                        _save_kernel,
-                        x.shape,
-                        inputs=[x, slots[i], samples[k]],
-                        device=run.device,
-                    )
-    valid = wp.empty(run.num_worlds, dtype=bool, device=run.device)
-    wp.launch(
-        _valid_kernel, run.num_worlds, inputs=[status.code, valid], device=run.device
-    )
-    times = {
-        m: samples[m, None, "time"].reshape((len(rows), len(ids)))
-        for m, rows in run.groups.items()
-    }
-    return Rollout(
-        next(iter(times.values())) if len(times) == 1 else times,
-        State(run, samples),
-        Continuation(owner, state, valid),
-    ), status
+    for data, cls in ((params, Parameters), (state, State), (control, Control)):
+        if data is None and cls is Control:
+            continue
+        if not isinstance(data, cls):
+            raise TypeError(f"Expected {cls.__name__}")
+        if data.runtime is not run:
+            raise ValueError("Operands must belong to this runtime")
+    cache = owner._scratch
+    stream = wp.get_stream(run.device) if run.device.is_cuda else None
+    key = (stream, control is not None)
+    if getattr(cache, "key", None) != key:
+        cache.program = _PreparedRollout(owner, params, state, control)
+        cache.key = key
+    cache.program.reset(params, state, control, valid)
+    return cache.program.execute(owner, count, ids)

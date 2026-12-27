@@ -12,6 +12,7 @@ from ...actuation.queries import ActuationTerms
 from ...arrays import Control, Parameters, State
 from ...runtime import ModelRuntime
 from ...status import Status
+from .. import commands as submit
 from ..fields import bind_fields
 from ..operands import gather
 
@@ -319,17 +320,15 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                 coordinates,
                 transmission_rates,
             ) = terms
-            matrix.zero_()
-            transmission_rates.zero_()
         else:
-            matrix = wp.zeros(
+            matrix = wp.empty(
                 (num_worlds, num_dofs, num_efforts), dtype=dtype, device=device
             )
             coordinates = wp.empty(
                 (num_worlds, num_efforts), dtype=dtype, device=device
             )
             transmission_rates, effort = (
-                wp.zeros_like(coordinates),
+                wp.empty_like(coordinates),
                 wp.zeros_like(coordinates),
             )
             actuator_state_dot, generalized_force = (
@@ -346,10 +345,12 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
             if stage is not None:
                 stage.projection[model] = (terms, effort)
         if num_efforts:
-            fields = bind_params(params)
+            submit.zero(matrix)
+            submit.zero(transmission_rates)
+            fields = submit.fields(bind_params, params)
             has_control = compute_efforts and control is not None
-            commands = bind_commands(control) if has_control else fields
-            wp.launch(
+            commands = submit.fields(bind_commands, control) if has_control else fields
+            submit.launch(
                 evaluate_actuation_kernel,
                 dim=(num_worlds, num_efforts),
                 inputs=[
@@ -371,7 +372,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
             load = load[model]
         elif len(runtime.groups) > 1 and load.shape[0] != 1:
             load = gather(load, ids, None)
-        wp.launch(
+        submit.launch(
             project_actuation_kernel,
             dim=num_worlds,
             inputs=[
@@ -432,7 +433,7 @@ def resolve(runtime: ModelRuntime) -> Callable:
         else:
             status = stage.status
             status_codes = stage.codes
-            status_codes.zero_()
+            submit.zero(status_codes)
         groups = {
             model: launch(
                 params,

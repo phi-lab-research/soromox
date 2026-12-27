@@ -12,6 +12,7 @@ from ...arrays import Parameters, State
 from ...mechanics import DynamicsTerms
 from ...queries import Query
 from ...runtime import ModelRuntime
+from .. import commands as submit
 from ..status import WarpStatus
 from . import kernels
 from .workspace import Workspace, _allocate_output, _Buffers, allocate_workspace
@@ -49,8 +50,8 @@ def launch_mechanics(
     v = state[model].v
     is_grouped = isinstance(generalized_input, dict)
     operand = generalized_input[model] if is_grouped else generalized_input
-    fields = group.bind_params(params)
-    wp.launch(
+    fields = submit.fields(group.bind_params, params)
+    submit.launch(
         kernels.pack_operands_kernel,
         dim=(num_worlds, len(group.layout.fields) + 3),
         inputs=[
@@ -67,7 +68,7 @@ def launch_mechanics(
         device=device,
     )
     if group.dynamics is None:
-        wp.launch(
+        submit.launch(
             kernels.evaluate_frames_kernel,
             dim=num_worlds,
             inputs=[
@@ -81,9 +82,12 @@ def launch_mechanics(
             device=device,
         )
     else:
-        wp.launch(
+        submit.launch(
             kernels.evaluate_mechanics_kernel,
             dim=num_worlds,
+            # Each thread traverses an entire model. A single warp per block
+            # spreads small batches across more multiprocessors during replay.
+            block_dim=32,
             inputs=[
                 group.packed_params,
                 offset,
@@ -95,7 +99,7 @@ def launch_mechanics(
             outputs=[group.result, group.status_codes],
             device=device,
         )
-    wp.launch(
+    submit.launch(
         kernels.scatter_status_codes_kernel,
         dim=num_worlds,
         inputs=[group.world_ids, group.status_codes],
@@ -110,9 +114,9 @@ def launch_mechanics(
         source = group.result[:, offset : offset + width]
         target = dest.reshape((num_worlds, width))
         if dest.dtype == wp.float64:
-            wp.copy(target, source)
+            submit.copy(target, source)
         else:
-            wp.launch(
+            submit.launch(
                 kernels.cast_output_kernel,
                 dim=source.shape,
                 inputs=[source],

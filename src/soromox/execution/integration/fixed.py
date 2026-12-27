@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isclose, isfinite
+from threading import local
 from typing import Any, NamedTuple
 
 from ..actuation import queries as actuation
@@ -106,6 +107,9 @@ class Integrator:
     runtime: Any
     method: SemiImplicitEuler | RK4
     dt: float
+    _scratch: local = field(
+        default_factory=local, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self):
         """Check the step and bind continuous rates before tracing."""
