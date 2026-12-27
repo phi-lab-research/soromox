@@ -1,24 +1,15 @@
 # ruff: noqa: UP018, SIM109
 """Evaluate constitutive, controller and energy queries directly on the device."""
 
-from collections.abc import Callable
-from math import prod
-from threading import local
 from typing import Any
 
 import warp as wp
 
-from ....model import Frame
-from ...arrays import Parameters, State
-from ...mechanics import layout, observables
-from ...runtime import ModelRuntime
+from ...mechanics import layout
 from ...status import OPERATION_IDS, StatusCode
 from ..math.spatial import angular_part, linear_part
-from ..status import WarpStatus
 from .assembly import Dynamics, accumulate_point_inertia, joint_terms, section_terms
 from .kinematics import Path, eval_frame_motion, point_column
-from .queries import launch_pack_operands
-from .workspace import allocate_workspace
 
 # Products use the explicit derivative program. Avoid generating a second adjoint
 # of the full motion traversal for these value kernels.
@@ -35,37 +26,6 @@ _GRAVITY = wp.constant(OPERATION_IDS["gravitational_energy"])
 _ELASTIC = wp.constant(OPERATION_IDS["elastic_energy"])
 _POTENTIAL = wp.constant(OPERATION_IDS["potential_energy"])
 _TOTAL = wp.constant(OPERATION_IDS["total_energy"])
-
-
-@wp.kernel
-def evaluate_strain_kernel(
-    reference_strain: wp.array2d[Any],
-    q: wp.array2d[Any],
-    start: int,
-    basis: wp.array3d[wp.float64],
-    output: wp.array2d[Any],
-    status_codes: wp.array[int],
-) -> None:
-    """Sample the reference field and strain increment without a dynamics solve.
-
-    Args:
-        reference_strain: Shared or per-world intrinsic strain.
-        q: Generalized coordinates.
-        start: First coefficient of the selected link.
-        basis: Six rows per sample in material coordinates.
-        output: Flattened strain samples.
-        status_codes: Non-finite sample diagnostics.
-
-    Returns:
-        None. Writes the strain samples and flags invalid results.
-    """
-    world, row = wp.tid()
-    value = wp.float64(reference_strain[world % reference_strain.shape[0], row % 6])
-    for j in range(basis.shape[2]):
-        value += basis[world % basis.shape[0], row, j] * wp.float64(q[world, start + j])
-    output[world, row] = type(reference_strain[0, 0])(value)
-    if not wp.isfinite(output[world, row]):
-        wp.atomic_max(status_codes, world, _INVALID_INPUT)
 
 
 @wp.func
@@ -139,7 +99,7 @@ def _coriolis_matrix(
 
 
 @wp.kernel
-def evaluate_observable_kernel(
+def evaluate_dynamics_term_kernel(
     params: wp.array2d[wp.float64],
     offset: int,
     num_dofs: int,
@@ -159,12 +119,12 @@ def evaluate_observable_kernel(
         path: Prepared motion and strain basis tables.
         data: Site properties and term scratch.
         free_base: Whether a quaternion precedes the base translation.
-        operation_id: Requested observable.
+        operation_id: Requested matrix, force or energy.
         output: Independent result rows.
         status_codes: Invalid input or output per world.
 
     Returns:
-        None. Writes the selected observable and per-world diagnostics.
+        None. Writes the selected dynamics term and per-world diagnostics.
     """
     world = wp.tid()
     zero = wp.float64(0.0)
@@ -280,113 +240,3 @@ def evaluate_observable_kernel(
     if not valid:
         for j in range(output.shape[1]):
             output[world, j] = type(output[0, 0])(wp.nan)
-
-
-def bind_observable() -> Callable:
-    """Keep one workspace per bound query, thread and current stream.
-
-    Returns:
-        Native evaluator with independent outputs on each call.
-    """
-    scratch = local()
-
-    def evaluate(
-        run: ModelRuntime,
-        name: str,
-        params: Parameters,
-        state: State,
-        target: Frame | None,
-    ) -> tuple[wp.array, WarpStatus]:
-        """Evaluate a homogeneous query using immutable layout tables.
-
-        Args:
-            run: Prepared Warp runtime.
-            name: Selected observable.
-            params: Physical inputs.
-            state: Plant state.
-            target: Optional strain sample locations.
-
-        Returns:
-            Device result and world diagnostics.
-        """
-        model = run.models[0]
-        num_worlds = run.num_worlds
-        device = run.device
-        stream = wp.get_stream(device) if device.is_cuda else None
-        status = run.status()
-        if name == "strain":
-            if (
-                not hasattr(scratch, "target")
-                or scratch.target is not target
-                or getattr(scratch, "stream", None) != stream
-            ):
-                link, basis = observables.strain_map(model, target, num_worlds)
-                scratch.link = link
-                scratch.shape = (num_worlds, *basis.shape[1:-1])
-                scratch.basis = wp.array(
-                    basis.reshape(
-                        basis.shape[0], prod(basis.shape[1:-1]), basis.shape[-1]
-                    ),
-                    dtype=wp.float64,
-                    device=device,
-                )
-                scratch.target = target
-                scratch.stream = stream
-            link = scratch.link
-            result = wp.empty(scratch.shape, dtype=state.q.dtype, device=device)
-            status_codes = wp.zeros(num_worlds, dtype=int, device=device)
-            wp.launch(
-                evaluate_strain_kernel,
-                dim=(num_worlds, prod(scratch.shape[1:])),
-                inputs=[
-                    params[link.spec].reference_strain,
-                    state.q,
-                    link.layout.q.start,
-                    scratch.basis,
-                ],
-                outputs=[
-                    result.reshape((num_worlds, prod(scratch.shape[1:]))),
-                    status_codes,
-                ],
-                device=device,
-            )
-        else:
-            if not hasattr(scratch, "group") or scratch.stream != stream:
-                work = allocate_workspace(run, "passive_force")
-                scratch.group = work.groups[model]
-                scratch.group.dynamics.compute_stiffness = name == "stiffness_matrix"
-                scratch.stream = stream
-            group = scratch.group
-            launch_pack_operands(group, params, state, None)
-            num_dofs = model.num_generalized_velocities
-            shape = (
-                (num_dofs, num_dofs)
-                if name.endswith("_matrix")
-                else (num_dofs,)
-                if name.endswith("_force")
-                else ()
-            )
-            result = wp.empty(
-                (num_worlds, prod(shape)), dtype=state.q.dtype, device=device
-            )
-            status_codes = group.status_codes
-            wp.launch(
-                evaluate_observable_kernel,
-                dim=num_worlds,
-                inputs=[
-                    group.packed_params,
-                    group.config_start + model.num_generalized_coordinates - num_dofs,
-                    num_dofs,
-                    group.path,
-                    group.dynamics,
-                    model.num_generalized_coordinates != num_dofs,
-                    OPERATION_IDS[name],
-                ],
-                outputs=[result, status_codes],
-                device=device,
-            )
-            result = result.reshape((num_worlds, *shape))
-        status.record(status_codes, OPERATION_IDS[name])
-        return result, status
-
-    return evaluate

@@ -48,6 +48,7 @@ state = run.state(params)
 target = lower.frame(fraction=((0.0, 0.4, 1.0),))
 assert run.forward_kinematics(params, state, target).shape == (2, 3, 4, 4)
 assert run.jacobian(params, state, target).shape == (2, 3, 6, 9)
+assert run.strain(params, state, target).shape == (2, 3, 6)
 ```
 
 Each pose maps local points to world coordinates. The Jacobian maps
@@ -55,6 +56,11 @@ Each pose maps local points to world coordinates. The Jacobian maps
 both in world axes. Its nine columns correspond to two upper rod strain
 coefficients, the joint angle and six lower rod strain coefficients.
 Increase the integration intervals to check convergence for varying strain.
+
+Strain uses the same frame argument at a rod base, tip or grid of material
+fractions. It includes the reference strain. The first three components are
+angular strain in rad/m and the last three are dimensionless translational
+strain in material axes. Use a frame per model for mixed Warp worlds.
 
 ## Generalized coordinates and velocities
 
@@ -100,9 +106,15 @@ strain coordinates. You can attach extra inertia at a material point or on
 either side of a joint. The center of mass and central inertia follow the
 chosen frame, including mount offsets.
 
-Use a solid uniform rectangular, circular or elliptical cross section.
-Hollow sections and varying profiles raise `UnsupportedQueryError` for
-dynamics. The pose and Jacobian queries can still use those geometries.
+Use circular, rectangular or elliptical cross sections, including concentric
+cavities. A `CrossSectionProfile` varies dimensions and orientation along the
+rod. A `MaterialProfile` interpolates the Young modulus and Poisson ratio of
+successive `IsotropicMaterial` values. Both profiles use fractions of the
+reference length. The integration grid splits at the knots of either profile.
+You can update the outer dimensions and material values in `params`.
+The cavity dimensions are fixed at build time. Hollow torsion uses the
+difference between the outer and inner torsion approximations.
+
 Use the same two worlds and nine coordinates as in [Serial kinematics](#serial-kinematics).
 
 ```python
@@ -164,6 +176,34 @@ rounding the holding load before the forward solve.
 defaults to zero and pairs with `state.v` in the power product. The equation
 above uses `tau` for total applied effort. Loads and prescribed accelerations accept native
 arrays of shape `(1, nv)` or `(W, nv)`.
+
+### Controller matrices and energies
+
+Use the same state and parameters for each dynamics term. The four fields
+of `dynamics_terms` are inertia, Coriolis force, gravity force and passive
+force. Request additional terms individually.
+
+```python
+K = run.stiffness_matrix(params, state)
+D = run.damping_matrix(params, state)
+C = run.coriolis_matrix(params, state)
+energy = run.total_energy(params, state)
+```
+
+`K` differentiates the elastic force along tangent displacements.
+`D` differentiates the damping force with respect to velocity.
+`C` is half the velocity derivative of the quadratic Coriolis force, so
+`C @ v` gives the Coriolis force in one world. Use
+`elastic_force` and `damping_force` separately to account for spring preload.
+Their sum gives `passive_force`. The potential energy is the sum of
+`gravitational_energy` and `elastic_energy`. Add `kinetic_energy` for the
+total. Each energy has shape `(W,)`. Warp evaluates these quantities directly.
+For derivatives, Warp records the expressions and works best with small models.
+
+In Warp, pass `workspace`, `out` and `status` to reuse buffers. For mixed
+worlds, results are keyed by model and diagnostics keep global world order.
+JAX accepts `errors="return"` for use inside a transformation and rejects
+caller buffers.
 
 ## Actuator forces and rates
 

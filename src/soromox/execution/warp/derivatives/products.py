@@ -11,7 +11,7 @@ import warp as wp
 from ...actuation.queries import StateDerivative
 from ...arrays import Data, State
 from ...derivatives import DifferentiableQuery, InputCotangents, Linearization, inputs
-from ...mechanics import OPERATIONS, DynamicsTerms, observables
+from ...mechanics import OPERATIONS, DynamicsTerms
 from ...queries import UnsupportedQueryError
 from ..fields import describe_fields
 from ..math.expressions import ExpressionGraph
@@ -44,7 +44,6 @@ def check(binding: DifferentiableQuery) -> None:
         return
     if binding.derivative_mode == "analytic" or binding.name not in (
         *OPERATIONS,
-        *observables.OPERATIONS,
         "step",
         "state_derivative",
     ):

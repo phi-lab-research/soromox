@@ -50,8 +50,8 @@ selection and world dimensions. See
 [Kinematics and Dynamics](../../user-guide/kinematics-and-dynamics.md)
 for pose and Jacobian conventions, force signs and worked examples.
 
-The runtime presents poses, Jacobians and their time derivatives first.
-The four individual dynamics terms precede `dynamics_terms`, followed by
+Frame queries evaluate poses, Jacobians, Jacobian rates and strain.
+Individual matrices, forces and energies precede `dynamics_terms`, followed by
 `inverse_dynamics` and `forward_dynamics`. In array shapes, `nq` denotes
 `model.num_generalized_coordinates` and `nv` denotes
 `model.num_generalized_velocities`.

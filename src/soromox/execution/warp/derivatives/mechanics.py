@@ -8,8 +8,10 @@ import numpy as np
 from .... import model as sm
 from ...actuation.layout import span_layout
 from ...derivatives import DifferentiableQuery
-from ...mechanics import TERM_NAMES, layout, observables
+from ...mechanics import TERM_NAMES, layout
 from ...mechanics import serial as s
+from ...mechanics.queries import CONTROLLER_MATRICES, ENERGIES, FORCE_COMPONENTS
+from ...mechanics.strain import strain_map
 from ...queries import UnsupportedQueryError
 from ..math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin, sqrt
 from ..math.expressions.graph import Scalar
@@ -377,7 +379,7 @@ def record(
         state[model, None, key] for key in ("q", "v", "actuator_state", "time")
     )
     if name == "strain":
-        link, basis = observables.strain_map(model, values["target"], run.num_worlds)
+        link, basis = strain_map(model, values["target"], run.num_worlds)
         if not np.all(basis == basis[:1]):
             raise UnsupportedQueryError("Warp strain requires shared samples")
         return [
@@ -425,19 +427,17 @@ def record(
             configuration rates, accelerations and actuator rates.
         """
         mass, c, g, p, d, elastic, gravity = _terms(graph, plan, packed, q, v)
-        if name in observables.OPERATIONS:
-            if name.endswith("_matrix"):
-                rows = []
-                for unit in np.eye(len(v)):
-                    if name == "stiffness_matrix":
-                        rows.append(
-                            graph.jvp(q, p, tangent=configuration_rate(q, unit))
-                        )
-                    elif name == "damping_matrix":
-                        rows.append(graph.jvp(v, d, tangent=unit))
-                    else:
-                        rows.append(0.5 * graph.jvp(v, c, tangent=unit))
-                return (np.array(rows, object).reshape(len(v), len(v)).T,)
+        if name in CONTROLLER_MATRICES:
+            rows = []
+            for unit in np.eye(len(v)):
+                if name == "stiffness_matrix":
+                    rows.append(graph.jvp(q, p, tangent=configuration_rate(q, unit)))
+                elif name == "damping_matrix":
+                    rows.append(graph.jvp(v, d, tangent=unit))
+                else:
+                    rows.append(0.5 * graph.jvp(v, c, tangent=unit))
+            return (np.array(rows, object).reshape(len(v), len(v)).T,)
+        if name in FORCE_COMPONENTS or name in ENERGIES:
             kinetic = 0.5 * (v @ mass @ v)
             return (
                 {

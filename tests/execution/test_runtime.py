@@ -16,7 +16,6 @@ from soromox.execution import (
     mechanics,
 )
 from soromox.execution.actuation import queries as actuation
-from soromox.execution.mechanics import observables
 from soromox.execution.status import OPERATION_IDS
 from tests.cases.mechanisms import compliant_arm
 
@@ -101,10 +100,21 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
     families = {
         "forward_kinematics": ("target",),
         "jacobian": ("target",),
+        "strain": ("target",),
         "inertia_matrix": (),
         "coriolis_force": (),
         "gravity_force": (),
         "passive_force": (),
+        "stiffness_matrix": (),
+        "damping_matrix": (),
+        "coriolis_matrix": (),
+        "elastic_force": (),
+        "damping_force": (),
+        "kinetic_energy": (),
+        "gravitational_energy": (),
+        "elastic_energy": (),
+        "potential_energy": (),
+        "total_energy": (),
         "dynamics_terms": (),
         "inverse_dynamics": ("acceleration",),
         "forward_dynamics": ("control",),
@@ -156,11 +166,7 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_operation_ids() -> None:
     """Keep operation IDs distinct and independent of method order."""
-    assert set(mechanics.OPERATIONS + observables.OPERATIONS) <= OPERATION_IDS.keys()
-    assert (
-        tuple(name for name in vars(ModelRuntime) if name in observables.OPERATIONS)
-        == observables.OPERATIONS
-    )
+    assert set(mechanics.OPERATIONS) <= OPERATION_IDS.keys()
     assert len(set(OPERATION_IDS.values())) == len(OPERATION_IDS)
     assert 0 not in OPERATION_IDS.values()
     assert OPERATION_IDS["dynamics_terms"] == 9

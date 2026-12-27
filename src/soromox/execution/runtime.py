@@ -339,6 +339,43 @@ class ModelRuntime:
             tangents={"state": direction},
         )[1]
 
+    def strain(
+        self,
+        params: Parameters,
+        state: State,
+        target: Frame | dict[Model, Frame],
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Sample total reference plus deformation strain.
+
+        Args:
+            params: Physical fields.
+            state: Current configuration.
+            target: Link base, tip or fractional grid, keyed by model for mixed worlds.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Strain of shape (W, *samples, 6) in material axes, optionally
+            paired with status. Angular strain in rad/m comes first, followed
+            by dimensionless translational strain.
+        """
+        return self.query("strain")(
+            params,
+            state,
+            target,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
+
     def cross_section_contours(
         self,
         params: Parameters,
@@ -486,6 +523,296 @@ class ModelRuntime:
             params, state, errors=errors, workspace=workspace, out=out, status=status
         )
 
+    def stiffness_matrix(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Derivative of elastic compensation in velocity coordinates.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Matrix of shape (W, nv, nv) in velocity order.
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("stiffness_matrix")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
+    def damping_matrix(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Derivative of passive effort with respect to velocity.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Matrix of shape (W, nv, nv) in velocity order.
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("damping_matrix")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
+    def coriolis_matrix(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Half the velocity derivative of the quadratic Coriolis effort.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Matrix of shape (W, nv, nv) in velocity order.
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("coriolis_matrix")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
+    def elastic_force(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Restoring compensation including preload.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Generalized effort of shape (W, nv).
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("elastic_force")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
+    def damping_force(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Viscous compensation.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Generalized effort of shape (W, nv).
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("damping_force")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
+    def kinetic_energy(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Kinetic energy including joint armature.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Energy in joules of shape (W,).
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("kinetic_energy")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
+    def gravitational_energy(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Gravitational potential relative to the world origin.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Energy in joules of shape (W,).
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("gravitational_energy")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
+    def elastic_energy(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Elastic energy relative to the unloaded strains and joint rest positions.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Energy in joules of shape (W,).
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("elastic_energy")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
+    def potential_energy(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Sum of elastic and gravitational energy.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Energy in joules of shape (W,).
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("potential_energy")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
+    def total_energy(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Sum of kinetic and potential energy.
+
+        Args:
+            params: Physical inputs.
+            state: Current configuration and velocity.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Energy in joules of shape (W,).
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("total_energy")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
     def dynamics_terms(
         self,
         params: Parameters,
@@ -592,182 +919,6 @@ class ModelRuntime:
             out=out,
             status=status,
         )
-
-    def stiffness_matrix(
-        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
-    ) -> Any:
-        """Derivative of elastic compensation in velocity coordinates.
-
-        Args:
-            params: Physical inputs.
-            state: Current configuration and velocity.
-            errors: Raise or return diagnostics.
-
-        Returns:
-            Matrix of shape (W, nv, nv) in velocity order, optionally
-            paired with status.
-        """
-        return self.query("stiffness_matrix")(params, state, errors=errors)
-
-    def damping_matrix(
-        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
-    ) -> Any:
-        """Derivative of passive effort with respect to velocity.
-
-        Args:
-            params: Physical inputs.
-            state: Current configuration and velocity.
-            errors: Raise or return diagnostics.
-
-        Returns:
-            Matrix of shape (W, nv, nv) in velocity order, optionally
-            paired with status.
-        """
-        return self.query("damping_matrix")(params, state, errors=errors)
-
-    def coriolis_matrix(
-        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
-    ) -> Any:
-        """Half the velocity derivative of the quadratic Coriolis effort.
-
-        Args:
-            params: Physical inputs.
-            state: Current configuration and velocity.
-            errors: Raise or return diagnostics.
-
-        Returns:
-            Matrix of shape (W, nv, nv) in velocity order, optionally
-            paired with status.
-        """
-        return self.query("coriolis_matrix")(params, state, errors=errors)
-
-    def elastic_force(
-        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
-    ) -> Any:
-        """Restoring compensation including preload.
-
-        Args:
-            params: Physical inputs.
-            state: Current configuration and velocity.
-            errors: Raise or return diagnostics.
-
-        Returns:
-            Generalized effort of shape (W, nv), optionally paired with status.
-        """
-        return self.query("elastic_force")(params, state, errors=errors)
-
-    def damping_force(
-        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
-    ) -> Any:
-        """Viscous compensation.
-
-        Args:
-            params: Physical inputs.
-            state: Current configuration and velocity.
-            errors: Raise or return diagnostics.
-
-        Returns:
-            Generalized effort of shape (W, nv), optionally paired with status.
-        """
-        return self.query("damping_force")(params, state, errors=errors)
-
-    def kinetic_energy(
-        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
-    ) -> Any:
-        """Kinetic energy including joint armature.
-
-        Args:
-            params: Physical inputs.
-            state: Current configuration and velocity.
-            errors: Raise or return diagnostics.
-
-        Returns:
-            Energy in joules of shape (W,), optionally paired with status.
-        """
-        return self.query("kinetic_energy")(params, state, errors=errors)
-
-    def gravitational_energy(
-        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
-    ) -> Any:
-        """Gravitational potential relative to the world origin.
-
-        Args:
-            params: Physical inputs.
-            state: Current configuration and velocity.
-            errors: Raise or return diagnostics.
-
-        Returns:
-            Energy in joules of shape (W,), optionally paired with status.
-        """
-        return self.query("gravitational_energy")(params, state, errors=errors)
-
-    def elastic_energy(
-        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
-    ) -> Any:
-        """Elastic energy relative to the unloaded strains and joint rest positions.
-
-        Args:
-            params: Physical inputs.
-            state: Current configuration and velocity.
-            errors: Raise or return diagnostics.
-
-        Returns:
-            Energy in joules of shape (W,), optionally paired with status.
-        """
-        return self.query("elastic_energy")(params, state, errors=errors)
-
-    def potential_energy(
-        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
-    ) -> Any:
-        """Sum of elastic and gravitational energy.
-
-        Args:
-            params: Physical inputs.
-            state: Current configuration and velocity.
-            errors: Raise or return diagnostics.
-
-        Returns:
-            Energy in joules of shape (W,), optionally paired with status.
-        """
-        return self.query("potential_energy")(params, state, errors=errors)
-
-    def total_energy(
-        self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
-    ) -> Any:
-        """Sum of kinetic and potential energy.
-
-        Args:
-            params: Physical inputs.
-            state: Current configuration and velocity.
-            errors: Raise or return diagnostics.
-
-        Returns:
-            Energy in joules of shape (W,), optionally paired with status.
-        """
-        return self.query("total_energy")(params, state, errors=errors)
-
-    def strain(
-        self,
-        params: Parameters,
-        state: State,
-        target: Frame,
-        *,
-        errors: ErrorPolicy = "raise",
-    ) -> Any:
-        """Sample total reference plus deformation strain.
-
-        Args:
-            params: Physical fields.
-            state: Current configuration.
-            target: Link base, tip or fractional grid.
-            errors: Raise or return diagnostics.
-
-        Returns:
-            Strain of shape (W, *samples, 6) in material axes, optionally
-            paired with status. Angular strain in rad/m comes first, followed
-            by dimensionless translational strain.
-        """
-        return self.query("strain")(params, state, target, errors=errors)
 
     def actuation_matrix(
         self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"

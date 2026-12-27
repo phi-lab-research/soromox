@@ -1,19 +1,17 @@
 """Checks for varying geometry, material and controller operators."""
 
 from collections.abc import Callable
-from inspect import signature
 from typing import Any
 
 import numpy as np
 import pytest
 
 from soromox import model as sm
-from soromox.execution.mechanics import observables
 from soromox.execution.status import OPERATION_IDS, StatusCode
 from tests.cases.mechanisms import compliant_arm
 
 
-def check_observables(
+def check_constitutive_terms(
     backend: str, device: str, host: Callable[[Any], np.ndarray]
 ) -> None:
     """Compare tube energies with independent polynomial integrals.
@@ -45,8 +43,6 @@ def check_observables(
         spatial_discretization=sm.GVS.legendre(order=0, strain_components=("sigma_x",))
     )
     run = model.prepare(backend=backend, device=device, dtype="float64")
-    for name in observables.OPERATIONS:
-        assert signature(getattr(run, name)) == signature(run.query(name))
     params = run.parameters()
     with pytest.raises(TypeError, match="Parameters and State"):
         run.stiffness_matrix(params, None)

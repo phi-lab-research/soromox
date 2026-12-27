@@ -17,11 +17,26 @@ if TYPE_CHECKING:
     from ..warp.mechanics.workspace import Workspace
 
 TERM_NAMES = tuple(field.name for field in dataclass_fields(DynamicsTerms))
-KINEMATICS = ("forward_kinematics", "jacobian")
+KINEMATICS = ("forward_kinematics", "jacobian", "strain")
+CONTROLLER_MATRICES = ("stiffness_matrix", "damping_matrix", "coriolis_matrix")
+FORCE_COMPONENTS = ("elastic_force", "damping_force")
+ENERGIES = (
+    "kinetic_energy",
+    "gravitational_energy",
+    "elastic_energy",
+    "potential_energy",
+    "total_energy",
+)
+TERM_QUERIES = (
+    *TERM_NAMES,
+    *CONTROLLER_MATRICES,
+    *FORCE_COMPONENTS,
+    *ENERGIES,
+    "dynamics_terms",
+)
 OPERATIONS = (
     *KINEMATICS,
-    *TERM_NAMES,
-    "dynamics_terms",
+    *TERM_QUERIES,
     "inverse_dynamics",
     "forward_dynamics",
 )
@@ -75,11 +90,15 @@ def output_shape(
         return (num_worlds, *sample_shape, 4, 4)
     if name == "jacobian":
         return (num_worlds, *sample_shape, 6, num_dofs)
+    if name == "strain":
+        return (num_worlds, *sample_shape, 6)
+    if name in ENERGIES:
+        return (num_worlds,)
     vector = (num_worlds, num_dofs)
     matrix = (num_worlds, num_dofs, num_dofs)
     if name == "dynamics_terms":
         return DynamicsTerms(matrix, vector, vector, vector)
-    return matrix if name == "inertia_matrix" else vector
+    return matrix if name == "inertia_matrix" or name in CONTROLLER_MATRICES else vector
 
 
 def _validate_operands(
@@ -191,8 +210,8 @@ class _MechanicalQuery(Query):
         return value
 
 
-class _ForwardKinematicsQuery(_MechanicalQuery):
-    """Evaluate the world pose of the requested frame."""
+class _FrameQuery(_MechanicalQuery):
+    """Evaluate the world pose or material strain at the requested frame."""
 
     def __call__(
         self,
@@ -205,7 +224,7 @@ class _ForwardKinematicsQuery(_MechanicalQuery):
         out: Any = None,
         status: Status | None = None,
     ) -> Any:
-        """Evaluate the world pose of the requested frame.
+        """Evaluate the world pose or material strain at the requested frame.
 
         Args:
             params: Physical parameters of the bound runtime.
@@ -294,7 +313,7 @@ class _JacobianQuery(_MechanicalQuery):
 
 
 class _TermsQuery(_MechanicalQuery):
-    """Evaluate a mechanical term or the complete set of terms."""
+    """Evaluate a matrix, force, energy or the four terms of the dynamics equation."""
 
     def __call__(
         self,
@@ -306,7 +325,7 @@ class _TermsQuery(_MechanicalQuery):
         out: Any = None,
         status: Status | None = None,
     ) -> Any:
-        """Evaluate a mechanical term or the complete set of terms.
+        """Evaluate a matrix, force, energy or the four terms of the dynamics equation.
 
         Args:
             params: Physical parameters of the bound runtime.
@@ -442,11 +461,11 @@ def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
     Raises:
         UnsupportedQueryError: If no query family binds the requested operation.
     """
-    if name == "forward_kinematics":
-        return _ForwardKinematicsQuery(runtime, name, evaluate)
+    if name in ("forward_kinematics", "strain"):
+        return _FrameQuery(runtime, name, evaluate)
     if name == "jacobian":
         return _JacobianQuery(runtime, name, evaluate)
-    if name in TERM_NAMES or name == "dynamics_terms":
+    if name in TERM_QUERIES:
         return _TermsQuery(runtime, name, evaluate)
     if name == "inverse_dynamics":
         return _InverseDynamicsQuery(runtime, name, evaluate)
