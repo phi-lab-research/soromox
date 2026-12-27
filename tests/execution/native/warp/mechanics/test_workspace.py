@@ -10,6 +10,7 @@ import warp as wp
 from soromox import ModelRuntime
 from soromox import model as sm
 from soromox.execution.warp import api
+from soromox.execution.warp.actuation import queries as actuation
 from soromox.execution.warp.mechanics import kernels
 from soromox.execution.warp.status import _record_kernel
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
@@ -153,7 +154,11 @@ def test_fused_evaluation(device: str, name: str) -> None:
         assert scratch == [
             (g.packed_params.ptr, g.result.ptr) for g in work.groups.values()
         ]
-        transfers = (
+        auxiliary = (
+            actuation._effort_kernel,
+            actuation._span_kernel,
+            actuation._joint_kernel,
+            actuation._project_kernel,
             kernels.pack_operands_kernel,
             kernels.cast_output_kernel,
             kernels.scatter_status_codes_kernel,
@@ -162,7 +167,7 @@ def test_fused_evaluation(device: str, name: str) -> None:
         evaluations = []
         for call in launches.call_args_list:
             kernel = call.args[0] if call.args else call.kwargs["kernel"]
-            if kernel not in transfers:
+            if kernel not in auxiliary:
                 evaluations.append((kernel, call.kwargs["dim"]))
         assert evaluations == [
             (kernels.evaluate_mechanics_kernel, 2),
