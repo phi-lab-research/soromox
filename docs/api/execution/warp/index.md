@@ -186,18 +186,26 @@ Multiply `cell_widths` by the corresponding `segment_lengths` to get lengths
 in metres. Supply the reference strains and basis values at both Gauss nodes
 and weighted inertias at the cell exits.
 
-For a single planar link with a dense basis, use the following shortcut.
-It accepts host arrays with physical cell lengths in metres. For `C` cells
-and `N` internal coordinates, `reference` has shape `(C, 2, 3)` and `basis`
-has shape `(C, 2, N, 3)`. Each inertia row contains three diagonal or nine
-row-major entries. Pass gravity in angular, x, y order as a vector of length
-three.
+Use `link_basis_rows` when each coordinate affects a single strain component.
+For coupled columns, set `link_basis_rows=None` and supply all strain
+components per column at both Gauss nodes. Each of `link_basis_z1_values`
+and `link_basis_z2_values` then has shape
+`(num_segments, num_cells, max_dof, K)`. Here `K` is 3 for SE(2) and 6 for
+SE(3), with angular components first. The prepared analytical launch selects
+the basis operations once.
+
+For a single link with dense columns, use `PlanarCellOperands.from_samples`
+or `SpatialCellOperands.from_samples`. Both accept host arrays. For `C` cells
+and `N` internal coordinates, supply physical cell lengths in metres,
+`reference` of shape `(C, 2, K)`, `basis` of shape `(C, 2, N, K)` and
+`gravity` of shape `(K,)`. Each inertia row contains `K` diagonal or
+`K * K` row-major entries.
 
 ```python
 from soromox.execution.warp.rod.inverse_dynamics import prepare_inertial_force_and_jvp
-from soromox.execution.warp.rod.operands import PlanarCellOperands
+from soromox.execution.warp.rod.operands import SpatialCellOperands
 
-cells = PlanarCellOperands.from_samples(
+cells = SpatialCellOperands.from_samples(
     lengths, reference, basis, weighted_inertias, gravity, floating=True
 )
 launch = prepare_inertial_force_and_jvp(

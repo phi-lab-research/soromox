@@ -958,3 +958,144 @@ def test_planar_joint_and_cells_match_spatial_embedding(native_warp_device, floa
     expected = evaluate(spatial, inputs)
     for left, right in zip(actual, expected, strict=True):
         assert_allclose(left, right[:, columns], rtol=2e-10, atol=2e-11)
+
+
+@pytest.mark.parametrize(
+    "floating,directions,internal",
+    [(False, 1, 4), (True, 1, 4), (False, 3, 4), (True, 3, 4), (True, 3, 0)],
+)
+def test_dense_spatial_cell_force_and_jvp(
+    native_warp_device, floating, directions, internal
+):
+    """Compare coupled spatial strain columns with JAX virtual work on point masses."""
+    from soromox.utils.geometry.rotations import quaternion_to_rotation_matrix
+    from soromox.utils.lie_algebra import se3, so3
+
+    rng = np.random.default_rng(364)
+    lengths = np.array([0.07, 0.13, 0.12])
+    reference = rng.normal(scale=0.2, size=(3, 2, 6))
+    reference[:, :, 3] += 1.0
+    basis = rng.normal(size=(3, 2, internal, 6))
+    gravity = np.array([0.0, 0.0, 0.0, -0.3, 0.2, -9.81])
+    # Six point masses per cell give diagonal inertia about the center.
+    # Offsetting the centers also tests the full spatial inertia layout.
+    masses = np.array([0.13, 0.0, 0.21])
+    offsets = 0.05 * np.concatenate((np.eye(3), -np.eye(3)))
+    if floating:
+        offsets += np.array([0.03, -0.02, 0.04])
+    maps = np.stack([np.hstack((-so3.skew(x), np.eye(3))) for x in offsets])
+    inertia = masses[:, None, None] * np.einsum("pij,pik->jk", maps, maps)
+    values = inertia.reshape(3, 36) if floating else inertia.diagonal(axis1=1, axis2=2)
+    op = SpatialCellOperands.from_samples(
+        lengths, reference, basis, values, gravity, floating=floating
+    )
+    nv = internal + 6 * int(floating)
+    nq = nv + int(floating)
+    assert op.num_velocities == nv
+    assert op.link_basis_rows is None
+
+    def force(q, v, a):
+        """Project world accelerations of the masses onto generalized velocities."""
+
+        def positions(delta):
+            """Move the base in world axes and integrate the perturbed strain."""
+            if floating:
+                spin = so3.skew(delta[:3])
+                # Exact through second order at zero, where both derivatives are taken.
+                rotation = (
+                    jnp.eye(3) + spin + 0.5 * spin @ spin
+                ) @ quaternion_to_rotation_matrix(q[:4])
+                origin = q[4:7] + delta[3:6]
+            else:
+                rotation, origin = jnp.eye(3), jnp.zeros(3)
+            shape = q[7:] + delta[6:] if floating else q + delta
+            samples = reference + jnp.einsum("cski,k->csi", basis, shape)
+            points = []
+            for h, (left, right) in zip(lengths, samples, strict=True):
+                twist = (
+                    h * (left + right) / 2
+                    + jnp.sqrt(3.0) * h**2 * (se3.small_adjoint(left) @ right) / 12
+                )
+                step = se3.exp(twist, 1e-10)
+                origin = origin + rotation @ step[:3, 3]
+                rotation = rotation @ step[:3, :3]
+                points.append(origin + offsets @ rotation.T)
+            return jnp.stack(points)
+
+        jac, rate = jax.jvp(jax.jacfwd(positions), (jnp.zeros_like(v),), (v,))
+        acceleration = jac @ a + rate @ v
+        return jnp.einsum("cpik,cpi,c->k", jac, acceleration - gravity[3:], masses)
+
+    states = tuple(rng.normal(size=(2, n)) for n in (nq, nv, nv))
+    seeds = tuple(rng.normal(size=(2 * directions, n)) for n in (nq, nv, nv))
+    repeated = tuple(np.repeat(x, directions, axis=0) for x in states)
+    expected, tangent = jax.vmap(lambda *x: jax.jvp(force, x[:3], x[3:]))(
+        *repeated, *seeds
+    )
+    device = native_warp_device
+    launch = prepare_inertial_force_and_jvp(op, 2, device, directions=directions)
+    inputs = [_warp_array(wp, x, device=device) for x in (*states, *seeds)]
+    outputs = wp.empty_like(inputs[1]), wp.empty_like(inputs[4])
+    launch(*inputs, outputs)
+    assert_allclose(outputs[0].numpy(), expected[::directions], rtol=2e-10, atol=2e-11)
+    assert_allclose(outputs[1].numpy(), tangent, rtol=2e-10, atol=2e-11)
+
+
+@pytest.mark.parametrize("floating", [False, True])
+def test_dense_and_sparse_spatial_cells_agree(
+    make_gvs_model, native_warp_device, floating
+):
+    """Expand a jointed GVS rod with constant and varying strain into dense columns."""
+    device = native_warp_device
+    model = make_gvs_model(
+        "jax", floating_base=floating, fixed_mount=floating, constant_segments=(1,)
+    )
+    sparse = dynamics_operands(model, device)
+    rows = np.asarray(sparse.link_basis_rows)
+    components = rows[:, None, :, None] == np.arange(6)
+    dense = replace(
+        sparse,
+        link_basis_rows=None,
+        link_basis_z1_values=np.asarray(sparse.link_basis_z1_values)[..., None]
+        * components,
+        link_basis_z2_values=np.asarray(sparse.link_basis_z2_values)[..., None]
+        * components,
+    )
+    n = model.num_velocities
+    sample = inertial_directions(n, seed=364, nq=model.num_coordinates)
+    inputs = [
+        _warp_array(wp, x, device=device)
+        for x in (*(x[None] for x in sample[:3]), *sample[3:])
+    ]
+    outputs = wp.empty_like(inputs[1]), wp.empty_like(inputs[4])
+    plans = [
+        prepare_inertial_force_and_jvp(op, 1, device, directions=inputs[3].shape[0])
+        for op in (sparse, dense)
+    ]
+    plans[0](*inputs, outputs)
+    expected = tuple(x.numpy().copy() for x in outputs)
+    for plan in reversed(plans):
+        for x in outputs:
+            x.zero_()
+        plan(*inputs, outputs)
+        for actual, reference in zip(outputs, expected, strict=True):
+            assert_allclose(actual.numpy(), reference, rtol=2e-10, atol=2e-11)
+    with pytest.raises(ValueError, match="dense spatial basis"):
+        prepare_inertial_force_and_jvp(replace(sparse, link_basis_rows=None), 1, device)
+
+
+@pytest.mark.parametrize(
+    ("cls", "k"), [(PlanarCellOperands, 3), (SpatialCellOperands, 6)]
+)
+def test_cell_samples_validate_dimensions(cls, k):
+    """Reject mixed planar and spatial arrays before a launch is prepared."""
+    args = {
+        "lengths": np.array([0.5, 0.2]),
+        "reference": np.zeros((2, 2, k)),
+        "basis": np.zeros((2, 2, 1, k)),
+        "weighted_inertias": np.ones((2, k)),
+        "gravity": np.zeros(k),
+    }
+    for field in ("reference", "basis", "weighted_inertias", "gravity"):
+        with pytest.raises(ValueError, match=field):
+            cls.from_samples(**{**args, field: args[field][..., :-1]})

@@ -29,8 +29,8 @@ Describe the delta from the last release, not intermediate development changes.
 - Warp can evaluate the inertial force and its analytical JVP for a
   [planar GVS cell grid](../api/execution/warp/index.md#differentiate-products-and-solves)
   with a fixed or floating base. Planar and spatial cells share segment,
-  joint and coordinate maps. Use `PlanarCellOperands.from_samples` for
-  a single planar link with a dense strain basis
+  joint and coordinate maps. For a single link with a dense strain basis,
+  use `PlanarCellOperands.from_samples` or `SpatialCellOperands.from_samples`
   ([#358](https://github.com/phi-lab-research/soromox/pull/358)).
 
 ### Changed
