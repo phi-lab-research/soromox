@@ -37,11 +37,17 @@ TERM_QUERIES = (
     *ENERGIES,
     "dynamics_terms",
 )
+RECURSIVE = (
+    "inertia_product",
+    "recursive_inverse_dynamics",
+    "recursive_forward_dynamics",
+)
 OPERATIONS = (
     *KINEMATICS,
     *TERM_QUERIES,
     "inverse_dynamics",
     "forward_dynamics",
+    *RECURSIVE,
 )
 
 
@@ -470,8 +476,8 @@ def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
         return _JacobianQuery(runtime, name, evaluate)
     if name in TERM_QUERIES:
         return _TermsQuery(runtime, name, evaluate)
-    if name == "inverse_dynamics":
+    if name in ("inverse_dynamics", "inertia_product", "recursive_inverse_dynamics"):
         return _InverseDynamicsQuery(runtime, name, evaluate)
-    if name == "forward_dynamics":
+    if name in ("forward_dynamics", "recursive_forward_dynamics"):
         return _ForwardDynamicsQuery(runtime, name, evaluate)
     raise UnsupportedQueryError(f"Unknown mechanical query: {name}")

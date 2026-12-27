@@ -920,6 +920,123 @@ class ModelRuntime:
             status=status,
         )
 
+    def inertia_product(
+        self,
+        params: Parameters,
+        state: State,
+        acceleration: Any,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Apply the generalized inertia to an acceleration.
+
+        Args:
+            params: Physical inputs for this runtime.
+            state: Current configurations and velocities.
+            acceleration: Native array of shape ``(1, nv)`` or ``(W, nv)``, or a mapping
+                by model for mixed worlds.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Required ``M @ acceleration`` of shape ``(W, nv)``,
+            in velocity order.
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("inertia_product")(
+            params,
+            state,
+            acceleration,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
+
+    def recursive_inverse_dynamics(
+        self,
+        params: Parameters,
+        state: State,
+        acceleration: Any,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Use recursive motion and wrench transport to compute the total generalized effort for a prescribed acceleration.
+
+        Args:
+            params: Physical inputs for this runtime.
+            state: Current configurations and velocities.
+            acceleration: Native array of shape ``(1, nv)`` or ``(W, nv)``, or a mapping
+                by model for mixed worlds.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Required ``M @ acceleration + Cv + G + P`` of shape ``(W, nv)``,
+            before subtracting known external loads.
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("recursive_inverse_dynamics")(
+            params,
+            state,
+            acceleration,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
+
+    def recursive_forward_dynamics(
+        self,
+        params: Parameters,
+        state: State,
+        control: Control | None = None,
+        *,
+        external_force: Any = None,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Solve ``M @ a = actuation_force + external_force - Cv - G - P`` for generalized accelerations.
+
+        Args:
+            params: Physical inputs.
+            state: Current state.
+            control: Commands, defaulting to zero. Filtered channels use the current actuator state.
+            external_force: Applied generalized effort conjugate to velocity, with shape
+                ``(1, nv)`` or ``(W, nv)``, or a dictionary by model. Defaults to zero.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Acceleration of shape ``(W, nv)`` per model, optionally paired with status.
+        """
+        return self.query("recursive_forward_dynamics")(
+            params,
+            state,
+            control,
+            external_force=external_force,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
+
     def actuation_matrix(
         self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"
     ) -> Any:

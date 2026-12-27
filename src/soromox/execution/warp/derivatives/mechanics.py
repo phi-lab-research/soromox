@@ -456,9 +456,16 @@ def record(
                 return (term,)
         if name == "dynamics_terms":
             return terms
-        if name == "inverse_dynamics":
+        if name == "inertia_product":
+            return (mass @ values["acceleration"],)
+        if name in ("inverse_dynamics", "recursive_inverse_dynamics"):
             return (mass @ values["acceleration"] + c + g + p,)
-        if name not in ("forward_dynamics", "state_derivative", "step"):
+        if name not in (
+            "forward_dynamics",
+            "recursive_forward_dynamics",
+            "state_derivative",
+            "step",
+        ):
             raise UnsupportedQueryError(f"Unknown Warp derivative query: {name}")
         force, zdot = _actuation(graph, model, params, q, z, values.get("control"))
         external = values.get("external_force")
@@ -466,7 +473,9 @@ def record(
             force += external
         a = _solve(mass, force - c - g - p)
         return (
-            (a,) if name == "forward_dynamics" else (configuration_rate(q, v), a, zdot)
+            (a,)
+            if name in ("forward_dynamics", "recursive_forward_dynamics")
+            else (configuration_rate(q, v), a, zdot)
         )
 
     if name != "step":

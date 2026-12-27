@@ -32,6 +32,7 @@ class Path:
     targets: wp.array[int]
     poses: wp.array2d[Motion]
     columns: wp.array3d[Vec6d]
+    recursive: bool
 
 
 @wp.func
@@ -112,7 +113,7 @@ def eval_frame_motion(
     path.poses[local_world_id, 0] = root
     valid = bool(True)
     for j in range(num_dofs):
-        if compute_columns:
+        if compute_columns and not path.recursive:
             path.columns[local_world_id, 0, j] = Vec6d()
         if not wp.isfinite(packed_params[local_world_id, offset + j]):
             valid = False
@@ -155,7 +156,10 @@ def eval_frame_motion(
             root_motion.position = base.position + base.rotation * position
             if compute_columns:
                 base_speed = Vec6d()
-                for j in range(num_dofs):
+                limit = num_dofs
+                if path.recursive:
+                    limit = count
+                for j in range(limit):
                     col = Vec6d()
                     if j < count:
                         col[shift + j] = wp.float64(1.0)
@@ -212,8 +216,15 @@ def eval_frame_motion(
             coeff = spatial_left_jacobian_coefficients(
                 wp.dot(angular_part(xi), angular_part(xi))
             )
-            for j in range(num_dofs):
-                col = path.columns[local_world_id, parent, j]
+            lo = int(0)
+            hi = num_dofs
+            if path.recursive:
+                lo = start
+                hi = stop
+            for j in range(lo, hi):
+                col = Vec6d()
+                if not path.recursive:
+                    col = path.columns[local_world_id, parent, j]
                 if j >= start and j < stop:
                     local = screw
                     if kind == s.BACKBONE:
@@ -231,7 +242,7 @@ def eval_frame_motion(
                             xi, magnus.direction(samples, left, right), coeff
                         )
                     col = col + transport(base, local)
-                path.columns[local_world_id, node, j] = col
+                path.columns[local_world_id, node, j - lo] = col
             if compute_bias:
                 local_velocity = Vec6d()
                 local_bias = Vec6d()

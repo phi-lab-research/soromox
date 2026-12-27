@@ -8,7 +8,12 @@ from .... import model as sm
 from ... import mechanics as mech
 from ...arrays import Parameters, State
 from ...mechanics import layout, serial
-from ...mechanics.queries import DERIVED_MATRICES, ENERGIES, FORCE_COMPONENTS
+from ...mechanics.queries import (
+    DERIVED_MATRICES,
+    ENERGIES,
+    FORCE_COMPONENTS,
+    RECURSIVE,
+)
 from ...mechanics.strain import strain_map
 from ...queries import Query, UnsupportedQueryError
 from ...runtime import ModelRuntime
@@ -19,6 +24,7 @@ from .assembly import assemble
 from .dynamics import eval_forward_dynamics, eval_inverse_dynamics
 from .dynamics_terms import eval_dynamics_term
 from .kinematics import sample_frames
+from .recursive import apply
 from .strain import sample_strain
 
 jax.tree_util.register_dataclass(mech.DynamicsTerms)
@@ -63,6 +69,8 @@ def _one(
         result, valid = eval_dynamics_term(plan, name, packed_params, q, v, coordinates)
     else:
         assert plan is not None
+        if name in RECURSIVE:
+            return apply(plan, name, packed_params, q, v, data, coordinates)
         terms, valid = assemble(plan, name, packed_params, q, v, coordinates)
         if name in mech.TERM_NAMES:
             result = getattr(terms, name)

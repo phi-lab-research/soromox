@@ -12,6 +12,21 @@ from .strain import basis_column
 
 
 @wp.struct
+class Mass:
+    """Inertial properties at a mass site.
+
+    Attributes:
+        mass: Site mass in kilograms.
+        com: Center of mass offset in local meters.
+        inertia_com: Central inertia tensor in local axes in kg m².
+    """
+
+    mass: wp.float64
+    com: wp.vec3d
+    inertia_com: wp.mat33d
+
+
+@wp.struct
 class Dynamics:
     """Physical fields and output buffers for one group of worlds.
 
@@ -30,21 +45,10 @@ class Dynamics:
     joints: wp.array2d[int]
     impedance: wp.array2d[wp.float64]
     terms: wp.array2d[wp.float64]
-
-
-@wp.struct
-class Mass:
-    """Inertial properties at a mass site.
-
-    Attributes:
-        mass: Site mass in kilograms.
-        com: Center of mass offset in local meters.
-        inertia_com: Central inertia tensor in local axes in kg m².
-    """
-
-    mass: wp.float64
-    com: wp.vec3d
-    inertia_com: wp.mat33d
+    recursive: bool
+    masses: wp.array2d[Mass]
+    accelerations: wp.array2d[Vec6d]
+    reactions: wp.array2d[Vec6d]
 
 
 @wp.func
@@ -69,6 +73,8 @@ def joint_terms(
     """
     valid = bool(True)
     passive = num_dofs * num_dofs + 2 * num_dofs
+    if data.recursive:
+        passive = 0
     for j in range(data.terms.shape[1]):
         data.terms[world, j] = wp.float64(0.0)
     for j in range(data.joints.shape[0]):
@@ -80,9 +86,10 @@ def joint_terms(
         )
         if wp.abs(wp.length(direction) - wp.float64(1.0)) >= wp.float64(1e-5):
             valid = False
-        data.terms[world, index * num_dofs + index] = params[
-            world, field + layout.ARMATURE
-        ]
+        slot = index * num_dofs + index
+        if data.recursive:
+            slot = num_dofs + index
+        data.terms[world, slot] = params[world, field + layout.ARMATURE]
         effort = (
             params[world, field + layout.STIFFNESS]
             * (params[world, offset + index] - params[world, field + layout.REST])
@@ -274,11 +281,12 @@ def section_terms(
     stress = Vec6d(
         bending[0], bending[1], bending[2], tension[0], tension[1], tension[2]
     )
+    row = num_dofs * num_dofs + 2 * num_dofs
+    if data.recursive:
+        row = 0
     for j in range(first, stop):
         column = basis_column(path.steps, path.components, node, j, fraction)
-        data.terms[world, num_dofs * num_dofs + 2 * num_dofs + j] += ds * wp.dot(
-            column, stress
-        )
+        data.terms[world, row + j] += ds * wp.dot(column, stress)
     return out
 
 

@@ -97,7 +97,7 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch: Substitute an evaluator that records every launch.
 
     Returns:
-        None. Verify all nine direct methods and their cached callables.
+        None. Verify the direct methods and their cached callables.
     """
     probe = Probe()
     monkeypatch.setattr(backends, "load_backend", lambda name: probe)
@@ -123,6 +123,9 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         "dynamics_terms": (),
         "inverse_dynamics": ("acceleration",),
         "forward_dynamics": ("control",),
+        "inertia_product": ("acceleration",),
+        "recursive_inverse_dynamics": ("acceleration",),
+        "recursive_forward_dynamics": ("control",),
     }
     assert tuple(families) == mechanics.OPERATIONS
     expected_order = list(families)
@@ -140,7 +143,11 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         direct = getattr(runtime, name)
         cached = runtime.query(name)
         assert signature(direct) == signature(cached)
-        options = {"external_force": None} if name == "forward_dynamics" else {}
+        options = (
+            {"external_force": None}
+            if name in ("forward_dynamics", "recursive_forward_dynamics")
+            else {}
+        )
         if name == "jacobian":
             options["expressed_in"] = "world"
         options.update(errors="raise", workspace=None, out=None, status=None)

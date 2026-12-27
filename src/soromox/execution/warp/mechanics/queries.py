@@ -15,7 +15,7 @@ from ...runtime import ModelRuntime
 from ...status import OPERATION_IDS
 from .. import commands as submit
 from ..status import WarpStatus
-from . import kernels
+from . import kernels, recursive
 from .dynamics_terms import evaluate_dynamics_term_kernel
 from .strain import evaluate_strain_kernel
 from .workspace import (
@@ -173,7 +173,9 @@ def _launch_packed(group: _Buffers, operation_id: int, output: Any) -> None:
         )
     else:
         submit.launch(
-            kernels.evaluate_mechanics_kernel,
+            recursive.evaluate_recursive_kernel
+            if group.dynamics.recursive
+            else kernels.evaluate_mechanics_kernel,
             dim=num_worlds,
             # Each thread traverses an entire model. A single warp per block
             # spreads small batches across more multiprocessors during replay.

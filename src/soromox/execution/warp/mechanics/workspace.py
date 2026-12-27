@@ -18,12 +18,17 @@ from .... import model as sm
 from ... import mechanics as mech
 from ...mechanics import DynamicsTerms, serial
 from ...mechanics import layout as offsets
-from ...mechanics.queries import DERIVED_MATRICES, ENERGIES, FORCE_COMPONENTS
+from ...mechanics.queries import (
+    DERIVED_MATRICES,
+    ENERGIES,
+    FORCE_COMPONENTS,
+    RECURSIVE,
+)
 from ...mechanics.strain import StrainMap, strain_map
 from ...queries import UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ..fields import bind_fields
-from .assembly import Dynamics
+from .assembly import Dynamics, Mass
 from .kinematics import Motion, Path, Vec6d
 
 
@@ -259,6 +264,7 @@ def allocate_workspace(
                 status_codes,
             )
             continue
+        recursive = name in RECURSIVE
         dynamics = None
         if isinstance(sites, offsets.Dynamics):
             plan = sites.path
@@ -270,16 +276,35 @@ def allocate_workspace(
             dynamics.impedance = wp.array(
                 sites.impedance, dtype=wp.float64, device=device
             )
+            dynamics.recursive = recursive
+            if recursive:
+                dynamics.masses = wp.empty(
+                    (num_worlds, len(plan.targets)), dtype=Mass, device=device
+                )
+                dynamics.accelerations = wp.empty(
+                    (num_worlds, len(plan.steps)), dtype=Vec6d, device=device
+                )
+                dynamics.reactions = wp.empty_like(dynamics.accelerations)
             dynamics.terms = wp.empty(  # type: ignore[assignment]
-                (num_worlds, num_dofs * num_dofs + 3 * num_dofs),
+                (
+                    num_worlds,
+                    5 * num_dofs if recursive else num_dofs * num_dofs + 3 * num_dofs,
+                ),
                 dtype=wp.float64,
                 device=device,
             )
         else:
             plan = sites
+        width = num_dofs
+        if recursive:
+            width = max(
+                model.joint_layouts[0].v.stop,
+                int(max(plan.steps[:, serial.STOP] - plan.steps[:, serial.START])),
+            )
         path = allocate_path(
-            plan, num_worlds, num_dofs, device, name != "forward_kinematics"
+            plan, num_worlds, width, device, name != "forward_kinematics"
         )
+        path.recursive = recursive
         size = plan.width
         width = (
             num_dofs * num_dofs + 3 * num_dofs
