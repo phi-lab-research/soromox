@@ -1,6 +1,7 @@
 """Native constant strain."""
 
 import numpy as np
+import pytest
 
 from soromox import model as sm
 from soromox.execution.warp import api
@@ -40,11 +41,13 @@ def test_cache_refresh(device: str) -> None:
         )
 
 
-def test_mixed_rigid_cache(device: str) -> None:
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_mixed_rigid_cache(device: str, solver: str) -> None:
     """Refresh a rigid rod attached to a variable strain link on repeated solves.
 
     Args:
         device: Warp device alias.
+        solver: Forward method using the updated aggregate.
     """
     beam, tool = rod("beam", 0.2), rod("tool", 0.1)
     model = (
@@ -57,7 +60,9 @@ def test_mixed_rigid_cache(device: str) -> None:
             }
         )
     )
-    run = model.prepare(backend="warp", device=device, dtype="float64")
+    run = model.prepare(
+        backend="warp", device=device, dtype="float64", forward_dynamics_solver=solver
+    )
     params = run.parameters()
     state = run.state(params)
     work = api.allocate_workspace(run, "forward_dynamics")

@@ -5,6 +5,7 @@ import numpy as np
 
 from soromox import model as sm
 from tests.execution.constant_cases import check_constant, rod
+from tests.execution.recursive_dynamics_cases import check_rod_dynamics
 
 
 def test_constant() -> None:
@@ -41,3 +42,13 @@ def test_rigid_reduction_trace() -> None:
             sum(e.primitive.name.startswith("scatter") for e in graph.jaxpr.eqns)
         )
     assert counts[0] == counts[1]
+
+
+def test_recursive_aggregate() -> None:
+    """Check the retained mass indices between two active strain blocks."""
+    a, b, c = rod("base", 0.2), rod("spacer", 0.1), rod("tip", 0.1)
+    spec = sm.ModelSpec(a).attach(b, parent=a.tip).attach(c, parent=b.tip)
+    bend = sm.GVS.legendre(order=0, strain_components=("kappa_y",))
+    model = spec.build(spatial_discretization={a: bend, b: sm.GVS.rigid(), c: bend})
+    with jax.enable_x64(True):
+        check_rod_dynamics(model, "jax", "cpu", np.asarray, jax.jit)
