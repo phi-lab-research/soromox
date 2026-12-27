@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from math import prod
 from typing import Any
 
+import numpy as np
 import warp as wp
 
 from .... import model as sm
@@ -29,6 +30,7 @@ from ...queries import UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ..fields import bind_fields
 from .assembly import Dynamics, Mass
+from .kernels import SiteContributions
 from .kinematics import Motion, Path, Vec6d
 
 
@@ -66,6 +68,62 @@ class _StrainBuffers:
 
 
 @dataclass(frozen=True)
+class _Stages:
+    """Scratch for local motion validity and independent mass contributions."""
+
+    valid: wp.array
+    sites: SiteContributions
+
+
+def _use_stages(num_worlds: int, num_dofs: int, plan: serial.Traversal) -> bool:
+    """Bound the additional CUDA work and memory for one forward solve.
+
+    Args:
+        num_worlds: Number of rows in this compatible group.
+        num_dofs: Width of its generalized velocity.
+        plan: Motion increments and mass site indices.
+
+    Returns:
+        Whether the staged traversal fits the measured range and scratch budget.
+    """
+    # At high occupancy a thread per world already fills the device. Constant
+    # rods benefit over a narrower range. Keep small rigid mechanisms fused.
+    if not num_dofs or not len(plan.targets) or num_worlds > 4096:
+        return False
+    if not plan.max_degree and (num_worlds < 32 or num_worlds > 512):
+        return False
+    if not np.any(plan.steps[:, serial.KIND] == serial.BACKBONE):
+        return False
+    # Each site holds a spatial column, angular momentum, three scalar loads
+    # per velocity and one mass. Each increment has one int32 validity flag.
+    per_world = len(plan.targets) * (12 * num_dofs + 1) * 8 + (len(plan.steps) - 1) * 4
+    return num_worlds * per_world <= 64 * 1024**2
+
+
+def _allocate_stages(
+    num_worlds: int, num_dofs: int, plan: serial.Traversal, device: Any
+) -> _Stages:
+    """Allocate all five passes' scratch once for a model group.
+
+    Args:
+        num_worlds: Group row count.
+        num_dofs: Generalized velocity width.
+        plan: Motion traversal and mass samples.
+        device: CUDA device of the runtime.
+
+    Returns:
+        Private buffers reused by direct queries and prepared launches.
+    """
+    shape = (len(plan.targets), num_worlds)
+    sites = SiteContributions()
+    sites.columns = wp.empty((*shape, num_dofs), dtype=Vec6d, device=device)
+    sites.moments = wp.empty((*shape, num_dofs), dtype=wp.vec3d, device=device)
+    sites.loads = wp.empty((*shape, 3 * num_dofs + 1), dtype=wp.float64, device=device)
+    valid = wp.empty((len(plan.steps) - 1, num_worlds), dtype=wp.int32, device=device)
+    return _Stages(valid, sites)
+
+
+@dataclass(frozen=True)
 class _Buffers:
     layout: Layout
     bind_params: Callable
@@ -77,6 +135,7 @@ class _Buffers:
     result: wp.array | None
     """Double precision scratch, omitted when a kernel writes the destination directly."""
     status_codes: wp.array
+    stages: _Stages | None
 
 
 @dataclass(frozen=True)
@@ -314,6 +373,13 @@ def allocate_workspace(
         direct = (
             name in DERIVED_MATRICES or name in FORCE_COMPONENTS or name in ENERGIES
         )
+        stages = None
+        if (
+            device.is_cuda
+            and name == "forward_dynamics"
+            and _use_stages(num_worlds, num_dofs, plan)
+        ):
+            stages = _allocate_stages(num_worlds, num_dofs, plan, device)
         groups[model] = _Buffers(
             layout,
             bind_fields(runtime, layout.fields),
@@ -330,6 +396,7 @@ def allocate_workspace(
             if direct
             else wp.empty((num_worlds, width), dtype=wp.float64, device=device),
             status_codes,
+            stages,
         )
     return Workspace(
         runtime,

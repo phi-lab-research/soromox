@@ -1,0 +1,112 @@
+# ruff: noqa: UP018
+"""Independent local motion followed by ordered spatial composition."""
+
+import warp as wp
+
+from ....mechanics import serial
+from ....status import StatusCode
+from ...math.lie_algebra import se3
+from ...math.spatial import Vec6d
+from ..assembly import Dynamics, joint_terms
+from ..kinematics import Motion, Path, active_columns, eval_increment, transport
+
+wp.set_module_options({"enable_backward": False})
+_INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
+
+
+@wp.kernel
+def evaluate_increments_kernel(
+    packed_params: wp.array2d[wp.float64],
+    offset: int,
+    num_dofs: int,
+    path: Path,
+    valid: wp.array2d[int],
+) -> None:
+    """Evaluate relative motion concurrently over increments and worlds.
+
+    Args:
+        packed_params: Current physical parameters, state and applied load.
+        offset: Configuration start adjusted for floating coordinates.
+        num_dofs: Generalized velocity width.
+        path: Descriptors and reusable motion buffers.
+        valid: One validity flag per increment and world.
+
+    Returns:
+        None. Store local poses, rates, bias and active columns in the path.
+    """
+    index, world = wp.tid()
+    identity = Motion()
+    identity.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
+    ok = eval_increment(
+        path,
+        packed_params,
+        world,
+        offset,
+        num_dofs,
+        index + 1,
+        identity,
+        True,
+        True,
+        True,
+    )
+    valid[index, world] = wp.where(ok, 1, 0)
+
+
+@wp.kernel
+def compose_motion_kernel(
+    packed_params: wp.array2d[wp.float64],
+    offset: int,
+    num_dofs: int,
+    path: Path,
+    data: Dynamics,
+    valid: wp.array2d[int],
+    status_codes: wp.array[int],
+) -> None:
+    """Compose increments in traversal order and initialize joint loads.
+
+    Args:
+        packed_params: Packed group inputs.
+        offset: Configuration start adjusted for floating coordinates.
+        num_dofs: Generalized velocity width.
+        path: Local increments in parent order, with the identity at node zero.
+        data: Joint metadata and generalized terms.
+        valid: Validity of each local increment.
+        status_codes: Diagnostics in group order.
+
+    Returns:
+        None. Replace each increment with its spatial motion before visiting children.
+    """
+    world = wp.tid()
+    root = Motion()
+    root.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
+    path.poses[world, 0] = root
+    for j in range(num_dofs):
+        path.columns[world, 0, j] = Vec6d()
+    ok = joint_terms(data, packed_params, world, offset, num_dofs)
+    for j in range(packed_params.shape[1]):
+        if not wp.isfinite(packed_params[world, j]):
+            ok = False
+    for node in range(1, path.steps.shape[0]):
+        if valid[node - 1, world] == 0:
+            ok = False
+        parent = int(path.steps[node, serial.PARENT])
+        start, stop = active_columns(path, node)
+        base = path.poses[world, parent]
+        local = path.poses[world, node]
+        current = Motion()
+        current.rotation = base.rotation * local.rotation
+        current.position = base.position + base.rotation * local.position
+        relative = transport(base, local.velocity)
+        current.velocity = base.velocity + relative
+        current.bias = (
+            base.bias
+            + transport(base, local.bias)
+            + se3._ad_action(base.velocity, relative)
+        )
+        path.poses[world, node] = current
+        for j in range(num_dofs):
+            column = path.columns[world, parent, j]
+            if j >= start and j < stop:
+                column += transport(base, path.columns[world, node, j])
+            path.columns[world, node, j] = column
+    status_codes[world] = wp.where(ok, 0, _INVALID_INPUT)

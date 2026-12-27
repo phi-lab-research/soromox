@@ -7,7 +7,13 @@ from ...mechanics import serial as s
 from ...status import OPERATION_IDS, StatusCode
 from ..math.spatial import Vec6d, angular_part, linear_part
 from .assembly import Dynamics, joint_terms, section_terms
-from .kinematics import Path, eval_frame_motion, point_column, spatial_vector
+from .kinematics import (
+    Path,
+    active_columns,
+    eval_frame_motion,
+    point_column,
+    spatial_vector,
+)
 
 wp.set_module_options({"enable_backward": False})
 _FORWARD = wp.constant(OPERATION_IDS["recursive_forward_dynamics"])
@@ -15,27 +21,6 @@ _PRODUCT = wp.constant(OPERATION_IDS["inertia_product"])
 _INVALID = wp.constant(int(StatusCode.INVALID_INPUT))
 _SINGULAR = wp.constant(int(StatusCode.SINGULAR))
 _LIMIT = wp.constant(int(StatusCode.NO_CONVERGENCE))
-
-
-@wp.func
-def _range(path: Path, node: int) -> tuple[int, int]:
-    """Read the active coordinate range of a relative motion.
-
-    Args:
-        path: Parent ordered increments.
-        node: Motion index.
-
-    Returns:
-        First index and exclusive upper limit.
-    """
-    start = int(path.steps[node, s.START])
-    stop = int(path.steps[node, s.STOP])
-    kind = int(path.steps[node, s.KIND])
-    if kind == s.FREE:
-        stop = 6
-    elif kind == s.PLANAR:
-        stop = 3
-    return start, stop
 
 
 @wp.func
@@ -64,7 +49,7 @@ def _action(
         data.terms[w, 4 * n + j] = value
     count = path.steps.shape[0]
     for node in range(1, count):
-        start, stop = _range(path, node)
+        start, stop = active_columns(path, node)
         parent = int(path.steps[node, s.PARENT])
         acc = data.accelerations[w, parent]
         for j in range(start, stop):
@@ -95,7 +80,7 @@ def _action(
         data.reactions[w, node] += spatial_vector(moment, f)
     for k in range(1, count):
         node = count - k
-        start, stop = _range(path, node)
+        start, stop = active_columns(path, node)
         wrench = data.reactions[w, node]
         for j in range(start, stop):
             data.terms[w, 4 * n + j] += wp.dot(path.columns[w, node, j - start], wrench)

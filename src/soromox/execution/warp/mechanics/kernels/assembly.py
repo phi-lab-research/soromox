@@ -1,0 +1,50 @@
+"""Deterministic assembly across quadrature and attachment sites."""
+
+import warp as wp
+
+from ...math.spatial import angular_part, linear_part
+from .projection import SiteContributions
+
+wp.set_module_options({"enable_backward": False})
+
+
+@wp.kernel
+def assemble_terms_kernel(
+    num_dofs: int,
+    sites: SiteContributions,
+    terms: wp.array2d[wp.float64],
+) -> None:
+    """Assign one writer to each symmetric pair or generalized force entry.
+
+    Args:
+        num_dofs: Generalized velocity width.
+        sites: Contributions in the same order as the fused traversal.
+        terms: Inertia and effort buffers initialized with joint terms.
+
+    Returns:
+        None. Add site contributions in order and fill both matrix triangles.
+    """
+    index, world = wp.tid()
+    size = num_dofs * num_dofs
+    if index < size:
+        row = index // num_dofs
+        column = index % num_dofs
+        if row < column:
+            return
+        value = terms[world, index]
+        for site in range(sites.loads.shape[0]):
+            first = sites.columns[site, world, row]
+            second = sites.columns[site, world, column]
+            mass = sites.loads[site, world, 3 * num_dofs]
+            # Preserve the fused contraction order even on ill-conditioned rods.
+            value += mass * wp.dot(linear_part(first), linear_part(second)) + wp.dot(
+                angular_part(first), sites.moments[site, world, column]
+            )
+        if row != column:
+            terms[world, column * num_dofs + row] = value
+        terms[world, index] = value
+    else:
+        effort = terms[world, index]
+        for site in range(sites.loads.shape[0]):
+            effort += sites.loads[site, world, index - size]
+        terms[world, index] = effort

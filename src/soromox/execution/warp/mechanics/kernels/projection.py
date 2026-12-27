@@ -1,0 +1,79 @@
+# ruff: noqa: UP018
+"""Independent mass site contributions for dense forward dynamics."""
+
+import warp as wp
+
+from ....mechanics import layout, serial
+from ...math.spatial import Vec6d, angular_part, linear_part
+from ..assembly import Dynamics, eval_section, point_dynamics
+from ..kinematics import Path, point_column
+from ..strain import basis_column
+
+wp.set_module_options({"enable_backward": False})
+
+
+@wp.struct
+class SiteContributions:
+    """Per site and world, store point columns, angular momenta and loads.
+
+    The last axis of loads holds Coriolis, gravity and passive efforts in
+    velocity order, followed by one scalar mass. Negative mass flags failure.
+    """
+
+    columns: wp.array3d[Vec6d]
+    moments: wp.array3d[wp.vec3d]
+    loads: wp.array3d[wp.float64]
+
+
+@wp.kernel
+def project_sites_kernel(
+    packed_params: wp.array2d[wp.float64],
+    offset: int,
+    num_dofs: int,
+    path: Path,
+    data: Dynamics,
+    sites: SiteContributions,
+) -> None:
+    """Project each quadrature sample or attached mass independently.
+
+    Args:
+        packed_params: Packed group inputs.
+        offset: Configuration start adjusted for floating coordinates.
+        num_dofs: Generalized velocity width.
+        path: Composed poses and columns at material points.
+        data: Material, geometry and mass descriptors.
+        sites: Private contributions indexed by site and group row.
+
+    Returns:
+        None. Overwrite all contributions, including inactive passive entries.
+    """
+    site, world = wp.tid()
+    body, stress, ds = eval_section(
+        data, path, packed_params, world, offset, num_dofs, site
+    )
+    sites.loads[site, world, 3 * num_dofs] = body.mass
+    node = path.targets[site]
+    position, tensor, acceleration, moment = point_dynamics(
+        data, path, world, node, body, True
+    )
+    gravity = wp.vec3d(
+        packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
+    )
+    for j in range(num_dofs):
+        column = point_column(path.columns[world, node, j], position)
+        angular = angular_part(column)
+        linear = linear_part(column)
+        sites.columns[site, world, j] = column
+        sites.moments[site, world, j] = tensor * angular
+        sites.loads[site, world, j] = body.mass * wp.dot(linear, acceleration) + wp.dot(
+            angular, moment
+        )
+        sites.loads[site, world, num_dofs + j] = -body.mass * wp.dot(linear, gravity)
+        sites.loads[site, world, 2 * num_dofs + j] = wp.float64(0.0)
+    if ds != wp.float64(0.0):
+        first = int(path.steps[node, serial.START])
+        stop = int(path.steps[node, serial.STOP])
+        fraction = data.sites[site, layout.FRACTION]
+        for j in range(first, stop):
+            basis = basis_column(path.steps, path.components, node, j, fraction)
+            sites.loads[site, world, 2 * num_dofs + j] = ds * wp.dot(basis, stress)

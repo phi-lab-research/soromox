@@ -133,7 +133,7 @@ def sample(
 
 
 @wp.func
-def section_terms(
+def eval_section(
     data: Dynamics,
     path: Path,
     params: wp.array2d[wp.float64],
@@ -141,8 +141,8 @@ def section_terms(
     offset: int,
     num_dofs: int,
     site: int,
-) -> Mass:
-    """Evaluate central inertia and project the local elastic stress.
+) -> tuple[Mass, Vec6d, wp.float64]:
+    """Evaluate central inertia and elastic stress at a mass site.
 
     Args:
         data: Mass site descriptors and term buffers.
@@ -154,7 +154,8 @@ def section_terms(
         site: Mass site in quadrature or attachment order.
 
     Returns:
-        Central mass properties with negative mass marking invalid input.
+        Mass properties, stress and integration weight. A negative mass flags
+        invalid input. A zero weight skips the passive force projection.
     """
     out = Mass()
     field = int(data.sites[site, layout.FIELD])
@@ -167,7 +168,7 @@ def section_terms(
                 out.inertia_com[a, b] = params[
                     world, field + layout.INERTIA_COM + a * 3 + b
                 ]
-        return out
+        return out, Vec6d(), wp.float64(0.0)
 
     ds = (
         params[world, int(data.sites[site, layout.LENGTH])]
@@ -200,7 +201,7 @@ def section_terms(
         or nu >= wp.float64(0.5)
     ):
         out.mass = -one
-        return out
+        return out, Vec6d(), wp.float64(0.0)
     area = h * w
     moment = area / wp.float64(12.0)
     torsion = wp.float64(0.0)
@@ -275,12 +276,46 @@ def section_terms(
                     wp.dot(angular_part(column_basis), column_moment)
                     + wp.dot(linear_part(column_basis), force)
                 )
-        return out
+        return out, Vec6d(), wp.float64(0.0)
     bending = angular_modulus * angular_part(delta_xi)
     tension = linear_modulus * linear_part(delta_xi)
     stress = Vec6d(
         bending[0], bending[1], bending[2], tension[0], tension[1], tension[2]
     )
+    return out, stress, ds
+
+
+@wp.func
+def section_terms(
+    data: Dynamics,
+    path: Path,
+    params: wp.array2d[wp.float64],
+    world: int,
+    offset: int,
+    num_dofs: int,
+    site: int,
+) -> Mass:
+    """Evaluate central inertia and project the local elastic stress.
+
+    Args:
+        data: Mass site descriptors and term buffers.
+        path: Motion nodes with local basis indices.
+        params: Physical parameters and state.
+        world: Group row.
+        offset: First configuration column.
+        num_dofs: Velocity width.
+        site: Mass site in quadrature or attachment order.
+
+    Returns:
+        Central mass properties with negative mass marking invalid input.
+    """
+    out, stress, ds = eval_section(data, path, params, world, offset, num_dofs, site)
+    if ds == wp.float64(0.0):
+        return out
+    node = path.targets[site]
+    first = int(path.steps[node, s.START])
+    stop = int(path.steps[node, s.STOP])
+    fraction = data.sites[site, layout.FRACTION]
     row = num_dofs * num_dofs + 2 * num_dofs
     if data.recursive:
         row = 0
@@ -288,6 +323,43 @@ def section_terms(
         column = basis_column(path.steps, path.components, node, j, fraction)
         data.terms[world, row + j] += ds * wp.dot(column, stress)
     return out
+
+
+@wp.func
+def point_dynamics(
+    data: Dynamics,
+    path: Path,
+    world: int,
+    node: int,
+    body: Mass,
+    compute_coriolis: bool,
+) -> tuple[wp.vec3d, wp.mat33d, wp.vec3d, wp.vec3d]:
+    """Express a mass site's inertia and convective loads in world axes.
+
+    Args:
+        data: Mechanical layout and inertia settings.
+        path: Motion at each attachment.
+        world: Group row.
+        node: Motion index for the site.
+        body: Mass and inertia in the attached frame.
+        compute_coriolis: Include convective loads.
+
+    Returns:
+        Center position, inertia about the center, acceleration and moment.
+    """
+    motion = path.poses[world, node]
+    position = motion.position + motion.rotation * body.com
+    tensor = motion.rotation * body.inertia_com * wp.transpose(motion.rotation)
+    moment = wp.vec3d()
+    acceleration = wp.vec3d()
+    if compute_coriolis:
+        omega = angular_part(motion.velocity)
+        velocity = linear_part(point_column(motion.velocity, position))
+        acceleration = linear_part(point_column(motion.bias, position)) + wp.cross(
+            omega, velocity
+        )
+        moment = tensor * angular_part(motion.bias) + wp.cross(omega, tensor * omega)
+    return position, tensor, acceleration, moment
 
 
 @wp.func
@@ -320,18 +392,9 @@ def accumulate_point_inertia(
     Returns:
         None. Add the requested contributions in place.
     """
-    motion = path.poses[world, node]
-    position = motion.position + motion.rotation * body.com
-    tensor = motion.rotation * body.inertia_com * wp.transpose(motion.rotation)
-    moment = wp.vec3d()
-    acceleration = wp.vec3d()
-    if compute_coriolis:
-        omega = angular_part(motion.velocity)
-        velocity = linear_part(point_column(motion.velocity, position))
-        acceleration = linear_part(point_column(motion.bias, position)) + wp.cross(
-            omega, velocity
-        )
-        moment = tensor * angular_part(motion.bias) + wp.cross(omega, tensor * omega)
+    position, tensor, acceleration, moment = point_dynamics(
+        data, path, world, node, body, compute_coriolis
+    )
     bias = num_dofs * num_dofs
     for a in range(num_dofs):
         first = point_column(path.columns[world, node, a], position)

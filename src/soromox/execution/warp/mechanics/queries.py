@@ -67,6 +67,62 @@ def launch_pack_operands(
     )
 
 
+def _launch_stages(group: _Buffers, offset: int, num_dofs: int) -> None:
+    """Submit the five forward dynamics passes on the caller's stream.
+
+    Args:
+        group: Bound descriptors, operands, stage storage and destinations.
+        offset: Configuration start adjusted for floating coordinates.
+        num_dofs: Generalized velocity width.
+
+    Returns:
+        None. Enqueue a fixed number of commands independent of refinement.
+    """
+    stages = group.stages
+    data = group.dynamics
+    assert stages is not None and data is not None
+    device = group.packed_params.device
+    num_worlds = len(group.layout.world_ids)
+    operands = [group.packed_params, offset, num_dofs]
+    motion = [*operands, group.path]
+    submit.launch(
+        kernels.evaluate_increments_kernel,
+        dim=stages.valid.shape,
+        inputs=[*motion, stages.valid],
+        device=device,
+        block_dim=32,
+    )
+    submit.launch(
+        kernels.compose_motion_kernel,
+        dim=num_worlds,
+        inputs=[*motion, data, stages.valid, group.status_codes],
+        device=device,
+        block_dim=32,
+    )
+    submit.launch(
+        kernels.project_sites_kernel,
+        dim=(data.sites.shape[0], num_worlds),
+        inputs=[*motion, data, stages.sites],
+        device=device,
+        block_dim=32,
+    )
+    submit.launch(
+        kernels.assemble_terms_kernel,
+        dim=(data.terms.shape[1], num_worlds),
+        inputs=[num_dofs, stages.sites, data.terms],
+        device=device,
+        block_dim=32,
+    )
+    submit.launch(
+        kernels.solve_forward_dynamics_kernel,
+        dim=num_worlds,
+        inputs=[*operands, data.terms, stages.sites.loads],
+        outputs=[group.result, group.status_codes],
+        device=device,
+        block_dim=32,
+    )
+
+
 def launch_mechanics(
     group: _Buffers | _StrainBuffers,
     params: Parameters,
@@ -171,6 +227,8 @@ def _launch_packed(group: _Buffers, operation_id: int, output: Any) -> None:
             outputs=[group.result, group.status_codes],
             device=device,
         )
+    elif group.stages is not None:
+        _launch_stages(group, offset, num_dofs)
     else:
         submit.launch(
             recursive.evaluate_recursive_kernel
