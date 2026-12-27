@@ -88,18 +88,14 @@ def test_invalid_basis_and_partition() -> None:
         smx.GVS.rigid(quadrature=5)
 
 
-def test_named_modes_and_rod_presets() -> None:
-    """Reject dependent modes and retain rigid and twisted rest geometry."""
+def test_dependent_polynomial_modes() -> None:
+    """Reject dependent polynomial modes."""
     with pytest.raises(ValueError, match="full rank"):
         smx.PolynomialBasis(order=1, name="duplicate", coefficients=((1, 0), (1, 0)))
-    spec = presets.helicoidal(
-        length=0.1,
-        density=1050.0,
-        material=smx.IsotropicMaterial(1e6, 0.3),
-        cross_section=smx.CrossSection.circular(radius=0.01),
-        twist=-4.0,
-    )
-    assert spec.root.reference_strain[0] == -4.0
+
+
+def test_pendulum_factory() -> None:
+    """Build a pendulum with one coordinate per rod."""
     chain = presets.pendulum(lengths=(0.1, 0.2), masses=(1.0, 0.5))
     assert chain.build().num_generalized_velocities == 2
 

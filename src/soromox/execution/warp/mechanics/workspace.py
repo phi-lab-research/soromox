@@ -223,8 +223,8 @@ def _describe(
                 samples.basis.shape[1:-2],
             )
             fields = (
-                (model, samples.link.spec, "reference_strain"),
                 (model, samples.link.spec, "length"),
+                (model, samples.link.spec, "reference_strain"),
             )
             return Layout(model, world_ids, shape, fields), samples
         path = traversal.kinematics(model, num_worlds, target)

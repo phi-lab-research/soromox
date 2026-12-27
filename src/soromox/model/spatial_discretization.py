@@ -19,22 +19,22 @@ _XY_COMPONENTS = ("kappa_z", "sigma_x", "sigma_y")
 class StrainBasis(ABC):
     """Describe independent strain modes in each strain cell.
 
-    Lower the modes to Legendre rows on [-1, 1] once during model construction.
-    Each coefficient has the units of its strain component.
+    Each family defines how many modes it provides and how to sample them
+    on the local interval [-1, 1]. Components share the same mode ordering.
 
     Args:
-        order: Maximum degree, including degree zero.
+        order: Approximation order of the selected family.
         strain_components: Nonempty subset of kappa_x, kappa_y, kappa_z
             [rad/m], sigma_x, sigma_y, sigma_z [dimensionless], in that order.
         normalize_rotation: Divide angular modes by the current reference link length.
         mode_counts: Number of leading modes used per component.
 
     Raises:
-        ValueError: If the degree or component sequence is invalid.
+        ValueError: If the order, components or mode counts are invalid.
     """
 
     order: int
-    """Largest polynomial degree per active component."""
+    """Approximation order within each cell."""
     strain_components: tuple[str, ...] = _COMPONENTS
     """Active components in canonical strain order."""
 
@@ -58,29 +58,22 @@ class StrainBasis(ABC):
 
         if type(self.normalize_rotation) is not bool:
             raise TypeError("normalize_rotation must be boolean")
-        matrix = np.asarray(self.mode_matrix(), dtype=float)
-        if (
-            matrix.ndim != 2
-            or matrix.shape[1] != self.order + 1
-            or not len(matrix)
-            or not np.isfinite(matrix).all()
-            or np.linalg.matrix_rank(matrix) != len(matrix)
-        ):
-            raise ValueError("Expected a finite full rank matrix of independent rows")
+        num_modes = _integer(self.num_modes, "number of modes")
         counts = self.mode_counts
         if counts is None:
-            counts = (len(matrix),) * len(components)
+            counts = (num_modes,) * len(components)
         counts = tuple(_integer(k, "mode count") for k in counts)
-        if len(counts) != len(components) or max(counts) != len(matrix):
+        if len(counts) != len(components) or max(counts) != num_modes:
             raise ValueError("Supply one mode count per component and use every mode")
         object.__setattr__(self, "mode_counts", counts)
 
+    @property
     @abstractmethod
-    def mode_matrix(self) -> np.ndarray:
-        """Lower one component's modes into Legendre coefficients.
+    def num_modes(self) -> int:
+        """Count the modes available to each strain component.
 
         Returns:
-            One row per mode and one column per degree from zero to order.
+            Number of columns produced by sampling the basis.
         """
 
     @property
@@ -96,6 +89,7 @@ class StrainBasis(ABC):
             for j in range(n)
         )
 
+    @abstractmethod
     def sample(self, coordinates: np.ndarray) -> np.ndarray:
         """Tabulate unscaled modes on a fixed material grid.
 
@@ -105,10 +99,6 @@ class StrainBasis(ABC):
         Returns:
             Values with one trailing axis for modes.
         """
-        return (
-            np.polynomial.legendre.legvander(coordinates, self.order)
-            @ self.mode_matrix().T
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,13 +112,25 @@ class LegendreBasis(StrainBasis):
         mode_counts: Number of leading degrees for each component.
     """
 
-    def mode_matrix(self) -> np.ndarray:
-        """Return the ordinary polynomial coefficients.
+    @property
+    def num_modes(self) -> int:
+        """Count the polynomials including the constant term.
 
         Returns:
-            Identity matrix in ascending degree order.
+            One mode per degree from zero through order.
         """
-        return np.eye(self.order + 1)
+        return self.order + 1
+
+    def sample(self, coordinates: np.ndarray) -> np.ndarray:
+        """Evaluate ordinary Legendre polynomials on a material grid.
+
+        Args:
+            coordinates: Local cell coordinates in [-1, 1].
+
+        Returns:
+            Values with a trailing axis in ascending degree order.
+        """
+        return np.polynomial.legendre.legvander(coordinates, self.order)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,20 +157,42 @@ class PolynomialBasis(StrainBasis):
 
     def __post_init__(self) -> None:
         """Validate and freeze the change of basis before backend preparation."""
+        matrix = np.asarray(self.coefficients, dtype=float)
+        if matrix.ndim != 2 or not len(matrix):
+            raise ValueError("Expected a nonempty matrix of mode coefficients")
+        object.__setattr__(self, "coefficients", tuple(map(tuple, matrix.tolist())))
         StrainBasis.__post_init__(self)
         if not self.name.strip() or self.order == 0:
             raise ValueError("A named polynomial basis requires positive order")
-        object.__setattr__(
-            self, "coefficients", tuple(map(tuple, self.mode_matrix().tolist()))
-        )
+        if (
+            matrix.shape[1] != self.order + 1
+            or not np.isfinite(matrix).all()
+            or np.linalg.matrix_rank(matrix) != self.num_modes
+        ):
+            raise ValueError("Expected a finite full rank matrix of independent rows")
 
-    def mode_matrix(self) -> np.ndarray:
-        """Return the supplied change of basis.
+    @property
+    def num_modes(self) -> int:
+        """Count independent polynomial modes.
 
         Returns:
-            Legendre coefficients of the selected modes.
+            Number of rows in the coefficient matrix.
         """
-        return np.asarray(self.coefficients, dtype=float)
+        return len(self.coefficients)
+
+    def sample(self, coordinates: np.ndarray) -> np.ndarray:
+        """Evaluate the supplied combinations of Legendre polynomials.
+
+        Args:
+            coordinates: Local cell coordinates in [-1, 1].
+
+        Returns:
+            Values with a trailing axis in coefficient row order.
+        """
+        return (
+            np.polynomial.legendre.legvander(coordinates, self.order)
+            @ np.asarray(self.coefficients).T
+        )
 
     @classmethod
     def interpolate(

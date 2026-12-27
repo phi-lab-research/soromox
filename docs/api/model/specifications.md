@@ -23,14 +23,6 @@ profile and for the initial state of an actuator.
 
 ## Model factories
 
-The factories in `soromox.model.presets` return physical specifications.
-`pendulum` uses uniform slender rods, `planar_hsa` describes the effective
-backbone at a fixed motor setting, and `helicoidal` uses supplied effective
-section properties and rest twist. Supply calibrated properties for the
-operating point. These reductions omit the motor law and strand homogenization.
+Use `pendulum` to create a chain of uniform slender rods with revolute joints.
 
 ::: soromox.model.presets.pendulum
-
-::: soromox.model.presets.planar_hsa
-
-::: soromox.model.presets.helicoidal

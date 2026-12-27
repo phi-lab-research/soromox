@@ -3,11 +3,14 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from soromox import DynamicsTerms
 from soromox import model as sm
 from soromox.execution import defaults
 from soromox.execution.mechanics import layout, output_shape, traversal
+from soromox.execution.mechanics.strain import strain_map
+from soromox.execution.queries import UnsupportedQueryError
 from tests.cases.mechanisms import (
     bending_rod,
     compliant_arm,
@@ -111,3 +114,56 @@ def test_planar_motion_and_inertia_eligibility() -> None:
             )
             assert len(plan.planar_link_offsets) == int(plane == "xy")
             assert plan.supports_planar_inertia == (plane == "xy" and not rolling)
+
+
+def test_custom_strain_sampling() -> None:
+    """Sample an independent family and reject an unsupported motion traversal."""
+
+    class SineBasis(sm.StrainBasis):
+        """Provide one sinusoidal mode per active component."""
+
+        @property
+        def num_modes(self) -> int:
+            """Count available modes.
+
+            Returns:
+                One sine mode.
+            """
+            return 1
+
+        def sample(self, coordinates: np.ndarray) -> np.ndarray:
+            """Evaluate the sine mode.
+
+            Args:
+                coordinates: Local material coordinates.
+
+            Returns:
+                One value per grid point with a trailing mode axis.
+            """
+            return np.sin(coordinates[..., None])
+
+    rod = filtered_flexor().with_actuators()
+    basis = SineBasis(order=1, strain_components=("kappa_z",))
+    model = rod.build(spatial_discretization=sm.GVS(basis=basis))
+    target = rod.root.frame(fraction=((0.0, 0.5, 1.0),))
+    sampled = strain_map(model, target, 1)
+    np.testing.assert_allclose(sampled.basis[0, :, 2, 0], np.sin([-1.0, 0.0, 1.0]))
+    with pytest.raises(UnsupportedQueryError, match="PolynomialBasis.interpolate"):
+        traversal.kinematics(model, 1, target)
+
+
+def test_legendre_mode_order() -> None:
+    """Share untransformed modes and retain unequal component widths."""
+    rod = filtered_flexor().with_actuators()
+    modes = sm.LegendreBasis(
+        order=1, strain_components=("kappa_z", "sigma_x"), mode_counts=(1, 2)
+    )
+    model = rod.build(spatial_discretization=sm.GVS(basis=modes))
+    path = traversal.kinematics(model, 1, rod.root.tip)
+    np.testing.assert_array_equal(path.modes, [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    full = rod.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, strain_components=("kappa_z", "sigma_x")
+        )
+    )
+    assert traversal.kinematics(full, 1, rod.root.tip).modes.size == 0

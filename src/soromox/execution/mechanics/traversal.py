@@ -325,9 +325,18 @@ class Builder:
             ):
                 continue
             if basis not in offsets:
+                if type(basis) is sm.LegendreBasis:
+                    coefficients = np.eye(basis.num_modes)
+                elif type(basis) is sm.PolynomialBasis:
+                    coefficients = np.asarray(basis.coefficients)
+                else:
+                    raise UnsupportedQueryError(
+                        "This basis has no native traversal. Use PolynomialBasis.interpolate "
+                        "to approximate its modes explicitly."
+                    )
                 offsets[basis] = len(rows)
                 matrix = np.pad(
-                    basis.mode_matrix(), ((0, 0), (0, self.max_degree - basis.order))
+                    coefficients, ((0, 0), (0, self.max_degree - basis.order))
                 )
                 rows.extend(matrix[j] for _, j in basis.columns)
             metadata[selected, 0] = offsets[basis]

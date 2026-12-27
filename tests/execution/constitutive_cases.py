@@ -137,11 +137,16 @@ def check_static_balance(
         strain_components=("sigma_x",),
         coefficients=((0.5, -0.5), (0.5, 0.5)),
     )
-    spec = presets.planar_hsa(
-        length=0.2,
-        density=1000.0,
-        cross_section=sm.CrossSection.circular(radius=0.01),
-        material=sm.IsotropicMaterial(1e6, 0.3),
+    spec = sm.ModelSpec(
+        sm.LinkSpec(
+            "axial_rod",
+            length=0.2,
+            density=1000.0,
+            strain_plane="xy",
+            cross_section=sm.CrossSection.circular(radius=0.01),
+            material=sm.IsotropicMaterial(1e6, 0.3),
+        ),
+        gravity=(0, -9.81, 0),
     )
     model = spec.build(spatial_discretization=sm.GVS(basis=basis))
     run = model.prepare(backend=backend, device=device, dtype="float64")

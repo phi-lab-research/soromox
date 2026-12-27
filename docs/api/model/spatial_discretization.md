@@ -8,6 +8,11 @@ for the distinction between cells and integration intervals.
 
 ::: soromox.model.GVS
 
+`StrainBasis` defines the mode count, component order and sampling interface.
+Native motion and dynamics support `LegendreBasis` and `PolynomialBasis`.
+For other functions, use `PolynomialBasis.interpolate` to choose an explicit
+polynomial approximation before building the model.
+
 ::: soromox.model.StrainBasis
 
 ::: soromox.model.LegendreBasis

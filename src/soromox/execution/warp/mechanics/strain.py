@@ -72,24 +72,27 @@ def basis_column(
 
 @wp.kernel
 def evaluate_strain_kernel(
-    reference_strain: wp.array2d[Any],
-    length: wp.array[Any],
-    normalize_rotation: bool,
-    q: wp.array2d[Any],
-    start: int,
     basis: wp.array3d[wp.float64],
+    q_start: int,
+    normalize_rotation: bool,
+    length: wp.array[Any],
+    reference_strain: wp.array2d[Any],
+    q: wp.array2d[Any],
     output: wp.array2d[Any],
     status_codes: wp.array[int],
 ) -> None:
     """Sample the reference field and strain increment without a dynamics solve.
 
+    Launch one thread per local world and flattened strain component.
+    Each thread writes one output and atomically flags nonfinite values.
+
     Args:
-        reference_strain: Shared or per-world intrinsic strain.
-        length: Reference length per shared or local row.
-        normalize_rotation: Scale angular modes by inverse length.
-        q: Generalized coordinates.
-        start: First coefficient of the selected link.
         basis: Six rows per sample in material coordinates.
+        q_start: First coefficient of the selected link.
+        normalize_rotation: Scale angular modes by inverse length.
+        length: Reference length per shared or local row.
+        reference_strain: Shared or per-world intrinsic strain.
+        q: Generalized coordinates.
         output: Flattened strain samples.
         status_codes: Non-finite sample diagnostics.
 
@@ -105,7 +108,7 @@ def evaluate_strain_kernel(
         value += (
             scale
             * basis[world % basis.shape[0], row, j]
-            * wp.float64(q[world, start + j])
+            * wp.float64(q[world, q_start + j])
         )
     output[world, row] = type(reference_strain[0, 0])(value)
     if not wp.isfinite(output[world, row]):
