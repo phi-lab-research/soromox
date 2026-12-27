@@ -1,29 +1,44 @@
 """JAX combinations of explicit rates."""
 
+from jax import Array
+
+from ...actuation.queries import StateDerivative
+from ...arrays import State
 from ...integration.runge_kutta import RK4_WEIGHTS
 from ...queries import UnsupportedQueryError
 from .state_updates import candidate
 
 
-def combine(state, dt, stages, weights, *, elapsed, out=None):
+def combine(
+    state: State,
+    dt: float,
+    stages: list[StateDerivative],
+    weights: tuple[float, ...],
+    *,
+    elapsed: float,
+    out: State | None = None,
+) -> State:
     """Apply stage weights to the original state.
 
     Args:
         state: Start of step.
-        dt: Full step duration.
+        dt: Full step duration in seconds.
         stages: Coupled derivatives available so far.
         weights: Coefficients for the current trial or final update.
         elapsed: Time offset from the initial state in seconds.
         out: Must be None on JAX.
 
     Returns:
-        Trial state in native precision.
+        Trial state in native precision with a normalized free root rotation.
+
+    Raises:
+        UnsupportedQueryError: If out is supplied.
     """
 
     if out is not None:
         raise UnsupportedQueryError("JAX does not accept out")
 
-    def add(x, i):
+    def add(x: Array, i: int) -> Array:
         """Accumulate a single field with the requested weights.
 
         Args:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from math import isfinite
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import numpy as np
 
@@ -20,6 +20,9 @@ from .worlds import group_worlds
 if TYPE_CHECKING:
     from ..model import Frame, Model, ParameterRef
     from .warp.mechanics.workspace import Workspace
+
+
+_Array = TypeVar("_Array")
 
 
 class ModelRuntime:
@@ -718,7 +721,23 @@ class ModelRuntime:
         """
         return defaults.state(self)
 
-    def _configuration(self, q, operand, mode):
+    def _configuration(self, q: _Array, operand: _Array, mode: str) -> _Array:
+        """Validate and broadcast inputs to a homogeneous configuration map.
+
+        Args:
+            q: One shared configuration or one per world.
+            operand: Velocity, tangent increment or target configuration.
+            mode: Select rate, retraction or difference.
+
+        Returns:
+            Native array with one row per world in runtime precision.
+
+        Raises:
+            UnsupportedQueryError: If the runtime contains multiple models.
+            TypeError: If the backend or precision differs.
+            ValueError: If placement or dimensions differ, or an eager quaternion
+                difference is undefined.
+        """
         if len(self.groups) != 1:
             raise UnsupportedQueryError(
                 "Supply a homogeneous runtime for configuration operations"
@@ -754,38 +773,43 @@ class ModelRuntime:
                 )
         return result
 
-    def configuration_derivative(self, q, v):
+    def configuration_derivative(self, q: _Array, v: _Array) -> _Array:
         """Compute the stored coordinate derivative.
 
         Args:
-            q: Configurations in storage order.
-            v: Generalized velocities.
+            q: Stored coordinates with nq columns and one or W rows.
+            v: Generalized velocities with nv columns and one or W rows.
 
         Returns:
-            Rows of N(q) v.
+            Stored coordinate rates N(q) v of shape (W, nq).
         """
         return self._configuration(q, v, "rate")
 
-    def retract(self, q, delta):
+    def retract(self, q: _Array, delta: _Array) -> _Array:
         """Apply a tangent increment.
 
         Args:
-            q: Initial configurations.
-            delta: Increments in velocity order.
+            q: Initial configurations with nq columns and one or W rows.
+            delta: Increments in velocity order with nv columns and one or W rows.
 
         Returns:
-            Configurations with normalized free root rotations.
+            Configurations of shape (W, nq) with normalized free root rotations.
         """
         return self._configuration(q, delta, "retract")
 
-    def difference(self, q0, q1):
+    def difference(self, q0: _Array, q1: _Array) -> _Array:
         """Compute the shortest rotational displacement.
 
         Args:
-            q0: Reference configurations.
-            q1: Target configurations.
+            q0: Reference configurations with nq columns and one or W rows.
+            q1: Target configurations with nq columns and one or W rows.
 
         Returns:
-            Displacements in velocity order.
+            Displacements of shape (W, nv) in velocity order. A traced JAX
+            evaluation signals undefined rotations with NaNs.
+
+        Raises:
+            ValueError: If an eager free root difference encounters a zero
+                quaternion or a rotation of exactly pi radians.
         """
         return self._configuration(q0, q1, "difference")

@@ -1,19 +1,23 @@
 """Velocity and configuration updates in private Warp trial storage."""
 
+from ...actuation.queries import StateDerivative
+from ...arrays import State
 from .state_updates import add_rate, destination
 
 
-def kick(state, rate, dt, *, out=None):
+def kick(
+    state: State, rate: StateDerivative, dt: float, *, out: State | None = None
+) -> State:
     """Advance velocity and actuator memory from the same initial rates.
 
     Args:
         state: Accepted state.
         rate: Configuration, velocity and actuator rates.
-        dt: Step duration.
-        out: Optional private destination on Warp.
+        dt: Step duration in seconds.
+        out: Optional private trial state to fill in place.
 
     Returns:
-        Updated velocity and actuator storage for the drift.
+        Trial state with velocity and actuator fields written for the drift.
     """
     updated = destination(state, out)
     for model in state.runtime.groups:
@@ -27,16 +31,16 @@ def kick(state, rate, dt, *, out=None):
     return updated
 
 
-def drift(state, updated, dt):
+def drift(state: State, updated: State, dt: float) -> State:
     """Finish a trial by retracting with the updated velocity.
 
     Args:
         state: Accepted state supplying the original configuration.
         updated: Private fields from the kick.
-        dt: Step duration.
+        dt: Step duration in seconds.
 
     Returns:
-        Complete trial state.
+        The updated trial buffer after writing its configuration and clock.
     """
     for model in state.runtime.groups:
         q = state._leaves[model, None, "q"]

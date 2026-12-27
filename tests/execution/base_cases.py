@@ -1,20 +1,27 @@
 """Free root motion against the rigid unit rotor."""
 
+from collections.abc import Callable
+from typing import Any
+
 import numpy as np
 import pytest
 
 import soromox as smx
 from soromox import model as sm
+from soromox.execution.runtime import ModelRuntime
 from tests.execution.integration_cases import midpoint, rotor
 
 
-def check_base(backend, device, host):
-    """Compare offset twists, frame rates and configuration derivatives.
+def check_base(backend: str, device: str, host: Callable[[Any], np.ndarray]) -> None:
+    """Check frame motion and configuration rates for planar and free roots.
 
     Args:
-        backend: Native execution engine.
-        device: Selected device.
-        host: Conversion for assertions.
+        backend: Numerical backend to prepare.
+        device: Execution device.
+        host: Copy a native result to NumPy.
+
+    Returns:
+        None. Verify retraction, frame velocities and differentiated steps.
     """
     for joint in (sm.JointSpec.free(), sm.JointSpec.planar()):
         model = sm.ModelSpec(rotor().spec.root, root_joint=joint).build()
@@ -22,7 +29,16 @@ def check_base(backend, device, host):
         params = run.parameters()
         free = joint.kind == "free"
 
-        def native(x, run=run):
+        def native(x: list[list[float]] | np.ndarray, run: ModelRuntime = run) -> Any:
+            """Place a direction on the current device.
+
+            Args:
+                x: Host values in world order.
+                run: Runtime for the current root.
+
+            Returns:
+                Native array in double precision.
+            """
             return run._ops.array(run, np.asarray(x, dtype=np.float64))
 
         v = native([[0.0, 0.0, 1.0, 1.0, 0.0, 0.0]] if free else [[1.0, 1.0, 0.0]])

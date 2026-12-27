@@ -9,7 +9,7 @@ from tests.execution.base_cases import check_base
 from tests.execution.integration_cases import rotor
 
 
-def test_base(device):
+def test_base(device: str) -> None:
     """Exercise Warp roots.
 
     Args:

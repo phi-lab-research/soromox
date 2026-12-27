@@ -15,7 +15,16 @@ from ..status import WarpStatus
 
 @dataclass
 class _Stage:
-    """Keep each derivative live until the final weighted sum."""
+    """Keep each derivative live until the final weighted sum.
+
+    Args:
+        status: World diagnostics for this stage.
+        codes: Per-world failure codes.
+        acceleration: Native acceleration rows, grouped by model when needed.
+        workspace: Private mechanical scratch for the stage.
+        projection: Reusable actuation buffers by model.
+        config_rates: Storage for configuration rates including quaternion rates.
+    """
 
     status: WarpStatus
     codes: wp.array

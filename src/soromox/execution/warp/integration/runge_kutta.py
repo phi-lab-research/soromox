@@ -5,6 +5,8 @@ from typing import Any
 
 import warp as wp
 
+from ...actuation.queries import StateDerivative
+from ...arrays import State
 from ...integration.runge_kutta import RK4_WEIGHTS
 from .. import commands as submit
 from .state_updates import add_rate, destination
@@ -24,7 +26,7 @@ def _rk4_kernel(
 
     Args:
         x: Initial field.
-        dt: Full step duration.
+        dt: Full step duration in seconds.
         a: First derivative.
         b: Second derivative.
         c: Third derivative.
@@ -43,19 +45,27 @@ def _rk4_kernel(
     out[w, j] = x[w, j] + type(x[w, j])(dt * rate)
 
 
-def combine(state, dt, stages, weights, *, elapsed, out=None):
+def combine(
+    state: State,
+    dt: float,
+    stages: list[StateDerivative],
+    weights: tuple[float, ...],
+    *,
+    elapsed: float,
+    out: State | None = None,
+) -> State:
     """Compute the stage with model specific widths.
 
     Args:
         state: Last accepted state.
-        dt: Full step duration.
+        dt: Full step duration in seconds.
         stages: Coupled derivatives available so far.
         weights: Coefficients for the current trial or final update.
         elapsed: Time offset from the initial state in seconds.
         out: Private trial state for this stage.
 
     Returns:
-        Trial state in caller precision.
+        Trial state in caller precision, reusing out when supplied.
     """
     result = destination(state, out)
     fields = result._leaves
