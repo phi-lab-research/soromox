@@ -12,7 +12,7 @@ from .joints import eval_joint_motion
 from .links import eval_link_motion
 
 
-def eval_frame_motion(
+def eval_node_motion(
     plan: serial.Traversal, params: Array, q: Array, coordinates: Array
 ) -> tuple[Array, Array]:
     """Compose relative increments in parent order.
@@ -24,7 +24,7 @@ def eval_frame_motion(
         coordinates: Endpoints for the world.
 
     Returns:
-        Homogeneous poses in site order and a scalar validity flag.
+        Homogeneous poses in traversal order and a scalar validity flag.
     """
     steps = jnp.asarray(plan.steps, dtype=q.dtype)
     fixed = steps[:, serial.POSE :].reshape(-1, 4, 4)
@@ -60,6 +60,24 @@ def eval_frame_motion(
         return poses.at[index].set(poses[parents[index]] @ increments[index])
 
     poses = jax.lax.fori_loop(1, steps.shape[0], compose, increments)
+    return poses, valid
+
+
+def eval_frame_motion(
+    plan: serial.Traversal, params: Array, q: Array, coordinates: Array
+) -> tuple[Array, Array]:
+    """Select the requested frames from the serial motion.
+
+    Args:
+        plan: Resolved steps and target indices.
+        params: Physical fields in one world.
+        q: One configuration.
+        coordinates: Material coordinates in this world.
+
+    Returns:
+        Homogeneous poses in site order and a scalar validity flag.
+    """
+    poses, valid = eval_node_motion(plan, params, q, coordinates)
     return poses[jnp.asarray(plan.targets)], valid
 
 

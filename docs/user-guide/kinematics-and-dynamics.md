@@ -130,6 +130,61 @@ acceleration, status = run.forward_dynamics(
 status.raise_if_failed()
 ```
 
+### Choosing a forward dynamics solver
+
+Both backends accept `forward_dynamics_solver` when preparing a model or
+calling `ModelRuntime.from_models`. The choice applies to all worlds and
+integration stages. Both methods solve the same equations and report
+`SINGULAR` if an inertia pivot fails, including at zero effort.
+
+| Choice | How it works |
+|---|---|
+| `"dense"` (default) | Assemble the generalized inertia matrix and factor it by Cholesky. This often works well for small models. |
+| `"recursive"` | Eliminate local joint and strain coordinates toward the base, then recover accelerations outward. This saves matrix storage on long chains with narrow local bases. |
+
+All quadrature points in a cell share its strain coordinates. Each contributes
+inertia at its own location. A mount specified in meters can move between
+cells as the rod length changes. The solver groups cells when needed to
+preserve the coupling at that mount.
+
+=== "JAX"
+
+    ```python
+    recursive = model.prepare(
+        backend="jax", num_worlds=2, forward_dynamics_solver="recursive"
+    )
+    ```
+
+=== "Warp"
+
+    ```python
+    recursive = model.prepare(
+        backend="warp", num_worlds=2, forward_dynamics_solver="recursive"
+    )
+    ```
+
+```python
+fields = recursive.parameters()
+initial = recursive.state(fields)
+a = recursive.forward_dynamics(fields, initial)
+effort = recursive.recursive_inverse_dynamics(fields, initial, acceleration=a)
+inertial_effort = recursive.inertia_product(fields, initial, acceleration=a)
+```
+
+On CUDA the dense solver splits eligible deformable models into separate
+passes for motion, projection, assembly and solution. The choice depends on
+model structure. For a smaller workspace, request a fused kernel explicitly
+on a dense Warp runtime. Allocate the workspace before graph capture.
+
+```python
+from soromox.execution.warp import api
+
+dense = model.prepare(backend="warp", device="cuda:0", num_worlds=2)
+fields = dense.parameters()
+work = api.allocate_workspace(dense, "forward_dynamics", fused=True)
+a = dense.forward_dynamics(fields, dense.state(fields), workspace=work)
+```
+
 ### Force convention
 
 For an unconstrained model the required generalized effort is

@@ -119,7 +119,6 @@ def test_execution_docstrings() -> None:
         ModelRuntime.strain,
         ModelRuntime.inertia_product,
         ModelRuntime.recursive_inverse_dynamics,
-        ModelRuntime.recursive_forward_dynamics,
         FixedStepIntegrator.query,
         Data.tangent,
         field_key,

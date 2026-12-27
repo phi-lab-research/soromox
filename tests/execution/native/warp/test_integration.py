@@ -12,13 +12,18 @@ from tests.cases.mechanisms import filtered_flexor
 from tests.execution.integration_cases import check_custom_method, check_steps, rotor
 
 
-def test_fixed_steps(device):
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_fixed_steps(device: str, solver: str) -> None:
     """Check repeated launches and rollback.
 
     Args:
         device: CPU or CUDA.
+        solver: Forward method used at each integration stage.
     """
-    run = rotor().prepare(backend="warp", device=device, num_worlds=2, dtype="float64")
+    run = rotor().prepare(
+        backend="warp", device=device, num_worlds=2, dtype="float64",
+        forward_dynamics_solver=solver,
+    )
     check_steps(
         run, lambda x: wp.array(x, dtype=wp.float64, device=device), lambda x: x.numpy()
     )

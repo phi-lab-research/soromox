@@ -7,7 +7,7 @@ import warp as wp
 
 from ....status import OPERATION_IDS, StatusCode
 from ..assembly import Dynamics, accumulate_point_inertia, joint_terms, section_terms
-from ..dynamics import eval_forward_dynamics, eval_inverse_dynamics
+from ..dense import eval_forward_dynamics, eval_inverse_dynamics
 from ..kinematics import Path, eval_frame_motion, point_column
 
 wp.set_module_options({"enable_backward": False})

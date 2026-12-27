@@ -125,7 +125,6 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         "forward_dynamics": ("control",),
         "inertia_product": ("acceleration",),
         "recursive_inverse_dynamics": ("acceleration",),
-        "recursive_forward_dynamics": ("control",),
     }
     assert tuple(families) == mechanics.OPERATIONS
     expected_order = list(families)
@@ -143,11 +142,7 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         direct = getattr(runtime, name)
         cached = runtime.query(name)
         assert signature(direct) == signature(cached)
-        options = (
-            {"external_force": None}
-            if name in ("forward_dynamics", "recursive_forward_dynamics")
-            else {}
-        )
+        options = {"external_force": None} if name == "forward_dynamics" else {}
         if name == "jacobian":
             options["expressed_in"] = "world"
         options.update(errors="raise", workspace=None, out=None, status=None)
@@ -186,7 +181,7 @@ def test_operation_ids() -> None:
         2: SYSTEM_MATRICES,
         3: ("coriolis_force", "gravity_force", "passive_force", *FORCE_COMPONENTS),
         4: ENERGIES,
-        5: ("dynamics_terms", "inverse_dynamics", "forward_dynamics"),
+        5: ("dynamics_terms", "inverse_dynamics", "forward_dynamics", "inertia_product", "recursive_inverse_dynamics"),
         6: ("actuation",),
         7: ("fixed_step", "diffrax"),
     }
@@ -195,6 +190,8 @@ def test_operation_ids() -> None:
     assert OPERATION_IDS["dynamics_terms"] == 501
     assert OPERATION_IDS["inverse_dynamics"] == 502
     assert OPERATION_IDS["forward_dynamics"] == 503
+    assert OPERATION_IDS["inertia_product"] == 504
+    assert OPERATION_IDS["recursive_inverse_dynamics"] == 505
 
 
 def test_actuation_signatures(monkeypatch: pytest.MonkeyPatch) -> None:

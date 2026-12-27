@@ -2,14 +2,16 @@
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
-from jax.scipy.sparse.linalg import cg
 
 from ...mechanics import layout
+from ...mechanics.blocks import BlockSchedule
 from ...status import StatusCode
+from ..math.lie_algebra.so3 import skew as skew_matrix
 from .assembly import _mass_properties
 from .configuration import configuration_rate_matrix
-from .kinematics import eval_frame_motion
+from .kinematics import eval_frame_motion, eval_node_motion, point_jacobians
 
 
 def apply(
@@ -20,6 +22,7 @@ def apply(
     v: Array,
     operand: Array,
     grid: Array,
+    schedule: BlockSchedule | None,
 ) -> tuple[Array, Array]:
     """Evaluate serial dynamics without materializing station Jacobians or M.
 
@@ -31,6 +34,7 @@ def apply(
         v: Generalized velocities.
         operand: Acceleration or applied effort.
         grid: Material positions.
+        schedule: Joint and strain blocks for forward dynamics.
 
     Returns:
         Generalized effort or acceleration and status code.
@@ -55,7 +59,11 @@ def apply(
         Returns:
             Configuration derivative.
         """
-        return configuration_rate_matrix(x) @ u if free else u
+        return (
+            jnp.concatenate((configuration_rate_matrix(x[:7]) @ u[:6], u[6:]))
+            if free
+            else u
+        )
 
     def centers(x: Array) -> tuple[Array, Array]:
         """Apply the center offsets to each material frame.
@@ -121,7 +129,7 @@ def apply(
         angular, linear = forward(u)
         return backward((spin(angular), mass[:, None] * linear))[0] + armature * u
 
-    converged = jnp.array(True)
+    singular = jnp.array(False)
     if name == "inertia_product":
         value = product(operand)
     else:
@@ -141,15 +149,165 @@ def apply(
         if name == "recursive_inverse_dynamics":
             value = loads + product(operand)
         else:
-            rhs = operand - loads
-            tol = 1.0e-10 if q.dtype == jnp.float64 else 2.0e-5
-            value, _ = cg(product, rhs, tol=tol, maxiter=4 * v.size + 8)
-            converged = jnp.linalg.norm(
-                product(value) - rhs
-            ) <= 10 * tol * jnp.linalg.norm(rhs)
+            assert schedule is not None
+            value = _solve(
+                plan,
+                schedule,
+                params,
+                q,
+                grid,
+                pose,
+                mass,
+                tensor,
+                armature,
+                operand - loads,
+            )
+            singular = ~jnp.isfinite(value).all()
     code = jnp.where(
-        valid & jnp.isfinite(value).all(),
-        jnp.where(converged, 0, int(StatusCode.NO_CONVERGENCE)),
+        valid & (singular | jnp.isfinite(value).all()),
+        jnp.where(singular, int(StatusCode.SINGULAR), 0),
         int(StatusCode.INVALID_INPUT),
     )
     return jnp.where(code == 0, value, jnp.nan), code
+
+
+def _solve(
+    plan: layout.Dynamics,
+    schedule: BlockSchedule,
+    params: Array,
+    q: Array,
+    grid: Array,
+    poses: Array,
+    mass: Array,
+    tensor: Array,
+    armature: Array,
+    rhs: Array,
+) -> Array:
+    """Project each mass into its local block and eliminate from tip to base.
+
+    Args:
+        plan: Inertia and motion layout.
+        schedule: Coordinate partition and attachment nodes.
+        params: Packed physical fields for one world.
+        q: Stored configuration.
+        grid: Material endpoints.
+        poses: Center of mass poses.
+        mass: Mass at each site.
+        tensor: Central inertia in world axes.
+        armature: Joint armature in velocity order.
+        rhs: Applied effort less all generalized bias and passive terms.
+
+    Returns:
+        Generalized acceleration, with nonfinite entries for a failed pivot.
+    """
+    if not rhs.size:
+        return rhs
+    width = schedule.width
+    first, stop, parents, anchors, begin, end = schedule.blocks.T
+    count = len(first)
+    local = np.arange(width, dtype=np.int32)
+    active = local[None, :] < (stop - first)[:, None]
+    indices = np.where(active, first[:, None] + local[None, :], rhs.size)
+    # Each direction excites the same local column in all blocks. Subtracting
+    # the incoming world screw cancels all preceding blocks at once.
+    seeds = jnp.eye(width, dtype=q.dtype)[np.broadcast_to(local, active.shape)[active]]
+    if q.size != rhs.size:
+        seeds = jnp.concatenate(
+            (configuration_rate_matrix(q[:7]) @ seeds[:6], seeds[6:])
+        )
+
+    def motion(x: Array) -> Array:
+        """Evaluate the prefix poses for one configuration.
+
+        Args:
+            x: Configuration in storage coordinates.
+
+        Returns:
+            All poses including joint and cell entrances.
+        """
+        return eval_node_motion(plan.path, params, x, grid)[0]
+
+    nodes, push = jax.linearize(motion, q)
+    columns = point_jacobians(nodes, jax.vmap(push, in_axes=1, out_axes=-1)(seeds))
+    columns = columns.at[:, 3:].add(
+        jax.vmap(skew_matrix)(nodes[:, :3, 3]) @ columns[:, :3]
+    )
+    incoming = columns[anchors]
+    # One six-dimensional boundary plus the local coordinates. Discard
+    # stationary masses attached directly to the world.
+    owners = np.repeat(np.arange(count, dtype=np.int32), end - begin)
+    selected = schedule.sources[:, 1] >= 0
+    owners = owners[selected]
+    targets, sites = schedule.sources[selected, :2].T
+    eye = jnp.eye(6, dtype=q.dtype)
+    local_columns = columns[targets] - incoming[owners]
+    basis = jnp.concatenate(
+        (jnp.broadcast_to(eye, (len(sites), 6, 6)), local_columns), axis=-1
+    )
+    angular = basis[:, :3]
+    linear = basis[:, 3:] - jax.vmap(skew_matrix)(poses[sites, :3, 3]) @ angular
+    kinetic = angular.mT @ tensor[sites] @ angular + mass[sites, None, None] * (
+        linear.mT @ linear
+    )
+    blocks = jax.ops.segment_sum(kinetic, jnp.asarray(owners), num_segments=count)
+    # Unit pivots on unused padding keep local solves independent of block width.
+    diagonal = jnp.append(armature, 1)[indices]
+    blocks = blocks.at[:, 6 + local, 6 + local].add(diagonal)
+    loads = (
+        jnp.zeros((count, 6 + width), q.dtype)
+        .at[:, 6:]
+        .set(jnp.append(rhs, 0)[indices])
+    )
+    parents = jnp.asarray(parents)
+    attach = incoming - incoming[parents]
+    transport = jnp.concatenate((jnp.broadcast_to(eye, (count, 6, 6)), attach), axis=-1)
+
+    def eliminate(step: int, carry: tuple[Array, Array]) -> tuple[Array, Array]:
+        """Condense a child into its parent and retain the recovery map.
+
+        Args:
+            step: Index from the tip.
+            carry: Local kinetic matrices and loads.
+
+        Returns:
+            Updated matrices and loads for the next block.
+        """
+        matrices, forces = carry
+        i = count - 1 - step
+        parent = parents[i]
+        matrix = matrices[i]
+        force = forces[i]
+        factor = jnp.linalg.cholesky(matrix[6:, 6:])
+        solved = jax.scipy.linalg.cho_solve(
+            (factor, True), jnp.column_stack((matrix[6:, :6], force[6:]))
+        )
+        matrices = matrices.at[i, 6:, :6].set(solved[:, :6])
+        forces = forces.at[i, 6:].set(solved[:, 6])
+        projection = transport[i]
+        condensed = matrix[:6, :6] - matrix[:6, 6:] @ solved[:, :6]
+        load = force[:6] - matrix[:6, 6:] @ solved[:, 6]
+        # Use an out-of-bounds scatter for a root with no parent.
+        dest = jnp.where(parent < 0, count, parent)
+        return (
+            matrices.at[dest].add(projection.T @ condensed @ projection, mode="drop"),
+            forces.at[dest].add(projection.T @ load, mode="drop"),
+        )
+
+    reduced, loads = jax.lax.fori_loop(0, count, eliminate, (blocks, loads))
+
+    def recover(i: int, values: Array) -> Array:
+        """Recover accelerations at the solved parent's attachment.
+
+        Args:
+            i: Block in parent order.
+            values: Boundary and generalized accelerations.
+
+        Returns:
+            Table with the current solution filled in.
+        """
+        base = jnp.where(parents[i] >= 0, transport[i] @ values[parents[i]], 0)
+        acceleration = loads[i, 6:] - reduced[i, 6:, :6] @ base
+        return values.at[i].set(jnp.concatenate((base, acceleration)))
+
+    result = jax.lax.fori_loop(0, count, recover, jnp.zeros_like(loads))
+    return result[:, 6:].reshape(-1)[np.flatnonzero(active)]

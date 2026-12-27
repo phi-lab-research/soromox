@@ -4,7 +4,7 @@
 import warp as wp
 
 from ....status import StatusCode
-from ..dynamics import eval_forward_dynamics
+from ..dense import eval_forward_dynamics
 
 wp.set_module_options({"enable_backward": False})
 _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))

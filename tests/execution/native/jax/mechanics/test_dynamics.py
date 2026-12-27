@@ -11,12 +11,18 @@ from tests.cases.mechanisms import Arm, compliant_arm, filtered_flexor
 from tests.cases.references import arm_at_rest
 
 
-def test_compiled_arm() -> None:
-    """Keep shared field derivatives and status available under JIT."""
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_compiled_arm(solver: str) -> None:
+    """Keep shared field derivatives and status available under JIT.
+
+    Args:
+        solver: Forward method differentiated through the mass update.
+    """
     spec = compliant_arm()
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         run = spec.build().prepare(
-            backend="jax", device="cpu", dtype="float64", num_worlds=2
+            backend="jax", device="cpu", dtype="float64", num_worlds=2,
+            forward_dynamics_solver=solver,
         )
         params = run.parameters()
         x = run.state(params)

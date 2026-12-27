@@ -19,6 +19,7 @@ from .... import model as sm
 from ... import mechanics as mech
 from ...mechanics import DynamicsTerms, serial
 from ...mechanics import layout as offsets
+from ...mechanics.blocks import elimination_schedule
 from ...mechanics.queries import (
     DERIVED_MATRICES,
     ENERGIES,
@@ -32,6 +33,7 @@ from ..fields import bind_fields
 from .assembly import Dynamics, Mass
 from .kernels import SiteContributions
 from .kinematics import Motion, Path, Vec6d
+from .recursive import Factors, allocate_factors
 
 
 @dataclass(frozen=True)
@@ -82,29 +84,25 @@ class _Stages:
     """Per-site scratch shared by projection, assembly and solve."""
 
 
-def _use_stages(num_worlds: int, num_dofs: int, plan: serial.Traversal) -> bool:
-    """Bound the additional CUDA work and memory for one forward solve.
+def _use_stages(num_dofs: int, plan: serial.Traversal) -> bool:
+    """Identify a rod with active deformation and mass sites.
 
     Args:
-        num_worlds: Number of rows in this compatible group.
-        num_dofs: Width of its generalized velocity.
-        plan: Motion increments and mass site indices.
+        num_dofs: Number of generalized velocities.
+        plan: Motion increments and mass samples.
 
     Returns:
-        Whether the staged traversal fits the measured range and scratch budget.
+        Whether staged projection handles this layout. Batch size and
+        workspace size do not affect the decision.
     """
-    # At high occupancy a thread per world already fills the device. Constant
-    # rods benefit over a narrower range. Keep small rigid mechanisms fused.
-    if not num_dofs or not len(plan.targets) or num_worlds > 4096:
-        return False
-    if not plan.max_degree and (num_worlds < 32 or num_worlds > 512):
-        return False
-    if not np.any(plan.steps[:, serial.KIND] == serial.BACKBONE):
-        return False
-    # Each site holds a spatial column, angular momentum, three scalar loads
-    # per velocity and one mass. Each increment has one int32 validity flag.
-    per_world = len(plan.targets) * (12 * num_dofs + 1) * 8 + (len(plan.steps) - 1) * 4
-    return num_worlds * per_world <= 64 * 1024**2
+    return bool(
+        num_dofs
+        and len(plan.targets)
+        and np.any(
+            (plan.steps[:, serial.KIND] == serial.BACKBONE)
+            & (plan.steps[:, serial.START] < plan.steps[:, serial.STOP])
+        )
+    )
 
 
 def _allocate_stages(
@@ -144,6 +142,7 @@ class _Buffers:
         packed_params: Packed inputs refreshed before each evaluation.
         result: Group output in native storage.
         status_codes: First failure code per local world.
+        factors: Local factors for direct recursive forward dynamics.
         stages: Optional CUDA scratch for the staged solve.
     """
 
@@ -165,6 +164,8 @@ class _Buffers:
     """Double precision scratch, omitted when a kernel writes the destination directly."""
     status_codes: wp.array
     """Group diagnostics before global scatter."""
+    factors: Factors | None
+    """Private recursive factors for this model group."""
     stages: _Stages | None
     """Present only when the forward solve uses separate passes."""
 
@@ -321,7 +322,7 @@ def _allocate_output(runtime: ModelRuntime, descriptions: Iterable[Layout]) -> A
 
 
 def allocate_workspace(
-    runtime: ModelRuntime, name: str, *, target: Any = None
+    runtime: ModelRuntime, name: str, *, target: Any = None, fused: bool = False
 ) -> Workspace:
     """Allocate double precision assembly scratch on the runtime device.
 
@@ -329,10 +330,15 @@ def allocate_workspace(
         runtime: Prepared Warp runtime.
         name: Query name.
         target: Frame for a pose, Jacobian or strain sample.
+        fused: Force a single dense forward kernel to reduce CUDA scratch.
 
     Returns:
         Reusable workspace with independent group buffers.
     """
+    if fused and (
+        name != "forward_dynamics" or runtime.forward_dynamics_solver != "dense"
+    ):
+        raise ValueError("fused=True requires dense forward dynamics")
     device = runtime.device
     groups: dict[sm.Model, _Buffers | _StrainBuffers] = {}
     for layout, sites in _descriptions(runtime, name, target):
@@ -354,7 +360,13 @@ def allocate_workspace(
                 status_codes,
             )
             continue
-        recursive = name in RECURSIVE
+        recursive_forward = (
+            name == "forward_dynamics"
+            and runtime.forward_dynamics_solver == "recursive"
+        )
+        recursive = name in RECURSIVE or recursive_forward
+        factors = None
+        width = num_dofs
         dynamics = None
         if isinstance(sites, offsets.Dynamics):
             plan = sites.path
@@ -371,26 +383,29 @@ def allocate_workspace(
                 dynamics.masses = wp.empty(
                     (num_worlds, len(plan.targets)), dtype=Mass, device=device
                 )
+            terms_width = num_dofs * num_dofs + 3 * num_dofs
+            if recursive_forward:
+                terms_width = 2 * num_dofs
+                schedule = elimination_schedule(plan)
+                width = schedule.width
+                factors = allocate_factors(schedule, num_worlds, num_dofs, device)
+            elif recursive:
+                terms_width = 4 * num_dofs
+                width = max(
+                    model.joint_layouts[0].v.stop,
+                    int(max(plan.steps[:, serial.STOP] - plan.steps[:, serial.START])),
+                )
                 dynamics.accelerations = wp.empty(
                     (num_worlds, len(plan.steps)), dtype=Vec6d, device=device
                 )
                 dynamics.reactions = wp.empty_like(dynamics.accelerations)
             dynamics.terms = wp.empty(  # type: ignore[assignment]
-                (
-                    num_worlds,
-                    5 * num_dofs if recursive else num_dofs * num_dofs + 3 * num_dofs,
-                ),
+                (num_worlds, terms_width),
                 dtype=wp.float64,
                 device=device,
             )
         else:
             plan = sites
-        width = num_dofs
-        if recursive:
-            width = max(
-                model.joint_layouts[0].v.stop,
-                int(max(plan.steps[:, serial.STOP] - plan.steps[:, serial.START])),
-            )
         path = allocate_path(
             plan, num_worlds, width, device, name != "forward_kinematics"
         )
@@ -408,7 +423,9 @@ def allocate_workspace(
         if (
             device.is_cuda
             and name == "forward_dynamics"
-            and _use_stages(num_worlds, num_dofs, plan)
+            and not recursive
+            and not fused
+            and _use_stages(num_dofs, plan)
         ):
             stages = _allocate_stages(num_worlds, num_dofs, plan, device)
         groups[model] = _Buffers(
@@ -427,6 +444,7 @@ def allocate_workspace(
             if direct
             else wp.empty((num_worlds, width), dtype=wp.float64, device=device),
             status_codes,
+            factors,
             stages,
         )
     return Workspace(

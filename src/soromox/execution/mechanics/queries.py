@@ -40,7 +40,6 @@ TERM_QUERIES = (
 RECURSIVE = (
     "inertia_product",
     "recursive_inverse_dynamics",
-    "recursive_forward_dynamics",
 )
 OPERATIONS = (
     *KINEMATICS,
@@ -478,6 +477,6 @@ def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
         return _TermsQuery(runtime, name, evaluate)
     if name in ("inverse_dynamics", "inertia_product", "recursive_inverse_dynamics"):
         return _InverseDynamicsQuery(runtime, name, evaluate)
-    if name in ("forward_dynamics", "recursive_forward_dynamics"):
+    if name == "forward_dynamics":
         return _ForwardDynamicsQuery(runtime, name, evaluate)
     raise UnsupportedQueryError(f"Unknown mechanical query: {name}")

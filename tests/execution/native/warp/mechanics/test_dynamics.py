@@ -15,16 +15,19 @@ from tests.cases.mechanisms import (
 )
 
 
-def test_mixed_inverse_dynamics(device: str) -> None:
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_mixed_inverse_dynamics(device: str, solver: str) -> None:
     """Recover per-model accelerations and keep diagnostic rows in world order.
 
     Args:
         device: Warp device alias.
+        solver: Forward method shared across both groups.
     """
     arm = compliant_arm().build()
     rod = filtered_flexor().build(spatial_discretization=sm.GVS.legendre(order=0))
     run = ModelRuntime.from_models(
-        [arm, rod, arm, rod], backend="warp", device=device, dtype="float64"
+        [arm, rod, arm, rod], backend="warp", device=device, dtype="float64",
+        forward_dynamics_solver=solver,
     )
     params = run.parameters()
     state = run.state(params)

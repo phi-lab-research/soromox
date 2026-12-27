@@ -23,12 +23,11 @@ _STAGES = (
 )
 
 
-def test_group_limits() -> None:
-    """Keep large groups and oversized scratch on the fused route."""
+def test_rod_eligibility() -> None:
+    """Bind staged execution by motion and mass layout alone."""
     plan = layout.dynamics(serial_model(), 1).path
-    assert workspace._use_stages(128, 8, plan)
-    assert not workspace._use_stages(16384, 8, plan)
-    assert not workspace._use_stages(4096, 128, plan)
+    assert workspace._use_stages(8, plan)
+    assert not workspace._use_stages(0, plan)
 
 
 @pytest.mark.parametrize("intervals", [1, 4])
@@ -49,8 +48,7 @@ def test_staged_solve(device: str, intervals: int, dtype: str) -> None:
         assert stages is None
         return
     assert stages is not None
-    with patch.object(workspace, "_use_stages", return_value=False):
-        fused = api.allocate_workspace(run, _FORWARD)
+    fused = api.allocate_workspace(run, _FORWARD, fused=True)
     params = run.parameters()
     rng = np.random.default_rng(51)
     values = rng.normal(size=(7, model.num_generalized_velocities)).astype(dtype)
@@ -87,12 +85,14 @@ def test_staged_solve(device: str, intervals: int, dtype: str) -> None:
 @pytest.mark.parametrize(
     "joint", [sm.JointSpec.fixed(), sm.JointSpec.planar(), sm.JointSpec.free()]
 )
-def test_staged_replay(device: str, joint: sm.JointSpec) -> None:
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_replay(device: str, joint: sm.JointSpec, solver: str) -> None:
     """Replay changed inputs, an invalid row and recovery on the same stream.
 
     Args:
         device: Warp device alias.
         joint: Incoming joint of a rod with spatial bending and torsion.
+        solver: Runtime forward dynamics method.
     """
     if device == "cpu":
         pytest.skip("CUDA graph replay requires CUDA")
@@ -102,16 +102,28 @@ def test_staged_replay(device: str, joint: sm.JointSpec) -> None:
             order=2, strain_components=("kappa_x", "kappa_y", "kappa_z")
         )
     )
-    run = model.prepare(backend="warp", device=device, num_worlds=3, dtype="float64")
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=3,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
     params = run.parameters()
     rates = np.random.default_rng(52).normal(size=(3, model.num_generalized_velocities))
     velocity = wp.array(rates, dtype=wp.float64, device=device)
     q = run.retract_configuration(run.state(params).q, velocity)
     state = run.state(params, q=q, v=velocity)
     work = api.allocate_workspace(run, _FORWARD)
-    assert work.groups[model].stages is not None
-    with patch.object(workspace, "_use_stages", return_value=False):
-        fused = api.allocate_workspace(run, _FORWARD)
+    assert (work.groups[model].stages is not None) == (solver == "dense")
+    if solver == "recursive":
+        with pytest.raises(ValueError, match="dense"):
+            api.allocate_workspace(run, _FORWARD, fused=True)
+    reference = model.prepare(
+        backend="warp", device=device, num_worlds=3, dtype="float64"
+    )
+    dense_params = reference.parameters()
+    fused = api.allocate_workspace(reference, _FORWARD, fused=True)
     out = api.allocate_output(run, _FORWARD)
     status = run.status()
 
@@ -128,28 +140,47 @@ def test_staged_replay(device: str, joint: sm.JointSpec) -> None:
     for value in (0.3, np.nan, -0.1):
         rates[1, -1] = value
         state.v.assign(rates)
-        expected, diagnostic = run.forward_dynamics(
-            params, state, workspace=fused, errors="return"
+        expected, diagnostic = reference.forward_dynamics(
+            dense_params,
+            reference.state(dense_params, q=state.q, v=state.v),
+            workspace=fused,
+            errors="return",
         )
         wp.capture_launch(capture.graph)
         code = StatusCode.INVALID_INPUT if np.isnan(value) else 0
         np.testing.assert_array_equal(status.code.numpy(), [0, code, 0])
         np.testing.assert_array_equal(status.code.numpy(), diagnostic.code.numpy())
+        # Compare replay with a fresh evaluation separately from the
+        # independent dense factorization of the floating system.
+        fresh, _ = run.forward_dynamics(params, state, errors="return")
+        np.testing.assert_array_equal(out.numpy(), fresh.numpy())
         np.testing.assert_allclose(
-            out.numpy(), expected.numpy(), rtol=1e-9, atol=1e-10, equal_nan=True
+            out.numpy(),
+            expected.numpy(),
+            rtol=5e-9 if solver == "recursive" else 1e-9,
+            atol=1e-10,
+            equal_nan=True,
         )
 
 
-def test_rod_products_and_failures(device: str) -> None:
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_rod_products_and_failures(device: str, solver: str) -> None:
     """Compare force products to the inertia solve and isolate invalid sites.
 
     Args:
         device: Warp device alias.
+        solver: Runtime forward dynamics method.
     """
     model = filtered_flexor().build(
         spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
     )
-    run = model.prepare(backend="warp", device=device, num_worlds=3, dtype="float64")
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=3,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
     params = run.parameters()
     force = wp.array([[0.1, -0.2]], dtype=wp.float64, device=device)
     state = run.state(params, q=force)

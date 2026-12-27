@@ -8,6 +8,7 @@ from .... import model as sm
 from ... import mechanics as mech
 from ...arrays import Parameters, State
 from ...mechanics import layout, serial
+from ...mechanics.blocks import BlockSchedule, elimination_schedule
 from ...mechanics.queries import (
     DERIVED_MATRICES,
     ENERGIES,
@@ -21,7 +22,7 @@ from ...status import OPERATION_IDS, Status, StatusCode
 from ..operands import map_worlds
 from ..status import make_status
 from .assembly import assemble
-from .dynamics import eval_forward_dynamics, eval_inverse_dynamics
+from .dense import eval_forward_dynamics, eval_inverse_dynamics
 from .dynamics_terms import eval_dynamics_term
 from .kinematics import sample_frames
 from .recursive import apply
@@ -40,6 +41,7 @@ def _one(
     v: Array,
     data: Array,
     coordinates: Array,
+    schedule: BlockSchedule | None,
 ) -> tuple[_Result, Array]:
     """Evaluate a mechanical query in one world.
 
@@ -52,6 +54,7 @@ def _one(
         v: Velocity of shape ``(nv,)``.
         data: Prescribed force or acceleration.
         coordinates: Endpoint coordinates for the current world.
+        schedule: Static block partition for a direct recursive solve.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.
@@ -69,8 +72,8 @@ def _one(
         result, valid = eval_dynamics_term(plan, name, packed_params, q, v, coordinates)
     else:
         assert plan is not None
-        if name in RECURSIVE:
-            return apply(plan, name, packed_params, q, v, data, coordinates)
+        if name in RECURSIVE or schedule is not None:
+            return apply(plan, name, packed_params, q, v, data, coordinates, schedule)
         terms, valid = assemble(plan, name, packed_params, q, v, coordinates)
         if name in mech.TERM_NAMES:
             result = getattr(terms, name)
@@ -106,6 +109,11 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
     plan = (
         None if name in mech.KINEMATICS else layout.dynamics(model, runtime.num_worlds)
     )
+
+    schedule = None
+    if name == "forward_dynamics" and runtime.forward_dynamics_solver == "recursive":
+        assert plan is not None
+        schedule = elimination_schedule(plan.path)
 
     def evaluate(
         params: Parameters,
@@ -185,7 +193,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 One query value and scalar failure code.
             """
             packed_params = jnp.concatenate([jnp.ravel(x) for x in leaves])
-            return _one(plan, name, mount, packed_params, q, v, operand, endpoints)
+            return _one(
+                plan, name, mount, packed_params, q, v, operand, endpoints, schedule
+            )
 
         result, code = map_worlds(
             one, runtime.num_worlds, state.q, state.v, data, coordinates, *values

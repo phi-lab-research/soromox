@@ -231,7 +231,9 @@ def _launch_packed(group: _Buffers, operation_id: int, output: Any) -> None:
         _launch_stages(group, offset, num_dofs)
     else:
         submit.launch(
-            recursive.evaluate_recursive_kernel
+            recursive.forward_dynamics_kernel
+            if group.factors is not None
+            else recursive.evaluate_recursive_kernel
             if group.dynamics.recursive
             else kernels.evaluate_mechanics_kernel,
             dim=num_worlds,
@@ -244,7 +246,7 @@ def _launch_packed(group: _Buffers, operation_id: int, output: Any) -> None:
                 num_dofs,
                 group.path,
                 group.dynamics,
-                operation_id,
+                group.factors if group.factors is not None else operation_id,
             ],
             outputs=[group.result, group.status_codes],
             device=device,

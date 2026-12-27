@@ -130,7 +130,7 @@ def test_fused_evaluation(device: str, name: str) -> None:
     run = ModelRuntime.from_models([arm, rod, arm], backend="warp", device=device)
     params = run.parameters()
     state = run.state(params)
-    work = api.allocate_workspace(run, name)
+    work = api.allocate_workspace(run, name, fused=name == "forward_dynamics")
     out = api.allocate_output(run, name)
     status = run.status()
     options = {}

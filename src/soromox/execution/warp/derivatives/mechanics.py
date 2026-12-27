@@ -462,7 +462,6 @@ def record(
             return (mass @ values["acceleration"] + c + g + p,)
         if name not in (
             "forward_dynamics",
-            "recursive_forward_dynamics",
             "state_derivative",
             "step",
         ):
@@ -473,9 +472,7 @@ def record(
             force += external
         a = _solve(mass, force - c - g - p)
         return (
-            (a,)
-            if name in ("forward_dynamics", "recursive_forward_dynamics")
-            else (configuration_rate(q, v), a, zdot)
+            (a,) if name == "forward_dynamics" else (configuration_rate(q, v), a, zdot)
         )
 
     if name != "step":

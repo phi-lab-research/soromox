@@ -16,6 +16,7 @@ from ...queries import UnsupportedQueryError
 from ..fields import describe_fields
 from ..math.expressions import ExpressionGraph
 from ..math.expressions import graph as ops
+from ..mechanics.recursive import Factors, solve_force_kernel
 from ..mechanics.workspace import allocate_workspace
 from .autodiff import local_partials
 from .mechanics import record
@@ -381,7 +382,20 @@ def _force_products(
         cache.stream = stream
     value = binding.operation(**values, workspace=cache.workspace)
     force = values["external_force"]
-    factor = wp.clone(cache.workspace.groups[run.models[0]].dynamics.terms)
+    group = cache.workspace.groups[run.models[0]]
+    if group.factors is None:
+        kernel = _solve_force_kernel
+        operands = [wp.clone(group.dynamics.terms)]
+    else:
+        # A later primal can reuse the workspace while this record is live.
+        saved = Factors()
+        saved.blocks = group.factors.blocks
+        saved.sources = group.factors.sources
+        saved.diagonal = wp.clone(group.factors.diagonal)
+        saved.coupling = wp.clone(group.factors.coupling)
+        saved.load = wp.empty_like(group.factors.load)
+        kernel = solve_force_kernel
+        operands = [saved, wp.clone(group.path.columns)]
     indices = cache.indices
 
     def solve(seed: wp.array, target: wp.array) -> wp.array:
@@ -398,9 +412,9 @@ def _force_products(
         if result.size:
             scratch = wp.empty(value.shape, dtype=wp.float64, device=run.device)
             wp.launch(
-                _solve_force_kernel,
+                kernel,
                 run.num_worlds,
-                inputs=[factor, seed],
+                inputs=[*operands, seed],
                 outputs=[scratch],
                 device=run.device,
             )
