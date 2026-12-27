@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from math import isfinite
+from threading import local
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
+from weakref import WeakSet
 
 import numpy as np
 
@@ -20,6 +22,7 @@ from .worlds import group_worlds
 if TYPE_CHECKING:
     from ..model import Frame, Model, ParameterRef
     from .warp.mechanics.workspace import Workspace
+    from .warp.updates import UpdatePlan
 
 
 _Array = TypeVar("_Array")
@@ -64,6 +67,35 @@ class ModelRuntime:
         self._ops = backends.load_backend(backend)
         self.device = self._ops.select_device(device, dtype)
         self._queries: dict[str, Query] = {}
+        self._retired = False
+        self._workspaces = local()
+        self._programs = local()
+        self._recordings: WeakSet = WeakSet()
+        self._frame_rows: dict[Model, tuple[int, ...]] = {}
+        self._capacity: dict[tuple, Any] = {}
+
+    def _check_live(self) -> None:
+        """Reject bindings from a completed design replacement."""
+        if self._retired:
+            raise RuntimeError("Runtime retired by a design update")
+
+    def plan_update(self, replacements: Mapping[int, Model]) -> UpdatePlan:
+        """Plan a batch of design replacements at an episode boundary.
+
+        Args:
+            replacements: Global world indices mapped to new built models.
+
+        Returns:
+            A single use plan with a cost report and transactional apply method.
+
+        Raises:
+            UnsupportedQueryError: If the runtime is not using Warp.
+            ValueError: If an index or replacement is invalid.
+        """
+        self._check_live()
+        if self.backend != "warp":
+            raise UnsupportedQueryError("Design replacement requires Warp")
+        return self._ops.UpdatePlan(self, replacements)
 
     @property
     def forward_dynamics_solver(self) -> str:
@@ -135,6 +167,7 @@ class ModelRuntime:
             ValueError: If the policy, product names or input selection are invalid.
             UnsupportedQueryError: If the operation, layout or rules are unsupported.
         """
+        self._check_live()
         if name == "step":
             raise UnsupportedQueryError(
                 "Bind an integrator with a method and dt before requesting step"
@@ -188,6 +221,7 @@ class ModelRuntime:
         Returns:
             Shared defaults with one leaf per editable field.
         """
+        self._check_live()
         return defaults.parameters(self)
 
     def state(self, params: Parameters, **fields: Any) -> State:
@@ -202,6 +236,7 @@ class ModelRuntime:
         """
         if not isinstance(params, Parameters) or params.runtime is not self:
             raise ValueError("Expected parameters of this runtime")
+        self._check_live()
         state = defaults.state(self)
         return cast(State, state.at.set(**fields)) if fields else state
 
@@ -214,6 +249,7 @@ class ModelRuntime:
         Returns:
             Control inputs in actuator order.
         """
+        self._check_live()
         control = defaults.control(self)
         return cast(Control, control.at.set(**fields)) if fields else control
 
@@ -1120,6 +1156,7 @@ class ModelRuntime:
             UnsupportedQueryError: The method is unavailable on this runtime.
             TypeError: The bound object lacks a required operation.
         """
+        self._check_live()
         if not isfinite(dt) or dt <= 0:
             raise ValueError("dt must be positive and finite")
         if not isinstance(method, IntegrationMethod) or not callable(method.bind):
@@ -1140,6 +1177,7 @@ class ModelRuntime:
         Returns:
             State with the default initial values.
         """
+        self._check_live()
         return defaults.state(self)
 
     def _apply_configuration_operation(

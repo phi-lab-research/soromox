@@ -1,6 +1,7 @@
 """Structural compatibility of model builds for grouped Warp execution."""
 
 from dataclasses import fields, is_dataclass
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -22,6 +23,7 @@ def entities(model: sm.Model) -> tuple:
     return (None, *spec.links, *spec.joints, *spec.inertias, *spec.actuators)
 
 
+@lru_cache
 def layout_signature(model: sm.Model) -> tuple:
     """Compare captured constants and distinguish them from editable fields.
 

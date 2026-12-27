@@ -75,6 +75,8 @@ def test_execution_docstrings() -> None:
     files.append(execution / "jax/backend.py")
     files.append(execution / "warp/backend.py")
     files.append(execution / "warp/capture.py")
+    files.append(execution / "warp/updates.py")
+    files.append(execution / "warp/layouts.py")
     files.append(execution / "warp/actuation/expressions.py")
     files.append(execution / "warp/integration/expressions.py")
     files.append(execution / "jax/integration/partitioned.py")
@@ -105,6 +107,7 @@ def test_execution_docstrings() -> None:
     "operation",
     [
         ModelRuntime.query,
+        ModelRuntime.plan_update,
         ModelRuntime.cross_section_contours,
         ModelRuntime.configuration_derivative,
         ModelRuntime.retract_configuration,

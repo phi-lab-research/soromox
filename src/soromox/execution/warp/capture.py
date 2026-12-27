@@ -127,6 +127,7 @@ class BoundOperation:
         Returns:
             None. Raise before submitting invalid commands.
         """
+        self.runtime._check_live()
         if self._record is not None and self._record._push is None:
             raise RuntimeError("Linearization closed")
         if (
@@ -251,7 +252,7 @@ class Replay:
         Returns:
             Accepted entry state for consecutive steps or the last destination.
         """
-        for op in self.operations:
+        for op in dict.fromkeys(self.operations):
             op._validate()
         wp.capture_launch(self.graph, stream=self.operations[0]._stream)
         return (

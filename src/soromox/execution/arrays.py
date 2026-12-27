@@ -232,6 +232,7 @@ class Selection:
         return replace(self, model=model, ids=ids)
 
     def _owner(self) -> sm.Model:
+        self.data.runtime._check_live()
         if self.model is not None:
             return self.model
         if len(self.data.runtime.groups) > 1:

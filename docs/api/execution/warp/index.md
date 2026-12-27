@@ -210,3 +210,7 @@ use during replay.
 ::: soromox.execution.warp.api.BoundOperation
 
 ::: soromox.execution.warp.api.Replay
+
+## Episode boundaries
+
+::: soromox.execution.warp.updates.UpdatePlan

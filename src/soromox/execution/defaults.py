@@ -10,14 +10,18 @@ from .. import model as sm
 from .arrays import Control, Parameters, State
 
 if TYPE_CHECKING:
+    from ..model import Model
     from .runtime import ModelRuntime
 
 
-def parameters(runtime: ModelRuntime) -> Parameters:
+def parameters(
+    runtime: ModelRuntime, *, models: tuple[Model, ...] | None = None
+) -> Parameters:
     """Load one shared row per physical input.
 
     Args:
         runtime: Owning runtime.
+        models: Optional subset requiring fresh storage.
 
     Returns:
         Parameters with separate leaves for editable columns.
@@ -26,7 +30,7 @@ def parameters(runtime: ModelRuntime) -> Parameters:
         runtime,
         {
             (model, entity, name): runtime._ops.array(runtime, value[None])
-            for model in runtime.groups
+            for model in (runtime.groups if models is None else models)
             for (entity, name), value in parameter_values(model).items()
         },
     )
@@ -118,17 +122,19 @@ def parameter_values(model: sm.Model) -> dict[tuple, np.ndarray]:
     return leaves
 
 
-def state(runtime: ModelRuntime) -> State:
+def state(runtime: ModelRuntime, *, models: tuple[Model, ...] | None = None) -> State:
     """Expand default initial conditions into independent rows.
 
     Args:
         runtime: Owning runtime.
+        models: Optional subset requiring fresh storage.
 
     Returns:
         Full configurations, velocities and physical actuator states.
     """
     leaves = {}
-    for model, world_ids in runtime.groups.items():
+    for model in runtime.groups if models is None else models:
+        world_ids = runtime.groups[model]
         q = np.zeros((len(world_ids), model.num_generalized_coordinates))
         v = np.zeros((len(world_ids), model.num_generalized_velocities))
         z = np.zeros((len(world_ids), model.num_actuator_states))
@@ -159,17 +165,21 @@ def state(runtime: ModelRuntime) -> State:
     return State(runtime, leaves)
 
 
-def control(runtime: ModelRuntime) -> Control:
+def control(
+    runtime: ModelRuntime, *, models: tuple[Model, ...] | None = None
+) -> Control:
     """Allocate command defaults independently per actuator.
 
     Args:
         runtime: Owning runtime.
+        models: Optional subset requiring fresh storage.
 
     Returns:
         Zero controls, including an explicit empty array for passive mechanisms.
     """
     leaves = {}
-    for model, world_ids in runtime.groups.items():
+    for model in runtime.groups if models is None else models:
+        world_ids = runtime.groups[model]
         for drive in model.spec.actuators or (None,):
             width = drive.num_control_inputs if drive else 0
             leaves[model, drive, "u"] = runtime._ops.array(

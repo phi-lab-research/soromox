@@ -369,7 +369,18 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 or workspace.target != target
                 or scratch.stream != stream
             ):
-                workspace = allocate_workspace(runtime, name, target=target)
+                reuse = {}
+                if target is None:
+                    if not hasattr(runtime._workspaces, "groups"):
+                        runtime._workspaces.groups = {}
+                    previous, groups = runtime._workspaces.groups.get(name, (None, {}))
+                    if previous == stream:
+                        reuse = groups
+                workspace = allocate_workspace(
+                    runtime, name, target=target, _reuse=reuse
+                )
+                if target is None:
+                    runtime._workspaces.groups[name] = (stream, workspace.groups)
                 scratch.workspace = workspace
                 scratch.stream = stream
         elif (

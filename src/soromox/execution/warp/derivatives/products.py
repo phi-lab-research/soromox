@@ -14,6 +14,7 @@ from ...derivatives import DifferentiableQuery, InputCotangents, Linearization, 
 from ...mechanics import OPERATIONS, DynamicsTerms
 from ...queries import UnsupportedQueryError
 from .. import commands as submit
+from .. import workspace
 from ..fields import describe_fields
 from ..math.expressions import ExpressionGraph
 from ..math.expressions import graph as ops
@@ -485,7 +486,12 @@ def linearize(
     )
     cache = binding._cache
     if getattr(cache, "key", None) != key:
-        cache.program = _compile(binding, values, tuple(selected), stages)
+        cache.program = workspace.program(
+            binding,
+            values,
+            key,
+            lambda: _compile(binding, values, tuple(selected), stages),
+        )
         cache.key = key
         cache.leaves = ()
     leaves.extend(cache.program.samples)

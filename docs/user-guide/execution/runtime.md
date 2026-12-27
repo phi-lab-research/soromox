@@ -190,3 +190,41 @@ For mixed models, `api.layouts(run, "forward_dynamics")` reports each
 model's output shape, ordered input fields and global `world_ids`.
 `allocate_output` returns a dictionary keyed by model. Pass targets in the
 same form for frame queries. Status rows always follow global world order.
+
+## Replace Warp worlds between episodes
+
+Use `params.at` or `assign` when only numerical values change. To replace a
+mechanism or its spatial discretization, prepare the new model and use
+global world IDs. In this example world 3 is the fourth world.
+
+```python
+replacement = edited_spec.build(spatial_discretization=edited_bases)
+plan = run.plan_update({3: replacement})
+requirements = plan.explain()
+run, params, state, control = plan.apply(params, state, control)
+usage = plan.explain()
+```
+
+Finish outstanding work and close recordings before applying the update.
+New rows start from model defaults, including actuator memory, time and
+commands. Surviving rows keep their physical fields and states. An update
+that fails validation leaves the original runtime available. A successful
+commit retires the old runtime, queries and continuations. Use the returned
+operands for future calls. Raw array views can alias reused storage.
+
+A group can shrink and later grow into its former capacity. Larger groups
+allocate additional storage. The report counts retained and reused fields,
+capacity overflows and mechanical workspaces. After an update, `program_hits`
+and `program_builds` count reused and newly constructed derivative programs
+on the current thread. Each linearization evaluates fresh numerical values. `storage_bytes` covers the
+operand arrays. `staging_bytes` covers the staged copies and rollback
+buffers for writes into reused storage.
+
+Recreate integrators for the new runtime. If the committed plan reports
+`recapture=False`, use `replay = plan.rebind(replay)` for a compatible
+step graph. Pass the graph’s entry state to `plan.apply` along with its
+bound parameters and commands. If a manual sequence leaves the accepted
+state in a different buffer, capture a new graph from that state. The
+integrator’s `capture` method always returns results to its entry buffer.
+The transfer validates addresses and layouts. A change to the step method,
+duration, world partition or spatial basis requires a fresh capture.

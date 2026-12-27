@@ -70,17 +70,32 @@ class LayoutGroup:
     spans: dict[Model, tuple[int, int]]
     owners: dict[tuple, Any]
 
-    def pack(self, data: Data, *, reverse: Data | None = None) -> Data:
+    def pack(
+        self, data: Data, *, reverse: Data | None = None, reuse: bool = False
+    ) -> Data:
         """Join fields or distribute their gradients with one device launch.
 
         Args:
             data: Original inputs supplying field shapes.
             reverse: Packed cotangents for a transpose transfer.
+            reuse: Refresh private eager scratch when the same input returns.
+                Recordings always own independent buffers.
 
         Returns:
             Local operands or gradients in the caller's storage.
         """
         model = self.runtime.models[0]
+        if reuse and len(self.spans) > 1:
+            scratch = self.runtime._workspaces
+            if not hasattr(scratch, "transfers"):
+                scratch.transfers = {}
+            device = self.runtime.device
+            stream = wp.get_stream(device) if device.is_cuda else None
+            cached = scratch.transfers.get(type(data))
+            if cached is not None and cached[0] is data and cached[1] == stream:
+                _, _, packed, dim, inputs = cached
+                submit.launch(_transfer_kernel, dim, inputs=inputs, device=device)
+                return packed
         leaves = {}
         pairs = []
         for key, source in data._leaves.items():
@@ -119,22 +134,24 @@ class LayoutGroup:
                 raise ValueError("Packed field shape mismatch")
             if source.size:
                 pairs.append((source, target, self.spans[owner]))
+        result = type(data)(
+            data.runtime if reverse is not None else self.runtime, leaves
+        )
         if pairs:
             sources, targets, ranges = zip(*pairs, strict=True)
             device = self.runtime.device
             submit.retain(pairs)
-            submit.launch(
-                _transfer_kernel,
-                (len(pairs), max(n for _, n in ranges)),
-                inputs=[
-                    describe_fields(self.runtime, sources),
-                    describe_fields(self.runtime, targets),
-                    wp.array(ranges, dtype=int, device=device),
-                    reverse is not None,
-                ],
-                device=device,
-            )
-        return type(data)(data.runtime if reverse is not None else self.runtime, leaves)
+            dim = (len(pairs), max(n for _, n in ranges))
+            inputs = [
+                describe_fields(self.runtime, sources),
+                describe_fields(self.runtime, targets),
+                wp.array(ranges, dtype=int, device=device),
+                reverse is not None,
+            ]
+            if reuse:
+                scratch.transfers[type(data)] = data, stream, result, dim, inputs
+            submit.launch(_transfer_kernel, dim, inputs=inputs, device=device)
+        return result
 
 
 def partition(
@@ -182,6 +199,8 @@ def partition(
             num_worlds=total,
             forward_dynamics_solver=run.forward_dynamics_solver,
         )
+        local._programs = run._programs
+        local._frame_rows = run._frame_rows.copy()
         local._world_ids = tuple(row for model in models for row in run.groups[model])
         owners = {
             (m, x): y
@@ -344,7 +363,7 @@ def execute(
             if isinstance(x, Data):
                 if x.runtime is not run:
                     raise ValueError("Expected operands from this runtime")
-                args.append(group.pack(x))
+                args.append(group.pack(x, reuse=True))
             elif isinstance(x, dict):
                 data = Data(run, {(m, None, "input"): a for m, a in x.items()})
                 args.append(group.pack(data)._leaves[local.models[0], None, "input"])

@@ -275,6 +275,7 @@ class FixedStepIntegrator:
     def _run(self, params, state, control, duration, save_dt, save_at, errors, valid):
         if errors not in ("raise", "return"):
             raise ValueError("Choose errors='raise' or errors='return'")
+        self.runtime._check_live()
         count, ids = schedule(self.dt, duration, save_dt, save_at)
         result, status = self.runtime._ops.integration.rollout(
             self, params, state, control, count, ids, valid

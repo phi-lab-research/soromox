@@ -30,6 +30,7 @@ from .operands import (
     validate,
 )
 from .status import merge_status
+from .updates import UpdatePlan
 
 if TYPE_CHECKING:
     from ...model import Model
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "groups",
+    "UpdatePlan",
     "bind_step",
     "bind_product",
     "capture_steps",
