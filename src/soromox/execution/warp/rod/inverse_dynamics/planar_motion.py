@@ -1,5 +1,5 @@
 # ruff: noqa: UP018
-"""SE(2) motion for the planar point and cell recurrences."""
+"""SE(2) operations shared by point and cell inverse dynamics derivatives."""
 
 from typing import Any
 

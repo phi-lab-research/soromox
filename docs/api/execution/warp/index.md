@@ -163,64 +163,17 @@ the segment entrance. Only the segment tips propagate motion to the next
 segment. GVS integrates strain in order through the cells of each segment.
 Both approaches share the state calculations across all requested directions.
 
+For a planar GVS grid with a fixed or floating base, pass `PlanarCellOperands`
+directly to `prepare_inertial_force_and_jvp`. Supply the reference strain and
+fixed basis at both Gauss points of each cell and the weighted inertia at its
+exit. The prepared launch writes the inertial force and its analytical JVP
+to the two output arrays you supply.
+
 Reuse a single `WarpEvaluator` for operations on the same PCS model. It
 prepares the point arrays once and shares compatible data across forward
 dynamics, analytical JVPs, Jets and reverse mode. Each prepared operation
 owns its output buffers and workspace. Prepare separate operations for
 concurrent calls.
-
-### Integrate a planar GVS strain field
-
-For a planar rod described by sampled strains, use `PlanarCellOperands` with
-`prepare_inertial_force_and_jvp` directly. This low-level operation evaluates
-the inertial force, including gravity, and its analytical JVP. The input is an
-ordered grid of cells, independent of a high-level rod model.
-
-At the two Gauss nodes of each cell, supply the reference strain and a fixed
-basis for the internal coordinates. The nodes are at fractions
-`0.5 ± sqrt(3)/6` of the cell length. Strains use angular, x, y order. Store
-each quadrature weight in the inertia at the cell exit. Use a zero inertia
-for an interval that only transports motion.
-
-This example places a 2 kg mass at the end of a one metre rod with a single
-extension coordinate. The two cells share that coordinate.
-
-```python
-import numpy as np
-import warp as wp
-
-from soromox.execution.warp.rod.inverse_dynamics import prepare_inertial_force_and_jvp
-from soromox.execution.warp.rod.operands import PlanarCellOperands
-
-device = wp.get_device("cpu")
-strain = np.tile([0.0, 1.0, 0.0], (2, 2, 1))
-cells = PlanarCellOperands(
-    num_velocities=1,
-    floating=False,
-    lengths=wp.array([0.4, 0.6], dtype=wp.float64, device=device),
-    reference=wp.array(strain, dtype=wp.vec3d, device=device),
-    basis=wp.array(strain[:, :, None, :], dtype=wp.vec3d, device=device),
-    weighted_inertias=wp.array(
-        [[0.0, 0.0, 0.0], [0.01, 2.0, 2.0]], dtype=wp.float64, device=device
-    ),
-    gravity=wp.zeros(1, dtype=wp.vec3d, device=device),
-)
-launch = prepare_inertial_force_and_jvp(cells, batch_size=1, device=device)
-q = wp.zeros((1, 1), dtype=wp.float64, device=device)
-a = wp.full_like(q, 2.0)
-da = wp.full_like(q, 3.0)
-force, dforce = wp.empty_like(q), wp.empty_like(q)
-launch(q, q, a, q, q, da, (force, dforce))
-np.testing.assert_allclose(force.numpy(), [[4.0]])
-np.testing.assert_allclose(dforce.numpy(), [[6.0]])
-```
-
-For a floating base, prepend the angle and world x and y position to each
-configuration and include those three slots in the velocities, accelerations
-and seed arrays. The basis still contains only internal columns. Supply
-gravity in world axes for a floating base and in mount axes for a fixed base.
-The basis, lengths and inertias stay fixed during differentiation.
-
 
 ## Batch worlds and directions
 
