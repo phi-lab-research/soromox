@@ -10,8 +10,8 @@ from soromox.execution.warp import api
 from tests.execution.planar_cases import check_planar
 
 
-def test_planar(device):
-    """Exercise Warp planar motion.
+def test_planar(device: str) -> None:
+    """Compare local planar and spatial motion on the selected Warp device.
 
     Args:
         device: Execution device.

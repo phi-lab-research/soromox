@@ -38,6 +38,8 @@ class Dynamics:
         impedance: Preload, stiffness and damping coefficients.
         terms: Writable mechanical results, one row per world.
         recursive: Whether to use spatial force recursion.
+        planar: Whether planar projection preserves the complete system inertia.
+        plane_offsets: Link parameter blocks subject to planar strain checks.
         masses: Site inertias indexed by world and site.
         rigid_group_sizes: Number of quadrature sites at the first site of each
             rigid link, -1 at absorbed sites and 0 at independent sites.
@@ -83,7 +85,9 @@ def joint_terms(
         num_dofs: Velocity width.
 
     Returns:
-        Whether the scalar joint axes are unit vectors.
+        True when scalar joint axes have unit length and planar reference
+        strains contain only z curvature and x and y translational strain.
+        Initialize the joint contributions in the selected world row of data.terms.
     """
     valid = bool(True)
     for i in range(data.plane_offsets.shape[0]):

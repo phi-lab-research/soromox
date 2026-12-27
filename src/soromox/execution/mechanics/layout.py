@@ -59,6 +59,8 @@ class Dynamics:
         impedance: Preload, stiffness and damping coefficients by velocity row.
         rest_energy: Constant contribution to elastic energy in joules.
         rigid_groups: Half-open site ranges reduced to rigid link inertias.
+        planar: Whether the whole mechanism admits planar inertia projection.
+        plane_offsets: Packed offsets of links with a local xy restriction.
     """
 
     path: serial.Traversal
@@ -74,7 +76,9 @@ class Dynamics:
     rigid_groups: tuple[tuple[int, int], ...]
     """Start and exclusive stop of each rigid aggregate in quadrature order."""
     planar: bool
+    """Use the planar inertia formula for an isolated fixed planar rod."""
     plane_offsets: tuple[int, ...]
+    """Start of each planar link block for reference strain validation."""
 
 
 def dynamics(

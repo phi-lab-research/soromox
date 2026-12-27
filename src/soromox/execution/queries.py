@@ -38,6 +38,8 @@ class Query(ABC):
         Returns:
             Operation, backend, precision, device, world groups and a
             mapping from link names to motion models for each group.
+            A deformable link reports its local plane and strain order.
+            Its base and neighboring links may still move in three dimensions.
         """
         runtime = self.runtime
         return {

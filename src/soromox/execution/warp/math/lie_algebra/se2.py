@@ -41,12 +41,12 @@ def tangent(xi: Vec6d, delta: Vec6d, c: wp.vec3d) -> Vec6d:
     """Evaluate the left Jacobian in the local plane and lift the result.
 
     Args:
-        xi: Exponential coordinates.
+        xi: Angular first spatial coordinates with active z, x and y entries.
         delta: Variation of exponential coordinates.
         c: Sinc, cosc and tanc coefficients.
 
     Returns:
-        Relative spatial twist.
+        Spatial twist with angular z and linear x and y components.
     """
     x = delta[2] * xi[4] - xi[2] * delta[4]
     y = xi[2] * delta[3] - delta[2] * xi[3]
@@ -62,13 +62,13 @@ def bias(xi: Vec6d, rate: Vec6d, acc: Vec6d, c: wp.vec3d) -> Vec6d:
     """Differentiate the left Jacobian action in the local plane.
 
     Args:
-        xi: Exponential coordinates.
+        xi: Angular first spatial coordinates with active z, x and y entries.
         rate: Time derivative of exponential coordinates.
         acc: Second derivative at zero generalized acceleration.
         c: Sinc, cosc and tanc coefficients.
 
     Returns:
-        Relative convective acceleration.
+        Spatial acceleration with angular z and linear x and y components.
     """
     result = tangent(xi, acc, c)
     dc = planar_left_jacobian_derivatives(xi[2], c) * (

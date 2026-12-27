@@ -1,5 +1,8 @@
 """Local xy motion on stationary and rolling bases."""
 
+from collections.abc import Callable
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -7,13 +10,16 @@ from soromox import model as sm
 from soromox.execution import NumericalError
 
 
-def check_planar(backend, device, host):
-    """Check the rolling base reaction and compare with spatial transport.
+def check_planar(backend: str, device: str, host: Callable[[Any], np.ndarray]) -> None:
+    """Compare local planar motion with spatial transport on fixed and rolling bases.
 
     Args:
-        backend: Native execution engine.
-        device: Selected device.
-        host: Array conversion for comparisons.
+        backend: Numerical backend to prepare.
+        device: Target device.
+        host: Convert native results to NumPy for comparison.
+
+    Returns:
+        None. Check accelerations, base reactions, derivatives and invalid reference strain.
     """
     for rolling in (True, False):
         results = []
