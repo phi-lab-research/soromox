@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from math import isclose, isfinite
 from threading import local
@@ -9,9 +10,12 @@ from typing import TYPE_CHECKING
 
 from ..actuation import queries as actuation
 from ..arrays import State
+from ..derivatives import DifferentiableQuery
+from ..queries import UnsupportedQueryError
 from .protocols import StepOperator
 
 if TYPE_CHECKING:
+    from ...model import ParameterRef
     from ..runtime import ModelRuntime
 
 
@@ -241,3 +245,43 @@ class FixedStepIntegrator:
             return result, status
         status.raise_if_failed()
         return result
+
+    def query(
+        self,
+        name: str,
+        *,
+        derivative_mode: str = "mixed",
+        modes: tuple[str, ...] = (),
+        wrt: tuple[str | ParameterRef, ...] = (),
+    ) -> Callable | DifferentiableQuery:
+        """Bind a step for evaluation or linearization.
+
+        Args:
+            name: The operation "step" for this bound method.
+            derivative_mode: Use "mixed" to combine rules, "analytic" to require
+                analytical coverage or "autodiff" for automatic differentiation.
+            modes: Request "jvp", "vjp" or both. An empty tuple selects both
+                when another derivative option is set.
+            wrt: Operand names or single-entity parameter references. An empty
+                tuple selects every differentiable input supplied at evaluation.
+
+        Returns:
+            The primal callable with default options. Requesting products, inputs
+            or a nondefault policy returns a differentiable query.
+
+        Raises:
+            ValueError: If the policy, product names or input selection are invalid.
+            UnsupportedQueryError: If the operation, layout or rules are unsupported.
+        """
+        if name != "step":
+            raise UnsupportedQueryError(name)
+        if not (modes or wrt or derivative_mode != "mixed"):
+            return self.step
+        return DifferentiableQuery(
+            self.runtime,
+            name,
+            self.step,
+            derivative_mode,
+            tuple(modes or ("jvp", "vjp")),
+            tuple(wrt),
+        )

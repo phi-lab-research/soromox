@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 import numpy as np
 
@@ -54,6 +54,26 @@ class Data:
         """
         self.runtime = runtime
         self._leaves = leaves
+
+    def tangent(
+        self, fields: Mapping[sm.ParameterRef, Any] | None = None, **directions: Any
+    ) -> Self:
+        """Construct a direction in the original storage layout.
+
+        Args:
+            fields: Directions keyed by single-entity parameter references.
+            **directions: State fields or actuator names mapped to native arrays
+                with the source shape, dtype and device, including shared rows.
+
+        Returns:
+            New container referencing the supplied directions and zero arrays
+            for every omitted field.
+
+        Raises:
+            TypeError: If the array backend or dtype differs from the runtime.
+            ValueError: If a field, shape or device differs from the source.
+        """
+        return _tangent(self, dict(fields or {}) | directions)
 
     def __getitem__(self, key: Any) -> Selection:
         """Select a model, entity or path.
@@ -391,3 +411,62 @@ class Selection:
                 isinstance(self.data, State),
             )
         return type(self.data)(run, leaves)
+
+
+def field_key(ref: sm.ParameterRef) -> tuple:
+    """Identify the physical leaf selected by one typed parameter.
+
+    Args:
+        ref: Reference obtained from model.parameters.
+
+    Returns:
+        Owning model, entity specification and field name, in storage order.
+
+    Raises:
+        ValueError: If the reference does not select a single entity.
+    """
+    if not isinstance(ref, sm.ParameterRef) or ref.selection.keep_entity_axis:
+        raise ValueError("Supply a parameter reference for a single entity")
+    item = ref.selection.entities[0]
+    return item.owner, item.spec, ref.name
+
+
+_DataT = TypeVar("_DataT", bound=Data)
+
+
+def _tangent(
+    data: _DataT, fields: Mapping[sm.ParameterRef | str | tuple, Any]
+) -> _DataT:
+    """Create a zero-filled direction with prescribed active leaves.
+
+    Args:
+        data: Primal array container.
+        fields: Mapping from typed references or state field names to directions.
+
+    Returns:
+        A matching native container with the same source row counts.
+
+    Raises:
+        ValueError: If a key or direction shape differs from the source.
+    """
+    run = data.runtime
+    leaves = {k: run._ops.products.zeros_like(v) for k, v in data._leaves.items()}
+    for field, value in fields.items():
+        if isinstance(data, Parameters):
+            key = field_key(field)
+        elif isinstance(field, str) and len(run.groups) == 1:
+            key = run.models[0], None, field
+            if (
+                field in [d.name for d in run.models[0].spec.actuators]
+                and key not in leaves
+            ):
+                key = next(k for k in leaves if getattr(k[1], "name", None) == field)
+        else:
+            key = field
+        if key not in leaves:
+            raise ValueError("Unknown or foreign tangent field")
+        run._ops.validate(run, value, "tangent")
+        if value.shape != leaves[key].shape:
+            raise ValueError(f"Tangent shape must match source {leaves[key].shape}")
+        leaves[key] = value
+    return type(data)(run, leaves)

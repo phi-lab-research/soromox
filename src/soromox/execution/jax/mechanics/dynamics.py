@@ -1,9 +1,10 @@
 """Solve the unconstrained manipulator equation in one JAX world."""
 
+import jax
 from jax import Array
 
 from ...mechanics import DynamicsTerms
-from ..math.linear_algebra import cholesky_solve
+from ..math.linear_algebra import cholesky_solve, implicit_solve, solve_policy
 
 
 def eval_forward_dynamics(
@@ -20,6 +21,9 @@ def eval_forward_dynamics(
         The query masks the placeholder solution if factorization fails.
     """
     rhs = tau - terms.coriolis_force - terms.gravity_force - terms.passive_force
+    if solve_policy.get() == "mixed":
+        result = implicit_solve(terms.inertia_matrix, rhs)
+        return result, ~jax.numpy.isfinite(result).all()
     return cholesky_solve(terms.inertia_matrix, rhs)
 
 

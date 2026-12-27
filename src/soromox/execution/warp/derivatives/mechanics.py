@@ -1,0 +1,371 @@
+"""Record differentiable pose, virtual work and inertia expressions for Warp."""
+
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+
+from .... import model as sm
+from ...actuation.layout import span_layout
+from ...derivatives import DifferentiableQuery
+from ...mechanics import layout
+from ...mechanics import serial as s
+from ...queries import UnsupportedQueryError
+from ..math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin, sqrt
+from ..math.expressions.graph import Scalar
+from . import integration
+
+
+def _basis(path: s.Traversal, row: np.ndarray, f: Scalar) -> np.ndarray:
+    """Evaluate the strain basis within one backbone cell.
+
+    Args:
+        path: Serial traversal with one strain component per coordinate.
+        row: Cell limits, degree and column range in the traversal.
+        f: Dimensionless position along the link, possibly symbolic.
+
+    Returns:
+        A (6, nq) map from coordinates to strain increments, angular first.
+    """
+    n = int(row[s.DEGREE])
+    start = int(row[s.START])
+    x = 2 * (f * row[s.CELLS] - row[s.CELL]) - 1
+    values = [1.0, x]
+    for k in range(1, n):
+        values.append(((2 * k + 1) * x * values[-1] - k * values[-2]) / (k + 1))
+    basis = np.zeros((6, len(path.components)), object)
+    for j in range(start, int(row[s.STOP])):
+        basis[path.components[j], j] = values[(j - start) % (n + 1)]
+    return basis
+
+
+def _frames(path: s.Traversal, packed: np.ndarray, q: np.ndarray) -> list[np.ndarray]:
+    """Compose mounts, joint motions and fourth order Magnus increments.
+
+    Args:
+        path: Traversal with shared material frame coordinates across worlds.
+        packed: Symbolic parameters in traversal field order.
+        q: Generalized configuration for one world.
+
+    Returns:
+        One (4, 4) transform from each target frame to world coordinates
+        in target order, with translation in meters.
+    """
+    poses = [np.eye(4, dtype=object)]
+    for i, row in enumerate(path.steps[1:], 1):
+        field = int(row[s.FIELD])
+        kind = row[s.KIND]
+        if kind == s.FIXED:
+            motion = row[s.POSE :].reshape(4, 4)
+        elif kind == s.BACKBONE:
+            length = packed[field]
+            end = path.coordinates[0, i]
+            if row[s.METRIC]:
+                end = end / length
+            lo, hi = row[s.LOWER], row[s.UPPER]
+            span = positive(end - lo) - positive(end - hi)
+            h = length * span
+            a, b = [
+                packed[field + 1 : field + 7] + _basis(path, row, lo + span * f) @ q
+                for f in (0.21132486540518713, 0.7886751345948129)
+            ]
+            bracket = np.r_[
+                cross(a[:3], b[:3]), cross(a[:3], b[3:]) + cross(a[3:], b[:3])
+            ]
+            motion = exp_se3((a + b) * (0.5 * h) + bracket * ((3**0.5 / 12) * h * h))
+        else:
+            xi = np.zeros(6, object)
+            start = 3 if kind == s.PRISMATIC else 0
+            xi[start : start + 3] = packed[field : field + 3] * q[int(row[s.START])]
+            motion = exp_se3(xi)
+        poses.append(poses[int(row[s.PARENT])] @ motion)
+    return [poses[i] for i in path.targets]
+
+
+def _jacobian(graph: ExpressionGraph, pose: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """Convert variations of a target pose into a geometric Jacobian.
+
+    Args:
+        graph: Owner of the symbolic pose and configuration.
+        pose: Homogeneous transform from target to world.
+        q: Independent generalized coordinates in model order.
+
+    Returns:
+        A (6, nv) matrix mapping generalized velocities to world angular
+        velocity and target origin velocity, in rad/s and m/s respectively.
+    """
+    result = np.empty((6, len(q)), object)
+    for i, seed in enumerate(np.eye(len(q))):
+        variation = graph.jvp(q, pose, tangent=seed)
+        spin = variation[:3, :3] @ pose[:3, :3].T
+        result[:3, i] = spin[[2, 0, 1], [1, 2, 0]]
+        result[3:, i] = variation[:3, 3]
+    return result
+
+
+def _terms(
+    graph: ExpressionGraph,
+    plan: layout.Dynamics,
+    p: np.ndarray,
+    q: np.ndarray,
+    v: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Assemble symbolic inertia and force terms for one world.
+
+    Args:
+        graph: Graph receiving frame Jacobians and their directional derivatives.
+        plan: Joint, mass site and quadrature layout.
+        p: Packed physical parameters, starting with world gravity in m/s².
+        q: Generalized configuration at the evaluation point.
+        v: Generalized velocities in model order.
+
+    Returns:
+        Inertia matrix (nv, nv), then Coriolis, gravity and passive force
+        vectors (nv,). Subtract all three vectors from the applied force.
+    """
+    path = plan.path
+    nv = len(v)
+    mass = np.zeros((nv, nv), object)
+    coriolis = np.zeros(nv, object)
+    gravity = np.zeros(nv, object)
+    passive = plan.impedance[:, 1:] @ np.r_[q, v] - plan.impedance[:, 0]
+    for j, _, offset in plan.joints:
+        rest, k, d, armature = p[offset : offset + 4]
+        passive[j] += k * (q[j] - rest) + d * v[j]
+        mass[j, j] += armature
+    for node, pose, site in zip(
+        path.targets, _frames(path, p, q), plan.sites, strict=True
+    ):
+        shape, field, length, fraction, weight = site
+        field = int(field)
+        rotation = pose[:3, :3]
+        if shape == layout.BODY:
+            m = p[field]
+            tensor = p[field + 4 : field + 13].reshape(3, 3)
+            pose = pose.copy()
+            pose[:3, 3] += rotation @ p[field + 1 : field + 4]
+        else:
+            ds = p[int(length)] * weight
+            rho, young, nu, angle, h = p[field : field + 5]
+            w = h if shape == layout.CIRCLE else p[field + 5]
+            if shape == layout.RECTANGLE:
+                area = h * w
+                moment = area / 12
+                t = 0.5 * (h - positive(h - w))
+                perimeter = 2 * (h + w - 2 * t)
+                torsion = (
+                    4 * ((h - t) * (w - t)) ** 2 * t / perimeter + perimeter * t**3 / 3
+                )
+            else:
+                area = h * w * np.pi
+                moment = area / 4
+                torsion = area * h * h * w * w / (h * h + w * w)
+            iy, iz = moment * w * w, moment * h * h
+            m = area * rho * ds
+            c, b = cos(angle), sin(angle)
+            axes = np.array([[1.0, 0.0, 0.0], [0.0, c, -b], [0.0, b, c]], object)
+            tensor = (axes @ np.diag([iy + iz, iy, iz]) @ axes.T) * (rho * ds)
+            basis = _basis(path, path.steps[node], fraction)
+            strain = basis @ q
+            shear = young / (2 * (1 + nu))
+            angular = axes @ np.diag([shear * torsion, young * iy, young * iz]) @ axes.T
+            linear = np.diag([young, shear * 5 / 6, shear * 5 / 6]) * area
+            passive += basis.T @ np.r_[angular @ strain[:3], linear @ strain[3:]] * ds
+        jac = _jacobian(graph, pose, q)
+        bias = graph.jvp(q, jac, tangent=v) @ v
+        a, b = jac[:3], jac[3:]
+        omega = a @ v
+        world = rotation @ tensor @ rotation.T
+        mass += a.T @ world @ a + (b.T @ b) * m
+        gravity -= (b.T @ p[:3]) * m
+        coriolis += (
+            a.T @ (world @ bias[:3] + cross(omega, world @ omega))
+            + (b.T @ bias[3:]) * m
+        )
+    return mass, coriolis, gravity, passive
+
+
+def _solve(matrix: np.ndarray, rhs: np.ndarray) -> np.ndarray:
+    """Record elimination and back substitution on private copies.
+
+    Args:
+        matrix: Positive definite generalized inertia of shape (nv, nv).
+        rhs: Net generalized force of shape (nv,).
+
+    Returns:
+        Symbolic generalized accelerations in velocity order.
+    """
+    a, b = matrix.copy(), rhs.copy()
+    for i in range(len(b)):
+        for j in range(i + 1, len(b)):
+            ratio = a[j, i] / a[i, i]
+            b[j] -= ratio * b[i]
+            a[j, i + 1 :] -= a[i, i + 1 :] * ratio
+    for i in reversed(range(len(b))):
+        b[i] = (b[i] - a[i, i + 1 :] @ b[i + 1 :]) / a[i, i]
+    return b
+
+
+def _actuation(
+    graph: ExpressionGraph,
+    model: sm.Model,
+    params: dict[tuple, np.ndarray],
+    q: np.ndarray,
+    z: np.ndarray,
+    control: dict[tuple, np.ndarray] | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Project joint efforts and tendon tensions into generalized forces.
+
+    Args:
+        graph: Graph used to differentiate tendon shortening.
+        model: Mechanism defining actuator order and state slices.
+        params: Symbolic parameters keyed by model, entity and field.
+        q: Generalized configuration of the mechanism.
+        z: Continuous filter values in actuator state order.
+        control: Command expressions by actuator, or None for zero commands.
+
+    Returns:
+        Generalized force vector and continuous actuator rates per second.
+
+    Raises:
+        UnsupportedQueryError: If a drive specifies command or effort limits.
+    """
+    force = np.zeros(len(q), object)
+    rates = []
+    for drive in model.spec.actuators:
+        target = drive.transmission
+        u = control[model, drive, "u"][0] if control else 0.0
+        if drive.command_ranges or drive.effort_ranges:
+            raise UnsupportedQueryError(
+                "Warp products through bounded efforts are unavailable"
+            )
+        if isinstance(target, sm.Tendon):
+            u = positive(u)
+        if drive.command_filter:
+            old = z[model[drive].actuator_state.start]
+            rates.append((u - old) / params[model, drive, "time_constant"].item())
+            u = old
+        if isinstance(target, sm.JointEffort):
+            force[model[target.joint].layout.v.start] += (
+                u * params[model, drive, "gear"].item()
+            )
+        else:
+            coordinate = 0.0
+            for span in target.route.elements:
+                plan = span_layout(model, span)
+                length = params[model, plan.link, "length"].item()
+                ref = params[model, plan.link, "reference_strain"]
+                for node, basis in zip(plan.nodes, plan.basis, strict=True):
+                    weight, distance, y, z0, dy, dz, sign = node
+                    strain = ref + basis.T @ q[plan.q]
+                    slope = np.array([0.0, dy, dz], object)
+                    offset = np.array([0.0, y, z0], object) + slope * (
+                        distance * length
+                    )
+                    tangent = (strain[3:] + cross(strain[:3], offset)) * sign + slope
+                    coordinate -= length * weight * sqrt(tangent @ tangent)
+            for j, direction in enumerate(np.eye(len(q))):
+                force[j] += (
+                    positive(u) * graph.jvp(q, coordinate, tangent=direction).item()
+                )
+    return force, np.asarray(rates, object)
+
+
+def record(
+    graph: ExpressionGraph, binding: DifferentiableQuery, values: dict[str, Any]
+) -> Sequence[np.ndarray]:
+    """Construct a world-independent recording in input and result field order.
+
+    Args:
+        graph: Scalar operation interning table.
+        binding: Selected operation.
+        values: Symbolic operands and fixed frame selection.
+
+    Returns:
+        Symbolic arrays in the order used to flatten the primal result.
+
+    Raises:
+        UnsupportedQueryError: If frame coordinates vary across worlds or
+            an actuator has command or effort limits.
+    """
+    run = binding.runtime
+    model = run.models[0]
+    name = binding.name
+    state, params = values["state"], values["params"]
+    q, v, z, time = (
+        state[model, None, key] for key in ("q", "v", "actuator_state", "time")
+    )
+    kinematic = name in ("forward_kinematics", "jacobian")
+    plan = None if kinematic else layout.dynamics(model, run.num_worlds)
+    path = (
+        s.kinematics(model, run.num_worlds, values["target"])
+        if kinematic
+        else plan.path
+    )
+    if not np.all(path.coordinates == path.coordinates[:1]):
+        raise UnsupportedQueryError("Warp products require shared frame coordinates")
+    packed = np.concatenate([params[k].ravel() for k in path.fields])
+    if kinematic:
+        poses = _frames(path, packed, q)
+        return [
+            np.stack(
+                poses
+                if name == "forward_kinematics"
+                else [_jacobian(graph, p, q) for p in poses]
+            )
+        ]
+
+    def rhs(q: np.ndarray, v: np.ndarray, z: np.ndarray) -> tuple[np.ndarray, ...]:
+        """Build the requested mechanical outputs at a trial state.
+
+        Args:
+            q: Generalized configuration.
+            v: Generalized velocity.
+            z: Continuous actuator memory.
+
+        Returns:
+            Requested term arrays in query order or, for a coupled rate,
+            configuration rates, accelerations and actuator rates.
+        """
+        mass, c, g, p = _terms(graph, plan, packed, q, v)
+        if name == "dynamics_terms":
+            return mass, c, g, p
+        for key, term in zip(
+            ("inertia_matrix", "coriolis_force", "gravity_force", "passive_force"),
+            (mass, c, g, p),
+            strict=True,
+        ):
+            if name == key:
+                return (term,)
+        if name == "inverse_dynamics":
+            return (mass @ values["acceleration"] + c + g + p,)
+        force, zdot = _actuation(graph, model, params, q, z, values.get("control"))
+        external = values.get("external_force")
+        if external is not None:
+            force += external
+        a = _solve(mass, force - c - g - p)
+        return (a,) if name == "forward_dynamics" else (v, a, zdot)
+
+    if name != "step":
+        return rhs(q, v, z)
+    owner = binding.operation.__self__
+
+    def rates(current: tuple[np.ndarray, ...], index: int) -> tuple[np.ndarray, ...]:
+        """Build the coupled rates for one symbolic state.
+
+        Args:
+            current: Trial clock, configuration, velocity and actuator memory.
+            index: Rate slot, unused for symbolic storage.
+
+        Returns:
+            Configuration, velocity and actuator rates.
+        """
+        return rhs(*current[1:])
+
+    return owner.operator.propose(
+        (time, q, v, z),
+        owner.dt,
+        rates=rates,
+        updates=integration,
+        trial=lambda index: None,
+    )

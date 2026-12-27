@@ -68,3 +68,51 @@ For a method with its own numerical driver, implement
 `smx.IntegrationMethod.bind(runtime, *, dt)` and return an `smx.Integrator`
 with `step`, `rollout` and `resume`. Validate backend support during
 binding. Raise `smx.UnsupportedQueryError` for unavailable operations.
+
+## Differentiate a step
+
+The bound method supplies the same update sequence for the forward step and
+its derivatives. For example, a change in acceleration affects the current
+configuration update in semi-implicit Euler through the updated velocity.
+Select active inputs at binding. For a homogeneous runtime and a rod handle
+`link`, use the input density itself as a direction to measure the response
+to a fractional density change. Both backends accept the same code.
+
+```python
+density = model.parameters[link].density
+op = solver.query(
+    "step", derivative_mode="autodiff", modes=("jvp", "vjp"), wrt=(density,)
+)
+result, linear = op.linearize(params, state, control)
+with linear:
+    direction = params.tangent({density: params[link].density})
+    delta = linear.jvp(params=direction)
+    gradient = linear.vjp(result.tangent(v=result.v)).params[link].density
+```
+
+The reverse product differentiates half the summed squared velocity.
+A shared density has a single gradient row summed across worlds. Keep the
+inputs intact until the recording closes.
+
+Use `derivative_mode` on either `run.query(...)` or `solver.query(...)` to
+choose how the backend differentiates an operation. Use `modes=("jvp",)`
+or `modes=("vjp",)` to request only the products you need. Inspect the
+bound choices with `op.explain()`.
+
+| `derivative_mode` | JAX | Warp |
+|---|---|---|
+| `"mixed"` (default) | Combine JAX differentiation with the implicit solve rule. | Reuse the inertia factor for external force products alone. Otherwise replay the local derivative rules. |
+| `"analytic"` | Reject queries without full analytical coverage. | Support forward dynamics with only `external_force` active. Reject incomplete coverage. |
+| `"autodiff"` | Differentiate the underlying operations with JAX. | Use Warp Jets for JVPs and `wp.Tape` for VJPs on the scalar operations of the query. |
+
+The Warp solver reuses temporary arrays during a step. To preserve the
+inputs needed for reverse mode, the linearization saves each operation's
+operands independently before running the tape. Both directions then
+apply the chain rule in dependency order. Repeated products reuse the
+local derivatives until the linearization closes.
+
+Use a homogeneous batch for linearization. Warp storage grows with the
+number of worlds and recorded operations. Requesting both directions in
+`"autodiff"` mode retains two sets of local derivatives. Bounded efforts
+and frame coordinates that vary across worlds currently raise
+`UnsupportedQueryError` on the Warp expression path.

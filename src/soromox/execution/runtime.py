@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from . import backends, defaults
 from .arrays import Control, Parameters, State, import_tree
+from .derivatives import DifferentiableQuery
 from .integration import IntegrationMethod, Integrator
 from .integration.protocols import SolverT
 from .queries import ErrorPolicy, Query, UnsupportedQueryError
@@ -15,7 +16,7 @@ from .status import Status
 from .worlds import group_worlds
 
 if TYPE_CHECKING:
-    from ..model import Frame, Model
+    from ..model import Frame, Model, ParameterRef
     from .warp.mechanics.workspace import Workspace
 
 
@@ -75,17 +76,32 @@ class ModelRuntime:
         """
         return cls(models, backend=backend, device=device, dtype=dtype)
 
-    def query(self, name: str) -> Query:
+    def query(
+        self,
+        name: str,
+        *,
+        derivative_mode: str = "mixed",
+        modes: tuple[str, ...] = (),
+        wrt: tuple[str | ParameterRef, ...] = (),
+    ) -> Query | DifferentiableQuery:
         """Resolve all structural requirements before any numerical launch.
 
         Args:
-            name: Public query name.
+            name: Runtime operation name. Request "step" on a bound integrator.
+            derivative_mode: Use "mixed" to combine rules, "analytic" to require
+                analytical coverage or "autodiff" for automatic differentiation.
+            modes: Request "jvp", "vjp" or both. An empty tuple selects both
+                when another derivative option is set.
+            wrt: Operand names or single-entity parameter references. An empty
+                tuple selects every differentiable input supplied at evaluation.
 
         Returns:
-            A cached callable for this runtime.
+            The primal callable with default options. Requesting products, inputs
+            or a nondefault policy returns a differentiable query.
 
         Raises:
-            UnsupportedQueryError: If a model or option has no implementation.
+            ValueError: If the policy, product names or input selection are invalid.
+            UnsupportedQueryError: If the operation, layout or rules are unsupported.
         """
         if name == "step":
             raise UnsupportedQueryError(
@@ -104,6 +120,15 @@ class ModelRuntime:
                         f"{self.backend} {name}, model {model.spec.root.name}, worlds {world_ids}: {reason}"
                     )
             self._queries[name] = self._ops.resolve(self, name)
+        if modes or wrt or derivative_mode != "mixed":
+            return DifferentiableQuery(
+                self,
+                name,
+                self._queries[name],
+                derivative_mode,
+                tuple(modes or ("jvp", "vjp")),
+                tuple(wrt),
+            )
         return self._queries[name]
 
     def explain(self, name: str) -> dict:
