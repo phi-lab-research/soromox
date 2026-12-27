@@ -25,51 +25,55 @@ _LIMIT = wp.constant(int(StatusCode.NO_CONVERGENCE))
 
 @wp.func
 def _action(
-    path: Path, data: Dynamics, w: int, n: int, g: wp.vec3d, bias: bool
+    path: Path, data: Dynamics, world: int, num_dofs: int, gravity: wp.vec3d, bias: bool
 ) -> None:
     """Propagate accelerations outward and sum world origin wrenches inward.
 
     Args:
         path: World poses and relative motion columns.
         data: Site inertias and work vectors laid out as passive, armature, residual, direction, product.
-        w: Local world row.
-        n: Number of velocity coordinates.
-        g: Gravitational acceleration.
+        world: Local world row.
+        num_dofs: Number of velocity coordinates.
+        gravity: Gravitational acceleration.
         bias: Include velocity, gravity and constitutive compensation.
 
     Returns:
         None. Write the product into the final work vector.
     """
-    data.accelerations[w, 0] = Vec6d()
-    data.reactions[w, 0] = Vec6d()
-    for j in range(n):
-        value = data.terms[w, n + j] * data.terms[w, 3 * n + j]
+    data.accelerations[world, 0] = Vec6d()
+    data.reactions[world, 0] = Vec6d()
+    for j in range(num_dofs):
+        value = data.terms[world, num_dofs + j] * data.terms[world, 3 * num_dofs + j]
         if bias:
-            value += data.terms[w, j]
-        data.terms[w, 4 * n + j] = value
+            value += data.terms[world, j]
+        data.terms[world, 4 * num_dofs + j] = value
     count = path.steps.shape[0]
     for node in range(1, count):
         start, stop = active_columns(path, node)
         parent = int(path.steps[node, s.PARENT])
-        acc = data.accelerations[w, parent]
+        acc = data.accelerations[world, parent]
         for j in range(start, stop):
-            acc += path.columns[w, node, j - start] * data.terms[w, 3 * n + j]
-        data.accelerations[w, node] = acc
-        data.reactions[w, node] = Vec6d()
+            acc += (
+                path.columns[world, node, j - start]
+                * data.terms[world, 3 * num_dofs + j]
+            )
+        data.accelerations[world, node] = acc
+        data.reactions[world, node] = Vec6d()
     for i in range(data.sites.shape[0]):
         node = path.targets[i]
-        motion = path.poses[w, node]
-        body = data.masses[w, i]
+        motion = path.poses[world, node]
+        body = data.masses[world, i]
         position = motion.position + motion.rotation * body.com
         tensor = motion.rotation * body.inertia_com * wp.transpose(motion.rotation)
-        acc = data.accelerations[w, node]
+        acc = data.accelerations[world, node]
         spin = wp.vec3d()
         convective = wp.vec3d()
         if bias:
             acc += motion.bias
             spin = angular_part(motion.velocity)
             convective = (
-                wp.cross(spin, linear_part(point_column(motion.velocity, position))) - g
+                wp.cross(spin, linear_part(point_column(motion.velocity, position)))
+                - gravity
             )
         f = (linear_part(point_column(acc, position)) + convective) * body.mass
         moment = (
@@ -77,25 +81,27 @@ def _action(
             + wp.cross(spin, tensor * spin)
             + wp.cross(position, f)
         )
-        data.reactions[w, node] += spatial_vector(moment, f)
+        data.reactions[world, node] += spatial_vector(moment, f)
     for k in range(1, count):
         node = count - k
         start, stop = active_columns(path, node)
-        wrench = data.reactions[w, node]
+        wrench = data.reactions[world, node]
         for j in range(start, stop):
-            data.terms[w, 4 * n + j] += wp.dot(path.columns[w, node, j - start], wrench)
+            data.terms[world, 4 * num_dofs + j] += wp.dot(
+                path.columns[world, node, j - start], wrench
+            )
         parent = int(path.steps[node, s.PARENT])
-        data.reactions[w, parent] += wrench
+        data.reactions[world, parent] += wrench
 
 
 @wp.kernel
 def evaluate_recursive_kernel(
     params: wp.array2d[wp.float64],
     offset: int,
-    n: int,
+    num_dofs: int,
     path: Path,
     data: Dynamics,
-    operation: int,
+    operation_id: int,
     result: wp.array2d[wp.float64],
     codes: wp.array[int],
 ) -> None:
@@ -107,76 +113,88 @@ def evaluate_recursive_kernel(
     Args:
         params: Packed physical fields, state and forcing.
         offset: Start of the velocity aligned configuration slice.
-        n: Velocity width.
+        num_dofs: Velocity width.
         path: Kinematic traversal and relative column storage.
         data: Mass descriptors and reusable scratch.
-        operation: Requested product, inverse or forward solve.
+        operation_id: Requested product, inverse or forward solve.
         result: Output rows.
         codes: Per world failure codes.
 
     Returns:
         None. Record the effort or acceleration and convergence status.
     """
-    w = wp.tid()
+    world = wp.tid()
     code = int(0)
     zero = wp.float64(0.0)
-    valid = eval_frame_motion(path, params, w, offset, n, True, operation != _PRODUCT)
-    if not joint_terms(data, params, w, offset, n) or not valid:
+    valid = eval_frame_motion(
+        path, params, world, offset, num_dofs, True, operation_id != _PRODUCT
+    )
+    if not joint_terms(data, params, world, offset, num_dofs) or not valid:
         code = _INVALID
     for i in range(params.shape[1]):
-        if not wp.isfinite(params[w, i]):
+        if not wp.isfinite(params[world, i]):
             code = _INVALID
     for i in range(data.sites.shape[0]):
-        body = section_terms(data, path, params, w, offset, n, i)
+        body = section_terms(data, path, params, world, offset, num_dofs, i)
         if body.mass < zero:
             code = _INVALID
-        data.masses[w, i] = body
-    g = wp.vec3d(params[w, 0], params[w, 1], params[w, 2])
-    for j in range(n):
-        data.terms[w, 3 * n + j] = wp.where(
-            operation == _FORWARD, zero, params[w, offset + 2 * n + j]
+        data.masses[world, i] = body
+    gravity = wp.vec3d(params[world, 0], params[world, 1], params[world, 2])
+    for j in range(num_dofs):
+        data.terms[world, 3 * num_dofs + j] = wp.where(
+            operation_id == _FORWARD, zero, params[world, offset + 2 * num_dofs + j]
         )
-    _action(path, data, w, n, g, operation != _PRODUCT)
-    if operation != _FORWARD:
-        for j in range(n):
-            result[w, j] = data.terms[w, 4 * n + j]
+    _action(path, data, world, num_dofs, gravity, operation_id != _PRODUCT)
+    if operation_id != _FORWARD:
+        for j in range(num_dofs):
+            result[world, j] = data.terms[world, 4 * num_dofs + j]
     else:
         rr = wp.float64(0.0)
-        for j in range(n):
-            r = params[w, offset + 2 * n + j] - data.terms[w, 4 * n + j]
-            result[w, j] = zero
-            data.terms[w, 2 * n + j] = r
-            data.terms[w, 3 * n + j] = r
+        for j in range(num_dofs):
+            r = (
+                params[world, offset + 2 * num_dofs + j]
+                - data.terms[world, 4 * num_dofs + j]
+            )
+            result[world, j] = zero
+            data.terms[world, 2 * num_dofs + j] = r
+            data.terms[world, 3 * num_dofs + j] = r
             rr += r * r
         tolerance = rr * wp.float64(1.0e-20)
-        for _iteration in range(4 * n + 8):
+        for _iteration in range(4 * num_dofs + 8):
             if rr <= tolerance or code != 0:
                 break
-            _action(path, data, w, n, g, False)
+            _action(path, data, world, num_dofs, gravity, False)
             curvature = wp.float64(0.0)
-            for j in range(n):
-                curvature += data.terms[w, 3 * n + j] * data.terms[w, 4 * n + j]
+            for j in range(num_dofs):
+                curvature += (
+                    data.terms[world, 3 * num_dofs + j]
+                    * data.terms[world, 4 * num_dofs + j]
+                )
             if not (curvature > zero):
                 code = _SINGULAR
                 break
             alpha = rr / curvature
             next_rr = wp.float64(0.0)
-            for j in range(n):
-                result[w, j] += alpha * data.terms[w, 3 * n + j]
-                residual = data.terms[w, 2 * n + j] - alpha * data.terms[w, 4 * n + j]
-                data.terms[w, 2 * n + j] = residual
+            for j in range(num_dofs):
+                result[world, j] += alpha * data.terms[world, 3 * num_dofs + j]
+                residual = (
+                    data.terms[world, 2 * num_dofs + j]
+                    - alpha * data.terms[world, 4 * num_dofs + j]
+                )
+                data.terms[world, 2 * num_dofs + j] = residual
                 next_rr += residual * residual
-            for j in range(n):
-                data.terms[w, 3 * n + j] = (
-                    data.terms[w, 2 * n + j] + next_rr / rr * data.terms[w, 3 * n + j]
+            for j in range(num_dofs):
+                data.terms[world, 3 * num_dofs + j] = (
+                    data.terms[world, 2 * num_dofs + j]
+                    + next_rr / rr * data.terms[world, 3 * num_dofs + j]
                 )
             rr = next_rr
         if code == 0 and rr > tolerance:
             code = _LIMIT
-    for j in range(n):
-        if code == 0 and not wp.isfinite(result[w, j]):
+    for j in range(num_dofs):
+        if code == 0 and not wp.isfinite(result[world, j]):
             code = _INVALID
-    codes[w] = code
+    codes[world] = code
     if code != 0:
-        for j in range(n):
-            result[w, j] = wp.float64(wp.nan)
+        for j in range(num_dofs):
+            result[world, j] = wp.float64(wp.nan)
