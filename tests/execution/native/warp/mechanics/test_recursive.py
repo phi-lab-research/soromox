@@ -11,10 +11,10 @@ from soromox.execution.warp.math.expressions import linear_algebra
 from soromox.execution.warp.mechanics.expressions import assembly
 from tests.cases.mechanisms import (
     filtered_flexor,
-    floating_rod_with_payload,
     serial_model,
 )
 from tests.execution.derivative_cases import check_forward_dynamics_derivatives
+from tests.execution.mechanical_cases import ROD_DYNAMICS_CASES
 
 
 def test_saved_rod_factors(device: str) -> None:
@@ -52,13 +52,13 @@ def test_saved_rod_factors(device: str) -> None:
             )
 
 
-@pytest.mark.parametrize("case", [serial_model, floating_rod_with_payload])
+@pytest.mark.parametrize("case", ROD_DYNAMICS_CASES)
 def test_implicit(device: str, case: Callable) -> None:
     """Validate derivatives of the recursive solution without dense recording.
 
     Args:
         device: Warp execution device.
-        case: Serial or floating rod factory.
+        case: Serial rod model factory.
     """
     with (
         patch.object(assembly, "assemble", side_effect=AssertionError),

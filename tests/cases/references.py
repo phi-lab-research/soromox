@@ -70,3 +70,15 @@ def planar_tip(rod: MixedRod, q):
     theta = heading + rod.distal_length * (mean * u + slope * (u**2 - u))
     tip += rod.distal_length * (weights @ np.exp(1j * theta)) / 2
     return np.array([tip.real, tip.imag, heading + rod.distal_length * mean])
+
+
+def pinned_rod_inertia(length: float | np.ndarray) -> float | np.ndarray:
+    """Compute the transverse inertia of the uniform cylinder about its end.
+
+    Args:
+        length: Cylinder lengths in meters, with radius 0.01 m and density 1000 kg/m³.
+
+    Returns:
+        Inertia about the pin in kg m².
+    """
+    return 1000 * np.pi * 0.01**2 * length * (length**2 / 3 + 0.01**2 / 4)

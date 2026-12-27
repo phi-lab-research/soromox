@@ -224,3 +224,38 @@ def floating_rod_with_payload() -> smx.Model:
             order=2, cells=2, strain_components=("kappa_y", "kappa_z")
         )
     )
+
+
+def uniform_rod(name: str, length: float) -> smx.LinkSpec:
+    """Describe a uniform rod.
+
+    Args:
+        name: Unique link identifier.
+        length: Reference length in meters.
+
+    Returns:
+        Physical link.
+    """
+    return smx.LinkSpec(
+        name,
+        length=length,
+        density=1000.0,
+        cross_section=smx.CrossSection.circular(radius=0.01),
+        material=smx.IsotropicMaterial(1.0e6, 0.3),
+    )
+
+
+def rod_with_rigid_spacer() -> smx.Model:
+    """Build two deformable links separated by a rigid cylinder.
+
+    Returns:
+        Serial model with two active bending coordinates.
+    """
+    a, b, c = (
+        uniform_rod("base", 0.2),
+        uniform_rod("spacer", 0.1),
+        uniform_rod("tip", 0.1),
+    )
+    spec = smx.ModelSpec(a).attach(b, parent=a.tip).attach(c, parent=b.tip)
+    bend = smx.GVS.legendre(order=0, strain_components=("kappa_y",))
+    return spec.build(spatial_discretization={a: bend, b: smx.GVS.rigid(), c: bend})

@@ -13,7 +13,8 @@ from soromox.execution.warp import api
 from soromox.execution.warp.actuation import queries as actuation
 from soromox.execution.warp.mechanics import kernels, recursive
 from soromox.execution.warp.status import _record_kernel
-from tests.cases.mechanisms import compliant_arm, filtered_flexor
+from tests.cases.mechanisms import compliant_arm, filtered_flexor, uniform_rod
+from tests.cases.references import pinned_rod_inertia
 
 
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
@@ -215,3 +216,63 @@ def test_bound_workspace_reuse(device: str) -> None:
     np.testing.assert_array_equal(original.numpy(), saved)
     np.testing.assert_allclose(changed.numpy()[0], saved[0])
     assert changed.numpy()[1, 1] > saved[1, 1]
+
+
+def test_cache_refresh(device: str) -> None:
+    """Reuse the composite inertia until a physical field changes.
+
+    Args:
+        device: Target device.
+    """
+    link = uniform_rod("beam", 0.2)
+    model = sm.ModelSpec(
+        link, root_joint=sm.JointSpec.revolute("roll", axis=(0, 0, 1))
+    ).build(spatial_discretization=sm.GVS.rigid())
+    run = model.prepare(backend="warp", device=device, dtype="float64")
+    params = run.parameters()
+    state = run.state(params)
+    work = api.allocate_workspace(run, "inertia_matrix")
+    for length in (0.2, 0.2, 0.4, 0.2):
+        params[link].length.fill_(length)
+        value = run.inertia_matrix(params, state, workspace=work)
+        np.testing.assert_allclose(
+            value.numpy(),
+            pinned_rod_inertia(length),
+            rtol=1.0e-10,
+        )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_mixed_rigid_cache(device: str, solver: str) -> None:
+    """Refresh a rigid rod attached to a variable strain link on repeated solves.
+
+    Args:
+        device: Warp device alias.
+        solver: Forward method using the updated aggregate.
+    """
+    beam, tool = uniform_rod("beam", 0.2), uniform_rod("tool", 0.1)
+    model = (
+        sm.ModelSpec(beam)
+        .attach(tool, parent=beam.tip)
+        .build(
+            spatial_discretization={
+                beam: sm.GVS.legendre(order=1, strain_components=("kappa_y",)),
+                tool: sm.GVS.rigid(),
+            }
+        )
+    )
+    run = model.prepare(
+        backend="warp", device=device, dtype="float64", forward_dynamics_solver=solver
+    )
+    params = run.parameters()
+    state = run.state(params)
+    work = api.allocate_workspace(run, "forward_dynamics")
+    assert work.groups[model].stages is None
+    for length in (0.1, 0.25, 0.1):
+        params[tool].length.fill_(length)
+        terms = run.dynamics_terms(params, state)
+        expected = np.linalg.solve(
+            terms.inertia_matrix.numpy()[0], -terms.gravity_force.numpy()[0]
+        )
+        actual = run.forward_dynamics(params, state, workspace=work)
+        np.testing.assert_allclose(actual.numpy()[0], expected, rtol=1e-10)

@@ -9,33 +9,10 @@ import pytest
 
 from soromox import model as sm
 from tests.cases.mechanisms import filtered_flexor
-from tests.execution.mechanical_cases import (
-    check_arm,
-    check_axial_modes,
-    check_rigid_backbone,
-    check_rod,
-    check_rotary_stage,
-    check_serial_frames,
-    check_singular,
-    check_spatial_refinement,
-    check_variable_strain,
-)
+from tests.execution.mechanical_cases import MECHANICAL_CASES
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        check_arm,
-        check_axial_modes,
-        check_rod,
-        check_rotary_stage,
-        check_singular,
-        check_serial_frames,
-        check_variable_strain,
-        check_rigid_backbone,
-        check_spatial_refinement,
-    ],
-)
+@pytest.mark.parametrize("case", MECHANICAL_CASES)
 def test_mechanical_reference(case: Callable) -> None:
     """Compare with independent physical calculations in double precision.
 
