@@ -53,9 +53,14 @@ def test_shared_motion() -> None:
                 "sij,sj->si", delta[path.targets, :3, :3], com
             )
 
-        centers, columns, omega, alpha, bias, valid = eval_motion(
-            path, fields, q, v, grid, seeds, com
-        )
+        (
+            centers,
+            columns,
+            omega,
+            angular_bias_acceleration,
+            linear_bias_acceleration,
+            valid,
+        ) = eval_motion(path, fields, q, v, grid, seeds, com)
         assert valid
         pose = poses(q)
         expected = point_jacobians(pose, jax.jacfwd(poses)(q)) @ seeds
@@ -68,5 +73,5 @@ def test_shared_motion() -> None:
         np.testing.assert_allclose(columns[:, :3], expected[:, :3], atol=1e-11)
         np.testing.assert_allclose(linear, expected[:, 3:], atol=1e-11)
         np.testing.assert_allclose(omega, spin, atol=1e-11)
-        np.testing.assert_allclose(alpha, angular, atol=1e-11)
-        np.testing.assert_allclose(bias, acceleration, atol=1e-11)
+        np.testing.assert_allclose(angular_bias_acceleration, angular, atol=1e-11)
+        np.testing.assert_allclose(linear_bias_acceleration, acceleration, atol=1e-11)

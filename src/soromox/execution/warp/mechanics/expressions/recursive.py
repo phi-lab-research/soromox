@@ -2,8 +2,7 @@
 
 import numpy as np
 
-from ....mechanics import layout
-from ....mechanics import serial as s
+from ....mechanics import layout, traversal
 from ....mechanics.blocks import elimination_schedule
 from ...math.expressions import ExpressionGraph, cross, linear_algebra
 from ...math.expressions.graph import Scalar
@@ -36,7 +35,7 @@ def _spatial_inertia(
 
 
 def record_block_elimination(
-    path: s.Traversal,
+    path: traversal.Traversal,
     columns: dict[int, np.ndarray],
     sites: list[tuple[np.ndarray, Scalar, np.ndarray]],
     armature: np.ndarray,
@@ -49,7 +48,7 @@ def record_block_elimination(
         columns: World motion columns of each local increment.
         sites: Mass centers, masses and tensors in world axes.
         armature: Diagonal joint inertia.
-        rhs: Applied effort less bias and passive loads.
+        rhs: Applied effort less Coriolis, gravity and passive loads.
 
     Returns:
         Acceleration reconstructed from each local solve.
@@ -167,19 +166,19 @@ def record_recursive_dynamics(
     columns = {}
     ranges = {}
     for i, row in enumerate(path.steps[1:], 1):
-        parent = int(row[s.PARENT])
+        parent = int(row[traversal.PARENT])
         motion = poses[i]
         base = poses[parent]
         poses[i] = base @ motion
         velocity[i] = velocity[parent]
         acceleration[i] = acceleration[parent]
-        first, stop = int(row[s.START]), int(row[s.STOP])
-        if row[s.KIND] in (s.FREE, s.PLANAR):
+        first, stop = int(row[traversal.START]), int(row[traversal.STOP])
+        if row[traversal.KIND] in (traversal.FREE, traversal.PLANAR):
             # Uniform gravity and internal loads are invariant to translation
             # and constant linear velocity. Choose an inertial frame coincident
             # with the root and matching its instantaneous translation rate.
             # Keep all acceleration columns, including linear acceleration.
-            free = row[s.KIND] == s.FREE
+            free = row[traversal.KIND] == traversal.FREE
             stop = 6 if free else 3
             poses[i][:3, 3] = base[:3, 3]
             local = np.eye(6, dtype=object) if free else np.eye(6, dtype=object)[:, 2:5]
@@ -195,9 +194,9 @@ def record_recursive_dynamics(
             continue
         sl = slice(first, stop)
         x = reduced[sl]
-        if row[s.KIND] == s.BACKBONE:
+        if row[traversal.KIND] == traversal.BACKBONE:
             # Differentiate the six Magnus coordinates, then reuse the
-            # same tangent weights across all columns of this increment.
+            # same left Jacobian weights across all columns of this increment.
             xi = increments[i]
             directions = np.column_stack(
                 [graph.jvp(x, xi, tangent=seed) for seed in np.eye(stop - first)]
@@ -206,8 +205,8 @@ def record_recursive_dynamics(
         else:
             # A revolute or prismatic increment has a constant screw in
             # its parent frame. Keep the axis symbolic for parameter edits.
-            offset = int(row[s.FIELD])
-            start = 3 if row[s.KIND] == s.PRISMATIC else 0
+            offset = int(row[traversal.FIELD])
+            start = 3 if row[traversal.KIND] == traversal.PRISMATIC else 0
             local = np.zeros((6, 1), object)
             local[start : start + 3, 0] = packed_params[offset : offset + 3]
         basis = _world_motion(base, local)
@@ -218,7 +217,7 @@ def record_recursive_dynamics(
             delta = basis @ v[sl]
             velocity[i] += delta
             u = velocity[parent]
-            if row[s.KIND] == s.BACKBONE:
+            if row[traversal.KIND] == traversal.BACKBONE:
                 derivative = graph.jvp(x, local, tangent=v[sl])
                 acceleration[i] += _world_motion(base, derivative @ v[sl])
             acceleration[i, :3] += cross(u[:3], delta[:3])
@@ -250,7 +249,7 @@ def record_recursive_dynamics(
     for i in reversed(range(1, len(poses))):
         if i in columns:
             loads[ranges[i]] += columns[i].T @ wrench[i]
-        wrench[int(path.steps[i, s.PARENT])] += wrench[i]
+        wrench[int(path.steps[i, traversal.PARENT])] += wrench[i]
     if effort is None:
         return loads
     return record_block_elimination(path, columns, sites, armature, effort - loads)

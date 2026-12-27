@@ -168,7 +168,7 @@ def planar_left_jacobian_second_derivatives(
 
 @wp.func
 def spatial_left_jacobian_coefficients(angle_sq: wp.float64) -> wp.vec4d:
-    """Evaluate stable coefficients for the SE(3) left tangent polynomial.
+    """Evaluate stable coefficients for the SE(3) left Jacobian polynomial.
 
     Args:
         angle_sq: Squared norm of the rotational exponential coordinate.
@@ -210,13 +210,13 @@ def spatial_left_jacobian_coefficients(angle_sq: wp.float64) -> wp.vec4d:
 
 @wp.func
 def spatial_left_jacobian_derivatives(angle_sq: wp.float64) -> wp.vec4d:
-    """Differentiate left-tangent coefficients with respect to angle squared.
+    """Differentiate left Jacobian coefficients with respect to angle squared.
 
     Args:
         angle_sq: Squared norm of the rotational exponential coordinate.
 
     Returns:
-        Derivatives of the four left-tangent coefficients.
+        Derivatives of the four left Jacobian coefficients.
     """
     d3 = wp.float64(0.0)
     d4 = wp.float64(0.0)

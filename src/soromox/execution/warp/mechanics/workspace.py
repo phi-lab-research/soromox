@@ -18,7 +18,7 @@ import warp as wp
 
 from .... import model as sm
 from ... import mechanics as mech
-from ...mechanics import DynamicsTerms, serial
+from ...mechanics import DynamicsTerms, traversal
 from ...mechanics import layout as offsets
 from ...mechanics.blocks import elimination_schedule
 from ...mechanics.queries import (
@@ -85,7 +85,7 @@ class _Stages:
     """Per-site scratch shared by projection, assembly and solve."""
 
 
-def _use_stages(num_dofs: int, plan: serial.Traversal) -> bool:
+def _use_stages(num_dofs: int, plan: traversal.Traversal) -> bool:
     """Identify a rod with active deformation and mass sites.
 
     Args:
@@ -100,14 +100,14 @@ def _use_stages(num_dofs: int, plan: serial.Traversal) -> bool:
         num_dofs
         and len(plan.targets)
         and np.any(
-            (plan.steps[:, serial.KIND] == serial.BACKBONE)
-            & (plan.steps[:, serial.START] < plan.steps[:, serial.STOP])
+            (plan.steps[:, traversal.KIND] == traversal.BACKBONE)
+            & (plan.steps[:, traversal.START] < plan.steps[:, traversal.STOP])
         )
     )
 
 
 def _allocate_stages(
-    num_worlds: int, num_dofs: int, plan: serial.Traversal, device: Any
+    num_worlds: int, num_dofs: int, plan: traversal.Traversal, device: Any
 ) -> _Stages:
     """Allocate all five passes' scratch once for a model group.
 
@@ -198,7 +198,7 @@ class Workspace:
 
 def _describe(
     model: sm.Model, world_ids: tuple[int, ...], name: str, target: sm.Frame | None
-) -> tuple[Layout, offsets.Dynamics | serial.Traversal | StrainMap]:
+) -> tuple[Layout, offsets.Dynamics | traversal.Traversal | StrainMap]:
     """Encode frames, resolved quadrature and body offsets once per binding.
 
     Args:
@@ -224,8 +224,8 @@ def _describe(
             )
             fields = ((model, samples.link.spec, "reference_strain"),)
             return Layout(model, world_ids, shape, fields), samples
-        path = serial.kinematics(model, num_worlds, target)
-        description: serial.Traversal | offsets.Dynamics = path
+        path = traversal.kinematics(model, num_worlds, target)
+        description: traversal.Traversal | offsets.Dynamics = path
     else:
         if target is not None:
             raise TypeError("Unexpected frame for a dynamics query")
@@ -239,7 +239,7 @@ def _describe(
 
 def _descriptions(
     runtime: ModelRuntime, name: str, target: Any
-) -> list[tuple[Layout, offsets.Dynamics | serial.Traversal | StrainMap]]:
+) -> list[tuple[Layout, offsets.Dynamics | traversal.Traversal | StrainMap]]:
     """Resolve the device contract for all groups before launching.
 
     Args:
@@ -386,6 +386,12 @@ def allocate_workspace(
                 sites.impedance, dtype=wp.float64, device=device
             )
             dynamics.recursive = recursive
+            dynamics.supports_planar_inertia = sites.supports_planar_inertia
+            dynamics.planar_link_offsets = wp.array(
+                np.asarray(sites.planar_link_offsets, np.int32),
+                dtype=int,
+                device=device,
+            )
             rigid_group_sizes = np.zeros(len(plan.targets), dtype=np.int32)
             for first, stop in sites.rigid_groups:
                 rigid_group_sizes[first] = stop - first
@@ -416,7 +422,12 @@ def allocate_workspace(
                 terms_width = 4 * num_dofs
                 width = max(
                     model.joint_layouts[0].v.stop,
-                    int(max(plan.steps[:, serial.STOP] - plan.steps[:, serial.START])),
+                    int(
+                        max(
+                            plan.steps[:, traversal.STOP]
+                            - plan.steps[:, traversal.START]
+                        )
+                    ),
                 )
                 dynamics.accelerations = wp.empty(
                     (num_worlds, len(plan.steps)), dtype=Vec6d, device=device
@@ -482,7 +493,7 @@ def allocate_workspace(
 
 
 def allocate_path(
-    plan: serial.Traversal,
+    plan: traversal.Traversal,
     num_worlds: int,
     num_dofs: int,
     device: Any,

@@ -9,7 +9,7 @@ import pytest
 import soromox as smx
 from soromox import model as sm
 from soromox.execution.runtime import ModelRuntime
-from tests.cases.mechanisms import compliant_arm, filtered_flexor
+from tests.cases.mechanisms import bending_rod, compliant_arm, filtered_flexor
 from tests.execution.integration_cases import midpoint, rotor
 
 
@@ -229,4 +229,29 @@ def check_forward_dynamics_derivatives(
     action = host(run.inertia_matrix(p, x)) @ da[..., None]
     np.testing.assert_allclose(
         action[..., 0], df - (loads[0] - loads[1]) / (2 * h), rtol=3e-5, atol=2e-7
+    )
+
+
+def check_straight_rod_jacobian(
+    prepare: Callable[[sm.Model], ModelRuntime], host: Callable[[Any], np.ndarray]
+) -> None:
+    """Check the zero curvature tip Jacobian and the corresponding pose variation.
+
+    Args:
+        prepare: Bind a single double precision world.
+        host: Read results on the host.
+    """
+    model = bending_rod(rolling=False)
+    link = model.spec.root
+    run = prepare(model)
+    params = run.parameters()
+    v = run.import_arrays(np.ones((1, 1)))
+    state = run.state(params, v=v)
+    jac = host(run.jacobian(params, state, link.tip))
+    _, variation = run.query("forward_kinematics", wrt=("state",), modes=("jvp",)).jvp(
+        params, state, link.tip, tangents={"state": state.tangent(q=v)}
+    )
+    np.testing.assert_allclose(host(variation)[0, :3, 3], jac[0, 3:, 0], atol=1.0e-12)
+    np.testing.assert_allclose(
+        jac[0, :, 0], [0, 0, 0.15, 0, 0.15**2 / 2, 0], atol=1.0e-12
     )

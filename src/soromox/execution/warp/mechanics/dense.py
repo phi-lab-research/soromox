@@ -54,12 +54,12 @@ def eval_forward_dynamics(
         Whether the Cholesky factorization succeeded.
     """
     for i in range(num_dofs):
-        bias = num_dofs * num_dofs + i
+        coriolis_index = num_dofs * num_dofs + i
         rhs = (
             packed_params[world, offset + i]
-            - terms[world, bias]
-            - terms[world, bias + num_dofs]
-            - terms[world, bias + 2 * num_dofs]
+            - terms[world, coriolis_index]
+            - terms[world, coriolis_index + num_dofs]
+            - terms[world, coriolis_index + 2 * num_dofs]
         )
         for j in range(i + 1):
             entry = terms[world, i * num_dofs + j]

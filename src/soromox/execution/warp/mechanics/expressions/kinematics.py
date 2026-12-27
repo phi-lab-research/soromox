@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ....mechanics import serial as s
+from ....mechanics import traversal
 from ...math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin
 from ...math.expressions.graph import Scalar
 from ...math.expressions.spatial import (
@@ -12,7 +12,9 @@ from ...math.expressions.spatial import (
 )
 
 
-def eval_strain_basis(path: s.Traversal, row: np.ndarray, f: Scalar) -> np.ndarray:
+def eval_strain_basis(
+    path: traversal.Traversal, row: np.ndarray, f: Scalar
+) -> np.ndarray:
     """Evaluate the strain basis within one backbone cell.
 
     Args:
@@ -23,20 +25,20 @@ def eval_strain_basis(path: s.Traversal, row: np.ndarray, f: Scalar) -> np.ndarr
     Returns:
         A six-row map from the local cell coordinates to strain increments, angular first.
     """
-    n = int(row[s.DEGREE])
-    start = int(row[s.START])
-    x = 2 * (f * row[s.CELLS] - row[s.CELL]) - 1
+    n = int(row[traversal.DEGREE])
+    start = int(row[traversal.START])
+    x = 2 * (f * row[traversal.CELLS] - row[traversal.CELL]) - 1
     values = [1.0, x]
     for k in range(1, n):
         values.append(((2 * k + 1) * x * values[-1] - k * values[-2]) / (k + 1))
-    basis = np.zeros((6, int(row[s.STOP]) - start), object)
-    for j in range(start, int(row[s.STOP])):
+    basis = np.zeros((6, int(row[traversal.STOP]) - start), object)
+    for j in range(start, int(row[traversal.STOP])):
         basis[path.components[j], j - start] = values[(j - start) % (n + 1)]
     return basis
 
 
 def eval_relative_motion(
-    path: s.Traversal, packed: np.ndarray, q: np.ndarray
+    path: traversal.Traversal, packed: np.ndarray, q: np.ndarray
 ) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
     """Compose mounts, joint motions and fourth order Magnus increments.
 
@@ -52,31 +54,31 @@ def eval_relative_motion(
     poses = [np.eye(4, dtype=object)]
     increments = {}
     for i, row in enumerate(path.steps[1:], 1):
-        field = int(row[s.FIELD])
-        kind = row[s.KIND]
-        if kind == s.FIXED:
-            motion = row[s.POSE :].reshape(4, 4)
-        elif kind == s.FREE:
+        field = int(row[traversal.FIELD])
+        kind = row[traversal.KIND]
+        if kind == traversal.FIXED:
+            motion = row[traversal.POSE :].reshape(4, 4)
+        elif kind == traversal.FREE:
             rotation = normalize_configuration(q)[:4]
             skew = skew_matrix(rotation[:3])
             motion = np.eye(4, dtype=object)
             motion[:3, :3] += 2 * (skew * rotation[3] + skew @ skew)
             motion[:3, 3] = q[4:7]
-        elif kind == s.PLANAR:
+        elif kind == traversal.PLANAR:
             c, b = cos(q[0]), sin(q[0])
             motion = np.eye(4, dtype=object)
             motion[:2, :2] = [[c, -b], [b, c]]
             motion[:2, 3] = q[1:3]
-        elif kind == s.BACKBONE:
+        elif kind == traversal.BACKBONE:
             length = packed[field]
             end = path.coordinates[0, i]
-            if row[s.METRIC]:
+            if row[traversal.METRIC]:
                 end = end / length
-            lo, hi = row[s.LOWER], row[s.UPPER]
+            lo, hi = row[traversal.LOWER], row[traversal.UPPER]
             span = positive(end - lo) - positive(end - hi)
             h = length * span
-            cell = reduced[int(row[s.START]) : int(row[s.STOP])]
-            if row[s.DEGREE] == 0:
+            cell = reduced[int(row[traversal.START]) : int(row[traversal.STOP])]
+            if row[traversal.DEGREE] == 0:
                 increments[i] = (
                     packed[field + 1 : field + 7]
                     + eval_strain_basis(path, row, lo) @ cell
@@ -94,9 +96,9 @@ def eval_relative_motion(
             motion = exp_se3(increments[i])
         else:
             xi = np.zeros(6, object)
-            start = 3 if kind == s.PRISMATIC else 0
+            start = 3 if kind == traversal.PRISMATIC else 0
             xi[start : start + 3] = (
-                packed[field : field + 3] * reduced[int(row[s.START])]
+                packed[field : field + 3] * reduced[int(row[traversal.START])]
             )
             motion = exp_se3(xi)
         poses.append(motion)
@@ -128,7 +130,7 @@ def eval_frame_jacobian(
 
 
 def eval_frame_poses(
-    path: s.Traversal, packed: np.ndarray, q: np.ndarray
+    path: traversal.Traversal, packed: np.ndarray, q: np.ndarray
 ) -> list[np.ndarray]:
     """Compose the local motions in parent order.
 
@@ -142,5 +144,5 @@ def eval_frame_poses(
     """
     poses, _ = eval_relative_motion(path, packed, q)
     for i, row in enumerate(path.steps[1:], 1):
-        poses[i] = poses[int(row[s.PARENT])] @ poses[i]
+        poses[i] = poses[int(row[traversal.PARENT])] @ poses[i]
     return [poses[i] for i in path.targets]

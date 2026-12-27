@@ -15,7 +15,11 @@ from tests.cases.mechanisms import (
     rotary_stage,
     serial_model,
 )
-from tests.execution.mechanical_cases import ROD_DYNAMICS_CASES, check_rod_dynamics
+from tests.execution.mechanical_cases import (
+    ROD_DYNAMICS_CASES,
+    check_planar_dynamics,
+    check_rod_dynamics,
+)
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
@@ -120,3 +124,25 @@ def test_rod(device: str, case: Callable, solver: str) -> None:
         forward_dynamics_solver=solver,
     )
     check_rod_dynamics(run, lambda x: x.numpy())
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+@pytest.mark.parametrize("rolling", [False, True])
+def test_planar_dynamics(device: str, solver: str, rolling: bool) -> None:
+    """Compare planar and spatial dynamics with the selected solver.
+
+    Args:
+        device: Warp device alias.
+        solver: Forward dynamics algorithm.
+        rolling: Mount on a rotating base when true.
+    """
+    check_planar_dynamics(
+        lambda m: m.prepare(
+            backend="warp",
+            device=device,
+            dtype="float64",
+            forward_dynamics_solver=solver,
+        ),
+        lambda x: x.numpy(),
+        rolling=rolling,
+    )

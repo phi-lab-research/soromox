@@ -22,7 +22,7 @@ from ..math.lie_algebra.se3 import (
     left_jacobian_action as _left_action,
 )
 from ..math.lie_algebra.se3 import (
-    left_jacobian_derivative_action as _left_total_derivative_action,
+    left_jacobian_action_derivative as _left_total_derivative_action,
 )
 from ..math.spatial import Vec6d
 

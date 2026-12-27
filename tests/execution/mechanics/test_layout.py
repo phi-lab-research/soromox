@@ -7,8 +7,13 @@ import numpy as np
 from soromox import DynamicsTerms
 from soromox import model as sm
 from soromox.execution import defaults
-from soromox.execution.mechanics import layout, output_shape, serial
-from tests.cases.mechanisms import compliant_arm, filtered_flexor, serial_model
+from soromox.execution.mechanics import layout, output_shape, traversal
+from tests.cases.mechanisms import (
+    bending_rod,
+    compliant_arm,
+    filtered_flexor,
+    serial_model,
+)
 
 
 def test_physical_columns() -> None:
@@ -87,7 +92,22 @@ def test_serial_coordinate_widths() -> None:
             else sm.GVS.rigid()
         )
         model = spec.build(spatial_discretization=choice)
-        path = serial.kinematics(model, 2, spec.root.tip)
+        path = traversal.kinematics(model, 2, spec.root.tip)
         assert len(path.components) == width
-        assert path.steps[-1, serial.STOP] == width
-        assert path.steps[-1, serial.KIND] == serial.BACKBONE
+        assert path.steps[-1, traversal.STOP] == width
+        assert path.steps[-1, traversal.KIND] == traversal.BACKBONE
+
+
+def test_planar_motion_and_inertia_eligibility() -> None:
+    """Retain planar link motion when a rolling base requires spatial inertia."""
+    for rolling in (False, True):
+        for plane in ("xy", None):
+            plan = layout.dynamics(bending_rod(rolling=rolling, plane=plane), 2)
+            steps = plan.path.steps
+            backbone = steps[:, traversal.KIND] == traversal.BACKBONE
+            assert backbone.any()
+            np.testing.assert_array_equal(
+                steps[:, traversal.IS_PLANAR], backbone & (plane == "xy")
+            )
+            assert len(plan.planar_link_offsets) == int(plane == "xy")
+            assert plan.supports_planar_inertia == (plane == "xy" and not rolling)

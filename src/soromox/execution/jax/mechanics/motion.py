@@ -1,11 +1,11 @@
-"""Transport local pose variations, velocities and bias in one serial traversal."""
+"""Transport local pose variations, velocities and bias accelerations in one serial traversal."""
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from ...mechanics import serial
+from ...mechanics import traversal
 from ..math.lie_algebra.so3 import skew, vee
 from .configuration import configuration_rate_matrix
 from .kinematics import eval_relative_motion, point_jacobians
@@ -24,11 +24,11 @@ def _compose(parent: Array, local: Array) -> Array:
     """
     pose = parent[0] @ local[0]
     variations = parent[0] @ local[1:] + parent[1:] @ local[0]
-    bias = variations[-1] + 2 * (parent[-2] @ local[-2])
-    return jnp.concatenate((pose[None], variations[:-1], bias[None]))
+    pose_ddot = variations[-1] + 2 * (parent[-2] @ local[-2])
+    return jnp.concatenate((pose[None], variations[:-1], pose_ddot[None]))
 
 
-def _traverse(path: serial.Traversal, local: Array) -> Array:
+def _traverse(path: traversal.Traversal, local: Array) -> Array:
     """Compose internal frames in order and evaluate terminal samples together.
 
     Args:
@@ -38,7 +38,7 @@ def _traverse(path: serial.Traversal, local: Array) -> Array:
     Returns:
         World motion in traversal order, including every mass sample.
     """
-    parents = path.steps[:, serial.PARENT].astype(np.int32)
+    parents = path.steps[:, traversal.PARENT].astype(np.int32)
     internal, indices = np.unique(parents, return_inverse=True)
     if len(internal) == 1:
         return local
@@ -85,7 +85,7 @@ def _traverse(path: serial.Traversal, local: Array) -> Array:
 
 
 def eval_motion(
-    path: serial.Traversal,
+    path: traversal.Traversal,
     params: Array,
     q: Array,
     v: Array,
@@ -141,11 +141,11 @@ def eval_motion(
         variations = jax.vmap(push, in_axes=1, out_axes=1)(rate(x, seeds))
         return push(rate(x, v)), (pose, variations, valid)
 
-    velocity, bias, (poses, variations, valid) = jax.jvp(
+    velocity, pose_ddot, (poses, variations, valid) = jax.jvp(
         local_velocity, (q,), (rate(q, v),), has_aux=True
     )
     local = jnp.concatenate(
-        (poses[:, None], variations, velocity[:, None], bias[:, None]), axis=1
+        (poses[:, None], variations, velocity[:, None], pose_ddot[:, None]), axis=1
     )
     world = _traverse(path, local)
     poses = world[:, 0]

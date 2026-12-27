@@ -2,8 +2,7 @@
 
 import numpy as np
 
-from ....mechanics import layout
-from ....mechanics import serial as s
+from ....mechanics import layout, traversal
 from ...math.expressions import ExpressionGraph, cos, cross, positive, sin
 from ...math.expressions.graph import Scalar
 from ...math.expressions.spatial import configuration_rate
@@ -45,7 +44,7 @@ def eval_joint_terms(
 
 
 def eval_mass_site(
-    path: s.Traversal,
+    path: traversal.Traversal,
     p: np.ndarray,
     reduced: np.ndarray,
     node: int,
@@ -134,7 +133,7 @@ def eval_mass_site(
         tensor = (axes @ np.diag([iy + iz, iy, iz]) @ axes.T) * (rho * ds)
         basis = eval_strain_basis(path, path.steps[node], fraction)
         row = path.steps[node]
-        cell = slice(int(row[s.START]), int(row[s.STOP]))
+        cell = slice(int(row[traversal.START]), int(row[traversal.STOP]))
         strain = basis @ reduced[cell]
         shear = young / (2 * (1 + nu))
         angular = axes @ np.diag([shear * torsion, young * iy, young * iz]) @ axes.T
@@ -182,15 +181,15 @@ def assemble(
         rotation = pose[:3, :3]
         gravitational -= m * (pose[:3, 3] @ p[:3])
         jac = eval_frame_jacobian(graph, pose, q, num_dofs)
-        bias = graph.jvp(q, jac, tangent=configuration_rate(q, v)) @ v
+        bias_acceleration = graph.jvp(q, jac, tangent=configuration_rate(q, v)) @ v
         a, b = jac[:3], jac[3:]
         omega = a @ v
         world = rotation @ tensor @ rotation.T
         mass += a.T @ world @ a + (b.T @ b) * m
         gravity -= (b.T @ p[:3]) * m
         coriolis += (
-            a.T @ (world @ bias[:3] + cross(omega, world @ omega))
-            + (b.T @ bias[3:]) * m
+            a.T @ (world @ bias_acceleration[:3] + cross(omega, world @ omega))
+            + (b.T @ bias_acceleration[3:]) * m
         )
     elastic = passive - damping
     return (

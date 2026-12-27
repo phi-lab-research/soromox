@@ -5,7 +5,7 @@ from typing import Any
 
 import warp as wp
 
-from ...mechanics import serial as s
+from ...mechanics import traversal
 from ...status import StatusCode
 from ..math.spatial import Vec6d
 
@@ -32,11 +32,11 @@ def basis_column(
     Returns:
         Spatial derivative of strain with respect to this coordinate.
     """
-    degree = (column_index - int(steps[node, s.START])) % (
-        1 + int(steps[node, s.DEGREE])
+    degree = (column_index - int(steps[node, traversal.START])) % (
+        1 + int(steps[node, traversal.DEGREE])
     )
     x = wp.float64(2.0) * (
-        fraction * steps[node, s.CELLS] - steps[node, s.CELL]
+        fraction * steps[node, traversal.CELLS] - steps[node, traversal.CELL]
     ) - wp.float64(1.0)
     previous = wp.float64(0.0)
     value = wp.float64(1.0)

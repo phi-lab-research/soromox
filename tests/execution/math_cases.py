@@ -10,6 +10,13 @@ TWISTS = np.column_stack(
 DIRECTION = np.array([0.3, 0.2, -0.1, 0.4, 0.8, -0.2])
 
 
+PLANAR_TWISTS = np.zeros_like(TWISTS)
+PLANAR_TWISTS[:, 2] = np.where(np.arange(len(ANGLES)) % 2, -ANGLES, ANGLES)
+PLANAR_TWISTS[:, 3:5] = TWISTS[:, 3:5]
+PLANAR_DIRECTION = np.array([0.0, 0.0, -0.1, 0.4, 0.8, 0.0])
+COORDINATE_ACCELERATION = np.array([0.0, 0.0, 0.6, -0.2, 0.5, 0.0])
+
+
 def skew(x: np.ndarray) -> np.ndarray:
     """Construct a cross product matrix from its action on the basis vectors.
 
@@ -42,14 +49,19 @@ def transform(xi: np.ndarray) -> np.ndarray:
     return result
 
 
-def left_action(xi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Differentiate the series for the spatial left Jacobian along DIRECTION.
+def left_jacobian_action_and_derivative(
+    xi: np.ndarray, xi_dot: np.ndarray, value: np.ndarray, value_dot: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Differentiate the matrix series for J_l(xi) @ value.
 
     Args:
-        xi: Angular then linear exponential coordinate.
+        xi: Angular then linear exponential coordinates.
+        xi_dot: Directional derivative of xi.
+        value: Vector acted on by the Jacobian.
+        value_dot: Directional derivative of value.
 
     Returns:
-        Left Jacobian applied to DIRECTION and its derivative along DIRECTION.
+        Left Jacobian action and its total directional derivative.
     """
 
     def ad(x: np.ndarray) -> np.ndarray:
@@ -64,9 +76,9 @@ def left_action(xi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         w = skew(x[:3])
         return np.block([[w, np.zeros((3, 3))], [skew(x[3:]), w]])
 
-    A, dA = ad(xi), ad(DIRECTION)
-    term = DIRECTION.copy()
-    rate = np.zeros(6)
+    A, dA = ad(xi), ad(xi_dot)
+    term = value.copy()
+    rate = value_dot.copy()
     result, derivative = term.copy(), rate.copy()
     for k in range(1, 40):
         rate = (dA @ term + A @ rate) / (k + 1)

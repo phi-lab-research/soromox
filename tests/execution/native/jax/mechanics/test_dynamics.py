@@ -17,7 +17,11 @@ from tests.cases.mechanisms import (
     uniform_rod,
 )
 from tests.cases.references import arm_at_rest
-from tests.execution.mechanical_cases import ROD_DYNAMICS_CASES, check_rod_dynamics
+from tests.execution.mechanical_cases import (
+    ROD_DYNAMICS_CASES,
+    check_planar_dynamics,
+    check_rod_dynamics,
+)
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
@@ -219,3 +223,25 @@ def test_rigid_inertia_scatter_count() -> None:
             sum(e.primitive.name.startswith("scatter") for e in graph.jaxpr.eqns)
         )
     assert counts[0] == counts[1]
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+@pytest.mark.parametrize("rolling", [False, True])
+def test_planar_dynamics(solver: str, rolling: bool) -> None:
+    """Compare planar and spatial dynamics with the selected solver.
+
+    Args:
+        solver: Forward dynamics algorithm.
+        rolling: Mount on a rotating base when true.
+    """
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        check_planar_dynamics(
+            lambda m: m.prepare(
+                backend="jax",
+                device="cpu",
+                dtype="float64",
+                forward_dynamics_solver=solver,
+            ),
+            np.asarray,
+            rolling=rolling,
+        )

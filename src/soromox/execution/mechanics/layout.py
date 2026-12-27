@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ... import model as sm
-from . import serial
+from . import traversal
 
 BODY, RECTANGLE, CIRCLE, ELLIPSE = range(4)
 # Site metadata, common to host and device.
@@ -59,9 +59,11 @@ class Dynamics:
         impedance: Preload, stiffness and damping coefficients by velocity row.
         rest_energy: Constant contribution to elastic energy in joules.
         rigid_groups: Half-open site ranges reduced to rigid link inertias.
+        supports_planar_inertia: Whether the whole mechanism admits planar inertia projection.
+        planar_link_offsets: Packed offsets of links with a local xy restriction.
     """
 
-    path: serial.Traversal
+    path: traversal.Traversal
     """Motion nodes in parent order."""
     sites: np.ndarray
     """One row per attached mass or quadrature point."""
@@ -73,6 +75,10 @@ class Dynamics:
     """Elastic energy offset in joules."""
     rigid_groups: tuple[tuple[int, int], ...]
     """Start and exclusive stop of each rigid aggregate in quadrature order."""
+    supports_planar_inertia: bool
+    """Use the planar inertia formula for an isolated fixed planar rod."""
+    planar_link_offsets: tuple[int, ...]
+    """Start of each planar link block for reference strain validation."""
 
 
 def dynamics(
@@ -88,7 +94,7 @@ def dynamics(
     Returns:
         Topology and offsets. Numerical parameters stay in the caller arrays.
     """
-    builder = serial.Builder(model, num_worlds)
+    builder = traversal.Builder(model, num_worlds)
     joints = []
     for motion in model.joint_layouts:
         joint = motion.joint
@@ -184,6 +190,16 @@ def dynamics(
             if isinstance(x, sm.JointImpedance)
         ),
         tuple(groups),
+        bool(
+            len(model.link_layouts) == 1
+            and model.spec.root.strain_plane == "xy"
+            and not groups
+            and not model.spec.inertias
+            and model.spec.root_joint.kind == "fixed"
+            and model.spec.root_joint.parent_xform == sm.Transform()
+            and model.spec.root_joint.child_xform == sm.Transform()
+        ),
+        tuple(builder.offsets[x] for x in model.spec.links if x.strain_plane == "xy"),
     )
 
 

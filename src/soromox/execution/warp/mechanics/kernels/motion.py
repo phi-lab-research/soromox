@@ -3,12 +3,18 @@
 
 import warp as wp
 
-from ....mechanics import serial
+from ....mechanics import traversal
 from ....status import StatusCode
-from ...math.lie_algebra import se3
 from ...math.spatial import Vec6d
 from ..assembly import Dynamics, joint_terms
-from ..kinematics import Motion, Path, active_columns, eval_increment, transport
+from ..kinematics import (
+    Motion,
+    Path,
+    active_columns,
+    compose_velocity_and_bias_acceleration,
+    eval_increment,
+    transport,
+)
 
 wp.set_module_options({"enable_backward": False})
 _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
@@ -35,7 +41,7 @@ def evaluate_increments_kernel(
         valid: One validity flag per increment and world.
 
     Returns:
-        None. Store local poses, rates, bias and active columns in the path.
+        None. Store local poses, rates, bias accelerations and active columns in the path.
     """
     index, world = wp.tid()
     identity = Motion()
@@ -95,20 +101,18 @@ def compose_motion_kernel(
     for node in range(1, path.steps.shape[0]):
         if valid[node - 1, world] == 0:
             ok = False
-        parent = int(path.steps[node, serial.PARENT])
+        parent = int(path.steps[node, traversal.PARENT])
         start, stop = active_columns(path, node)
         base = path.poses[world, parent]
         local = path.poses[world, node]
         current = Motion()
         current.rotation = base.rotation * local.rotation
         current.position = base.position + base.rotation * local.position
-        relative = transport(base, local.velocity)
-        current.velocity = base.velocity + relative
-        current.bias = (
-            base.bias
-            + transport(base, local.bias)
-            + se3._ad_action(base.velocity, relative)
+        composed_velocity, bias_acceleration = compose_velocity_and_bias_acceleration(
+            base, local.velocity, local.bias_acceleration
         )
+        current.velocity = composed_velocity
+        current.bias_acceleration = bias_acceleration
         path.poses[world, node] = current
         for j in range(num_dofs):
             column = path.columns[world, parent, j]

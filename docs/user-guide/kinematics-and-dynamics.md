@@ -62,6 +62,31 @@ fractions. It includes the reference strain. The first three components are
 angular strain in rad/m and the last three are dimensionless translational
 strain in material axes. Use a frame per model for mixed Warp worlds.
 
+### Frame motion
+
+Use `run.jacobian(params, state, target, expressed_in="local")` for angular
+and linear velocity in the moving frame. The origin stays at the selected
+point. `run.jacobian_time_derivative(params, state, target)` differentiates
+the velocity map along the current motion. It accepts the same choice of
+axes and requires all worlds to share one model. Warp requires shared sample locations
+for this derivative.
+
+A frame can accelerate even when all generalized accelerations are zero.
+This contribution is the **bias acceleration**. For example, the tip of a
+rigid link rotating at constant speed accelerates toward the joint.
+In world axes, the product of the Jacobian time derivative and `state.v`
+gives this contribution. For arbitrary generalized acceleration `a`, add
+the product of the Jacobian and `a` to obtain the full frame acceleration.
+
+Declare `strain_plane="xy"` on a link to limit strain to bending about z
+and translation along x and y. An intrinsic twist violates that declaration.
+A rotating parent can still take the link out of the world xy plane.
+The solver carries its spatial inertia and reactions through the parent.
+Inspect `run.query("dynamics_terms").explain()["links"]` for the local
+motion of each link. A constant basis uses one exponential per clipped
+cell. A rigid backbone combines its distributed inertia at its base and
+retains the original material frames.
+
 ## Generalized coordinates and velocities
 
 In array shapes, `nq` is the number of stored coordinates in `state.q`
@@ -73,8 +98,8 @@ num_coordinates = model.num_generalized_coordinates
 num_dofs = model.num_generalized_velocities
 ```
 
-A free root contributes
-seven coordinates (an xyzw quaternion and a translation) and six velocities
+A free root contributes seven coordinates (an xyzw quaternion and a
+translation) and six velocities
 (angular then linear). A planar root contributes heading, x and y.
 In the example above, apply a 0.1 radian increment to the hinge in
 both worlds. The third velocity column belongs to the hinge.
@@ -82,7 +107,7 @@ both worlds. The third velocity column belongs to the hinge.
 ```python
 import numpy as np
 
-increment = np.zeros((1, 9), dtype=np.float32)
+increment = np.zeros((1, num_dofs), dtype=np.float32)
 increment[0, 2] = 0.1
 delta = run.import_arrays(increment)
 q_dot = run.configuration_derivative(state.q, state.v)
@@ -121,7 +146,7 @@ Use the same two worlds and nine coordinates as in [Serial kinematics](#serial-k
 params = run.parameters()
 state = run.state(params)
 terms = run.dynamics_terms(params, state)
-assert terms.inertia_matrix.shape == (2, 9, 9)
+assert terms.inertia_matrix.shape == (2, num_dofs, num_dofs)
 desired = run.import_arrays(np.zeros((1, num_dofs), dtype=np.float32))
 effort = run.inverse_dynamics(params, state, acceleration=desired)
 acceleration, status = run.forward_dynamics(
@@ -174,6 +199,20 @@ inertial_effort = recursive.inertia_product(fields, initial, acceleration=a)
 Both forward solvers use the same recursive effort queries.
 `inertia_product` computes `M @ a`. `inverse_dynamics` also includes Coriolis,
 gravity and passive forces. Neither query requires a forward solve.
+
+In mixed mode, JAX and Warp reuse the forward
+solver's factors for state, parameter, command and external force products.
+Each integration stage retains its own factors. The recursive method
+differentiates local motions and loads without forming a global inertia
+matrix. See [integration](integration.md) for the derivative policies.
+
+```python
+query = recursive.query("forward_dynamics", wrt=("state", "external_force"))
+a, record = query.linearize(fields, initial, external_force=effort)
+with record:
+    delta = record.jvp(external_force=effort)
+    gradient = record.vjp(a)  # gradient of half the squared acceleration norm
+```
 
 On CUDA the dense solver splits eligible deformable models into separate
 passes for motion, projection, assembly and solution. The choice depends on
@@ -236,6 +275,12 @@ defaults to zero and pairs with `state.v` in the power product. The equation
 above uses `tau` for total applied effort. Loads and prescribed accelerations accept native
 arrays of shape `(1, nv)` or `(W, nv)`.
 
+For JAX transformations use `errors="return"` and keep diagnostics in the
+auxiliary result. `DynamicsTerms` is a pytree with four array leaves.
+A numerical failure marks all fields of the failed world with NaNs.
+A singular inertia matrix can still be inspected and multiplied. Solving
+for acceleration requires a nonsingular matrix.
+
 ### System matrices and energies
 
 Use the system matrices for vibration analysis, parameter identification
@@ -278,22 +323,19 @@ Each column of B converts one unit of effort into generalized force.
 ```python
 control = run.control()
 matrix = run.actuation_matrix(params, state)
+coordinates = run.transmission_coordinates(params, state)
+velocities = run.transmission_rates(params, state)
 force = run.actuation_force(params, state, control)
 rates = run.state_derivative(params, state, control)
 ```
 
+The hinge example has no actuators, so the matrix has zero columns.
 Pass commands through `run.control()` on an actuated model. Command limits
 apply before filtering and effort limits apply before projection. A first
 order filter uses its current value for the effort and returns
 `(command - value) / time_constant` in `rates.actuator_state_dot`.
 The other fields are `rates.q_dot` and `rates.v_dot`. A query leaves
 the input state intact. Pass `external_force` to add a separate load once.
-
-For JAX transformations use `errors="return"` and keep diagnostics in the
-auxiliary result. `DynamicsTerms` is a pytree with four array leaves.
-A numerical failure marks all fields of the failed world with NaNs.
-A singular inertia matrix can still be inspected and multiplied. Solving
-for acceleration requires a nonsingular matrix.
 
 ## Combine a rotary stage and a rod in Warp
 

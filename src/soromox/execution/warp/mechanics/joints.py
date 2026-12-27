@@ -2,7 +2,7 @@
 
 import warp as wp
 
-from ...mechanics import serial as s
+from ...mechanics import traversal
 from ..math.spatial import Vec6d
 
 
@@ -22,7 +22,7 @@ def eval_joint_motion(
         Unit angular or linear screw.
     """
     screw = Vec6d()
-    offset = wp.where(kind == s.PRISMATIC, 3, 0)
+    offset = wp.where(kind == traversal.PRISMATIC, 3, 0)
     for i in range(3):
         screw[offset + i] = packed_params[local_world_id, field + i]
     return screw

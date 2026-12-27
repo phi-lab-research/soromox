@@ -5,7 +5,7 @@ from typing import Any
 
 import warp as wp
 
-from ...mechanics import serial as s
+from ...mechanics import traversal
 from ...mechanics.blocks import BlockSchedule
 from ...status import OPERATION_IDS, StatusCode
 from ..math.spatial import Mat6, Vec6d, angular_part, linear_part
@@ -32,7 +32,12 @@ _SINGULAR = wp.constant(int(StatusCode.SINGULAR))
 
 @wp.func
 def _project_generalized_effort(
-    path: Path, data: Dynamics, world: int, num_dofs: int, gravity: wp.vec3d, bias: bool
+    path: Path,
+    data: Dynamics,
+    world: int,
+    num_dofs: int,
+    gravity: wp.vec3d,
+    compute_compensation: bool,
 ) -> None:
     """Propagate accelerations outward and sum world origin wrenches inward.
 
@@ -42,7 +47,7 @@ def _project_generalized_effort(
         world: Local world row.
         num_dofs: Number of velocity coordinates.
         gravity: Gravitational acceleration.
-        bias: Include velocity, gravity and constitutive compensation.
+        compute_compensation: Include velocity, gravity and constitutive compensation.
 
     Returns:
         None. Write the product into the final work vector.
@@ -51,20 +56,20 @@ def _project_generalized_effort(
     data.reactions[world, 0] = Vec6d()
     for j in range(num_dofs):
         value = data.terms[world, num_dofs + j] * data.terms[world, 2 * num_dofs + j]
-        if bias:
+        if compute_compensation:
             value += data.terms[world, j]
         data.terms[world, 3 * num_dofs + j] = value
     count = path.steps.shape[0]
     for node in range(1, count):
         start, stop = active_columns(path, node)
-        parent = int(path.steps[node, s.PARENT])
-        acc = data.accelerations[world, parent]
+        parent = int(path.steps[node, traversal.PARENT])
+        spatial_acceleration = data.accelerations[world, parent]
         for j in range(start, stop):
-            acc += (
+            spatial_acceleration += (
                 path.columns[world, node, j - start]
                 * data.terms[world, 2 * num_dofs + j]
             )
-        data.accelerations[world, node] = acc
+        data.accelerations[world, node] = spatial_acceleration
         data.reactions[world, node] = Vec6d()
     for i in range(data.sites.shape[0]):
         if data.rigid_group_sizes[i] < 0:
@@ -74,19 +79,21 @@ def _project_generalized_effort(
         body = data.masses[world, i]
         position = motion.position + motion.rotation * body.com
         tensor = motion.rotation * body.inertia_com * wp.transpose(motion.rotation)
-        acc = data.accelerations[world, node]
+        spatial_acceleration = data.accelerations[world, node]
         spin = wp.vec3d()
         convective = wp.vec3d()
-        if bias:
-            acc += motion.bias
+        if compute_compensation:
+            spatial_acceleration += motion.bias_acceleration
             spin = angular_part(motion.velocity)
             convective = (
                 wp.cross(spin, linear_part(point_column(motion.velocity, position)))
                 - gravity
             )
-        f = (linear_part(point_column(acc, position)) + convective) * body.mass
+        f = (
+            linear_part(point_column(spatial_acceleration, position)) + convective
+        ) * body.mass
         moment = (
-            tensor * angular_part(acc)
+            tensor * angular_part(spatial_acceleration)
             + wp.cross(spin, tensor * spin)
             + wp.cross(position, f)
         )
@@ -99,7 +106,7 @@ def _project_generalized_effort(
             data.terms[world, 3 * num_dofs + j] += wp.dot(
                 path.columns[world, node, j - start], wrench
             )
-        parent = int(path.steps[node, s.PARENT])
+        parent = int(path.steps[node, traversal.PARENT])
         data.reactions[world, parent] += wrench
 
 
@@ -111,7 +118,7 @@ def _prepare_recursive_dynamics(
     path: Path,
     data: Dynamics,
     world: int,
-    bias: bool,
+    compute_bias_acceleration: bool,
 ) -> int:
     """Refresh motion, material properties and loads for one world.
 
@@ -122,14 +129,16 @@ def _prepare_recursive_dynamics(
         path: Relative columns and motion buffers.
         data: Joint and mass site buffers.
         world: Group row.
-        bias: Include convective acceleration.
+        compute_bias_acceleration: Include convective acceleration.
 
     Returns:
         Input validity code before projection.
     """
     code = int(0)
     zero = wp.float64(0.0)
-    valid = eval_frame_motion(path, params, world, offset, num_dofs, True, bias)
+    valid = eval_frame_motion(
+        path, params, world, offset, num_dofs, True, compute_bias_acceleration
+    )
     if not joint_terms(data, params, world, offset, num_dofs) or not valid:
         code = _INVALID
     for i in range(params.shape[1]):
@@ -433,8 +442,8 @@ def forward_dynamics_kernel(
         for step in range(local_width):
             a = local_width - 1 - step
             col = path.columns[world, node, a]
-            if shift == 0 or int(path.steps[prev, s.START]) == int(
-                path.steps[node, s.START]
+            if shift == 0 or int(path.steps[prev, traversal.START]) == int(
+                path.steps[node, traversal.START]
             ):
                 col += path.columns[world, prev, shift + a]
             path.columns[world, node, shift + a] = col

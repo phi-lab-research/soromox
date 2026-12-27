@@ -7,11 +7,12 @@ import pytest
 import warp as wp
 
 from soromox import model as sm
+from soromox.execution import NumericalError
 from soromox.execution.mechanics import layout
 from soromox.execution.status import StatusCode
 from soromox.execution.warp import api
 from soromox.execution.warp.mechanics import kernels, workspace
-from tests.cases.mechanisms import filtered_flexor, serial_model
+from tests.cases.mechanisms import bending_rod, filtered_flexor, serial_model
 
 _FORWARD = "forward_dynamics"
 _STAGES = (
@@ -211,3 +212,39 @@ def test_rod_products_and_failures(device: str, solver: str) -> None:
         params, state, external_force=force, workspace=work
     )
     np.testing.assert_allclose(recovered.numpy(), value.numpy())
+
+
+@pytest.mark.parametrize("rolling", [False, True])
+def test_planar_forward_dynamics(device: str, rolling: bool) -> None:
+    """Check projected and transported rod accelerations and invalid strain.
+
+    Args:
+        device: Warp device alias.
+        rolling: Mount on a rotating base when true.
+    """
+    model = bending_rod(rolling=rolling, order=1)
+    link = model.spec.root
+    run = model.prepare(backend="warp", device=device, dtype="float64")
+    params = run.parameters()
+    work = api.allocate_workspace(run, "forward_dynamics")
+    assert (work.groups[model].stages is not None) == run.device.is_cuda
+    q = wp.full(
+        (1, model.num_generalized_coordinates), 0.2, dtype=wp.float64, device=device
+    )
+    state = run.state(params, q=q, v=wp.clone(q))
+    terms = run.dynamics_terms(params, state)
+    compensation_force = (
+        terms.gravity_force.numpy()
+        + terms.coriolis_force.numpy()
+        + terms.passive_force.numpy()
+    )
+    expected = np.linalg.solve(terms.inertia_matrix.numpy()[0], -compensation_force[0])
+    actual = run.forward_dynamics(params, state, workspace=work)
+    np.testing.assert_allclose(actual.numpy()[0], expected, rtol=1e-9, atol=1e-10)
+    invalid = params.at[link].set(
+        reference_strain=wp.array(
+            [[0.1, 0, 0, 1, 0, 0]], dtype=wp.float64, device=device
+        )
+    )
+    with pytest.raises(NumericalError):
+        run.forward_dynamics(invalid, state, workspace=work)

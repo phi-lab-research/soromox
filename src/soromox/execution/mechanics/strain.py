@@ -6,7 +6,7 @@ import numpy as np
 
 from ...model import Frame, FrameBinding, Link, Model
 from ..queries import UnsupportedQueryError
-from .serial import Builder
+from .traversal import Builder
 
 
 class StrainMap(NamedTuple):

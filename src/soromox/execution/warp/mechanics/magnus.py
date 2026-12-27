@@ -33,7 +33,7 @@ def increment(samples: Samples) -> Vec6d:
 
 @wp.func
 def direction(samples: Samples, left: Vec6d, right: Vec6d) -> Vec6d:
-    """Differentiate the exponential coordinates before applying the tangent map.
+    """Differentiate the exponential coordinates before applying the left Jacobian.
 
     Args:
         samples: Primal samples.

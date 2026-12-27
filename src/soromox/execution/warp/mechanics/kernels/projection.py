@@ -3,7 +3,7 @@
 
 import warp as wp
 
-from ....mechanics import layout, serial
+from ....mechanics import layout, traversal
 from ...math.spatial import Vec6d, angular_part, linear_part
 from ..assembly import Dynamics, eval_mass_site, point_dynamics
 from ..kinematics import Path, point_column
@@ -79,8 +79,8 @@ def project_sites_kernel(
         sites.loads[site, world, num_dofs + j] = -body.mass * wp.dot(linear, gravity)
         sites.loads[site, world, 2 * num_dofs + j] = wp.float64(0.0)
     if ds != wp.float64(0.0):
-        first = int(path.steps[node, serial.START])
-        stop = int(path.steps[node, serial.STOP])
+        first = int(path.steps[node, traversal.START])
+        stop = int(path.steps[node, traversal.STOP])
         fraction = data.sites[site, layout.FRACTION]
         for j in range(first, stop):
             basis = basis_column(path.steps, path.components, node, j, fraction)

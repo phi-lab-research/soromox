@@ -13,6 +13,7 @@ from soromox.execution import StatusCode
 from soromox.execution.status import OPERATION_IDS
 from tests.cases.mechanisms import (
     Arm,
+    bending_rod,
     compliant_arm,
     filtered_flexor,
     floating_rod_with_payload,
@@ -699,6 +700,59 @@ def check_rigid_inertia(prepare: Prepare, array: ArrayFactory, host: ToHost) -> 
             host(run.inertia_matrix(params, state))[:, 0, 0], inertia
         )
         np.testing.assert_allclose(host(run.kinetic_energy(params, state)), 2 * inertia)
+
+
+def check_planar_dynamics(prepare: Prepare, host: ToHost, *, rolling: bool) -> None:
+    """Compare planar motion with spatial transport using the same solver.
+
+    Args:
+        prepare: Bind a single world with the requested forward solver.
+        host: Read results on the host.
+        rolling: Mount the rod on a revolute joint when true.
+    """
+    results = []
+    for plane in ("xy", None):
+        model = bending_rod(
+            rolling=rolling,
+            plane=plane,
+            order=int(rolling),
+            points=12 if rolling else 5,
+        )
+        link = model.spec.root
+        run = prepare(model)
+        array = run.import_arrays
+        params = run.parameters()
+        q = array(np.array([[0.45, 1.2, 0.6]] if rolling else [[0.0]]))
+        v = array(np.array([[2.0, 0.0, 0.0]] if rolling else [[1.0]]))
+        state = run.state(params, q=q, v=v)
+        terms = run.dynamics_terms(params, state)
+        inertia = host(terms.inertia_matrix)
+        gravity = host(terms.gravity_force)
+        coriolis = host(terms.coriolis_force)
+        passive = host(terms.passive_force)
+        acceleration = host(run.forward_dynamics(params, state))
+        expected = np.linalg.solve(inertia[0], -(gravity + coriolis + passive)[0])
+        np.testing.assert_allclose(acceleration[0], expected, atol=1e-10, rtol=1e-9)
+        results.append((inertia, gravity, coriolis, passive, acceleration))
+        if plane:
+            assert "planar" in run.query("dynamics_terms").explain()["links"][0]["bend"]
+            invalid = params.at[link].set(
+                reference_strain=array(np.array([[0.1, 0, 0, 1, 0, 0]]))
+            )
+            with pytest.raises(NumericalError):
+                run.forward_kinematics(invalid, state, link.tip)
+            with pytest.raises(NumericalError):
+                run.passive_force(invalid, state)
+            with pytest.raises(NumericalError):
+                run.forward_dynamics(invalid, state)
+            if rolling:
+                np.testing.assert_allclose(inertia[0, 0, 0], 3.38593e-6, rtol=2.0e-6)
+                np.testing.assert_allclose(gravity[0, 0], 1.40308e-3, rtol=5.0e-6)
+                np.testing.assert_allclose(
+                    coriolis[0, 1:], [-4.39039e-6, 1.93764e-6], rtol=5.0e-6
+                )
+    for projected, spatial in zip(*results, strict=True):
+        np.testing.assert_allclose(projected, spatial, atol=1.0e-12)
 
 
 MECHANICAL_CASES = (

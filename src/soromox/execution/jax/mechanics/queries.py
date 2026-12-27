@@ -7,7 +7,7 @@ from jax import Array
 from .... import model as sm
 from ... import mechanics as mech
 from ...arrays import Parameters, State
-from ...mechanics import layout, serial
+from ...mechanics import layout, traversal
 from ...mechanics.blocks import BlockSchedule, elimination_schedule
 from ...mechanics.queries import (
     DERIVED_MATRICES,
@@ -35,7 +35,7 @@ _Result = Array | mech.DynamicsTerms[Array]
 def _one(
     plan: layout.Dynamics | None,
     name: str,
-    target: serial.Traversal | None,
+    target: traversal.Traversal | None,
     packed_params: Array,
     q: Array,
     v: Array,
@@ -170,7 +170,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         mount = None
         if plan is None:
             assert target is not None
-            mount = serial.kinematics(model, runtime.num_worlds, target)
+            mount = traversal.kinematics(model, runtime.num_worlds, target)
             path = mount
         else:
             path = plan.path

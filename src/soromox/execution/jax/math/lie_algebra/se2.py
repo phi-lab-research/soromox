@@ -27,10 +27,10 @@ def pose(angle: Array, x: Array, y: Array) -> Array:
 
 
 def exp(xi: Array) -> Array:
-    """Integrate constant planar strain.
+    """Map planar exponential coordinates to a homogeneous transform.
 
     Args:
-        xi: Rotation and linear strain increments in z, x, y order.
+        xi: Rotation in radians and translations in meters in z, x, y order.
 
     Returns:
         Embedded planar exponential.

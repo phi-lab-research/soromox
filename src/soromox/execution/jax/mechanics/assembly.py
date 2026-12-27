@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from ...mechanics import DynamicsTerms, layout, serial
+from ...mechanics import DynamicsTerms, layout, traversal
 from ...mechanics.queries import ENERGY_COMPONENTS, TERM_NAMES
 from ...queries import UnsupportedQueryError
 from ..math.lie_algebra import se3
@@ -16,7 +16,7 @@ from .kinematics import eval_frame_motion, point_jacobians
 from .strain import basis
 
 
-def mass_path(plan: layout.Dynamics) -> serial.Traversal:
+def mass_path(plan: layout.Dynamics) -> traversal.Traversal:
     """Retain one world transform per composite rigid inertia.
 
     Args:
@@ -68,6 +68,9 @@ def _mass_properties(
         len(bodies), 3, 3
     )
     valid = jnp.all(mass >= 0)
+    if plan.planar_link_offsets:
+        offsets = np.asarray(plan.planar_link_offsets, dtype=np.int32)[:, None]
+        valid &= jnp.all(params[offsets + np.array([1, 2, 6])] == 0.0)
     if not len(rods):
         return mass, com, inertia, jnp.zeros_like(q), valid
     field = rods[:, layout.FIELD].astype(int)
@@ -371,7 +374,18 @@ def assemble(
     valid &= ok
     angular, linear = J[:, :3], J[:, 3:]
     gravity = -jnp.einsum("s,sin,i->n", mass, linear, params[:3])
-    if name != "gravity_force":
+    if plan.supports_planar_inertia:
+        spin = angular[:, 2]
+        iz = inertia[:, 2, 2]
+        matrix += jnp.einsum("sn,sm,s->nm", spin, spin, iz) + jnp.einsum(
+            "sin,sim,s->nm", linear[:, :2], linear[:, :2], mass
+        )
+        if rate is not None:
+            acceleration = rate @ v
+            coriolis = spin.T @ (iz * acceleration[:, 2]) + jnp.einsum(
+                "sin,si,s->n", linear[:, :2], acceleration[:, 3:5], mass
+            )
+    elif name != "gravity_force":
         rotation = frames[:, :3, :3]
         world = rotation @ inertia @ rotation.transpose(0, 2, 1)
         matrix += jnp.einsum("sin,sij,sjm->nm", angular, world, angular) + jnp.einsum(
