@@ -10,7 +10,7 @@ from ..common.se2 import (
     _load_planar_vector,
     _planar_spin,
     _rotate_planar_vector,
-    propagate_planar_motion,
+    compose_planar_motion,
 )
 from ..rod.cells.grid import GVSCellGrid
 from ..rod.cells.planar import (
@@ -105,12 +105,13 @@ def _propagate(
         span = grid.ranges[col - base]
     for node in range(motion.shape[1]):
         step = motion[e, node]
+        value = step.transform * value
+        if node >= span[0] and node < span[0] + span[1]:
+            value += columns[e, node, span[2]]
         if col == n:
-            velocity, value = propagate_planar_motion(step, velocity, value)
-        else:
-            value = step.transform * value
-            if node >= span[0] and node < span[0] + span[1]:
-                value += columns[e, node, span[2]]
+            velocity, value = compose_planar_motion(
+                step, step.transform * velocity, value
+            )
         force = planar_mass_action(grid.weighted_inertias, node, value)
         if col == n:
             force += planar_momentum_wrench(

@@ -68,26 +68,25 @@ class PlanarMotion:
 
 
 @wp.func
-def propagate_planar_motion(
+def compose_planar_motion(
     step: PlanarMotion, velocity: wp.vec3d, bias: wp.vec3d
 ) -> tuple[wp.vec3d, wp.vec3d]:
-    """Transport entrance motion to a PCS point or a GVS node.
+    """Combine transported entrance motion with a PCS point or GVS node step.
 
     Args:
         step: Local motion from the entrance to the sample.
-        velocity: Body twist in the entrance frame.
-        bias: Bias acceleration in the entrance frame.
+        velocity: Entrance twist transported to the sample frame.
+        bias: Entrance bias acceleration transported to the sample frame.
 
     Returns:
         Body twist and bias acceleration in the sample frame, including
         the Lie bracket of the transported and relative twists.
     """
-    parent = step.transform * velocity
-    acceleration = step.transform * bias + step.bias
-    x, y = planar_bracket_linear(parent, step.velocity)
+    acceleration = bias + step.bias
+    x, y = planar_bracket_linear(velocity, step.velocity)
     acceleration[1] += x
     acceleration[2] += y
-    return parent + step.velocity, acceleration
+    return velocity + step.velocity, acceleration
 
 
 @wp.func

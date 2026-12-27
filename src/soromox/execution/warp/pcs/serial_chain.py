@@ -17,7 +17,7 @@ from ..common.relative_kinematics import _transport
 from ..common.se2 import (
     PlanarMotion,
     _constant_strain_operators,
-    propagate_planar_motion,
+    compose_planar_motion,
 )
 from ..common.se3 import (
     _ad_action,
@@ -95,7 +95,9 @@ def _planar_point_motion(
         xi, xid, s, adjoint_eps, tangent_eps
     )
     step = PlanarMotion(transform, local, local_bias)
-    twist, bias = propagate_planar_motion(step, velocity, acceleration)
+    twist, bias = compose_planar_motion(
+        step, transform * velocity, transform * acceleration
+    )
     return transform, tangent, twist, bias
 
 
