@@ -70,3 +70,18 @@ def check_constant(backend, device, host):
             )
         )
         np.testing.assert_allclose(samples[0, :, 0, 3], [0.0, length / 2, length])
+
+    # Two welded rigid rods have the same inertia as one longer cylinder.
+    spec = sm.ModelSpec(a, root_joint=sm.JointSpec.revolute("pin", axis=(0, 0, 1)))
+    model = spec.attach(b, parent=a.tip).build(spatial_discretization=sm.GVS.rigid())
+    run = model.prepare(backend=backend, device=device, dtype="float64", num_worlds=2)
+    params = run.parameters()
+    state = run.state(params, v=run._ops.array(run, [[2.0]]))
+    for lengths in ([0.1, 0.2], [0.3, 0.1]):
+        params = params.at[b].set(length=run._ops.array(run, lengths))
+        length = np.asarray(lengths) + 0.1
+        inertia = 1000 * np.pi * 0.01**2 * length * (length**2 / 3 + 0.01**2 / 4)
+        np.testing.assert_allclose(
+            host(run.inertia_matrix(params, state))[:, 0, 0], inertia
+        )
+        np.testing.assert_allclose(host(run.kinetic_energy(params, state)), 2 * inertia)
