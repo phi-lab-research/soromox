@@ -62,6 +62,9 @@ articulated = compliant_arm.build()
 assert articulated.num_generalized_coordinates == articulated.num_generalized_velocities == 2
 ```
 
+See [Serial kinematics](../kinematics-and-dynamics.md#serial-kinematics)
+to evaluate poses and Jacobians at several points on the hinged rod.
+
 ## Refine integration along a link
 
 `cells` changes the number of independent strain coefficients.
