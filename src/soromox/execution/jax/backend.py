@@ -68,3 +68,11 @@ def resolve(runtime, name):
         Backend query.
     """
     return actuation.resolve(runtime, name, resolve_mechanics, projection.resolve)
+
+
+try:
+    from .integration.diffrax import Adaptive
+except ModuleNotFoundError as error:
+    if error.name != "diffrax":
+        raise
+    Adaptive = None

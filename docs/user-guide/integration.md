@@ -116,3 +116,35 @@ number of worlds and recorded operations. Requesting both directions in
 `"autodiff"` mode retains two sets of local derivatives. Bounded efforts
 and frame coordinates that vary across worlds currently raise
 `UnsupportedQueryError` on the Warp expression path.
+
+## Adaptive integration on JAX
+
+Pass the native solver, PID controller and adjoint to `Diffrax`. The
+bound `dt` sets the first trial size. The controller chooses later steps.
+Each world adapts independently.
+
+```python
+import diffrax as dfx
+
+method = smx.Diffrax(
+    solver=dfx.Tsit5(),
+    stepsize_controller=dfx.PIDController(rtol=1e-6, atol=1e-8),
+    adjoint=dfx.RecursiveCheckpointAdjoint(),
+    max_steps=4096,
+)
+adaptive = run.integrator(method, dt=0.0001)
+first = adaptive.rollout(params, state, control, duration=0.015, save_at=[0.01])
+rest = adaptive.resume(first.continuation, params, control, duration=0.005)
+history = first.continuation.solver_state
+```
+
+The first sample is interpolated at 10 ms. The checkpoint retains the
+15 ms endpoint, the solver and controller caches, jump flag and next
+proposed step. Inspect `history.accepted`, `history.rejected` and
+`history.next_dt` for each world. Resume only with the same continuous
+problem. Use `rollout` to start afresh after a discontinuity.
+
+Supported solvers are Tsit5, Dopri5 and Bosh3 with a PID controller.
+Use RecursiveCheckpointAdjoint for reverse differentiation, ForwardMode
+for directional products, or DirectAdjoint for both. Adaptive integration
+requires a duration. Calling `step` raises `UnsupportedQueryError`.
