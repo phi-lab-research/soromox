@@ -14,6 +14,7 @@ from ...queries import Query
 from ...runtime import ModelRuntime
 from ...status import OPERATION_IDS
 from .. import commands as submit
+from .. import groups as batches
 from ..status import WarpStatus
 from . import kernels, recursive
 from .dynamics_terms import evaluate_dynamics_term_kernel
@@ -350,6 +351,16 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             TypeError: If a supplied operand has an unexpected type.
             ValueError: If a shape, owner or address range is incompatible.
         """
+        if (
+            workspace is None
+            and target is None
+            and out is None
+            and status is None
+            and observe_solve.get() is None
+            and not isinstance(generalized_input, wp.array)
+            and batches.can_group(runtime)
+        ):
+            return batches.execute(runtime, name, params, state, generalized_input)
         if workspace is None:
             stream = wp.get_stream(runtime.device) if runtime.device.is_cuda else None
             workspace = getattr(scratch, "workspace", None)

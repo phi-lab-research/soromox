@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from ..actuation import queries as actuation
 from ..mechanics import queries as mechanics
 from ..queries import Query
-from . import integration
+from . import groups, integration
 from .actuation import queries as projection
 from .derivatives import products
 from .math.rotations import rotate_jacobian_to_local
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from ..runtime import ModelRuntime
 
 __all__ = [
+    "groups",
     "products",
     "apply_configuration_operation",
     "configuration_rates",

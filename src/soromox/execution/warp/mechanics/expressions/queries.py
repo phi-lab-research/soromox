@@ -63,9 +63,7 @@ def eval_query(
     )
     if name == "strain":
         link, basis = strain_map(model, values["target"], run.num_worlds)
-        if not np.all(basis == basis[:1]):
-            raise UnsupportedQueryError("Warp strain requires shared samples")
-        weights = basis[0]
+        weights = graph.sample(basis)
         if link.layout.spatial_discretization.normalize_rotation:
             weights = weights.astype(object)
             weights[..., :3, :] /= params[model, link.spec, "length"].item()
@@ -83,8 +81,9 @@ def eval_query(
         if kinematic
         else plan.path
     )
-    if not np.all(path.coordinates == path.coordinates[:1]):
-        raise UnsupportedQueryError("Warp expressions require shared frame coordinates")
+    path.coordinates = graph.sample(path.coordinates)[None]
+    if len(path.basis_samples) > 1:
+        path.basis_samples = graph.sample(path.basis_samples)[None]
     packed = np.concatenate([params[k].ravel() for k in path.fields])
     if kinematic:
         poses = eval_frame_poses(path, packed, q)

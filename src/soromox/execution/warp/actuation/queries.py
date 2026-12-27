@@ -13,6 +13,7 @@ from ...arrays import Control, Parameters, State
 from ...runtime import ModelRuntime
 from ...status import OPERATION_IDS, Status
 from .. import commands as submit
+from .. import groups as batches
 from ..fields import bind_fields
 from ..operands import gather
 
@@ -428,6 +429,20 @@ def resolve(runtime: ModelRuntime) -> Callable:
         Returns:
             Per-model outputs and global diagnostics.
         """
+        if (
+            stage is None
+            and not isinstance(external_force, wp.array)
+            and batches.can_group(runtime)
+        ):
+            return batches.execute(
+                runtime,
+                "actuation_matrix",
+                params,
+                state,
+                control,
+                external_force,
+                compute_efforts=compute_efforts,
+            )
         if stage is None:
             status = runtime.status()
             status_codes = wp.zeros(

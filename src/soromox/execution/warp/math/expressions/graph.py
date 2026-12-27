@@ -34,6 +34,21 @@ class ExpressionGraph:
         self.rows = []
         self.memo = {}
         self.input_width = 0
+        self.samples: list[np.ndarray] = []
+
+    def sample(self, values: np.ndarray) -> np.ndarray:
+        """Keep common samples literal and pack varying rows as inactive inputs.
+
+        Args:
+            values: Material coordinates or basis weights in world order.
+
+        Returns:
+            A row of literals or symbols with the sample axes preserved.
+        """
+        if np.all(values == values[:1]):
+            return values[0]
+        self.samples.append(values.reshape(len(values), -1))
+        return self.input(values)
 
     def node(
         self, op: int, a: int = 0, b: int = 0, value: float = 0.0

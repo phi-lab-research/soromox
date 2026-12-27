@@ -119,11 +119,37 @@ operands independently before running the tape. Both directions then
 apply the chain rule in dependency order. Repeated products reuse the
 local derivatives until the linearization closes.
 
-Use a homogeneous batch for linearization. Warp storage grows with the
-number of worlds and recorded operations. Requesting both directions in
-`"autodiff"` mode retains two sets of local derivatives. Bounded efforts
-and frame coordinates that vary across worlds currently raise
-`UnsupportedQueryError` on the Warp expression path.
+JAX linearizes homogeneous batches. Warp also accepts heterogeneous batches.
+The expression recorder packs compatible builds of a common specification
+together. Model handles select the original rows. Pass loads or accelerations
+as dictionaries keyed by model when differentiating heterogeneous queries.
+Bounded effort derivatives remain unsupported.
+
+For a Warp batch containing three occurrences of `short` and two of `long`,
+select the density of the first link on the short model and both links on
+the long model. The trailing comma retains a one-column entity axis.
+
+```python
+fields = (short.parameters[a,].density, long.parameters[a, b].density)
+query = solver.query("step", wrt=fields)
+result, linear = query.linearize(params, state, control)
+with linear:
+    direction = params.tangent({
+        fields[0]: params[short].link_density,
+        fields[1]: params[long].link_density,
+    })
+    variation = linear.jvp(params=direction)
+    seed = result.tangent()
+    seed[short].v.fill_(1.0)
+    seed[long].v.fill_(1.0)
+    gradient = linear.vjp(seed).params
+```
+
+If short densities vary per world and long densities are shared, the two
+`link_density` gradients have shapes `(3, 1)` and `(1, 2)`. The second
+sums contributions from both long worlds. Per-world frame samples are
+packed as inactive inputs. Storage grows with the number of worlds and
+recorded operations. Autodiff retains separate partials for each direction.
 
 For a free base, request a tangent linearization to vary the rotation with
 three coordinates. The following direction corresponds to an infinitesimal

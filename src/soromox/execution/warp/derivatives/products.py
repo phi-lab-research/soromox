@@ -19,6 +19,7 @@ from ..math.expressions import graph as ops
 from ..math.expressions.evaluation import eval_operation
 from ..mechanics.factors import ForwardDynamicsStage, InertiaFactors
 from ..mechanics.workspace import allocate_workspace, observe_solve
+from . import groups
 from .autodiff import local_partials
 from .forward_dynamics import (
     ImplicitSolveSlots,
@@ -267,6 +268,7 @@ class _DerivativeProgram:
         sources: Slot indices for the selected input scalars.
         targets: Slot indices for the output scalars.
         boundaries: Implicit solve sites between scalar instruction ranges.
+        samples: Optional per-world material samples.
         input_width: Number of primal scalars packed per world.
     """
 
@@ -278,6 +280,8 @@ class _DerivativeProgram:
     """Result slots in output order, allowing repeated indices."""
     boundaries: tuple[ImplicitSolveSlots, ...]
     """Solve boundaries in chronological order, with compact slot indices."""
+    samples: tuple[wp.array, ...]
+    """Device sample grids in graph input order."""
     input_width: int
     """Packed row width including inactive primal inputs."""
 
@@ -332,6 +336,9 @@ def _compile(
                 wp.array([slots[i] for i in inputs], dtype=int, device=device),
             )
             for inputs, outputs in boundaries
+        ),
+        tuple(
+            binding.runtime._ops.array(binding.runtime, grid) for grid in graph.samples
         ),
         graph.input_width,
     )
@@ -430,6 +437,8 @@ def linearize(
     """
     run = binding.runtime
     device = run.device
+    if len(run.groups) > 1:
+        return groups.linearize(binding, values, active)
     num_worlds = run.num_worlds
     selected, pack, unpack = inputs(binding, active)
     if (
@@ -478,6 +487,7 @@ def linearize(
         cache.program = _compile(binding, values, tuple(selected), stages)
         cache.key = key
         cache.leaves = ()
+    leaves.extend(cache.program.samples)
     if len(cache.leaves) != len(leaves) or any(
         a is not b for a, b in zip(cache.leaves, leaves, strict=True)
     ):

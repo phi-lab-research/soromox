@@ -148,7 +148,7 @@ class DifferentiableQuery:
     """
 
     runtime: ModelRuntime
-    """Owner of the homogeneous world batch."""
+    """Owner of the requested world batch."""
     name: str
     """Name of the bound operation."""
     operation: Callable[..., Any]
@@ -172,7 +172,7 @@ class DifferentiableQuery:
 
         Raises:
             ValueError: If the policy, products or input selection are invalid.
-            UnsupportedQueryError: If worlds are heterogeneous or rules are missing.
+            UnsupportedQueryError: If the requested rules are missing.
         """
         if self.coordinates not in ("storage", "tangent"):
             raise ValueError("Choose storage or tangent coordinates")
@@ -180,12 +180,20 @@ class DifferentiableQuery:
             raise ValueError("Choose mixed, analytic or autodiff")
         if not self.modes or not set(self.modes) <= {"jvp", "vjp"}:
             raise ValueError("Expected jvp and/or vjp")
+        if any(not isinstance(ref, str) for ref in self.wrt):
+            object.__setattr__(
+                self,
+                "wrt",
+                tuple(
+                    item
+                    for ref in self.wrt
+                    for item in (
+                        (ref,) if isinstance(ref, str) else storage.expand_fields(ref)
+                    )
+                ),
+            )
         if len(set(self.wrt)) != len(self.wrt):
             raise ValueError("Duplicate derivative input")
-        if len(self.runtime.groups) != 1:
-            raise UnsupportedQueryError(
-                "Linearization currently requires homogeneous worlds"
-            )
         for ref in self.wrt:
             if isinstance(ref, str):
                 if (
@@ -258,6 +266,8 @@ class DifferentiableQuery:
                 raise ValueError("Requested derivative input missing")
             active = {k: v for k, v in active.items() if k in names}
         value, record = self.runtime._ops.products.linearize(self, values, active)
+        if len(self.runtime.groups) > 1:
+            return value, record
         model = self.runtime.models[0]
         if self.coordinates == "storage" or model.spec.root_joint.kind != "free":
             return value, record

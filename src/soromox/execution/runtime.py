@@ -122,7 +122,7 @@ class ModelRuntime:
                 analytical coverage or "autodiff" for automatic differentiation.
             modes: Request "jvp", "vjp" or both. An empty tuple selects both
                 when another derivative option is set.
-            wrt: Operand names or single-entity parameter references. An empty
+            wrt: Operand names or parameter references. An empty
                 tuple selects every differentiable input supplied at evaluation.
             coordinates: Use "storage" for the stored configuration or "tangent"
                 for perturbations in generalized velocity coordinates.

@@ -1,0 +1,384 @@
+"""Group Warp recordings by layout while preserving user model identities."""
+
+from collections import defaultdict
+from dataclasses import dataclass, fields, replace
+from typing import Any
+
+import numpy as np
+import warp as wp
+
+from ...model import Model
+from ..actuation.queries import StateDerivative
+from ..arrays import Data, State
+from ..mechanics.types import DynamicsTerms
+from ..runtime import ModelRuntime
+from . import commands as submit
+from .fields import describe_fields
+from .layouts import entities, layout_signature
+from .status import WarpStatus
+
+
+@wp.kernel
+def _transfer_kernel(
+    local: wp.array[Any], packed: wp.array[Any], ranges: wp.array2d[int], reverse: bool
+) -> None:
+    """Pack model rows or transpose the broadcast into original storage.
+
+    Args:
+        local: Original field buffers, possibly shared across worlds.
+        packed: Full row buffers for one execution layout.
+        ranges: First packed row and occurrence count for each field.
+        reverse: Sum the rows corresponding to each original broadcast input.
+
+    Returns:
+        None. Each thread owns its destination row.
+    """
+    field, row = wp.tid()
+    start = ranges[field, 0]
+    count = ranges[field, 1]
+    width = local[field].width
+    if row >= count or width == 0:
+        return
+    x = local[field].values
+    y = packed[field].values
+    shared = x.shape[0] == width
+    for j in range(width):
+        offset = (start + row) * width + j
+        if not reverse:
+            y[offset] = x[(row * width) % x.shape[0] + j]
+        elif shared:
+            if row == 0:
+                total = wp.float64(0.0)
+                for i in range(count):
+                    total += wp.float64(y[offset + i * width])
+                x[j] = type(x[0])(total)
+        else:
+            x[row * width + j] = y[offset]
+
+
+@dataclass
+class Group:
+    """One homogeneous program and model spans in its row order.
+
+    Args:
+        runtime: Homogeneous runtime for compatible builds.
+        spans: First row and count for each original model.
+        owners: Parameter owner on the first build for each original entity.
+    """
+
+    runtime: ModelRuntime
+    spans: dict[Model, tuple[int, int]]
+    owners: dict[tuple, Any]
+
+    def pack(self, data: Data, *, reverse: Data | None = None) -> Data:
+        """Join fields or distribute their gradients with one device launch.
+
+        Args:
+            data: Original inputs supplying field shapes.
+            reverse: Packed cotangents for a transpose transfer.
+
+        Returns:
+            Local operands or gradients in the caller's storage.
+        """
+        model = self.runtime.models[0]
+        leaves = {}
+        pairs = []
+        for key, source in data._leaves.items():
+            owner, entity, name = key
+            if owner not in self.spans:
+                continue
+            self.runtime._ops.validate(self.runtime, source, name)
+            if source.shape[0] not in (1, self.spans[owner][1]):
+                raise ValueError("Incorrect local world count")
+            local = model, self.owners[owner, entity], name
+            if len(self.spans) == 1:
+                if reverse is None:
+                    leaves[local] = source
+                else:
+                    leaves[key] = reverse._leaves[local]
+                continue
+            if reverse is None:
+                if local not in leaves:
+                    leaves[local] = wp.empty(
+                        (self.runtime.num_worlds, *source.shape[1:]),
+                        dtype=source.dtype,
+                        device=source.device,
+                    )
+                target = leaves[local]
+            else:
+                target = reverse._leaves[local]
+                source = leaves[key] = wp.empty(
+                    (source.shape[0], *target.shape[1:]),
+                    dtype=target.dtype,
+                    device=target.device,
+                )
+            if (
+                source.shape[1:] != target.shape[1:]
+                or target.shape[0] != self.runtime.num_worlds
+            ):
+                raise ValueError("Packed field shape mismatch")
+            if source.size:
+                pairs.append((source, target, self.spans[owner]))
+        if pairs:
+            sources, targets, ranges = zip(*pairs, strict=True)
+            device = self.runtime.device
+            submit.launch(
+                _transfer_kernel,
+                (len(pairs), max(n for _, n in ranges)),
+                inputs=[
+                    describe_fields(self.runtime, sources),
+                    describe_fields(self.runtime, targets),
+                    wp.array(ranges, dtype=int, device=device),
+                    reverse is not None,
+                ],
+                device=device,
+            )
+        return type(data)(data.runtime if reverse is not None else self.runtime, leaves)
+
+
+def partition(
+    run: ModelRuntime,
+    selections: dict[Model, tuple] | None = None,
+    *,
+    separate: bool = False,
+) -> list[Group]:
+    """Group compatible models in local occurrence order.
+
+    Args:
+        run: Original ordered worlds.
+        selections: Optional indices for selected parameter fields.
+        separate: Preserve model-specific frame or load selections.
+
+    Returns:
+        Homogeneous groups with reversible owner and row maps.
+    """
+    if selections is None and not separate and hasattr(run, "_layout_groups"):
+        return run._layout_groups
+    layouts = defaultdict(list)
+    for model in run.groups:
+        frames = [edge.parent for edge in model.spec.connections]
+        frames.extend(inertia.frame for inertia in model.spec.inertias)
+        varies = any(np.atleast_1d(frame.coordinate).shape[0] > 1 for frame in frames)
+        key = (
+            model
+            if separate or varies
+            else (layout_signature(model), selections[model] if selections else ())
+        )
+        layouts[key].append(model)
+    batches = []
+    for models in layouts.values():
+        first = models[0]
+        spans = {}
+        total = 0
+        for model in models:
+            count = len(run.groups[model])
+            spans[model] = total, count
+            total += count
+        local = first.prepare(
+            backend="warp",
+            device=run.device,
+            dtype=run.dtype,
+            num_worlds=total,
+            forward_dynamics_solver=run.forward_dynamics_solver,
+        )
+        local._world_ids = tuple(row for model in models for row in run.groups[model])
+        owners = {
+            (m, x): y
+            for m in models
+            for x, y in zip(entities(m), entities(first), strict=True)
+        }
+        batches.append(Group(local, spans, owners))
+    if selections is None and not separate:
+        run._layout_groups = batches
+    return batches
+
+
+def split(group: Group, result: Any) -> dict[Model, Any]:
+    """Expose contiguous model views of a packed query result.
+
+    Args:
+        group: Execution layout and model spans.
+        result: Local state, dynamics terms, rates or array.
+
+    Returns:
+        Values keyed by original model.
+    """
+    parts = {}
+    if len(group.spans) == 1 and not isinstance(result, State):
+        return {group.runtime.models[0]: result}
+    for model, (start, count) in group.spans.items():
+        rows = slice(start, start + count)
+        if isinstance(result, State):
+            parts[model] = {
+                (model, e, k): x[rows]
+                if x.size
+                else wp.empty((count, *x.shape[1:]), dtype=x.dtype, device=x.device)
+                for (_, e, k), x in result._leaves.items()
+            }
+        else:
+
+            def view(x: wp.array, rows: slice = rows, count: int = count) -> wp.array:
+                """Select possibly empty rows.
+
+                Args:
+                    x: Local result.
+                    rows: Row slice.
+                    count: Local world count.
+
+                Returns:
+                    A model view with the same trailing dimensions.
+                """
+                return (
+                    x[rows]
+                    if x.size
+                    else wp.empty((count, *x.shape[1:]), dtype=x.dtype, device=x.device)
+                )
+
+            if isinstance(result, tuple):
+                parts[model] = type(result)(*(view(x) for x in result))
+            elif isinstance(result, DynamicsTerms):
+                parts[model] = DynamicsTerms(
+                    *(view(getattr(result, f.name)) for f in fields(result))
+                )
+            else:
+                parts[model] = view(result)
+    return parts
+
+
+def combine(run: ModelRuntime, parts: dict[Model, Any]) -> Any:
+    """Restore the same structure as the heterogeneous primal query.
+
+    Args:
+        run: Caller runtime.
+        parts: Per-model outputs in local occurrence order.
+
+    Returns:
+        A state, rates with model fields or a model dictionary.
+    """
+    first = parts[run.models[0]]
+    if isinstance(first, dict):
+        return State(
+            run, {k: x for model in run.groups for k, x in parts[model].items()}
+        )
+    if isinstance(first, StateDerivative):
+        return StateDerivative(
+            *({m: parts[m][i] for m in run.groups} for i in range(3))
+        )
+    return {m: parts[m] for m in run.groups}
+
+
+@wp.kernel
+def _scatter_status_kernel(
+    ids: wp.array[int],
+    code: wp.array[int],
+    operation: wp.array[int],
+    field: wp.array[int],
+    step: wp.array[int],
+    time: wp.array[wp.float64],
+    codes: wp.array[int],
+    operations: wp.array[int],
+    fields: wp.array[int],
+    steps: wp.array[int],
+    times: wp.array[wp.float64],
+) -> None:
+    """Restore each result to its original world.
+
+    Args:
+        ids: Global rows.
+        code: Local failure codes.
+        operation: Local operation identifiers.
+        field: Local field identifiers.
+        step: Local failure steps.
+        time: Local failure times.
+        codes: Global failure codes.
+        operations: Global operation identifiers.
+        fields: Global field identifiers.
+        steps: Global failure steps.
+        times: Global failure times.
+
+    Returns:
+        None. Writes the five diagnostic fields.
+    """
+    i = wp.tid()
+    j = ids[i]
+    codes[j] = code[i]
+    operations[j] = operation[i]
+    fields[j] = field[i]
+    steps[j] = step[i]
+    times[j] = time[i]
+
+
+def can_group(run: ModelRuntime) -> bool:
+    """Check whether packing eliminates duplicate execution.
+
+    Args:
+        run: Caller runtime.
+
+    Returns:
+        Whether distinct model identities share a layout.
+    """
+    return len(run.groups) > 1 and len(partition(run)) < len(run.groups)
+
+
+def execute(
+    run: ModelRuntime, operation: Any, *inputs: Data | dict | None, **options: Any
+) -> tuple[Any, WarpStatus]:
+    """Run one eager step, projection or mechanical query per layout.
+
+    Args:
+        run: Original world batch.
+        operation: Integrator or query name.
+        *inputs: Model fields or generalized loads in caller storage.
+        **options: Projection options.
+
+    Returns:
+        Per-model values and diagnostics in global world order.
+    """
+    status = run.status()
+    parts = {}
+    for group in partition(run):
+        local = group.runtime
+        args = []
+        for x in inputs:
+            if isinstance(x, Data):
+                if x.runtime is not run:
+                    raise ValueError("Expected operands from this runtime")
+                args.append(group.pack(x))
+            elif isinstance(x, dict):
+                data = Data(run, {(m, None, "input"): a for m, a in x.items()})
+                args.append(group.pack(data)._leaves[local.models[0], None, "input"])
+            elif x is None:
+                args.append(None)
+            else:
+                raise TypeError("Expected heterogeneous model operands")
+        if not isinstance(operation, str):
+            result, diagnostics = replace(operation, runtime=local)._advance(*args)
+        elif operation == "actuation_matrix":
+            terms, diagnostics = local.query(operation).evaluate(*args, **options)
+            result = terms[local.models[0]]
+        else:
+            result, diagnostics = local.query(operation).evaluate(
+                *args[:2], generalized_input=args[2]
+            )
+        parts.update(split(group, result))
+        submit.launch(
+            _scatter_status_kernel,
+            local.num_worlds,
+            inputs=[
+                diagnostics.world_id,
+                diagnostics.code,
+                diagnostics.operation,
+                diagnostics.field,
+                diagnostics.step,
+                diagnostics.time,
+            ],
+            outputs=[
+                status.code,
+                status.operation,
+                status.field,
+                status.step,
+                status.time,
+            ],
+            device=run.device,
+        )
+    return combine(run, parts), status

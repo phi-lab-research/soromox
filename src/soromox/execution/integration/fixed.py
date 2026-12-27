@@ -107,6 +107,14 @@ class FixedStepIntegrator:
         """
         ops = self.runtime._ops
         query = self.runtime.query("state_derivative")
+        if (
+            previous is None
+            and out is None
+            and scratch is None
+            and len(self.runtime.groups) > 1
+            and ops.groups.can_group(self.runtime)
+        ):
+            return ops.groups.execute(self.runtime, self, params, state, control)
         status = previous
 
         def rates(current: State, index: int) -> tuple:
@@ -263,7 +271,7 @@ class FixedStepIntegrator:
                 analytical coverage or "autodiff" for automatic differentiation.
             modes: Request "jvp", "vjp" or both. An empty tuple selects both
                 when another derivative option is set.
-            wrt: Operand names or single-entity parameter references. An empty
+            wrt: Operand names or parameter references. An empty
                 tuple selects every differentiable input supplied at evaluation.
             coordinates: Use "storage" for the stored configuration or "tangent"
                 for perturbations in generalized velocity coordinates.

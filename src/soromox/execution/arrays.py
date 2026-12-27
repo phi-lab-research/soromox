@@ -65,7 +65,7 @@ class Data:
         """Construct a direction for the selected state coordinates.
 
         Args:
-            fields: Directions keyed by single-entity parameter references.
+            fields: Directions keyed by parameter references.
             coordinates: Use "storage" for the original fields or "tangent"
                 for a state direction with one configuration entry per velocity.
             **directions: State fields or actuator names mapped to native arrays
@@ -428,6 +428,23 @@ class Selection:
         return type(self.data)(run, leaves)
 
 
+def expand_fields(ref: sm.ParameterRef) -> tuple[sm.ParameterRef, ...]:
+    """Resolve the entity axis of a parameter reference in user order.
+
+    Args:
+        ref: One or several fields on the same model.
+
+    Returns:
+        One scalar-entity reference for each selected owner.
+    """
+    if not ref.selection.keep_entity_axis:
+        return (ref,)
+    return tuple(
+        sm.ParameterRef(ref.owner.parameters[item], ref.name, ref.is_custom)
+        for item in ref.selection.entities
+    )
+
+
 def field_key(ref: sm.ParameterRef) -> tuple:
     """Identify the physical leaf selected by one typed parameter.
 
@@ -443,7 +460,7 @@ def field_key(ref: sm.ParameterRef) -> tuple:
     if not isinstance(ref, sm.ParameterRef) or ref.selection.keep_entity_axis:
         raise ValueError("Supply a parameter reference for a single entity")
     item = ref.selection.entities[0]
-    return item.owner, item.spec, ref.name
+    return item.owner, item.spec, "custom:" + ref.name if ref.is_custom else ref.name
 
 
 _DataT = TypeVar("_DataT", bound=Data)
@@ -468,6 +485,17 @@ def _tangent(
     leaves = {k: run._ops.products.zeros_like(v) for k, v in data._leaves.items()}
     for field, value in fields.items():
         if isinstance(data, Parameters):
+            if field.selection.keep_entity_axis:
+                run._ops.validate(run, value, "tangent")
+                if value.shape[1:] != field.shape:
+                    raise ValueError("Tangent shape must match parameter selection")
+                width = int(np.prod(field.shape[1:]))
+                for i, ref in enumerate(expand_fields(field)):
+                    key = field_key(ref)
+                    if key not in leaves or leaves[key].shape[0] != value.shape[0]:
+                        raise ValueError("Tangent shape must match source rows")
+                    leaves[key] = run._ops.extract(value, i * width, ref.shape)
+                continue
             key = field_key(field)
         elif isinstance(field, str) and len(run.groups) == 1:
             key = run.models[0], None, field
