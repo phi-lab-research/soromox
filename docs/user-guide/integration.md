@@ -31,7 +31,46 @@ JAX reuses its compiled scan for compatible array shapes and schedules.
 
 For fixed steps, choose durations and offsets that are multiples of `dt`.
 `save_at` selects exact offsets and `save_dt` includes both endpoints.
-Omit both for the final sample alone. The example records the state at
-10 ms and resumes at 15 ms. The second result contains six samples from
-15 to 20 ms. Inspect `rest.times` and `rest.state.q` with world first
-and saved time second. Use the same solver, parameters and commands to resume.
+Omit both for the final sample alone. The continuation always holds the last
+accepted state, even when the save grid omits that endpoint. Resume with the
+same solver, parameters and commands. In `rest.times` and `rest.state.q`, the
+world axis comes first and the saved time axis comes second.
+
+## Define a fixed step method
+
+Both backends accept a class with a `bind(runtime, *, dt)` method. This is
+the `smx.IntegrationMethod` protocol. The runtime calls it once when you
+choose an integrator. A method can check backend support there and raise
+`smx.UnsupportedQueryError` before any numerical work begins.
+
+For an explicit Runge–Kutta method, return a `smx.FixedStepIntegrator`.
+The midpoint method evaluates the coupled rates at the start, uses them
+to predict a state halfway through the step, and advances the original
+state with the midpoint rates.
+
+```python
+class Midpoint:
+    def bind(self, runtime: smx.ModelRuntime, *, dt: float) -> smx.FixedStepIntegrator:
+        return smx.FixedStepIntegrator(
+            runtime,
+            dt,
+            stages=((0.5,),),
+            weights=(0.0, 1.0),
+        )
+
+
+midpoint = run.integrator(Midpoint(), dt=0.0001)
+updated = midpoint.step(params, state, control)
+```
+
+The solver evaluates the first rate at the initial state. Each row of `stages`
+supplies one coefficient per earlier rate. Multiply the row sum by `dt`
+to get the trial time offset. The final `weights` include every rate and
+must sum to one. Keep the coefficients fixed after binding. JAX traces the
+stage sequence and Warp reserves storage for each rate. The shared driver
+handles coupled actuator states, failed rows, saves and restarts.
+
+For a method with its own numerical driver, return an object implementing
+`smx.Integrator`. It provides `step`, `rollout` and `resume`, including
+the same error policy and continuation ownership. Raise
+`smx.UnsupportedQueryError` for operations the driver cannot perform.

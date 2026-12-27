@@ -1,5 +1,7 @@
 """Coupled rotor and first order filter with a known solution."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -81,3 +83,83 @@ def check_steps(run, array, host):
     np.testing.assert_allclose(host(next_state.time)[:, 0], [solver.dt, 0])
     for field in next_state._leaves.values():
         np.testing.assert_array_equal(host(field)[1], 0.0)
+
+
+class Midpoint:
+    """An application method defined without backend imports or inheritance."""
+
+    def bind(self, runtime: smx.ModelRuntime, *, dt: float) -> smx.FixedStepIntegrator:
+        """Use the derivative at the midpoint to advance the entire step.
+
+        Args:
+            runtime: Prepared mechanism.
+            dt: Fixed step in seconds.
+
+        Returns:
+            An explicit midpoint integrator.
+        """
+        return smx.FixedStepIntegrator(
+            runtime, dt, stages=((0.5,),), weights=(0.0, 1.0)
+        )
+
+
+def check_custom_method(run, array, host):
+    """Test a user method and a weighted three-stage formula on the rotor.
+
+    Args:
+        run: Two worlds in double precision.
+        array: Convert nested lists to native arrays.
+        host: Return values for comparison with NumPy.
+    """
+    params = run.parameters()
+    state = run.state(params)
+    control = run.control(motor=array([[1.0], [2.0]]))
+    method = Midpoint()
+    assert isinstance(method, smx.IntegrationMethod)
+    solver = run.integrator(method, dt=0.01)
+    assert isinstance(solver, smx.Integrator)
+    first = solver.step(params, state, control)
+    np.testing.assert_allclose(host(first.actuator_state), [[0.375], [0.75]])
+    np.testing.assert_allclose(host(first.v), [[0.0025], [0.005]])
+    np.testing.assert_allclose(host(first.q), 0)
+    split = solver.rollout(params, state, control, duration=0.01, save_at=[0.0])
+    rest = solver.resume(split.continuation, params, control, duration=0.01)
+    second = solver.step(params, first, control)
+    for name in ("q", "v", "actuator_state", "time"):
+        np.testing.assert_allclose(
+            host(getattr(rest.continuation.state, name)), host(getattr(second, name))
+        )
+    # Kutta's third-order method has a negative trial coefficient and
+    # weights on all stages. Check against the cubic Taylor polynomial.
+    kutta = smx.FixedStepIntegrator(
+        run, 0.01, stages=((0.5,), (-1.0, 2.0)), weights=(1 / 6, 2 / 3, 1 / 6)
+    )
+    final = kutta.rollout(params, state, control, duration=0.01).continuation.state
+    np.testing.assert_allclose(
+        host(final.actuator_state)[:, 0],
+        np.array([1, 2]) * (0.5 - 0.5**2 / 2 + 0.5**3 / 6),
+    )
+    np.testing.assert_allclose(
+        host(final.q)[:, 0], np.array([1, 2]) * 0.01**3 / (6 * 0.02)
+    )
+    # A four-stage method can have different weights from classical RK4.
+    three_eighths = smx.FixedStepIntegrator(
+        run,
+        0.01,
+        stages=((1 / 3,), (-1 / 3, 1.0), (1.0, -1.0, 1.0)),
+        weights=(1 / 8, 3 / 8, 3 / 8, 1 / 8),
+    )
+    trial = three_eighths.step(params, state, control)
+    np.testing.assert_allclose(
+        host(trial.actuator_state)[:, 0],
+        np.array([1, 2]) * (1 - (1 - 0.5 + 0.5**2 / 2 - 0.5**3 / 6 + 0.5**4 / 24)),
+    )
+    with pytest.raises(smx.UnsupportedQueryError):
+        run.integrator(object(), dt=0.01)
+    incomplete = SimpleNamespace(bind=lambda runtime, *, dt: object())
+    with pytest.raises(TypeError, match="step, rollout and resume"):
+        run.integrator(incomplete, dt=0.01)
+    with pytest.raises(ValueError, match="coefficients"):
+        smx.FixedStepIntegrator(run, 0.01, stages=((1, 0),), weights=(0, 1))
+    with pytest.raises(ValueError, match="weight"):
+        smx.FixedStepIntegrator(run, 0.01, stages=((0.5,),), weights=(0.5, 0.6))

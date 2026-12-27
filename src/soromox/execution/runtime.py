@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from math import isfinite
 from typing import TYPE_CHECKING, Any, cast
 
 from . import backends, defaults
 from .arrays import Control, Parameters, State, import_tree
-from .integration import Integrator
+from .integration import IntegrationMethod, Integrator
+from .integration.protocols import SolverT
 from .queries import ErrorPolicy, Query, UnsupportedQueryError
 from .status import Status
 from .worlds import group_worlds
@@ -583,17 +585,34 @@ class ModelRuntime:
             params, state, control, external_force=external_force, errors=errors
         )
 
-    def integrator(self, method, *, dt: float) -> Integrator:
+    def integrator(self, method: IntegrationMethod[SolverT], *, dt: float) -> SolverT:
         """Bind a time integration method.
 
         Args:
-            method: Numerical method specification.
-            dt: Duration of one fixed step in seconds.
+            method: Numerical specification implementing the binding protocol.
+            dt: Fixed step duration or first adaptive trial in seconds.
 
         Returns:
-            Integrator with step and rollout operations.
+            Integrator with step, rollout and resume operations.
+
+        Raises:
+            ValueError: The step size is nonpositive or nonfinite.
+            UnsupportedQueryError: The method is unavailable on this runtime.
+            TypeError: The bound object lacks a required operation.
         """
-        return Integrator(self, method, dt)
+        if not isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be positive and finite")
+        if not isinstance(method, IntegrationMethod) or not callable(method.bind):
+            raise UnsupportedQueryError(f"Unsupported integration method {method!r}")
+        solver = method.bind(self, dt=dt)
+        if not isinstance(solver, Integrator) or not all(
+            callable(operation)
+            for operation in (solver.step, solver.rollout, solver.resume)
+        ):
+            raise TypeError(
+                "bind must return an integrator with step, rollout and resume"
+            )
+        return solver
 
     def allocate_state(self) -> State:
         """Allocate independent storage for a Warp step.

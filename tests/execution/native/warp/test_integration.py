@@ -9,7 +9,7 @@ import warp as wp
 import soromox as smx
 from soromox import model as sm
 from tests.cases.mechanisms import filtered_flexor
-from tests.execution.integration_cases import check_steps, rotor
+from tests.execution.integration_cases import check_custom_method, check_steps, rotor
 
 
 def test_fixed_steps(device):
@@ -191,3 +191,15 @@ def test_grouped_rollout(device: str) -> None:
         np.testing.assert_allclose(
             fresh.continuation.state[model].v.numpy(), state[model].v.numpy(), atol=1e-9
         )
+
+
+def test_custom_method(device: str) -> None:
+    """Exercise custom formulas with independent Warp stage storage.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    run = rotor().prepare(backend="warp", device=device, num_worlds=2, dtype="float64")
+    check_custom_method(
+        run, lambda x: wp.array(x, dtype=wp.float64, device=device), lambda x: x.numpy()
+    )

@@ -5,9 +5,15 @@ from unittest.mock import patch
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 import soromox as smx
-from tests.execution.integration_cases import check_steps, rotor
+from tests.execution.integration_cases import (
+    Midpoint,
+    check_custom_method,
+    check_steps,
+    rotor,
+)
 
 
 def test_fixed_steps():
@@ -19,11 +25,16 @@ def test_fixed_steps():
         check_steps(run, jnp.asarray, np.asarray)
 
 
-def test_repeated_rollout_trace() -> None:
-    """Reuse the compiled scan while changing commands and differentiating."""
+@pytest.mark.parametrize("method", [smx.SemiImplicitEuler(), Midpoint()])
+def test_repeated_rollout_trace(method: smx.IntegrationMethod) -> None:
+    """Reuse the compiled scan while changing commands and differentiating.
+
+    Args:
+        method: Built-in or user supplied integration method.
+    """
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         runtime = rotor().prepare(backend="jax", device="cpu", dtype="float64")
-        solver = runtime.integrator(smx.SemiImplicitEuler(), dt=0.001)
+        solver = runtime.integrator(method, dt=0.001)
         params = runtime.parameters()
         state = runtime.state(params)
 
@@ -51,3 +62,12 @@ def test_repeated_rollout_trace() -> None:
             assert before > 0 and traced.call_count == before
         np.testing.assert_allclose(second, 2 * first)
         np.testing.assert_allclose(jax.jit(jax.grad(velocity))(jnp.array(1.0)), first)
+
+
+def test_custom_method() -> None:
+    """Advance with a user supplied method through the JAX scan."""
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        run = rotor().prepare(
+            backend="jax", device="cpu", num_worlds=2, dtype="float64"
+        )
+        check_custom_method(run, jnp.asarray, np.asarray)

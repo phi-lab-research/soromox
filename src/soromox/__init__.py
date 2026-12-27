@@ -18,11 +18,20 @@ from .execution import (
     NumericalError,
     UnsupportedQueryError,
 )
-from .execution.integration import RK4, SemiImplicitEuler
+from .execution.integration import (
+    RK4,
+    FixedStepIntegrator,
+    IntegrationMethod,
+    Integrator,
+    SemiImplicitEuler,
+)
 
 __version__ = version("soromox")
 
 __all__ = [
+    "FixedStepIntegrator",
+    "IntegrationMethod",
+    "Integrator",
     "RK4",
     "SemiImplicitEuler",
     "DynamicsTerms",
