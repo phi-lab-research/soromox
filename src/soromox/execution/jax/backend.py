@@ -1,10 +1,12 @@
 """Bind JAX array operations and query families to ModelRuntime."""
 
 from ..actuation import queries as actuation
+from ..geometry import Contours
 from ..mechanics import queries as mechanics
 from . import integration
 from .actuation import queries as projection
 from .derivatives import products
+from .geometry import contours
 from .mechanics.queries import resolve as resolve_mechanics
 from .operands import (
     array,
@@ -52,6 +54,8 @@ def unsupported(model, name):
     Returns:
         Capability error or None.
     """
+    if name == "section_contours":
+        return mechanics.unsupported(model, "forward_kinematics")
     if name in actuation.OPERATIONS:
         return actuation.unsupported(model) or mechanics.unsupported(model, "jacobian")
     return mechanics.unsupported(model, name)
@@ -67,6 +71,8 @@ def resolve(runtime, name):
     Returns:
         Backend query.
     """
+    if name == "section_contours":
+        return Contours(runtime, name, contours)
     return actuation.resolve(runtime, name, resolve_mechanics, projection.resolve)
 
 

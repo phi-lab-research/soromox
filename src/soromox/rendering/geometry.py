@@ -7,6 +7,7 @@ from ..execution.queries import Query
 
 _REQUIREMENTS = {
     "centerline": ("forward_kinematics",),
+    "joint_frames": ("forward_kinematics",),
     "surface": ("forward_kinematics", "section_contours"),
     "routes": ("route_geometry",),
     "actuators": ("actuator_efforts",),

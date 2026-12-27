@@ -62,6 +62,7 @@ jobs:
           source "$RUNNER_TEMP/wheel/bin/activate"
           python -m pip install pytest
           python -m pytest -q tests/execution/native/${{ matrix.extra }}
+          python examples/runtime/run_${{ matrix.extra }}.py
       - name: Run core tests without numerical backends
         if: matrix.extra == 'test-core'
         run: |
