@@ -6,8 +6,7 @@ from typing import Any
 import numpy as np
 
 from ....integration.fixed import FixedStepIntegrator
-from ....mechanics import TERM_NAMES, layout
-from ....mechanics import serial as s
+from ....mechanics import TERM_NAMES, layout, traversal
 from ....mechanics.queries import (
     DERIVED_MATRICES,
     EFFORT_QUERIES,
@@ -76,7 +75,7 @@ def eval_query(
         else layout.dynamics(model, run.num_worlds, reduce_rigid=False)
     )
     path = (
-        s.kinematics(model, run.num_worlds, values["target"])
+        traversal.kinematics(model, run.num_worlds, values["target"])
         if kinematic
         else plan.path
     )

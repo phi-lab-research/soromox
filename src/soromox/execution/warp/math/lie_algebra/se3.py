@@ -2,8 +2,7 @@
 """Spatial Lie algebra operations shared by Warp dynamics and kinematics.
 
 The implementation applies ``ad`` polynomials directly to spatial vectors
-instead of materializing dense ``ad``, tangent, or tangent-derivative
-matrices.
+to evaluate left Jacobian actions and their derivatives.
 """
 
 from __future__ import annotations
@@ -11,7 +10,10 @@ from __future__ import annotations
 import warp as wp
 
 from ..spatial import Vec6d, angular_part, linear_part
-from .jacobian_coefficients import forward_coefficients
+from .jacobian_coefficients import (
+    forward_coefficients,
+    spatial_left_jacobian_derivatives,
+)
 from .so3 import _rotation_entry
 
 SPATIAL_DIM = 6
@@ -123,7 +125,7 @@ def _reduced_weights(
 
 @wp.func
 def left_jacobian_action(xi: Vec6d, value: Vec6d, coefficients: wp.vec4d) -> Vec6d:
-    """Apply the SE(3) left tangent to a spatial vector.
+    """Apply the SE(3) left Jacobian to a spatial vector.
 
     Args:
         xi: Spatial exponential coordinate.
@@ -131,7 +133,7 @@ def left_jacobian_action(xi: Vec6d, value: Vec6d, coefficients: wp.vec4d) -> Vec
         coefficients: Polynomial coefficients from the spatial left Jacobian.
 
     Returns:
-        Left-tangent action on ``value``.
+        Left Jacobian action on ``value``.
     """
     x = _angular_dot(xi, xi)
     k = wp.float64(2.0) * _angular_linear_dot(xi, xi)
@@ -141,23 +143,23 @@ def left_jacobian_action(xi: Vec6d, value: Vec6d, coefficients: wp.vec4d) -> Vec
 
 
 @wp.func
-def left_jacobian_derivative_action(
+def left_jacobian_action_derivative(
     xi: Vec6d,
     xi_dot: Vec6d,
     value: Vec6d,
     value_dot: Vec6d,
     coefficients: wp.vec4d,
-    coefficient_directions: wp.vec4d,
+    coefficient_rates: wp.vec4d,
 ) -> Vec6d:
-    """Evaluate the total derivative of a left-tangent action.
+    """Evaluate the total derivative of a left Jacobian action.
 
     Args:
         xi: Spatial exponential coordinate.
         xi_dot: Directional derivative of ``xi``.
-        value: Spatial vector acted on by the tangent.
+        value: Spatial vector acted on by the left Jacobian.
         value_dot: Directional derivative of ``value``.
-        coefficients: Left-tangent polynomial coefficients.
-        coefficient_directions: Directional derivatives of the coefficients.
+        coefficients: Left Jacobian polynomial coefficients.
+        coefficient_rates: Directional derivatives of the coefficients.
 
     Returns:
         Directional derivative of ``J_l(xi) @ value``.
@@ -169,7 +171,7 @@ def left_jacobian_derivative_action(
         _angular_linear_dot(xi_dot, xi) + _angular_linear_dot(xi, xi_dot)
     )
     weights = _reduced_weights(x, k, coefficients)
-    dweights = _reduced_weights(x, k, coefficient_directions) - wp.vec4d(
+    dweights = _reduced_weights(x, k, coefficient_rates) - wp.vec4d(
         dx * coefficients[2],
         dx * coefficients[3],
         dk * coefficients[2],
@@ -181,6 +183,29 @@ def left_jacobian_derivative_action(
     dq = _ad_action(xi_dot, p) + _ad_action(xi, dp)
     return (
         value_dot + _reduced_action(dp, dq, weights) + _reduced_action(p, q, dweights)
+    )
+
+
+@wp.func
+def spatial_acceleration(
+    xi: Vec6d, xi_dot: Vec6d, xi_ddot: Vec6d, coefficients: wp.vec4d
+) -> Vec6d:
+    """Differentiate the spatial twist of an SE(3) exponential.
+
+    Args:
+        xi: Spatial exponential coordinates in angular first order.
+        xi_dot: First time derivative of xi.
+        xi_ddot: Second time derivative of xi.
+        coefficients: Polynomial coefficients of the SE(3) left Jacobian.
+
+    Returns:
+        Time derivative of J_l(xi) @ xi_dot in angular first spatial order.
+    """
+    coefficient_rates = spatial_left_jacobian_derivatives(_angular_dot(xi, xi)) * (
+        wp.float64(2.0) * _angular_dot(xi, xi_dot)
+    )
+    return left_jacobian_action_derivative(
+        xi, xi_dot, xi_dot, xi_ddot, coefficients, coefficient_rates
     )
 
 

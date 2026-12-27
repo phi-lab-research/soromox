@@ -71,6 +71,13 @@ the velocity map along the current motion. It accepts the same choice of
 axes and requires all worlds to share one model. Warp requires shared sample locations
 for this derivative.
 
+A frame can accelerate even when all generalized accelerations are zero.
+This contribution is the **bias acceleration**. For example, the tip of a
+rigid link rotating at constant speed accelerates toward the joint.
+In world axes, the product of the Jacobian time derivative and `state.v`
+gives this contribution. For arbitrary generalized acceleration `a`, add
+the product of the Jacobian and `a` to obtain the full frame acceleration.
+
 Declare `strain_plane="xy"` on a link to limit strain to bending about z
 and translation along x and y. An intrinsic twist violates that declaration.
 A rotating parent can still take the link out of the world xy plane.

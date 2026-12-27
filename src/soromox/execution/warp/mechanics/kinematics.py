@@ -3,12 +3,11 @@
 
 import warp as wp
 
-from ...mechanics import serial as s
+from ...mechanics import traversal
 from ..math.lie_algebra import se2, se3, so2
 from ..math.lie_algebra.jacobian_coefficients import (
     planar_left_jacobian_coefficients,
     spatial_left_jacobian_coefficients,
-    spatial_left_jacobian_derivatives,
 )
 from ..math.spatial import Vec6d, angular_part, linear_part
 from . import magnus
@@ -25,13 +24,13 @@ class Motion:
         rotation: Rotation from the node frame to its reference frame.
         position: Node origin in reference axes, in meters.
         velocity: Spatial velocity with angular components first.
-        bias: Spatial acceleration at zero generalized acceleration.
+        bias_acceleration: Spatial acceleration at zero generalized acceleration.
     """
 
     rotation: wp.mat33d
     position: wp.vec3d
     velocity: Vec6d
-    bias: Vec6d
+    bias_acceleration: Vec6d
 
 
 @wp.struct
@@ -89,6 +88,29 @@ def transport(frame: Motion, value: Vec6d) -> Vec6d:
 
 
 @wp.func
+def compose_velocity_and_bias_acceleration(
+    base: Motion, local_velocity: Vec6d, local_bias_acceleration: Vec6d
+) -> tuple[Vec6d, Vec6d]:
+    """Transport a relative twist and its bias acceleration into the reference frame.
+
+    Args:
+        base: Parent motion in the reference frame.
+        local_velocity: Relative spatial twist in parent axes.
+        local_bias_acceleration: Relative twist rate at zero generalized acceleration.
+
+    Returns:
+        Child spatial velocity and bias acceleration about the reference origin.
+    """
+    relative_velocity = transport(base, local_velocity)
+    bias_acceleration = (
+        base.bias_acceleration
+        + transport(base, local_bias_acceleration)
+        + se3._ad_action(base.velocity, relative_velocity)
+    )
+    return base.velocity + relative_velocity, bias_acceleration
+
+
+@wp.func
 def point_column(value: Vec6d, position: wp.vec3d) -> Vec6d:
     """Shift a spatial column to a moving point.
 
@@ -116,12 +138,12 @@ def active_columns(path: Path, node: int) -> tuple[int, int]:
     Returns:
         First index and exclusive upper limit.
     """
-    start = int(path.steps[node, s.START])
-    stop = int(path.steps[node, s.STOP])
-    kind = int(path.steps[node, s.KIND])
-    if kind == s.FREE:
+    start = int(path.steps[node, traversal.START])
+    stop = int(path.steps[node, traversal.STOP])
+    kind = int(path.steps[node, traversal.KIND])
+    if kind == traversal.FREE:
         stop = 6
-    elif kind == s.PLANAR:
+    elif kind == traversal.PLANAR:
         stop = 3
     return start, stop
 
@@ -136,7 +158,7 @@ def eval_increment(
     node: int,
     base: Motion,
     compute_columns: bool,
-    compute_bias: bool,
+    compute_bias_acceleration: bool,
     independent: bool,
 ) -> bool:
     """Evaluate one motion increment in its parent frame or in world axes.
@@ -150,30 +172,30 @@ def eval_increment(
         node: Destination in the traversal.
         base: Incoming motion, or identity for an independent increment.
         compute_columns: Evaluate the spatial Jacobian.
-        compute_bias: Propagate velocity and convective acceleration.
+        compute_bias_acceleration: Propagate velocity and convective acceleration.
         independent: Write only local contributions without reading parent columns.
 
     Returns:
         Whether the supplied motion was valid.
     """
     steps = path.steps
-    parent = int(steps[node, s.PARENT])
+    parent = int(steps[node, traversal.PARENT])
     valid = bool(True)
-    kind = int(steps[node, s.KIND])
-    start = int(steps[node, s.START])
-    stop = int(steps[node, s.STOP])
-    xy = int(steps[node, s.XY]) == 1
-    constant = int(steps[node, s.DEGREE]) == 0
+    kind = int(steps[node, traversal.KIND])
+    start = int(steps[node, traversal.START])
+    stop = int(steps[node, traversal.STOP])
+    is_planar = int(steps[node, traversal.IS_PLANAR]) == 1
+    is_constant_strain = int(steps[node, traversal.DEGREE]) == 0
     xi = Vec6d()
     screw = Vec6d()
     samples = magnus.Samples()
     transform = wp.mat44d()
-    if kind == s.FREE or kind == s.PLANAR:
+    if kind == traversal.FREE or kind == traversal.PLANAR:
         root_motion = Motion()
         position = wp.vec3d()
         shift = int(0)
         count = int(6)
-        if kind == s.FREE:
+        if kind == traversal.FREE:
             quat = wp.quatd(
                 packed_params[local_world_id, offset - 1],
                 packed_params[local_world_id, offset],
@@ -209,7 +231,7 @@ def eval_increment(
                     base, point_column(col, -position)
                 )
             root_motion.velocity = transport(base, point_column(base_speed, -position))
-            root_motion.bias = transport(
+            root_motion.bias_acceleration = transport(
                 base,
                 spatial_vector(
                     wp.vec3d(),
@@ -218,12 +240,12 @@ def eval_increment(
             )
         path.poses[local_world_id, node] = root_motion
         return valid
-    if kind == s.FIXED:
+    if kind == traversal.FIXED:
         for a in range(4):
             for b in range(4):
-                transform[a, b] = steps[node, s.POSE + 4 * a + b]
+                transform[a, b] = steps[node, traversal.POSE + 4 * a + b]
     else:
-        if kind == s.BACKBONE:
+        if kind == traversal.BACKBONE:
             samples, ok = eval_link_motion(
                 steps,
                 path.components,
@@ -235,16 +257,16 @@ def eval_increment(
             )
             if not ok:
                 valid = False
-            if constant:
+            if is_constant_strain:
                 xi = samples.left * samples.length
             else:
                 xi = magnus.increment(samples)
         else:
             screw = eval_joint_motion(
-                packed_params, local_world_id, int(steps[node, s.FIELD]), kind
+                packed_params, local_world_id, int(steps[node, traversal.FIELD]), kind
             )
             xi = screw * packed_params[local_world_id, offset + start]
-        if xy:
+        if is_planar:
             transform = se2.exp(wp.vec3d(xi[2], xi[3], xi[4]))
         else:
             transform = se3.exp(xi)
@@ -256,12 +278,14 @@ def eval_increment(
     left_rate = Vec6d()
     right_rate = Vec6d()
     if compute_columns:
-        planar_coeff = wp.vec3d()
-        coeff = wp.vec4d()
-        if xy:
-            planar_coeff = planar_left_jacobian_coefficients(xi[2], wp.float64(2.0))
-        elif kind == s.BACKBONE:
-            coeff = spatial_left_jacobian_coefficients(
+        planar_coefficients = wp.vec3d()
+        spatial_coefficients = wp.vec4d()
+        if is_planar:
+            planar_coefficients = planar_left_jacobian_coefficients(
+                xi[2], wp.float64(2.0)
+            )
+        elif kind == traversal.BACKBONE:
+            spatial_coefficients = spatial_left_jacobian_coefficients(
                 wp.dot(angular_part(xi), angular_part(xi))
             )
         lo = int(0)
@@ -278,10 +302,10 @@ def eval_increment(
                 col = path.columns[local_world_id, parent, j]
             if j >= start and j < stop:
                 local = screw
-                if kind == s.BACKBONE:
+                if kind == traversal.BACKBONE:
                     left = Vec6d()
                     right = Vec6d()
-                    if constant:
+                    if is_constant_strain:
                         left[path.components[j]] = wp.float64(1.0)
                     else:
                         left = basis_column(
@@ -290,57 +314,62 @@ def eval_increment(
                         right = basis_column(
                             steps, path.components, node, j, samples.second
                         )
-                    if compute_bias:
+                    if compute_bias_acceleration:
                         speed = packed_params[local_world_id, offset + num_dofs + j]
                         left_rate += left * speed
-                        if not constant:
+                        if not is_constant_strain:
                             right_rate += right * speed
-                    delta = left * samples.length
-                    if not constant:
-                        delta = magnus.direction(samples, left, right)
-                    if xy:
-                        local = se2.tangent(xi, delta, planar_coeff)
+                    delta_xi = left * samples.length
+                    if not is_constant_strain:
+                        delta_xi = magnus.direction(samples, left, right)
+                    if is_planar:
+                        local = se2.left_jacobian_action(
+                            xi, delta_xi, planar_coefficients
+                        )
                     else:
-                        local = se3.left_jacobian_action(xi, delta, coeff)
+                        local = se3.left_jacobian_action(
+                            xi, delta_xi, spatial_coefficients
+                        )
                 col = col + transport(base, local)
             path.columns[local_world_id, node, j - shift_col] = col
-        if compute_bias:
+        if compute_bias_acceleration:
             local_velocity = Vec6d()
-            local_bias = Vec6d()
-            if kind == s.BACKBONE:
+            local_bias_acceleration = Vec6d()
+            if kind == traversal.BACKBONE:
                 xi_dot = left_rate * samples.length
                 xi_ddot = Vec6d()
-                if not constant:
+                if not is_constant_strain:
                     xi_dot = magnus.direction(samples, left_rate, right_rate)
                     xi_ddot = se3._ad_action(left_rate, right_rate) * (
                         samples.length
                         * samples.length
                         * wp.float64(0.28867513459481287)
                     )
-                if xy:
-                    local_velocity = se2.tangent(xi, xi_dot, planar_coeff)
-                    local_bias = se2.bias(xi, xi_dot, xi_ddot, planar_coeff)
+                if is_planar:
+                    local_velocity = se2.left_jacobian_action(
+                        xi, xi_dot, planar_coefficients
+                    )
+                    local_bias_acceleration = se2.spatial_acceleration(
+                        xi, xi_dot, xi_ddot, planar_coefficients
+                    )
                 else:
-                    derivative = spatial_left_jacobian_derivatives(
-                        wp.dot(angular_part(xi), angular_part(xi))
-                    ) * (
-                        wp.float64(2.0) * wp.dot(angular_part(xi), angular_part(xi_dot))
+                    local_velocity = se3.left_jacobian_action(
+                        xi, xi_dot, spatial_coefficients
                     )
-                    local_velocity = se3.left_jacobian_action(xi, xi_dot, coeff)
-                    local_bias = se3.left_jacobian_derivative_action(
-                        xi, xi_dot, xi_dot, xi_ddot, coeff, derivative
+                    local_bias_acceleration = se3.spatial_acceleration(
+                        xi, xi_dot, xi_ddot, spatial_coefficients
                     )
-            elif kind != s.FIXED:
+            elif kind != traversal.FIXED:
                 local_velocity = (
                     screw * packed_params[local_world_id, offset + num_dofs + start]
                 )
-            relative = transport(base, local_velocity)
-            current.velocity = base.velocity + relative
-            current.bias = (
-                base.bias
-                + transport(base, local_bias)
-                + se3._ad_action(base.velocity, relative)
+            composed_velocity, bias_acceleration = (
+                compose_velocity_and_bias_acceleration(
+                    base, local_velocity, local_bias_acceleration
+                )
             )
+            current.velocity = composed_velocity
+            current.bias_acceleration = bias_acceleration
     path.poses[local_world_id, node] = current
     return valid
 
@@ -353,7 +382,7 @@ def eval_frame_motion(
     offset: int,
     num_dofs: int,
     compute_columns: bool,
-    compute_bias: bool,
+    compute_bias_acceleration: bool,
 ) -> bool:
     """Propagate poses and velocity columns through the shared path.
 
@@ -364,7 +393,7 @@ def eval_frame_motion(
         offset: Configuration start.
         num_dofs: Generalized velocity width.
         compute_columns: Evaluate the spatial Jacobian.
-        compute_bias: Propagate velocity and convective acceleration.
+        compute_bias_acceleration: Propagate velocity and convective acceleration.
 
     Returns:
         Whether all increments were valid.
@@ -380,7 +409,7 @@ def eval_frame_motion(
         if not wp.isfinite(packed_params[local_world_id, offset + j]):
             valid = False
     for node in range(1, steps.shape[0]):
-        parent = int(steps[node, s.PARENT])
+        parent = int(steps[node, traversal.PARENT])
         ok = eval_increment(
             path,
             packed_params,
@@ -390,7 +419,7 @@ def eval_frame_motion(
             node,
             path.poses[local_world_id, parent],
             compute_columns,
-            compute_bias,
+            compute_bias_acceleration,
             False,
         )
         if not ok:

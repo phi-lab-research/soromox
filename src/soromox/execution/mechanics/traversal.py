@@ -22,7 +22,7 @@ from ..queries import UnsupportedQueryError
     LOWER,
     UPPER,
     METRIC,
-    XY,
+    IS_PLANAR,
     POSE,
 ) = range(13)
 FIXED, REVOLUTE, PRISMATIC, BACKBONE, PLANAR, FREE = range(6)
@@ -144,7 +144,7 @@ class Builder:
         lower: float = 0.0,
         upper: float = 1.0,
         metric: bool = False,
-        xy: bool = False,
+        is_planar: bool = False,
         coordinate: Any = 1.0,
         transform: sm.Transform = sm.Transform(),
     ) -> int:
@@ -162,7 +162,7 @@ class Builder:
             lower: Interval start as a link fraction.
             upper: Interval end as a link fraction.
             metric: Whether the endpoint is in meters.
-            xy: Declared local xy strain support.
+            is_planar: Declared local xy strain support.
             coordinate: Shared or per-world endpoint.
             transform: Fixed relative pose.
 
@@ -181,7 +181,7 @@ class Builder:
             lower,
             upper,
             int(metric),
-            int(xy),
+            int(is_planar),
             *transform.matrix.ravel(),
         )
         samples = np.atleast_1d(coordinate)
@@ -294,7 +294,7 @@ class Builder:
                     lower=lo,
                     upper=hi,
                     metric=metric,
-                    xy=link.link.strain_plane == "xy",
+                    is_planar=link.link.strain_plane == "xy",
                     coordinate=end,
                 )
         return parent

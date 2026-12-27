@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..queries import UnsupportedQueryError
-from . import serial
+from . import traversal
 
 
 @dataclass(frozen=True)
@@ -27,7 +27,7 @@ class BlockSchedule:
     width: int
 
 
-def elimination_schedule(path: serial.Traversal) -> BlockSchedule:
+def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:
     """Assign each velocity to one joint or strain block in parent order.
 
     Quadrature samples share the same coefficients. For a metric attachment
@@ -44,21 +44,21 @@ def elimination_schedule(path: serial.Traversal) -> BlockSchedule:
         UnsupportedQueryError: If motion ranges overlap or lack a common entrance.
     """
     steps = path.steps
-    ranges = steps[:, [serial.START, serial.STOP]].astype(np.int32)
-    kinds = steps[:, serial.KIND]
-    ranges[kinds == serial.FREE, 1] = 6
-    ranges[kinds == serial.PLANAR, 1] = 3
+    ranges = steps[:, [traversal.START, traversal.STOP]].astype(np.int32)
+    kinds = steps[:, traversal.KIND]
+    ranges[kinds == traversal.FREE, 1] = 6
+    ranges[kinds == traversal.PLANAR, 1] = 3
     # Only merge links where clipping actually changes a cell entrance.
     entrances: dict[int, int] = {}
     merged: set[int] = set()
     spans: dict[int, tuple[int, int]] = {}
     for node, (start, stop) in enumerate(ranges):
-        if kinds[node] != serial.BACKBONE or start == stop:
+        if kinds[node] != traversal.BACKBONE or start == stop:
             continue
-        field = int(steps[node, serial.FIELD])
+        field = int(steps[node, traversal.FIELD])
         lo, hi = spans.get(field, (start, stop))
         spans[field] = min(start, lo), max(stop, hi)
-        parent = int(steps[node, serial.PARENT])
+        parent = int(steps[node, traversal.PARENT])
         if (
             ranges[parent, 0] != start or ranges[parent, 1] != stop
         ) and entrances.setdefault(start, parent) != parent:
@@ -69,16 +69,16 @@ def elimination_schedule(path: serial.Traversal) -> BlockSchedule:
     groups: dict[int, tuple[int, int, int]] = {}
     prefixes = []
     for node in range(1, len(steps)):
-        parent = int(steps[node, serial.PARENT])
+        parent = int(steps[node, traversal.PARENT])
         previous, attach = owners[parent], last[parent]
         start, stop = ranges[node]
         if start == stop:
             owners[node], last[node] = previous, attach
             continue
-        field = int(steps[node, serial.FIELD])
+        field = int(steps[node, traversal.FIELD])
         first, end = (
             spans[field]
-            if kinds[node] == serial.BACKBONE and field in merged
+            if kinds[node] == traversal.BACKBONE and field in merged
             else (start, stop)
         )
         if previous == first:

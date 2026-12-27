@@ -56,8 +56,8 @@ def eval_recursive_dynamics(
     # Each seed excites the same column in every block. Subtract the
     # incoming spatial motion to isolate the current block's columns.
     seeds = jnp.eye(width, dtype=q.dtype)[np.broadcast_to(local, active.shape)[active]]
-    poses, columns, omega, alpha, acceleration, ok = eval_motion(
-        mass_path(plan), packed_params, q, v, coordinates, seeds, com
+    poses, columns, omega, angular_bias_acceleration, linear_bias_acceleration, ok = (
+        eval_motion(mass_path(plan), packed_params, q, v, coordinates, seeds, com)
     )
     valid &= (
         ok
@@ -117,12 +117,16 @@ def eval_recursive_dynamics(
     loads = pack_local_loads(generalized_input if forward else jnp.zeros_like(v))
     if name != "inertia_product":
         spin = (tensor @ omega[..., None])[..., 0]
-        moment = (tensor @ alpha[..., None])[..., 0] + jnp.cross(omega, spin)
-        force = mass[:, None] * (acceleration - packed_params[:3])
-        bias = (
+        moment = (tensor @ angular_bias_acceleration[..., None])[..., 0] + jnp.cross(
+            omega, spin
+        )
+        force = mass[:, None] * (linear_bias_acceleration - packed_params[:3])
+        projected_loads = (
             angular.mT @ moment[sites, :, None] + linear.mT @ force[sites, :, None]
         )[..., 0]
-        loads -= jax.ops.segment_sum(bias, jnp.asarray(owners), num_segments=count)
+        loads -= jax.ops.segment_sum(
+            projected_loads, jnp.asarray(owners), num_segments=count
+        )
         loads -= pack_local_loads(passive)
 
     def recover_accelerations(factors: Array, maps: Array, solved: Array) -> Array:

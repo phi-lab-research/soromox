@@ -5,7 +5,12 @@ import jax.numpy as jnp
 import numpy as np
 
 from soromox.execution.jax.math.lie_algebra import se3, so3
-from tests.execution.math_cases import DIRECTION, TWISTS, left_action, transform
+from tests.execution.math_cases import (
+    DIRECTION,
+    TWISTS,
+    left_jacobian_action_and_derivative,
+    transform,
+)
 
 
 def test_spatial_exponential() -> None:
@@ -23,4 +28,11 @@ def test_spatial_exponential() -> None:
             motion = jnp.concatenate(
                 (so3.vee(omega), rate[:3, 3] - omega @ pose[:3, 3])
             )
-            np.testing.assert_allclose(motion, left_action(xi)[0], atol=1e-12, rtol=0)
+            np.testing.assert_allclose(
+                motion,
+                left_jacobian_action_and_derivative(
+                    xi, DIRECTION, DIRECTION, np.zeros(6)
+                )[0],
+                atol=1e-12,
+                rtol=0,
+            )

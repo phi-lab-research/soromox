@@ -44,7 +44,7 @@ def _coriolis_matrix(
     num_dofs: int,
     output: wp.array2d[Any],
 ) -> bool:
-    """Polarize the quadratic velocity bias into its symmetric bilinear form.
+    """Polarize the quadratic Coriolis force into its symmetric bilinear form.
 
     Args:
         data: Mechanical sites and scratch.
@@ -105,12 +105,13 @@ def _coriolis_matrix(
                 )
             for k in range(num_dofs):
                 scratch = offset + 2 * num_dofs + k
-                bias = data.terms[world, num_dofs * num_dofs + k]
+                coriolis_force = data.terms[world, num_dofs * num_dofs + k]
                 if direction == 0:
-                    params[world, scratch] = bias
+                    params[world, scratch] = coriolis_force
                 else:
                     output[world, k * num_dofs + j] = type(output[0, 0])(
-                        (params[world, scratch] - bias) / (wp.float64(4.0) * scale)
+                        (params[world, scratch] - coriolis_force)
+                        / (wp.float64(4.0) * scale)
                     )
         params[world, speed + j] = original
     return valid

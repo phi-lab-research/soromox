@@ -13,10 +13,10 @@ from .jacobian_coefficients import (
 
 @wp.func
 def exp(xi: wp.vec3d) -> wp.mat44d:
-    """Integrate constant planar strain.
+    """Map planar exponential coordinates to a homogeneous transform.
 
     Args:
-        xi: Rotation and linear strain increments in z, x, y order.
+        xi: Rotation in radians and translations in meters in z, x, y order.
 
     Returns:
         Embedded planar exponential.
@@ -37,46 +37,122 @@ def exp(xi: wp.vec3d) -> wp.mat44d:
 
 
 @wp.func
-def tangent(xi: Vec6d, delta: Vec6d, c: wp.vec3d) -> Vec6d:
-    """Evaluate the left Jacobian in the local plane and lift the result.
+def _bracket_translation(left: Vec6d, right: Vec6d) -> tuple[wp.float64, wp.float64]:
+    """Compute the two nonzero components of the planar Lie bracket.
 
     Args:
-        xi: Angular first spatial coordinates with active z, x and y entries.
-        delta: Variation of exponential coordinates.
-        c: Sinc, cosc and tanc coefficients.
+        left: First embedded planar twist.
+        right: Second embedded planar twist.
 
     Returns:
-        Spatial twist with angular z and linear x and y components.
+        Linear x and y components of the bracket.
     """
-    x = delta[2] * xi[4] - xi[2] * delta[4]
-    y = xi[2] * delta[3] - delta[2] * xi[3]
+    return right[2] * left[4] - left[2] * right[4], left[2] * right[3] - right[
+        2
+    ] * left[3]
+
+
+@wp.func
+def left_jacobian_action(xi: Vec6d, value: Vec6d, coefficients: wp.vec3d) -> Vec6d:
+    """Apply the SE(2) left Jacobian in the local xy plane.
+
+    Args:
+        xi: Exponential coordinates embedded in angular z and linear x, y slots.
+        value: Planar variation in the same angular first order.
+        coefficients: Sinc, cosc and tanc evaluated at the rotation angle.
+
+    Returns:
+        Spatial vector J_l(xi) @ value with zero out of plane components.
+    """
+    x, y = _bracket_translation(xi, value)
     result = Vec6d()
-    result[2] = delta[2]
-    result[3] = delta[3] + c[1] * x - c[2] * xi[2] * y
-    result[4] = delta[4] + c[1] * y + c[2] * xi[2] * x
+    result[2] = value[2]
+    result[3] = value[3] + coefficients[1] * x - coefficients[2] * xi[2] * y
+    result[4] = value[4] + coefficients[1] * y + coefficients[2] * xi[2] * x
     return result
 
 
 @wp.func
-def bias(xi: Vec6d, rate: Vec6d, acc: Vec6d, c: wp.vec3d) -> Vec6d:
-    """Differentiate the left Jacobian action in the local plane.
+def _apply_coefficient_rates(
+    xi: Vec6d,
+    xi_dot: Vec6d,
+    value: Vec6d,
+    value_dot: Vec6d,
+    coefficients: wp.vec3d,
+    coefficient_rates: wp.vec2d,
+) -> Vec6d:
+    """Compute the common terms in the action derivative and acceleration.
 
     Args:
-        xi: Angular first spatial coordinates with active z, x and y entries.
-        rate: Time derivative of exponential coordinates.
-        acc: Second derivative at zero generalized acceleration.
-        c: Sinc, cosc and tanc coefficients.
+        xi: Embedded planar exponential coordinates.
+        xi_dot: Rate of the exponential coordinates.
+        value: Embedded planar vector acted on by the Jacobian.
+        value_dot: Rate of that vector.
+        coefficients: Sinc, cosc and tanc.
+        coefficient_rates: Rates of cosc and tanc, in that order.
 
     Returns:
-        Spatial acceleration with angular z and linear x and y components.
+        Contribution from the vector and scalar coefficient rates. The
+        remaining bracket of xi_dot and value vanishes for spatial acceleration.
     """
-    result = tangent(xi, acc, c)
-    dc = planar_left_jacobian_derivatives(xi[2], c) * (
-        wp.float64(2.0) * xi[2] * rate[2]
-    )
-    x = rate[2] * xi[4] - xi[2] * rate[4]
-    y = xi[2] * rate[3] - rate[2] * xi[3]
-    db = dc[1] * xi[2] + c[2] * rate[2]
-    result[3] += dc[0] * x - db * y
-    result[4] += dc[0] * y + db * x
+    result = left_jacobian_action(xi, value_dot, coefficients)
+    x, y = _bracket_translation(xi, value)
+    angle_tanc_rate = coefficient_rates[1] * xi[2] + coefficients[2] * xi_dot[2]
+    result[3] += coefficient_rates[0] * x - angle_tanc_rate * y
+    result[4] += coefficient_rates[0] * y + angle_tanc_rate * x
     return result
+
+
+@wp.func
+def left_jacobian_action_derivative(
+    xi: Vec6d,
+    xi_dot: Vec6d,
+    value: Vec6d,
+    value_dot: Vec6d,
+    coefficients: wp.vec3d,
+    coefficient_rates: wp.vec2d,
+) -> Vec6d:
+    """Differentiate the full SE(2) left Jacobian action.
+
+    Args:
+        xi: Exponential coordinates embedded in angular z and linear x, y slots.
+        xi_dot: Directional derivative of xi.
+        value: Embedded planar vector acted on by the Jacobian.
+        value_dot: Directional derivative of value.
+        coefficients: Sinc, cosc and tanc.
+        coefficient_rates: Directional derivatives of cosc and tanc.
+
+    Returns:
+        Spatial vector J_l_dot @ value + J_l @ value_dot.
+    """
+    result = _apply_coefficient_rates(
+        xi, xi_dot, value, value_dot, coefficients, coefficient_rates
+    )
+    x, y = _bracket_translation(xi_dot, value)
+    result[3] += coefficients[1] * x - coefficients[2] * xi[2] * y
+    result[4] += coefficients[1] * y + coefficients[2] * xi[2] * x
+    return result
+
+
+@wp.func
+def spatial_acceleration(
+    xi: Vec6d, xi_dot: Vec6d, xi_ddot: Vec6d, coefficients: wp.vec3d
+) -> Vec6d:
+    """Differentiate the spatial twist of a planar exponential.
+
+    Args:
+        xi: Exponential coordinates embedded in angular z and linear x, y slots.
+        xi_dot: First time derivative of xi.
+        xi_ddot: Second time derivative of xi.
+        coefficients: Sinc, cosc and tanc.
+
+    Returns:
+        Time derivative of J_l(xi) @ xi_dot in angular first spatial order.
+    """
+    coefficient_rates = planar_left_jacobian_derivatives(xi[2], coefficients) * (
+        wp.float64(2.0) * xi[2] * xi_dot[2]
+    )
+    # The bracket of xi_dot with itself is zero.
+    return _apply_coefficient_rates(
+        xi, xi_dot, xi_dot, xi_ddot, coefficients, coefficient_rates
+    )

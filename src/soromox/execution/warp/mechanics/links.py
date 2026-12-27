@@ -2,7 +2,7 @@
 
 import warp as wp
 
-from ...mechanics import serial as s
+from ...mechanics import traversal
 from .magnus import Samples
 from .strain import basis_column
 
@@ -33,33 +33,35 @@ def eval_link_motion(
         record, then the domain validity flag. Constant strain uses only
         the left strain. Variable strain uses both Gauss points.
     """
-    field = int(steps[node, s.FIELD])
+    field = int(steps[node, traversal.FIELD])
     length = packed_params[local_world_id, field]
     end = coordinate
-    if int(steps[node, s.METRIC]) == 1:
+    if int(steps[node, traversal.METRIC]) == 1:
         end = coordinate / length
-    lo = steps[node, s.LOWER]
-    span = wp.clamp(end, lo, steps[node, s.UPPER]) - lo
+    lo = steps[node, traversal.LOWER]
+    span = wp.clamp(end, lo, steps[node, traversal.UPPER]) - lo
     samples = Samples()
     samples.length = length * span
     samples.first = lo + span * wp.float64(0.21132486540518713)
     samples.second = lo + span * wp.float64(0.7886751345948129)
     for i in range(6):
         samples.left[i] = packed_params[local_world_id, field + 1 + i]
-    if int(steps[node, s.XY]) == 1 and (
+    if int(steps[node, traversal.IS_PLANAR]) == 1 and (
         samples.left[0] != wp.float64(0.0)
         or samples.left[1] != wp.float64(0.0)
         or samples.left[5] != wp.float64(0.0)
     ):
         return samples, False
-    if int(steps[node, s.DEGREE]) == 0:
-        for k in range(int(steps[node, s.START]), int(steps[node, s.STOP])):
+    if int(steps[node, traversal.DEGREE]) == 0:
+        for k in range(
+            int(steps[node, traversal.START]), int(steps[node, traversal.STOP])
+        ):
             samples.left[components[k]] += packed_params[local_world_id, offset + k]
         return samples, length > wp.float64(0.0) and end >= wp.float64(
             0.0
         ) and end <= wp.float64(1.0)
     samples.right = samples.left
-    for k in range(int(steps[node, s.START]), int(steps[node, s.STOP])):
+    for k in range(int(steps[node, traversal.START]), int(steps[node, traversal.STOP])):
         q = packed_params[local_world_id, offset + k]
         samples.left = (
             samples.left + basis_column(steps, components, node, k, samples.first) * q

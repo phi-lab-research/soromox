@@ -233,12 +233,12 @@ def test_planar_forward_dynamics(device: str, rolling: bool) -> None:
     )
     state = run.state(params, q=q, v=wp.clone(q))
     terms = run.dynamics_terms(params, state)
-    bias = (
+    compensation_force = (
         terms.gravity_force.numpy()
         + terms.coriolis_force.numpy()
         + terms.passive_force.numpy()
     )
-    expected = np.linalg.solve(terms.inertia_matrix.numpy()[0], -bias[0])
+    expected = np.linalg.solve(terms.inertia_matrix.numpy()[0], -compensation_force[0])
     actual = run.forward_dynamics(params, state, workspace=work)
     np.testing.assert_allclose(actual.numpy()[0], expected, rtol=1e-9, atol=1e-10)
     invalid = params.at[link].set(

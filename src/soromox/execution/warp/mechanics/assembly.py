@@ -3,8 +3,7 @@
 
 import warp as wp
 
-from ...mechanics import layout
-from ...mechanics import serial as s
+from ...mechanics import layout, traversal
 from ..math.lie_algebra import se3, so3
 from ..math.spatial import Vec6d, angular_part, linear_part
 from .kinematics import Path, point_column
@@ -38,8 +37,8 @@ class Dynamics:
         impedance: Preload, stiffness and damping coefficients.
         terms: Writable mechanical results, one row per world.
         recursive: Whether to use spatial force recursion.
-        planar: Whether planar projection preserves the complete system inertia.
-        plane_offsets: Link parameter blocks subject to planar strain checks.
+        supports_planar_inertia: Whether planar projection preserves the complete system inertia.
+        planar_link_offsets: Link parameter blocks subject to planar strain checks.
         masses: Site inertias indexed by world and site.
         rigid_group_sizes: Number of quadrature sites at the first site of each
             rigid link, -1 at absorbed sites and 0 at independent sites.
@@ -57,8 +56,8 @@ class Dynamics:
     impedance: wp.array2d[wp.float64]
     terms: wp.array2d[wp.float64]
     recursive: bool
-    planar: bool
-    plane_offsets: wp.array[int]
+    supports_planar_inertia: bool
+    planar_link_offsets: wp.array[int]
     masses: wp.array2d[Mass]
     rigid_group_sizes: wp.array[int]
     cached_physical_params: wp.array2d[wp.float64]
@@ -90,8 +89,8 @@ def joint_terms(
         Initialize the joint contributions in the selected world row of data.terms.
     """
     valid = bool(True)
-    for i in range(data.plane_offsets.shape[0]):
-        index = data.plane_offsets[i]
+    for i in range(data.planar_link_offsets.shape[0]):
+        index = data.planar_link_offsets[i]
         if (
             params[world, index + 1] != wp.float64(0.0)
             or params[world, index + 2] != wp.float64(0.0)
@@ -272,8 +271,8 @@ def eval_mass_site(
     if data.rigid_group_sizes[site] != 0:
         return out, Vec6d(), wp.float64(0.0)
     node = path.targets[site]
-    first = int(path.steps[node, s.START])
-    stop = int(path.steps[node, s.STOP])
+    first = int(path.steps[node, traversal.START])
+    stop = int(path.steps[node, traversal.STOP])
     fraction = data.sites[site, layout.FRACTION]
     delta_xi = Vec6d()
     for j in range(first, stop):
@@ -344,8 +343,8 @@ def accumulate_site_terms(
     if ds == wp.float64(0.0):
         return out
     node = path.targets[site]
-    first = int(path.steps[node, s.START])
-    stop = int(path.steps[node, s.STOP])
+    first = int(path.steps[node, traversal.START])
+    stop = int(path.steps[node, traversal.STOP])
     fraction = data.sites[site, layout.FRACTION]
     row = num_dofs * num_dofs + 2 * num_dofs
     if data.recursive:
@@ -381,7 +380,7 @@ def point_dynamics(
     motion = path.poses[world, node]
     position = motion.position + motion.rotation * body.com
     tensor = wp.mat33d()
-    if data.planar:
+    if data.supports_planar_inertia:
         tensor[2, 2] = body.inertia_com[2, 2]
     else:
         tensor = motion.rotation * body.inertia_com * wp.transpose(motion.rotation)
@@ -390,10 +389,12 @@ def point_dynamics(
     if compute_coriolis:
         omega = angular_part(motion.velocity)
         velocity = linear_part(point_column(motion.velocity, position))
-        acceleration = linear_part(point_column(motion.bias, position)) + wp.cross(
-            omega, velocity
+        acceleration = linear_part(
+            point_column(motion.bias_acceleration, position)
+        ) + wp.cross(omega, velocity)
+        moment = tensor * angular_part(motion.bias_acceleration) + wp.cross(
+            omega, tensor * omega
         )
-        moment = tensor * angular_part(motion.bias) + wp.cross(omega, tensor * omega)
     return position, tensor, acceleration, moment
 
 
@@ -430,24 +431,24 @@ def accumulate_point_inertia(
     position, tensor, acceleration, moment = point_dynamics(
         data, path, world, node, body, compute_coriolis
     )
-    bias = num_dofs * num_dofs
+    coriolis_offset = num_dofs * num_dofs
     for a in range(num_dofs):
         first = point_column(path.columns[world, node, a], position)
         linear = linear_part(first)
         angular = angular_part(first)
         if compute_gravity:
-            data.terms[world, bias + num_dofs + a] -= body.mass * wp.dot(
+            data.terms[world, coriolis_offset + num_dofs + a] -= body.mass * wp.dot(
                 linear, gravity
             )
         if compute_coriolis:
-            data.terms[world, bias + a] += body.mass * wp.dot(
+            data.terms[world, coriolis_offset + a] += body.mass * wp.dot(
                 linear, acceleration
             ) + wp.dot(angular, moment)
         if compute_inertia:
             for b in range(a + 1):
                 second = point_column(path.columns[world, node, b], position)
                 value = body.mass * wp.dot(linear, linear_part(second))
-                if data.planar:
+                if data.supports_planar_inertia:
                     value += first[2] * tensor[2, 2] * second[2]
                 else:
                     value += wp.dot(angular, tensor * angular_part(second))

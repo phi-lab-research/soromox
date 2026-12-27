@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from ...mechanics import serial
+from ...mechanics import traversal
 from ..math.lie_algebra import se2, se3
 from ..math.rotations import quaternion_to_rotation_matrix
 from .configuration import configuration_rate_matrix
@@ -14,7 +14,7 @@ from .links import eval_link_motion
 
 
 def eval_relative_motion(
-    plan: serial.Traversal, params: Array, q: Array, coordinates: Array
+    plan: traversal.Traversal, params: Array, q: Array, coordinates: Array
 ) -> tuple[Array, Array]:
     """Evaluate independent local increments before composing the chain.
 
@@ -28,30 +28,32 @@ def eval_relative_motion(
         Parent relative poses in traversal order and a scalar validity flag.
     """
     steps = jnp.asarray(plan.steps, dtype=q.dtype)
-    fixed = steps[:, serial.POSE :].reshape(-1, 4, 4)
+    fixed = steps[:, traversal.POSE :].reshape(-1, 4, 4)
     free = q.shape[0] != len(plan.components)
     values = q[1:] if free else q
     joint = eval_joint_motion(steps, params, values)
     link, valid = eval_link_motion(plan, steps, params, values, coordinates)
-    angular = joint + link
-    xy = np.flatnonzero(plan.steps[:, serial.XY])
-    spatial = np.flatnonzero(
-        (plan.steps[:, serial.XY] == 0)
+    xi = joint + link
+    planar_indices = np.flatnonzero(plan.steps[:, traversal.IS_PLANAR])
+    spatial_indices = np.flatnonzero(
+        (plan.steps[:, traversal.IS_PLANAR] == 0)
         & np.isin(
-            plan.steps[:, serial.KIND],
-            (serial.PRISMATIC, serial.REVOLUTE, serial.BACKBONE),
+            plan.steps[:, traversal.KIND],
+            (traversal.PRISMATIC, traversal.REVOLUTE, traversal.BACKBONE),
         )
     )
     increments = fixed
-    if len(spatial):
-        increments = increments.at[spatial].set(jax.vmap(se3.exp)(angular[spatial]))
-    if len(xy):
-        local = angular[xy]
+    if len(spatial_indices):
+        increments = increments.at[spatial_indices].set(
+            jax.vmap(se3.exp)(xi[spatial_indices])
+        )
+    if len(planar_indices):
+        local = xi[planar_indices]
         valid &= jnp.all(local[:, jnp.array([0, 1, 5])] == 0.0)
-        increments = increments.at[xy].set(jax.vmap(se2.exp)(local[:, 2:5]))
+        increments = increments.at[planar_indices].set(jax.vmap(se2.exp)(local[:, 2:5]))
     for i in range(1, min(len(plan.steps), 3)):
-        kind = plan.steps[i, serial.KIND]
-        if kind == serial.FREE:
+        kind = plan.steps[i, traversal.KIND]
+        if kind == traversal.FREE:
             valid &= jnp.linalg.norm(q[:4]) > 0
             increments = (
                 increments.at[i, :3, :3]
@@ -59,13 +61,13 @@ def eval_relative_motion(
                 .at[i, :3, 3]
                 .set(q[4:7])
             )
-        if kind == serial.PLANAR:
+        if kind == traversal.PLANAR:
             increments = increments.at[i].set(se2.pose(q[0], q[1], q[2]))
     return increments, valid
 
 
 def eval_node_motion(
-    plan: serial.Traversal, params: Array, q: Array, coordinates: Array
+    plan: traversal.Traversal, params: Array, q: Array, coordinates: Array
 ) -> tuple[Array, Array]:
     """Compose relative increments in parent order.
 
@@ -79,7 +81,7 @@ def eval_node_motion(
         Homogeneous poses in traversal order and a scalar validity flag.
     """
     increments, valid = eval_relative_motion(plan, params, q, coordinates)
-    parents = jnp.asarray(plan.steps[:, serial.PARENT], dtype=int)
+    parents = jnp.asarray(plan.steps[:, traversal.PARENT], dtype=int)
 
     def compose(index: int, poses: Array) -> Array:
         """Propagate an increment from its parent.
@@ -98,7 +100,7 @@ def eval_node_motion(
 
 
 def eval_frame_motion(
-    plan: serial.Traversal, params: Array, q: Array, coordinates: Array
+    plan: traversal.Traversal, params: Array, q: Array, coordinates: Array
 ) -> tuple[Array, Array]:
     """Select the requested frames from the serial motion.
 
@@ -131,7 +133,11 @@ def point_jacobians(poses: Array, derivatives: Array) -> Array:
 
 
 def sample_frames(
-    plan: serial.Traversal, params: Array, q: Array, coordinates: Array, jacobian: bool
+    plan: traversal.Traversal,
+    params: Array,
+    q: Array,
+    coordinates: Array,
+    jacobian: bool,
 ) -> tuple[Array, Array]:
     """Evaluate one world of the kinematic query.
 

@@ -4,13 +4,13 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from ...mechanics import serial as s
+from ...mechanics import traversal
 from .magnus import increment
 from .strain import basis
 
 
 def eval_link_motion(
-    plan: s.Traversal, steps: Array, params: Array, q: Array, coordinates: Array
+    plan: traversal.Traversal, steps: Array, params: Array, q: Array, coordinates: Array
 ) -> tuple[Array, Array]:
     """Clip the last interval to each requested reference coordinate.
 
@@ -26,52 +26,55 @@ def eval_link_motion(
         validity flag. Constant strain integrates over the clipped length.
         Variable strain uses the two Gauss points of the clipped interval.
     """
-    field = steps[:, s.FIELD].astype(int)
-    rod = steps[:, s.KIND] == s.BACKBONE
+    field = steps[:, traversal.FIELD].astype(int)
+    rod = steps[:, traversal.KIND] == traversal.BACKBONE
     length = jnp.where(rod, params[field], 1.0)
-    end = jnp.where(steps[:, s.METRIC] > 0, coordinates / length, coordinates)
+    end = jnp.where(steps[:, traversal.METRIC] > 0, coordinates / length, coordinates)
     valid = jnp.all((length > 0) & (end >= 0) & (end <= 1))
-    lo = steps[:, s.LOWER]
-    span = jnp.clip(end, lo, steps[:, s.UPPER]) - lo
+    lo = steps[:, traversal.LOWER]
+    span = jnp.clip(end, lo, steps[:, traversal.UPPER]) - lo
     reference = params[field[:, None] + 1 + jnp.arange(6)]
-    planes = np.flatnonzero(plan.steps[:, s.XY])
-    if len(planes):
-        valid &= jnp.all(reference[planes][:, jnp.array([0, 1, 5])] == 0.0)
+    planar_indices = np.flatnonzero(plan.steps[:, traversal.IS_PLANAR])
+    if len(planar_indices):
+        valid &= jnp.all(reference[planar_indices][:, jnp.array([0, 1, 5])] == 0.0)
 
-    constant = np.flatnonzero(
-        (plan.steps[:, s.KIND] == s.BACKBONE) & (plan.steps[:, s.DEGREE] == 0)
+    constant_indices = np.flatnonzero(
+        (plan.steps[:, traversal.KIND] == traversal.BACKBONE)
+        & (plan.steps[:, traversal.DEGREE] == 0)
     )
-    variable = np.flatnonzero(plan.steps[:, s.DEGREE] > 0)
+    variable_indices = np.flatnonzero(plan.steps[:, traversal.DEGREE] > 0)
     result = jnp.zeros_like(reference)
-    if len(constant):
-        rows = plan.steps[constant]
+    if len(constant_indices):
+        rows = plan.steps[constant_indices]
         cols = np.arange(len(plan.components))
-        active = (cols >= rows[:, s.START, None]) & (cols < rows[:, s.STOP, None])
-        selector = active[:, None, :] & (np.arange(6)[:, None] == plan.components)
-        strain = reference[constant] + jnp.asarray(selector, dtype=q.dtype) @ q
-        result = result.at[constant].set(
-            strain * (length[constant] * span[constant])[:, None]
+        active = (cols >= rows[:, traversal.START, None]) & (
+            cols < rows[:, traversal.STOP, None]
         )
-    if len(variable):
+        selector = active[:, None, :] & (np.arange(6)[:, None] == plan.components)
+        strain = reference[constant_indices] + jnp.asarray(selector, dtype=q.dtype) @ q
+        result = result.at[constant_indices].set(
+            strain * (length[constant_indices] * span[constant_indices])[:, None]
+        )
+    if len(variable_indices):
         left = (
-            reference[variable]
+            reference[variable_indices]
             + basis(
                 plan,
-                steps[variable],
-                lo[variable] + span[variable] * (0.5 - 3**0.5 / 6),
+                steps[variable_indices],
+                lo[variable_indices] + span[variable_indices] * (0.5 - 3**0.5 / 6),
             )
             @ q
         )
         right = (
-            reference[variable]
+            reference[variable_indices]
             + basis(
                 plan,
-                steps[variable],
-                lo[variable] + span[variable] * (0.5 + 3**0.5 / 6),
+                steps[variable_indices],
+                lo[variable_indices] + span[variable_indices] * (0.5 + 3**0.5 / 6),
             )
             @ q
         )
-        result = result.at[variable].set(
-            increment(length[variable] * span[variable], left, right)
+        result = result.at[variable_indices].set(
+            increment(length[variable_indices] * span[variable_indices], left, right)
         )
     return result, valid
