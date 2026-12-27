@@ -73,6 +73,8 @@ class Dynamics:
     """Elastic energy offset in joules."""
     rigid_groups: tuple[tuple[int, int], ...]
     """Start and exclusive stop of each rigid aggregate in quadrature order."""
+    planar: bool
+    plane_offsets: tuple[int, ...]
 
 
 def dynamics(
@@ -184,6 +186,16 @@ def dynamics(
             if isinstance(x, sm.JointImpedance)
         ),
         tuple(groups),
+        bool(
+            len(model.link_layouts) == 1
+            and model.spec.root.strain_plane == "xy"
+            and not groups
+            and not model.spec.inertias
+            and model.spec.root_joint.kind == "fixed"
+            and model.spec.root_joint.parent_xform == sm.Transform()
+            and model.spec.root_joint.child_xform == sm.Transform()
+        ),
+        tuple(builder.offsets[x] for x in model.spec.links if x.strain_plane == "xy"),
     )
 
 

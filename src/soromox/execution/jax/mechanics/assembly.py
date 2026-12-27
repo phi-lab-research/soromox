@@ -68,6 +68,8 @@ def _mass_properties(
         len(bodies), 3, 3
     )
     valid = jnp.all(mass >= 0)
+    for offset in plan.plane_offsets:
+        valid &= jnp.all(params[offset + jnp.array([1, 2, 6])] == 0.0)
     if not len(rods):
         return mass, com, inertia, jnp.zeros_like(q), valid
     field = rods[:, layout.FIELD].astype(int)
@@ -371,7 +373,18 @@ def assemble(
     valid &= ok
     angular, linear = J[:, :3], J[:, 3:]
     gravity = -jnp.einsum("s,sin,i->n", mass, linear, params[:3])
-    if name != "gravity_force":
+    if plan.planar:
+        spin = angular[:, 2]
+        iz = inertia[:, 2, 2]
+        matrix += jnp.einsum("sn,sm,s->nm", spin, spin, iz) + jnp.einsum(
+            "sin,sim,s->nm", linear[:, :2], linear[:, :2], mass
+        )
+        if rate is not None:
+            acceleration = rate @ v
+            coriolis = spin.T @ (iz * acceleration[:, 2]) + jnp.einsum(
+                "sin,si,s->n", linear[:, :2], acceleration[:, 3:5], mass
+            )
+    elif name != "gravity_force":
         rotation = frames[:, :3, :3]
         world = rotation @ inertia @ rotation.transpose(0, 2, 1)
         matrix += jnp.einsum("sin,sij,sjm->nm", angular, world, angular) + jnp.einsum(

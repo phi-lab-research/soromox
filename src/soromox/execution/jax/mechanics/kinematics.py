@@ -2,6 +2,7 @@
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from ...mechanics import serial
@@ -32,7 +33,22 @@ def eval_relative_motion(
     values = q[1:] if free else q
     joint = eval_joint_motion(steps, params, values)
     link, valid = eval_link_motion(plan, steps, params, values, coordinates)
-    increments = fixed @ jax.vmap(se3.exp)(joint + link)
+    angular = joint + link
+    xy = np.flatnonzero(plan.steps[:, serial.XY])
+    spatial = np.flatnonzero(
+        (plan.steps[:, serial.XY] == 0)
+        & np.isin(
+            plan.steps[:, serial.KIND],
+            (serial.PRISMATIC, serial.REVOLUTE, serial.BACKBONE),
+        )
+    )
+    increments = fixed
+    if len(spatial):
+        increments = increments.at[spatial].set(jax.vmap(se3.exp)(angular[spatial]))
+    if len(xy):
+        local = angular[xy]
+        valid &= jnp.all(local[:, jnp.array([0, 1, 5])] == 0.0)
+        increments = increments.at[xy].set(jax.vmap(se2.exp)(local[:, 2:5]))
     for i in range(1, min(len(plan.steps), 3)):
         kind = plan.steps[i, serial.KIND]
         if kind == serial.FREE:

@@ -10,9 +10,21 @@ from ...model.spatial_discretization import _COMPONENTS
 from ..queries import UnsupportedQueryError
 
 # Scalar columns of a step. The last 16 entries hold a row-major fixed pose.
-PARENT, KIND, FIELD, START, STOP, DEGREE, CELLS, CELL, LOWER, UPPER, METRIC, POSE = (
-    range(12)
-)
+(
+    PARENT,
+    KIND,
+    FIELD,
+    START,
+    STOP,
+    DEGREE,
+    CELLS,
+    CELL,
+    LOWER,
+    UPPER,
+    METRIC,
+    XY,
+    POSE,
+) = range(13)
 FIXED, REVOLUTE, PRISMATIC, BACKBONE, PLANAR, FREE = range(6)
 
 
@@ -132,6 +144,7 @@ class Builder:
         lower: float = 0.0,
         upper: float = 1.0,
         metric: bool = False,
+        xy: bool = False,
         coordinate: Any = 1.0,
         transform: sm.Transform = sm.Transform(),
     ) -> int:
@@ -149,6 +162,7 @@ class Builder:
             lower: Interval start as a link fraction.
             upper: Interval end as a link fraction.
             metric: Whether the endpoint is in meters.
+            xy: Declared local xy strain support.
             coordinate: Shared or per-world endpoint.
             transform: Fixed relative pose.
 
@@ -167,6 +181,7 @@ class Builder:
             lower,
             upper,
             int(metric),
+            int(xy),
             *transform.matrix.ravel(),
         )
         samples = np.atleast_1d(coordinate)
@@ -279,6 +294,7 @@ class Builder:
                     lower=lo,
                     upper=hi,
                     metric=metric,
+                    xy=link.link.strain_plane == "xy",
                     coordinate=end,
                 )
         return parent

@@ -52,9 +52,11 @@ class Query(ABC):
                     if item.spatial_discretization is None
                     else "rigid reference shape"
                     if item.spatial_discretization.basis is None
-                    else "constant strain"
+                    else ("planar " if item.link.strain_plane == "xy" else "spatial ")
+                    + "constant strain"
                     if item.spatial_discretization.basis.order == 0
-                    else "variable strain"
+                    else ("planar " if item.link.strain_plane == "xy" else "spatial ")
+                    + "variable strain"
                     for item in model.link_layouts
                 }
                 for model in runtime.groups

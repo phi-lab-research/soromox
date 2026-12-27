@@ -34,6 +34,10 @@ def eval_link_motion(
     lo = steps[:, s.LOWER]
     span = jnp.clip(end, lo, steps[:, s.UPPER]) - lo
     reference = params[field[:, None] + 1 + jnp.arange(6)]
+    planes = np.flatnonzero(plan.steps[:, s.XY])
+    if len(planes):
+        valid &= jnp.all(reference[planes][:, jnp.array([0, 1, 5])] == 0.0)
+
     constant = np.flatnonzero(
         (plan.steps[:, s.KIND] == s.BACKBONE) & (plan.steps[:, s.DEGREE] == 0)
     )

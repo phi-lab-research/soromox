@@ -4,8 +4,9 @@
 import warp as wp
 
 from ...mechanics import serial as s
-from ..math.lie_algebra import se3, so2
+from ..math.lie_algebra import se2, se3, so2
 from ..math.lie_algebra.jacobian_coefficients import (
+    planar_left_jacobian_coefficients,
     spatial_left_jacobian_coefficients,
     spatial_left_jacobian_derivatives,
 )
@@ -161,6 +162,7 @@ def eval_increment(
     kind = int(steps[node, s.KIND])
     start = int(steps[node, s.START])
     stop = int(steps[node, s.STOP])
+    xy = int(steps[node, s.XY]) == 1
     constant = int(steps[node, s.DEGREE]) == 0
     xi = Vec6d()
     screw = Vec6d()
@@ -242,7 +244,10 @@ def eval_increment(
                 packed_params, local_world_id, int(steps[node, s.FIELD]), kind
             )
             xi = screw * packed_params[local_world_id, offset + start]
-        transform = se3.exp(xi)
+        if xy:
+            transform = se2.exp(wp.vec3d(xi[2], xi[3], xi[4]))
+        else:
+            transform = se3.exp(xi)
     current = Motion()
     current.position = base.position + base.rotation * wp.vec3d(
         transform[0, 3], transform[1, 3], transform[2, 3]
@@ -251,9 +256,14 @@ def eval_increment(
     left_rate = Vec6d()
     right_rate = Vec6d()
     if compute_columns:
-        coeff = spatial_left_jacobian_coefficients(
-            wp.dot(angular_part(xi), angular_part(xi))
-        )
+        planar_coeff = wp.vec3d()
+        coeff = wp.vec4d()
+        if xy:
+            planar_coeff = planar_left_jacobian_coefficients(xi[2], wp.float64(2.0))
+        elif kind == s.BACKBONE:
+            coeff = spatial_left_jacobian_coefficients(
+                wp.dot(angular_part(xi), angular_part(xi))
+            )
         lo = int(0)
         hi = num_dofs
         if path.recursive or independent:
@@ -288,7 +298,10 @@ def eval_increment(
                     delta = left * samples.length
                     if not constant:
                         delta = magnus.direction(samples, left, right)
-                    local = se3.left_jacobian_action(xi, delta, coeff)
+                    if xy:
+                        local = se2.tangent(xi, delta, planar_coeff)
+                    else:
+                        local = se3.left_jacobian_action(xi, delta, coeff)
                 col = col + transport(base, local)
             path.columns[local_world_id, node, j - shift_col] = col
         if compute_bias:
@@ -304,13 +317,19 @@ def eval_increment(
                         * samples.length
                         * wp.float64(0.28867513459481287)
                     )
-                derivative = spatial_left_jacobian_derivatives(
-                    wp.dot(angular_part(xi), angular_part(xi))
-                ) * (wp.float64(2.0) * wp.dot(angular_part(xi), angular_part(xi_dot)))
-                local_velocity = se3.left_jacobian_action(xi, xi_dot, coeff)
-                local_bias = se3.left_jacobian_derivative_action(
-                    xi, xi_dot, xi_dot, xi_ddot, coeff, derivative
-                )
+                if xy:
+                    local_velocity = se2.tangent(xi, xi_dot, planar_coeff)
+                    local_bias = se2.bias(xi, xi_dot, xi_ddot, planar_coeff)
+                else:
+                    derivative = spatial_left_jacobian_derivatives(
+                        wp.dot(angular_part(xi), angular_part(xi))
+                    ) * (
+                        wp.float64(2.0) * wp.dot(angular_part(xi), angular_part(xi_dot))
+                    )
+                    local_velocity = se3.left_jacobian_action(xi, xi_dot, coeff)
+                    local_bias = se3.left_jacobian_derivative_action(
+                        xi, xi_dot, xi_dot, xi_ddot, coeff, derivative
+                    )
             elif kind != s.FIXED:
                 local_velocity = (
                     screw * packed_params[local_world_id, offset + num_dofs + start]

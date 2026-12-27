@@ -386,6 +386,10 @@ def allocate_workspace(
                 sites.impedance, dtype=wp.float64, device=device
             )
             dynamics.recursive = recursive
+            dynamics.planar = sites.planar
+            dynamics.plane_offsets = wp.array(
+                np.asarray(sites.plane_offsets, np.int32), dtype=int, device=device
+            )
             rigid_group_sizes = np.zeros(len(plan.targets), dtype=np.int32)
             for first, stop in sites.rigid_groups:
                 rigid_group_sizes[first] = stop - first

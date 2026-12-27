@@ -55,6 +55,8 @@ class Dynamics:
     impedance: wp.array2d[wp.float64]
     terms: wp.array2d[wp.float64]
     recursive: bool
+    planar: bool
+    plane_offsets: wp.array[int]
     masses: wp.array2d[Mass]
     rigid_group_sizes: wp.array[int]
     cached_physical_params: wp.array2d[wp.float64]
@@ -84,6 +86,14 @@ def joint_terms(
         Whether the scalar joint axes are unit vectors.
     """
     valid = bool(True)
+    for i in range(data.plane_offsets.shape[0]):
+        index = data.plane_offsets[i]
+        if (
+            params[world, index + 1] != wp.float64(0.0)
+            or params[world, index + 2] != wp.float64(0.0)
+            or params[world, index + 6] != wp.float64(0.0)
+        ):
+            valid = False
     passive = num_dofs * num_dofs + 2 * num_dofs
     if data.recursive:
         passive = 0
@@ -366,7 +376,11 @@ def point_dynamics(
     """
     motion = path.poses[world, node]
     position = motion.position + motion.rotation * body.com
-    tensor = motion.rotation * body.inertia_com * wp.transpose(motion.rotation)
+    tensor = wp.mat33d()
+    if data.planar:
+        tensor[2, 2] = body.inertia_com[2, 2]
+    else:
+        tensor = motion.rotation * body.inertia_com * wp.transpose(motion.rotation)
     moment = wp.vec3d()
     acceleration = wp.vec3d()
     if compute_coriolis:
@@ -428,9 +442,11 @@ def accumulate_point_inertia(
         if compute_inertia:
             for b in range(a + 1):
                 second = point_column(path.columns[world, node, b], position)
-                value = body.mass * wp.dot(linear, linear_part(second)) + wp.dot(
-                    angular, tensor * angular_part(second)
-                )
+                value = body.mass * wp.dot(linear, linear_part(second))
+                if data.planar:
+                    value += first[2] * tensor[2, 2] * second[2]
+                else:
+                    value += wp.dot(angular, tensor * angular_part(second))
                 data.terms[world, a * num_dofs + b] += value
                 if b != a:
                     data.terms[world, b * num_dofs + a] += value
