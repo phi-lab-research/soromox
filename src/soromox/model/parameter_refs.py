@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, overload
 
 from .actuation.actuator_models import CustomActuatorModel
 from .actuation.transmissions import Chamber, JointEffort
-from .cross_sections import CrossSectionProfile
+from .cross_sections import CrossSectionProfile, MaterialProfile
 from .selection import _validate
 from .views import Actuator, Entity, Handle, Inertia, Joint, Link
 
@@ -205,6 +205,10 @@ def _field_shape(entity: Entity, name: str) -> tuple[int, ...]:
         if name in shapes:
             return shapes[name]
     elif isinstance(entity, Link):
+        if name in ("young_modulus", "poisson_ratio") and isinstance(
+            entity.spec.material, MaterialProfile
+        ):
+            return (len(entity.spec.material.knots),)
         if name in ("length", "density", "young_modulus", "poisson_ratio"):
             return ()
         if name == "reference_strain":

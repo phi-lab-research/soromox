@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
-from ...model import CrossSection, Frame, JointImpedance, Model
+from ...model import Frame, JointImpedance, Model
 from ..arrays import Control, Parameters, State
 from ..queries import ErrorPolicy, Query, UnsupportedQueryError
 from ..status import Status
@@ -17,11 +17,29 @@ if TYPE_CHECKING:
     from ..warp.mechanics.workspace import Workspace
 
 TERM_NAMES = tuple(field.name for field in dataclass_fields(DynamicsTerms))
-KINEMATICS = ("forward_kinematics", "jacobian")
+KINEMATICS = ("forward_kinematics", "jacobian", "strain")
+DERIVED_MATRICES = ("stiffness_matrix", "damping_matrix", "coriolis_matrix")
+SYSTEM_MATRICES = ("inertia_matrix", *DERIVED_MATRICES)
+FORCE_COMPONENTS = ("elastic_force", "damping_force")
+# Explicit components distinguish a physical energy from a similarly named query.
+ENERGY_COMPONENTS = {
+    "kinetic_energy": ("kinetic",),
+    "gravitational_energy": ("gravitational",),
+    "elastic_energy": ("elastic",),
+    "potential_energy": ("gravitational", "elastic"),
+    "total_energy": ("kinetic", "gravitational", "elastic"),
+}
+ENERGIES = tuple(ENERGY_COMPONENTS)
+TERM_QUERIES = (
+    *TERM_NAMES,
+    *DERIVED_MATRICES,
+    *FORCE_COMPONENTS,
+    *ENERGIES,
+    "dynamics_terms",
+)
 OPERATIONS = (
     *KINEMATICS,
-    *TERM_NAMES,
-    "dynamics_terms",
+    *TERM_QUERIES,
     "inverse_dynamics",
     "forward_dynamics",
 )
@@ -45,17 +63,10 @@ def unsupported(model: Model, name: str) -> str | None:
     for joint in spec.joints:
         if joint.kind not in ("fixed", "revolute", "prismatic", "planar", "free"):
             return f"unsupported joint kind {joint.kind}"
-    if name not in KINEMATICS:
-        if any(
-            not isinstance(element, JointImpedance) for element in spec.passive_elements
-        ):
-            return "unsupported passive element"
-        for link in spec.links:
-            section = link.cross_section
-            if section is not None and (
-                not isinstance(section, CrossSection) or section.inner_dimensions
-            ):
-                return "serial dynamics requires solid uniform cross sections"
+    if name not in KINEMATICS and any(
+        not isinstance(element, JointImpedance) for element in spec.passive_elements
+    ):
+        return "unsupported passive element"
     return None
 
 
@@ -82,11 +93,44 @@ def output_shape(
         return (num_worlds, *sample_shape, 4, 4)
     if name == "jacobian":
         return (num_worlds, *sample_shape, 6, num_dofs)
+    if name == "strain":
+        return (num_worlds, *sample_shape, 6)
+    if name in ENERGIES:
+        return (num_worlds,)
     vector = (num_worlds, num_dofs)
     matrix = (num_worlds, num_dofs, num_dofs)
     if name == "dynamics_terms":
         return DynamicsTerms(matrix, vector, vector, vector)
-    return matrix if name == "inertia_matrix" else vector
+    return matrix if name in SYSTEM_MATRICES else vector
+
+
+def _validate_operands(
+    runtime: ModelRuntime, params: Parameters, state: State, errors: ErrorPolicy
+) -> None:
+    """Check inputs shared by mechanical queries before launching a backend.
+
+    Args:
+        runtime: Owner of the query.
+        params: Physical parameters.
+        state: Mechanical and actuator state.
+        errors: Host or device error handling.
+
+    Returns:
+        None. Validate ownership and native arrays in place.
+
+    Raises:
+        TypeError: If the operands have the wrong type.
+        ValueError: If ownership, device, precision or error policy is invalid.
+    """
+    if errors not in ("raise", "return"):
+        raise ValueError("Choose errors='raise' or errors='return'")
+    if not isinstance(params, Parameters) or not isinstance(state, State):
+        raise TypeError("Expected Parameters and State")
+    for data in (params, state):
+        if data.runtime is not runtime:
+            raise ValueError("Operands must belong to this runtime")
+        for (_, _, key), leaf in data._leaves.items():
+            runtime._ops.validate(runtime, leaf, key)
 
 
 def _validate_vector(runtime: ModelRuntime, field: str, value: Any) -> None:
@@ -153,15 +197,7 @@ class _MechanicalQuery(Query):
             ValueError: If an operand belongs to another runtime or the error policy is invalid.
             UnsupportedQueryError: If the backend cannot accept caller storage.
         """
-        if errors not in ("raise", "return"):
-            raise ValueError("Choose errors='raise' or errors='return'")
-        if not isinstance(params, Parameters) or not isinstance(state, State):
-            raise TypeError("Expected Parameters and State")
-        for data in (params, state):
-            if data.runtime is not self.runtime:
-                raise ValueError("Operands must belong to this runtime")
-            for (_, _, key), leaf in data._leaves.items():
-                self.runtime._ops.validate(self.runtime, leaf, key)
+        _validate_operands(self.runtime, params, state, errors)
         value, diagnostics = self.evaluate(
             params,
             state,
@@ -177,8 +213,8 @@ class _MechanicalQuery(Query):
         return value
 
 
-class _ForwardKinematicsQuery(_MechanicalQuery):
-    """Evaluate the world pose of the requested frame."""
+class _FrameQuery(_MechanicalQuery):
+    """Evaluate the world pose or material strain at the requested frame."""
 
     def __call__(
         self,
@@ -191,7 +227,7 @@ class _ForwardKinematicsQuery(_MechanicalQuery):
         out: Any = None,
         status: Status | None = None,
     ) -> Any:
-        """Evaluate the world pose of the requested frame.
+        """Evaluate the world pose or material strain at the requested frame.
 
         Args:
             params: Physical parameters of the bound runtime.
@@ -280,7 +316,7 @@ class _JacobianQuery(_MechanicalQuery):
 
 
 class _TermsQuery(_MechanicalQuery):
-    """Evaluate a mechanical term or the complete set of terms."""
+    """Evaluate a matrix, force, energy or the four terms of the dynamics equation."""
 
     def __call__(
         self,
@@ -292,7 +328,7 @@ class _TermsQuery(_MechanicalQuery):
         out: Any = None,
         status: Status | None = None,
     ) -> Any:
-        """Evaluate a mechanical term or the complete set of terms.
+        """Evaluate a matrix, force, energy or the four terms of the dynamics equation.
 
         Args:
             params: Physical parameters of the bound runtime.
@@ -428,11 +464,11 @@ def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
     Raises:
         UnsupportedQueryError: If no query family binds the requested operation.
     """
-    if name == "forward_kinematics":
-        return _ForwardKinematicsQuery(runtime, name, evaluate)
+    if name in ("forward_kinematics", "strain"):
+        return _FrameQuery(runtime, name, evaluate)
     if name == "jacobian":
         return _JacobianQuery(runtime, name, evaluate)
-    if name in TERM_NAMES or name == "dynamics_terms":
+    if name in TERM_QUERIES:
         return _TermsQuery(runtime, name, evaluate)
     if name == "inverse_dynamics":
         return _InverseDynamicsQuery(runtime, name, evaluate)

@@ -16,11 +16,59 @@ from ...status import OPERATION_IDS
 from .. import commands as submit
 from ..status import WarpStatus
 from . import kernels
-from .workspace import Workspace, _allocate_output, _Buffers, allocate_workspace
+from .dynamics_terms import evaluate_dynamics_term_kernel
+from .strain import evaluate_strain_kernel
+from .workspace import (
+    Workspace,
+    _allocate_output,
+    _Buffers,
+    _StrainBuffers,
+    allocate_workspace,
+)
+
+
+def launch_pack_operands(
+    group: _Buffers, params: Parameters, state: State, generalized_input: Any
+) -> None:
+    """Refresh this model's packed fields in a single launch.
+
+    Args:
+        group: Mechanical workspace for this model.
+        params: Current physical fields.
+        state: Current state.
+        generalized_input: Optional generalized effort or acceleration.
+
+    Returns:
+        None. Writes the current values into the group buffer.
+    """
+    model = group.layout.model
+    num_worlds = len(group.layout.world_ids)
+    device = group.packed_params.device
+    q = state[model].q
+    v = state[model].v
+    is_grouped = isinstance(generalized_input, dict)
+    operand = generalized_input[model] if is_grouped else generalized_input
+    fields = submit.fields(group.bind_params, params)
+    submit.launch(
+        kernels.pack_operands_kernel,
+        dim=(num_worlds, len(group.layout.fields) + 3),
+        inputs=[
+            group.world_ids,
+            fields,
+            q,
+            v,
+            v if operand is None else operand,
+            operand is not None,
+            not is_grouped,
+            group.config_start,
+        ],
+        outputs=[group.packed_params],
+        device=device,
+    )
 
 
 def launch_mechanics(
-    group: _Buffers,
+    group: _Buffers | _StrainBuffers,
     params: Parameters,
     state: State,
     generalized_input: Any,
@@ -43,31 +91,72 @@ def launch_mechanics(
         None. Enqueue writes to output and global_status_codes on the current stream.
     """
     model = group.layout.model
-    device = group.packed_params.device
-    num_dofs = model.num_generalized_velocities
+    device = group.world_ids.device
     num_worlds = len(group.layout.world_ids)
-    offset = group.config_start + model.num_generalized_coordinates - num_dofs
-    q = state[model].q
-    v = state[model].v
-    is_grouped = isinstance(generalized_input, dict)
-    operand = generalized_input[model] if is_grouped else generalized_input
-    fields = submit.fields(group.bind_params, params)
+    if isinstance(group, _StrainBuffers):
+        submit.zero(group.status_codes)
+        shape = (num_worlds, prod(output.shape[1:]))
+        submit.launch(
+            evaluate_strain_kernel,
+            dim=shape,
+            inputs=[
+                params._leaves[group.layout.fields[0]],
+                state[model].q,
+                group.link.layout.q.start,
+                group.basis,
+            ],
+            outputs=[output.reshape(shape), group.status_codes],
+            device=device,
+        )
+    else:
+        launch_pack_operands(group, params, state, generalized_input)
+        _launch_packed(group, operation_id, output)
     submit.launch(
-        kernels.pack_operands_kernel,
-        dim=(num_worlds, len(group.layout.fields) + 3),
-        inputs=[
-            group.world_ids,
-            fields,
-            q,
-            v,
-            v if operand is None else operand,
-            operand is not None,
-            not is_grouped,
-            group.config_start,
-        ],
-        outputs=[group.packed_params],
+        kernels.scatter_status_codes_kernel,
+        dim=num_worlds,
+        inputs=[group.world_ids, group.status_codes],
+        outputs=[global_status_codes],
         device=device,
     )
+
+
+def _launch_packed(group: _Buffers, operation_id: int, output: Any) -> None:
+    """Evaluate the selected operation using packed parameters and state.
+
+    Args:
+        group: Native workspace for a single homogeneous group.
+        operation_id: Stable ID for this mechanical operation.
+        output: Validated destination array or dynamics terms.
+
+    Returns:
+        None. Write directly to the destination or convert the assembly scratch.
+    """
+    model = group.layout.model
+    device = group.packed_params.device
+    num_worlds = len(group.layout.world_ids)
+    num_dofs = model.num_generalized_velocities
+    offset = group.config_start + model.num_generalized_coordinates - num_dofs
+    if group.result is None:
+        submit.launch(
+            evaluate_dynamics_term_kernel,
+            dim=num_worlds,
+            inputs=[
+                group.packed_params,
+                offset,
+                num_dofs,
+                group.path,
+                group.dynamics,
+                model.num_generalized_coordinates != num_dofs,
+                operation_id,
+            ],
+            outputs=[
+                output.reshape((num_worlds, prod(output.shape[1:]))),
+                group.status_codes,
+            ],
+            device=device,
+            block_dim=32,
+        )
+        return
     if group.dynamics is None:
         submit.launch(
             kernels.evaluate_frames_kernel,
@@ -100,13 +189,6 @@ def launch_mechanics(
             outputs=[group.result, group.status_codes],
             device=device,
         )
-    submit.launch(
-        kernels.scatter_status_codes_kernel,
-        dim=num_worlds,
-        inputs=[group.world_ids, group.status_codes],
-        outputs=[global_status_codes],
-        device=device,
-    )
     offset = 0
     for dest in _arrays(output):
         width = prod(dest.shape[1:])

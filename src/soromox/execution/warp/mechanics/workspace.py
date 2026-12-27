@@ -18,6 +18,8 @@ from .... import model as sm
 from ... import mechanics as mech
 from ...mechanics import DynamicsTerms, serial
 from ...mechanics import layout as offsets
+from ...mechanics.queries import DERIVED_MATRICES, ENERGIES, FORCE_COMPONENTS
+from ...mechanics.strain import StrainMap, strain_map
 from ...queries import UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ..fields import bind_fields
@@ -43,6 +45,22 @@ class Layout:
 
 
 @dataclass(frozen=True)
+class _StrainBuffers:
+    """Basis and diagnostics for material samples independent of pose traversal."""
+
+    layout: Layout
+    """Output dimensions and reference strain field."""
+    link: sm.Link
+    """Owner of the selected strain coordinates."""
+    basis: wp.array
+    """Shared or per-world weights, flattened over the sample and strain axes."""
+    world_ids: wp.array
+    """Scatter indices in global order."""
+    status_codes: wp.array
+    """Group diagnostics before global scatter."""
+
+
+@dataclass(frozen=True)
 class _Buffers:
     layout: Layout
     bind_params: Callable
@@ -51,7 +69,8 @@ class _Buffers:
     path: Path
     dynamics: Dynamics | None
     packed_params: wp.array
-    result: wp.array
+    result: wp.array | None
+    """Double precision scratch, omitted when a kernel writes the destination directly."""
     status_codes: wp.array
 
 
@@ -70,13 +89,13 @@ class Workspace:
     runtime: ModelRuntime
     name: str
     target: Any
-    groups: dict
+    groups: dict[sm.Model, _Buffers | _StrainBuffers]
     status_codes: wp.array
 
 
 def _describe(
     model: sm.Model, world_ids: tuple[int, ...], name: str, target: sm.Frame | None
-) -> tuple[Layout, offsets.Dynamics | serial.Traversal]:
+) -> tuple[Layout, offsets.Dynamics | serial.Traversal | StrainMap]:
     """Encode frames, resolved quadrature and body offsets once per binding.
 
     Args:
@@ -92,6 +111,16 @@ def _describe(
     if name in mech.KINEMATICS:
         if target is None:
             raise TypeError("Supply a target Frame")
+        if name == "strain":
+            samples = strain_map(model, target, num_worlds)
+            shape = mech.output_shape(
+                name,
+                num_worlds,
+                model.num_generalized_velocities,
+                samples.basis.shape[1:-2],
+            )
+            fields = ((model, samples.link.spec, "reference_strain"),)
+            return Layout(model, world_ids, shape, fields), samples
         path = serial.kinematics(model, num_worlds, target)
         description: serial.Traversal | offsets.Dynamics = path
     else:
@@ -107,7 +136,7 @@ def _describe(
 
 def _descriptions(
     runtime: ModelRuntime, name: str, target: Any
-) -> list[tuple[Layout, offsets.Dynamics | serial.Traversal]]:
+) -> list[tuple[Layout, offsets.Dynamics | serial.Traversal | StrainMap]]:
     """Resolve the device contract for all groups before launching.
 
     Args:
@@ -139,7 +168,7 @@ def layouts(
     Args:
         runtime: Prepared Warp runtime.
         name: Query name.
-        target: Frame for a pose or Jacobian.
+        target: Frame for a pose, Jacobian or strain sample.
 
     Returns:
         One descriptor per distinct build.
@@ -153,7 +182,7 @@ def allocate_output(runtime: ModelRuntime, name: str, *, target: Any = None) -> 
     Args:
         runtime: Prepared Warp runtime.
         name: Query name.
-        target: Frame for a pose or Jacobian.
+        target: Frame for a pose, Jacobian or strain sample.
 
     Returns:
         A native array or a DynamicsTerms container of four independent
@@ -204,21 +233,38 @@ def allocate_workspace(
     Args:
         runtime: Prepared Warp runtime.
         name: Query name.
-        target: Frame for a pose or Jacobian.
+        target: Frame for a pose, Jacobian or strain sample.
 
     Returns:
         Reusable workspace with independent group buffers.
     """
     device = runtime.device
-    groups = {}
+    groups: dict[sm.Model, _Buffers | _StrainBuffers] = {}
     for layout, sites in _descriptions(runtime, name, target):
         model = layout.model
         num_dofs = model.num_generalized_velocities
         num_worlds = len(layout.world_ids)
+        world_ids = wp.array(layout.world_ids, dtype=wp.int32, device=device)
+        status_codes = wp.empty(num_worlds, dtype=wp.int32, device=device)
+        if isinstance(sites, StrainMap):
+            basis = sites.basis
+            weights = basis.reshape(
+                basis.shape[0], prod(basis.shape[1:-1]), basis.shape[-1]
+            )
+            groups[model] = _StrainBuffers(
+                layout,
+                sites.link,
+                wp.array(weights, dtype=wp.float64, device=device),
+                world_ids,
+                status_codes,
+            )
+            continue
         dynamics = None
         if isinstance(sites, offsets.Dynamics):
             plan = sites.path
             dynamics = Dynamics()
+            dynamics.rest_energy = sites.rest_energy
+            dynamics.compute_stiffness = name == "stiffness_matrix"
             dynamics.sites = wp.array(sites.sites, dtype=wp.float64, device=device)
             dynamics.joints = wp.array(sites.joints, dtype=wp.int32, device=device)
             dynamics.impedance = wp.array(
@@ -240,11 +286,14 @@ def allocate_workspace(
             if isinstance(layout.shape, DynamicsTerms)
             else prod(layout.shape[1:])
         )
+        direct = (
+            name in DERIVED_MATRICES or name in FORCE_COMPONENTS or name in ENERGIES
+        )
         groups[model] = _Buffers(
             layout,
             bind_fields(runtime, layout.fields),
             size,
-            wp.array(layout.world_ids, dtype=wp.int32, device=device),
+            world_ids,
             path,
             dynamics,
             wp.empty(
@@ -252,8 +301,10 @@ def allocate_workspace(
                 dtype=wp.float64,
                 device=device,
             ),
-            wp.empty((num_worlds, width), dtype=wp.float64, device=device),
-            wp.empty(num_worlds, dtype=wp.int32, device=device),
+            None
+            if direct
+            else wp.empty((num_worlds, width), dtype=wp.float64, device=device),
+            status_codes,
         )
     return Workspace(
         runtime,

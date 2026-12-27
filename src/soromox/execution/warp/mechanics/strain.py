@@ -1,10 +1,15 @@
 # ruff: noqa: UP018
 """Strain basis columns on the device."""
 
+from typing import Any
+
 import warp as wp
 
 from ...mechanics import serial as s
+from ...status import StatusCode
 from ..math.spatial import Vec6d
+
+_INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 
 
 @wp.func
@@ -44,3 +49,34 @@ def basis_column(
     out = Vec6d()
     out[components[column_index]] = value
     return out
+
+
+@wp.kernel
+def evaluate_strain_kernel(
+    reference_strain: wp.array2d[Any],
+    q: wp.array2d[Any],
+    start: int,
+    basis: wp.array3d[wp.float64],
+    output: wp.array2d[Any],
+    status_codes: wp.array[int],
+) -> None:
+    """Sample the reference field and strain increment without a dynamics solve.
+
+    Args:
+        reference_strain: Shared or per-world intrinsic strain.
+        q: Generalized coordinates.
+        start: First coefficient of the selected link.
+        basis: Six rows per sample in material coordinates.
+        output: Flattened strain samples.
+        status_codes: Non-finite sample diagnostics.
+
+    Returns:
+        None. Writes the strain samples and flags invalid results.
+    """
+    world, row = wp.tid()
+    value = wp.float64(reference_strain[world % reference_strain.shape[0], row % 6])
+    for j in range(basis.shape[2]):
+        value += basis[world % basis.shape[0], row, j] * wp.float64(q[world, start + j])
+    output[world, row] = type(reference_strain[0, 0])(value)
+    if not wp.isfinite(output[world, row]):
+        wp.atomic_max(status_codes, world, _INVALID_INPUT)

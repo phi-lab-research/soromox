@@ -8,6 +8,8 @@ from .... import model as sm
 from ... import mechanics as mech
 from ...arrays import Parameters, State
 from ...mechanics import layout, serial
+from ...mechanics.queries import DERIVED_MATRICES, ENERGIES, FORCE_COMPONENTS
+from ...mechanics.strain import strain_map
 from ...queries import Query, UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ...status import OPERATION_IDS, Status, StatusCode
@@ -15,7 +17,9 @@ from ..operands import map_worlds
 from ..status import make_status
 from .assembly import assemble
 from .dynamics import eval_forward_dynamics, eval_inverse_dynamics
+from .dynamics_terms import eval_dynamics_term
 from .kinematics import sample_frames
+from .strain import sample_strain
 
 jax.tree_util.register_dataclass(mech.DynamicsTerms)
 _Result = Array | mech.DynamicsTerms[Array]
@@ -54,6 +58,9 @@ def _one(
             target, packed_params, q, coordinates, name == "jacobian"
         )
         valid &= jnp.isfinite(q).all()
+    elif name in DERIVED_MATRICES or name in FORCE_COMPONENTS or name in ENERGIES:
+        assert plan is not None
+        result, valid = eval_dynamics_term(plan, name, packed_params, q, v, coordinates)
     else:
         assert plan is not None
         terms, valid = assemble(plan, name, packed_params, q, v, coordinates)
@@ -124,6 +131,17 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             raise UnsupportedQueryError(
                 "JAX does not support workspace, out or status buffers"
             )
+        if name == "strain":
+            assert target is not None
+            link, weights = strain_map(model, target, runtime.num_worlds)
+            result, valid = sample_strain(
+                runtime._ops.array(runtime, weights),
+                state.q[:, link.layout.q],
+                params._leaves[model, link.spec, "reference_strain"],
+                runtime.num_worlds,
+            )
+            codes = jnp.where(valid, 0, int(StatusCode.INVALID_INPUT))
+            return result, make_status(codes, OPERATION_IDS[name])
         mount = None
         if plan is None:
             assert target is not None

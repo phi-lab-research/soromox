@@ -10,6 +10,38 @@ from . import serial
 BODY, RECTANGLE, CIRCLE, ELLIPSE = range(4)
 # Site metadata, common to host and device.
 SHAPE, FIELD, LENGTH, FRACTION, WEIGHT = range(5)
+(
+    SECTION_COUNT,
+    SECTION_LEFT,
+    SECTION_WEIGHT,
+    MATERIAL_COUNT,
+    MATERIAL_LEFT,
+    MATERIAL_WEIGHT,
+    INNER_Y,
+    INNER_Z,
+) = range(5, 13)
+
+
+def interval(knots: tuple[float, ...], fraction: float) -> tuple[int, int, float]:
+    """Locate a sample in a linear profile.
+
+    Args:
+        knots: Breakpoints or one constant node.
+        fraction: Normalized abscissa.
+
+    Returns:
+        Profile width, left index and interpolation weight.
+    """
+    if len(knots) == 1:
+        return 1, 0, 0.0
+    index = int(np.searchsorted(knots, fraction, side="right")) - 1
+    return (
+        len(knots),
+        index,
+        (fraction - knots[index]) / (knots[index + 1] - knots[index]),
+    )
+
+
 # Body, material and joint parameter offsets relative to their blocks.
 MASS, COM, INERTIA_COM = 0, 1, 4
 DENSITY, YOUNG, POISSON, ANGLE, HEIGHT, WIDTH = range(6)
@@ -18,12 +50,26 @@ REST, STIFFNESS, DAMPING, ARMATURE = range(4)
 
 @dataclass
 class Dynamics:
-    """Physical inputs for a complete group, with one row per mass site."""
+    """Shared layout for the mass sites and elastic elements of one group.
+
+    Args:
+        path: Motion traversal with a target at each mass site.
+        sites: Site geometry, quadrature weights and interpolation indices.
+        joints: Coordinate indices and parameter offsets of joint axes.
+        impedance: Preload, stiffness and damping coefficients by velocity row.
+        rest_energy: Constant contribution to elastic energy in joules.
+    """
 
     path: serial.Traversal
+    """Motion nodes in parent order."""
     sites: np.ndarray
+    """One row per attached mass or quadrature point."""
     joints: np.ndarray
+    """Joint offsets in the packed physical fields."""
     impedance: np.ndarray
+    """Linear passive effort coefficients."""
+    rest_energy: float
+    """Elastic energy offset in joules."""
 
 
 def dynamics(model: sm.Model, num_worlds: int) -> Dynamics:
@@ -53,6 +99,15 @@ def dynamics(model: sm.Model, num_worlds: int) -> Dynamics:
         if grid is None:
             continue
         section = link.cross_section
+        knots = (0.0,)
+        sections = (section,)
+        if isinstance(section, sm.CrossSectionProfile):
+            knots = section.knots
+            sections = section.cross_sections
+            section = sections[0]
+        material = link.material
+        elastic = material.knots if isinstance(material, sm.MaterialProfile) else (0.0,)
+        cavity = np.array([(x.inner_dimensions or (0.0,)) * 2 for x in sections])[:, :2]
         assert isinstance(section, sm.CrossSection)
         shape, dimensions = {
             "rectangular": (RECTANGLE, ("height", "width")),
@@ -66,12 +121,32 @@ def dynamics(model: sm.Model, num_worlds: int) -> Dynamics:
             "poisson_ratio",
             "cross_section_angle",
         ):
-            builder.add_field(link, name)
+            builder.add_field(
+                link,
+                name,
+                1
+                if name == "density"
+                else len(knots)
+                if name == "cross_section_angle"
+                else len(elastic),
+            )
         for dimension in dimensions:
-            builder.add_field(link, "cross_section_" + dimension)
+            builder.add_field(link, "cross_section_" + dimension, len(knots))
         for fraction, weight in zip(grid.fractions, grid.weights, strict=True):
             targets.append(builder.frame(link.frame(fraction=fraction)))
-            sites.append((shape, field, builder.offsets[link], fraction, weight))
+            inner = [np.interp(fraction, knots, values) for values in cavity.T]
+            sites.append(
+                (
+                    shape,
+                    field,
+                    builder.offsets[link],
+                    fraction,
+                    weight,
+                    *interval(knots, fraction),
+                    *interval(elastic, fraction),
+                    *inner,
+                )
+            )
     bodies = [
         (item.link, item.link.base)
         for item in model.link_layouts
@@ -82,7 +157,7 @@ def dynamics(model: sm.Model, num_worlds: int) -> Dynamics:
         *[(body, body.frame) for body in model.spec.inertias],
     ]:
         targets.append(builder.frame(frame))
-        sites.append((BODY, builder.width, 0, 0.0, 0.0))
+        sites.append((BODY, builder.width, *([0.0] * 11)))
         builder.add_field(owner, "mass")
         builder.add_field(owner, "com", 3)
         builder.add_field(owner, "inertia_com", 9)
@@ -91,6 +166,11 @@ def dynamics(model: sm.Model, num_worlds: int) -> Dynamics:
         np.asarray(sites, float),
         np.array(joints, np.int32).reshape(-1, 3),
         coupling(model),
+        sum(
+            0.5 * np.asarray(x.rest) @ np.asarray(x.stiffness) @ np.asarray(x.rest)
+            for x in model.spec.passive_elements
+            if isinstance(x, sm.JointImpedance)
+        ),
     )
 
 

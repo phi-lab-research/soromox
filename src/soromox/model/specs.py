@@ -15,6 +15,7 @@ from .cross_sections import (
     CrossSection,
     CrossSectionProfile,
     IsotropicMaterial,
+    MaterialProfile,
 )
 from .frames import (
     Frame,
@@ -146,7 +147,7 @@ class LinkSpec(_FrameOwner):
     """Volumetric mass density [kg/m³]."""
     cross_section: CrossSection | CrossSectionProfile | None
     """Rod cross section in material axes."""
-    material: IsotropicMaterial | None
+    material: IsotropicMaterial | MaterialProfile | None
     """Constitutive properties of the rod."""
     reference_strain: tuple[float, ...] | None
     """Reference curvature and twist [rad/m], then translational strain."""
@@ -168,7 +169,7 @@ class LinkSpec(_FrameOwner):
         length: float | None = None,
         density: float | None = None,
         cross_section: CrossSection | CrossSectionProfile | None = None,
-        material: IsotropicMaterial | None = None,
+        material: IsotropicMaterial | MaterialProfile | None = None,
         reference_strain: ArrayLike | None = None,
         strain_plane: Literal["xy"] | None = None,
         mass: float | None = None,
@@ -183,7 +184,7 @@ class LinkSpec(_FrameOwner):
             length: Rod reference length [m]. Supplying it selects rod geometry.
             density: Rod density [kg/m³].
             cross_section: Cross section or profile perpendicular to the undeformed local x axis.
-            material: Elastic properties of the rod.
+            material: Uniform elastic properties or a profile over link fractions.
             reference_strain: Six components ordered as curvature and twist
                 about x, y, z [rad/m], then translational strain along x, y, z.
                 The default (0, 0, 0, 1, 0, 0) describes a straight rod.
@@ -193,6 +194,9 @@ class LinkSpec(_FrameOwner):
             inertia_com: Central body tensor in the base axes [kg·m²].
             tip: Fixed tip pose or translation [m] for a body. Defaults to
                 identity. The resulting pose is stored in ``tip_transform``.
+
+        Returns:
+            None. Store the validated rod or prescribed body properties.
 
         Raises:
             ValueError: If either description is incomplete, both are supplied,
@@ -204,7 +208,7 @@ class LinkSpec(_FrameOwner):
             if (
                 density is None
                 or not isinstance(cross_section, (CrossSection, CrossSectionProfile))
-                or not isinstance(material, IsotropicMaterial)
+                or not isinstance(material, (IsotropicMaterial, MaterialProfile))
             ):
                 raise ValueError("A rod requires density, cross section and material")
             length = _positive_scalar(length, "length")

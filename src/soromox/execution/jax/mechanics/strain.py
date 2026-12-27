@@ -4,6 +4,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from ...mechanics import serial as s
+from ..operands import map_worlds
 
 
 def basis(plan: s.Traversal, steps: Array, fraction: Array) -> Array:
@@ -31,3 +32,28 @@ def basis(plan: s.Traversal, steps: Array, fraction: Array) -> Array:
     mask = (columns >= steps[:, s.START, None]) & (columns < steps[:, s.STOP, None])
     axes = jnp.arange(6)[:, None] == jnp.asarray(plan.components)
     return jnp.where(mask[:, None, :] & axes, values[:, None, :], 0.0)
+
+
+def sample_strain(
+    weights: Array, coordinates: Array, reference: Array, num_worlds: int
+) -> tuple[Array, Array]:
+    """Evaluate the reference field and strain increment on a material grid.
+
+    Args:
+        weights: Shared or per-world basis rows in material axes.
+        coordinates: Generalized coordinates of the selected link.
+        reference: Intrinsic angular and translational strain.
+        num_worlds: Rows in this model group.
+
+    Returns:
+        Strain of shape (W, *samples, 6) and a validity flag per world.
+    """
+    value = map_worlds(
+        lambda basis, q, ref: basis @ q + ref,
+        num_worlds,
+        weights,
+        coordinates,
+        reference,
+    )
+    valid = jnp.isfinite(value.reshape(num_worlds, -1)).all(axis=1)
+    return value, valid

@@ -1,0 +1,134 @@
+"""Native material profiles."""
+
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+from soromox import ModelRuntime
+from soromox import model as sm
+from soromox.execution.status import OPERATION_IDS, StatusCode
+from soromox.execution.warp import api
+from soromox.execution.warp.derivatives import products
+from tests.cases.mechanisms import compliant_arm, filtered_flexor
+from tests.execution.constitutive_cases import check_constitutive_terms
+
+
+def test_constitutive_terms(device: str) -> None:
+    """Exercise Warp strain, stiffness and energy queries.
+
+    Args:
+        device: Execution device.
+    """
+    check_constitutive_terms("warp", device, lambda x: x.numpy())
+
+
+def test_direct_constitutive_terms(device: str) -> None:
+    """Read changed joint fields without constructing a derivative recording.
+
+    Args:
+        device: Execution device.
+    """
+    model = compliant_arm().build()
+    run = model.prepare(backend="warp", device=device, dtype="float64", num_worlds=2)
+    params = run.parameters()
+    shoulder = model.joint_layouts[0].joint
+    state = run.state(params, q=run._ops.array(run, [[0.5, 0.0]]))
+    with patch.object(products, "record", side_effect=AssertionError):
+        original = run.stiffness_matrix(params, state)
+        params = params.at[shoulder].set(
+            stiffness=run._ops.array(run, [2.0, 4.0]),
+            rest=run._ops.array(run, [0.25, -0.25]),
+        )
+        changed = run.stiffness_matrix(params, state)
+        energy = run.elastic_energy(params, state)
+        force = run.elastic_force(params, state)
+    np.testing.assert_allclose(changed.numpy()[:, 0, 0], [2.0, 4.0])
+    np.testing.assert_allclose(energy.numpy(), [0.0625, 1.125])
+    np.testing.assert_allclose(force.numpy()[:, 0], [0.5, 3.0])
+    assert original.numpy()[0, 0, 0] == original.numpy()[1, 0, 0]
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_mixed_mechanics_buffers(device: str, dtype: str) -> None:
+    """Reuse caller buffers across interleaved groups and recover after a bad row.
+
+    Args:
+        device: Warp device alias.
+        dtype: Precision used for each model.
+
+    Returns:
+        None. Verify local shapes, sampled strain, energy and global diagnostics.
+    """
+    spec = filtered_flexor()
+    uniform, linear = (
+        spec.build(
+            spatial_discretization=sm.GVS.legendre(
+                order=order, strain_components=("sigma_x",)
+            )
+        )
+        for order in (0, 1)
+    )
+    run = ModelRuntime.from_models(
+        [linear, uniform, linear], backend="warp", device=device, dtype=dtype
+    )
+    params = run.parameters()
+    state = (
+        run.state(params)
+        .at[linear]
+        .set(q=run._ops.array(run, [[0.1, 0.2], [0.2, 0.3]]))
+    )
+    state = state.at[uniform].set(q=run._ops.array(run, [[0.4]]))
+    targets = {linear: spec.root.frame(fraction=[[0.0, 1.0]]), uniform: spec.root.tip}
+    workspace = api.allocate_workspace(run, "strain", target=targets)
+    out = api.allocate_output(run, "strain", target=targets)
+    status = run.status()
+    sample = run.query("strain")
+    bad = state.at[linear].set(q=run._ops.array(run, [[0.1, 0.2], [np.nan, 0.3]]))
+    result, diagnostics = sample(
+        params,
+        bad,
+        targets,
+        workspace=workspace,
+        out=out,
+        status=status,
+        errors="return",
+    )
+    assert result is out and diagnostics is status
+    np.testing.assert_array_equal(status.code.numpy(), [0, 0, StatusCode.INVALID_INPUT])
+    assert status.operation.numpy()[2] == OPERATION_IDS["strain"]
+    status.clear()
+    run.strain(params, state, targets, workspace=workspace, out=out, status=status)
+    assert out[uniform].shape == (1, 6)
+    assert out[linear].shape == (2, 2, 6)
+    np.testing.assert_allclose(out[uniform].numpy()[:, 3], [1.4], rtol=1e-6)
+    np.testing.assert_allclose(
+        out[linear].numpy()[:, :, 3], [[0.9, 1.3], [0.9, 1.5]], rtol=1e-6
+    )
+    with pytest.raises(ValueError, match="Workspace"):
+        run.strain(params, state, spec.root.tip, workspace=workspace)
+
+    values = {}
+    for name in ("stiffness_matrix", "elastic_force", "elastic_energy"):
+        work = api.allocate_workspace(run, name)
+        dest = api.allocate_output(run, name)
+        operation = run.query(name)
+        assert operation(params, state, workspace=work, out=dest, status=status) is dest
+        values[name] = dest
+    for model, num_worlds, num_dofs in ((linear, 2, 2), (uniform, 1, 1)):
+        stiffness = values["stiffness_matrix"][model].numpy()
+        force = values["elastic_force"][model].numpy()
+        energy = values["elastic_energy"][model].numpy()
+        assert stiffness.shape == (num_worlds, num_dofs, num_dofs)
+        assert force.shape == (num_worlds, num_dofs)
+        assert energy.shape == (num_worlds,)
+        q = state[model].q.numpy()
+        np.testing.assert_allclose(
+            np.einsum("wij,wj->wi", stiffness, q), force, rtol=1e-5
+        )
+        np.testing.assert_allclose(0.5 * np.sum(q * force, axis=1), energy, rtol=1e-5)
+    _, diagnostics = run.elastic_energy(params, bad, errors="return")
+    np.testing.assert_array_equal(
+        diagnostics.code.numpy(), [0, 0, StatusCode.INVALID_INPUT]
+    )
+    assert diagnostics.operation.numpy()[2] == OPERATION_IDS["elastic_energy"]

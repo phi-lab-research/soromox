@@ -65,6 +65,10 @@ def test_output_shapes() -> None:
     """Preserve local world, sample and velocity axes in all result descriptions."""
     assert output_shape("forward_kinematics", 3, 2) == (3, 4, 4)
     assert output_shape("jacobian", 3, 2, (5,)) == (3, 5, 6, 2)
+    assert output_shape("strain", 3, 2, (5,)) == (3, 5, 6)
+    assert output_shape("stiffness_matrix", 3, 2) == (3, 2, 2)
+    assert output_shape("damping_force", 3, 2) == (3, 2)
+    assert output_shape("total_energy", 3, 2) == (3,)
     terms = output_shape("dynamics_terms", 3, 2)
     assert terms == DynamicsTerms((3, 2, 2), (3, 2), (3, 2), (3, 2))
 

@@ -40,7 +40,13 @@ def parameters(runtime: ModelRuntime) -> Parameters:
             for field in ("length", "density", "reference_strain"):
                 add(item, field, getattr(item, field))
             for field in ("young_modulus", "poisson_ratio"):
-                add(item, field, getattr(item.material, field))
+                add(
+                    item,
+                    field,
+                    [getattr(m, field) for m in item.material.materials]
+                    if isinstance(item.material, sm.MaterialProfile)
+                    else getattr(item.material, field),
+                )
             cross_section = item.cross_section
             assert cross_section is not None
             is_profile = isinstance(cross_section, sm.CrossSectionProfile)
