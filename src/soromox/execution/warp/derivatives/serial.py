@@ -6,7 +6,7 @@ import numpy as np
 
 from .... import model as sm
 from ...actuation.layout import span_layout
-from ...integration import SemiImplicitEuler
+from ...integration.fixed import RK4_WEIGHTS
 from ...mechanics import layout
 from ...mechanics import serial as s
 from ...queries import UnsupportedQueryError
@@ -302,21 +302,34 @@ def record(graph, binding, values):
     dt = owner.dt
     initial = (q, v, z)
     stages = [rhs(*initial)]
-    if isinstance(owner.method, SemiImplicitEuler):
+    if owner.semi_implicit:
         new_v = v + stages[0][1] * dt
         result = (q + new_v * dt, new_v, z + stages[0][2] * dt)
     else:
-        for fraction in (0.5, 0.5, 1.0):
-            stages.append(
-                rhs(
-                    *(
-                        x + dx * (fraction * dt)
-                        for x, dx in zip(initial, stages[-1], strict=True)
-                    )
-                )
-            )
-        result = tuple(
-            x + (a + 2 * (b + c) + d) * (dt / 6)
-            for x, (a, b, c, d) in zip(initial, zip(*stages, strict=True), strict=True)
-        )
+
+        def combine(weights):
+            """Record the linear combination used by the forward step.
+
+            Args:
+                weights: Coefficients of the available derivative stages.
+
+            Returns:
+                Trial configuration, velocity and actuator state.
+            """
+            fields = []
+            for i, x in enumerate(initial):
+                if weights == RK4_WEIGHTS:
+                    a, b, c, d = (stage[i] for stage in stages)
+                    trial = x + (a + 2 * (b + c) + d) * (dt / 6)
+                else:
+                    trial = x
+                    for weight, stage in zip(weights, stages, strict=True):
+                        if weight:
+                            trial = trial + stage[i] * (dt * weight)
+                fields.append(trial)
+            return tuple(fields)
+
+        for row in owner.stages:
+            stages.append(rhs(*combine(row)))
+        result = combine(owner.weights)
     return (time + dt, *result)

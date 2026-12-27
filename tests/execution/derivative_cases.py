@@ -6,6 +6,7 @@ import pytest
 import soromox as smx
 from soromox import model as sm
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
+from tests.execution.integration_cases import Midpoint, rotor
 
 
 def check_products(prepare, array, host):
@@ -73,3 +74,17 @@ def check_products(prepare, array, host):
         np.testing.assert_allclose(
             host(grad.params[model.spec.root].density), 2 * 4.55013874e-7, rtol=1e-6
         )
+
+    # For midpoint, dv_next/dz = dt * (1 - dt / (2 * time_constant)).
+    run = prepare(rotor())
+    p = run.parameters()
+    x = run.state(p)
+    u = run.control(motor=array([[1.0], [2.0]]))
+    step = run.integrator(Midpoint(), dt=0.01).query("step", wrt=("state",))
+    y, linear = step.linearize(p, x, u)
+    seed = array([[1.0], [1.0]])
+    with linear:
+        dy = linear.jvp(state=x.tangent(actuator_state=seed))
+        grad = linear.vjp(y.tangent(v=seed))
+        np.testing.assert_allclose(host(dy.v), 0.0075)
+        np.testing.assert_allclose(host(grad.state.actuator_state), 0.0075)
