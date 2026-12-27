@@ -288,9 +288,8 @@ class WarpEvaluator:
         """
         if self._rods or not self.model.is_planar:
             return None
-        if self._is_gvs:
-            return self._cell_grid.sampling
-        return pcs_recording.PlanarPointRecording(self.model, self._point_grid)
+        grid = self._cell_grid if self._is_gvs else self._point_grid
+        return grid.planar_recording
 
     @cached_property
     def _recorders(self) -> tuple[RecordedDynamics, ...]:

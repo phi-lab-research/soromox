@@ -13,7 +13,7 @@ from ..common.magnus import (
     magnus_jacobian_action,
     magnus_kinematics,
 )
-from ..common.planar_inertia import planar_momentum_wrench
+from ..common.planar_inertia import planar_momentum_wrench, planar_sectional_components
 from ..common.recorded import recorded_descriptors
 from ..common.se2 import (
     PlanarMotion,
@@ -285,22 +285,8 @@ def _mass(m: wp.array2d[wp.float64], row: int, x: wp.vec3d):
     Returns:
         Angular momentum about Z and linear momentum in XY.
     """
-    if m.shape[1] == 6:
-        return wp.vec3d(m[row, 2] * x[0], m[row, 3] * x[1], m[row, 4] * x[2])
-    return (
-        wp.mat33d(
-            m[row, 14],
-            m[row, 15],
-            m[row, 16],
-            m[row, 20],
-            m[row, 21],
-            m[row, 22],
-            m[row, 26],
-            m[row, 27],
-            m[row, 28],
-        )
-        * x
-    )
+    angular, linear_x, linear_y = planar_sectional_components(m, row, x)
+    return wp.vec3d(angular, linear_x, linear_y)
 
 
 @wp.kernel
@@ -318,7 +304,7 @@ def _wrench(
     Args:
         grid: Packed node to mass indices.
         models: Shared or per-state physical parameters.
-        jac: Body Jacobian columns.
+        jac: Body Jacobian columns, omitted for forces alone.
         velocity: Body velocities.
         bias: Convective accelerations.
         gravity: Signed local gravity.
@@ -342,6 +328,72 @@ def _wrench(
         else:
             value = _mass(m, item, gravity[e, node + 1])
     forces[e, col, node] = value
+
+
+@wp.kernel
+def _accumulate_wrenches(
+    transforms: wp.array2d[wp.mat33d],
+    forces: wp.array3d[wp.vec3d],
+    wrenches: wp.array3d[wp.vec3d],
+):
+    """Transport the bias and gravity wrenches from the tip to the base.
+
+    Args:
+        transforms: Inverse adjoints from parent to child.
+        forces: Local bias and gravity wrenches.
+        wrenches: Subtree wrenches at each node exit, retained for the tape.
+
+    Returns:
+        None. Each thread writes one column for one state.
+    """
+    e, col = wp.tid()
+    last = forces.shape[2] - 1
+    wrenches[e, col, last] = forces[e, col, last]
+    for node in range(last - 1, -1, -1):
+        child = wp.transpose(transforms[e, node + 1]) * wrenches[e, col, node + 1]
+        wrenches[e, col, node] = forces[e, col, node] + child
+
+
+@wp.kernel
+def _project_forces(
+    grid: PlanarCellData,
+    q: wp.array2d[wp.float64],
+    transforms: wp.array2d[wp.mat33d],
+    columns: wp.array3d[wp.vec3d],
+    wrenches: wp.array3d[wp.vec3d],
+    bias: wp.array2d[wp.float64],
+    gravity: wp.array2d[wp.float64],
+):
+    """Project accumulated wrenches without materializing the body Jacobians.
+
+    Args:
+        grid: Local column ranges for each internal coordinate.
+        q: Configurations including the floating base angle when present.
+        transforms: Inverse adjoints, including the first step from the base.
+        columns: Local motion columns at each node.
+        wrenches: Accumulated bias and gravity in body coordinates.
+        bias: Generalized bias forces.
+        gravity: Generalized gravity forces.
+
+    Returns:
+        None. Writes one component of bias or gravity.
+    """
+    e, row, col = wp.tid()
+    offset = 3 if grid.floating else 0
+    total = wp.float64(0.0)
+    if row < offset:
+        base = wp.transpose(transforms[e, 0]) * wrenches[e, col, 0]
+        total = _rotate_planar_vector(q[e, 0], base)[row]
+    else:
+        span = grid.ranges[row - offset]
+        # Dynamics can omit massless cells at the tip of the sampling grid.
+        end = wp.min(span[0] + span[1], wrenches.shape[2])
+        for node in range(span[0], end):
+            total += wp.dot(columns[e, node, span[2]], wrenches[e, col, node])
+    if col == 0:
+        bias[e, row] = total
+    else:
+        gravity[e, row] = total
 
 
 @wp.kernel
@@ -538,7 +590,7 @@ class PlanarCellRecording:
             n: Generalized velocity count.
             samples: Retain poses through the last link tip.
             dynamics: Include motion outputs.
-            jacobian: Store body columns.
+            jacobian: Retain the cumulative body columns for inertia or sampling.
             grad: Allocate adjoints.
 
         Returns:
@@ -555,8 +607,8 @@ class PlanarCellRecording:
 
         local = [
             empty(nodes) if samples else None,
-            empty(nodes, dtype=wp.mat33d) if jacobian else None,
-            empty(nodes, grid.columns.shape[1]) if jacobian else None,
+            empty(nodes, dtype=wp.mat33d) if dynamics or jacobian else None,
+            empty(nodes, grid.columns.shape[1]) if dynamics or jacobian else None,
             empty(nodes) if dynamics else None,
             empty(nodes) if dynamics else None,
         ]
@@ -577,7 +629,7 @@ class PlanarCellRecording:
             v: Velocity batch for dynamics.
 
         Returns:
-            Node history that can be sampled repeatedly.
+            Node history for repeated sampling, or None for forces alone.
         """
         grid, local, poses, jac = workspace
         wp.launch(
@@ -588,6 +640,8 @@ class PlanarCellRecording:
             device=self.device,
         )
         width = (q.shape[1] if jac is not None else 0) + int(poses is not None)
+        if not width:
+            return None
         base = self.geometry.base if poses is not None else wp.vec3d()
         wp.launch(
             _chain,
@@ -628,7 +682,7 @@ class PlanarCellRecording:
             n,
             samples=nodes_only or retain_kinematics,
             dynamics=not nodes_only,
-            jacobian=True,
+            jacobian=nodes_only or retain_kinematics or include_inertia,
             grad=grad,
         )
         grid, local, _, jac = workspace
@@ -677,13 +731,30 @@ class PlanarCellRecording:
                 (batch, n),
             ]
         )
-        wp.launch(
-            _project,
-            (batch, n, count),
-            [jac, forces],
-            list(outputs),
-            device=self.device,
-        )
+        if include_inertia:
+            wp.launch(
+                _project,
+                (batch, n, count),
+                [jac, forces],
+                list(outputs),
+                device=self.device,
+            )
+        else:
+            wrenches = wp.empty_like(forces)
+            wp.launch(
+                _accumulate_wrenches,
+                (batch, count),
+                [local[1], forces],
+                [wrenches],
+                device=self.device,
+            )
+            wp.launch(
+                _project_forces,
+                (batch, n, count),
+                [grid, q, local[1], local[2], wrenches],
+                list(outputs[1:]),
+                device=self.device,
+            )
         return outputs, history if retain_kinematics else None
 
     def sample_into(self, nodes, locations, distances, poses, jac):

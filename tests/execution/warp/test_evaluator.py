@@ -1678,7 +1678,7 @@ def test_mixed_rod_families(
         native_warp_device: CPU or CUDA device under test.
 
     Returns:
-        None. Checks outputs in the original batch order.
+        None. Checks values, per-rod gradients and the shared design gradient.
     """
     device = native_warp_device
     models = (
@@ -1686,8 +1686,19 @@ def test_mixed_rod_families(
         make_pcs_model("jax"),
         planar_gvs_model.spatial,
         make_planar_pcs_model("jax"),
+        planar_gvs_model,
     )
-    group = WarpEvaluator.from_models(models, device=device)
+
+    def design():
+        """Create independent leaves for the two standalone reference runs."""
+        return RodDesignParameters(
+            planar_gvs_model, young_modulus=2.5e5, shear_modulus=9e4, device=device
+        )
+
+    shared = design()
+    group = WarpEvaluator.from_models(
+        models, device=device, design_parameters=[shared, None, None, None, shared]
+    )
     d = group.dynamics()
     points = [0.03, 0.09]
     kin = group.kinematics(material_points=[points] * len(models))
@@ -1699,7 +1710,10 @@ def test_mixed_rod_families(
             x[0, :4] = [0.0, 0.0, 0.0, 1.0]
         y = rng.normal(size=(1, model.num_velocities)) * 0.2
         rows.append(
-            (wp.array(x, device=device, requires_grad=True), wp.array(y, device=device))
+            (
+                wp.array(x, device=device, requires_grad=True),
+                wp.array(y, device=device, requires_grad=True),
+            )
         )
     q, v = map(list, zip(*rows, strict=True))
     forward = d.evaluate(q, v)
@@ -1707,13 +1721,37 @@ def test_mixed_rod_families(
     with wp.Tape() as tape:
         recorded = d.evaluate(q, v, retain_kinematics=True)
         samples = kin.record_from(recorded)
-    tape.backward(
-        grads={s.poses: wp.ones_like(s.poses, requires_grad=False) for s in samples}
-    )
+    # Distinct seeds reveal swapped rows, even for two instances of the same rod.
+    seeds = {
+        out: wp.array(rng.normal(size=out.shape), device=device)
+        for terms, sample in zip(recorded, samples, strict=True)
+        for out in (terms.bias, sample.poses)
+    }
+    tape.backward(grads=seeds)
+    length_grad = np.zeros(shared.length.shape)
     for i, model in enumerate(models):
-        assert np.isfinite(q[i].grad.numpy()).all()
-        rod = WarpEvaluator(model, device=device)
-        standalone = rod.dynamics().evaluate(q[i], v[i])
+        physical = design() if model is planar_gvs_model else None
+        rod = WarpEvaluator(model, device=device, design_parameters=physical)
+        x, y = (
+            wp.array(z.numpy(), device=device, requires_grad=True) for z in (q[i], v[i])
+        )
+        dyn = rod.dynamics()
+        sampler = rod.kinematics(material_points=points)
+        with wp.Tape() as row_tape:
+            standalone = dyn.evaluate(x, y)
+            reference = sampler.evaluate(x)
+        row_tape.backward(
+            grads={
+                standalone.bias: seeds[recorded[i].bias],
+                reference.poses: seeds[samples[i].poses],
+            }
+        )
+        for actual, expected in ((q[i], x), (v[i], y)):
+            assert_allclose(
+                actual.grad.numpy(), expected.grad.numpy(), atol=1e-10, rtol=1e-10
+            )
+        if physical is not None:
+            length_grad += physical.length.grad.numpy()
         for actual in (forward[i], recorded[i]):
             for name in ("inertia", "bias", "gravity"):
                 assert_allclose(
@@ -1724,9 +1762,9 @@ def test_mixed_rod_families(
         assert_allclose(
             directions[i].bias.numpy(), 2 * standalone.bias.numpy(), atol=1e-10
         )
-        reference = rod.kinematics(material_points=points).evaluate(q[i])
         for got, ref in zip(samples[i], reference, strict=True):
             assert_allclose(got.numpy(), ref.numpy(), atol=1e-10)
+    assert_allclose(shared.length.grad.numpy(), length_grad, atol=1e-10, rtol=1e-10)
 
 
 @pytest.mark.parametrize("family", ["gvs", "pcs"])
@@ -2009,14 +2047,16 @@ def test_recording_adapters(make_rod_model, family, floating):
     assert "_sampler" not in vars(samples)
 
     if model.is_planar:
-        from soromox.execution.warp.pcs.recording import PlanarPointRecording
         from soromox.execution.warp.recording.planar_cells import PlanarCellRecording
+        from soromox.execution.warp.recording.planar_points import PlanarPointRecording
 
         plan = evaluator._planar_recording
         assert isinstance(
             plan,
             PlanarCellRecording if family == "planar_gvs" else PlanarPointRecording,
         )
+        grid = evaluator._cell_grid if family == "planar_gvs" else evaluator._point_grid
+        assert plan is grid.planar_recording
         samples.prepare_jvp()
         assert "_sampler" not in vars(samples)
         assert "_recorders" not in vars(evaluator)

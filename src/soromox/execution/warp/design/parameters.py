@@ -620,7 +620,9 @@ class RodDesignParameters:
         Returns:
             result (DesignJVP): A callable accepting named seeds or a sequence of mappings.
         """
-        return DesignJVP(RodDesignParametersBatch([self]), directions, single=True)
+        return DesignJVP(
+            RodDesignParametersBatch([self]), directions, return_unbatched=True
+        )
 
     def prepare_evaluation(self):
         """Allocate a reusable physical evaluation.
@@ -628,7 +630,7 @@ class RodDesignParameters:
         Returns:
             result (DesignEvaluation): Each call overwrites the derived values.
         """
-        return DesignEvaluation([self], single=True)
+        return DesignEvaluation([self], return_unbatched=True)
 
     def evaluate(self):
         """Validate and compute fresh physical operands, including on a tape.
@@ -1327,15 +1329,15 @@ class RodDesignParametersBatch:
 class DesignEvaluation:
     """Persistent physical values for one consumer of a design or batch."""
 
-    def __init__(self, parameters, *, single=False):
+    def __init__(self, parameters, *, return_unbatched=False):
         """Prepare one physical evaluation per distinct design.
 
         Args:
             parameters: Designs in world order, with None for authored values.
-            single: Return one bundle instead of a list for a single rod.
+            return_unbatched: Omit the batch list for one rod.
         """
         self.batch = RodDesignParametersBatch(parameters)
-        self.single = single
+        self.return_unbatched = return_unbatched
 
     def __call__(self):
         """Refresh the reusable output arrays outside a tape.
@@ -1344,7 +1346,7 @@ class DesignEvaluation:
             A single bundle or one bundle per world in batch order.
         """
         values = self.batch._refresh()
-        return values[0] if self.single else values
+        return values[0] if self.return_unbatched else values
 
     def record(self):
         """Record once and publish the same values for an ordinary solver.
@@ -1353,7 +1355,7 @@ class DesignEvaluation:
             Fresh tape operands and the corresponding reusable forward operands.
         """
         recorded, forward = self.batch._record_and_publish()
-        if self.single:
+        if self.return_unbatched:
             return recorded[0], forward[0]
         return recorded, forward
 
@@ -1361,17 +1363,19 @@ class DesignEvaluation:
 class DesignJVP:
     """One reusable Jet workspace per independent consumer of physical inputs."""
 
-    def __init__(self, batch, directions, *, single=False):
+    def __init__(self, batch, directions, *, return_unbatched=False):
         """Allocate reusable physical directions for a batch of designs.
 
         Args:
             batch: Prepared design batch with duplicate designs grouped together.
             directions: Positive number of directions for each distinct design.
-            single: Return the first design's directions directly for a single rod.
+            return_unbatched: Omit the batch list for one rod, retaining all directions.
         """
         if type(directions) is not int or directions < 1:
             raise ValueError("Expected a positive direction count")
-        self.batch, self.directions, self.single = batch, directions, single
+        self.batch = batch
+        self.directions = directions
+        self.return_unbatched = return_unbatched
         designs = [p for p in batch.unique for _ in range(directions)]
         self.work = _DesignJVPWorkspace(designs) if designs else None
         self.by_design = {}
@@ -1425,7 +1429,7 @@ class DesignJVP:
                     "Design directions must refer to this batch's parameter objects"
                 )
             mappings.append(row)
-        jets = self.outputs[0] if self.single else self.outputs
+        jets = self.outputs[0] if self.return_unbatched else self.outputs
         if self.work is None:
             return jets if forward is None else (jets, list(jets))
         if batch.device.is_capturing:
@@ -1441,4 +1445,4 @@ class DesignJVP:
             self._destination = destination
         self.work.publish(destination._forward_designs)
         values = destination._forward_bundles
-        return jets, values[0] if forward.single else values
+        return jets, values[0] if forward.return_unbatched else values

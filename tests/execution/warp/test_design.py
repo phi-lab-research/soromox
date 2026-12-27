@@ -874,6 +874,23 @@ def test_planar_gvs_physical_derivatives(
     )
 
     tape.zero()
+    # The reduced reverse sweep projects local wrenches without body Jacobians.
+    with wp.Tape() as tape:
+        forces = dyn.record(q, v, include_inertia=False)
+    tape.backward(
+        grads={
+            term: wp.ones_like(term, requires_grad=False)
+            for term in (forces.bias, forces.gravity)
+        }
+    )
+    force_derivative = design.density.grad.numpy() @ np.asarray(
+        dr
+    ) + design.length.grad.numpy() @ np.asarray(dl)
+    assert_allclose(
+        force_derivative, dots[1].sum() + dots[2].sum(), rtol=2e-8, atol=1e-10
+    )
+
+    tape.zero()
     internal = x[-planar_gvs_model.num_internal_dofs :]
     energy, force, damping = rod.material_response().evaluate(
         wp.array(np.asarray(internal[None]), device=device)
