@@ -103,7 +103,7 @@ def evaluate_recursive_kernel(
     data: Dynamics,
     operation_id: int,
     result: wp.array2d[wp.float64],
-    codes: wp.array[int],
+    status_codes: wp.array[int],
 ) -> None:
     """Apply a serial operator or solve using repeated inertia products.
 
@@ -118,7 +118,7 @@ def evaluate_recursive_kernel(
         data: Mass descriptors and reusable scratch.
         operation_id: Requested product, inverse or forward solve.
         result: Output rows.
-        codes: Per world failure codes.
+        status_codes: Per world failure codes.
 
     Returns:
         None. Record the effort or acceleration and convergence status.
@@ -194,7 +194,7 @@ def evaluate_recursive_kernel(
     for j in range(num_dofs):
         if code == 0 and not wp.isfinite(result[world, j]):
             code = _INVALID
-    codes[world] = code
+    status_codes[world] = code
     if code != 0:
         for j in range(num_dofs):
             result[world, j] = wp.float64(wp.nan)
