@@ -314,6 +314,34 @@ def direction_rows(parameters, worlds, directions):
     return rows
 
 
+def reusable_rows(ordered):
+    """Identify prepared descriptors that read live Jets without copying.
+
+    Args:
+        ordered: Tuple of physical designs in state and direction order.
+
+    Returns:
+        The same tuple for live Jet views or None when seeding copies values.
+    """
+    return (
+        ordered
+        if all(
+            isinstance(p, PreparedRodParameters)
+            and all(
+                getattr(p, field).dtype == J.scalar
+                for field in (
+                    "segment_lengths",
+                    "weighted_masses",
+                    "link_basis_z1_values",
+                    "link_basis_z2_values",
+                )
+            )
+            for p in ordered
+        )
+        else None
+    )
+
+
 def model_rows(builder, recorder, parameters, worlds, rows):
     """Upload per-direction descriptors, retaining the referenced arrays.
 
@@ -564,23 +592,7 @@ class DynamicsJVP:
             self._conversion = conversion
             # Prepared bundles are frozen. FP64 fields are copied when seeded,
             # whereas Jet views observe edits in the underlying buffers.
-            self._physical_rows = (
-                ordered
-                if all(
-                    isinstance(p, PreparedRodParameters)
-                    and all(
-                        getattr(p, field).dtype == J.scalar
-                        for field in (
-                            "segment_lengths",
-                            "weighted_masses",
-                            "link_basis_z1_values",
-                            "link_basis_z2_values",
-                        )
-                    )
-                    for p in ordered
-                )
-                else None
-            )
+            self._physical_rows = reusable_rows(ordered)
         if self._conversion is not None:
             self._conversion.launch()
         return self._design_commands

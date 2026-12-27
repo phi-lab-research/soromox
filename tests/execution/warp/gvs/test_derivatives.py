@@ -37,6 +37,7 @@ from .._equivalence import (
     inertial_directions,
     inertial_force_jvp,
     jax_dynamics_terms,
+    jax_material_samples,
     one_direction_per_world,
     planar_gvs_inputs,
 )
@@ -1131,3 +1132,66 @@ def test_planar_gvs_dynamics_jvp(planar_gvs_dynamics_case, native_warp_device):
     )
     assert_allclose(f.numpy(), values[::directions], rtol=2e-9, atol=2e-11)
     assert_allclose(df.numpy(), tangents, rtol=2e-9, atol=2e-11)
+
+
+def test_planar_gvs_cell_jets(planar_gvs_model, native_warp_device):
+    """Check state and action seeds and composition with analytical motion."""
+    device = native_warp_device
+    d = WarpEvaluator(planar_gvs_model, device=device).dynamics()
+    q, v, a, dq, dv, da = planar_gvs_inputs(planar_gvs_model, device, worlds=1)
+
+    def values(q, v, a):
+        M, b, g = jax_dynamics_terms(planar_gvs_model, q, v)
+        return M, b, g, M @ a, 0.5 * v @ M @ v, M @ a + b + g
+
+    inputs = tuple(jnp.asarray(z.numpy()[0]) for z in (q, v, a))
+    primal, dot = jax.vmap(lambda *dx: jax.jvp(values, inputs, dx))(
+        *(x.numpy() for x in (dq, dv, da))
+    )
+    for method in ("autodiff", "analytical"):
+        result = d.prepare_jvp(directions=2, derivative_method=method)(
+            q, v, dq=dq, dv=dv
+        )
+        for r, expected in zip(result, (primal, dot), strict=True):
+            for got, ref in zip(
+                (r.inertia, r.bias, r.gravity), expected[:3], strict=True
+            ):
+                assert_allclose(got.numpy(), ref, rtol=2e-9, atol=2e-11)
+    mx = d.prepare_inertia_action_jvp(directions=2)(q, a, dq=dq, dx=da)
+    energy = d.prepare_kinetic_energy_jvp(directions=2)(q, v, dq=dq, dv=dv)
+    force = d.prepare_inverse_dynamics_jvp(directions=2)(q, v, a, dq=dq, dv=dv, da=da)
+    for i, (value, delta) in enumerate((mx, energy, force), 3):
+        assert_allclose(value.numpy(), primal[i][:1], rtol=2e-9, atol=2e-11)
+        assert_allclose(delta.numpy(), dot[i], rtol=2e-9, atol=2e-11)
+    acc, dacc = d.prepare_acceleration_jvp(directions=2)(
+        q, v, dq=dq, dv=dv, applied_force=force[0], dapplied_force=force[1]
+    )
+    assert_allclose(acc.numpy(), a.numpy(), atol=1e-8)
+    assert_allclose(dacc.numpy(), da.numpy(), atol=1e-8)
+
+
+def test_planar_gvs_material_samples(planar_gvs_model, native_warp_device):
+    """Cover both endpoints, a partial cell and the joint boundary."""
+    device = native_warp_device
+    rod = WarpEvaluator(planar_gvs_model, device=device)
+    q, _, _, dq, _, _ = planar_gvs_inputs(planar_gvs_model, device, worlds=1)
+    points = np.array([0.0, 0.05, 0.25, 0.39, float(planar_gvs_model.length)])
+    sample = rod.kinematics(material_points=points)
+    values = sample.evaluate(q)
+    x = jnp.asarray(q.numpy()[0])
+    ref, dref = jax.vmap(
+        lambda seed: jax.jvp(
+            lambda z: jax_material_samples(planar_gvs_model, z, points), (x,), (seed,)
+        )
+    )(dq.numpy())
+    result = sample.prepare_jvp(directions=2)(q, dq=dq)
+    for pair, expected in zip(result, (ref, dref), strict=True):
+        for got, r in zip(pair, expected, strict=True):
+            assert_allclose(got.numpy(), r, rtol=2e-8, atol=1e-9)
+    distances = wp.array(points[None, :], device=device)
+    for i, operation in enumerate(("pose", "jacobian")):
+        actual = rod.kinematics(num_samples=len(points), outputs=operation).evaluate(
+            q, s=distances
+        )
+        for got in (values[i], actual[i]):
+            assert_allclose(got.numpy(), ref[i][:1], rtol=2e-8, atol=1e-9)

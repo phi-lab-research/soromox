@@ -34,9 +34,12 @@ from .operands import (
     GVSKinematicsOperands,
     GVSKinematicsShapes,
     GVSPipelineShapes,
-    dynamics_operands,
+    planar_operands,
+    recorded_dynamics_operands,
 )
+from .planar import PlanarGVS
 from .planar.dynamics import prepare_planar_dynamics
+from .planar.kinematics import prepare_planar_kinematics
 
 
 @wp.kernel(enable_backward=False)
@@ -131,8 +134,8 @@ class _LocalTerms:
         if op.strain_parameterization is None:
             self.cell = launch_homogeneous_cell_terms
             self.cell_inputs = {
-                "basis_z1": geometry.link_basis_z1,
-                "basis_z2": geometry.link_basis_z2,
+                "basis_z1": geometry.link_basis_z1_values,
+                "basis_z2": geometry.link_basis_z2_values,
                 "basis_rows": geometry.link_basis_rows,
                 "reference_z1": geometry.link_reference_z1,
                 "reference_z2": geometry.link_reference_z2,
@@ -208,7 +211,9 @@ class _LocalTerms:
 def cell_grid(model, device) -> GVSCellGrid:
     """Prepare planar or spatial GVS constants once on the selected device."""
     device = wp.get_device(device)
-    return GVSCellGrid(dynamics_operands(model, device), device)
+    source = recorded_dynamics_operands(model, device)
+    project = planar_operands if isinstance(model, PlanarGVS) else None
+    return GVSCellGrid(source, device, project=project)
 
 
 def dynamics(grid: GVSCellGrid, batch_size: int):
@@ -282,19 +287,34 @@ def inertial_force_and_jvp(model, batch_size, device, directions=1):
     )
 
 
-def kinematics(model, batch_size, device, count, operation):
+def kinematics(owner, count, operation):
+    """Prepare material sampling using the evaluator's original spatial cells."""
+    grid = owner._cell_grid
+    model = owner.model.spatial if grid.is_planar else owner.model
+    sample = _spatial_kinematics(
+        model, grid.spatial_data, owner.batch_size, count, operation
+    )
+    if grid.is_planar:
+        return prepare_planar_kinematics(
+            sample, owner.model, owner.batch_size, grid.device, count, operation
+        )
+    return sample
+
+
+def _spatial_kinematics(model, cells, batch_size, count, operation):
     """Prepare the selected world sample outputs.
 
     Args:
         model: GVS model.
         batch_size: Number of configurations.
-        device: Target Warp device.
+        cells: Spatial geometry shared with the dynamics recorder.
         count: Samples per rod.
         operation: Requested pose, Jacobian or combined output.
 
     Returns:
         Callable sampling directly from configurations.
     """
+    device = cells.device
     floating = model.floating_base
     block = gvs_block_dim(model.num_velocities, gpu=device.is_cuda)
     op = (
@@ -302,7 +322,7 @@ def kinematics(model, batch_size, device, count, operation):
     ).from_model(model, block_dim=block)
     if floating:
         op = op.relative
-    local = _LocalTerms(SpatialCellGeometry(op, device), batch_size, op.num_dofs)
+    local = _LocalTerms(cells, batch_size, op.num_dofs)
     zero = wp.zeros((batch_size, op.num_dofs), dtype=wp.float64, device=device)
     shapes = GVSKinematicsShapes.from_operands(
         op, batch_size=batch_size, num_samples=count

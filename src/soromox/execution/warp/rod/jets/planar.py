@@ -333,6 +333,58 @@ def _cache_rotation_coefficients(
     )
 
 
+@wp.func
+def motion_operator(
+    x: J.vec3,
+    rate: J.vec3,
+    length: Any,
+    coeff: RotationJacobianCoefficients,
+    derivative_method: int,
+):
+    """Build the SE(2) motion map for an integrated point or Magnus step.
+
+    Args:
+        x: Integrated twist.
+        rate: Rate of the integrated twist.
+        length: Scale for the local tangent.
+        coeff: Rotation coefficients at the integrated angle.
+        derivative_method: Choice of Jet or analytical motion derivatives.
+
+    Returns:
+        Adjoint, tangent and their local motion terms.
+    """
+    z = x[0]
+    pose, tangent, tanc = segment_step(x, length, coeff)
+    # Recover the signed planar rotation from the same sinc and cosc.
+    sine = z.value * coeff.values[0]
+    cosine = wp.float64(1.0) - z.value * z.value * coeff.values[1]
+    c = J.directional(cosine, -sine * z.grad[0])
+    s = J.directional(sine, cosine * z.grad[0])
+    zero = J.scalar()
+    transform = J.make_mat33(
+        J.make_vec3(
+            J.constant(wp.float64(1.0)),
+            s * pose[1] - c * pose[2],
+            c * pose[1] + s * pose[2],
+        ),
+        J.make_vec3(zero, c, -s),
+        J.make_vec3(zero, s, c),
+    )
+    bias = J.vec3()
+    if derivative_method == DERIVATIVE_METHOD_ANALYTICAL:
+        bias = convective_motion_jet(x, rate, coeff)
+    else:
+        # Time derivative of the right Jacobian applied to rate. ad(rate) rate = 0.
+        dz2 = wp.float64(2.0) * z.value * z.grad[0]
+        speed = wp.float64(2.0) * z * rate[0]
+        dc, dt = rotation_slope_jets(dz2, coeff)
+        dc = dc * speed
+        dt = dt * speed
+        cross = _bracket(x, rate)
+        bias = dt * _bracket(x, cross) - dc * cross + tanc * _bracket(rate, cross)
+    return PlanarMotionJet(transform, tangent, bias)
+
+
 @wp.kernel
 def _segment_motion(
     models: Any,
@@ -369,35 +421,9 @@ def _segment_motion(
         coeff = rotation_coefficients(
             z.value, cutoff, model.derivative_method == DERIVATIVE_METHOD_AUTODIFF
         )
-    pose, tangent, tanc = segment_step(x, length, coeff)
-    # Recover the signed planar rotation from the same sinc and cosc.
-    sine = z.value * coeff.values[0]
-    cosine = wp.float64(1.0) - z.value * z.value * coeff.values[1]
-    c = J.directional(cosine, -sine * z.grad[0])
-    s = J.directional(sine, cosine * z.grad[0])
-    zero = J.scalar()
-    transform = J.make_mat33(
-        J.make_vec3(
-            J.constant(wp.float64(1.0)),
-            s * pose[1] - c * pose[2],
-            c * pose[1] + s * pose[2],
-        ),
-        J.make_vec3(zero, c, -s),
-        J.make_vec3(zero, s, c),
+    out[environment, i, p] = motion_operator(
+        x, rate, length, coeff, model.derivative_method
     )
-    bias = J.vec3()
-    if model.derivative_method == DERIVATIVE_METHOD_ANALYTICAL:
-        bias = convective_motion_jet(x, rate, coeff)
-    else:
-        # Time derivative of the right Jacobian applied to rate. ad(rate) rate = 0.
-        dz2 = wp.float64(2.0) * z.value * z.grad[0]
-        speed = wp.float64(2.0) * z * rate[0]
-        dc, dt = rotation_slope_jets(dz2, coeff)
-        dc = dc * speed
-        dt = dt * speed
-        cross = _bracket(x, rate)
-        bias = dt * _bracket(x, cross) - dc * cross + tanc * _bracket(rate, cross)
-    out[environment, i, p] = PlanarMotionJet(transform, tangent, bias)
 
 
 @wp.func

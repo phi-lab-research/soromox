@@ -825,8 +825,8 @@ def prepare_inertial_force_and_jvp(
     data.joint_reference = geometry.joint_reference
     if not dense:
         data.link_basis_rows = geometry.link_basis_rows
-    data.link_basis_z1 = geometry.link_basis_z1
-    data.link_basis_z2 = geometry.link_basis_z2
+    data.link_basis_z1 = geometry.link_basis_z1_values
+    data.link_basis_z2 = geometry.link_basis_z2_values
     data.link_reference_z1 = geometry.link_reference_z1
     data.link_reference_z2 = geometry.link_reference_z2
     data.segment_lengths = geometry.segment_lengths

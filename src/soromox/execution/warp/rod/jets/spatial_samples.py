@@ -1,11 +1,13 @@
 """Spatial poses and inertial Jacobians at fixed material points."""
 
+from dataclasses import dataclass
+
 import warp as wp
 
 from ...common.magnus import magnus_weights
 from ..basis import _unscaled_column
 from . import spatial
-from .common import J, model_at, model_rows, seed_states
+from .common import J, direction_rows, model_at, model_rows, reusable_rows, seed_states
 
 
 @wp.struct
@@ -326,6 +328,16 @@ def _sample_jvp(
     )
 
 
+@dataclass
+class _SampleWorkspace:
+    """Retain descriptor arrays and their Jet views for CUDA graph replay."""
+
+    samples: _SpatialSamplingData
+    nominal: wp.array
+    physical: wp.array | None = None
+    rows: tuple | None = None
+
+
 def directional_samples(sampler):
     """Bind the fixed locations and basis metadata for a single rod.
 
@@ -344,7 +356,11 @@ def directional_samples(sampler):
             if name in sampler.constants
             else getattr(sampler, name),
         )
-    return samples
+    # A captured graph replays the same array addresses. Retain the table
+    # and its Jet arrays for the lifetime of this prepared operation.
+    return _SampleWorkspace(
+        samples, model_rows(spatial.model_data, sampler.dynamics, None, 1, 1)
+    )
 
 
 def launch_kinematics_jvp(
@@ -365,10 +381,22 @@ def launch_kinematics_jvp(
     Returns:
         None. Writes both result bundles.
     """
-    model = model_rows(
-        spatial.model_data, sampler.dynamics, parameters, q.shape[0], dq.shape[0]
-    )
-    samples = workspace
+    samples, model = workspace.samples, workspace.nominal
+    if parameters is not None:
+        worlds, rows = q.shape[0], dq.shape[0]
+        ordered = tuple(direction_rows(parameters, worlds, rows // worlds))
+        if workspace.rows is None or not all(
+            a is b for a, b in zip(workspace.rows, ordered, strict=True)
+        ):
+            if q.device.is_capturing:
+                raise RuntimeError(
+                    "Bind prepared Jet designs before CUDA graph capture"
+                )
+            workspace.physical = model_rows(
+                spatial.model_data, sampler.dynamics, ordered, worlds, rows
+            )
+            workspace.rows = reusable_rows(ordered)
+        model = workspace.physical
     wp.launch(
         _sample_jvp,
         (dq.shape[0], sampler.num_samples, sampler.dynamics.velocities),

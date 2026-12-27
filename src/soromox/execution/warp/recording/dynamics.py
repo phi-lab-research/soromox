@@ -42,6 +42,7 @@ from soromox.execution.warp.common.spatial import (
     transport_joint_motion,
 )
 from soromox.execution.warp.common.spatial_inertia import spatial_mass_action
+from soromox.execution.warp.rod.cells.grid import SpatialCellData
 from soromox.execution.warp.rod.cells.spatial import (
     SpatialCellTermsData,
     _prepare_affine_cell,
@@ -651,7 +652,7 @@ class RecordedDynamics:
 
     def __init__(
         self,
-        operands: SpatialCellOperands,
+        operands: SpatialCellOperands | SpatialCellData,
         *,
         device="cpu",
         strain=None,
@@ -663,7 +664,7 @@ class RecordedDynamics:
         evaluation uses Warp only.
 
         Args:
-            operands: Spatial cells and joints for a fixed or floating base.
+            operands: Spatial cells and joints, or the prepared spatial grid data.
             device (str | wp.Device): Warp device or device alias for copied constants and recorded
                 evaluation.
             strain: Native spatial strain terms or None for a fixed basis.
@@ -673,6 +674,11 @@ class RecordedDynamics:
             result (None): Copies model constants to the device and caches workspace shapes.
         """
         self.device = wp.get_device(device)
+        cells = operands if isinstance(operands, SpatialCellData) else None
+        if cells is not None:
+            if self.device != cells.device:
+                raise ValueError("Cell data belongs to a different device")
+            operands = cells.operands
         self.operands = operands
         self.floating = operands.floating
         self.segments = int(operands.num_segments)
@@ -708,12 +714,20 @@ class RecordedDynamics:
             "cell_widths": (self.segments * self.cells,),
         }
         for name, shape in names.items():
+            if cells is not None:
+                shared = getattr(cells, name, None)
+                if shared is not None:
+                    self.arrays[name] = shared
+                    continue
             value = np.asarray(getattr(operands, name))
             if shape is not None:
                 value = value.reshape(shape)
             dtype = wp.int32 if value.dtype.kind in "iu" else wp.float64
             self.arrays[name] = wp.array(value, dtype=dtype, device=self.device)
-        if point_operands is None:
+        if cells is not None:
+            self.masses = cells.weighted_inertias
+            self.gravity = cells.gravity
+        elif point_operands is None:
             mass = np.asarray(operands.weighted_inertias)
             self.masses = wp.array(
                 mass.reshape((-1, mass.shape[-1])), dtype=wp.float64, device=self.device
@@ -735,7 +749,11 @@ class RecordedDynamics:
 
         self.strain = RodStrainData() if strain is None else strain
         self.cell_lanes = 1 if self.device.is_cpu else max(6, self.local)
-        self.cell_count = wp.array([self.cells], dtype=wp.int32, device=self.device)
+        self.cell_count = (
+            cells.num_cells
+            if cells is not None
+            else wp.array([self.cells], dtype=wp.int32, device=self.device)
+        )
 
         nodes, rows = (
             self.segments * (self.cells + 1) + 1,

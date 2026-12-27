@@ -27,10 +27,11 @@ from .gvs import prepared_launches as gvs_launches
 from .gvs import recording as gvs_recording
 from .gvs.packed_launches import PackedGVSLaunches
 from .gvs.planar import PlanarGVS
+from .gvs.planar.kinematics import SampleJVP
 from .outputs import DynamicsTerms, Kinematics, MaterialOperators
-from .pcs import planar
 from .pcs import prepared_launches as pcs_launches
 from .pcs import recording as pcs_recording
+from .pcs.planar import planar_angle_map
 from .recording.dynamics import (
     DenseDynamicsBatch,
     RecordedDynamics,
@@ -39,6 +40,7 @@ from .recording.dynamics import (
 from .recording.kinematics import DenseKinematicsBatch, RecordedKinematicsBatch
 from .recording.vjp import DynamicsVJP
 from .rod import forward_dynamics, inverse_dynamics
+from .rod import planar_projection as planar
 from .rod.jets import (
     DynamicsJVP,
     J,
@@ -46,6 +48,7 @@ from .rod.jets import (
     spatial_samples,
 )
 from .rod.jets import planar as planar_jets
+from .rod.jets import planar_cells as cell_jets
 from .rod.jets import spatial as spatial_jets
 from .rod.jets.inertia import InertiaActionJVP, KineticEnergyJVP
 
@@ -195,10 +198,8 @@ class WarpEvaluator:
                 raise NotImplementedError(
                     "GVS strain requires a native Warp implementation"
                 )
-            self._launches = gvs_launches
             self._recording = gvs_recording
         elif hasattr(model, "active_strain_indices"):
-            self._launches = pcs_launches
             self._recording = pcs_recording
         else:
             raise TypeError("Expected PlanarPCS, PCS, PlanarGVS or GVS")
@@ -298,9 +299,10 @@ class WarpEvaluator:
         """
         if self._rods:
             return tuple(r._recorders[0] for r in self._rods)
-        if self._is_gvs or self.model.is_planar:
-            # The spatial recording of a planar rod embeds it in SE(3).
-            recorder = self._recording.dynamics(self.model, self.device)
+        if self._is_gvs:
+            recorder = gvs_recording.from_cells(self._cell_grid.spatial_data)
+        elif self.model.is_planar:
+            recorder = pcs_recording.dynamics(self.model, self.device)
         else:
             recorder = pcs_recording.dynamics(
                 self.model,
@@ -745,8 +747,6 @@ class DynamicsEvaluator:
         Returns:
             Prepared directional evaluation with private workspaces.
         """
-        if self.owner._planar_gvs:
-            raise NotImplementedError("Planar GVS Jets require a cell schedule")
         n = self._v[1]
         device = self.owner.device
         if action_only:
@@ -766,7 +766,7 @@ class DynamicsEvaluator:
                 for _ in range(2)
             )
         state_data = None
-        if self.owner.model.is_planar:
+        if self.owner._planar_recording is not None:
             recorder, kernels = self.owner._planar_recording, planar_jets
             state_data = partial(
                 kernels.state_data, derivative_method=derivative_method
@@ -782,7 +782,9 @@ class DynamicsEvaluator:
             action_only=action_only,
             model_data=model_data,
             state_data=state_data,
-            schedule=kernels.schedule,
+            schedule=partial(cell_jets.schedule, grid=self.owner._cell_grid)
+            if self.owner._planar_gvs
+            else kernels.schedule,
             action=action,
             primal=primal,
         )
@@ -1205,8 +1207,6 @@ class KinematicsEvaluator:
             ]
             return
         model, n, device = owner.model, owner.batch_size, owner.device
-        if owner._planar_gvs:
-            raise NotImplementedError("Planar GVS sampling requires a cell sampler")
         self._s = None
         if points is not None:
             lengths = model.segment_lengths if owner._is_gvs else model.L
@@ -1222,9 +1222,12 @@ class KinematicsEvaluator:
         self._poses = (n, count, 3) if is_planar else (n, count, 4, 4)
         self._jac = (n, count, 3 if is_planar else 6, model.num_velocities)
         if not packed:
-            self._launch = owner._launches.kinematics(
-                model, n, device, count, operation
-            )
+            if owner._is_gvs:
+                self._launch = gvs_launches.kinematics(owner, count, operation)
+            else:
+                self._launch = pcs_launches.kinematics(
+                    model, n, device, count, operation
+                )
 
     def prepare_jvp(self, *, directions=1):
         """Prepare repeated pose and Jacobian derivatives at fixed points.
@@ -1266,6 +1269,15 @@ class KinematicsEvaluator:
             raise NotImplementedError(
                 "Jet samples require poses and Jacobians at fixed points"
             )
+        if self.owner._planar_gvs:
+            extra = SampleJVP(
+                self._sampler.evaluators[0],
+                self.owner.model,
+                self._q[0],
+                rows,
+                self.owner.device,
+            )
+            return self._allocate(rows), self._allocate(rows), None, extra
         state = wp.empty((rows, self._q[1]), dtype=J.scalar, device=self.owner.device)
         if self.owner.model.is_planar:
             rec = self.owner._planar_recording
@@ -1291,8 +1303,10 @@ class KinematicsEvaluator:
         """
         outputs, tangents, state, extra = workspace
         _check_array(q, self._q, self.owner.device)
-        _check_array(dq, state.shape, self.owner.device)
-        if self.owner.model.is_planar:
+        _check_array(dq, (outputs.poses.shape[0], self._q[1]), self.owner.device)
+        if self.owner._planar_gvs:
+            extra(q, dq, outputs, tangents, parameters)
+        elif self.owner.model.is_planar:
             planar_samples.launch_kinematics_jvp(
                 self.owner._planar_recording,
                 self._planar_locations,
@@ -1506,7 +1520,9 @@ class KinematicsEvaluator:
                 samplers, pose_only=self._operation == "pose"
             )
         sampler = owner._recording.kinematics(
-            owner.model, self._points, owner._recorders[0]
+            owner.model.spatial if owner._planar_gvs else owner.model,
+            self._points,
+            owner._recorders[0],
         )
         return DenseKinematicsBatch(
             [sampler] * owner.batch_size, pose_only=self._operation == "pose"
@@ -1588,9 +1604,7 @@ class KinematicsEvaluator:
         Returns:
             Curvature coefficients and yaw offsets, or None for floating bases.
         """
-        return planar.planar_angle_map(
-            self.owner.model, self._points, self.owner.device
-        )
+        return planar_angle_map(self.owner.model, self._points, self.owner.device)
 
     def _recorded_outputs(self, q, poses, jacobians=None):
         """Convert spatial samples to the model's public pose and Jacobian format.

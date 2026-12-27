@@ -61,6 +61,23 @@ def jax_dynamics_terms(model, q, v):
     return matrix[cols][:, cols], bias[cols], gravity[cols]
 
 
+def jax_material_samples(model, q, points):
+    """Evaluate poses and inertial Jacobians in the rod's state coordinates."""
+    if not isinstance(model, PlanarGVS):
+        return model.forward_kinematics_and_jacobian_inertialframe_abscissa_batched(
+            q, jnp.asarray(points), backend="jax"
+        )
+    h, jac = (
+        model.spatial.forward_kinematics_and_jacobian_inertialframe_abscissa_batched(
+            _lift_planar_configuration(model, q), jnp.asarray(points)
+        )
+    )
+    pose = jnp.stack(
+        (jnp.arctan2(h[:, 1, 0], h[:, 0, 0]), h[:, 0, 3], h[:, 1, 3]), axis=1
+    )
+    return pose, jac[:, 2:5, :][:, :, _planar_columns(model)]
+
+
 def planar_gvs_inputs(model, device, worlds=2, directions=2):
     """Generate states and consecutive direction rows in planar coordinates."""
     rng = np.random.default_rng(427)

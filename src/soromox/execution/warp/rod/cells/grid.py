@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -19,6 +20,7 @@ class PlanarCellData:
 
     Attributes:
         floating: Whether the first three coordinates describe base motion.
+        sources: Original chain node and inertia index for each packed node.
         columns: State column for each local basis vector at each node.
         ranges: First node, node count and local column per internal coordinate.
         lengths: Physical cell lengths or unit scale for integrated joint twists.
@@ -29,6 +31,7 @@ class PlanarCellData:
     """
 
     floating: bool
+    sources: wp.array[wp.vec2i]
     columns: wp.array2d[wp.int32]
     ranges: wp.array[wp.vec3i]
     lengths: wp.array[wp.float64]
@@ -132,6 +135,9 @@ def planar_cell_data(op, device):
     # Pack the active chain once so the device walks consecutive nodes.
     # A zero inertia transports motion through a joint or a massless cell.
     active, items = np.asarray(active_nodes(op, points)).T
+    data.sources = wp.array(
+        np.column_stack((active, items)), dtype=wp.vec2i, device=device
+    )
     inertias = np.zeros((len(active), masses.shape[-1]))
     inertias[items >= 0] = masses.reshape(-1, masses.shape[-1])[items[items >= 0]]
     # A coordinate reduces just its own joint or link. The final link may
@@ -209,10 +215,10 @@ class SpatialCellGeometry:
             packed = (items * width, 6)
         else:
             packed = (items, width)
-        self.link_basis_z1 = array(
+        self.link_basis_z1_values = array(
             np.asarray(op.link_basis_z1_values).reshape(packed), device
         )
-        self.link_basis_z2 = array(
+        self.link_basis_z2_values = array(
             np.asarray(op.link_basis_z2_values).reshape(packed), device
         )
 
@@ -253,19 +259,37 @@ class SpatialCellData(SpatialCellGeometry):
 class GVSCellGrid:
     """One rod's topology and immutable device arrays for all batch sizes.
 
-    The grid owns both the original operands and their device representation.
+    A planar view projects the original spatial operands once. The spatial
+    arrays are prepared only when sampling, Jets or recording need them.
+    Standalone grids use their supplied operands directly.
     Each forward or derivative operation allocates its own mutable workspace.
     """
 
-    operands: PlanarCellOperands | SpatialCellOperands
+    source: PlanarCellOperands | SpatialCellOperands
     device: wp.Device | str
-    data: PlanarCellData | SpatialCellData = field(init=False)
+    project: Callable[[SpatialCellOperands], PlanarCellOperands] | None = field(
+        default=None, kw_only=True
+    )
+    operands: PlanarCellOperands | SpatialCellOperands = field(init=False)
 
     def __post_init__(self):
-        device = wp.get_device(self.device)
-        prepare = planar_cell_data if self.is_planar else SpatialCellData
-        object.__setattr__(self, "device", device)
-        object.__setattr__(self, "data", prepare(self.operands, device))
+        object.__setattr__(self, "device", wp.get_device(self.device))
+        operands = self.source if self.project is None else self.project(self.source)
+        object.__setattr__(self, "operands", operands)
+
+    @cached_property
+    def data(self):
+        """Bind only the native geometry for forward and analytical calls."""
+        if self.is_planar:
+            return planar_cell_data(self.operands, self.device)
+        return self.spatial_data
+
+    @cached_property
+    def spatial_data(self):
+        """Share the original spatial arrays across sampling, Jets and recording."""
+        if isinstance(self.source, PlanarCellOperands):
+            raise ValueError("Standalone planar cells have no spatial source")
+        return SpatialCellData(self.source, self.device)
 
     @property
     def is_planar(self):

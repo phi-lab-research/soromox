@@ -600,7 +600,7 @@ class GVSKinematicsShapes:
         return self.batch_size, self.num_dofs
 
 
-def _planar_operands(source: GVSOperands) -> PlanarCellOperands:
+def planar_operands(source: GVSOperands) -> PlanarCellOperands:
     """Project a validated XY model onto the (wz, vx, vy) twist components."""
     inertia = source.weighted_inertias
     if inertia.shape[-1] == 36:
@@ -647,12 +647,8 @@ def dynamics_operands(model, device) -> GVSOperands | PlanarCellOperands:
     Returns:
         Runtime model operands with a device-specific lane count.
     """
-    block_dim = gvs_block_dim(model.num_velocities, gpu=device.is_cuda)
-    if isinstance(model, PlanarGVS):
-        return _planar_operands(
-            GVSOperands.from_model(model.spatial, block_dim=block_dim)
-        )
-    return GVSOperands.from_model(model, block_dim=block_dim)
+    source = recorded_dynamics_operands(model, device)
+    return planar_operands(source) if isinstance(model, PlanarGVS) else source
 
 
 def recorded_dynamics_operands(model, device) -> GVSOperands:
@@ -665,7 +661,9 @@ def recorded_dynamics_operands(model, device) -> GVSOperands:
     Returns:
         Spatial dynamics operands with the model's strain parameterization.
     """
-    return dynamics_operands(model, device)
+    block_dim = gvs_block_dim(model.num_velocities, gpu=device.is_cuda)
+    source = model.spatial if isinstance(model, PlanarGVS) else model
+    return GVSOperands.from_model(source, block_dim=block_dim)
 
 
 def recorded_kinematics_operands(model) -> RodKinematicsOperands:

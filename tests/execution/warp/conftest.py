@@ -393,9 +393,33 @@ def state_batch() -> Callable[[Any], tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray
     return make
 
 
+@pytest.fixture
+def make_rod_model(
+    make_planar_pcs_model, make_pcs_model, make_planar_gvs_model, make_gvs_model
+):
+    """Construct a JAX reference rod with the requested geometry and base."""
+
+    def make(family, *, floating_base=False, fixed_mount=False, constant_segments=()):
+        if family == "planar_gvs":
+            return make_planar_gvs_model("jax", floating_base=floating_base)
+        if family in ("gvs", "sigmoid"):
+            return make_gvs_model(
+                "jax",
+                floating_base=floating_base,
+                fixed_mount=fixed_mount,
+                strain="sigmoid" if family == "sigmoid" else "linear",
+                constant_segments=constant_segments,
+            )
+        factory = {"planar_pcs": make_planar_pcs_model, "pcs": make_pcs_model}[family]
+        model = factory("jax")
+        return type(model)(model.params, floating_base=True) if floating_base else model
+
+    return make
+
+
 _FIXED_BASIS_RODS = (
-    "planar",
-    "planar_floating",
+    "planar_pcs",
+    "planar_pcs_floating",
     "pcs",
     "pcs_floating",
     "gvs",
@@ -403,69 +427,31 @@ _FIXED_BASIS_RODS = (
 )
 
 
-def _jvp_model(family, make_planar_pcs_model, make_pcs_model, make_gvs_model):
-    """Build one of the fixed or floating rods used by the JVP tests."""
-    floating = family.endswith("_floating")
-    if family.startswith(("planar", "pcs")):
-        factory = (
-            make_planar_pcs_model if family.startswith("planar") else make_pcs_model
-        )
-        model = factory("jax")
-        if floating:
-            model = type(model)(model.params, floating_base=True)
-    else:
-        model = make_gvs_model(
-            "jax",
-            strain="sigmoid" if family == "sigmoid" else "linear",
-            floating_base=floating,
-            fixed_mount=floating,
-        )
-    return model
+def _jvp_model(case, make_rod_model):
+    """Fix the first GVS joint when a floating base already supplies its motion."""
+    floating = case.endswith("_floating")
+    return make_rod_model(
+        case.removesuffix("_floating"), floating_base=floating, fixed_mount=floating
+    )
 
 
 @pytest.fixture(params=[*_FIXED_BASIS_RODS, "planar_gvs", "planar_gvs_floating"])
-def analytical_rod(
-    request,
-    make_planar_pcs_model,
-    make_pcs_model,
-    make_gvs_model,
-    make_planar_gvs_model,
-):
+def analytical_rod(request, make_rod_model):
     """Fixed and floating rods with a direct analytical inverse dynamics launch."""
-    if request.param.startswith("planar_gvs"):
-        return make_planar_gvs_model(
-            "jax", floating_base=request.param.endswith("_floating")
-        )
-    return _jvp_model(
-        request.param, make_planar_pcs_model, make_pcs_model, make_gvs_model
-    )
+    return _jvp_model(request.param, make_rod_model)
 
 
 @pytest.fixture(params=_FIXED_BASIS_RODS)
-def fixed_basis_rod(request, make_planar_pcs_model, make_pcs_model, make_gvs_model):
-    """A model supported by both inverse dynamics JVP methods."""
-    return _jvp_model(
-        request.param, make_planar_pcs_model, make_pcs_model, make_gvs_model
-    )
+def fixed_basis_rod(request, make_rod_model):
+    """Fixed basis rods with recording support."""
+    return _jvp_model(request.param, make_rod_model)
 
 
 @pytest.fixture(params=[*_FIXED_BASIS_RODS, "sigmoid"])
-def rod_jvp_case(request, make_planar_pcs_model, make_pcs_model, make_gvs_model):
-    """Build rod states at zero, small and ordinary rotations.
-
-    Args:
-        request: Rod family and base configuration.
-        make_planar_pcs_model: Planar PCS factory.
-        make_pcs_model: Spatial PCS factory.
-        make_gvs_model: GVS factory.
-
-    Returns:
-        Model, states (q, v, a) and directions (dq, dv, da). Each state has
-        three consecutive directions covering zero, configuration alone and
-        all three inputs together.
-    """
+def rod_jvp_case(request, make_rod_model):
+    """Pair zero, small and ordinary rotations with three directions per state."""
     family = request.param
-    model = _jvp_model(family, make_planar_pcs_model, make_pcs_model, make_gvs_model)
+    model = _jvp_model(family, make_rod_model)
     rng = np.random.default_rng(23)
     nq, n = model.num_coordinates, model.num_velocities
     scales = np.array([0.0, 1e-7, 0.3])[:, None]
