@@ -83,27 +83,11 @@ params = run.parameters().at[rod].set(density=density)
 state = run.state(params)
 control = run.control(motor=command)
 solver = run.integrator(smx.RK4(), dt=0.0001)
-history = solver.rollout(params, state, control, duration=0.01, save_dt=0.001)
-assert history.state.q.shape == (2, 11, 1)
+history = solver.rollout(params, state, control, duration=0.01)
 print(history.continuation.state.q)
 ```
 
-The last curvatures are approximately 0.002739 and 0.002615 rad/m. The
-denser rod accelerates more slowly. The filter reaches about 0.39347 N
-in both worlds. Each trajectory has eleven samples including the initial
-state. See [Time integration](integration.md) to change methods, resume
-a rollout or differentiate one step.
+After 10 ms, the denser rod bends less.
 
-## Inspect the final cross sections
-
-Use the same call on either backend. Sample the four corners of the
-rectangular rod at its base, midpoint and tip in both worlds.
-
-```python
-grid = rod.frame(fraction=((0.0, 0.5, 1.0),))
-vertices = run.cross_section_contours(params, history.continuation.state, grid, points=4)
-assert vertices.shape == (2, 3, 4, 3)
-```
-
-Run `examples/runtime/run_jax.py` or `examples/runtime/run_warp.py` for
-this example and a mechanism with two revolute joints.
+Next, explore [time integration](integration.md) or
+[sample the rod’s cross sections](execution/runtime.md#sample-rod-cross-sections).
