@@ -25,7 +25,10 @@ def test_fixed_steps(solver: str) -> None:
     """
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         run = rotor().prepare(
-            backend="jax", device="cpu", num_worlds=2, dtype="float64",
+            backend="jax",
+            device="cpu",
+            num_worlds=2,
+            dtype="float64",
             forward_dynamics_solver=solver,
         )
         check_steps(run, jnp.asarray, np.asarray)

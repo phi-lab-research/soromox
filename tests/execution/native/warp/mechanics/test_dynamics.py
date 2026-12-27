@@ -26,7 +26,10 @@ def test_mixed_inverse_dynamics(device: str, solver: str) -> None:
     arm = compliant_arm().build()
     rod = filtered_flexor().build(spatial_discretization=sm.GVS.legendre(order=0))
     run = ModelRuntime.from_models(
-        [arm, rod, arm, rod], backend="warp", device=device, dtype="float64",
+        [arm, rod, arm, rod],
+        backend="warp",
+        device=device,
+        dtype="float64",
         forward_dynamics_solver=solver,
     )
     params = run.parameters()

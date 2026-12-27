@@ -21,7 +21,10 @@ def test_fixed_steps(device: str, solver: str) -> None:
         solver: Forward method used at each integration stage.
     """
     run = rotor().prepare(
-        backend="warp", device=device, num_worlds=2, dtype="float64",
+        backend="warp",
+        device=device,
+        num_worlds=2,
+        dtype="float64",
         forward_dynamics_solver=solver,
     )
     check_steps(
