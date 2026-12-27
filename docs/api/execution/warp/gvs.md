@@ -15,6 +15,14 @@ reusing output seeds and `RecordedGraph` for CUDA graph replay.
 
 ## Batch layouts and naming
 
+For either base, use `GVSOperands.from_model(model, block_dim=block_dim)`
+and `GVSPipelineShapes.from_operands(operands, batch_size=batch_size)`.
+Use `num_internal_dofs` for joint and strain columns and `num_velocities`
+for the inertia matrix and generalized forces. When `operands.floating` is
+true, the base adds seven configuration entries and six velocities.
+`operands.gravity` uses world axes for a floating base and mount axes for a
+fixed base.
+
 The evaluator takes full `q` and `v` arrays. Kernels that operate on the
 internal state use `q_internal` and `v_internal`. These arrays contain both
 joint coordinates and link strain coefficients, or their rates.
