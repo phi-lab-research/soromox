@@ -12,9 +12,8 @@ from ...common.se2 import (
     _rotate_planar_vector,
     compose_planar_motion,
 )
-from ...rod.cells.grid import GVSCellGrid
+from ...rod.cells.grid import GVSCellGrid, PlanarCellData
 from ...rod.cells.planar import (
-    PlanarCellData,
     cell_kinematics_from_samples,
     make_planar_samples,
 )

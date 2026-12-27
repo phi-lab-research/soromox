@@ -793,6 +793,7 @@ def test_rod_derivative_docstrings() -> None:
     from soromox.execution.warp.gvs.planar import dynamics as planar_dynamics
     from soromox.execution.warp.recording import vjp
     from soromox.execution.warp.rod.cells import planar as planar_cells
+    from soromox.execution.warp.rod.cells.grid import planar_cell_data
     from soromox.execution.warp.rod.forward_dynamics import jvp as forward_jvp
     from soromox.execution.warp.rod.forward_dynamics import solve
     from soromox.execution.warp.rod.inverse_dynamics import jvp
@@ -806,6 +807,7 @@ def test_rod_derivative_docstrings() -> None:
     )
 
     functions = [
+        planar_cell_data,
         forward_jvp.JetAccelerationJVP.__call__,
         forward_jvp.AnalyticalAccelerationJVP.__call__,
         inertia.InertiaActionJVP.__call__,
