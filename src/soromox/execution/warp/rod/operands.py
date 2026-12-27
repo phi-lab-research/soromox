@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import equinox as eqx
+import numpy as np
 from jax import Array
 from numpy.typing import ArrayLike
 
@@ -58,53 +59,19 @@ class SpatialPointOperands:
     gravity: wp.array[wp.float64]
 
 
-@dataclass(frozen=True, slots=True)
-class PlanarCellOperands:
-    """Ordered SE(2) integration cells for rod dynamics.
+class _CellOperands(eqx.Module):
+    """Ordered integration cells and joints for rod dynamics.
 
-    Store cells from base to tip. Each cell has two Gauss nodes at fractions
-    ``0.5 ± sqrt(3)/6`` of its length. At each node, strain is the reference
-    plus the dense basis applied to the internal coordinates. Columns may
-    span several cells. For constant strain, repeat the reference and basis
-    at both nodes.
-    Use zero inertia for an interval that only transports motion.
+    Each segment starts with a joint followed by ``num_cells`` cells. Multiply
+    the normalized cell widths by the segment length to get distances in
+    metres. Each cell has two Gauss nodes at fractions ``0.5 ± sqrt(3)/6``
+    of its length. For constant strain, repeat the reference and basis at
+    both nodes and set ``link_constant_strain`` for that segment.
 
-    Attributes:
-        num_velocities: Total velocity count, including any base velocities.
-        floating: Whether three base entries precede the internal entries
-            in both configuration and velocity, in angular, x, y order.
-        lengths: Physical cell lengths in metres, shape (cells,).
-        reference: Reference strains in angular, x, y order, shape (cells, 2).
-        basis: Strain columns at each sample, shape (cells, 2, internal DOFs).
-        weighted_inertias: Inertia at each cell exit, including quadrature
-            weights, with three diagonal or nine row-major entries per row.
-        gravity: One gravity vector in world axes for a floating base, or
-            mount axes for a fixed base.
-    """
-
-    num_velocities: int
-    floating: bool
-    lengths: wp.array[wp.float64]
-    reference: wp.array2d[wp.vec3d]
-    basis: wp.array3d[wp.vec3d]
-    weighted_inertias: wp.array2d[wp.float64]
-    gravity: wp.array[wp.vec3d]
-
-
-class SpatialCellOperands(eqx.Module):
-    """Ordered SE(3) integration cells and joints for rod dynamics.
-
-    Each segment stores a joint followed by cells in order from base to tip.
-    Multiply each normalized cell width by its segment length to obtain the
-    physical length in metres. Each cell has two Gauss nodes at fractions
-    ``0.5 ± sqrt(3)/6`` of its length. Each node stores a reference strain
-    and sparse basis values.
-    For constant strain, repeat the reference and basis at both nodes and
-    set ``link_constant_strain`` for the segment.
-
-    Joint and link indices address internal coordinates. A floating base adds
-    seven configuration entries and six velocities before those coordinates.
-    Gravity uses world axes for floating rods and mount axes for fixed rods.
+    Joint and link maps index internal coordinates. Use -1 for unused
+    slots. Each coordinate belongs to one joint or link and can affect
+    all cells in that link. Gravity uses world axes for floating rods
+    and mount axes for fixed rods.
     """
 
     floating: bool = eqx.field(static=True)
@@ -135,6 +102,108 @@ class SpatialCellOperands(eqx.Module):
 
     weighted_inertias: Array
     gravity: Array
+
+
+class PlanarCellOperands(_CellOperands):
+    """Ordered SE(2) cells and joints in angular, x, y order.
+
+    Each segment starts with a joint. The two Gauss nodes of every cell
+    store reference strains and basis values. Use identical samples for
+    constant strain. A floating base adds three entries to both configuration
+    and velocity before the internal coordinates.
+
+    Each link column selects a strain component with ``link_basis_rows``.
+    For columns that affect several components, set ``link_basis_rows`` to
+    None and supply three values per column at each Gauss node.
+    Weighted inertias have three diagonal or nine row-major entries.
+    Gravity uses world axes for floating rods and mount axes for fixed rods.
+    """
+
+    link_basis_rows: Array | None
+
+    @classmethod
+    def from_samples(
+        cls,
+        lengths: ArrayLike,
+        reference: ArrayLike,
+        basis: ArrayLike,
+        weighted_inertias: ArrayLike,
+        gravity: ArrayLike,
+        *,
+        floating: bool = False,
+    ) -> PlanarCellOperands:
+        """Build a single link with dense affine samples and an identity joint.
+
+        Args:
+            lengths: Physical lengths in metres of the C cells from base to tip.
+            reference: Reference strains at both Gauss nodes, shape (C, 2, 3).
+            basis: Columns for N internal coordinates, shape (C, 2, N, 3).
+            weighted_inertias: Inertia at each cell exit, shape (C, 3) or (C, 9).
+                Use a zero row for an interval that only transports motion.
+            gravity: Gravity in world axes for a floating base or mount axes otherwise.
+            floating: Whether the base moves.
+
+        Returns:
+            Model arrays ready for preparation on a Warp device.
+        """
+        lengths = np.asarray(lengths, dtype=np.float64)
+        reference = np.asarray(reference)
+        basis = np.asarray(basis)
+        cells = lengths.size
+        if (
+            lengths.shape != (cells,)
+            or not cells
+            or not (np.isfinite(lengths) & (lengths > 0)).all()
+        ):
+            raise ValueError("Cell lengths must be finite and positive")
+        if reference.shape != (cells, 2, 3):
+            raise ValueError("Expected two planar reference strains per cell")
+        if basis.ndim != 4 or basis.shape[:2] != (cells, 2) or basis.shape[3] != 3:
+            raise ValueError("Expected basis with shape (cells, 2, internal DOFs, 3)")
+        n = basis.shape[2]
+        columns = np.arange(n, dtype=np.int32)[None, :]
+        length = lengths.sum()
+        return cls(
+            floating=floating,
+            num_segments=1,
+            num_cells=cells,
+            num_internal_dofs=n,
+            num_velocities=n + (3 if floating else 0),
+            max_dof=n,
+            block_dim=1,
+            segment_lengths=np.array([length]),
+            cell_widths=lengths[None, :] / length,
+            joint_local_to_global=np.full_like(columns, -1),
+            joint_global_to_local=np.full_like(columns, -1),
+            link_local_to_global=columns,
+            link_global_to_local=columns,
+            active_dofs_per_segment=np.array([n], dtype=np.int32),
+            joint_basis=np.zeros((1, 3, n)),
+            joint_reference=np.zeros((1, 3)),
+            link_basis_rows=None,
+            link_basis_z1_values=basis[None, :, 0],
+            link_basis_z2_values=basis[None, :, 1],
+            link_constant_strain=np.zeros(1, dtype=np.int32),
+            link_reference_z1=reference[None, :, 0],
+            link_reference_z2=reference[None, :, 1],
+            weighted_inertias=np.asarray(weighted_inertias)[None, ...],
+            gravity=np.asarray(gravity),
+        )
+
+
+class SpatialCellOperands(_CellOperands):
+    """Ordered SE(3) cells and joints with angular components first.
+
+    Each segment starts with a joint. The two Gauss nodes of every cell
+    store reference strains and basis values. Use identical samples for
+    constant strain. A floating base adds seven configuration entries
+    and six velocities before the internal coordinates.
+
+    Each link column selects a strain component with ``link_basis_rows``
+    and stores one value per Gauss node. Weighted inertias have six
+    diagonal or 36 row-major entries. Gravity uses world axes for floating
+    rods and mount axes for fixed rods.
+    """
 
 
 @dataclass(frozen=True, slots=True)

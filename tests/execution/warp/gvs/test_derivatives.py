@@ -28,7 +28,7 @@ from soromox.execution.warp.gvs.operands import (
 )
 from soromox.execution.warp.pcs.prepared_launches import PCSPointGrid
 from soromox.execution.warp.rod.inverse_dynamics import prepare_inertial_force_and_jvp
-from soromox.execution.warp.rod.operands import PlanarCellOperands
+from soromox.execution.warp.rod.operands import PlanarCellOperands, SpatialCellOperands
 from soromox.systems import GVS, FixedBasisStrainParameterization, GVSSegment, JointSpec
 
 from .._equivalence import (
@@ -724,15 +724,15 @@ def test_planar_cell_force_and_jvp(native_warp_device, floating, directions, int
         """
         return wp.array(values, dtype=dtype, device=device)
 
-    operands = PlanarCellOperands(
-        num_velocities=nv,
+    operands = PlanarCellOperands.from_samples(
+        lengths,
+        reference,
+        basis,
+        masses.reshape(3, 9) if floating else weights,
+        gravity,
         floating=floating,
-        lengths=array(lengths),
-        reference=array(reference, wp.vec3d),
-        basis=array(basis, wp.vec3d),
-        weighted_inertias=array(masses.reshape(3, 9) if floating else weights),
-        gravity=array(gravity[None], wp.vec3d),
     )
+    assert operands.num_velocities == nv
     launch = prepare_inertial_force_and_jvp(operands, 2, device, directions=directions)
     qva = rng.normal(size=(3, 2, nv))
     seeds = rng.normal(size=(3, 2 * directions, nv))
@@ -786,31 +786,44 @@ def test_planar_cells_match_pcs(make_planar_pcs_model, native_warp_device, float
     points = PCSPointGrid(model, device).derivative_operands
     locations = points.points.numpy()
     segments, count = locations.shape
-    lengths = np.diff(locations, axis=1, prepend=0.0).ravel()
-    # Integrate between successive quadrature points. A terminal cell with
-    # no inertia carries the entrance frame into the following segment.
-    masses = np.zeros((segments, count, 3, 3))
-    masses[:, : points.masses.shape[1]] = points.masses.numpy()
+    lengths = locations[:, -1]
+    widths = np.diff(locations, axis=1, prepend=0.0) / lengths[:, None]
+    # The last cell only transports motion if the segment has no tip mass.
     nv = model.num_velocities
     base = 3 if floating else 0
-    basis = np.zeros((segments, count, 2, nv - base, 3))
+    internal = nv - base
     indices = points.indices.numpy()
-    scales = points.scales.numpy()
-    for segment, i in zip(*np.nonzero(indices >= 0), strict=True):
-        basis[segment, :, :, indices[segment, i] - base, i] = scales[segment, i]
-    reference = np.repeat(points.reference.numpy(), 2 * count, axis=0)
+    links = np.where(indices >= 0, indices - base, -1)
+    inverse = np.full((segments, internal), -1, dtype=np.int32)
+    segment, local = np.nonzero(links >= 0)
+    inverse[segment, links[segment, local]] = local
+    values = np.repeat(points.scales.numpy()[:, None], count, axis=1)
+    reference = np.repeat(points.reference.numpy()[:, None], count, axis=1)
     cells = PlanarCellOperands(
-        num_velocities=nv,
         floating=floating,
-        lengths=wp.array(lengths, dtype=wp.float64, device=device),
-        reference=wp.array(reference.reshape(-1, 2, 3), dtype=wp.vec3d, device=device),
-        basis=wp.array(
-            basis.reshape(-1, 2, nv - base, 3), dtype=wp.vec3d, device=device
-        ),
-        weighted_inertias=wp.array(
-            masses.reshape(-1, 9), dtype=wp.float64, device=device
-        ),
-        gravity=points.gravity,
+        num_segments=segments,
+        num_cells=count,
+        num_internal_dofs=internal,
+        num_velocities=nv,
+        max_dof=3,
+        block_dim=1,
+        segment_lengths=lengths,
+        cell_widths=widths,
+        joint_local_to_global=np.full_like(links, -1),
+        joint_global_to_local=np.full_like(inverse, -1),
+        link_local_to_global=links,
+        link_global_to_local=inverse,
+        active_dofs_per_segment=np.cumsum((links >= 0).sum(axis=1)),
+        joint_basis=np.zeros((segments, 3, 3)),
+        joint_reference=np.zeros((segments, 3)),
+        link_basis_rows=np.where(links >= 0, np.arange(3), -1),
+        link_basis_z1_values=values,
+        link_basis_z2_values=values,
+        link_constant_strain=np.ones(segments, dtype=np.int32),
+        link_reference_z1=reference,
+        link_reference_z2=reference,
+        weighted_inertias=points.masses.numpy().reshape(segments, -1, 9),
+        gravity=points.gravity.numpy()[0],
     )
     directions = 3 * nv
     plans = [
@@ -834,12 +847,114 @@ def test_planar_cells_match_pcs(make_planar_pcs_model, native_warp_device, float
         for expected, actual in zip(*results, strict=True):
             assert_allclose(actual, expected, rtol=2e-10, atol=2e-11)
 
-    invalid = replace(cells, lengths=wp.zeros_like(cells.lengths))
+    with pytest.raises(ValueError, match="cell_widths"):
+        prepare_inertial_force_and_jvp(
+            replace(cells, cell_widths=widths * 2), 1, device
+        )
+    with pytest.raises(ValueError, match="link_basis_rows"):
+        prepare_inertial_force_and_jvp(
+            replace(cells, link_basis_rows=np.full_like(links, 3)), 1, device
+        )
+    invalid = replace(cells, segment_lengths=np.zeros_like(lengths))
     with pytest.raises(ValueError, match="finite and positive"):
         prepare_inertial_force_and_jvp(invalid, 1, device)
-    with pytest.raises(ValueError, match="basis"):
+    with pytest.raises(ValueError, match="Velocity count"):
         prepare_inertial_force_and_jvp(replace(cells, num_velocities=nv + 1), 1, device)
     with pytest.raises(ValueError, match="weighted_inertias"):
         prepare_inertial_force_and_jvp(
-            replace(cells, weighted_inertias=cells.lengths), 1, device
+            replace(cells, weighted_inertias=lengths), 1, device
         )
+
+
+@pytest.mark.parametrize("floating", [False, True])
+def test_planar_joint_and_cells_match_spatial_embedding(native_warp_device, floating):
+    """Compare the same moving joint and variable strain link in SE(2) and SE(3)."""
+    device = native_warp_device
+    rng = np.random.default_rng(363)
+    reference = np.array([[[0.1, 1.0, 0.0], [-0.2, 1.0, 0.1]]])
+    common = {
+        "floating": floating,
+        "num_segments": 1,
+        "num_cells": 2,
+        "num_internal_dofs": 2,
+        "max_dof": 1,
+        "block_dim": 1,
+        "segment_lengths": np.array([0.7]),
+        "cell_widths": np.array([[0.3, 0.7]]),
+        "joint_local_to_global": np.array([[0]]),
+        "joint_global_to_local": np.array([[0, -1]]),
+        "link_local_to_global": np.array([[1]]),
+        "link_global_to_local": np.array([[-1, 0]]),
+        "active_dofs_per_segment": np.array([2]),
+        "link_basis_z1_values": np.array([[[0.4], [0.8]]]),
+        "link_basis_z2_values": np.array([[[0.7], [1.2]]]),
+        "link_constant_strain": np.array([0]),
+    }
+    nv = 5 if floating else 2
+    planar = PlanarCellOperands(
+        **common,
+        num_velocities=nv,
+        joint_basis=np.array([[[1.0], [-0.15], [0.2]]]),
+        joint_reference=np.array([[0.2, 0.04, 0.03]]),
+        link_basis_rows=np.array([[0]]),
+        link_reference_z1=reference,
+        link_reference_z2=reference + 0.03,
+        weighted_inertias=np.array([[[0.03, 0.4, 0.4], [0.1, 0.8, 0.8]]]),
+        gravity=np.array([0.0, 0.0, -9.81]),
+    )
+
+    def embed(x):
+        """Embed angular, x, y components into spatial rows 2 through 4."""
+        return np.pad(x, [(0, 0)] * (x.ndim - 1) + [(2, 1)])
+
+    spatial = SpatialCellOperands(
+        **common,
+        num_velocities=8 if floating else 2,
+        joint_basis=embed(planar.joint_basis.transpose(0, 2, 1)).transpose(0, 2, 1),
+        joint_reference=embed(planar.joint_reference),
+        link_basis_rows=planar.link_basis_rows + 2,
+        link_reference_z1=embed(planar.link_reference_z1),
+        link_reference_z2=embed(planar.link_reference_z2),
+        weighted_inertias=embed(planar.weighted_inertias),
+        gravity=embed(planar.gravity),
+    )
+
+    for op in (planar, spatial):
+        duplicate = replace(op, link_local_to_global=op.joint_local_to_global)
+        with pytest.raises(ValueError, match="exactly once"):
+            prepare_inertial_force_and_jvp(duplicate, 1, device)
+
+    def evaluate(op, inputs):
+        """Run one state and two simultaneous directions."""
+        launch = prepare_inertial_force_and_jvp(op, 1, device, directions=2)
+        outputs = tuple(
+            wp.empty((n, op.num_velocities), dtype=wp.float64, device=device)
+            for n in (1, 2)
+        )
+        launch(*(_warp_array(wp, x, device=device) for x in inputs), outputs)
+        return tuple(x.numpy() for x in outputs)
+
+    inputs = [rng.normal(size=(n, nv)) for n in (1, 1, 1, 2, 2, 2)]
+    actual = evaluate(planar, inputs)
+    columns = [0, 1]
+    if floating:
+        columns = [2, 3, 4, 6, 7]
+        q, v, a, dq, dv, da = inputs
+        half = 0.5 * q[0, 0]
+        pose = np.zeros((1, 9))
+        pose[0, 2:4] = [np.sin(half), np.cos(half)]
+        pose[:, [4, 5, 7, 8]] = q[:, 1:]
+        dpose = np.zeros((2, 9))
+        dpose[:, 2:4] = 0.5 * dq[:, :1] * [np.cos(half), -np.sin(half)]
+        dpose[:, [4, 5, 7, 8]] = dq[:, 1:]
+
+        def velocity(x):
+            """Embed base motion and preserve internal velocities."""
+            result = np.zeros((len(x), 8))
+            result[:, columns] = x
+            return result
+
+        inputs = [pose, velocity(v), velocity(a), dpose, velocity(dv), velocity(da)]
+    expected = evaluate(spatial, inputs)
+    for left, right in zip(actual, expected, strict=True):
+        assert_allclose(left, right[:, columns], rtol=2e-10, atol=2e-11)

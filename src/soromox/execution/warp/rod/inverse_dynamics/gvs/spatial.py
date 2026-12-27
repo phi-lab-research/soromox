@@ -680,6 +680,7 @@ def prepare_inertial_force_and_jvp(
         )
     rows = direction_rows(batch_size, directions)
     device = wp.get_device(device)
+    joints, links = chain.coordinate_maps(operands, planar=False)
     floating = operands.floating
     nv = int(operands.num_velocities)
     nq = nv + int(floating)
@@ -706,17 +707,11 @@ def prepare_inertial_force_and_jvp(
         values = np.asarray(mapping)
         return array(np.where(values < 0, -1, values + offset), device)
 
-    data.joint_local_to_global = indices(
-        operands.joint_local_to_global, 6 if floating else 0
-    )
+    data.joint_local_to_global = indices(joints, 6 if floating else 0)
     data.joint_q_indices = (
-        indices(operands.joint_local_to_global, 7)
-        if floating
-        else data.joint_local_to_global
+        indices(joints, 7) if floating else data.joint_local_to_global
     )
-    data.link_local_to_global = indices(
-        operands.link_local_to_global, 6 if floating else 0
-    )
+    data.link_local_to_global = indices(links, 6 if floating else 0)
     data.joint_basis = array(
         np.reshape(operands.joint_basis, (segments * 6, width)), device
     )
@@ -757,20 +752,9 @@ def prepare_inertial_force_and_jvp(
         )
 
     chain.allocate_workspace(data, batch_size, rows, nodes, device, planar=False)
-    # Bind the chain topology once. Skip identity joints and the massless
-    # end of the last segment, whose composite wrench is zero.
-    active_joints = (np.asarray(operands.joint_local_to_global) >= 0).any(axis=1) | (
-        np.asarray(operands.joint_reference).reshape(segments, 6) != 0
-    ).any(axis=1)
-    massive = data.weighted_inertias.shape[0] // segments
-    active_nodes = []
-    for segment, active in enumerate(active_joints):
-        joint = segment * (cells + 1)
-        if active:
-            active_nodes.append((joint, -1))
-        for cell in range(massive if segment == segments - 1 else cells):
-            item = segment * massive + cell if cell < massive else -1
-            active_nodes.append((joint + cell + 1, item))
+    active_nodes = chain.active_nodes(
+        operands, data.weighted_inertias.shape[0] // segments
+    )
     data.chain = wp.array(active_nodes, dtype=wp.vec2i, device=device)
     # With multiple directions a kernel boundary must publish state values
     # before the direction threads read them.

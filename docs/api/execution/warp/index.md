@@ -177,11 +177,37 @@ the segment entrance. Only the segment tips propagate motion to the next
 segment. GVS integrates strain in order through the cells of each segment.
 Both approaches share the state calculations across all requested directions.
 
-For a planar GVS grid with a fixed or floating base, pass `PlanarCellOperands`
-directly to `prepare_inertial_force_and_jvp`. Supply the reference strain and
-fixed basis at both Gauss points of each cell and the weighted inertia at its
-exit. The prepared launch writes the inertial force and its analytical JVP
-to the two output arrays you supply.
+For direct cell evaluation, pass `PlanarCellOperands` or `SpatialCellOperands`
+to `prepare_inertial_force_and_jvp`. Both layouts describe a joint followed
+by integration cells for each segment. Joint and link maps index internal
+coordinates from zero for either base. Use `-1` for padding. Each coordinate
+belongs to one joint or link and can affect multiple cells in that link.
+Multiply `cell_widths` by the corresponding `segment_lengths` to get lengths
+in metres. Supply the reference strains and basis values at both Gauss nodes
+and weighted inertias at the cell exits.
+
+For a single planar link with a dense basis, use the following shortcut.
+It accepts host arrays with physical cell lengths in metres. For `C` cells
+and `N` internal coordinates, `reference` has shape `(C, 2, 3)` and `basis`
+has shape `(C, 2, N, 3)`. Each inertia row contains three diagonal or nine
+row-major entries. Pass gravity in angular, x, y order as a vector of length
+three.
+
+```python
+from soromox.execution.warp.rod.inverse_dynamics import prepare_inertial_force_and_jvp
+from soromox.execution.warp.rod.operands import PlanarCellOperands
+
+cells = PlanarCellOperands.from_samples(
+    lengths, reference, basis, weighted_inertias, gravity, floating=True
+)
+launch = prepare_inertial_force_and_jvp(
+    cells, batch_size=q.shape[0], device=q.device, directions=dq.shape[0] // q.shape[0]
+)
+launch(q, v, a, dq, dv, da, (force, dforce))
+```
+
+The prepared launch writes the inertial force and its analytical JVP to
+the two output arrays you supply.
 
 Reuse a single `WarpEvaluator` for operations on the same PCS model. It
 prepares the point arrays once and shares compatible data across forward
