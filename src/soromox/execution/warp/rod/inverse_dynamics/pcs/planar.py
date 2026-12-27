@@ -54,7 +54,7 @@ from soromox.execution.warp.common.se2 import (
 )
 
 from ...operands import PlanarPointOperands
-from ..common import direction_rows, prepare_launch
+from ..common import direction_rows, prepare_launch, validate_point_indices
 
 wp.set_module_options({"enable_backward": False})
 
@@ -851,6 +851,7 @@ def prepare_inertial_force_and_jvp(
     nodes = segments * count - int(massive < count)
     rows = direction_rows(batch_size, directions)
     device = wp.get_device(device)
+    validate_point_indices(operands)
     data = PlanarInertialForceAndJVPData()
     data.floating = operands.floating
     if data.floating:

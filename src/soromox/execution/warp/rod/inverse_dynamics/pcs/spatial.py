@@ -34,7 +34,7 @@ from ....common.spatial import (
 )
 from ....common.spatial_inertia import spatial_mass_action
 from ...operands import SpatialPointOperands
-from ..common import BLOCK_DIM, direction_rows, prepare_launch
+from ..common import BLOCK_DIM, direction_rows, prepare_launch, validate_point_indices
 from ..spatial_motion import (
     local_motion,
     project_wrench_and_direction,
@@ -455,12 +455,12 @@ def prepare_inertial_force_and_jvp(
             "Expected one diagonal or dense inertia per point, with optional tips"
         )
     if operands.gravity.shape != (6,) or any(
-        field.shape != (segments, 6)
-        for field in (operands.indices, operands.scales, operands.reference)
+        field.shape != (segments, 6) for field in (operands.scales, operands.reference)
     ):
         raise ValueError(
             "Expected six gravity components and six strain entries per segment"
         )
+    validate_point_indices(operands)
     data = SpatialPointJVPData()
     data.floating = operands.floating
     for name in ("indices", "scales", "reference", "points", "masses", "gravity"):

@@ -667,6 +667,47 @@ def test_inertial_force_and_jvp_from_operands(native_warp_device, planar):
     assert_allclose(dforce.numpy(), [[0.0], [1.0]])
 
 
+@pytest.mark.parametrize("factory", ["make_planar_pcs_model", "make_pcs_model"])
+@pytest.mark.parametrize("floating", [False, True])
+def test_inertial_force_jvp_coordinate_map(
+    request, factory, floating, native_warp_device
+):
+    """Reject missing, repeated and invalid columns before launching point kernels."""
+    model = request.getfixturevalue(factory)("jax")
+    if floating:
+        model = type(model)(model.params, floating_base=True)
+    device = native_warp_device
+    operands = pcs_launches.PCSPointGrid(model, device).derivative_operands
+    indices = operands.indices.numpy().copy()
+    flat = indices.ravel()
+    first, second = np.flatnonzero(flat >= 0)[:2]
+    start = 3 if floating and model.is_planar else 0
+
+    def prepare(mapping, dtype=wp.int32):
+        arrays = replace(
+            operands, indices=wp.array(mapping, dtype=dtype, device=device)
+        )
+        return prepare_inertial_force_and_jvp(arrays, 1, device)
+
+    # A permutation still covers every column, including for a floating base.
+    flat[first], flat[second] = flat[second], flat[first]
+    prepare(indices)
+    with pytest.raises(ValueError, match="strain indices per segment"):
+        prepare(indices[:, :-1])
+    with pytest.raises(ValueError, match="INT32"):
+        prepare(indices, wp.int64)
+
+    invalid = [-1, flat[second], -2, start + model.num_internal_dofs]
+    if start:
+        invalid.append(0)  # Planar base columns belong to the root wrench.
+    for index in invalid:
+        flat[first] = index
+        with pytest.raises(
+            ValueError, match="each internal velocity index exactly once"
+        ):
+            prepare(indices)
+
+
 def test_inertial_force_jvp_launch_contract(fixed_basis_rod, native_warp_device):
     """Reject invalid dimensions, overlapping buffers and tape recording."""
     model = fixed_basis_rod

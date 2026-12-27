@@ -17,9 +17,9 @@ if TYPE_CHECKING:
 class PlanarPointOperands:
     """Device arrays for the constant-strain SE(2) recurrence.
 
-    Each segment has one strain sample in angular, x, y order. Each active
-    component maps to a distinct velocity column. Indices include any base
-    offset, with -1 for inactive components. Points include the segment tip.
+    Each segment has one strain sample in angular, x, y order. Indices cover
+    each internal velocity column exactly once, starting at 3 for a floating
+    base and 0 otherwise. Inactive components use -1. Points include the segment tip.
     Gravity uses world axes for floating rods and mount axes for fixed rods.
     """
 
@@ -38,8 +38,9 @@ class PlanarPointOperands:
 class SpatialPointOperands:
     """Device arrays shared by spatial PCS forward dynamics and its point JVP.
 
-    Indices address internal coordinates. Floating configurations have seven
-    base entries and velocities have six. Each segment's last point is its
+    Indices cover each internal velocity column exactly once, starting at 0
+    for either base. Inactive components use -1. Floating configurations have
+    seven base entries and velocities have six. Each segment's last point is its
     tip, with an optional inertia. Mass rows hold six diagonal or 36 dense
     entries. Distances are measured in metres from the segment entrance.
     """
