@@ -59,7 +59,7 @@ Describe the delta from the last release, not intermediate development changes.
   replace `GVSFloatingOperands` and `GVSFloatingPipelineShapes` with
   `GVSOperands` and `GVSPipelineShapes`. Use `floating` and `gravity` on
   the operands, `num_internal_dofs` for internal coordinates and
-  `num_velocities` for [dynamics output shapes](../api/execution/warp/gvs.md#batch-layouts-and-naming)
+  `num_velocities` for [dynamics output shapes](../api/execution/warp/index.md#evaluate-a-rod)
   ([#339](https://github.com/phi-lab-research/soromox/pull/339),
   [#358](https://github.com/phi-lab-research/soromox/pull/358)).
 - Custom Warp kernels should import `SpatialRodJetData` from

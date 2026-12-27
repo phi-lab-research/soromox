@@ -8,7 +8,9 @@ arrays. For simulations with the usual SoRoMoX interface, see
 
 Create each operation once. Pass configuration `q` and velocity `v` as
 contiguous FP64 Warp arrays on the same device, with one row per world.
-Include any floating base in the state.
+For a floating base, prepend the base state to the internal coordinates
+and velocities. PlanarPCS adds three entries to both `q` and `v`. Spatial
+PCS and GVS add seven entries to `q` (quaternion and position) and six to `v`.
 
 ```python
 from soromox.execution.warp import WarpEvaluator
@@ -24,6 +26,11 @@ samples = kinematics.evaluate(q)
 `terms` contains inertia, velocity bias and gravity. `samples` contains the
 base and tip poses and their inertial Jacobians. For repeated evaluations
 outside a tape, pass `outputs=terms` or `outputs=samples` to reuse storage.
+
+Use `model.num_internal_dofs` for joint and strain coordinates. Size the
+inertia matrix and generalized forces using `model.num_velocities`, which
+includes any base motion. For direct kernel launches, express gravity in
+mount axes for a fixed base and world axes for a floating base.
 
 ## Vary geometry and material
 
