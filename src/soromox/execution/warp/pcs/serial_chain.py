@@ -14,7 +14,11 @@ from ..common.lie_algebra.jacobian_coefficients import (
 )
 from ..common.planar_inertia import planar_mass_action, planar_momentum_wrench
 from ..common.relative_kinematics import _transport
-from ..common.se2 import _constant_strain_operators, planar_bracket_linear
+from ..common.se2 import (
+    PlanarMotion,
+    _constant_strain_operators,
+    propagate_planar_motion,
+)
 from ..common.se3 import (
     _ad_action,
     _exponential_transform,
@@ -90,12 +94,9 @@ def _planar_point_motion(
     transform, tangent, local, local_bias = _constant_strain_operators(
         xi, xid, s, adjoint_eps, tangent_eps
     )
-    transported = transform * velocity
-    bias = transform * acceleration + local_bias
-    x, y = planar_bracket_linear(transported, local)
-    bias[1] += x
-    bias[2] += y
-    return transform, tangent, transported + local, bias
+    step = PlanarMotion(transform, local, local_bias)
+    twist, bias = propagate_planar_motion(step, velocity, acceleration)
+    return transform, tangent, twist, bias
 
 
 @wp.func

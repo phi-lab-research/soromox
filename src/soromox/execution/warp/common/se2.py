@@ -51,6 +51,45 @@ def planar_bracket_linear(left: Any, right: Any):
     ] * right[0]
 
 
+@wp.struct
+class PlanarMotion:
+    """Local body motion from a rod section's entrance to a sample.
+
+    Attributes:
+        transform: Inverse adjoint mapping entrance twists to the sample frame.
+        velocity: Relative twist in the sample frame.
+        bias: Relative acceleration at zero generalized acceleration, expressed
+            in the sample frame before adding the entrance velocity product.
+    """
+
+    transform: wp.mat33d
+    velocity: wp.vec3d
+    bias: wp.vec3d
+
+
+@wp.func
+def propagate_planar_motion(
+    step: PlanarMotion, velocity: wp.vec3d, bias: wp.vec3d
+) -> tuple[wp.vec3d, wp.vec3d]:
+    """Transport entrance motion to a PCS point or a GVS node.
+
+    Args:
+        step: Local motion from the entrance to the sample.
+        velocity: Body twist in the entrance frame.
+        bias: Bias acceleration in the entrance frame.
+
+    Returns:
+        Body twist and bias acceleration in the sample frame, including
+        the Lie bracket of the transported and relative twists.
+    """
+    parent = step.transform * velocity
+    acceleration = step.transform * bias + step.bias
+    x, y = planar_bracket_linear(parent, step.velocity)
+    acceleration[1] += x
+    acceleration[2] += y
+    return parent + step.velocity, acceleration
+
+
 @wp.func
 def _small_adjoint(xi: wp.vec3d) -> wp.mat33d:
     """Construct the planar Lie bracket matrix.

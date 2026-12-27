@@ -21,7 +21,18 @@ wp.set_module_options({"enable_backward": False})
 
 @wp.struct
 class PlanarCellData:
-    """Immutable node samples, masses and column ranges for one planar rod."""
+    """Packed joints and cells shared by planar dynamics and its derivatives.
+
+    Attributes:
+        floating: Whether the first three coordinates describe base motion.
+        columns: State column for each local basis vector at each node.
+        ranges: First node, node count and local column per internal coordinate.
+        lengths: Physical cell lengths or unit scale for integrated joint twists.
+        reference: Reference strains at the two Gauss samples of each node.
+        basis: Planar basis vectors by node, sample and local column.
+        weighted_inertias: Diagonal or flattened full inertia at each exit.
+        gravity: Gravity in world axes for a floating base or mount axes otherwise.
+    """
 
     floating: bool
     columns: wp.array2d[wp.int32]
@@ -50,7 +61,16 @@ def planar_cell_data(op, device):
     joints, links = coordinate_maps(op, planar=True)
 
     def field(name, shape, *, index=False):
-        """Check the shape before broadcasting into a padded node array."""
+        """Validate a field before packing the node arrays.
+
+        Args:
+            name: Attribute to read from the cell operands.
+            shape: Required dimensions before padding.
+            index: Require integer values for a column or component map.
+
+        Returns:
+            The validated field as a NumPy array.
+        """
         values = np.asarray(getattr(op, name))
         if values.shape != shape or (index and values.dtype.kind not in "iu"):
             raise ValueError(f"Expected {name} with shape {shape}")
@@ -146,7 +166,16 @@ def planar_cell_data(op, device):
 
 
 def make_planar_samples(data_type, *, with_acceleration):
-    """Specialize the same two-node sampling loop for assembly and residuals."""
+    """Build the strain sampler for forward assembly or inertial force JVPs.
+
+    Args:
+        data_type: Warp struct type providing basis vectors and state columns.
+        with_acceleration: Include acceleration samples in the generated function.
+
+    Returns:
+        A Warp function that evaluates strain, strain rate and strain acceleration
+        at both Gauss nodes. Forward assembly receives zero acceleration samples.
+    """
 
     @wp.func
     def planar_samples(
@@ -194,8 +223,8 @@ def local_motion(omega: wp.vec3d, omega_dot: wp.vec3d, omega_ddot: wp.vec3d):
     """Evaluate the exponential and local motion for an integrated planar twist.
 
     Args:
-        omega: Cell twist in angular, x and y order.
-        omega_dot: First time derivative of the twist.
+        omega: Integrated twist in angular, x and y order.
+        omega_dot: First time derivative of the integrated twist.
         omega_ddot: Second time derivative including Magnus curvature.
 
     Returns:
@@ -232,8 +261,23 @@ def cell_kinematics_from_samples(
 ):
     """Integrate a joint or link cell and evaluate motion in its entrance frame.
 
-    Constant cells have coincident samples. The acceleration includes the
-    quadratic strain rate term even when the supplied accelerations are zero.
+    For a joint or a constant strain cell, the two samples coincide.
+    The quadratic strain rate term contributes even at zero generalized
+    acceleration when the two rate samples differ.
+
+    Args:
+        xi1: Planar strain at the first Gauss node, including reference strain.
+        xi2: Planar strain at the second Gauss node, including reference strain.
+        v1: Strain rate at the first node.
+        v2: Strain rate at the second node.
+        a1: Strain acceleration at the first node.
+        a2: Strain acceleration at the second node.
+        distance: Cell length, or one for an integrated joint twist.
+
+    Returns:
+        Inverse adjoint, left Jacobian, local velocity and local acceleration,
+        then the Magnus twist, its first and second time derivatives, and
+        the two weights for the sample sum and Lie bracket.
     """
     omega, rate, alpha, weight = magnus_kinematics(xi1, xi2, v1, v2, distance, 0)
     acc = magnus_acceleration(xi1, xi2, v1, v2, a1, a2, alpha, weight)

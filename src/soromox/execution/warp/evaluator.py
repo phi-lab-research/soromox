@@ -158,6 +158,10 @@ class WarpEvaluator:
     rod. Configurations have `Nq` entries and velocities have `Nv` entries,
     including the floating base when present.
 
+    Pass ``PlanarGVS(model)`` to evaluate an XY view of a spatial GVS rod.
+    The view validates the plane and defines the coordinate layout before
+    the evaluator prepares device arrays.
+
     Reuse prepared operations across steps. Overlapping launches on different
     streams require separate workspaces. Warm up before CUDA graph capture and
     keep arrays and operations alive through replay.

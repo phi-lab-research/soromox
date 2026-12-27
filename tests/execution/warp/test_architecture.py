@@ -784,13 +784,15 @@ def test_rod_jet_derivative_method() -> None:
 
 
 def test_rod_derivative_docstrings() -> None:
-    """Check the argument and result descriptions on Warp rod derivatives.
+    """Check argument and result descriptions for rod motion and derivatives.
 
     Returns:
         None. Reports the function and any undocumented arguments.
     """
     pytest.importorskip("warp")
+    from soromox.execution.warp.gvs import planar_dynamics
     from soromox.execution.warp.recording import vjp
+    from soromox.execution.warp.rod.cells import planar as planar_cells
     from soromox.execution.warp.rod.forward_dynamics import jvp as forward_jvp
     from soromox.execution.warp.rod.forward_dynamics import solve
     from soromox.execution.warp.rod.inverse_dynamics import jvp
@@ -814,6 +816,8 @@ def test_rod_derivative_docstrings() -> None:
         vjp.DynamicsVJP.__call__,
     ]
     for module in (
+        planar_cells,
+        planar_dynamics,
         forward_jvp,
         solve,
         common,
