@@ -21,6 +21,7 @@ from soromox.execution.warp.common.recorded import (
     recorded_placeholder,
     recorded_view,
 )
+from soromox.execution.warp.gvs.planar import PlanarGVS
 from soromox.execution.warp.pcs.operands import recorded_dynamics_operands
 
 from ._parameter_kernels import (
@@ -198,7 +199,8 @@ class RodDesignParameters:
     Supply material constants explicitly because the projected matrices do not
     determine the original moduli. The joint matrices stay fixed. S is the
     segment count, Q the padded interior quadrature count and D the twist
-    dimension (3 for planar and 6 for spatial rods).
+    dimension of the physical data (3 for PlanarPCS, 6 for spatial rods
+    and for the source rod of a PlanarGVS view).
 
     Attributes:
         model: Canonical rod model supplying fixed topology, basis, quadrature and
@@ -229,7 +231,7 @@ class RodDesignParameters:
         and validation use host values.
 
         Args:
-            model (PlanarPCS | PCS | GVS): Canonical rod model defining topology, profile layout, basis
+            model (PlanarPCS | PCS | PlanarGVS | GVS): Canonical rod model defining topology, profile layout, basis
                 and quadrature.
             young_modulus (float | array_like): Young's modulus [Pa], positive scalar or one value per
                 segment.
@@ -248,9 +250,13 @@ class RodDesignParameters:
             NotImplementedError: If a section profile is neither constant nor linear.
         """
         self.model = model
+        # Keep the public model identity for binding. Physical sections and
+        # basis samples belong to the source rod, even for a planar view.
+        if isinstance(model, PlanarGVS):
+            model = model.spatial
         gvs = hasattr(model, "_supports_warp_strain")
         if not gvs and not hasattr(model, "active_strain_indices"):
-            raise TypeError("Expected PlanarPCS, PCS or GVS")
+            raise TypeError("Expected a planar or spatial PCS or GVS model")
         packed = model.params._pack(model.structure) if gvs else model.params
         self.device = wp.get_device(device)
         self.segments = int(model.num_segments)
@@ -609,10 +615,10 @@ class RodDesignParameters:
         """Allocate independent storage for repeated physical directions.
 
         Args:
-            directions: Number of simultaneous directions.
+            directions (int): Number of simultaneous directions.
 
         Returns:
-            A callable accepting named seeds or a sequence of seed mappings.
+            result (DesignJVP): A callable accepting named seeds or a sequence of mappings.
         """
         return DesignJVP(RodDesignParametersBatch([self]), directions, single=True)
 
@@ -620,7 +626,7 @@ class RodDesignParameters:
         """Allocate a reusable physical evaluation.
 
         Returns:
-            A callable whose next call overwrites the derived values.
+            result (DesignEvaluation): Each call overwrites the derived values.
         """
         return DesignEvaluation([self], single=True)
 
@@ -628,7 +634,7 @@ class RodDesignParameters:
         """Validate and compute fresh physical operands, including on a tape.
 
         Returns:
-            One bundle with independent derived storage.
+            result (PreparedRodParameters): A bundle with its own derived arrays.
         """
         if self._batch is None:
             self._batch = RodDesignParametersBatch([self])
@@ -1031,10 +1037,11 @@ class RodDesignParametersBatch:
         """Allocate a workspace shared by repeated instances of each design.
 
         Args:
-            directions: Number of independent directions per design.
+            directions (int): Number of independent directions per design.
 
         Returns:
-            Callable accepting a mapping keyed by design, or one per direction.
+            result (DesignJVP): A callable accepting a mapping keyed by design or one
+                mapping per direction.
         """
         return DesignJVP(self, directions)
 
@@ -1042,7 +1049,7 @@ class RodDesignParametersBatch:
         """Prepare persistent forward buffers for repeated evaluation.
 
         Returns:
-            A callable owning independent physical output arrays.
+            result (DesignEvaluation): A callable with its own physical output arrays.
         """
         return DesignEvaluation(self.parameters)
 
@@ -1050,7 +1057,8 @@ class RodDesignParametersBatch:
         """Validate inputs outside the tape and return fresh physical operands.
 
         Returns:
-            One result per world, preserving authored and shared rows.
+            result (list[PreparedRodParameters | None]): One entry per world.
+                Shared designs reuse a bundle, and unmodified rows contain None.
         """
         runtime = wp._src.context.runtime
         tape = runtime.tape
@@ -1320,6 +1328,12 @@ class DesignEvaluation:
     """Persistent physical values for one consumer of a design or batch."""
 
     def __init__(self, parameters, *, single=False):
+        """Prepare one physical evaluation per distinct design.
+
+        Args:
+            parameters: Designs in world order, with None for authored values.
+            single: Return one bundle instead of a list for a single rod.
+        """
         self.batch = RodDesignParametersBatch(parameters)
         self.single = single
 
@@ -1348,6 +1362,13 @@ class DesignJVP:
     """One reusable Jet workspace per independent consumer of physical inputs."""
 
     def __init__(self, batch, directions, *, single=False):
+        """Allocate reusable physical directions for a batch of designs.
+
+        Args:
+            batch: Prepared design batch with duplicate designs grouped together.
+            directions: Positive number of directions for each distinct design.
+            single: Return the first design's directions directly for a single rod.
+        """
         if type(directions) is not int or directions < 1:
             raise ValueError("Expected a positive direction count")
         self.batch, self.directions, self.single = batch, directions, single

@@ -4,7 +4,9 @@ import warp as wp
 
 from ..common.buffers import _require_forward_mode
 from ..outputs import MaterialOperators
+from ..rod.cells.grid import PlanarCellData
 from ..rod.jets import J
+from ..rod.jets.cells import planar as planar_cells
 from ..rod.jets.common import model_at
 from ..rod.jets.motion import planar, spatial
 from ..rod.jets.points import planar as planar_points
@@ -89,7 +91,44 @@ def _spatial_density(
 
 
 @wp.kernel
-def _planar_density(
+def _planar_cell_density(
+    models: wp.array[planar_cells.PlanarCellJetData],
+    grid: PlanarCellData,
+    history: wp.array3d[J.vec3],
+    forces: wp.array3d[J.vec3],
+    inertia: wp.array4d[wp.float64],
+    bias: wp.array3d[wp.float64],
+    gravity: wp.array3d[wp.float64],
+):
+    """Reduce planar cell wrenches in segment order, skipping omitted joints.
+
+    Args:
+        models: Planar cell descriptors in batch order.
+        grid: Active node indices in joint and cell order.
+        history: Body Jacobian columns.
+        forces: Inertia, bias and gravity wrenches from the Jet sweep.
+        inertia: Generalized inertia derivatives.
+        bias: Velocity bias derivatives.
+        gravity: Signed gravity derivatives.
+
+    Returns:
+        None. Writes each segment contribution before summation.
+    """
+    world, i, j = wp.tid()
+    model = model_at(models, world)
+    node = wp.int32(0)
+    for segment in range(model.segment_lengths.shape[0]):
+        total = wp.float64(0.0)
+        while node < grid.sources.shape[0]:
+            if grid.sources[node][0] // (model.cells + 1) != segment:
+                break
+            total += wp.dot(history[world, i, node], forces[world, j, node]).grad[0]
+            node += 1
+        _store_density(world, segment, i, j, total, inertia, bias, gravity)
+
+
+@wp.kernel
+def _planar_point_density(
     models: wp.array[planar_points.PlanarPointJetData],
     q: wp.array2d[J.scalar],
     operators: wp.array3d[planar.PlanarMotionJet],
@@ -229,6 +268,7 @@ class _MaterialJacobian:
         model, device = owner.model, owner.device
         self.device = device
         self.planar = model.is_planar
+        self.cells = owner._cell_grid.data if owner._planar_gvs else None
         worlds = owner.batch_size
         if (
             not isinstance(batch, RodDesignParametersBatch)
@@ -302,9 +342,16 @@ class _MaterialJacobian:
         worlds, n = self.dv.shape
         model = self.push.bound
         buffers = self.push.projection_inputs
-        if self.planar:
+        if self.cells is not None:
             wp.launch(
-                _planar_density,
+                _planar_cell_density,
+                (worlds, n, n + 2),
+                [model, self.cells, *buffers, *self.columns[:3]],
+                device=self.device,
+            )
+        elif self.planar:
+            wp.launch(
+                _planar_point_density,
                 (worlds, self.segments, n + 2),
                 [model, self.push.inputs[0][1], *buffers, *self.columns[:3]],
                 device=self.device,
