@@ -288,14 +288,27 @@ def inverse_action(
         velocity[i] = velocity[parent]
         acceleration[i] = acceleration[parent]
         first, stop = int(row[s.START]), int(row[s.STOP])
-        if row[s.KIND] == s.FREE:
-            stop = 6
-        elif row[s.KIND] == s.PLANAR:
-            stop = 3
+        if row[s.KIND] in (s.FREE, s.PLANAR):
+            # Uniform gravity and internal loads are invariant to translation
+            # and constant linear velocity. Choose an inertial frame coincident
+            # with the root and matching its instantaneous translation rate.
+            # Keep all acceleration columns, including linear acceleration.
+            free = row[s.KIND] == s.FREE
+            stop = 6 if free else 3
+            poses[i][:3, 3] = base[:3, 3]
+            local = np.eye(6, dtype=object) if free else np.eye(6, dtype=object)[:, 2:5]
+            basis = np.column_stack([_lift(base, col) for col in local.T])
+            columns[i] = basis
+            ranges[i] = slice(0, stop)
+            acceleration[i] += basis @ a[:stop]
+            if not inertia_only:
+                angular = 3 if free else 1
+                velocity[i] += basis[:, :angular] @ v[:angular]
+            continue
         if first == stop:
             continue
         sl = slice(first, stop)
-        x = q[:7] if row[s.KIND] == s.FREE else reduced[sl]
+        x = reduced[sl]
         local = _jacobian(graph, motion, x, stop - first)
         for col in local.T:
             col[3:] += cross(motion[:3, 3], col[:3])

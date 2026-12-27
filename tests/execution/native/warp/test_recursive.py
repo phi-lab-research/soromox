@@ -141,3 +141,31 @@ def test_effort_actions(name: str, device: str) -> None:
         np.testing.assert_allclose(
             record.vjp(seed).acceleration.numpy(), expected, atol=1e-10
         )
+
+
+@pytest.mark.parametrize("mode", ["mixed", "autodiff"])
+def test_root_translation(mode: str) -> None:
+    """Keep the free root translation out of the mechanical residual.
+
+    Args:
+        mode: Implicit or explicit differentiation of the block solve.
+    """
+    model = moving_rod()
+    run = model.prepare(
+        backend="warp",
+        device="cpu",
+        num_worlds=1,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    p = run.parameters()
+    rng = np.random.default_rng(7)
+    delta = run.import_arrays(
+        rng.normal(0, 0.02, (1, model.num_generalized_velocities))
+    )
+    x = run.state(p, q=run.retract_configuration(run.state(p).q, delta), v=delta)
+    op = run.query("forward_dynamics", wrt=("state",), derivative_mode=mode)
+    with op.linearize(p, x, external_force=delta)[1] as record:
+        gradient = record.vjp(delta).state
+        np.testing.assert_array_equal(gradient.q.numpy()[:, 4:7], 0.0)
+        np.testing.assert_array_equal(gradient.v.numpy()[:, 3:6], 0.0)
