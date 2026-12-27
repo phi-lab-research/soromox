@@ -10,12 +10,14 @@ from ..queries import Query
 from . import integration
 from .actuation import queries as projection
 from .derivatives import products
-from .math import rotations
+from .math.rotations import rotate_jacobian_to_local
+from .mechanics.configuration import apply_configuration_operation, configuration_rates
 from .mechanics.cross_sections import resolve as resolve_contours
 from .mechanics.queries import resolve as resolve_mechanics
 from .operands import (
     array,
     broadcast,
+    can_read_on_host,
     combine,
     extract,
     gather,
@@ -33,10 +35,13 @@ if TYPE_CHECKING:
 
 __all__ = [
     "products",
-    "rotations",
+    "apply_configuration_operation",
+    "configuration_rates",
+    "rotate_jacobian_to_local",
     "integration",
     "array",
     "broadcast",
+    "can_read_on_host",
     "combine",
     "extract",
     "gather",

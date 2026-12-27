@@ -6,7 +6,7 @@ import numpy as np
 from jax import Array
 
 from ...mechanics import DynamicsTerms, layout
-from ..math.rotations import velocity_map
+from .configuration import configuration_rate_matrix
 from .kinematics import eval_frame_motion, point_jacobians
 from .strain import basis
 
@@ -161,7 +161,9 @@ def assemble(
         """
         derivative, (frames, ok) = jax.jacfwd(poses, has_aux=True)(configuration)
         columns = point_jacobians(frames, derivative)
-        return (columns @ velocity_map(configuration) if free else columns), (
+        return (
+            columns @ configuration_rate_matrix(configuration) if free else columns
+        ), (
             frames,
             ok,
         )
@@ -175,7 +177,10 @@ def assemble(
         "coriolis_force",
     ):
         J, rate, (frames, ok) = jax.jvp(
-            jacobians, (q,), (velocity_map(q) @ v if free else v,), has_aux=True
+            jacobians,
+            (q,),
+            (configuration_rate_matrix(q) @ v if free else v,),
+            has_aux=True,
         )
     else:
         J, (frames, ok) = jacobians(q)

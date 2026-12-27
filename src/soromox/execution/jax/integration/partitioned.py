@@ -45,5 +45,5 @@ def drift(state: State, updated: tuple[Array, Array], dt: float) -> State:
         New trial state with the retracted configuration and advanced clock.
     """
     velocity, memory = updated
-    q = state.runtime.retract(state.q, dt * velocity)
+    q = state.runtime.retract_configuration(state.q, dt * velocity)
     return candidate(state, q, velocity, memory, dt)

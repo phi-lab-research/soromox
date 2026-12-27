@@ -23,7 +23,7 @@ class _Stage:
         acceleration: Native acceleration rows, grouped by model when needed.
         workspace: Private mechanical scratch for the stage.
         projection: Reusable actuation buffers by model.
-        config_rates: Storage for configuration rates including quaternion rates.
+        configuration_rates: Storage for configuration rates including quaternion rates.
     """
 
     status: WarpStatus
@@ -31,7 +31,7 @@ class _Stage:
     acceleration: wp.array | dict
     workspace: Workspace
     projection: dict = field(default_factory=dict)
-    config_rates: dict = field(default_factory=dict)
+    configuration_rates: dict = field(default_factory=dict)
 
 
 @dataclass

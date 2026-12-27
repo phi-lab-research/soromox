@@ -262,15 +262,15 @@ class DifferentiableQuery:
         if self.coordinates == "storage" or model.spec.root_joint.kind != "free":
             return value, record
 
-        def change(
-            base: storage.State, direction: storage.State, mode: str
+        def transform_state_direction(
+            base: storage.State, direction: storage.State, operation: str
         ) -> storage.State:
             """Transform a free root direction at the specified configuration.
 
             Args:
                 base: Primal state at the input or output of the operation.
                 direction: State tangent or cotangent in the source coordinates.
-                mode: Lift, projection or the transpose of either map.
+                operation: Lift, projection or the transpose of either map.
 
             Returns:
                 State with transformed configuration and shared remaining fields.
@@ -283,11 +283,13 @@ class DifferentiableQuery:
                 or direction.runtime is not self.runtime
             ):
                 raise ValueError("Expected a state direction for this runtime")
-            target = base.v if mode in ("lift", "project_transpose") else base.q
+            target = base.v if operation in ("lift", "project_transpose") else base.q
             self.runtime._ops.validate(self.runtime, direction.q, "direction")
             if direction.q.shape != target.shape:
                 raise ValueError("Direction has incorrect configuration width")
-            q = self.runtime._ops.rotations.transform(base.q, direction.q, mode, True)
+            q = self.runtime._ops.apply_configuration_operation(
+                base.q, direction.q, operation, has_free_root=True
+            )
             return storage.State(
                 self.runtime, direction._leaves | {(model, None, "q"): q}
             )
@@ -302,12 +304,12 @@ class DifferentiableQuery:
                 Output direction with state configurations in tangent coordinates.
             """
             if "state" in directions:
-                directions["state"] = change(
+                directions["state"] = transform_state_direction(
                     values["state"], directions["state"], "lift"
                 )
             result = record.jvp(**directions)
             return (
-                change(value, result, "project")
+                transform_state_direction(value, result, "project")
                 if isinstance(value, storage.State)
                 else result
             )
@@ -322,10 +324,12 @@ class DifferentiableQuery:
                 Input gradients with state cotangents in tangent coordinates.
             """
             if isinstance(value, storage.State):
-                seed = change(value, seed, "project_transpose")
+                seed = transform_state_direction(value, seed, "project_transpose")
             result = record.vjp(seed)
             if result.state is not None:
-                result.state = change(values["state"], result.state, "lift_transpose")
+                result.state = transform_state_direction(
+                    values["state"], result.state, "lift_transpose"
+                )
             return result
 
         return value, Linearization(self.modes, push, pull)

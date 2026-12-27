@@ -9,7 +9,7 @@ import pytest
 
 from soromox import model as sm
 from soromox.execution import Control, Parameters, State, Status
-from soromox.execution.jax.operands import map_worlds
+from soromox.execution.jax.operands import can_read_on_host, map_worlds
 from tests.cases.mechanisms import filtered_flexor, hinged_rod
 
 
@@ -117,3 +117,10 @@ def test_import_and_lifetime() -> None:
     assert alias[0] == copied[0] == 1.0
     with pytest.raises(ValueError, match="bad"):
         r.import_arrays({"bad": jnp.array([1], dtype="int32")})
+
+
+def test_host_access_during_tracing() -> None:
+    """Detect traced array operands independently of the calling operation."""
+    values = jnp.arange(3)
+    assert can_read_on_host(values)
+    assert not jax.jit(can_read_on_host)(values)

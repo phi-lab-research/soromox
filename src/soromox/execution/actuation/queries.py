@@ -248,14 +248,15 @@ def evaluate(
         )
         if solve_status is not status:
             status = run._ops.merge_status(status, solve_status)
-        velocity = state.v if len(groups) == 1 else {m: state[m].v for m in groups}
-        if any(m.spec.root_joint.kind == "free" for m in groups):
-            velocity = (
-                run._ops.rotations.rates(state)
-                if stage is None
-                else run._ops.rotations.rates(state, out=stage.config_rates)
+        if stage is None:
+            configuration_rates = run._ops.configuration_rates(state)
+        else:
+            configuration_rates = run._ops.configuration_rates(
+                state, out=stage.configuration_rates
             )
-        value = StateDerivative(velocity, acceleration, select("actuator_state_dot"))
+        value = StateDerivative(
+            configuration_rates, acceleration, select("actuator_state_dot")
+        )
     else:
         value = select("generalized_force" if name == "actuation_force" else name)
     if errors == "return":

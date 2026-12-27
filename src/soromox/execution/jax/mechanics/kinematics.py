@@ -6,7 +6,8 @@ from jax import Array
 
 from ...mechanics import serial
 from ..math.lie_algebra import se2, se3
-from ..math.rotations import quaternion_matrix, velocity_map
+from ..math.rotations import quaternion_to_rotation_matrix
+from .configuration import configuration_rate_matrix
 from .joints import eval_joint_motion
 from .links import eval_link_motion
 
@@ -38,7 +39,7 @@ def eval_frame_motion(
             valid &= jnp.linalg.norm(q[:4]) > 0
             increments = (
                 increments.at[i, :3, :3]
-                .set(quaternion_matrix(q[:4]))
+                .set(quaternion_to_rotation_matrix(q[:4]))
                 .at[i, :3, 3]
                 .set(q[4:7])
             )
@@ -109,7 +110,7 @@ def sample_frames(
         derivatives, (values, valid) = jax.jacfwd(poses, has_aux=True)(q)
         values = point_jacobians(values, derivatives)
         if q.shape[0] != len(plan.components):
-            values = values @ velocity_map(q)
+            values = values @ configuration_rate_matrix(q)
     else:
         values, valid = eval_frame_motion(plan, params, q, coordinates)
     return values.reshape((*plan.sample_shape, *values.shape[1:])), valid

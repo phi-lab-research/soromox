@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from math import isfinite
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 import numpy as np
 
@@ -721,95 +721,112 @@ class ModelRuntime:
         """
         return defaults.state(self)
 
-    def _configuration(self, q: _Array, operand: _Array, mode: str) -> _Array:
-        """Validate and broadcast inputs to a homogeneous configuration map.
+    def _apply_configuration_operation(
+        self,
+        q: _Array,
+        operand: _Array,
+        operation: Literal["rate", "retract", "difference"],
+    ) -> _Array:
+        """Validate and broadcast generalized coordinates for worlds sharing one model.
 
         Args:
-            q: One shared configuration or one per world.
-            operand: Velocity, tangent increment or target configuration.
-            mode: Select rate, retraction or difference.
+            q: Initial stored coordinates with nq columns.
+            operand: Generalized velocity or tangent displacement with nv columns,
+                or a target configuration with nq columns for a difference.
+            operation: Compute a coordinate rate, apply a displacement or recover it.
 
         Returns:
-            Native array with one row per world in runtime precision.
+            One row per world. A rate contains nq coordinate derivatives,
+            a retraction contains nq updated coordinates and a difference
+            contains nv displacements in generalized velocity order.
 
         Raises:
-            UnsupportedQueryError: If the runtime contains multiple models.
+            UnsupportedQueryError: If the worlds use different models.
             TypeError: If the backend or precision differs.
-            ValueError: If placement or dimensions differ, or an eager quaternion
-                difference is undefined.
+            ValueError: If placement, row count or coordinate width differs.
         """
         if len(self.groups) != 1:
             raise UnsupportedQueryError(
-                "Supply a homogeneous runtime for configuration operations"
+                "Configuration operations require all worlds to share one model"
             )
         model = self.models[0]
-        for x, width in (
-            (q, model.num_generalized_coordinates),
-            (
-                operand,
-                model.num_generalized_coordinates
-                if mode == "difference"
-                else model.num_generalized_velocities,
-            ),
+        nq = model.num_generalized_coordinates
+        nv = model.num_generalized_velocities
+        operand_name = {"rate": "v", "retract": "displacement", "difference": "q_to"}[
+            operation
+        ]
+        for name, values, width in (
+            ("q_from" if operation == "difference" else "q", q, nq),
+            (operand_name, operand, nq if operation == "difference" else nv),
         ):
-            self._ops.validate(self, x, mode)
-            if x.shape not in ((1, width), (self.num_worlds, width)):
-                raise ValueError(f"Expected {width} columns for {mode}")
-        result = self._ops.rotations.transform(
+            self._ops.validate(self, values, name)
+            if values.shape not in ((1, width), (self.num_worlds, width)):
+                raise ValueError(
+                    f"Expected {name} with one or {self.num_worlds} rows and {width} columns"
+                )
+        return self._ops.apply_configuration_operation(
             self._ops.broadcast(q, self.num_worlds),
             self._ops.broadcast(operand, self.num_worlds),
-            mode,
-            model.spec.root_joint.kind == "free",
+            operation,
+            has_free_root=model.spec.root_joint.kind == "free",
         )
-        if (
-            model.spec.root_joint.kind == "free"
-            and mode == "difference"
-            and not self._ops.rotations.tracing(result)
-        ):
-            host = result.numpy() if hasattr(result, "numpy") else np.asarray(result)
-            if not np.isfinite(host).all():
-                raise ValueError(
-                    "Undefined difference at a zero quaternion or the pi cut"
-                )
-        return result
 
     def configuration_derivative(self, q: _Array, v: _Array) -> _Array:
-        """Compute the stored coordinate derivative.
+        """Convert generalized velocities to rates of stored coordinates.
 
         Args:
-            q: Stored coordinates with nq columns and one or W rows.
-            v: Generalized velocities with nv columns and one or W rows.
+            q: Stored generalized coordinates with shape (1, nq) or (W, nq).
+            v: Generalized velocities with shape (1, nv) or (W, nv).
 
         Returns:
-            Stored coordinate rates N(q) v of shape (W, nq).
+            Coordinate derivatives N(q) v with shape (W, nq). For a free root,
+            the first four entries are quaternion derivatives in xyzw order.
         """
-        return self._configuration(q, v, "rate")
+        return self._apply_configuration_operation(q, v, "rate")
 
-    def retract(self, q: _Array, delta: _Array) -> _Array:
-        """Apply a tangent increment.
+    def retract_configuration(self, q: _Array, displacement: _Array) -> _Array:
+        """Apply a tangent displacement to the generalized coordinates.
 
         Args:
-            q: Initial configurations with nq columns and one or W rows.
-            delta: Increments in velocity order with nv columns and one or W rows.
+            q: Initial stored coordinates with shape (1, nq) or (W, nq).
+            displacement: Increments in generalized velocity order with shape
+                (1, nv) or (W, nv). For a free root, supply a world rotation
+                vector in radians followed by a translation in meters.
 
         Returns:
-            Configurations of shape (W, nq) with normalized free root rotations.
+            Updated coordinates with shape (W, nq). A free root rotation
+            increment left multiplies the orientation and preserves unit norm.
         """
-        return self._configuration(q, delta, "retract")
+        return self._apply_configuration_operation(q, displacement, "retract")
 
-    def difference(self, q0: _Array, q1: _Array) -> _Array:
-        """Compute the shortest rotational displacement.
+    def configuration_difference(self, q_from: _Array, q_to: _Array) -> _Array:
+        """Recover the tangent displacement from one configuration to another.
 
         Args:
-            q0: Reference configurations with nq columns and one or W rows.
-            q1: Target configurations with nq columns and one or W rows.
+            q_from: Reference coordinates with shape (1, nq) or (W, nq).
+            q_to: Target coordinates with shape (1, nq) or (W, nq).
 
         Returns:
-            Displacements of shape (W, nv) in velocity order. A traced JAX
-            evaluation signals undefined rotations with NaNs.
+            Displacements in generalized velocity order with shape (W, nv).
+            A free root uses the shortest rotation in radians followed by
+            the translation in meters. During JAX tracing or Warp graph capture,
+            undefined rotations produce NaNs.
 
         Raises:
             ValueError: If an eager free root difference encounters a zero
-                quaternion or a rotation of exactly pi radians.
+                quaternion or an ambiguous rotation at the pi cut.
         """
-        return self._configuration(q0, q1, "difference")
+        displacement = self._apply_configuration_operation(q_from, q_to, "difference")
+        if self.models[0].spec.root_joint.kind == "free" and self._ops.can_read_on_host(
+            displacement
+        ):
+            host = (
+                displacement.numpy()
+                if hasattr(displacement, "numpy")
+                else np.asarray(displacement)
+            )
+            if not np.isfinite(host).all():
+                raise ValueError(
+                    "Undefined configuration difference at a zero quaternion or the pi cut"
+                )
+        return displacement

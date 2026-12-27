@@ -172,8 +172,8 @@ class _MechanicalQuery(Query):
         return value
 
 
-class _KinematicsQuery(_MechanicalQuery):
-    """Evaluate a pose or Jacobian at the requested frame."""
+class _ForwardKinematicsQuery(_MechanicalQuery):
+    """Evaluate the world pose of the requested frame."""
 
     def __call__(
         self,
@@ -186,7 +186,7 @@ class _KinematicsQuery(_MechanicalQuery):
         out: Any = None,
         status: Status | None = None,
     ) -> Any:
-        """Evaluate a pose or Jacobian at the requested frame.
+        """Evaluate the world pose of the requested frame.
 
         Args:
             params: Physical parameters of the bound runtime.
@@ -264,12 +264,12 @@ class _JacobianQuery(_MechanicalQuery):
         pose, _ = self.runtime.forward_kinematics(
             params, state, target, errors="return"
         )
-        jac, diagnostics = result if errors == "return" else (result, None)
-        rotate = self.runtime._ops.rotations.local
+        jacobian, diagnostics = result if errors == "return" else (result, None)
+        to_local = self.runtime._ops.rotate_jacobian_to_local
         value = (
-            {m: rotate(pose[m], v) for m, v in jac.items()}
-            if isinstance(jac, dict)
-            else rotate(pose, jac)
+            {model: to_local(pose[model], group) for model, group in jacobian.items()}
+            if isinstance(jacobian, dict)
+            else to_local(pose, jacobian)
         )
         return (value, diagnostics) if errors == "return" else value
 
@@ -422,8 +422,8 @@ def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
     """
     if name == "jacobian":
         return _JacobianQuery(runtime, name, evaluate)
-    if name in KINEMATICS:
-        return _KinematicsQuery(runtime, name, evaluate)
+    if name == "forward_kinematics":
+        return _ForwardKinematicsQuery(runtime, name, evaluate)
     if name == "forward_dynamics":
         return _ForwardDynamicsQuery(runtime, name, evaluate)
     if name == "inverse_dynamics":

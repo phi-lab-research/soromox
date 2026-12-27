@@ -58,5 +58,7 @@ def combine(
 
     q = add(state.q, 0)
     if state.runtime.models[0].spec.root_joint.kind == "free":
-        q = state.runtime._ops.rotations.transform(q, q, "normalize", True)
+        q = state.runtime._ops.apply_configuration_operation(
+            q, q, "normalize", has_free_root=True
+        )
     return candidate(state, q, add(state.v, 1), add(state.actuator_state, 2), elapsed)

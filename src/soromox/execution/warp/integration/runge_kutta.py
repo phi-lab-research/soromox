@@ -105,7 +105,7 @@ def combine(
                 submit.copy(y, x)
         if model.spec.root_joint.kind == "free":
             q = fields[model, None, "q"]
-            fields[model, None, "q"] = state.runtime._ops.rotations.transform(
-                q, q, "normalize", True, out=q
+            fields[model, None, "q"] = state.runtime._ops.apply_configuration_operation(
+                q, q, "normalize", has_free_root=True, out=q
             )
     return result

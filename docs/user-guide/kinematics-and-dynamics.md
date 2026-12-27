@@ -56,6 +56,33 @@ both in world axes. Its nine columns correspond to two upper rod strain
 coefficients, the joint angle and six lower rod strain coefficients.
 Increase the integration intervals to check convergence for varying strain.
 
+## Generalized coordinates and velocities
+
+For worlds sharing one model, `state.q` stores `nq` coordinates per world
+and `state.v` stores `nv` generalized velocities. A free root contributes
+seven coordinates (an xyzw quaternion and a translation) and six velocities
+(angular then linear). A planar root contributes heading, x and y.
+In the example above, apply a 0.1 radian increment to the hinge in
+both worlds. The third velocity column belongs to the hinge.
+
+```python
+import numpy as np
+
+increment = np.zeros((1, 9), dtype=np.float32)
+increment[0, 2] = 0.1
+delta = run.import_arrays(increment)
+q_dot = run.configuration_derivative(state.q, state.v)
+next_q = run.retract_configuration(state.q, displacement=delta)
+displacement = run.configuration_difference(q_from=state.q, q_to=next_q)
+```
+
+The derivative and updated configuration have shape `(W, nq)`. The
+displacement has shape `(W, nv)` and follows velocity order. Each input
+can have one shared row or one row per world. For a free root, the
+difference uses the shortest rotation. A zero quaternion or an ambiguous
+rotation at π raises `ValueError` in eager execution. Under JAX tracing
+or CUDA graph capture the affected rotation contains NaNs.
+
 ## Dynamics
 
 Dynamics use the same serial traversal as poses and Jacobians. Joint armature,

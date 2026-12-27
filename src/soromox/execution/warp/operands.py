@@ -53,6 +53,18 @@ def array(runtime: ModelRuntime, value: Any) -> wp.array:
     )
 
 
+def can_read_on_host(value: wp.array) -> bool:
+    """Check whether a numerical result can be inspected by Python.
+
+    Args:
+        value: Warp result of a backend operation.
+
+    Returns:
+        False during graph capture, when the recorded work has yet to run.
+    """
+    return not value.device.is_capturing
+
+
 def validate(runtime: ModelRuntime, value: Any, name: str) -> None:
     """Validate the complete native storage contract.
 

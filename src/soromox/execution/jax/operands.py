@@ -61,6 +61,30 @@ def array(runtime: ModelRuntime, value: Any) -> jax.Array:
     return jnp.asarray(value, dtype=runtime.dtype, device=runtime.device)
 
 
+def is_tracer(value: object) -> bool:
+    """Identify an abstract JAX operand during a transformation.
+
+    Args:
+        value: Operand supplied to a backend operation.
+
+    Returns:
+        True for JAX tracers, including values traced by jit, vmap and grad.
+    """
+    return isinstance(value, jax.core.Tracer)
+
+
+def can_read_on_host(value: jax.Array) -> bool:
+    """Check whether a numerical result can be inspected by Python.
+
+    Args:
+        value: JAX result of a backend operation.
+
+    Returns:
+        True when the result is a concrete array.
+    """
+    return not is_tracer(value)
+
+
 def validate(runtime: ModelRuntime, value: Any, name: str) -> None:
     """Check type, precision and placement without reading device values.
 
@@ -69,11 +93,11 @@ def validate(runtime: ModelRuntime, value: Any, name: str) -> None:
         value: Native leaf or tracer.
         name: Field for diagnostics.
     """
-    if not isinstance(value, (jax.Array, jax.core.Tracer)) or value.dtype != np.dtype(
-        runtime.dtype
-    ):
+    if not (
+        isinstance(value, jax.Array) or is_tracer(value)
+    ) or value.dtype != np.dtype(runtime.dtype):
         raise TypeError(f"{name}: expected JAX {runtime.dtype}")
-    if not isinstance(value, jax.core.Tracer) and value.devices() != {runtime.device}:
+    if can_read_on_host(value) and value.devices() != {runtime.device}:
         raise ValueError(f"{name}: expected {runtime.device}")
 
 
@@ -88,7 +112,7 @@ def import_array(runtime: ModelRuntime, value: Any, copy: bool) -> jax.Array:
     Returns:
         The validated JAX array.
     """
-    if isinstance(value, jax.core.Tracer):
+    if is_tracer(value):
         raise ValueError("Import arrays outside tracing")
     if not isinstance(value, jax.Array):
         if not hasattr(value, "__dlpack__"):
