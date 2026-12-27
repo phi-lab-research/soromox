@@ -9,8 +9,15 @@ arrays. For simulations with the usual SoRoMoX interface, see
 Create each operation once. Pass configuration `q` and velocity `v` as
 contiguous FP64 Warp arrays on the same device, with one row per world.
 For a floating base, prepend the base state to the internal coordinates
-and velocities. PlanarPCS adds three entries to both `q` and `v`. Spatial
-PCS and GVS add seven entries to `q` (quaternion and position) and six to `v`.
+and velocities. PCS and GVS use the same layout in each geometry.
+
+| Geometry | Base entries in `q` | Base entries in `v` |
+| --- | --- | --- |
+| Planar (SE(2)) | 3 (angle, x, y) | 3 |
+| Spatial (SE(3)) | 7 (quaternion, position) | 6 |
+
+For planar GVS, this layout applies to the cell kernels for inertial force
+and its JVP. `WarpEvaluator` currently supports GVS only in SE(3).
 
 ```python
 from soromox.execution.warp import WarpEvaluator
