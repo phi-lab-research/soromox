@@ -106,7 +106,7 @@ def test_staged_replay(device: str, joint: sm.JointSpec) -> None:
     params = run.parameters()
     rates = np.random.default_rng(52).normal(size=(3, model.num_generalized_velocities))
     velocity = wp.array(rates, dtype=wp.float64, device=device)
-    q = run.retract(run.state(params).q, velocity)
+    q = run.retract_configuration(run.state(params).q, velocity)
     state = run.state(params, q=q, v=velocity)
     work = api.allocate_workspace(run, _FORWARD)
     assert work.groups[model].stages is not None
