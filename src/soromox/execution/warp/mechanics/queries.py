@@ -87,7 +87,7 @@ def launch_mechanics(
         put(generalized_input[model])
     else:
         put(generalized_input, True)
-    if group.path is not None:
+    if group.dynamics is None:
         wp.launch(
             kernels.evaluate_frames_kernel,
             dim=num_worlds,
@@ -109,10 +109,8 @@ def launch_mechanics(
                 group.packed_params,
                 offset,
                 num_dofs,
-                group.strain_indices,
-                group.second_joint_position,
-                group.sites,
-                group.joint_coupling,
+                group.path,
+                group.dynamics,
                 operation_id,
             ],
             outputs=[group.result, group.status_codes],

@@ -1,214 +1,189 @@
-"""Project distributed and concentrated inertia and assemble generalized loads."""
-
-from functools import partial
+"""Project distributed and attached inertias through a serial motion field."""
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
-from .... import model as sm
-from ... import mechanics as mech
-from ...mechanics import layout
-from ..math.lie_algebra import so3
-from ..math.spatial import angular_part, linear_part
-from .kinematics import PoseFunction, frame_jacobian, frame_pose
+from ...mechanics import DynamicsTerms, layout
+from .kinematics import eval_frame_motion, point_jacobians
+from .strain import basis
 
 
-def _point(
-    name: str,
-    pose: PoseFunction,
-    q: Array,
-    v: Array,
-    mass: Array,
-    inertia_com: Array,
-    gravity: Array,
-) -> tuple[Array, Array, Array]:
-    """Project one central inertia onto the active coordinates.
+def _mass_properties(
+    plan: layout.Dynamics, params: Array, q: Array
+) -> tuple[Array, Array, Array, Array, Array]:
+    """Integrate material properties and project elastic stresses.
 
     Args:
-        name: Query selecting required projections.
-        pose: Map from configuration to the world pose of the center of mass.
-        q: Configuration vector of length ``nq``.
-        v: Generalized velocity of length ``nv = nq``.
-        mass: Mass in kg, or linear density in kg/m for a rod sample.
-        inertia_com: Local central inertia of shape ``(3, 3)`` in kg m², per
-            meter for a rod sample.
-        gravity: World gravity vector in m/s².
+        plan: Mass sites in quadrature order followed by discrete bodies.
+        params: One packed physical row.
+        q: Configuration.
 
     Returns:
-        Generalized inertia of shape ``(nv, nv)``, Coriolis and centrifugal effort and
-        gravity compensation of shape ``(nv,)``. Omitted terms are zero. Distributed terms are per meter.
+        Mass, local center, central inertia, elastic force and domain check.
     """
-    combined = name not in mech.TERM_NAMES
-    matrix = jnp.zeros((v.size, v.size), dtype=v.dtype)
-    zero = jnp.zeros_like(v)
-    if name == "gravity_force":
-        linear = jax.jacfwd(lambda x: pose(x)[1])(q)
-        return matrix, zero, -mass * linear.T @ gravity
-
-    rotation, _ = pose(q)
-    inertia = rotation @ inertia_com @ rotation.T
-    if name == "inertia_matrix":
-        jac = frame_jacobian(pose, q)
-        rate = None
-    else:
-        jac, rate = jax.jvp(lambda x: frame_jacobian(pose, x), (q,), (v,))
-    angular, linear = angular_part(jac), linear_part(jac)
-    if combined or name == "inertia_matrix":
-        matrix = angular.T @ inertia @ angular + mass * (linear.T @ linear)
-    coriolis = zero
-    if rate is not None:
-        omega = angular @ v
-        accel = rate @ v
-        coriolis = angular.T @ (
-            inertia @ angular_part(accel) + jnp.cross(omega, inertia @ omega)
-        ) + mass * linear.T @ linear_part(accel)
-    gravity_force = -mass * linear.T @ gravity if combined else zero
-    return matrix, coriolis, gravity_force
+    rods = plan.sites[plan.sites[:, layout.SHAPE] != layout.BODY]
+    bodies = plan.sites[
+        plan.sites[:, layout.SHAPE] == layout.BODY, layout.FIELD
+    ].astype(int)
+    mass = params[bodies]
+    com = params[bodies[:, None] + layout.COM + np.arange(3)]
+    inertia = params[bodies[:, None] + layout.INERTIA_COM + np.arange(9)].reshape(
+        len(bodies), 3, 3
+    )
+    valid = jnp.all(mass >= 0)
+    if not len(rods):
+        return mass, com, inertia, jnp.zeros_like(q), valid
+    field = rods[:, layout.FIELD].astype(int)
+    ds = params[rods[:, layout.LENGTH].astype(int)] * jnp.asarray(
+        rods[:, layout.WEIGHT], dtype=q.dtype
+    )
+    kind = rods[:, layout.SHAPE]
+    rect = kind == layout.RECTANGLE
+    rho = params[field + layout.DENSITY]
+    young = params[field + layout.YOUNG]
+    nu = params[field + layout.POISSON]
+    h = params[field + layout.HEIGHT]
+    w = params[field + np.where(kind == layout.CIRCLE, layout.HEIGHT, layout.WIDTH)]
+    angle = params[field + layout.ANGLE]
+    valid &= jnp.all(
+        (rho >= 0) & (h > 0) & (w > 0) & (young > 0) & (nu > -1) & (nu < 0.5) & (ds > 0)
+    )
+    area = h * w * jnp.where(rect, 1.0, jnp.pi)
+    moment = area / jnp.where(rect, 12.0, 4.0)
+    iy = moment * w * w
+    iz = moment * h * h
+    t = jnp.minimum(h, w) * 0.5
+    perimeter = 2 * (h + w - 2 * t)
+    torsion = jnp.where(
+        rect,
+        4 * ((h - t) * (w - t)) ** 2 * t / perimeter + perimeter * t**3 / 3,
+        jnp.pi * (h * w) ** 3 / (h * h + w * w),
+    )
+    c, s = jnp.cos(angle), jnp.sin(angle)
+    zero = jnp.zeros_like(c)
+    unit = jnp.ones_like(c)
+    rotation = jnp.stack([unit, zero, zero, zero, c, -s, zero, s, c], axis=1).reshape(
+        -1, 3, 3
+    )
+    principal = jnp.stack([iy + iz, iy, iz], axis=1)
+    tensor = (
+        rotation * (principal * rho[:, None] * ds[:, None])[:, None, :]
+    ) @ rotation.transpose(0, 2, 1)
+    nodes = plan.path.targets[: len(rods)]
+    steps = jnp.asarray(plan.path.steps[nodes], dtype=q.dtype)
+    B = basis(plan.path, steps, jnp.asarray(rods[:, layout.FRACTION], dtype=q.dtype))
+    strain = B @ q
+    shear = young / (2 * (1 + nu))
+    angular = jnp.stack([shear * torsion, young * iy, young * iz], axis=1)
+    linear = area[:, None] * jnp.stack([young, shear * 5 / 6, shear * 5 / 6], axis=1)
+    curvature = jnp.einsum("sji,sj->si", rotation, strain[:, :3])
+    bending = jnp.einsum("sij,sj->si", rotation, angular * curvature)
+    stress = jnp.concatenate([bending, linear * strain[:, 3:]], axis=1)
+    elastic = jnp.einsum("sin,si,s->n", B, stress, ds)
+    return (
+        jnp.concatenate([area * rho * ds, mass]),
+        jnp.concatenate([jnp.zeros((len(rods), 3), q.dtype), com]),
+        jnp.concatenate([tensor, inertia]),
+        elastic,
+        valid,
+    )
 
 
 def assemble(
-    model: sm.Model, name: str, packed_params: Array, q: Array, v: Array
-) -> tuple[mech.DynamicsTerms[Array], Array]:
-    """Assemble mechanical terms for one world using the model quadrature.
+    plan: layout.Dynamics,
+    name: str,
+    params: Array,
+    q: Array,
+    v: Array,
+    coordinates: Array,
+) -> tuple[DynamicsTerms[Array], Array]:
+    """Assemble compensation efforts and generalized inertia.
 
     Args:
-        model: Resolved rod or articulated model.
-        name: Individual term name or a query needing all four terms.
-        packed_params: Flattened physical fields followed by one coordinate per body.
-        q: Configuration vector of length ``nq``.
-        v: Velocity vector of length ``nv = nq``.
+        plan: Serial dynamics layout.
+        name: Individual term or combined solve.
+        params: One world of physical inputs.
+        q: Generalized coordinates.
+        v: Generalized velocities.
+        coordinates: Material coordinates of the current world's attachments.
 
     Returns:
-        Terms containing an inertia matrix of shape ``(nv, nv)``, Coriolis, gravity and
-        passive compensation efforts and a scalar validity flag. Each force has shape
-        ``(nv,)`` and is conjugate to the corresponding generalized velocity.
+        Named mechanical terms and the domain check.
     """
-    dtype = q.dtype
-    num_dofs = q.size
-    M = jnp.zeros((num_dofs, num_dofs), dtype)
-    coriolis = jnp.zeros_like(q)
-    gravity = jnp.zeros_like(q)
-    valid = (
-        jnp.isfinite(packed_params).all()
-        & jnp.isfinite(q).all()
-        & jnp.isfinite(v).all()
+    mass, com, inertia, passive, valid = _mass_properties(plan, params, q)
+    valid &= jnp.isfinite(params).all() & jnp.isfinite(q).all() & jnp.isfinite(v).all()
+    indices, axes, fields = plan.joints.T
+    axis = params[axes[:, None] + np.arange(3)]
+    valid &= jnp.all(jnp.abs(jnp.linalg.norm(axis, axis=1) - 1) < 1e-5)
+    impedance = jnp.asarray(plan.impedance, dtype=q.dtype)
+    passive = passive + impedance[:, 1:] @ jnp.concatenate((q, v)) - impedance[:, 0]
+    passive = passive.at[indices].add(
+        params[fields + layout.STIFFNESS] * (q[indices] - params[fields + layout.REST])
+        + params[fields + layout.DAMPING] * v[indices]
     )
-    need_passive = name not in mech.TERM_NAMES or name == "passive_force"
-    passive = jnp.zeros_like(q)
-    strain_indices = mech.components(model)
-    if strain_indices:
-        length, rho, h, w, E, nu, angle = packed_params[
-            layout.LENGTH : layout.REFERENCE_STRAIN
-        ]
-        valid &= (
-            (length > 0)
-            & (rho >= 0)
-            & (w > 0)
-            & (h > 0)
-            & (E > 0)
-            & (nu > -1)
-            & (nu < 0.5)
-        )
-        area = h * w
-        iy, iz = area * w * w / 12, area * h * h / 12
-        R = so3.exp(jnp.array([angle, 0.0, 0.0], dtype=dtype))
-        if need_passive:
-            t = jnp.minimum(h, w) / 2
-            perimeter = 2 * (h + w - 2 * t)
-            torsion = (
-                4 * ((h - t) * (w - t)) ** 2 * t / perimeter + perimeter * t**3 / 3
-            )
-            G = E / (2 * (1 + nu))
-            angular = R @ jnp.diag(jnp.array([G * torsion, E * iy, E * iz])) @ R.T
-            linear = jnp.diag(jnp.array([E, G * 5 / 6, G * 5 / 6])) * area
-            full = jnp.zeros(6, dtype=dtype).at[jnp.array(strain_indices)].set(q)
-            passive = (
-                length
-                * jnp.concatenate(
-                    (angular @ angular_part(full), linear @ linear_part(full))
-                )[jnp.array(strain_indices)]
-            )
-        if name != "passive_force":
-            inertia_com = rho * R @ jnp.diag(jnp.array([iy + iz, iy, iz])) @ R.T
-            grid = model.link_layouts[0].quadrature
-            mount = mech.site(model, model.spec.root.tip)
-
-            assert grid is not None
-
-            def sample(fraction: Array) -> tuple[Array, Array, Array]:
-                """Evaluate the distributed terms at one quadrature node.
-
-                Args:
-                    fraction: Dimensionless fraction of the reference length.
-
-                Returns:
-                    Inertia, coriolis and gravity compensation per meter in generalized coordinates.
-                """
-                return _point(
-                    name,
-                    lambda x: frame_pose(
-                        model, packed_params, x, mount, fraction, jnp.zeros(3, dtype)
-                    ),
-                    q,
-                    v,
-                    rho * area,
-                    inertia_com,
-                    packed_params[: layout.GRAVITY_WIDTH],
-                )
-
-            samples = jax.vmap(sample)(jnp.array(grid.fractions, dtype=dtype))
-            weights = length * jnp.array(grid.weights, dtype=dtype)
-            M, coriolis, gravity = (jnp.tensordot(weights, x, axes=1) for x in samples)
-            start = layout.ROD_END
-    else:
-        joints = packed_params[layout.FIRST_JOINT : layout.JOINTS_END].reshape(
-            2, layout.JOINT_WIDTH
-        )
-        valid &= jnp.all(
-            jnp.abs(jnp.linalg.norm(joints[:, layout.AXIS : layout.REST], axis=1) - 1)
-            < 1e-5
-        )
-        M = jnp.diag(joints[:, layout.ARMATURE])
-        if need_passive:
-            K = jnp.array(mech.coupling(model), dtype=dtype)
-            passive = (
-                joints[:, layout.STIFFNESS] * (q - joints[:, layout.REST])
-                + joints[:, layout.DAMPING] * v
-                - K[:, 0]
-                + K[:, 1:3] @ q
-                + K[:, 3:] @ v
-            )
-        start = layout.JOINTS_END
+    matrix = jnp.diag(
+        jnp.zeros_like(v).at[indices].set(params[fields + layout.ARMATURE])
+    )
+    coriolis = jnp.zeros_like(v)
+    gravity = jnp.zeros_like(v)
     if name == "passive_force":
-        return mech.DynamicsTerms(M, coriolis, gravity, passive), valid
-    bodies = mech.bodies(model)
-    for i, (_, mount) in enumerate(bodies):
-        mass = packed_params[start + layout.MASS]
-        center = packed_params[start + layout.COM : start + layout.INERTIA_COM]
-        inertia_com = packed_params[
-            start + layout.INERTIA_COM : start + layout.BODY_WIDTH
-        ].reshape(3, 3)
-        coordinate = packed_params[i - len(bodies)]
-        valid &= mass >= 0
-        if strain_indices and not mount.fraction:
-            valid &= coordinate <= packed_params[layout.LENGTH]
-        matrix, c, g = _point(
-            name,
-            partial(
-                frame_pose,
-                model,
-                packed_params,
-                site=mount,
-                coordinate=coordinate,
-                com=center,
-            ),
-            q,
-            v,
-            mass,
-            inertia_com,
-            packed_params[: layout.GRAVITY_WIDTH],
+        return DynamicsTerms(matrix, coriolis, gravity, passive), valid
+
+    def poses(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
+        """Shift body frames to their moving centers.
+
+        Args:
+            configuration: Differentiable configuration.
+
+        Returns:
+            Center transforms and auxiliary poses and validity.
+        """
+        frames, ok = eval_frame_motion(plan.path, params, configuration, coordinates)
+        centers = frames.at[:, :3, 3].add(
+            jnp.einsum("sij,sj->si", frames[:, :3, :3], com)
         )
-        M, coriolis, gravity = M + matrix, coriolis + c, gravity + g
-        start += layout.BODY_WIDTH
-    return mech.DynamicsTerms(M, coriolis, gravity, passive), valid
+        return centers, (centers, ok)
+
+    def jacobians(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
+        """Evaluate all point motion maps together.
+
+        Args:
+            configuration: Configuration at the evaluation time.
+
+        Returns:
+            Velocity columns with primal poses and domain check.
+        """
+        derivative, (frames, ok) = jax.jacfwd(poses, has_aux=True)(configuration)
+        return point_jacobians(frames, derivative), (frames, ok)
+
+    rate = None
+    if name in (
+        "dynamics_terms",
+        "forward_dynamics",
+        "inverse_dynamics",
+        "coriolis_force",
+    ):
+        J, rate, (frames, ok) = jax.jvp(jacobians, (q,), (v,), has_aux=True)
+    else:
+        J, (frames, ok) = jacobians(q)
+    valid &= ok
+    angular, linear = J[:, :3], J[:, 3:]
+    gravity = -jnp.einsum("s,sin,i->n", mass, linear, params[:3])
+    if name != "gravity_force":
+        rotation = frames[:, :3, :3]
+        world = rotation @ inertia @ rotation.transpose(0, 2, 1)
+        matrix += jnp.einsum("sin,sij,sjm->nm", angular, world, angular) + jnp.einsum(
+            "s,sin,sim->nm", mass, linear, linear
+        )
+        if rate is not None:
+            omega = angular @ v
+            acceleration = rate @ v
+            moment = jnp.einsum("sij,sj->si", world, acceleration[:, :3]) + jnp.cross(
+                omega, jnp.einsum("sij,sj->si", world, omega)
+            )
+            coriolis = jnp.einsum("sin,si->n", angular, moment) + jnp.einsum(
+                "s,sin,si->n", mass, linear, acceleration[:, 3:]
+            )
+    return DynamicsTerms(matrix, coriolis, gravity, passive), valid

@@ -8,50 +8,57 @@ from soromox import DynamicsTerms
 from soromox import model as sm
 from soromox.execution import defaults
 from soromox.execution.mechanics import layout, output_shape, serial
-from tests.cases.mechanisms import compliant_arm, filtered_flexor
+from tests.cases.mechanisms import compliant_arm, filtered_flexor, serial_model
 
 
 def test_physical_columns() -> None:
     """Match offsets to the actual scalar widths of the default parameter leaves."""
     arm = compliant_arm().build()
     rod = filtered_flexor().build(spatial_discretization=sm.GVS.legendre(order=0))
-    run = SimpleNamespace(groups=(arm, rod), _ops=SimpleNamespace(array=lambda _, x: x))
-    params = defaults.parameters(run)
-    for model in (arm, rod):
+    models = (arm, rod, serial_model())
+    runtime = SimpleNamespace(groups=models, _ops=SimpleNamespace(array=lambda _, x: x))
+    params = defaults.parameters(runtime)
+    for model in models:
+        dynamics = layout.dynamics(model, 2)
         offsets = {}
         width = 0
-        for key in layout.fields(model):
+        for key in dynamics.path.fields:
             offsets[key[1:]] = width
             width += np.size(params._leaves[key])
-        if model is rod:
-            assert offsets[rod.spec.root, "length"] == layout.LENGTH
-            assert (
-                offsets[rod.spec.root, "cross_section_height"]
-                == layout.CROSS_SECTION_HEIGHT
+        assert width == dynamics.path.width
+        for index, axis, field in dynamics.joints:
+            joint = next(
+                item.joint
+                for item in model.joint_layouts
+                if item.v.start == index and item.v.stop > index
             )
-            assert (
-                offsets[rod.spec.root, "cross_section_width"]
-                == layout.CROSS_SECTION_WIDTH
-            )
-            assert (
-                offsets[rod.spec.root, "cross_section_angle"]
-                == layout.CROSS_SECTION_ANGLE
-            )
-            assert offsets[rod.spec.root, "reference_strain"] == layout.REFERENCE_STRAIN
-            start = layout.ROD_END
-        else:
-            for joint, base in zip(
-                arm.spec.joints, (layout.FIRST_JOINT, layout.SECOND_JOINT), strict=True
-            ):
-                assert offsets[joint, "axis"] == base + layout.AXIS
-                assert offsets[joint, "armature"] == base + layout.ARMATURE
-            start = layout.JOINTS_END
-        for body, _ in layout.bodies(model):
-            assert offsets[body, "mass"] == start + layout.MASS
-            assert offsets[body, "com"] == start + layout.COM
-            assert offsets[body, "inertia_com"] == start + layout.INERTIA_COM
-            start += layout.BODY_WIDTH
-        assert width == start
+            assert offsets[joint, "axis"] == axis
+            assert offsets[joint, "armature"] == field + layout.ARMATURE
+        for site in dynamics.sites:
+            field = int(site[layout.FIELD])
+            if site[layout.SHAPE] == layout.BODY:
+                body = next(
+                    owner for (owner, name), start in offsets.items() if start == field
+                )
+                assert offsets[body, "mass"] == field + layout.MASS
+                assert offsets[body, "com"] == field + layout.COM
+                assert offsets[body, "inertia_com"] == field + layout.INERTIA_COM
+            else:
+                link = next(
+                    owner for (owner, name), start in offsets.items() if start == field
+                )
+                assert offsets[link, "length"] == site[layout.LENGTH]
+                assert offsets[link, "reference_strain"] == site[layout.LENGTH] + 1
+                assert offsets[link, "cross_section_angle"] == field + layout.ANGLE
+                if site[layout.SHAPE] == layout.RECTANGLE:
+                    assert (
+                        offsets[link, "cross_section_height"] == field + layout.HEIGHT
+                    )
+                    assert offsets[link, "cross_section_width"] == field + layout.WIDTH
+                else:
+                    assert (
+                        offsets[link, "cross_section_radius"] == field + layout.HEIGHT
+                    )
 
 
 def test_output_shapes() -> None:

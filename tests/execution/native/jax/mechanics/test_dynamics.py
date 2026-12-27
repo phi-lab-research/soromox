@@ -5,8 +5,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from soromox import model as sm
 from soromox.execution import Status, UnsupportedQueryError
-from tests.cases.mechanisms import Arm, compliant_arm
+from tests.cases.mechanisms import Arm, compliant_arm, filtered_flexor
 from tests.cases.references import arm_at_rest
 
 
@@ -88,3 +89,36 @@ def test_reject_warp_storage() -> None:
         for name in ("workspace", "out", "status"):
             with pytest.raises(UnsupportedQueryError, match=name):
                 operation(params, state, **{name: object()})
+
+
+def test_serial_material_gradient() -> None:
+    """Check shared material and per-world length derivatives of a Legendre mode.
+
+    Returns:
+        None. Verify the analytic axial stiffness integral under JIT.
+    """
+    spec=filtered_flexor().with_actuators()
+    rod=spec.root
+    model=spec.build(spatial_discretization=sm.GVS.legendre(order=2,strain_components=("sigma_x",)))
+    runtime=model.prepare(backend="jax",device="cpu",num_worlds=2)
+    params=runtime.parameters()
+    state=runtime.state(params,q=jnp.array([[0.,0.,0.1]],dtype=jnp.float32))
+    def loss(length:jax.Array,modulus:jax.Array)->jax.Array:
+        """Sum the second order restoring effort.
+
+        Args:
+            length: Reference lengths in meters.
+            modulus: Shared Young modulus in Pa.
+
+        Returns:
+            Sum of the degree two generalized forces.
+        """
+        values=params.at[rod].set(length=length,young_modulus=modulus)
+        passive,_=runtime.passive_force(values,state,errors="return")
+        return passive[:,2].sum()
+    lengths=jnp.array([0.15,0.25],dtype=jnp.float32)
+    modulus=jnp.array([2e6],dtype=jnp.float32)
+    dl,de=jax.jit(jax.grad(loss,argnums=(0,1)))(lengths,modulus)
+    scale=np.prod(rod.cross_section.dimensions)*0.1/5
+    np.testing.assert_allclose(dl,np.full(2,scale*2e6),rtol=1e-5)
+    np.testing.assert_allclose(de,[scale*0.4],rtol=1e-5)

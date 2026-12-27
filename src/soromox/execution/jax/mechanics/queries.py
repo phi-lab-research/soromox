@@ -1,14 +1,13 @@
-"""Instantaneous kinematics and mechanics for the first fixed base models."""
+"""Instantaneous kinematics and mechanics for serial mechanisms."""
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 from jax import Array
 
 from .... import model as sm
 from ... import mechanics as mech
 from ...arrays import Parameters, State
-from ...mechanics import serial
+from ...mechanics import layout, serial
 from ...queries import Query, UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ...status import Status, StatusCode
@@ -23,24 +22,26 @@ _Result = Array | mech.DynamicsTerms[Array]
 
 
 def _one(
-    model: sm.Model,
+    plan: layout.Dynamics | None,
     name: str,
     target: serial.Traversal | None,
     packed_params: Array,
     q: Array,
     v: Array,
     data: Array,
+    coordinates: Array,
 ) -> tuple[_Result, Array]:
     """Evaluate a mechanical query in one world.
 
     Args:
-        model: Built model shared across the batch.
+        plan: Dynamics layout for the batch.
         name: Validated mechanical query.
         target: Moving reference for frame queries, otherwise None.
-        packed_params: Physical fields followed by body coordinates in model order.
+        packed_params: Physical fields in traversal order.
         q: Generalized configuration of shape ``(nq,)``.
         v: Velocity of shape ``(nv,)``.
-        data: Scalar or vector of frame coordinates, or load or acceleration of shape ``(nv,)``.
+        data: Prescribed force or acceleration.
+        coordinates: Endpoint coordinates for the current world.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.
@@ -50,11 +51,12 @@ def _one(
     result: _Result
     if target is not None:
         result, valid = sample_frames(
-            target, packed_params, q, data, name == "jacobian"
+            target, packed_params, q, coordinates, name == "jacobian"
         )
         valid &= jnp.isfinite(q).all()
     else:
-        terms, valid = assemble(model, name, packed_params, q, v)
+        assert plan is not None
+        terms, valid = assemble(plan, name, packed_params, q, v, coordinates)
         if name == "forward_dynamics":
             valid &= jnp.isfinite(data).all()
             result, singular = eval_forward_dynamics(terms, data)
@@ -82,7 +84,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         Callable yielding a native value and status.
     """
     model = runtime.models[0]
-    keys = mech.fields(model) if name not in mech.KINEMATICS else []
+    plan = (
+        None if name in mech.KINEMATICS else layout.dynamics(model, runtime.num_worlds)
+    )
 
     def evaluate(
         params: Parameters,
@@ -117,49 +121,44 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 "JAX does not support workspace, out or status buffers"
             )
         mount = None
-        if name in mech.KINEMATICS:
+        if plan is None:
             assert target is not None
             mount = serial.kinematics(model, runtime.num_worlds, target)
-            values = [params._leaves[k] for k in mount.fields]
-            data = runtime._ops.array(runtime, mount.coordinates)
+            path = mount
         else:
-            values = [params._leaves[k] for k in keys]
-            for _, attachment in mech.bodies(model):
-                coords = runtime._ops.array(
-                    runtime, np.atleast_1d(attachment.coordinate)
-                )
-                if coords.shape[0] not in (1, runtime.num_worlds):
-                    raise ValueError("Incorrect number of attachment rows")
-                values.append(coords)
-            data = (
-                jnp.zeros(
-                    (1, model.num_generalized_velocities),
-                    dtype=runtime.dtype,
-                    device=runtime.device,
-                )
-                if generalized_input is None
-                else generalized_input
+            path = plan.path
+        values = [params._leaves[k] for k in path.fields]
+        coordinates = runtime._ops.array(runtime, path.coordinates)
+        data = (
+            jnp.zeros(
+                (1, model.num_generalized_velocities),
+                dtype=runtime.dtype,
+                device=runtime.device,
             )
+            if generalized_input is None
+            else generalized_input
+        )
 
         def one(
-            q: Array, v: Array, operand: Array, *leaves: Array
+            q: Array, v: Array, operand: Array, endpoints: Array, *leaves: Array
         ) -> tuple[_Result, Array]:
             """Pack the physical fields selected by the world map.
 
             Args:
                 q: One configuration vector.
                 v: One generalized velocity vector.
-                operand: Frame coordinates, applied load or acceleration for this world.
+                operand: Applied load or acceleration for this world.
+                endpoints: Material coordinates in the current world.
                 *leaves: Physical fields and attachment coordinates in model order.
 
             Returns:
                 One query value and scalar failure code.
             """
             packed_params = jnp.concatenate([jnp.ravel(x) for x in leaves])
-            return _one(model, name, mount, packed_params, q, v, operand)
+            return _one(plan, name, mount, packed_params, q, v, operand, endpoints)
 
         result, code = map_worlds(
-            one, runtime.num_worlds, state.q, state.v, data, *values
+            one, runtime.num_worlds, state.q, state.v, data, coordinates, *values
         )
         return result, make_status(code, mech.OPERATIONS.index(name) + 1)
 

@@ -58,36 +58,23 @@ Increase the integration intervals to check convergence for varying strain.
 
 ## Dynamics
 
-The initial dynamics operations support two layouts.
+Dynamics use the same serial traversal as poses and Jacobians. Joint armature,
+spring and damping loads use velocity order. Each rod contributes distributed
+inertia at its quadrature nodes. A rigid rod keeps this inertia with zero
+strain coordinates. You can attach extra inertia at a material point or on
+either side of a joint. The center of mass and central inertia follow the
+chosen frame, including mount offsets.
 
-- A fixed rod with one constant strain cell and a solid rectangular cross
-  section. Choose any subset of the six strain components.
-- A rigid serial chain with two revolute joints. The first joint connects the
-  parent link to the world. The second connects the child link to the unrotated
-  tip of the parent link. Express the second joint position in the parent link frame.
-
-Both layouts use identity joint mounts. You can attach extra inertia to a
-material frame on the rod or to either anchor of a moving joint.
-
-For the second layout, run [Build a compliant arm](modeling/links-and-joints.md#build-a-compliant-arm)
-to define `compliant_arm`. Prepare two worlds for this model.
-
-=== "JAX"
-
-    ```python
-    run = compliant_arm.build().prepare(backend="jax", device="cpu", num_worlds=2)
-    ```
-
-=== "Warp"
-
-    ```python
-    run = compliant_arm.build().prepare(backend="warp", device="cpu", num_worlds=2)
-    ```
+Use a solid uniform rectangular, circular or elliptical cross section.
+Hollow sections and varying profiles raise `UnsupportedQueryError` for
+dynamics. The pose and Jacobian queries can still use those geometries.
+Use the same two worlds and nine coordinates as in [Serial kinematics](#serial-kinematics).
 
 ```python
 params = run.parameters()
 state = run.state(params)
 terms = run.dynamics_terms(params, state)
+assert terms.inertia_matrix.shape == (2, 9, 9)
 acceleration, status = run.forward_dynamics(params, state, errors="return")
 status.raise_if_failed()
 effort = run.inverse_dynamics(params, state, acceleration)
