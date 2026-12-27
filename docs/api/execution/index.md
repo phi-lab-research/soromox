@@ -46,7 +46,9 @@ robot = PCS.from_links(
 ## Model runtime and mechanical queries
 
 See [Model runtime](../../user-guide/execution/runtime.md) for device
-selection, world dimensions and force signs.
+selection and world dimensions. See
+[Kinematics and Dynamics](../../user-guide/kinematics-and-dynamics.md)
+for pose and Jacobian conventions, force signs and worked examples.
 
 ::: soromox.execution.runtime.ModelRuntime
     options:

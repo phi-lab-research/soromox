@@ -10,7 +10,13 @@ import pytest
 from soromox import DynamicsTerms, ModelRuntime, NumericalError
 from soromox import model as sm
 from soromox.execution import StatusCode
-from tests.cases.mechanisms import Arm, compliant_arm, filtered_flexor
+from tests.cases.mechanisms import (
+    Arm,
+    compliant_arm,
+    filtered_flexor,
+    rotary_stage,
+    serial_model,
+)
 from tests.cases.references import arm_at_rest
 
 Prepare = Callable[[sm.Model], ModelRuntime]
@@ -48,12 +54,16 @@ def _check_terms(
         + host(terms.gravity_force)
         + host(terms.passive_force)
     )
-    effort = run.inverse_dynamics(params, state, array(acceleration))
+    effort = run.query("inverse_dynamics")(
+        params, state, acceleration=array(acceleration)
+    )
     np.testing.assert_allclose(host(effort), expected, atol=1e-11)
-    recovered = run.forward_dynamics(params, state, tau=effort)
+    recovered = run.query("forward_dynamics")(params, state, external_force=effort)
     np.testing.assert_allclose(
         host(recovered), np.repeat(acceleration, 2, axis=0), atol=1e-10
     )
+    with pytest.raises(ValueError, match="external_force"):
+        run.forward_dynamics(params, state, external_force=array([[0.0]]))
     with pytest.raises(ValueError, match="acceleration"):
         run.inverse_dynamics(params, state, array([[0.0]]))
     with pytest.raises(TypeError, match="acceleration"):
@@ -108,7 +118,7 @@ def check_arm(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
         mass=array([[0.0, 0.0]]), inertia_com=array(np.zeros((1, 2, 3, 3)))
     )
     p = p.at[spec.links[1]].set(mass=array([0.7, 0.9]))
-    result = run.forward_dynamics(p, x, u, tau=array([[1.0, 0.0]]))
+    result = run.forward_dynamics(p, x, u, external_force=array([[1.0, 0.0]]))
     np.testing.assert_allclose(
         host(result), arm_at_rest(Arm(), [0.7, 0.9], 1.0)[0], rtol=1e-10
     )
@@ -155,6 +165,44 @@ def check_arm(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     np.testing.assert_allclose(jac[:, 5, 1], -0.4 * np.cos(b), atol=1e-11)
 
 
+def check_rotary_stage(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Check the second joint offset and tool motion about two parallel axes.
+
+    Args:
+        prepare: Bind the model to two double precision worlds.
+        array: Copy host values to the selected backend.
+        host: Read a native result as a NumPy array.
+
+    Returns:
+        None. Check the tool pose, spatial Jacobian and generalized inertia.
+    """
+    spec = rotary_stage()
+    runtime = prepare(spec.build())
+    params = runtime.parameters()
+    # A quarter turn followed by its inverse keeps the tool orientation fixed.
+    state = runtime.state(params, q=array([[0.0, 0.0], [np.pi / 2, -np.pi / 2]]))
+    tool = spec.links[1].tip
+    poses = np.stack([np.eye(4), np.eye(4)])
+    poses[:, :3, 3] = [[0.1, 0.2, 0.0], [-0.1, 0.0, 0.0]]
+    np.testing.assert_allclose(
+        host(runtime.forward_kinematics(params, state, tool)), poses, atol=1e-12
+    )
+    # Both axes contribute unit angular velocity. Linear velocity is z cross
+    # the displacement from each joint to the tool.
+    jacobians = np.zeros((2, 6, 2))
+    jacobians[:, 2, :] = 1.0
+    jacobians[0, 3:5, :] = [[-0.2, 0.0], [0.1, 0.1]]
+    jacobians[1, 4, :] = [-0.1, 0.1]
+    np.testing.assert_allclose(
+        host(runtime.jacobian(params, state, tool)), jacobians, atol=1e-12
+    )
+    # The turntable spins at v0 + v1 and its center travels at 0.2 * v0.
+    inertia = np.array([[0.04 + 0.5 * 0.2**2 + 0.004, 0.004], [0.004, 0.004]])
+    np.testing.assert_allclose(
+        host(runtime.inertia_matrix(params, state)), [inertia, inertia], atol=1e-12
+    )
+
+
 def check_rod(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     """Check constant curvature quadrature, attached mass and sampled poses.
 
@@ -194,7 +242,7 @@ def check_rod(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     hold = run.inverse_dynamics(p, x, zero)
     np.testing.assert_allclose(host(hold), -gravity, rtol=1e-10)
     np.testing.assert_allclose(
-        host(run.forward_dynamics(p, x, tau=hold)), 0, atol=1e-10
+        host(run.forward_dynamics(p, x, external_force=hold)), 0, atol=1e-10
     )
     coords = link.frame(s=(s, L))
     jac = host(run.jacobian(p, x, coords))
@@ -206,13 +254,13 @@ def check_rod(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     np.testing.assert_allclose(
         host(run.passive_force(p, x)), stiffness * np.array([[0.8], [1.2]])
     )
-    poses = host(run.forward_kinematics(p, x, target))
+    poses = host(run.query("forward_kinematics")(p, x, target=target))
     k = np.array([[0.8], [1.2]])
     angle = k * np.array([0, 0.1, 0.2])
     np.testing.assert_allclose(poses[:, :, 0, 3], np.sin(angle) / k, atol=1e-12)
     np.testing.assert_allclose(poses[:, :, 2, 3], (np.cos(angle) - 1) / k, atol=1e-12)
     offset = link.tip.offset(sm.Transform((0.01, 0.003, 0.02)))
-    J = host(run.jacobian(p, x, offset))
+    J = host(run.jacobian(p, x, target=offset))
     eps = 1e-5
 
     def xyz(q: np.ndarray) -> np.ndarray:
@@ -265,3 +313,184 @@ def check_singular(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
         status.raise_if_failed()
     with pytest.raises(NumericalError):
         run.forward_dynamics(p, x)
+
+
+def check_serial_frames(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Check the spatial Jacobian across cell, hinge and slide boundaries.
+
+    Args:
+        prepare: Bind the model in two worlds.
+        array: Upload numeric inputs.
+        host: Read native outputs.
+
+    Returns:
+        None. Compare velocity maps with pose differences and verify anchors.
+    """
+    model = serial_model()
+    runtime = prepare(model)
+    params = runtime.parameters()
+    q = np.array(
+        [
+            [1.0, -0.3, 0.2, 2.0, 1.0, 0.4, -2.0, 0.01],
+            [-1.0, 0.7, 0.3, 1.0, -2.0, 1.4, 2.0, 0.02],
+        ]
+    )
+    v = np.arange(1.0, 9.0) / 8
+    target = model.spec.links[-1].tip
+
+    def pose(value: np.ndarray) -> np.ndarray:
+        """Locate the moving tool.
+
+        Args:
+            value: Configuration rows.
+
+        Returns:
+            World transforms.
+        """
+        return host(
+            runtime.forward_kinematics(
+                params, runtime.state(params, q=array(value)), target
+            )
+        )
+
+    state = runtime.state(params, q=array(q))
+    jac = host(runtime.jacobian(params, state, target))
+    assert jac.shape == (2, 6, 8)
+    h = 1.0e-6
+    change = (pose(q + h * v) - pose(q - h * v)) / (2 * h)
+    rotation = pose(q)[:, :3, :3]
+    spin = change[:, :3, :3] @ rotation.transpose(0, 2, 1)
+    np.testing.assert_allclose(jac[:, :3] @ v, spin[:, [2, 0, 1], [1, 2, 0]], atol=2e-8)
+    np.testing.assert_allclose(jac[:, 3:] @ v, change[:, :3, 3], atol=2e-8)
+    np.testing.assert_allclose(jac[:, 3:, 7], rotation[:, :, 0], atol=1e-12)
+    hinge = model.spec.joints[1]
+    parent = host(runtime.forward_kinematics(params, state, hinge.parent_anchor))
+    child = host(runtime.forward_kinematics(params, state, hinge.child_anchor))
+    np.testing.assert_allclose(parent[:, :3, 3], child[:, :3, 3], atol=1e-12)
+    np.testing.assert_allclose(
+        parent[:, :3, 3],
+        (
+            host(runtime.forward_kinematics(params, state, model.spec.root.tip))
+            @ hinge.parent_xform.matrix
+        )[:, :3, 3],
+        atol=1e-12,
+    )
+
+
+def check_variable_strain(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Check a linear curvature field against direct integration of the tangent.
+
+    Args:
+        prepare: Bind the model in two worlds.
+        array: Upload coordinates.
+        host: Read native results.
+
+    Returns:
+        None. Check the midpoint, zero net tip rotation and lateral displacement.
+    """
+    spec = filtered_flexor().with_actuators()
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1,
+            strain_components=("kappa_z",),
+            quadrature=sm.GaussLegendre(points=5, intervals=8),
+        )
+    )
+    runtime = prepare(model)
+    params = runtime.parameters()
+    state = runtime.state(params, q=array([[0.0, 4.0]]))
+    poses = host(
+        runtime.forward_kinematics(
+            params, state, spec.root.frame(fraction=((0.5, 1.0),))
+        )
+    )
+    np.testing.assert_allclose(poses[0, 1, :3, :3], np.eye(3), atol=1e-12)
+    nodes, weights = np.polynomial.legendre.leggauss(40)
+    for index, end in enumerate((0.5, 1.0)):
+        fraction = (nodes + 1) * end / 2
+        theta = 4 * spec.root.length * (fraction**2 - fraction)
+        xy = (
+            weights
+            @ np.stack([np.cos(theta), np.sin(theta)], axis=1)
+            * (end * spec.root.length / 2)
+        )
+        np.testing.assert_allclose(poses[0, index, :2, 3], xy, atol=2e-9)
+
+
+def check_spatial_refinement(
+    prepare: Prepare, array: ArrayFactory, host: ToHost
+) -> None:
+    """Compare noncommuting twists against an independent matrix ODE.
+
+    Args:
+        prepare: Bind the chain in two worlds.
+        array: Upload coefficients.
+        host: Retrieve poses.
+
+    Returns:
+        None. Require convergence when refining transport intervals.
+    """
+    spec = filtered_flexor().with_actuators()
+
+    def rate(x: float, pose: np.ndarray) -> np.ndarray:
+        """Evaluate the homogeneous transform derivative in link fractions.
+
+        Args:
+            x: Reference fraction.
+            pose: Current transform.
+
+        Returns:
+            Right multiplied matrix derivative.
+        """
+        y = 3.0 + 4.0 * (2 * x - 1)
+        z = -2.0 + 5.0 * (2 * x - 1)
+        return (
+            spec.root.length
+            * pose
+            @ np.array([[0, -z, y, 1], [z, 0, 0, 0], [-y, 0, 0, 0], [0, 0, 0, 0]])
+        )
+
+    reference = np.eye(4)
+    step = 1 / 200
+    for i in range(200):
+        x = i * step
+        a = rate(x, reference)
+        b = rate(x + step / 2, reference + a * step / 2)
+        c = rate(x + step / 2, reference + b * step / 2)
+        d = rate(x + step, reference + c * step)
+        reference += step * (a + 2 * b + 2 * c + d) / 6
+    errors = []
+    for count in (1, 6):
+        basis = sm.GVS.legendre(
+            order=1,
+            strain_components=("kappa_y", "kappa_z"),
+            quadrature=sm.GaussLegendre(points=3, intervals=count),
+        )
+        runtime = prepare(spec.build(spatial_discretization=basis))
+        params = runtime.parameters()
+        state = runtime.state(params, q=array([[3.0, 4.0, -2.0, 5.0]]))
+        pose = host(runtime.forward_kinematics(params, state, spec.root.tip))[0]
+        errors.append(np.linalg.norm(pose - reference))
+    assert errors[1] < errors[0] / 500
+    assert errors[1] < 1e-6
+
+
+def check_rigid_backbone(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Check a welded backbone with no strain or joint coordinates.
+
+    Args:
+        prepare: Bind two worlds.
+        array: Upload the two lengths.
+        host: Retrieve world transforms.
+
+    Returns:
+        None. Check reference geometry and the empty column axis.
+    """
+    spec = filtered_flexor().with_actuators()
+    runtime = prepare(spec.build(spatial_discretization=sm.GVS.rigid()))
+    params = runtime.parameters().at[spec.root].set(length=array([0.2, 0.3]))
+    state = runtime.state(params)
+    target = spec.root.frame(fraction=0.5)
+    pose = host(runtime.forward_kinematics(params, state, target))
+    np.testing.assert_allclose(pose[:, 0, 3], [0.1, 0.15])
+    assert runtime.jacobian(params, state, target).shape == (2, 6, 0)

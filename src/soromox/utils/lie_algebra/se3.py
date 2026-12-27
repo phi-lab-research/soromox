@@ -18,6 +18,10 @@ import jax.numpy as jnp
 from jax import Array
 
 from soromox.autodiff import strict_singularities_enabled
+from soromox.execution.jax.math.lie_algebra.se3 import exp
+from soromox.execution.jax.math.lie_algebra.so3 import (
+    _rotation_magnitude,
+)
 
 from .. import _matrix_polynomials
 from . import so3
@@ -240,7 +244,7 @@ def _rotational_strain_magnitude(xi: Array, eps: float | Array) -> Array:
     Returns:
         Scalar array containing the regularized rotational magnitude.
     """
-    return so3._rotation_magnitude(xi[:3], eps)
+    return _rotation_magnitude(xi[:3], eps)
 
 
 def hat(xi: Array) -> Array:
@@ -297,7 +301,7 @@ def log(g: Array, eps: float | Array) -> Array:
 
     omega = so3.log(R, eps=eps).reshape((3, 1))
     omega_hat = so3.skew(omega)
-    theta = so3._rotation_magnitude(omega.reshape(-1), eps)
+    theta = _rotation_magnitude(omega.reshape(-1), eps)
     B = inverse_left_jacobian_quadratic_coefficient(theta)
     omega_sq = omega_hat @ omega_hat
     V_inv = jnp.eye(3, dtype=R.dtype) - 0.5 * omega_hat + B * omega_sq
@@ -305,43 +309,6 @@ def log(g: Array, eps: float | Array) -> Array:
     v = V_inv @ p
 
     return jnp.vstack([omega, v]).reshape(-1)
-
-
-def exp(xi: Array, eps: float | Array) -> Array:
-    """Compute the Lie-group exponential from ``se(3)`` to ``SE(3)``.
-
-    This is the matrix exponential of :func:`hat`. The translational component
-    of ``xi`` is integrated through the ``SE(3)`` left Jacobian, so it is a
-    twist coordinate rather than a direct pose translation. Use
-    ``poses.quaternion_pose_to_transform`` for direct quaternion-plus-position
-    pose coordinates.
-
-    Args:
-        xi: Spatial twist with shape ``(6,)`` or ``(6, 1)`` in
-            ``[omega_x, omega_y, omega_z, v_x, v_y, v_z]`` order.
-        eps: Minimum small-angle series threshold. A dtype-aware threshold may
-            select the series over a larger interval to preserve Hessian
-            accuracy near zero rotation.
-
-    Returns:
-        Homogeneous ``SE(3)`` transform with shape ``(4, 4)``.
-    """
-    xi = jnp.asarray(xi).reshape(-1)
-    theta = _rotational_strain_magnitude(xi, eps)
-    omega_hat = so3.skew(xi[:3])
-    omega_hat_sq = omega_hat @ omega_hat
-    cosc = one_minus_cosine_over_angle_squared(theta, eps)
-    tanc = angle_minus_sine_over_angle_cubed(theta, eps)
-    V = jnp.eye(3, dtype=xi.dtype) + cosc * omega_hat + tanc * omega_hat_sq
-    p = V @ xi[3:]
-    R = so3._exp_from_skew(omega_hat, theta, eps)
-
-    return jnp.block(
-        [
-            [R, p.reshape((3, 1))],
-            [jnp.zeros((1, 3), dtype=xi.dtype), jnp.ones((1, 1), dtype=xi.dtype)],
-        ]
-    )
 
 
 def small_adjoint(xi: Array) -> Array:

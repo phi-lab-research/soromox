@@ -21,8 +21,14 @@ The default precision is `float32`. Enable `jax_enable_x64` in JAX before
 requesting `dtype="float64"`.
 
 Use `run.explain("forward_kinematics")` to inspect support and
-`run.query("forward_kinematics")` to obtain the operation. Unsupported
+`run.query("forward_kinematics")` to obtain the operation. A cached query accepts
+the same arguments as the corresponding runtime method. For example,
+`run.query("forward_kinematics")(params, state, target=rod.tip)` gives the
+same pose as `run.forward_kinematics(params, state, target=rod.tip)`. Unsupported
 operations raise `UnsupportedQueryError`, including branches and closures.
+See [Kinematics and Dynamics](../kinematics-and-dynamics.md) for frame
+selection, Jacobian shapes and the signs of generalized forces.
+
 A pose has no time step dependency. A viewer can call
 `GeometryRequest(layers=("centerline",)).bind(run)` from
 `soromox.rendering.geometry` to check its requirements.
@@ -55,8 +61,8 @@ second world. The original parameter container keeps its shared row.
 
     run = model.prepare(backend="warp", device="cpu", num_worlds=2)
     params = run.parameters()
-    shared = params.at[rod].set(density=wp.array([1050.0], device="cpu"))
-    varied = shared.at.worlds([1])[rod].set(density=wp.array([980.0], device="cpu"))
+    shared = params.at[rod].set(density=wp.array([1050.0], dtype=wp.float32, device="cpu"))
+    varied = shared.at.worlds([1])[rod].set(density=wp.array([980.0], dtype=wp.float32, device="cpu"))
     ```
 
 `run.state(varied)` initializes independent rows. Use `run.control()` for
@@ -74,6 +80,8 @@ Use built models as keys. For a batch of two different mechanisms, world
 IDs always refer to the original order.
 
 ```python
+import warp as wp
+
 from soromox import ModelRuntime
 
 run = ModelRuntime.from_models([short, long, short], backend="warp", device="cpu")
@@ -88,83 +96,36 @@ parameters through a functional update before changing only some rows.
 Use `run.status()` for sticky device diagnostics. Clear reused buffers
 explicitly with `status.clear()`.
 
-## Mechanical queries
+For an example with different velocity counts, see
+[Combine a rotary stage and a rod in Warp](../kinematics-and-dynamics.md#combine-a-rotary-stage-and-a-rod-in-warp).
 
-Use `run.explain("forward_dynamics")` to check whether the selected backend
-can evaluate your model. A query that requires an unsupported layout raises
-`UnsupportedQueryError` before numerical work begins.
+## Reuse Warp buffers
 
-The first JAX implementation covers two layouts. These are limits of the
-current mechanical queries. You can build other models and edit their data.
-
-- A fixed rod with one constant strain cell and a solid rectangular cross
-  section. Choose any subset of the six strain components.
-- Two rigid links with revolute joints at the base and elbow. Place the elbow
-  at the unrotated tip of the first link.
-
-Both layouts use identity joint mounts. You can attach extra inertia to a
-material frame on the rod or to either anchor of a moving joint.
+A downstream solver can allocate outputs and temporary storage once per
+operation. JAX rejects `workspace`, `out` and `status` buffers. For a pose or Jacobian, pass the same `target` to the allocation
+functions and the query. Reuse a workspace sequentially on one stream.
 
 ```python
+from soromox.execution.warp import api
+
+run = model.prepare(backend="warp", device="cpu", num_worlds=2)
 params = run.parameters()
 state = run.state(params)
-pose = run.forward_kinematics(params, state, model.spec.root.tip)
-jac = run.jacobian(params, state, model.spec.root.tip)
-terms = run.dynamics_terms(params, state)
-acceleration, status = run.forward_dynamics(params, state, errors="return")
+workspace = api.allocate_workspace(run, "dynamics_terms")
+out = api.allocate_output(run, "dynamics_terms")
+value, status = run.dynamics_terms(
+    params, state, workspace=workspace, out=out, errors="return"
+)
 status.raise_if_failed()
-effort = run.inverse_dynamics(params, state, acceleration)
+assert value is out
+assert value.inertia_matrix is out.inertia_matrix
 ```
 
-Poses map local points to world coordinates. Jacobians give angular velocity
-followed by the frame origin velocity in world axes.
+Each call reads the current parameters, configuration `state.q` and velocity
+`state.v`. Keep output storage separate from the input arrays. Warp accumulates
+in double precision and writes the result in the runtime precision.
 
-### Force convention
-
-For an unconstrained model the required generalized effort is
-`tau = M @ a + Cv + G + P` in each world. Use `run.dynamics_terms(params, state)`
-to assemble all four quantities together. Each field is also available as an
-individual query, for example `run.gravity_force(params, state)`.
-
-| Field and query | Meaning | Shape |
-|---|---|---|
-| `inertia_matrix` | Generalized inertia M | `(W, nv, nv)` |
-| `coriolis_force` | Coriolis and centrifugal effort Cv | `(W, nv)` |
-| `gravity_force` | Effort G needed to balance gravity | `(W, nv)` |
-| `passive_force` | Effort P needed to balance rod elasticity, joint springs and damping | `(W, nv)` |
-
-All forces use the ordering of `state.v`. The signs match the effort a
-controller must supply. For example, when the mechanism is stationary,
-`inverse_dynamics` at zero acceleration gives `G + P`. To hold the initial
-pose of a stationary model with two worlds, supply one shared acceleration.
-
-=== "JAX"
-
-    ```python
-    import jax.numpy as jnp
-
-    zero = jnp.zeros_like(state.v[:1])
-    hold = run.inverse_dynamics(params, state, zero)
-    acceleration = run.forward_dynamics(params, state, tau=hold)
-    ```
-
-=== "Warp"
-
-    ```python
-    import warp as wp
-
-    zero = wp.zeros((1, state.v.shape[1]), dtype=state.v.dtype, device=run.device)
-    hold = run.inverse_dynamics(params, state, zero)
-    acceleration = run.forward_dynamics(params, state, tau=hold)
-    ```
-
-`forward_dynamics` returns generalized accelerations. Its external load
-`tau` defaults to zero. Loads and prescribed accelerations accept native
-arrays of shape `(1, nv)` or `(W, nv)`. Passing nonempty actuator commands
-currently raises `UnsupportedQueryError`.
-
-For JAX transformations use `errors="return"` and keep diagnostics in the
-auxiliary result. `DynamicsTerms` is a pytree with four array leaves.
-A numerical failure marks all fields of the failed world with NaNs.
-A singular inertia matrix can still be inspected and multiplied. Solving
-for acceleration requires a nonsingular matrix.
+For mixed models, `api.layouts(run, "forward_dynamics")` reports each
+model's output shape, ordered input fields and global `world_ids`.
+`allocate_output` returns a dictionary keyed by model. Pass targets in the
+same form for frame queries. Status rows always follow global world order.

@@ -118,6 +118,34 @@ def compliant_arm() -> smx.ModelSpec:
     ).attach(forearm, parent=upper.tip, joint=elbow)
 
 
+def rotary_stage() -> smx.ModelSpec:
+    """Build a table with an eccentric turntable and a tool on its rim.
+
+    Returns:
+        Two rigid links with parallel vertical revolute axes spaced 0.2 m apart.
+        The tip of the turntable marks a tool 0.1 m from its axis.
+    """
+    table = smx.LinkSpec(
+        "table",
+        mass=1.0,
+        com=(0.0, 0.0, 0.0),
+        inertia_com=smx.diagonal_inertia(0.02, 0.02, 0.04),
+        tip=(0.0, 0.2, 0.0),
+    )
+    turntable = smx.LinkSpec(
+        "turntable",
+        mass=0.5,
+        com=(0.0, 0.0, 0.0),
+        inertia_com=smx.diagonal_inertia(0.002, 0.002, 0.004),
+        tip=(0.1, 0.0, 0.0),
+    )
+    spin = smx.JointSpec.revolute("spin", axis=(0, 0, 1))
+    index = smx.JointSpec.revolute("index", axis=(0, 0, 1))
+    return smx.ModelSpec(table, root_joint=spin).attach(
+        turntable, parent=table.tip, joint=index
+    )
+
+
 def filtered_flexor() -> smx.ModelSpec:
     """Equip the rectangular reference rod with one filtered tendon.
 
@@ -139,3 +167,37 @@ def filtered_flexor() -> smx.ModelSpec:
         command_filter=smx.FirstOrderFilter(time_constant=case.time_constant),
     )
     return smx.ModelSpec(link, actuators=(drive,))
+
+
+def serial_model(intervals: int = 3) -> smx.Model:
+    """Build an eight coordinate mixed chain.
+
+    Args:
+        intervals: Integration intervals on the variable strain link.
+
+    Returns:
+        Two constant cells, a mounted hinge, four Legendre coordinates
+        and a slide carrying a rigid tool.
+    """
+    spec = hinged_rod()
+    proximal, distal = spec.links
+    tool = smx.LinkSpec(
+        "tool",
+        mass=0.12,
+        com=(0.015, 0, 0),
+        inertia_com=smx.diagonal_inertia(0.0001, 0.0002, 0.0002),
+        tip=(0.03, 0, 0),
+    )
+    slide = smx.JointSpec.prismatic("slide", axis=(1, 0, 0), armature=0.01)
+    return spec.attach(tool, parent=distal.tip, joint=slide).build(
+        spatial_discretization={
+            proximal: smx.GVS.legendre(
+                order=0, cells=2, strain_components=("kappa_z",)
+            ),
+            distal: smx.GVS.legendre(
+                order=1,
+                strain_components=("kappa_y", "kappa_z"),
+                quadrature=smx.GaussLegendre(points=4, intervals=intervals),
+            ),
+        }
+    )

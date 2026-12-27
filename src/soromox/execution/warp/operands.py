@@ -23,106 +23,114 @@ def select_device(device: str | None, dtype: str) -> object:
     return wp.get_device(device)
 
 
-def unsupported(model: object, name: str) -> str:
-    """Report operations awaiting a backend implementation.
-
-    Args:
-        model: Built mechanism.
-        name: Requested operation.
-
-    Returns:
-        Reason the operation cannot be bound.
-    """
-    return "operation unavailable"
-
-
-def status(run: ModelRuntime) -> WarpStatus:
+def status(runtime: ModelRuntime) -> WarpStatus:
     """Create cleared device diagnostics.
 
     Args:
-        run: Owning runtime.
+        runtime: Owning runtime.
 
     Returns:
         Mutable status in world order.
     """
-    return allocate(run.num_worlds, run.device)
+    return allocate(runtime.num_worlds, runtime.device)
 
 
-def array(run: ModelRuntime, value: Any) -> wp.array:
+def array(runtime: ModelRuntime, value: Any) -> wp.array:
     """Upload numeric defaults to Warp.
 
     Args:
-        run: Bound runtime.
+        runtime: Bound runtime.
         value: Host scalar or array.
 
     Returns:
         Owned native array.
     """
     return wp.array(
-        np.atleast_1d(value), dtype=getattr(wp, run.dtype), device=run.device, copy=True
+        np.atleast_1d(value),
+        dtype=getattr(wp, runtime.dtype),
+        device=runtime.device,
+        copy=True,
     )
 
 
-def validate(run: ModelRuntime, value: Any, name: str) -> None:
+def validate(runtime: ModelRuntime, value: Any, name: str) -> None:
     """Validate the complete native storage contract.
 
     Args:
-        run: Owning runtime.
+        runtime: Owning runtime.
         value: Array to validate.
         name: Field name for diagnostics.
     """
-    if not isinstance(value, wp.array) or value.dtype != getattr(wp, run.dtype):
-        raise TypeError(f"{name}: expected Warp {run.dtype}")
-    if value.device != run.device or not value.is_contiguous:
-        raise ValueError(f"{name}: expected contiguous storage on {run.device}")
+    if not isinstance(value, wp.array) or value.dtype != getattr(wp, runtime.dtype):
+        raise TypeError(f"{name}: expected Warp {runtime.dtype}")
+    if value.device != runtime.device or not value.is_contiguous:
+        raise ValueError(f"{name}: expected contiguous storage on {runtime.device}")
 
 
-def import_array(run: ModelRuntime, value: Any, copy: bool) -> wp.array:
+def import_array(runtime: ModelRuntime, value: Any, copy: bool) -> wp.array:
     """Accept DLPack or Warp producers at an explicit host boundary.
 
     Args:
-        run: Receiving runtime.
+        runtime: Receiving runtime.
         value: Array producer.
         copy: Copy to independent storage or require a zero-copy view.
 
     Returns:
         Owned array or retained producer alias.
     """
-    if run.device.is_capturing:
+    if runtime.device.is_capturing:
         raise RuntimeError("Import arrays before capture")
     if not isinstance(value, wp.array):
         if not hasattr(value, "__dlpack__"):
             raise TypeError("Expected an array with DLPack support")
         value = wp.from_dlpack(value)
     if copy:
-        value = wp.clone(value.contiguous(), device=run.device)
-    validate(run, value, "import")
+        value = wp.clone(value.contiguous(), device=runtime.device)
+    validate(runtime, value, "import")
     return value
 
 
 @wp.kernel
-def _copy_fields(
+def _copy_fields_kernel(
     source: wp.array[Any],
     rows: wp.array[wp.int32],
     cols: wp.array[wp.int32],
     source_width: int,
     target_width: int,
-    shared: bool,
+    is_shared: bool,
     scatter: bool,
     target: wp.array[Any],
-):
-    """Apply a rectangular selection or its inverse without a host read."""
-    i, j = wp.tid()
-    r = i
-    c = j
+) -> None:
+    """Apply a rectangular selection or its inverse without a host read.
+
+    Args:
+        source: Flattened source array.
+        rows: Selected world rows or an empty array for all rows.
+        cols: Selected columns or an empty array for all columns.
+        source_width: Scalars per source row.
+        target_width: Scalars per destination row.
+        is_shared: Read the first source row for every world.
+        scatter: Apply indices to the destination when true, otherwise to the source.
+        target: Flattened destination array.
+
+    Returns:
+        None. Copy the selected entries into the destination.
+    """
+    local_world_id, column_index = wp.tid()
+    selected_row = local_world_id
+    selected_column = column_index
     if rows.shape[0] > 0:
-        r = rows[i]
+        selected_row = rows[local_world_id]
     if cols.shape[0] > 0:
-        c = cols[j]
+        selected_column = cols[column_index]
     if scatter:
-        target[r * target_width + c] = source[wp.where(shared, 0, i) * source_width + j]
+        target[selected_row * target_width + selected_column] = source[
+            wp.where(is_shared, 0, local_world_id) * source_width + column_index
+        ]
     else:
-        target[i * target_width + j] = source[wp.where(shared, 0, r) * source_width + c]
+        target[local_world_id * target_width + column_index] = source[
+            wp.where(is_shared, 0, selected_row) * source_width + selected_column
+        ]
 
 
 def _copy(
@@ -139,7 +147,7 @@ def _copy(
         wp.copy(target, source)
         return
     sw, tw = prod(source.shape[1:]), prod(target.shape[1:])
-    indices = [
+    indices: list[wp.array] = [
         wp.array(
             np.asarray(x if x is not None else (), dtype=np.int32), device=source.device
         )
@@ -147,7 +155,7 @@ def _copy(
     ]
     shape = (len(rows) if rows is not None else target.shape[0], sw if scatter else tw)
     wp.launch(
-        _copy_fields,
+        _copy_fields_kernel,
         dim=shape,
         inputs=[source.flatten(), *indices, sw, tw, source.shape[0] == 1, scatter],
         outputs=[target.flatten()],
@@ -155,21 +163,23 @@ def _copy(
     )
 
 
-def broadcast(value: wp.array, count: int) -> wp.array:
+def broadcast(value: wp.array, num_worlds: int) -> wp.array:
     """Expand shared rows on device.
 
     Args:
         value: Source buffer.
-        count: Required number of rows.
+        num_worlds: Required number of rows.
 
     Returns:
-        Native array with count rows.
+        Native array with num_worlds rows.
     """
-    if value.shape[0] == count:
+    if value.shape[0] == num_worlds:
         return value
     if value.shape[0] != 1:
         raise ValueError("Only a singleton world axis broadcasts")
-    result = wp.empty((count, *value.shape[1:]), dtype=value.dtype, device=value.device)
+    result = wp.empty(
+        (num_worlds, *value.shape[1:]), dtype=value.dtype, device=value.device
+    )
     _copy(value, result)
     return result
 
@@ -187,9 +197,9 @@ def gather(source: wp.array, rows: tuple | None, cols: tuple | None) -> wp.array
     """
     if rows is None and cols is None:
         return source
-    count = len(rows) if rows is not None else source.shape[0]
+    num_worlds = len(rows) if rows is not None else source.shape[0]
     tail = source.shape[1:] if cols is None else (len(cols),)
-    target = wp.empty((count, *tail), dtype=source.dtype, device=source.device)
+    target = wp.empty((num_worlds, *tail), dtype=source.dtype, device=source.device)
     _copy(source, target, rows, cols)
     return target
 
@@ -204,13 +214,15 @@ def combine(values: list, mode: str) -> wp.array:
     Returns:
         Packed operand.
     """
-    count = max(x.shape[0] for x in values)
+    num_worlds = max(x.shape[0] for x in values)
     tail = (
         (len(values), *values[0].shape[1:])
         if mode == "stack"
         else (sum(x.shape[1] for x in values),)
     )
-    result = wp.empty((count, *tail), dtype=values[0].dtype, device=values[0].device)
+    result = wp.empty(
+        (num_worlds, *tail), dtype=values[0].dtype, device=values[0].device
+    )
     start = 0
     for x in values:
         end = start + prod(x.shape[1:])
@@ -238,33 +250,33 @@ def extract(value: wp.array, start: int, shape: tuple) -> wp.array:
 def update(
     source: wp.array,
     value: wp.array,
-    count: int,
+    num_worlds: int,
     rows: tuple | None,
     cols: tuple | None,
-    mutable: bool,
-    state: bool,
+    is_mutable: bool,
+    is_state: bool,
 ) -> wp.array:
     """Update the specified rectangular block.
 
     Args:
         source: Existing buffer.
         value: New rows.
-        count: Number of model instances.
+        num_worlds: Number of model instances.
         rows: Selected local rows.
         cols: Selected columns.
-        mutable: Preserve the destination address.
-        state: Expand singleton state inputs.
+        is_mutable: Preserve the destination address.
+        is_state: Expand singleton state inputs.
 
     Returns:
         Updated native array.
     """
-    if not mutable and rows is None and cols is None:
+    if not is_mutable and rows is None and cols is None:
         return (
-            broadcast(value, count)
-            if state and value.shape[0] != count
+            broadcast(value, num_worlds)
+            if is_state and value.shape[0] != num_worlds
             else wp.clone(value)
         )
-    target = source if mutable else broadcast(wp.clone(source), count)
+    target = source if is_mutable else broadcast(wp.clone(source), num_worlds)
     if source.ptr == value.ptr:
         value = wp.clone(value)
     _copy(value, target, rows, cols, scatter=True)

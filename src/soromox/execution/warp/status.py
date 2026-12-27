@@ -8,36 +8,61 @@ from ..status import Status
 
 
 @wp.kernel
-def _record(
-    inputs: wp.array[wp.int32],
-    operation: int,
-    field: int,
+def _record_kernel(
+    input_codes: wp.array[wp.int32],
+    operation_id: int,
+    field_id: int,
     step: int,
     time: wp.float64,
-    codes: wp.array[wp.int32],
-    ops: wp.array[wp.int32],
-    fields: wp.array[wp.int32],
+    status_codes: wp.array[wp.int32],
+    operation_ids: wp.array[wp.int32],
+    field_ids: wp.array[wp.int32],
     steps: wp.array[wp.int32],
     times: wp.array[wp.float64],
-):
-    """Record new failures without overwriting earlier ones."""
-    i = wp.tid()
-    if codes[i] == 0 and inputs[i] != 0:
-        codes[i] = inputs[i]
-        ops[i] = operation
-        fields[i] = field
-        steps[i] = step
-        times[i] = time
+) -> None:
+    """Record new failures without overwriting earlier ones.
+
+    Args:
+        input_codes: Codes for the current query in global world order.
+        operation_id: Numeric query identifier.
+        field_id: Numeric input identifier or -1.
+        step: Integration step or -1.
+        time: Time in seconds or NaN.
+        status_codes: First failure code per world.
+        operation_ids: Query responsible for each failure.
+        field_ids: Input responsible for each failure.
+        steps: Step of each failure.
+        times: Time of each failure in seconds.
+
+    Returns:
+        None. Update the diagnostic arrays in place.
+    """
+    world_id = wp.tid()
+    if status_codes[world_id] == 0 and input_codes[world_id] != 0:
+        status_codes[world_id] = input_codes[world_id]
+        operation_ids[world_id] = operation_id
+        field_ids[world_id] = field_id
+        steps[world_id] = step
+        times[world_id] = time
 
 
 @wp.kernel
-def _commit(
-    codes: wp.array[wp.int32], source: wp.array2d[Any], target: wp.array2d[Any]
-):
-    """Commit only rows whose entire update succeeded."""
-    i, j = wp.tid()
-    if codes[i] == 0:
-        target[i, j] = source[i, j]
+def _commit_kernel(
+    status_codes: wp.array[wp.int32], source: wp.array2d[Any], target: wp.array2d[Any]
+) -> None:
+    """Commit only rows whose entire update succeeded.
+
+    Args:
+        status_codes: First failure code per world.
+        source: Proposed state in world order.
+        target: State to update in successful worlds.
+
+    Returns:
+        None. Preserve the previous state of failed worlds.
+    """
+    world_id, j = wp.tid()
+    if status_codes[world_id] == 0:
+        target[world_id, j] = source[world_id, j]
 
 
 class WarpStatus(Status):
@@ -75,7 +100,7 @@ class WarpStatus(Status):
         ):
             raise ValueError("Incompatible status input")
         wp.launch(
-            _record,
+            _record_kernel,
             dim=codes.size,
             inputs=[codes, operation, field, step, wp.float64(time)],
             outputs=[self.code, self.operation, self.field, self.step, self.time],
@@ -100,7 +125,7 @@ class WarpStatus(Status):
             raise ValueError("Incompatible state buffers")
         if source.size:
             wp.launch(
-                _commit,
+                _commit_kernel,
                 dim=source.shape,
                 inputs=[self.code, source],
                 outputs=[target],
@@ -108,20 +133,23 @@ class WarpStatus(Status):
             )
 
 
-def allocate(count: int, device: Any) -> WarpStatus:
+def allocate(num_worlds: int, device: Any) -> WarpStatus:
     """Create status storage in global order.
 
     Args:
-        count: Number of worlds.
+        num_worlds: Number of worlds.
         device: Warp device.
 
     Returns:
         Cleared status.
     """
     status = WarpStatus(
-        wp.array(list(range(count)), dtype=wp.int32, device=device),
-        *(wp.empty(count, dtype=wp.int32, device=device) for _ in range(4)),
-        wp.empty(count, dtype=wp.float64, device=device),
+        wp.array(list(range(num_worlds)), dtype=wp.int32, device=device),
+        wp.empty(num_worlds, dtype=wp.int32, device=device),
+        wp.empty(num_worlds, dtype=wp.int32, device=device),
+        wp.empty(num_worlds, dtype=wp.int32, device=device),
+        wp.empty(num_worlds, dtype=wp.int32, device=device),
+        wp.empty(num_worlds, dtype=wp.float64, device=device),
     )
     status.clear()
     return status

@@ -1,0 +1,76 @@
+"""Native mechanics on the CPU and each available GPU."""
+
+from collections.abc import Callable
+
+import numpy as np
+import pytest
+import warp as wp
+
+from soromox import ModelRuntime
+from soromox import model as sm
+from soromox.execution.warp import api
+from tests.cases.mechanisms import compliant_arm, filtered_flexor
+from tests.execution.mechanical_cases import (
+    check_arm,
+    check_rigid_backbone,
+    check_rod,
+    check_rotary_stage,
+    check_serial_frames,
+    check_singular,
+    check_spatial_refinement,
+    check_variable_strain,
+)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        check_arm,
+        check_rod,
+        check_rotary_stage,
+        check_singular,
+        check_serial_frames,
+        check_variable_strain,
+        check_rigid_backbone,
+        check_spatial_refinement,
+    ],
+)
+def test_mechanical_reference(device: str, case: Callable) -> None:
+    """Compare native computations with independent equations.
+
+    Args:
+        device: Warp device alias.
+        case: Reference calculation shared by JAX and Warp.
+    """
+    case(
+        lambda model: model.prepare(
+            backend="warp", device=device, dtype="float64", num_worlds=2
+        ),
+        lambda x: wp.array(x, dtype=wp.float64, device=device),
+        lambda x: x.numpy(),
+    )
+
+
+def test_interleaved_mechanics(device: str) -> None:
+    """Restore global diagnostics from two model groups with different widths.
+
+    Args:
+        device: Warp device alias.
+    """
+    arm = compliant_arm().build()
+    rod = filtered_flexor().build(spatial_discretization=sm.GVS.legendre(order=0))
+    run = ModelRuntime.from_models([arm, rod, arm, rod], backend="warp", device=device)
+    params = (
+        run.parameters()
+        .at[rod][rod.spec.root]
+        .set(density=wp.array([0.0, 1050.0], dtype=wp.float32, device=device))
+    )
+    x = run.state(params)
+    out = api.allocate_output(run, "forward_dynamics")
+    value, status = run.forward_dynamics(params, x, out=out, errors="return")
+    assert value is out
+    assert out[rod].shape == (2, 6)
+    assert out[arm].shape == (2, 2)
+    np.testing.assert_array_equal(status.code.numpy(), [0, 2, 0, 0])
+    assert np.isnan(value[rod].numpy()[0]).all()
+    np.testing.assert_allclose(value[arm].numpy()[:, 1], 1.5696 / 0.052, rtol=1e-6)

@@ -1,14 +1,19 @@
 """Runtime contracts independent of numerical extras."""
 
+from inspect import Parameter, signature
+
 import numpy as np
 import pytest
 
 from soromox.execution import (
     ModelRuntime,
     NumericalError,
+    Parameters,
+    State,
     Status,
     UnsupportedQueryError,
     backends,
+    mechanics,
 )
 from soromox.rendering.geometry import GeometryRequest
 from tests.cases.mechanisms import compliant_arm
@@ -24,16 +29,18 @@ class Probe:
         return device
 
     def unsupported(self, model, name):
-        if name != "forward_kinematics":
+        if name not in mechanics.OPERATIONS:
             return "unavailable"
 
-    def resolve(self, run, name):
-        def evaluate(fail=False):
+    def resolve(self, runtime, name):
+        def evaluate(
+            params, state, *, target, generalized_input, workspace, out, status
+        ):
             self.calls += 1
-            x = np.arange(run.num_worlds)
-            return ((x, x), x), Status(x, x * int(fail), x, x, x, x)
+            x = np.arange(runtime.num_worlds)
+            return ((x, x), x), Status(x, x, x, x, x, x)
 
-        return evaluate
+        return mechanics.bind(runtime, name, evaluate)
 
 
 def test_binding_and_numerical_errors(monkeypatch):
@@ -49,15 +56,16 @@ def test_binding_and_numerical_errors(monkeypatch):
         GeometryRequest(("centerline", "surface")).bind(run)
     with pytest.raises(UnsupportedQueryError, match="integrator"):
         run.query("step")
+    args = Parameters(run, {}), State(run, {}), model.spec.root.tip
     assert probe.calls == 0
     with pytest.raises(ValueError, match="errors"):
-        op(errors="ignore")
-    (pair, values), status = op(True, errors="return")
+        op(*args, errors="ignore")
+    (pair, values), status = op(*args, errors="return")
     assert pair[0] is values
     with pytest.raises(NumericalError, match="world 1: INVALID_INPUT"):
         status.raise_if_failed()
     with pytest.raises(NumericalError):
-        op(True)
+        op(*args)
 
 
 def test_world_identity_and_structure(monkeypatch):
@@ -76,3 +84,57 @@ def test_world_identity_and_structure(monkeypatch):
     tree = spec.attach(compliant_arm().root, parent=spec.root.tip).build()
     with pytest.raises(UnsupportedQueryError, match="branches"):
         tree.prepare(backend="warp").query("forward_kinematics")
+
+
+def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check argument order, defaults and keyword rules before launching a backend.
+
+    Args:
+        monkeypatch: Substitute an evaluator that records every launch.
+
+    Returns:
+        None. Verify all nine direct methods and their cached callables.
+    """
+    probe = Probe()
+    monkeypatch.setattr(backends, "load_backend", lambda name: probe)
+    runtime = compliant_arm().build().prepare(backend="warp")
+    families = {
+        "forward_kinematics": ("target",),
+        "jacobian": ("target",),
+        "inertia_matrix": (),
+        "coriolis_force": (),
+        "gravity_force": (),
+        "passive_force": (),
+        "dynamics_terms": (),
+        "inverse_dynamics": ("acceleration",),
+        "forward_dynamics": ("control",),
+    }
+    for name, operands in families.items():
+        direct = getattr(runtime, name)
+        cached = runtime.query(name)
+        assert signature(direct) == signature(cached)
+        options = {"external_force": None} if name == "forward_dynamics" else {}
+        options.update(errors="raise", workspace=None, out=None, status=None)
+        expected = [
+            Parameter(
+                key,
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=None if key == "control" else Parameter.empty,
+            )
+            for key in ("params", "state", *operands)
+        ]
+        expected.extend(
+            Parameter(key, Parameter.KEYWORD_ONLY, default=value)
+            for key, value in options.items()
+        )
+        assert [
+            arg.replace(annotation=Parameter.empty)
+            for arg in signature(direct).parameters.values()
+        ] == expected
+        for operation in (direct, cached):
+            with pytest.raises(TypeError, match="argument"):
+                operation(None, None, argument=None)
+    for forward in (runtime.forward_dynamics, runtime.query("forward_dynamics")):
+        with pytest.raises(TypeError, match="tau"):
+            forward(None, None, tau=None)
+    assert probe.calls == 0

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from .runtime import ModelRuntime
+
+
+ErrorPolicy = Literal["raise", "return"]
 
 
 class UnsupportedQueryError(NotImplementedError):
@@ -15,7 +19,7 @@ class UnsupportedQueryError(NotImplementedError):
 
 
 @dataclass(frozen=True)
-class Query:
+class Query(ABC):
     """A resolved operation over the runtime's worlds.
 
     Args:
@@ -34,33 +38,23 @@ class Query:
         Returns:
             Backend, operation, dtype, device and world groups.
         """
-        run = self.runtime
+        runtime = self.runtime
         return {
             "operation": self.name,
-            "backend": run.backend,
-            "device": str(run.device),
-            "dtype": run.dtype,
-            "worlds": tuple(run.groups.values()),
+            "backend": runtime.backend,
+            "device": str(runtime.device),
+            "dtype": runtime.dtype,
+            "worlds": tuple(runtime.groups.values()),
         }
 
-    def __call__(self, *args: Any, errors: str = "raise", **kwargs: Any) -> Any:
-        """Evaluate one operation with explicit failure handling.
+    @abstractmethod
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        """Evaluate the operation with the signature of its query family.
 
         Args:
-            *args: Operation inputs.
-            errors: Return device diagnostics or raise eagerly.
-            **kwargs: Operation options including destination buffers.
+            *args: Primary operands defined by the query.
+            **kwargs: Named operands and supported execution options.
 
         Returns:
-            The value, or the pair of value and status in return mode.
+            Native results, optionally paired with diagnostics.
         """
-        if errors not in ("raise", "return"):
-            raise ValueError("Choose errors='raise' or errors='return'")
-        for data in (*args, *kwargs.values()):
-            if getattr(data, "runtime", self.runtime) is not self.runtime:
-                raise ValueError("Operands must belong to this runtime")
-        value, status = self.evaluate(*args, **kwargs)
-        if errors == "return":
-            return value, status
-        status.raise_if_failed()
-        return value

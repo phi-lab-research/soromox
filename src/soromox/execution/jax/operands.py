@@ -7,22 +7,24 @@ import jax.numpy as jnp
 import numpy as np
 
 from ..arrays import Control, Parameters, State
-from ..mechanics import unsupported as unsupported
 from ..runtime import ModelRuntime
-from .mechanics import resolve as resolve
 from .status import make_status
 
-for cls in (Parameters, Control, State):
+
+def _register(cls: type) -> None:
+    """Keep runtime and handle identity static across traces."""
     jax.tree_util.register_pytree_node(
         cls,
         lambda data: (
             tuple(data._leaves.values()),
             (data.runtime, tuple(data._leaves)),
         ),
-        lambda meta, values, cls=cls: cls(
-            meta[0], dict(zip(meta[1], values, strict=True))
-        ),
+        lambda meta, values: cls(meta[0], dict(zip(meta[1], values, strict=True))),
     )
+
+
+for _container in (Parameters, Control, State):
+    _register(_container)
 
 
 def select_device(device: str | None, dtype: str) -> jax.Device:
@@ -46,40 +48,40 @@ def select_device(device: str | None, dtype: str) -> jax.Device:
     return devices[int(index or 0)]
 
 
-def array(run: ModelRuntime, value: Any) -> jax.Array:
+def array(runtime: ModelRuntime, value: Any) -> jax.Array:
     """Place authoring defaults on the selected device.
 
     Args:
-        run: Receiving runtime.
+        runtime: Receiving runtime.
         value: Host values.
 
     Returns:
         A native array.
     """
-    return jnp.asarray(value, dtype=run.dtype, device=run.device)
+    return jnp.asarray(value, dtype=runtime.dtype, device=runtime.device)
 
 
-def validate(run: ModelRuntime, value: Any, name: str) -> None:
+def validate(runtime: ModelRuntime, value: Any, name: str) -> None:
     """Check type, precision and placement without reading device values.
 
     Args:
-        run: Selected runtime.
+        runtime: Selected runtime.
         value: Native leaf or tracer.
         name: Field for diagnostics.
     """
     if not isinstance(value, (jax.Array, jax.core.Tracer)) or value.dtype != np.dtype(
-        run.dtype
+        runtime.dtype
     ):
-        raise TypeError(f"{name}: expected JAX {run.dtype}")
-    if not isinstance(value, jax.core.Tracer) and value.devices() != {run.device}:
-        raise ValueError(f"{name}: expected {run.device}")
+        raise TypeError(f"{name}: expected JAX {runtime.dtype}")
+    if not isinstance(value, jax.core.Tracer) and value.devices() != {runtime.device}:
+        raise ValueError(f"{name}: expected {runtime.device}")
 
 
-def import_array(run: ModelRuntime, value: Any, copy: bool) -> jax.Array:
+def import_array(runtime: ModelRuntime, value: Any, copy: bool) -> jax.Array:
     """Receive native or DLPack inputs at a host boundary.
 
     Args:
-        run: Receiving runtime.
+        runtime: Receiving runtime.
         value: Numeric producer.
         copy: Require a fresh buffer or an exact alias.
 
@@ -91,24 +93,24 @@ def import_array(run: ModelRuntime, value: Any, copy: bool) -> jax.Array:
     if not isinstance(value, jax.Array):
         if not hasattr(value, "__dlpack__"):
             raise TypeError("Expected an array with DLPack support")
-        value = jax.dlpack.from_dlpack(value, device=run.device, copy=copy)
+        value = jax.dlpack.from_dlpack(value, device=runtime.device, copy=copy)
     elif copy:
-        value = jax.device_put(value, run.device).copy()
-    validate(run, value, "import")
+        value = jax.device_put(value, runtime.device).copy()
+    validate(runtime, value, "import")
     return value
 
 
-def broadcast(value: jax.Array, count: int) -> jax.Array:
+def broadcast(value: jax.Array, num_worlds: int) -> jax.Array:
     """Expand only the world axis.
 
     Args:
-        value: Array with one or count rows.
-        count: Destination world count.
+        value: Array with one or num_worlds rows.
+        num_worlds: Destination world count.
 
     Returns:
         World-major array.
     """
-    return jnp.broadcast_to(value, (count, *value.shape[1:]))
+    return jnp.broadcast_to(value, (num_worlds, *value.shape[1:]))
 
 
 def combine(values: list, mode: str) -> jax.Array:
@@ -121,9 +123,9 @@ def combine(values: list, mode: str) -> jax.Array:
     Returns:
         Array with the largest required row count.
     """
-    count = max(x.shape[0] for x in values)
+    num_worlds = max(x.shape[0] for x in values)
     join = jnp.stack if mode == "stack" else jnp.concatenate
-    return join([broadcast(x, count) for x in values], axis=1)
+    return join([broadcast(x, num_worlds) for x in values], axis=1)
 
 
 def gather(source: jax.Array, rows: tuple | None, cols: tuple | None) -> jax.Array:
@@ -166,59 +168,61 @@ def extract(value: jax.Array, start: int, shape: tuple) -> jax.Array:
 def update(
     source: jax.Array,
     value: jax.Array,
-    count: int,
+    num_worlds: int,
     rows: tuple | None,
     cols: tuple | None,
-    mutable: bool,
-    state: bool,
+    is_mutable: bool,
+    is_state: bool,
 ) -> jax.Array:
     """Scatter selected values while preserving shared gradients.
 
     Args:
         source: Input leaf.
         value: Replacement values.
-        count: Number of instances.
+        num_worlds: Number of instances.
         rows: Local rows or all.
         cols: Vector columns or all.
-        mutable: Always false for JAX.
-        state: Require independent state rows.
+        is_mutable: Always false for JAX.
+        is_state: Require independent state rows.
 
     Returns:
         Updated immutable leaf.
     """
     if rows is None and cols is None:
-        return broadcast(value, count) if state else value
-    source = broadcast(source, count)
-    r = jnp.arange(count) if rows is None else jnp.array(rows)
+        return broadcast(value, num_worlds) if is_state else value
+    source = broadcast(source, num_worlds)
+    r = jnp.arange(num_worlds) if rows is None else jnp.array(rows)
     if cols is None:
         return source.at[r].set(value)
     return source.at[r[:, None], jnp.array(cols, dtype=int)].set(value)
 
 
-def status(run: ModelRuntime) -> Any:
+def status(runtime: ModelRuntime) -> Any:
     """Allocate success codes.
 
     Args:
-        run: Bound world layout.
+        runtime: Bound world layout.
 
     Returns:
         Device status.
     """
-    return make_status(jnp.zeros(run.num_worlds, dtype=jnp.int32, device=run.device))
+    return make_status(
+        jnp.zeros(runtime.num_worlds, dtype=jnp.int32, device=runtime.device)
+    )
 
 
-def map_worlds(function: Any, count: int, *values: jax.Array) -> Any:
+def map_worlds(function: Any, num_worlds: int, *values: jax.Array) -> Any:
     """Vectorize a single-world operation with unmapped shared inputs.
 
     Args:
         function: Pure operation on one world.
-        count: World count even when every source is shared.
+        num_worlds: World count even when every source is shared.
         *values: Leaves with a leading singleton or world dimension.
 
     Returns:
         Batched results in world order.
     """
     axes = tuple(None if x.shape[0] == 1 else 0 for x in values)
-    return jax.vmap(function, in_axes=axes, axis_size=count)(
+    return jax.vmap(function, in_axes=axes, axis_size=num_worlds)(
         *(x[0] if axis is None else x for x, axis in zip(values, axes, strict=True))
     )

@@ -1,0 +1,172 @@
+# ruff: noqa: UP018
+"""Propagate spatial motion over serial increments of arbitrary width."""
+
+import warp as wp
+
+from ...mechanics import serial as s
+from ..math.lie_algebra import se3
+from ..math.lie_algebra.jacobian_coefficients import spatial_left_jacobian_coefficients
+from ..math.spatial import Vec6d, angular_part, linear_part
+from . import magnus
+from .joints import eval_joint_motion
+from .links import eval_link_motion
+from .strain import basis_column
+
+
+@wp.struct
+class Motion:
+    rotation: wp.mat33d
+    position: wp.vec3d
+
+
+@wp.struct
+class Path:
+    steps: wp.array2d[wp.float64]
+    coordinates: wp.array2d[wp.float64]
+    components: wp.array[int]
+    targets: wp.array[int]
+    poses: wp.array2d[Motion]
+    columns: wp.array3d[Vec6d]
+
+
+@wp.func
+def spatial_vector(angular: wp.vec3d, linear: wp.vec3d) -> Vec6d:
+    """Pack angular and linear components.
+
+    Args:
+        angular: Angular vector.
+        linear: Linear vector.
+
+    Returns:
+        Angular first spatial vector.
+    """
+    return Vec6d(angular[0], angular[1], angular[2], linear[0], linear[1], linear[2])
+
+
+@wp.func
+def transport(frame: Motion, value: Vec6d) -> Vec6d:
+    """Apply the spatial adjoint from a local frame to the world origin.
+
+    Args:
+        frame: World pose.
+        value: Local screw.
+
+    Returns:
+        World screw at the origin.
+    """
+    angular = frame.rotation * angular_part(value)
+    return spatial_vector(
+        angular, frame.rotation * linear_part(value) + wp.cross(frame.position, angular)
+    )
+
+
+@wp.func
+def point_column(value: Vec6d, position: wp.vec3d) -> Vec6d:
+    """Shift a spatial column to a moving point.
+
+    Args:
+        value: World screw at the origin.
+        position: Point in world axes.
+
+    Returns:
+        Angular and linear velocity at the point.
+    """
+    return spatial_vector(
+        angular_part(value),
+        linear_part(value) + wp.cross(angular_part(value), position),
+    )
+
+
+@wp.func
+def eval_frame_motion(
+    path: Path,
+    packed_params: wp.array2d[wp.float64],
+    local_world_id: int,
+    offset: int,
+    num_dofs: int,
+    compute_columns: bool,
+) -> bool:
+    """Propagate poses and velocity columns through the shared path.
+
+    Args:
+        path: Increments and reusable motion buffers.
+        packed_params: Physical inputs and state by world.
+        local_world_id: Group row.
+        offset: Configuration start.
+        num_dofs: Generalized velocity width.
+        compute_columns: Evaluate the spatial Jacobian.
+
+    Returns:
+        Whether all increments were valid.
+    """
+    steps = path.steps
+    root = Motion()
+    root.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
+    path.poses[local_world_id, 0] = root
+    valid = bool(True)
+    for j in range(num_dofs):
+        if compute_columns:
+            path.columns[local_world_id, 0, j] = Vec6d()
+        if not wp.isfinite(packed_params[local_world_id, offset + j]):
+            valid = False
+    for node in range(1, steps.shape[0]):
+        parent = int(steps[node, s.PARENT])
+        base = path.poses[local_world_id, parent]
+        kind = int(steps[node, s.KIND])
+        start = int(steps[node, s.START])
+        stop = int(steps[node, s.STOP])
+        xi = Vec6d()
+        screw = Vec6d()
+        samples = magnus.Samples()
+        transform = wp.mat44d()
+        if kind == s.FIXED:
+            for a in range(4):
+                for b in range(4):
+                    transform[a, b] = steps[node, s.POSE + 4 * a + b]
+        else:
+            if kind == s.BACKBONE:
+                samples, ok = eval_link_motion(
+                    steps,
+                    path.components,
+                    packed_params,
+                    local_world_id,
+                    node,
+                    offset,
+                    path.coordinates[local_world_id, node],
+                )
+                if not ok:
+                    valid = False
+                xi = magnus.increment(samples)
+            else:
+                screw = eval_joint_motion(
+                    packed_params, local_world_id, int(steps[node, s.FIELD]), kind
+                )
+                xi = screw * packed_params[local_world_id, offset + start]
+            transform = se3.exp(xi)
+        current = Motion()
+        current.position = base.position + base.rotation * wp.vec3d(
+            transform[0, 3], transform[1, 3], transform[2, 3]
+        )
+        current.rotation = base.rotation * se3.rotation(transform)
+        path.poses[local_world_id, node] = current
+        if compute_columns:
+            coeff = spatial_left_jacobian_coefficients(
+                wp.dot(angular_part(xi), angular_part(xi))
+            )
+            for j in range(num_dofs):
+                col = path.columns[local_world_id, parent, j]
+                if j >= start and j < stop:
+                    local = screw
+                    if kind == s.BACKBONE:
+                        left = basis_column(
+                            steps, path.components, node, j, samples.first
+                        )
+                        right = basis_column(
+                            steps, path.components, node, j, samples.second
+                        )
+                        local = se3.left_jacobian_action(
+                            xi, magnus.direction(samples, left, right), coeff
+                        )
+                    col = col + transport(base, local)
+                path.columns[local_world_id, node, j] = col
+    return valid
