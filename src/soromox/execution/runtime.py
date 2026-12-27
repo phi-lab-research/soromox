@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from . import backends, defaults
 from .arrays import Control, Parameters, State, import_tree
+from .derivatives import Differentiable
 from .integration import IntegrationMethod, Integrator
 from .integration.protocols import SolverT
 from .queries import ErrorPolicy, Query, UnsupportedQueryError
@@ -75,11 +76,21 @@ class ModelRuntime:
         """
         return cls(models, backend=backend, device=device, dtype=dtype)
 
-    def query(self, name: str) -> Query:
+    def query(
+        self,
+        name: str,
+        *,
+        derivatives: str = "mixed",
+        modes: tuple = (),
+        wrt: tuple = (),
+    ) -> Query | Differentiable:
         """Resolve all structural requirements before any numerical launch.
 
         Args:
             name: Public query name.
+            derivatives: Mixed, analytic or autodiff rule selection.
+            modes: Requested directional and transpose products.
+            wrt: Active operand names or typed parameter references.
 
         Returns:
             A cached callable for this runtime.
@@ -104,6 +115,15 @@ class ModelRuntime:
                         f"{self.backend} {name}, model {model.spec.root.name}, worlds {world_ids}: {reason}"
                     )
             self._queries[name] = self._ops.resolve(self, name)
+        if modes or wrt or derivatives != "mixed":
+            return Differentiable(
+                self,
+                name,
+                self._queries[name],
+                derivatives,
+                tuple(modes or ("jvp", "vjp")),
+                tuple(wrt),
+            )
         return self._queries[name]
 
     def explain(self, name: str) -> dict:
@@ -111,6 +131,9 @@ class ModelRuntime:
 
         Args:
             name: Public query name.
+            derivatives: Mixed, analytic or autodiff rule selection.
+            modes: Requested directional and transpose products.
+            wrt: Active operand names or typed parameter references.
 
         Returns:
             Resolved binding or an explanation of missing support.

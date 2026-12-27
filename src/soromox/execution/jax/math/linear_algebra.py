@@ -1,8 +1,12 @@
 """Linear solves for JAX arrays."""
 
+from contextvars import ContextVar
+
 import jax
 import jax.numpy as jnp
 from jax import Array
+
+solve_policy = ContextVar("solve_policy", default="autodiff")
 
 
 def cholesky_solve(matrix: Array, rhs: Array) -> tuple[Array, Array]:
@@ -20,3 +24,35 @@ def cholesky_solve(matrix: Array, rhs: Array) -> tuple[Array, Array]:
     singular = ~jnp.isfinite(factor).all()
     safe = jnp.where(singular, jnp.eye(rhs.size, dtype=rhs.dtype), factor)
     return jax.scipy.linalg.cho_solve((safe, True), rhs), singular
+
+
+@jax.custom_jvp
+def implicit_solve(matrix: Array, rhs: Array) -> Array:
+    """Solve a positive definite system with a matrix action derivative.
+
+    Args:
+        matrix: Generalized inertia.
+        rhs: Net generalized force.
+
+    Returns:
+        Generalized acceleration.
+    """
+    return cholesky_solve(matrix, rhs)[0]
+
+
+@implicit_solve.defjvp
+def _solve_jvp(primals: tuple, tangents: tuple) -> tuple:
+    """Apply the implicit function rule to the linear solve.
+
+    Args:
+        primals: Inertia and net force.
+        tangents: Their variations.
+
+    Returns:
+        Acceleration and its variation.
+    """
+    matrix, rhs = primals
+    dm, dr = tangents
+    factor = jnp.linalg.cholesky(matrix)
+    a = jax.scipy.linalg.cho_solve((factor, True), rhs)
+    return a, jax.scipy.linalg.cho_solve((factor, True), dr - dm @ a)

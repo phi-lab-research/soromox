@@ -68,3 +68,28 @@ For a method with its own numerical driver, implement
 `smx.IntegrationMethod.bind(runtime, *, dt)` and return an `smx.Integrator`
 with `step`, `rollout` and `resume`. Validate backend support during
 binding. Raise `smx.UnsupportedQueryError` for unavailable operations.
+
+## Differentiate a step
+
+Select active inputs at binding. For a homogeneous runtime and a rod handle
+`link`, use the input density itself as a direction to measure the response
+to a fractional density change. Both backends accept the same code.
+
+```python
+density = model.parameters[link].density
+op = solver.query("step", modes=("jvp", "vjp"), wrt=(density,))
+result, linear = op.linearize(params, state, control)
+with linear:
+    direction = params.tangent({density: params[link].density})
+    delta = linear.jvp(params=direction)
+    gradient = linear.vjp(result.tangent(v=result.v)).params[link].density
+```
+
+The reverse product differentiates half the summed squared velocity.
+A shared density has a single gradient row summed across worlds. Keep the
+inputs intact until the recording closes. Use `derivatives="mixed"` for
+the implicit JAX solve rule or Warp recording. JAX also supports
+`derivatives="autodiff"`. Requests for unavailable strict policies raise
+`UnsupportedQueryError`. Warp recordings store local partial derivatives for
+every world. Start with small batches. Bounded commands and distinct frame
+coordinates across worlds currently require additional Warp derivative rules.

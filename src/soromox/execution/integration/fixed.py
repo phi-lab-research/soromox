@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 
 from ..actuation import queries as actuation
 from ..arrays import State
+from ..derivatives import Differentiable
+from ..queries import UnsupportedQueryError
 from .protocols import StepOperator
 
 if TYPE_CHECKING:
@@ -241,3 +243,28 @@ class FixedStepIntegrator:
             return result, status
         status.raise_if_failed()
         return result
+
+    def query(self, name, *, derivatives="mixed", modes=(), wrt=()):
+        """Bind a step for evaluation or linearization.
+
+        Args:
+            name: Step operation.
+            derivatives: Rule policy.
+            modes: Requested products.
+            wrt: Active arguments and fields.
+
+        Returns:
+            Bound step or its differentiable wrapper.
+        """
+        if name != "step":
+            raise UnsupportedQueryError(name)
+        if not (modes or wrt or derivatives != "mixed"):
+            return self.step
+        return Differentiable(
+            self.runtime,
+            name,
+            self.step,
+            derivatives,
+            tuple(modes or ("jvp", "vjp")),
+            tuple(wrt),
+        )
