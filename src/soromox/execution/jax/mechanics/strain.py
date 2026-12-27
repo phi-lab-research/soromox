@@ -7,13 +7,16 @@ from ...mechanics import traversal
 from ..operands import map_worlds
 
 
-def basis(plan: traversal.Traversal, steps: Array, fraction: Array) -> Array:
+def basis(
+    plan: traversal.Traversal, steps: Array, fraction: Array, params: Array
+) -> Array:
     """Evaluate the sparse strain map in each integration interval.
 
     Args:
         plan: Static coefficient ordering.
         steps: Traversal rows.
         fraction: Normalized abscissa per step.
+        params: Editable physical fields including reference lengths.
 
     Returns:
         Array of shape (steps, 6, nv) in angular then linear order.
@@ -25,10 +28,26 @@ def basis(plan: traversal.Traversal, steps: Array, fraction: Array) -> Array:
     )
     values = jnp.ones_like(degrees, dtype=x.dtype)
     prev = jnp.ones_like(x)
+    polynomials = [prev]
     cur = x
     for k in range(1, plan.max_degree + 1):
+        polynomials.append(cur)
         values = jnp.where(degrees == k, cur[:, None], values)
         prev, cur = cur, ((2 * k + 1) * x * cur - k * prev) / (k + 1)
+    if len(plan.modes):
+        base = steps[:, traversal.MODES, None].astype(int)
+        indices = base + columns - steps[:, traversal.START, None].astype(int)
+        modes = jnp.asarray(plan.modes, dtype=x.dtype)[
+            indices.clip(0, len(plan.modes) - 1)
+        ]
+        transformed = jnp.einsum("ijk,ik->ij", modes, jnp.stack(polynomials, axis=1))
+        values = jnp.where(base >= 0, transformed, values)
+    if plan.normalized:
+        length = params[steps[:, traversal.FIELD].astype(int)]
+        angular = jnp.asarray(plan.components) < 3
+        values = values / jnp.where(
+            (steps[:, traversal.NORMALIZE, None] > 0) & angular, length[:, None], 1
+        )
     mask = (columns >= steps[:, traversal.START, None]) & (
         columns < steps[:, traversal.STOP, None]
     )

@@ -65,6 +65,35 @@ assert articulated.num_generalized_coordinates == articulated.num_generalized_ve
 See [Serial kinematics](../kinematics-and-dynamics.md#serial-kinematics)
 to evaluate poses and Jacobians at several points on the hinged rod.
 
+### Choose endpoint values instead of Legendre coefficients
+
+Keep the upper link from the example and describe the lower link by its
+bending increments at the two ends. Each row gives the coefficients of
+a mode in ascending Legendre order. The two modes below are `(1-x)/2`
+and `(1+x)/2` for local cell coordinate x on [-1, 1].
+
+```python
+endpoints = smx.PolynomialBasis(
+    name="endpoint_bending", order=1, strain_components=bend,
+    coefficients=((0.5, -0.5), (0.5, 0.5)),
+)
+alternative = loaded_arm.build(spatial_discretization={
+    upper: first.spatial_discretization,
+    lower: smx.GVS(basis=endpoints),
+})
+assert alternative.num_generalized_coordinates == 5
+```
+
+Use fewer independent rows to reduce the number of coordinates. For
+multiple components, `mode_counts` selects how many leading rows to keep
+for each. Use `PolynomialBasis.interpolate` to approximate a function
+at Gauss nodes before building the model.
+
+Angular coefficients have units of rad/m by default. With
+`normalize_rotation=True` they have units of radians. Each backend
+divides angular modes by the editable link length in every world,
+including during strain sampling, integration and tendon projection.
+
 ## Refine integration along a link
 
 `cells` changes the number of independent strain coefficients.

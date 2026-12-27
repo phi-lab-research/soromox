@@ -6,10 +6,9 @@ from typing import Any
 import numpy as np
 
 from ... import model as sm
-from ...model.spatial_discretization import _COMPONENTS
 from ..queries import UnsupportedQueryError
 
-# Scalar columns of a step. The last 16 entries hold a row-major fixed pose.
+# Scalar columns of a step. Optional polynomial coefficients follow the fixed pose.
 (
     PARENT,
     KIND,
@@ -25,6 +24,8 @@ from ..queries import UnsupportedQueryError
     IS_PLANAR,
     POSE,
 ) = range(13)
+MODES = POSE + 16
+NORMALIZE = MODES + 1
 FIXED, REVOLUTE, PRISMATIC, BACKBONE, PLANAR, FREE = range(6)
 
 
@@ -44,6 +45,8 @@ class Traversal:
     targets: np.ndarray
     sample_shape: tuple[int, ...]
     max_degree: int
+    modes: np.ndarray
+    normalized: bool
 
 
 class Builder:
@@ -69,6 +72,7 @@ class Builder:
         self.indices: dict[tuple, int] = {}
         self.components = np.zeros(model.num_generalized_velocities, np.int32)
         self.max_degree = 0
+        self.strain_bases: dict[int, sm.StrainBasis] = {}
         self.add(0)
         self.add_field(None, "gravity", 3)
         self.edges = {edge.child: edge for edge in model.spec.connections}
@@ -107,14 +111,11 @@ class Builder:
                 self.add_field(link, "length")
                 self.add_field(link, "reference_strain", 6)
                 if choice.basis is not None:
-                    order = choice.basis.order
-                    self.max_degree = max(self.max_degree, order)
+                    self.strain_bases[self.offsets[link]] = choice.basis
+                    self.max_degree = max(self.max_degree, choice.basis.order)
                     self.components[link_layout.v] = [
-                        _COMPONENTS.index(component)
-                        for _ in range(choice.cells)
-                        for component in choice.basis.strain_components
-                        for _ in range(order + 1)
-                    ]
+                        axis for axis, _ in choice.basis.columns
+                    ] * choice.cells
 
     def add_field(self, owner: Any, name: str, width: int = 1) -> None:
         """Register physical storage shared by all worlds.
@@ -309,15 +310,39 @@ class Builder:
         Returns:
             Packed steps, field keys and requested output nodes.
         """
+        steps = np.asarray(self.steps, float)
+        # Store each distinct nonstandard basis once, independent of grid size.
+        rows = []
+        offsets = {}
+        metadata = np.zeros((len(steps), 2))
+        metadata[:, 0] = -1
+        for field, basis in self.strain_bases.items():
+            selected = (steps[:, KIND] == BACKBONE) & (steps[:, FIELD] == field)
+            metadata[selected, 1] = basis.normalize_rotation
+            if (
+                type(basis) is sm.LegendreBasis
+                and min(basis.mode_counts) == basis.order + 1
+            ):
+                continue
+            if basis not in offsets:
+                offsets[basis] = len(rows)
+                matrix = np.pad(
+                    basis.mode_matrix(), ((0, 0), (0, self.max_degree - basis.order))
+                )
+                rows.extend(matrix[j] for _, j in basis.columns)
+            metadata[selected, 0] = offsets[basis]
+        steps = np.column_stack((steps, metadata))
         return Traversal(
             tuple(self.fields),
             self.width,
-            np.asarray(self.steps, float),
+            steps,
             np.stack(self.coordinates, axis=1).astype(float),
             self.components,
             np.array(targets, np.int32),
             shape,
             self.max_degree,
+            np.asarray(rows, dtype=float).reshape(-1, self.max_degree + 1),
+            any(b.normalize_rotation for b in self.strain_bases.values()),
         )
 
 

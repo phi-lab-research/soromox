@@ -40,6 +40,7 @@ class Path:
     Attributes:
         steps: Parent indices, motion kinds and local coordinate slices.
         coordinates: Material locations for each shared or world specific row.
+        modes: Shared Legendre coefficient rows.
         components: Strain component index per reduced coordinate.
         targets: Output node indices in query order.
         poses: Writable motion records by world and node.
@@ -50,6 +51,7 @@ class Path:
     steps: wp.array2d[wp.float64]
     coordinates: wp.array2d[wp.float64]
     components: wp.array[int]
+    modes: wp.array2d[wp.float64]
     targets: wp.array[int]
     poses: wp.array2d[Motion]
     columns: wp.array3d[Vec6d]
@@ -249,6 +251,7 @@ def eval_increment(
             samples, ok = eval_link_motion(
                 steps,
                 path.components,
+                path.modes,
                 packed_params,
                 local_world_id,
                 node,
@@ -305,14 +308,27 @@ def eval_increment(
                 if kind == traversal.BACKBONE:
                     left = Vec6d()
                     right = Vec6d()
-                    if is_constant_strain:
-                        left[path.components[j]] = wp.float64(1.0)
-                    else:
-                        left = basis_column(
-                            steps, path.components, node, j, samples.first
-                        )
+                    length = packed_params[
+                        local_world_id, int(steps[node, traversal.FIELD])
+                    ]
+                    left = basis_column(
+                        steps,
+                        path.components,
+                        path.modes,
+                        length,
+                        node,
+                        j,
+                        samples.first,
+                    )
+                    if not is_constant_strain:
                         right = basis_column(
-                            steps, path.components, node, j, samples.second
+                            steps,
+                            path.components,
+                            path.modes,
+                            length,
+                            node,
+                            j,
+                            samples.second,
                         )
                     if compute_bias_acceleration:
                         speed = packed_params[local_world_id, offset + num_dofs + j]

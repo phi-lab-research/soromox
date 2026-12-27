@@ -11,7 +11,10 @@ from soromox.execution.status import OPERATION_IDS, StatusCode
 from soromox.execution.warp import api
 from soromox.execution.warp.derivatives import products
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
-from tests.execution.constitutive_cases import check_constitutive_terms
+from tests.execution.constitutive_cases import (
+    check_constitutive_terms,
+    check_static_balance,
+)
 
 
 def test_constitutive_terms(device: str) -> None:
@@ -132,3 +135,12 @@ def test_mixed_mechanics_buffers(device: str, dtype: str) -> None:
         diagnostics.code.numpy(), [0, 0, StatusCode.INVALID_INPUT]
     )
     assert diagnostics.operation.numpy()[2] == OPERATION_IDS["elastic_energy"]
+
+
+def test_static_balance(device: str) -> None:
+    """Check user modes and static compensation on Warp.
+
+    Args:
+        device: Execution device.
+    """
+    check_static_balance("warp", device, lambda x: x.numpy())

@@ -48,7 +48,7 @@ def _project_tendons(
     Returns:
         Updated coordinates, projection and per-world validity.
     """
-    channels, links, q_start, v_start, num_modes = plan.node_indices.T
+    channels, links, q_start, v_start, num_modes, normalized = plan.node_indices.T
     length = _columns(params, plan.length_keys)[:, links]
     strain = _columns(params, plan.reference_strain_keys)[:, links, :]
     basis = jnp.asarray(plan.basis, dtype=q.dtype)
@@ -58,7 +58,11 @@ def _project_tendons(
         modes = np.arange(width)
         active = modes < num_modes[:, None]
         q_indices = np.where(active, q_start[:, None] + modes, 0)
-        strain = strain + jnp.einsum("wnk,nkj->wnj", q[:, q_indices], basis)
+        delta = jnp.einsum("wnk,nkj->wnj", q[:, q_indices], basis)
+        if np.any(normalized):
+            scale = jnp.where(normalized, 1 / length, 1)[..., None]
+            delta = delta.at[..., :3].multiply(scale)
+        strain = strain + delta
     weight, distance, y, z, dy, dz, direction = jnp.asarray(plan.nodes, dtype=q.dtype).T
     zero = jnp.zeros_like(y)
     slope = jnp.stack((zero, dy, dz), axis=-1)
@@ -73,6 +77,8 @@ def _project_tendons(
     if width:
         force = (weight * direction / size)[..., None] * tangent
         wrench = jnp.concatenate((jnp.cross(offset, force), force), axis=-1)
+        if np.any(normalized):
+            wrench = wrench.at[..., :3].multiply(scale)
         values = jnp.einsum("wnj,nkj->wnk", wrench, basis)
         v_indices = np.where(active, v_start[:, None] + modes, 0)
         matrix = matrix.at[:, v_indices, channels[:, None]].add(values)

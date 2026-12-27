@@ -11,6 +11,7 @@ from .strain import basis_column
 def eval_link_motion(
     steps: wp.array2d[wp.float64],
     components: wp.array[int],
+    modes: wp.array2d[wp.float64],
     packed_params: wp.array2d[wp.float64],
     local_world_id: int,
     node: int,
@@ -22,6 +23,7 @@ def eval_link_motion(
     Args:
         steps: Increment descriptors.
         components: Component index of each coefficient.
+        modes: Shared Legendre coefficient rows.
         packed_params: World rows of physical fields followed by state.
         local_world_id: Group row.
         node: Current step.
@@ -56,7 +58,10 @@ def eval_link_motion(
         for k in range(
             int(steps[node, traversal.START]), int(steps[node, traversal.STOP])
         ):
-            samples.left[components[k]] += packed_params[local_world_id, offset + k]
+            samples.left += (
+                basis_column(steps, components, modes, length, node, k, samples.first)
+                * packed_params[local_world_id, offset + k]
+            )
         return samples, length > wp.float64(0.0) and end >= wp.float64(
             0.0
         ) and end <= wp.float64(1.0)
@@ -64,10 +69,13 @@ def eval_link_motion(
     for k in range(int(steps[node, traversal.START]), int(steps[node, traversal.STOP])):
         q = packed_params[local_world_id, offset + k]
         samples.left = (
-            samples.left + basis_column(steps, components, node, k, samples.first) * q
+            samples.left
+            + basis_column(steps, components, modes, length, node, k, samples.first) * q
         )
         samples.right = (
-            samples.right + basis_column(steps, components, node, k, samples.second) * q
+            samples.right
+            + basis_column(steps, components, modes, length, node, k, samples.second)
+            * q
         )
     return samples, length > wp.float64(0.0) and end >= wp.float64(
         0.0

@@ -158,6 +158,8 @@ def launch_mechanics(
             dim=shape,
             inputs=[
                 params._leaves[group.layout.fields[0]],
+                params._leaves[group.layout.fields[1]],
+                group.link.layout.spatial_discretization.normalize_rotation,
                 state[model].q,
                 group.link.layout.q.start,
                 group.basis,

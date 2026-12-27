@@ -5,7 +5,6 @@ from dataclasses import dataclass
 import numpy as np
 
 from ... import model as sm
-from ...model.spatial_discretization import _COMPONENTS
 from ..queries import UnsupportedQueryError
 
 
@@ -102,21 +101,16 @@ def span_layout(model: sm.Model, span: sm.Span) -> SpanLayout:
     cells = (samples * choice.cells).astype(np.int32)
     modes = np.zeros((len(samples), width, 6))
     if choice.basis:
-        order = choice.basis.order
-        values = np.polynomial.legendre.legvander(
-            2 * (samples * choice.cells - cells) - 1, order
-        )
-        components = choice.basis.strain_components
-        for index, component in enumerate(components):
-            first = index * (order + 1)
-            modes[:, first : first + order + 1, _COMPONENTS.index(component)] = values
+        values = choice.basis.sample(2 * (samples * choice.cells - cells) - 1)
+        for index, (axis, mode) in enumerate(choice.basis.columns):
+            modes[:, index, axis] = values[:, mode]
     return SpanLayout(link, layout.q, layout.v, nodes, cells * width, modes)
 
 
 # Integer columns in effort order. A negative index denotes an absent field.
 JOINT_Q, JOINT_V, GEAR_INDEX, FILTER_INDEX, NODE_START, NODE_STOP = range(6)
 # Integer columns in quadrature order.
-CHANNEL, LINK_INDEX, Q_START, V_START, NUM_MODES = range(5)
+CHANNEL, LINK_INDEX, Q_START, V_START, NUM_MODES, NORMALIZE = range(6)
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,8 +190,15 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
             link_index = links.setdefault(plan.link, len(links))
             width = plan.cell_basis.shape[1]
             count = len(plan.nodes)
-            indices = np.empty((count, 5), dtype=np.int32)
-            indices[:] = (channel, link_index, plan.q.start, plan.v.start, width)
+            indices = np.empty((count, 6), dtype=np.int32)
+            indices[:] = (
+                channel,
+                link_index,
+                plan.q.start,
+                plan.v.start,
+                width,
+                model[plan.link].layout.spatial_discretization.normalize_rotation,
+            )
             indices[:, Q_START] += plan.mode_start
             indices[:, V_START] += plan.mode_start
             modes.append(plan.cell_basis)
@@ -215,7 +216,7 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
         channels,
         projection_channels,
         limits,
-        np.concatenate(node_indices) if node_indices else np.empty((0, 5), np.int32),
+        np.concatenate(node_indices) if node_indices else np.empty((0, 6), np.int32),
         np.concatenate(nodes) if nodes else np.empty((0, 7)),
         basis,
         tuple(gears),

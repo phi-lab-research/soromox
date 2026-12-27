@@ -16,6 +16,8 @@ _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 def basis_column(
     steps: wp.array2d[wp.float64],
     components: wp.array[int],
+    modes: wp.array2d[wp.float64],
+    length: wp.float64,
     node: int,
     column_index: int,
     fraction: wp.float64,
@@ -25,6 +27,8 @@ def basis_column(
     Args:
         steps: Increment descriptors.
         components: Spatial index for each coefficient.
+        modes: Shared table of polynomial coefficients.
+        length: Current reference link length.
         node: Current increment.
         column_index: Generalized velocity index.
         fraction: Reference link fraction.
@@ -40,12 +44,27 @@ def basis_column(
     ) - wp.float64(1.0)
     previous = wp.float64(0.0)
     value = wp.float64(1.0)
-    for k in range(1, degree + 1):
+    limit = degree
+    base = int(steps[node, traversal.MODES])
+    transformed = wp.float64(0.0)
+    if base >= 0:
+        limit = int(steps[node, traversal.DEGREE])
+        base += column_index - int(steps[node, traversal.START])
+        transformed = modes[base, 0]
+    for k in range(1, limit + 1):
         next_value = (
             wp.float64(2 * k - 1) * x * value - wp.float64(k - 1) * previous
         ) / wp.float64(k)
         previous = value
         value = next_value
+        if base >= 0:
+            transformed += modes[base, k] * value
+    if base >= 0:
+        value = transformed
+    if components[column_index] < 3 and steps[node, traversal.NORMALIZE] != wp.float64(
+        0.0
+    ):
+        value = value / length
     out = Vec6d()
     out[components[column_index]] = value
     return out
@@ -54,6 +73,8 @@ def basis_column(
 @wp.kernel
 def evaluate_strain_kernel(
     reference_strain: wp.array2d[Any],
+    length: wp.array[Any],
+    normalize_rotation: bool,
     q: wp.array2d[Any],
     start: int,
     basis: wp.array3d[wp.float64],
@@ -64,6 +85,8 @@ def evaluate_strain_kernel(
 
     Args:
         reference_strain: Shared or per-world intrinsic strain.
+        length: Reference length per shared or local row.
+        normalize_rotation: Scale angular modes by inverse length.
         q: Generalized coordinates.
         start: First coefficient of the selected link.
         basis: Six rows per sample in material coordinates.
@@ -75,8 +98,15 @@ def evaluate_strain_kernel(
     """
     world, row = wp.tid()
     value = wp.float64(reference_strain[world % reference_strain.shape[0], row % 6])
+    scale = wp.float64(1.0)
+    if normalize_rotation and row % 6 < 3:
+        scale = scale / wp.float64(length[world % length.shape[0]])
     for j in range(basis.shape[2]):
-        value += basis[world % basis.shape[0], row, j] * wp.float64(q[world, start + j])
+        value += (
+            scale
+            * basis[world % basis.shape[0], row, j]
+            * wp.float64(q[world, start + j])
+        )
     output[world, row] = type(reference_strain[0, 0])(value)
     if not wp.isfinite(output[world, row]):
         wp.atomic_max(status_codes, world, _INVALID_INPUT)

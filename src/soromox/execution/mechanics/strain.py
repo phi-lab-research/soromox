@@ -6,7 +6,6 @@ import numpy as np
 
 from ...model import Frame, FrameBinding, Link, Model
 from ..queries import UnsupportedQueryError
-from .traversal import Builder
 
 
 class StrainMap(NamedTuple):
@@ -57,13 +56,10 @@ def strain_map(model: Model, target: Frame, num_worlds: int) -> StrainMap:
     choice = link.layout.spatial_discretization
     basis = np.zeros((*grid.shape, 6, choice.num_coordinates))
     if choice.basis is not None:
-        degree = choice.basis.order
         width = choice.num_coordinates // choice.cells
-        components = Builder(model, num_worlds).components[link.layout.v]
         cell = np.minimum((grid * choice.cells).astype(int), choice.cells - 1)
-        values = np.polynomial.legendre.legvander(
-            2 * (grid * choice.cells - cell) - 1, degree
-        )
-        for j, axis in enumerate(components):
-            basis[..., axis, j] = (cell == j // width) * values[..., j % (degree + 1)]
+        values = choice.basis.sample(2 * (grid * choice.cells - cell) - 1)
+        for c in range(choice.cells):
+            for j, (axis, mode) in enumerate(choice.basis.columns):
+                basis[..., axis, c * width + j] = (cell == c) * values[..., mode]
     return StrainMap(link, basis)

@@ -83,5 +83,13 @@ def project_sites_kernel(
         stop = int(path.steps[node, traversal.STOP])
         fraction = data.sites[site, layout.FRACTION]
         for j in range(first, stop):
-            basis = basis_column(path.steps, path.components, node, j, fraction)
+            basis = basis_column(
+                path.steps,
+                path.components,
+                path.modes,
+                packed_params[world, int(path.steps[node, traversal.FIELD])],
+                node,
+                j,
+                fraction,
+            )
             sites.loads[site, world, 2 * num_dofs + j] = ds * wp.dot(basis, stress)

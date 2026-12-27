@@ -28,7 +28,7 @@ def eval_relative_motion(
         Parent relative poses in traversal order and a scalar validity flag.
     """
     steps = jnp.asarray(plan.steps, dtype=q.dtype)
-    fixed = steps[:, traversal.POSE :].reshape(-1, 4, 4)
+    fixed = steps[:, traversal.POSE : traversal.MODES].reshape(-1, 4, 4)
     free = q.shape[0] != len(plan.components)
     values = q[1:] if free else q
     joint = eval_joint_motion(steps, params, values)

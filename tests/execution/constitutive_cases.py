@@ -7,8 +7,10 @@ import numpy as np
 import pytest
 
 from soromox import model as sm
+from soromox.execution import UnsupportedQueryError
 from soromox.execution.status import OPERATION_IDS, StatusCode
-from tests.cases.mechanisms import compliant_arm
+from soromox.model import presets
+from tests.cases.mechanisms import compliant_arm, filtered_flexor
 
 
 def check_constitutive_terms(
@@ -106,3 +108,92 @@ def check_constitutive_terms(
         host(run.elastic_force(params, state)) + host(run.damping_force(params, state)),
         host(terms.passive_force),
     )
+
+
+def check_static_balance(
+    backend: str, device: str, host: Callable[[Any], np.ndarray]
+) -> None:
+    """Verify held effort and a custom axial field against analytic integrals.
+
+    Args:
+        backend: Backend name.
+        device: Execution device.
+        host: Copy native values for comparison.
+    """
+    model = presets.pendulum(lengths=(0.4,), masses=(2.0,)).build()
+    run = model.prepare(backend=backend, device=device, dtype="float64")
+    params = run.parameters()
+    state = run.state(params)
+    hold = run.static_residual(params, state)
+    np.testing.assert_allclose(host(hold), 2 * 9.81 * 0.2)
+    np.testing.assert_allclose(
+        host(run.forward_dynamics(params, state, external_force=hold)), 0.0, atol=1e-10
+    )
+    with pytest.raises(UnsupportedQueryError):
+        run.query("inverse_kinematics")
+    basis = sm.PolynomialBasis(
+        order=1,
+        name="endpoints",
+        strain_components=("sigma_x",),
+        coefficients=((0.5, -0.5), (0.5, 0.5)),
+    )
+    spec = presets.planar_hsa(
+        length=0.2,
+        density=1000.0,
+        cross_section=sm.CrossSection.circular(radius=0.01),
+        material=sm.IsotropicMaterial(1e6, 0.3),
+    )
+    model = spec.build(spatial_discretization=sm.GVS(basis=basis))
+    run = model.prepare(backend=backend, device=device, dtype="float64")
+    params = run.parameters()
+    state = run.state(
+        params, q=run._ops.array(run, [[0.1, 0.3]]), v=run._ops.array(run, [[0.1, 0.2]])
+    )
+    np.testing.assert_allclose(
+        host(run.forward_kinematics(params, state, spec.root.tip))[0, 0, 3], 0.24
+    )
+    np.testing.assert_allclose(
+        host(run.strain(params, state, spec.root.frame(fraction=[[0.0, 0.5, 1.0]])))[
+            0, :, 3
+        ],
+        [1.1, 1.2, 1.3],
+    )
+    stiffness = 1e6 * np.pi * 0.01**2 * 0.2 * np.array([[2.0, 1.0], [1.0, 2.0]]) / 6
+    np.testing.assert_allclose(
+        host(run.static_residual(params, state)), [[0.1, 0.3]] @ stiffness
+    )
+    _, grad = run.query("static_residual", wrt=("state",)).vjp(
+        params, state, seed=run._ops.array(run, [[1.0, 0.0]])
+    )
+    np.testing.assert_allclose(host(grad.state.q), stiffness[:1])
+
+    # A constant bend specified in radians keeps its orientation as length changes.
+    rod = filtered_flexor()
+    modes = sm.PolynomialBasis(
+        name="reduced",
+        order=2,
+        strain_components=("kappa_z", "sigma_x"),
+        coefficients=((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+        mode_counts=(1, 2),
+        normalize_rotation=True,
+    )
+    model = rod.build(spatial_discretization=sm.GVS(basis=modes))
+    run = model.prepare(backend=backend, device=device, num_worlds=2, dtype="float64")
+    lengths = run._ops.array(run, [0.2, 0.4])
+    params = run.parameters().at[rod.root].set(length=lengths)
+    state = run.state(params, q=run._ops.array(run, [[0.1, 0.0, 0.0]]))
+    target = rod.root.tip
+    np.testing.assert_allclose(
+        host(run.strain(params, state, target))[:, 2], [0.5, 0.25]
+    )
+    np.testing.assert_allclose(
+        host(run.forward_kinematics(params, state, target))[:, 1, 0], np.sin(0.1)
+    )
+    moment = host(run.actuation_matrix(params, state))[:, 0, 0]
+    np.testing.assert_allclose(moment[0], moment[1])
+    assert abs(moment[0]) > 0
+    ref = model.parameters[rod.root].length
+    _, delta = run.query("strain", wrt=(ref,)).jvp(
+        params, state, target, tangents={"params": params.tangent({ref: lengths})}
+    )
+    np.testing.assert_allclose(host(delta)[:, 2], [-0.5, -0.25])

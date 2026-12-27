@@ -131,7 +131,7 @@ def eval_mass_site(
         c, b = cos(angle), sin(angle)
         axes = np.array([[1.0, 0.0, 0.0], [0.0, c, -b], [0.0, b, c]], object)
         tensor = (axes @ np.diag([iy + iz, iy, iz]) @ axes.T) * (rho * ds)
-        basis = eval_strain_basis(path, path.steps[node], fraction)
+        basis = eval_strain_basis(path, path.steps[node], fraction, p[int(length)])
         row = path.steps[node]
         cell = slice(int(row[traversal.START]), int(row[traversal.STOP]))
         strain = basis @ reduced[cell]

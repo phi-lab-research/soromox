@@ -277,7 +277,15 @@ def eval_mass_site(
     delta_xi = Vec6d()
     for j in range(first, stop):
         delta_xi += (
-            basis_column(path.steps, path.components, node, j, fraction)
+            basis_column(
+                path.steps,
+                path.components,
+                path.modes,
+                params[world, int(path.steps[node, traversal.FIELD])],
+                node,
+                j,
+                fraction,
+            )
             * params[world, offset + j]
         )
     shear = young / (two * (one + nu))
@@ -292,12 +300,26 @@ def eval_mass_site(
         # The constitutive law is linear in the active strain coefficients.
         # Contract only the basis columns belonging to this material cell.
         for j in range(first, stop):
-            row_basis = basis_column(path.steps, path.components, node, j, fraction)
+            row_basis = basis_column(
+                path.steps,
+                path.components,
+                path.modes,
+                params[world, int(path.steps[node, traversal.FIELD])],
+                node,
+                j,
+                fraction,
+            )
             column_moment = angular_modulus * angular_part(row_basis)
             force = linear_modulus * linear_part(row_basis)
             for k in range(first, stop):
                 column_basis = basis_column(
-                    path.steps, path.components, node, k, fraction
+                    path.steps,
+                    path.components,
+                    path.modes,
+                    params[world, int(path.steps[node, traversal.FIELD])],
+                    node,
+                    k,
+                    fraction,
                 )
                 data.terms[world, j * num_dofs + k] += ds * (
                     wp.dot(angular_part(column_basis), column_moment)
@@ -350,7 +372,15 @@ def accumulate_site_terms(
     if data.recursive:
         row = 0
     for j in range(first, stop):
-        column = basis_column(path.steps, path.components, node, j, fraction)
+        column = basis_column(
+            path.steps,
+            path.components,
+            path.modes,
+            params[world, int(path.steps[node, traversal.FIELD])],
+            node,
+            j,
+            fraction,
+        )
         data.terms[world, row + j] += ds * wp.dot(column, stress)
     return out
 

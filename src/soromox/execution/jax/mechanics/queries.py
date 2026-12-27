@@ -83,8 +83,12 @@ def _one(
                 generalized_input=data,
                 coordinates=coordinates,
             )
+        if name == "static_residual":
+            v = jnp.zeros_like(v)
         terms, valid = assemble(plan, name, packed_params, q, v, coordinates)
-        if name in mech.TERM_NAMES:
+        if name == "static_residual":
+            result = terms.gravity_force + terms.passive_force
+        elif name in mech.TERM_NAMES:
             result = getattr(terms, name)
         elif name == "dynamics_terms":
             result = terms
@@ -159,8 +163,15 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         if name == "strain":
             assert target is not None
             link, weights = strain_map(model, target, runtime.num_worlds)
+            if link.layout.spatial_discretization.normalize_rotation:
+                length = params._leaves[model, link.spec, "length"]
+                weights = jnp.asarray(weights, dtype=state.q.dtype)
+                angular = (jnp.arange(6) < 3)[:, None]
+                weights = weights / jnp.where(
+                    angular, length.reshape((-1,) + (1,) * (weights.ndim - 1)), 1
+                )
             result, valid = sample_strain(
-                runtime._ops.array(runtime, weights),
+                jnp.asarray(weights, dtype=state.q.dtype),
                 state.q[:, link.layout.q],
                 params._leaves[model, link.spec, "reference_strain"],
                 runtime.num_worlds,

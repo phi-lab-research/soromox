@@ -866,6 +866,35 @@ class ModelRuntime:
             params, state, errors=errors, workspace=workspace, out=out, status=status
         )
 
+    def static_residual(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Effort needed to hold the configuration under gravity and elasticity.
+
+        Args:
+            params: Physical inputs.
+            state: Configuration. Velocity is ignored.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Generalized effort of shape (W, nv).
+            Mixed Warp results use model keys. With ``errors="return"``,
+            the result is paired with diagnostics in global world order.
+        """
+        return self.query("static_residual")(
+            params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
     def inverse_dynamics(
         self,
         params: Parameters,

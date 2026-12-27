@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from math import prod
+
+import numpy as np
 
 from .quadrature import GaussLegendre, QuadratureLayout, _integer
 
@@ -13,16 +16,18 @@ _XY_COMPONENTS = ("kappa_z", "sigma_x", "sigma_y")
 
 
 @dataclass(frozen=True, slots=True)
-class LegendreBasis:
-    """Describe independent Legendre coefficients in each strain cell.
+class StrainBasis(ABC):
+    """Describe independent strain modes in each strain cell.
 
-    Use the ordinary Legendre polynomials on [-1, 1] from cell start to end.
+    Lower the modes to Legendre rows on [-1, 1] once during model construction.
     Each coefficient has the units of its strain component.
 
     Args:
         order: Maximum degree, including degree zero.
         strain_components: Nonempty subset of kappa_x, kappa_y, kappa_z
             [rad/m], sigma_x, sigma_y, sigma_z [dimensionless], in that order.
+        normalize_rotation: Divide angular modes by the current reference link length.
+        mode_counts: Number of leading modes used per component.
 
     Raises:
         ValueError: If the degree or component sequence is invalid.
@@ -32,6 +37,11 @@ class LegendreBasis:
     """Largest polynomial degree per active component."""
     strain_components: tuple[str, ...] = _COMPONENTS
     """Active components in canonical strain order."""
+
+    normalize_rotation: bool = field(default=False, kw_only=True)
+    """Represent integrated angular strain in radians."""
+    mode_counts: tuple[int, ...] | None = field(default=None, kw_only=True)
+    """Independent coordinate counts in active component order."""
 
     def __post_init__(self) -> None:
         """Freeze the component sequence and check canonical order."""
@@ -45,6 +55,155 @@ class LegendreBasis:
                 f"{_COMPONENTS}"
             )
         object.__setattr__(self, "strain_components", components)
+
+        if type(self.normalize_rotation) is not bool:
+            raise TypeError("normalize_rotation must be boolean")
+        matrix = np.asarray(self.mode_matrix(), dtype=float)
+        if (
+            matrix.ndim != 2
+            or matrix.shape[1] != self.order + 1
+            or not len(matrix)
+            or not np.isfinite(matrix).all()
+            or np.linalg.matrix_rank(matrix) != len(matrix)
+        ):
+            raise ValueError("Expected a finite full rank matrix of independent rows")
+        counts = self.mode_counts
+        if counts is None:
+            counts = (len(matrix),) * len(components)
+        counts = tuple(_integer(k, "mode count") for k in counts)
+        if len(counts) != len(components) or max(counts) != len(matrix):
+            raise ValueError("Supply one mode count per component and use every mode")
+        object.__setattr__(self, "mode_counts", counts)
+
+    @abstractmethod
+    def mode_matrix(self) -> np.ndarray:
+        """Lower one component's modes into Legendre coefficients.
+
+        Returns:
+            One row per mode and one column per degree from zero to order.
+        """
+
+    @property
+    def columns(self) -> tuple[tuple[int, int], ...]:
+        """Resolve local strain axes and mode rows.
+
+        Returns:
+            Pairs in generalized coordinate order within one cell.
+        """
+        return tuple(
+            (_COMPONENTS.index(c), j)
+            for c, n in zip(self.strain_components, self.mode_counts, strict=True)
+            for j in range(n)
+        )
+
+    def sample(self, coordinates: np.ndarray) -> np.ndarray:
+        """Tabulate unscaled modes on a fixed material grid.
+
+        Args:
+            coordinates: Local cell coordinates in [-1, 1].
+
+        Returns:
+            Values with one trailing axis for modes.
+        """
+        return (
+            np.polynomial.legendre.legvander(coordinates, self.order)
+            @ self.mode_matrix().T
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class LegendreBasis(StrainBasis):
+    """Use ordinary Legendre polynomials in ascending degree order.
+
+    Args:
+        order: Highest degree included.
+        strain_components: Active strain components in canonical order.
+        normalize_rotation: Scale angular rows by inverse link length.
+        mode_counts: Number of leading degrees for each component.
+    """
+
+    def mode_matrix(self) -> np.ndarray:
+        """Return the ordinary polynomial coefficients.
+
+        Returns:
+            Identity matrix in ascending degree order.
+        """
+        return np.eye(self.order + 1)
+
+
+@dataclass(frozen=True, slots=True)
+class PolynomialBasis(StrainBasis):
+    """Register named polynomial modes locally on a discretization.
+
+    Args:
+        order: Maximum polynomial degree, at least one.
+        strain_components: Active strain components in canonical order.
+        name: Identifier for this basis.
+        coefficients: Full row rank matrix. Row i contains the ordinary Legendre
+            coefficients of mode i on the cell interval [-1, 1].
+        normalize_rotation: Scale angular rows by inverse link length.
+        mode_counts: Number of leading modes for each component.
+
+    Raises:
+        ValueError: For missing names, invalid orders or dependent modes.
+    """
+
+    name: str = ""
+    """User supplied identifier."""
+    coefficients: tuple[tuple[float, ...], ...] = ()
+    """Rows mapping the Legendre vector to the user modes."""
+
+    def __post_init__(self) -> None:
+        """Validate and freeze the change of basis before backend preparation."""
+        StrainBasis.__post_init__(self)
+        if not self.name.strip() or self.order == 0:
+            raise ValueError("A named polynomial basis requires positive order")
+        object.__setattr__(
+            self, "coefficients", tuple(map(tuple, self.mode_matrix().tolist()))
+        )
+
+    def mode_matrix(self) -> np.ndarray:
+        """Return the supplied change of basis.
+
+        Returns:
+            Legendre coefficients of the selected modes.
+        """
+        return np.asarray(self.coefficients, dtype=float)
+
+    @classmethod
+    def interpolate(
+        cls,
+        function: Callable[[np.ndarray], np.ndarray],
+        *,
+        name: str,
+        order: int,
+        strain_components: Sequence[str] = _COMPONENTS,
+        normalize_rotation: bool = False,
+    ) -> PolynomialBasis:
+        """Approximate user modes at Gauss nodes during model construction.
+
+        Args:
+            function: Map local cell nodes to a matrix of node rows and mode columns.
+            name: Identifier for the polynomial approximation.
+            order: Polynomial interpolation degree.
+            strain_components: Active strain components.
+            normalize_rotation: Divide angular modes by the reference link length.
+
+        Returns:
+            Frozen coefficients evaluated identically on both backends.
+        """
+        nodes, _ = np.polynomial.legendre.leggauss(_integer(order, "order") + 1)
+        values = np.asarray(function(nodes), dtype=float)
+        if values.ndim != 2 or values.shape[0] != len(nodes):
+            raise ValueError("Supply one row per interpolation node")
+        rows = np.polynomial.legendre.legfit(nodes, values, order).T
+        return cls(
+            order,
+            tuple(strain_components),
+            name=name,
+            coefficients=tuple(map(tuple, rows)),
+            normalize_rotation=normalize_rotation,
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -63,7 +222,7 @@ class GVS:
             into more than one strain cell.
     """
 
-    basis: LegendreBasis | None
+    basis: StrainBasis | None
     """Basis shared by all cells, or None for a rigid shape."""
     cells: int = 1
     """Number of independent sets of coefficients."""
@@ -72,8 +231,8 @@ class GVS:
 
     def __post_init__(self) -> None:
         """Validate the partition independently of the physical link."""
-        if self.basis is not None and not isinstance(self.basis, LegendreBasis):
-            raise TypeError("Expected a LegendreBasis or None")
+        if self.basis is not None and not isinstance(self.basis, StrainBasis):
+            raise TypeError("Expected a StrainBasis or None")
         object.__setattr__(self, "cells", _integer(self.cells, "cells"))
         if self.basis is None and self.cells != 1:
             raise ValueError("A rigid link has one integration region")
@@ -98,6 +257,7 @@ class GVS:
         *,
         order: int,
         cells: int = 1,
+        normalize_rotation: bool = False,
         strain_components: Sequence[str] = _COMPONENTS,
         quadrature: GaussLegendre = GaussLegendre(),
     ) -> GVS:
@@ -106,6 +266,7 @@ class GVS:
         Args:
             order: Nonnegative polynomial degree. Zero gives constant increments.
             cells: Positive number of equal cells per link.
+            normalize_rotation: Divide angular modes by the current reference link length.
             strain_components: Active components in canonical order.
             quadrature: Integration rule. Build requires at least order + 1
                 nodes per cell before additional physical splits.
@@ -117,22 +278,36 @@ class GVS:
             ValueError: If the order, partition or component sequence is invalid.
         """
         return cls(
-            basis=LegendreBasis(order, tuple(strain_components)),
+            basis=LegendreBasis(
+                order, tuple(strain_components), normalize_rotation=normalize_rotation
+            ),
             cells=cells,
             quadrature=quadrature,
         )
 
     @property
-    def coefficient_shape(self) -> tuple[int, int, int]:
+    def normalize_rotation(self) -> bool:
+        """Determine the units of angular coordinates.
+
+        Returns:
+            True for integrated angles in radians.
+        """
+        return self.basis is not None and self.basis.normalize_rotation
+
+    @property
+    def coefficient_shape(self) -> tuple[int, ...]:
         """Describe the row-major layout of the strain block.
 
         Returns:
             Counts of cells, active components and degrees, in that order.
-            The last axis varies fastest. A rigid link has shape (1, 0, 0).
+            Unequal widths use a flat coordinate axis per cell. A rigid link has shape (1, 0, 0).
         """
         if self.basis is None:
             return 1, 0, 0
-        return self.cells, len(self.basis.strain_components), self.basis.order + 1
+        counts = self.basis.mode_counts
+        if len(set(counts)) > 1:
+            return self.cells, sum(counts)
+        return self.cells, len(counts), counts[0]
 
     @property
     def num_coordinates(self) -> int:

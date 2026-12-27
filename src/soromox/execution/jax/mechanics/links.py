@@ -51,7 +51,11 @@ def eval_link_motion(
             cols < rows[:, traversal.STOP, None]
         )
         selector = active[:, None, :] & (np.arange(6)[:, None] == plan.components)
-        strain = reference[constant_indices] + jnp.asarray(selector, dtype=q.dtype) @ q
+        delta = jnp.asarray(selector, dtype=q.dtype) @ q
+        if plan.normalized:
+            scale = jnp.where(rows[:, traversal.NORMALIZE], length[constant_indices], 1)
+            delta = delta.at[:, :3].divide(scale[:, None])
+        strain = reference[constant_indices] + delta
         result = result.at[constant_indices].set(
             strain * (length[constant_indices] * span[constant_indices])[:, None]
         )
@@ -62,6 +66,7 @@ def eval_link_motion(
                 plan,
                 steps[variable_indices],
                 lo[variable_indices] + span[variable_indices] * (0.5 - 3**0.5 / 6),
+                params,
             )
             @ q
         )
@@ -71,6 +76,7 @@ def eval_link_motion(
                 plan,
                 steps[variable_indices],
                 lo[variable_indices] + span[variable_indices] * (0.5 + 3**0.5 / 6),
+                params,
             )
             @ q
         )

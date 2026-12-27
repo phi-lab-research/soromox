@@ -2,9 +2,11 @@
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 import soromox.model as smx
+from soromox.model import presets
 from tests.cases.mechanisms import hinged_rod
 
 
@@ -80,7 +82,38 @@ def test_invalid_basis_and_partition() -> None:
             smx.GVS.legendre(order=0, cells=value)
     with pytest.raises(ValueError, match="rigid"):
         smx.GVS(basis=None, cells=2)
-    with pytest.raises(TypeError, match="LegendreBasis"):
+    with pytest.raises(TypeError, match="StrainBasis"):
         smx.GVS(basis="linear")
     with pytest.raises(TypeError, match="quadrature"):
         smx.GVS.rigid(quadrature=5)
+
+
+def test_named_modes_and_rod_presets() -> None:
+    """Reject dependent modes and retain rigid and twisted rest geometry."""
+    with pytest.raises(ValueError, match="full rank"):
+        smx.PolynomialBasis(order=1, name="duplicate", coefficients=((1, 0), (1, 0)))
+    spec = presets.helicoidal(
+        length=0.1,
+        density=1050.0,
+        material=smx.IsotropicMaterial(1e6, 0.3),
+        cross_section=smx.CrossSection.circular(radius=0.01),
+        twist=-4.0,
+    )
+    assert spec.root.reference_strain[0] == -4.0
+    chain = presets.pendulum(lengths=(0.1, 0.2), masses=(1.0, 0.5))
+    assert chain.build().num_generalized_velocities == 2
+
+
+def test_interpolated_modes() -> None:
+    """Lower custom functions once and validate independent reduced rows."""
+    basis = smx.PolynomialBasis.interpolate(
+        lambda x: np.sin(x[:, None]),
+        order=3,
+        name="sine",
+        strain_components=("kappa_z",),
+    )
+    assert isinstance(basis, smx.StrainBasis)
+    assert not isinstance(basis, smx.LegendreBasis)
+    nodes, _ = np.polynomial.legendre.leggauss(4)
+    np.testing.assert_allclose(basis.sample(nodes)[:, 0], np.sin(nodes))
+    assert smx.GVS(basis=basis).num_coordinates == 1

@@ -8,6 +8,10 @@ for the distinction between cells and integration intervals.
 
 ::: soromox.model.GVS
 
+::: soromox.model.StrainBasis
+
 ::: soromox.model.LegendreBasis
+
+::: soromox.model.PolynomialBasis
 
 ::: soromox.model.GaussLegendre
