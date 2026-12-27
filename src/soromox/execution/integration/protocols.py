@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, Literal, Protocol, TypeVar, runtime_checkable
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_checkable
 
 from ..arrays import Control, Parameters, State
 from ..status import Status
@@ -118,5 +118,102 @@ class IntegrationMethod(Protocol[SolverT]):
 
         Raises:
             UnsupportedQueryError: The runtime cannot execute this method.
+        """
+        ...
+
+
+class StateUpdates(Protocol):
+    """Numerical or symbolic primitives used by fixed step operators."""
+
+    def combine(
+        self,
+        state: Any,
+        dt: float,
+        stages: list,
+        weights: tuple[float, ...],
+        *,
+        elapsed: float,
+        out: Any,
+    ) -> Any:
+        """Combine weighted derivatives relative to the input state.
+
+        Args:
+            state: Original continuous state.
+            dt: Step duration.
+            stages: Available coupled rates.
+            weights: One coefficient per rate.
+            elapsed: Offset of the trial clock from the initial time.
+            out: Optional private trial storage.
+
+        Returns:
+            Trial state with its own time and continuous memory.
+        """
+        ...
+
+    def kick(self, state: Any, rate: tuple, dt: float, *, out: Any) -> Any:
+        """Update velocity and continuous memory.
+
+        Args:
+            state: Original state.
+            rate: Coupled derivative at the interval start.
+            dt: Step duration.
+            out: Optional private trial storage.
+
+        Returns:
+            Updated fields for the following drift.
+        """
+        ...
+
+    def drift(self, state: Any, updated: Any, dt: float) -> Any:
+        """Retract the original configuration with updated velocity.
+
+        Args:
+            state: Original state.
+            updated: Private result of the velocity and memory update.
+            dt: Step duration.
+
+        Returns:
+            Complete candidate state.
+        """
+        ...
+
+
+class StepOperator(Protocol):
+    """Describe a single proposal and its static workspace requirements.
+
+    Each rate and trial slot is private until the proposal is committed.
+    A backend can prepare these operations once and replay them on new data.
+    """
+
+    @property
+    def rate_count(self) -> int:
+        """Number of simultaneous derivative buffers."""
+        ...
+
+    @property
+    def trial_count(self) -> int:
+        """Number of candidate state buffers, including the endpoint."""
+        ...
+
+    def propose(
+        self,
+        state: Any,
+        dt: float,
+        *,
+        rates: Callable,
+        updates: StateUpdates,
+        trial: Callable,
+    ) -> Any:
+        """Describe the numerical advance without committing any world.
+
+        Args:
+            state: Accepted state or symbolic input.
+            dt: Duration in seconds.
+            rates: Evaluate the coupled derivative at a state and rate slot.
+            updates: Backend or symbolic state operations.
+            trial: Look up a private state buffer by slot, or return None.
+
+        Returns:
+            Candidate endpoint before validation and rollback.
         """
         ...

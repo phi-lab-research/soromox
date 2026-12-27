@@ -9,9 +9,9 @@ import pytest
 
 import soromox as smx
 from tests.execution.integration_cases import (
-    Midpoint,
     check_custom_method,
     check_steps,
+    midpoint,
     rotor,
 )
 
@@ -25,7 +25,7 @@ def test_fixed_steps():
         check_steps(run, jnp.asarray, np.asarray)
 
 
-@pytest.mark.parametrize("method", [smx.SemiImplicitEuler(), Midpoint()])
+@pytest.mark.parametrize("method", [smx.SemiImplicitEuler(), midpoint()])
 def test_repeated_rollout_trace(method: smx.IntegrationMethod) -> None:
     """Reuse the compiled scan while changing commands and differentiating.
 

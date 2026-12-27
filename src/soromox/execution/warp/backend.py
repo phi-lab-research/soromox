@@ -2,8 +2,8 @@
 
 from ..actuation import queries as actuation
 from ..mechanics import queries as mechanics
+from . import integration
 from .actuation import queries as projection
-from .integration import fixed as integration
 from .mechanics.queries import resolve as resolve_mechanics
 from .operands import (
     array,

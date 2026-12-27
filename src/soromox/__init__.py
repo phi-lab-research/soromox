@@ -20,7 +20,7 @@ from .execution import (
 )
 from .execution.integration import (
     RK4,
-    FixedStepIntegrator,
+    ExplicitRungeKutta,
     IntegrationMethod,
     Integrator,
     SemiImplicitEuler,
@@ -29,7 +29,7 @@ from .execution.integration import (
 __version__ = version("soromox")
 
 __all__ = [
-    "FixedStepIntegrator",
+    "ExplicitRungeKutta",
     "IntegrationMethod",
     "Integrator",
     "RK4",

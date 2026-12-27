@@ -38,39 +38,33 @@ world axis comes first and the saved time axis comes second.
 
 ## Define a fixed step method
 
-Both backends accept a class with a `bind(runtime, *, dt)` method. This is
-the `smx.IntegrationMethod` protocol. The runtime calls it once when you
-choose an integrator. A method can check backend support there and raise
-`smx.UnsupportedQueryError` before any numerical work begins.
-
-For an explicit Runge–Kutta method, return a `smx.FixedStepIntegrator`.
-The midpoint method evaluates the coupled rates at the start, uses them
-to predict a state halfway through the step, and advances the original
-state with the midpoint rates.
+Pass the coefficients of a custom explicit Runge–Kutta method directly to
+the runtime. Midpoint predicts the state halfway through the interval,
+then uses the midpoint rates to advance the original state.
 
 ```python
-class Midpoint:
-    def bind(self, runtime: smx.ModelRuntime, *, dt: float) -> smx.FixedStepIntegrator:
-        return smx.FixedStepIntegrator(
-            runtime,
-            dt,
-            stages=((0.5,),),
-            weights=(0.0, 1.0),
-        )
-
-
-midpoint = run.integrator(Midpoint(), dt=0.0001)
+method = smx.ExplicitRungeKutta(stages=((0.5,),), weights=(0.0, 1.0))
+midpoint = run.integrator(method, dt=0.0001)
 updated = midpoint.step(params, state, control)
 ```
 
-The solver evaluates the first rate at the initial state. Each row of `stages`
-supplies one coefficient per earlier rate. Multiply the row sum by `dt`
-to get the trial time offset. The final `weights` include every rate and
-must sum to one. Keep the coefficients fixed after binding. JAX traces the
-stage sequence and Warp reserves storage for each rate. The shared driver
-handles coupled actuator states, failed rows, saves and restarts.
+The first rate uses the initial state. Each row of `stages` supplies one
+coefficient per earlier rate. Its sum times `dt` gives the trial time
+offset. The final `weights` include every rate and must sum to one.
+`smx.RK4()` supplies the classical four-stage coefficients.
 
-For a method with its own numerical driver, return an object implementing
-`smx.Integrator`. It provides `step`, `rollout` and `resume`, including
-the same error policy and continuation ownership. Raise
-`smx.UnsupportedQueryError` for operations the driver cannot perform.
+Explicit Euler and semi-implicit Euler each evaluate rates once. Explicit
+Euler advances the configuration with the original velocity. Semi-implicit
+Euler first updates velocity and continuous actuator memory, then advances
+the configuration with the updated velocity. Both commit all fields together.
+
+```python
+explicit = smx.ExplicitRungeKutta(stages=(), weights=(1.0,))
+solver = run.integrator(explicit, dt=0.0001)
+partitioned = run.integrator(smx.SemiImplicitEuler(), dt=0.0001)
+```
+
+For a method with its own numerical driver, implement
+`smx.IntegrationMethod.bind(runtime, *, dt)` and return an `smx.Integrator`
+with `step`, `rollout` and `resume`. Validate backend support during
+binding. Raise `smx.UnsupportedQueryError` for unavailable operations.

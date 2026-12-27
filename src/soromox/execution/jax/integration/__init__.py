@@ -1,6 +1,7 @@
-"""Backend operations for fixed steps described by FixedStepIntegrator.
+"""Backend operations for shared step operators and fixed schedules."""
 
-Custom methods bind through soromox.IntegrationMethod. The shared driver
-evaluates the coupled rates and delegates trial updates, commit and rollout
-to this backend.
-"""
+from .fixed import commit, rollout
+from .partitioned import drift, kick
+from .runge_kutta import combine
+
+__all__ = ["combine", "commit", "drift", "kick", "rollout"]

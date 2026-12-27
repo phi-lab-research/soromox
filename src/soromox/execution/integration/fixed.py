@@ -9,54 +9,10 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ..actuation import queries as actuation
 from ..arrays import State
-from ..queries import UnsupportedQueryError
+from .protocols import StepOperator
 
 if TYPE_CHECKING:
     from ..runtime import ModelRuntime
-
-
-RK4_WEIGHTS = (1 / 6, 1 / 3, 1 / 3, 1 / 6)
-
-
-@dataclass(frozen=True)
-class SemiImplicitEuler:
-    """Update rates explicitly and use the new velocity for configuration."""
-
-    def bind(self, runtime: ModelRuntime, *, dt: float) -> FixedStepIntegrator:
-        """Bind a single stage with a velocity update before retraction.
-
-        Args:
-            runtime: Prepared model and backend.
-            dt: Step duration in seconds.
-
-        Returns:
-            Fixed integrator sharing the runtime's state derivative.
-        """
-        return FixedStepIntegrator(
-            runtime, dt, stages=(), weights=(1.0,), semi_implicit=True
-        )
-
-
-@dataclass(frozen=True)
-class RK4:
-    """Classical four stage Runge–Kutta for all continuous fields."""
-
-    def bind(self, runtime: ModelRuntime, *, dt: float) -> FixedStepIntegrator:
-        """Bind the classical fourth order tableau.
-
-        Args:
-            runtime: Prepared model and backend.
-            dt: Step duration in seconds.
-
-        Returns:
-            Fixed integrator with four coupled derivative evaluations.
-        """
-        return FixedStepIntegrator(
-            runtime,
-            dt,
-            stages=((0.5,), (0.0, 0.5), (0.0, 0.0, 1.0)),
-            weights=RK4_WEIGHTS,
-        )
 
 
 @dataclass(frozen=True)
@@ -133,59 +89,31 @@ def schedule(dt, duration, save_dt, save_at):
 
 @dataclass(frozen=True, eq=False)
 class FixedStepIntegrator:
-    """Advance coupled state using explicit Runge–Kutta coefficients.
-
-    The first rate is evaluated at the initial state. Each subsequent row
-    combines earlier rates relative to that same state. Row sums determine
-    trial time offsets. The final weights advance time by exactly one step.
+    """Run one fixed step operator on the runtime's world layout.
 
     Args:
-        runtime: Prepared mechanism and world groups.
-        dt: Positive step size in seconds.
-        stages: Coefficients for stages after the first, with row lengths
-            one through the number of additional stages.
-        weights: One final weight per rate, summing to one.
-        semi_implicit: Use updated velocity for the one-stage Euler method.
+        runtime: Prepared mechanism and backend.
+        dt: Positive step duration in seconds.
+        operator: Proposal and private storage requirements.
     """
 
     runtime: ModelRuntime
     dt: float
-    stages: tuple[tuple[float, ...], ...] = field(kw_only=True)
-    weights: tuple[float, ...] = field(kw_only=True)
-    semi_implicit: bool = field(default=False, kw_only=True)
+    operator: StepOperator
     _scratch: local = field(
         default_factory=local, init=False, repr=False, compare=False
     )
 
     def __post_init__(self) -> None:
-        """Freeze coefficients and validate the formula before preparing a step."""
+        """Validate the time grid and resolve coupled rates before tracing."""
         if not isfinite(self.dt) or self.dt <= 0:
             raise ValueError("dt must be positive and finite")
-        rows = tuple(tuple(map(float, row)) for row in self.stages)
-        weights = tuple(map(float, self.weights))
-        for index, row in enumerate(rows, 1):
-            if (
-                len(row) != index
-                or not all(map(isfinite, row))
-                or not isfinite(sum(row))
-            ):
-                raise ValueError(
-                    f"Stage {index + 1} requires {index} finite coefficients"
-                )
-        if len(weights) != len(rows) + 1 or not isclose(
-            sum(weights), 1.0, rel_tol=1e-12
-        ):
-            raise ValueError("Expected one finite weight per stage summing to one")
-        if self.semi_implicit and rows:
-            raise UnsupportedQueryError("Semi-implicit Euler requires a single stage")
-        object.__setattr__(self, "stages", rows)
-        object.__setattr__(self, "weights", weights)
         self.runtime.query("state_derivative")
 
     def _advance(
         self, params, state, control, previous=None, out=None, *, scratch=None
     ):
-        """Propose all coupled stages, then commit successful rows together.
+        """Evaluate one proposal and commit successful rows together.
 
         Args:
             params: Runtime physical fields.
@@ -200,47 +128,42 @@ class FixedStepIntegrator:
         """
         ops = self.runtime._ops
         query = self.runtime.query("state_derivative")
+        status = previous
 
         def rates(current: State, index: int) -> tuple:
-            """Evaluate this stage with its own derivative storage.
+            """Evaluate a coupled derivative and accumulate failures.
 
             Args:
-                current: Initial or trial state.
-                index: Stage position within the integration formula.
+                current: Input or trial state.
+                index: Private rate slot.
 
             Returns:
-                Coupled state rates and accumulated diagnostics.
+                Configuration, velocity and actuator rates.
             """
+            nonlocal status
             stage = None if scratch is None else scratch.stages[index]
-            return actuation.evaluate(
+            value, diagnostics = actuation.evaluate(
                 query, params, current, control, None, "return", stage=stage
             )
-
-        first, status = rates(state, 0)
-        if previous is not None and status is not previous:
-            status = ops.merge_status(previous, status)
-        stages = [first]
-        for index, row in enumerate(self.stages):
-            trial = ops.integration.advance(
-                state,
-                self.dt,
-                stages,
-                row,
-                elapsed=self.dt * sum(row),
-                out=None if scratch is None else scratch.trials[index],
-            )
-            stage, diagnostics = rates(trial, index + 1)
-            stages.append(stage)
-            if diagnostics is not status:
+            if status is None:
+                status = diagnostics
+            elif diagnostics is not status:
                 status = ops.merge_status(status, diagnostics)
-        proposal = ops.integration.advance(
-            state,
-            self.dt,
-            stages,
-            self.weights,
-            elapsed=self.dt,
-            semi_implicit=self.semi_implicit,
-            out=None if scratch is None else scratch.trials[-1],
+            return value
+
+        def trial(index: int) -> State | None:
+            """Look up prepared storage.
+
+            Args:
+                index: Private trial slot.
+
+            Returns:
+                Reusable state or None for a functional update.
+            """
+            return None if scratch is None else scratch.trials[index]
+
+        proposal = self.operator.propose(
+            state, self.dt, rates=rates, updates=ops.integration, trial=trial
         )
         return ops.integration.commit(state, proposal, status, out, scratch=scratch)
 

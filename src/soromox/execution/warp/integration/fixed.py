@@ -1,5 +1,5 @@
 # ruff: noqa: UP018
-"""Warp stage combinations, rollback and sparse endpoint recording."""
+"""Warp proposal validation, rollback and sparse endpoint recording."""
 
 from dataclasses import dataclass, field
 from typing import Any
@@ -8,71 +8,9 @@ import warp as wp
 
 from ...arrays import Control, Parameters, State
 from ...integration import Continuation, Rollout
-from ...integration.fixed import RK4_WEIGHTS
 from .. import commands as submit
 from ..mechanics.workspace import Workspace, allocate_workspace
 from ..status import WarpStatus
-
-
-@wp.kernel
-def _add_rate_kernel(
-    initial: wp.array2d[Any],
-    scale: wp.float64,
-    derivative: wp.array2d[Any],
-    clock: bool,
-    out: wp.array2d[Any],
-) -> None:
-    """Add a weighted rate to one state field.
-
-    Args:
-        initial: Original or partially accumulated field.
-        scale: Time increment multiplied by the stage weight.
-        derivative: Rate in group row order.
-        clock: Use the unit time derivative.
-        out: Private trial buffer, possibly the same as initial.
-
-    Returns:
-        None. Update one entry per thread.
-    """
-    world, column = wp.tid()
-    rate = wp.float64(1.0)
-    if not clock:
-        rate = wp.float64(derivative[world, column])
-    value = initial[world, column]
-    out[world, column] = value + type(value)(scale * rate)
-
-
-@wp.kernel
-def _rk4_kernel(
-    x: wp.array2d[Any],
-    dt: wp.float64,
-    a: wp.array2d[Any],
-    b: wp.array2d[Any],
-    c: wp.array2d[Any],
-    d: wp.array2d[Any],
-    out: wp.array2d[Any],
-) -> None:
-    """Apply the classical RK4 weights in one launch per field.
-
-    Args:
-        x: Initial field.
-        dt: Full step duration.
-        a: First derivative.
-        b: Second derivative.
-        c: Third derivative.
-        d: Fourth derivative.
-        out: Independent trial field.
-
-    Returns:
-        None. Store the proposed field in caller precision.
-    """
-    w, j = wp.tid()
-    rate = (
-        wp.float64(a[w, j])
-        + wp.float64(2.0) * (wp.float64(b[w, j]) + wp.float64(c[w, j]))
-        + wp.float64(d[w, j])
-    ) / wp.float64(6.0)
-    out[w, j] = x[w, j] + type(x[w, j])(dt * rate)
 
 
 @dataclass
@@ -221,73 +159,6 @@ def _resume_kernel(valid: wp.array[bool], codes: wp.array[int]):
         codes[w] = 1
 
 
-def advance(state, dt, stages, weights, *, elapsed, semi_implicit=False, out=None):
-    """Compute the stage with model specific widths.
-
-    Args:
-        state: Last accepted state.
-        dt: Full step duration.
-        stages: Coupled derivatives available so far.
-        weights: Coefficients for the current trial or final update.
-        elapsed: Time offset from the initial state in seconds.
-        semi_implicit: Use the updated velocity for position.
-        out: Private trial state for this stage.
-
-    Returns:
-        Trial state in caller precision.
-    """
-    fields = {} if out is None else out._leaves
-    for model in state.runtime.groups:
-        for name, i in (("v", 1), ("q", 0), ("actuator_state", 2), ("time", 3)):
-            key = model, None, name
-            x = state._leaves[key]
-            if out is None:
-                fields[key] = wp.empty_like(x)
-            y = fields[key]
-            if not x.size:
-                continue
-            if name == "time":
-                submit.launch(
-                    _add_rate_kernel,
-                    x.shape,
-                    inputs=[x, wp.float64(elapsed), x, True, y],
-                    device=x.device,
-                )
-                continue
-            values = []
-            for stage in stages:
-                rate = stage[i]
-                if isinstance(rate, dict):
-                    rate = rate[model]
-                if semi_implicit and name == "q":
-                    rate = fields[model, None, "v"]
-                values.append(rate)
-            if weights == RK4_WEIGHTS:
-                # Preserve the single fused launch for the classical weights.
-                submit.launch(
-                    _rk4_kernel,
-                    x.shape,
-                    inputs=[x, wp.float64(dt), *values, y],
-                    device=x.device,
-                )
-                continue
-            # Accumulate nonzero terms in the private trial buffer. No extra
-            # device storage or host reads are required for wider tableaux.
-            source = x
-            for weight, rate in zip(weights, values, strict=True):
-                if weight:
-                    submit.launch(
-                        _add_rate_kernel,
-                        x.shape,
-                        inputs=[source, wp.float64(dt * weight), rate, False, y],
-                        device=x.device,
-                    )
-                    source = y
-            if source is x:
-                submit.copy(y, x)
-    return State(state.runtime, fields) if out is None else out
-
-
 def commit(state, proposal, status, out, *, scratch=None):
     """Validate all fields before committing any world.
 
@@ -381,10 +252,9 @@ class _PreparedRollout:
                 workspace,
             )
 
-        num_stages = len(owner.weights)
         self.scratch = _StepStorage(
-            tuple(stage() for _ in range(num_stages)),
-            tuple(empty_state() for _ in range(num_stages)),
+            tuple(stage() for _ in range(owner.operator.rate_count)),
+            tuple(empty_state() for _ in range(owner.operator.trial_count)),
             {
                 m: wp.array(rows, dtype=int, device=run.device)
                 for m, rows in run.groups.items()

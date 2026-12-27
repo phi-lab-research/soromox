@@ -5,9 +5,7 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 
-from ...arrays import State
 from ...integration import Continuation, Rollout
-from ...integration.fixed import RK4_WEIGHTS
 from ...queries import UnsupportedQueryError
 from ..status import make_status, merge_status
 
@@ -18,44 +16,6 @@ jax.tree_util.register_dataclass(
 )
 
 
-def advance(state, dt, stages, weights, *, elapsed, semi_implicit=False, out=None):
-    """Apply stage weights to the original state.
-
-    Args:
-        state: Start of step.
-        dt: Full step duration.
-        stages: Coupled derivatives available so far.
-        weights: Coefficients for the current trial or final update.
-        elapsed: Time offset from the initial state in seconds.
-        semi_implicit: Retract with updated velocity.
-        out: Must be None on JAX.
-
-    Returns:
-        Trial state in native precision.
-    """
-
-    if out is not None:
-        raise UnsupportedQueryError("JAX does not accept out")
-
-    def add(x, i):
-        if weights == RK4_WEIGHTS:
-            a, b, c, d = stages
-            return x + (dt / 6) * (a[i] + 2 * (b[i] + c[i]) + d[i])
-        for weight, stage in zip(weights, stages, strict=True):
-            if weight:
-                x = x + (dt * weight) * stage[i]
-        return x
-
-    v = add(state.v, 1)
-    values = {
-        "q": state.q + dt * v if semi_implicit else add(state.q, 0),
-        "v": v,
-        "time": state.time + elapsed,
-        "actuator_state": add(state.actuator_state, 2),
-    }
-    return State(state.runtime, {key: values[key[2]] for key in state._leaves})
-
-
 def commit(state, proposal, status, out, *, scratch=None):
     """Commit all finite fields together.
 
@@ -63,8 +23,8 @@ def commit(state, proposal, status, out, *, scratch=None):
         state: Last accepted rows.
         proposal: Trial endpoint.
         status: Accumulated diagnostics.
-        scratch: Reserved for mutable backends.
         out: Must be None on JAX.
+        scratch: Reserved for mutable backends.
 
     Returns:
         Accepted rows and status.

@@ -24,22 +24,34 @@ def test_fixed_steps(device):
     )
 
 
-def test_stage_storage(device: str) -> None:
+@pytest.mark.parametrize(
+    "method, count", [(smx.RK4(), 4), (smx.SemiImplicitEuler(), 1)]
+)
+def test_stage_storage(device: str, method: smx.IntegrationMethod, count: int) -> None:
     """Check that a longer rollout reuses trial states and physical tables.
 
     Args:
         device: CPU or CUDA device.
+        method: Explicit or partitioned method.
+        count: Required rate and trial slots.
     """
     runtime = rotor().prepare(backend="warp", device=device, num_worlds=2)
-    solver = runtime.integrator(smx.RK4(), dt=0.0001)
+    solver = runtime.integrator(method, dt=0.0001)
     params = runtime.parameters()
-    state = runtime.state(params)
+    state = runtime.state(
+        params, actuator_state=wp.array([[0.25]], dtype=wp.float32, device=device)
+    )
     control = runtime.control(motor=wp.array([[1.0]], dtype=wp.float32, device=device))
     solver.rollout(params, state, control, duration=0.0001)
+    storage = solver._scratch.program.scratch
+    assert len(storage.stages) == len(storage.trials) == count
+    assert len({s.acceleration.ptr for s in storage.stages}) == count
+    assert len({s.q.ptr for s in storage.trials}) == count
     counts = []
     for duration in (0.0001, 0.0008):
         with patch.object(wp, "empty_like", wraps=wp.empty_like) as allocations:
             result = solver.rollout(params, state, control, duration=duration)
+        assert solver._scratch.program.scratch is storage
         counts.append(allocations.call_count)
         assert result.continuation.state.v.numpy()[0, 0] > 0.0
     assert counts[0] == counts[1]

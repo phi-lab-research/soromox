@@ -1,0 +1,48 @@
+"""Velocity and configuration updates in private Warp trial storage."""
+
+from .state_updates import add_rate, destination
+
+
+def kick(state, rate, dt, *, out=None):
+    """Advance velocity and actuator memory from the same initial rates.
+
+    Args:
+        state: Accepted state.
+        rate: Configuration, velocity and actuator rates.
+        dt: Step duration.
+        out: Optional private destination on Warp.
+
+    Returns:
+        Updated velocity and actuator storage for the drift.
+    """
+    updated = destination(state, out)
+    for model in state.runtime.groups:
+        for name, field in (
+            ("v", rate.v_dot),
+            ("actuator_state", rate.actuator_state_dot),
+        ):
+            key = model, None, name
+            values = field[model] if isinstance(field, dict) else field
+            add_rate(state._leaves[key], values, dt, updated._leaves[key])
+    return updated
+
+
+def drift(state, updated, dt):
+    """Finish a trial by retracting with the updated velocity.
+
+    Args:
+        state: Accepted state supplying the original configuration.
+        updated: Private fields from the kick.
+        dt: Step duration.
+
+    Returns:
+        Complete trial state.
+    """
+    for model in state.runtime.groups:
+        q = state._leaves[model, None, "q"]
+        velocity = updated._leaves[model, None, "v"]
+        out = updated._leaves[model, None, "q"]
+        add_rate(q, velocity, dt, out)
+        time = state._leaves[model, None, "time"]
+        add_rate(time, time, dt, updated._leaves[model, None, "time"], clock=True)
+    return updated
