@@ -62,11 +62,12 @@ jobs:
           source "$RUNNER_TEMP/wheel/bin/activate"
           python -m pip install pytest
           python -m pytest -q tests/execution/native/${{ matrix.extra }}
+          python examples/runtime/run_${{ matrix.extra }}.py
       - name: Run core tests without numerical backends
         if: matrix.extra == 'test-core'
         run: |
           source "$RUNNER_TEMP/wheel/bin/activate"
-          python -m pytest -q tests/cases tests/model tests/execution/test_runtime.py tests/execution/mechanics tests/documentation tests/test_package_metadata.py
+          python -m pytest -q tests/cases tests/model tests/execution/test_runtime.py tests/execution/mechanics tests/rendering/test_geometry.py tests/documentation tests/test_package_metadata.py
 
   rendering-ubuntu:
     name: Native rendering (Ubuntu ${{ matrix.architecture }}, Python ${{ matrix.python }})

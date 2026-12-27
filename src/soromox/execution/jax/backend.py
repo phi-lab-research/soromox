@@ -1,10 +1,16 @@
 """Bind JAX array operations and query families to ModelRuntime."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from ..actuation import queries as actuation
 from ..mechanics import queries as mechanics
+from ..queries import Query
 from . import integration
 from .actuation import queries as projection
 from .derivatives import products
+from .mechanics.cross_sections import resolve as resolve_contours
 from .mechanics.queries import resolve as resolve_mechanics
 from .operands import (
     array,
@@ -19,6 +25,10 @@ from .operands import (
     validate,
 )
 from .status import merge_status
+
+if TYPE_CHECKING:
+    from ...model import Model
+    from ..runtime import ModelRuntime
 
 __all__ = [
     "products",
@@ -42,22 +52,22 @@ __all__ = [
 project = actuation.project
 
 
-def unsupported(model, name):
-    """Check the requested family.
+def unsupported(model: Model, name: str) -> str | None:
+    """Check whether the model supports the requested query.
 
     Args:
         model: Built mechanism.
         name: Operation identifier.
 
     Returns:
-        Capability error or None.
+        Reason for rejecting the query, or None when supported.
     """
     if name in actuation.OPERATIONS:
         return actuation.unsupported(model) or mechanics.unsupported(model, "jacobian")
     return mechanics.unsupported(model, name)
 
 
-def resolve(runtime, name):
+def resolve(runtime: ModelRuntime, name: str) -> Query:
     """Bind an operation.
 
     Args:
@@ -67,6 +77,8 @@ def resolve(runtime, name):
     Returns:
         Backend query.
     """
+    if name == "cross_section_contours":
+        return resolve_contours(runtime, name)
     return actuation.resolve(runtime, name, resolve_mechanics, projection.resolve)
 
 

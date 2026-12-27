@@ -261,6 +261,37 @@ class ModelRuntime:
             status=status,
         )
 
+    def cross_section_contours(
+        self,
+        params: Parameters,
+        state: State,
+        target: Frame | dict[Model, Frame],
+        *,
+        points: int = 32,
+        errors: ErrorPolicy = "raise",
+    ) -> Any | tuple[Any, Status]:
+        """Sample the outer boundary of a uniform rod cross section.
+
+        Args:
+            params: Current physical dimensions and cross section angles.
+            state: Current configuration and velocities.
+            target: Material frame or grid, one per model for heterogeneous worlds.
+            points: Number of vertices around each contour, divisible by four.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+
+        Returns:
+            Native world positions in meters shaped (worlds, *samples, points, 3),
+            grouped by model for mixed layouts, optionally paired with pose status.
+
+        Raises:
+            ValueError: If the vertex count, model keys or error policy are invalid.
+            UnsupportedQueryError: If a frame lacks a uniform rod cross section.
+            NumericalError: If a pose fails and errors is "raise".
+        """
+        return self.query("cross_section_contours")(
+            params, state, target, points=points, errors=errors
+        )
+
     def jacobian(
         self,
         params: Parameters,
