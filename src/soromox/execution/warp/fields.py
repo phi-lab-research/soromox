@@ -66,7 +66,9 @@ def describe_fields(runtime: ModelRuntime, arrays: tuple[wp.array, ...]) -> wp.a
         arrays: Contiguous inputs in packed order, owned by the caller.
 
     Returns:
-        A device table of view descriptors with per-world widths.
+        A device table of offsets, widths and flattened views. Each array
+        contributes one shared row or one row per world. Keep the source
+        arrays alive until the last kernel reading the views finishes.
     """
     field_type = _Field64 if runtime.dtype == "float64" else _Field32
     fields = []

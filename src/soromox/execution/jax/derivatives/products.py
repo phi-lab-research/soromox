@@ -1,20 +1,29 @@
 """Compose JAX linearizations with the differentiated matrix solve."""
 
+from typing import Any
+
 import jax
 import jax.numpy as jnp
 
-from ...derivatives import InputCotangents, Linearization, inputs
+from ...derivatives import DifferentiableQuery, InputCotangents, Linearization, inputs
 from ...queries import UnsupportedQueryError
+from ...status import Status
 from ..math.linear_algebra import solve_policy
 
 zeros_like = jnp.zeros_like
 
 
-def check(binding):
+def check(binding: DifferentiableQuery) -> None:
     """Check rule coverage.
 
     Args:
         binding: Requested derivative policy.
+
+    Returns:
+        None. Check coverage before tracing the operation.
+
+    Raises:
+        UnsupportedQueryError: If complete analytical rules are required.
     """
     if binding.derivative_mode == "analytic":
         raise UnsupportedQueryError(
@@ -22,7 +31,9 @@ def check(binding):
         )
 
 
-def linearize(binding, values, active):
+def linearize(
+    binding: DifferentiableQuery, values: dict[str, Any], active: dict[str, Any]
+) -> tuple[Any, Linearization]:
     """Record the forward map once and transpose it for reverse products.
 
     Args:
@@ -36,7 +47,15 @@ def linearize(binding, values, active):
     selected, pack, unpack = inputs(binding, active)
     arrays = tuple(selected.values())
 
-    def operation(*xs):
+    def operation(*xs: jax.Array) -> tuple[Any, Status]:
+        """Evaluate the query with the selected leaves as tracing inputs.
+
+        Args:
+            *xs: Active arrays in storage order.
+
+        Returns:
+            Primal result and auxiliary status excluded from differentiation.
+        """
         return binding.operation(**(values | unpack(xs)), errors="return")
 
     token = solve_policy.set(binding.derivative_mode)
@@ -46,7 +65,18 @@ def linearize(binding, values, active):
         solve_policy.reset(token)
     status.raise_if_failed()
 
-    def pull(seed):
+    def pull(seed: Any) -> InputCotangents:
+        """Transpose the recorded map at the supplied output cotangent.
+
+        Args:
+            seed: JAX pytree matching the result structure and leaf shapes.
+
+        Returns:
+            Gradients in input order with broadcast rows reduced.
+
+        Raises:
+            ValueError: If the tree structure or leaf shapes differ.
+        """
         if jax.tree.structure(value) != jax.tree.structure(seed):
             raise ValueError("Cotangent structure mismatch")
         for x, y in zip(jax.tree.leaves(value), jax.tree.leaves(seed), strict=True):

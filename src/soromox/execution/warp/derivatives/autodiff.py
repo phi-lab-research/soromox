@@ -12,7 +12,7 @@ _Jet = wp.JetSpace(2, dtype=wp.float64)
 
 
 @wp.func
-def _evaluate(op: int, left: Any, right: Any):
+def _evaluate(op: int, left: Any, right: Any) -> Any:
     """Evaluate one instruction on native scalars or Warp Jets.
 
     Args:
@@ -56,6 +56,10 @@ def _evaluate_kernel(
 ) -> None:
     """Evaluate the graph in dependency order once per world.
 
+    Launch W threads for W worlds. Each thread owns one row of each output
+    and reads earlier values in that row. Keep all buffers on the same stream.
+    This kernel has no backward pass. The reverse pass uses saved operand pairs.
+
     Args:
         rows: Instructions with source indices and literal values.
         inputs: Packed physical inputs for this point.
@@ -66,7 +70,7 @@ def _evaluate_kernel(
         operands: Input pairs if requested.
 
     Returns:
-        None. Write scalar values and the requested derivative data.
+        None. Fill values and, when enabled, partials and operands.
     """
     world = wp.tid()
     for i in range(rows.shape[0]):
@@ -101,13 +105,17 @@ def _independent_operations_kernel(
 ) -> None:
     """Evaluate each operation independently for Warp reverse mode.
 
+    Launch (W, N) threads for W worlds and N instructions. Each thread reads
+    one saved pair and writes one result. Record this launch on the Warp tape
+    before seeding the results on the same stream.
+
     Args:
         rows: Instructions in the original graph order.
         operands: Private pair of operands per world and operation.
         results: One scalar per pair, with no shared or overwritten output.
 
     Returns:
-        None. Write the private results used for reverse mode.
+        None. Fill results with one scalar per world and instruction.
     """
     world, i = wp.tid()
     pair = operands[world, i]
@@ -129,7 +137,9 @@ def local_partials(
         modes: Requested forward and reverse products.
 
     Returns:
-        Jet and tape partials respectively, absent for unrequested products.
+        Jet and tape partials respectively. Each requested array has shape
+        (worlds, instructions) with two slopes per entry. An unrequested
+        direction returns None.
     """
     device = inputs.device
     shape = (inputs.shape[0], rows.shape[0])

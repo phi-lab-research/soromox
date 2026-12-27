@@ -1,21 +1,32 @@
 """Check recorded products against closed form dynamics and virtual work."""
 
+from collections.abc import Callable
+from typing import Any
+
 import numpy as np
 import pytest
 
 import soromox as smx
 from soromox import model as sm
+from soromox.execution.runtime import ModelRuntime
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
 from tests.execution.integration_cases import midpoint, rotor
 
 
-def check_products(prepare, array, host):
+def check_products(
+    prepare: Callable[[sm.Model], ModelRuntime],
+    array: Callable[..., Any],
+    host: Callable[[Any], np.ndarray],
+) -> None:
     """Compare products on the articulated and tendon examples.
 
     Args:
         prepare: Bind two worlds in float64.
         array: Native array constructor.
         host: Convert to NumPy.
+
+    Returns:
+        None. Check the analytical products and transpose identities.
     """
     model = compliant_arm().build()
     run = prepare(model)

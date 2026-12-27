@@ -2,16 +2,19 @@
 
 import numpy as np
 
+_State = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+_Rate = tuple[np.ndarray, np.ndarray, np.ndarray]
+
 
 def combine(
-    state: tuple,
+    state: _State,
     dt: float,
-    stages: list,
+    stages: list[_Rate],
     weights: tuple[float, ...],
     *,
     elapsed: float,
     out: None,
-) -> tuple:
+) -> _State:
     """Apply the operator's weights to symbolic rates.
 
     Args:
@@ -35,7 +38,9 @@ def combine(
     return (time + elapsed, *fields)
 
 
-def kick(state: tuple, rate: tuple, dt: float, *, out: None) -> tuple:
+def kick(
+    state: _State, rate: _Rate, dt: float, *, out: None
+) -> tuple[np.ndarray, np.ndarray]:
     """Update the velocity and actuator expressions.
 
     Args:
@@ -51,7 +56,7 @@ def kick(state: tuple, rate: tuple, dt: float, *, out: None) -> tuple:
     return velocity + rate[1] * dt, memory + rate[2] * dt
 
 
-def drift(state: tuple, updated: tuple[np.ndarray, np.ndarray], dt: float) -> tuple:
+def drift(state: _State, updated: tuple[np.ndarray, np.ndarray], dt: float) -> _State:
     """Complete a symbolic candidate using the velocity from the kick.
 
     Args:

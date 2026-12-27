@@ -1,18 +1,32 @@
 """Record differentiable pose, virtual work and inertia expressions for Warp."""
 
+from collections.abc import Sequence
+from typing import Any
+
 import numpy as np
 
 from .... import model as sm
 from ...actuation.layout import span_layout
+from ...derivatives import DifferentiableQuery
 from ...mechanics import layout
 from ...mechanics import serial as s
 from ...queries import UnsupportedQueryError
-from ..math.expressions import cos, cross, exp_se3, positive, sin, sqrt
+from ..math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin, sqrt
+from ..math.expressions.graph import Scalar
 from . import integration
 
 
-def _basis(path, row, f):
-    """Build one reference strain map from the shared traversal."""
+def _basis(path: s.Traversal, row: np.ndarray, f: Scalar) -> np.ndarray:
+    """Evaluate the strain basis within one backbone cell.
+
+    Args:
+        path: Serial traversal with one strain component per coordinate.
+        row: Cell limits, degree and column range in the traversal.
+        f: Dimensionless position along the link, possibly symbolic.
+
+    Returns:
+        A (6, nq) map from coordinates to strain increments, angular first.
+    """
     n = int(row[s.DEGREE])
     start = int(row[s.START])
     x = 2 * (f * row[s.CELLS] - row[s.CELL]) - 1
@@ -25,8 +39,18 @@ def _basis(path, row, f):
     return basis
 
 
-def _frames(path, packed, q):
-    """Compose fixed mounts, joint motions and fourth order Magnus increments."""
+def _frames(path: s.Traversal, packed: np.ndarray, q: np.ndarray) -> list[np.ndarray]:
+    """Compose mounts, joint motions and fourth order Magnus increments.
+
+    Args:
+        path: Traversal with shared material frame coordinates across worlds.
+        packed: Symbolic parameters in traversal field order.
+        q: Generalized configuration for one world.
+
+    Returns:
+        One (4, 4) transform from each target frame to world coordinates
+        in target order, with translation in meters.
+    """
     poses = [np.eye(4, dtype=object)]
     for i, row in enumerate(path.steps[1:], 1):
         field = int(row[s.FIELD])
@@ -58,8 +82,18 @@ def _frames(path, packed, q):
     return [poses[i] for i in path.targets]
 
 
-def _jacobian(graph, pose, q):
-    """Convert pose variations into world angular and linear columns."""
+def _jacobian(graph: ExpressionGraph, pose: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """Convert variations of a target pose into a geometric Jacobian.
+
+    Args:
+        graph: Owner of the symbolic pose and configuration.
+        pose: Homogeneous transform from target to world.
+        q: Independent generalized coordinates in model order.
+
+    Returns:
+        A (6, nv) matrix mapping generalized velocities to world angular
+        velocity and target origin velocity, in rad/s and m/s respectively.
+    """
     result = np.empty((6, len(q)), object)
     for i, seed in enumerate(np.eye(len(q))):
         variation = graph.jvp(q, pose, tangent=seed)
@@ -69,8 +103,26 @@ def _jacobian(graph, pose, q):
     return result
 
 
-def _terms(graph, plan, p, q, v):
-    """Record inertia, convective load, gravity and restoring efforts."""
+def _terms(
+    graph: ExpressionGraph,
+    plan: layout.Dynamics,
+    p: np.ndarray,
+    q: np.ndarray,
+    v: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Assemble symbolic inertia and force terms for one world.
+
+    Args:
+        graph: Graph receiving frame Jacobians and their directional derivatives.
+        plan: Joint, mass site and quadrature layout.
+        p: Packed physical parameters, starting with world gravity in m/s².
+        q: Generalized configuration at the evaluation point.
+        v: Generalized velocities in model order.
+
+    Returns:
+        Inertia matrix (nv, nv), then Coriolis, gravity and passive force
+        vectors (nv,). Subtract all three vectors from the applied force.
+    """
     path = plan.path
     nv = len(v)
     mass = np.zeros((nv, nv), object)
@@ -133,8 +185,16 @@ def _terms(graph, plan, p, q, v):
     return mass, coriolis, gravity, passive
 
 
-def _solve(matrix, rhs):
-    """Record positive definite elimination without mutating the term arrays."""
+def _solve(matrix: np.ndarray, rhs: np.ndarray) -> np.ndarray:
+    """Record elimination and back substitution on private copies.
+
+    Args:
+        matrix: Positive definite generalized inertia of shape (nv, nv).
+        rhs: Net generalized force of shape (nv,).
+
+    Returns:
+        Symbolic generalized accelerations in velocity order.
+    """
     a, b = matrix.copy(), rhs.copy()
     for i in range(len(b)):
         for j in range(i + 1, len(b)):
@@ -146,8 +206,30 @@ def _solve(matrix, rhs):
     return b
 
 
-def _actuation(graph, model, params, q, z, control):
-    """Differentiate tendon shortening and joint displacement in effort order."""
+def _actuation(
+    graph: ExpressionGraph,
+    model: sm.Model,
+    params: dict[tuple, np.ndarray],
+    q: np.ndarray,
+    z: np.ndarray,
+    control: dict[tuple, np.ndarray] | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Project joint efforts and tendon tensions into generalized forces.
+
+    Args:
+        graph: Graph used to differentiate tendon shortening.
+        model: Mechanism defining actuator order and state slices.
+        params: Symbolic parameters keyed by model, entity and field.
+        q: Generalized configuration of the mechanism.
+        z: Continuous filter values in actuator state order.
+        control: Command expressions by actuator, or None for zero commands.
+
+    Returns:
+        Generalized force vector and continuous actuator rates per second.
+
+    Raises:
+        UnsupportedQueryError: If a drive specifies command or effort limits.
+    """
     force = np.zeros(len(q), object)
     rates = []
     for drive in model.spec.actuators:
@@ -189,7 +271,9 @@ def _actuation(graph, model, params, q, z, control):
     return force, np.asarray(rates, object)
 
 
-def record(graph, binding, values):
+def record(
+    graph: ExpressionGraph, binding: DifferentiableQuery, values: dict[str, Any]
+) -> Sequence[np.ndarray]:
     """Construct a world-independent recording in input and result field order.
 
     Args:
@@ -198,7 +282,11 @@ def record(graph, binding, values):
         values: Symbolic operands and fixed frame selection.
 
     Returns:
-        Ordered native output expressions.
+        Symbolic arrays in the order used to flatten the primal result.
+
+    Raises:
+        UnsupportedQueryError: If frame coordinates vary across worlds or
+            an actuator has command or effort limits.
     """
     run = binding.runtime
     model = run.models[0]
@@ -227,7 +315,18 @@ def record(graph, binding, values):
             )
         ]
 
-    def rhs(q, v, z):
+    def rhs(q: np.ndarray, v: np.ndarray, z: np.ndarray) -> tuple[np.ndarray, ...]:
+        """Build the requested mechanical outputs at a trial state.
+
+        Args:
+            q: Generalized configuration.
+            v: Generalized velocity.
+            z: Continuous actuator memory.
+
+        Returns:
+            Requested term arrays in query order or, for a coupled rate,
+            configuration rates, accelerations and actuator rates.
+        """
         mass, c, g, p = _terms(graph, plan, packed, q, v)
         if name == "dynamics_terms":
             return mass, c, g, p
@@ -251,7 +350,7 @@ def record(graph, binding, values):
         return rhs(q, v, z)
     owner = binding.operation.__self__
 
-    def rates(current: tuple, index: int) -> tuple:
+    def rates(current: tuple[np.ndarray, ...], index: int) -> tuple[np.ndarray, ...]:
         """Build the coupled rates for one symbolic state.
 
         Args:

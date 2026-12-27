@@ -11,6 +11,10 @@ from types import ModuleType
 import pytest
 
 from soromox import model
+from soromox.execution.arrays import Data, field_key
+from soromox.execution.derivatives import DifferentiableQuery, InputCotangents
+from soromox.execution.integration.fixed import FixedStepIntegrator
+from soromox.execution.runtime import ModelRuntime
 
 
 def _check_signature(function: Callable, doc: str) -> None:
@@ -56,15 +60,16 @@ def _check_arguments(name: str, parameters: list[str], doc: str) -> None:
     assert documented == parameters, name
 
 
-def test_math_and_mechanics_docstrings() -> None:
+def test_execution_docstrings() -> None:
     """Check private and nested functions without importing a numerical backend."""
     execution = Path(__file__).parents[2] / "src" / "soromox" / "execution"
     files = [
         path
         for package in (execution, execution / "jax", execution / "warp")
-        for area in ("math", "mechanics")
+        for area in ("math", "mechanics", "derivatives")
         for path in (package / area).rglob("*.py")
     ]
+    files.extend([execution / "derivatives.py", execution / "warp" / "fields.py"])
     for path in files:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(node, ast.FunctionDef):
@@ -83,6 +88,26 @@ def test_math_and_mechanics_docstrings() -> None:
             assert all(arg.annotation for arg in params), name
             _check_arguments(name, [arg.arg for arg in params], doc)
             assert node.returns and "Returns:\n" in doc, name
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        ModelRuntime.query,
+        FixedStepIntegrator.query,
+        Data.tangent,
+        field_key,
+        DifferentiableQuery,
+        InputCotangents,
+    ],
+)
+def test_derivative_signatures(operation: Callable) -> None:
+    """Check query options, directions and generated derivative constructors.
+
+    Args:
+        operation: Public derivative method, field selector or dataclass.
+    """
+    _check_signature(operation, inspect.getdoc(operation) or "")
 
 
 @pytest.mark.parametrize("module", [model, model.routing])

@@ -1,6 +1,7 @@
 # ruff: noqa: UP018
 """Forward and transpose replay of local partials on Warp."""
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,13 +21,20 @@ from .autodiff import local_partials
 from .mechanics import record
 
 zeros_like = wp.zeros_like
+_Result = State | DynamicsTerms[wp.array] | StateDerivative | wp.array
 
 
-def check(binding):
+def check(binding: DifferentiableQuery) -> None:
     """Reject missing rules before execution.
 
     Args:
         binding: Requested operation and derivative policy.
+
+    Returns:
+        None. Check operation coverage before compiling the recording.
+
+    Raises:
+        UnsupportedQueryError: If the requested rules are unavailable.
     """
     if (
         binding.name == "forward_dynamics"
@@ -50,14 +58,21 @@ def _record_kernel(
     x: wp.array2d[wp.float64],
     values: wp.array2d[wp.float64],
     partials: wp.array2d[wp.vec2d],
-):
+) -> None:
     """Record the two local partials at each scalar operation.
 
+    Launch one thread per world. Each thread evaluates the instructions in
+    order, reading earlier entries in its own row. Enqueue replay on the
+    same stream after recording. Both products use these first derivatives.
+
     Args:
-        rows: Operation and input slots.
-        x: Primal input columns.
-        values: Saved intermediates.
-        partials: Coefficients for both replay directions.
+        rows: (N, 4) instructions with opcode, two source slots and literal.
+        x: Packed primal inputs with one row per world.
+        values: Zeroed scratch storage with N entries per world.
+        partials: One pair of slopes per world and instruction.
+
+    Returns:
+        None. Fill values and partials for each world and instruction.
     """
     w = wp.tid()
     zero = wp.float64(0.0)
@@ -106,14 +121,21 @@ def _replay_kernel(
     partials: wp.array2d[wp.vec2d],
     reverse: bool,
     d: wp.array2d[wp.float64],
-):
+) -> None:
     """Replay a tangent or its transpose without modifying the recording.
+
+    Launch one thread per world after seeding d on the same stream. Each
+    thread updates its own row in dependency order for a forward product
+    and in reverse order for a transpose product.
 
     Args:
         rows: Static instruction rows.
         partials: Recorded slopes.
         reverse: Traverse children before parents.
         d: Freshly seeded scratch array.
+
+    Returns:
+        None. Update d in place while preserving rows and partials.
     """
     w = wp.tid()
     for k in range(rows.shape[0]):
@@ -133,9 +155,16 @@ def _replay_kernel(
 def _pack_inputs_kernel(fields: wp.array[Any], packed: wp.array2d[wp.float64]) -> None:
     """Read all primal fields in recording order in one launch.
 
+    Launch (worlds, fields) threads. Each thread copies the source row for
+    one field into its disjoint column range. Keep source storage alive
+    until the copy completes on the recording stream.
+
     Args:
         fields: Native views retaining singleton or local world rows.
         packed: Dynamic input values for the scalar program.
+
+    Returns:
+        None. Write each field to its assigned columns in packed.
     """
     local_world_id, index = wp.tid()
     field = fields[index]
@@ -154,10 +183,17 @@ def _seed_kernel(
 ) -> None:
     """Accumulate shared or distinct seeds including repeated output indices.
 
+    Launch one thread per world after clearing scratch on the same stream.
+    A thread owns its row and adds all contributions to repeated slots in
+    field order, including contributions from broadcast inputs.
+
     Args:
         fields: Tangent or adjoint fields.
         indices: One slot per scalar in packed order.
         scratch: Zeroed derivative workspace.
+
+    Returns:
+        None. Add the seed values to scratch in place.
     """
     local_world_id = wp.tid()
     for index in range(fields.shape[0]):
@@ -177,14 +213,21 @@ def _read_kernel(
     indices: wp.array[int],
     shared: bool,
     out: wp.array[Any],
-):
+) -> None:
     """Read final products and reduce broadcast cotangents.
+
+    Launch (output rows, scalar columns) threads after replay on the same
+    stream. Each thread owns one output element. For a broadcast input,
+    launch a single row so that its cotangent sums all world contributions.
 
     Args:
         scratch: Tangent or cotangent results.
         indices: Recording slots.
         shared: Sum the cotangents for a shared leaf.
         out: Independent caller storage.
+
+    Returns:
+        None. Fill out in its original precision and row layout.
     """
     w, j = wp.tid()
     result = scratch[w, indices[j]]
@@ -194,7 +237,15 @@ def _read_kernel(
     out[w * indices.shape[0] + j] = type(out[0])(result)
 
 
-def _parts(x):
+def _parts(x: _Result) -> list[wp.array]:
+    """Flatten a query result into the field order used by the recording.
+
+    Args:
+        x: Primal output or its matching cotangent.
+
+    Returns:
+        Native array references in expression order, without copying buffers.
+    """
     if isinstance(x, State):
         return [x.time, x.q, x.v, x.actuator_state]
     if isinstance(x, DynamicsTerms):
@@ -206,15 +257,30 @@ def _parts(x):
 
 @dataclass(frozen=True)
 class _Program:
-    """Immutable instructions and source and target maps for a single signature."""
+    """Immutable device program for a single operation and input layout.
+
+    Args:
+        rows: Compacted instructions in dependency order.
+        sources: Slot indices for the selected input scalars.
+        targets: Slot indices for the output scalars.
+        input_width: Number of primal scalars packed per world.
+    """
 
     rows: wp.array
+    """Four columns per instruction for operation, two sources and literal."""
     sources: wp.array
+    """Input slots in tangent order."""
     targets: wp.array
+    """Result slots in output order, allowing repeated indices."""
     input_width: int
+    """Packed row width including inactive primal inputs."""
 
 
-def _compile(binding: DifferentiableQuery, values: dict, selected: tuple) -> _Program:
+def _compile(
+    binding: DifferentiableQuery,
+    values: dict[str, Any],
+    selected: tuple[tuple[str, tuple | None], ...],
+) -> _Program:
     """Resolve scalar dependencies once for the requested input and output layout.
 
     Args:
@@ -260,13 +326,17 @@ def _solve_force_kernel(
 ) -> None:
     """Apply the inverse inertia using the primal Cholesky factor.
 
+    Launch one thread per world. Each thread performs both triangular
+    solves in its own result row. The factor is read only and must be
+    ready on this stream. Symmetry permits the same solve in both directions.
+
     Args:
         factor: One lower triangle per world in the original terms layout.
         seed: Force direction or acceleration cotangent.
         result: Double precision work array for triangular substitution.
 
     Returns:
-        None. Writes the solved rows.
+        None. Write each solution to its row of result.
     """
     world = wp.tid()
     width = result.shape[1]
@@ -283,7 +353,11 @@ def _solve_force_kernel(
         result[world, i] = rhs / factor[world, i * width + i]
 
 
-def _force_products(binding, values, pack):
+def _force_products(
+    binding: DifferentiableQuery,
+    values: dict[str, Any],
+    pack: Callable[[dict[str, wp.array]], tuple[wp.array, ...]],
+) -> tuple[wp.array, Linearization]:
     """Retain a private factor for both directions of the external force map.
 
     Args:
@@ -310,8 +384,8 @@ def _force_products(binding, values, pack):
     factor = wp.clone(cache.workspace.groups[run.models[0]].dynamics.terms)
     indices = cache.indices
 
-    def solve(seed, target):
-        """Solve all worlds, summing cotangents for shared commands.
+    def solve(seed: wp.array, target: wp.array) -> wp.array:
+        """Solve all worlds, summing cotangents for shared external loads.
 
         Args:
             seed: Validated input direction.
@@ -338,14 +412,18 @@ def _force_products(binding, values, pack):
             )
         return result
 
-    def pull(seed):
+    def pull(seed: wp.array) -> InputCotangents:
         """Apply the transpose solve to the acceleration cotangent.
 
         Args:
             seed: One row per world.
 
         Returns:
-            Force cotangent in the original storage layout.
+            Input cotangents with the external force gradient in its original
+            storage layout.
+
+        Raises:
+            ValueError: If the seed shape differs from the acceleration shape.
         """
         run._ops.validate(run, seed, "cotangent")
         if seed.shape != value.shape:
@@ -355,8 +433,13 @@ def _force_products(binding, values, pack):
     return value, Linearization(binding.modes, lambda d: solve(pack(d)[0], value), pull)
 
 
-def linearize(binding, values, active):
+def linearize(
+    binding: DifferentiableQuery, values: dict[str, Any], active: dict[str, Any]
+) -> tuple[_Result, Linearization]:
     """Reuse the static program and evaluate fresh partials at the current point.
+
+    Compilation and allocation precede replay. Keep the primal buffers alive
+    on the recording stream. This host operation does not support capture.
 
     Args:
         binding: Resolved homogeneous operation.
@@ -432,7 +515,17 @@ def linearize(binding, values, active):
             device=device,
         )
 
-    def replay(data, reverse):
+    def replay(data: Sequence[wp.array], reverse: bool) -> list[wp.array]:
+        """Propagate a seed using the saved local derivatives.
+
+        Args:
+            data: Validated input tangents or output cotangents in field order.
+            reverse: Apply the transpose map and reduce broadcast inputs.
+
+        Returns:
+            Fresh device arrays in output order for a forward product or
+            active input order for a reverse product.
+        """
         slopes = transpose if reverse else forward
         d = wp.zeros(size, dtype=wp.float64, device=device)
         wp.launch(
@@ -464,7 +557,15 @@ def linearize(binding, values, active):
             outputs.append(out)
         return outputs
 
-    def push(directions):
+    def push(directions: dict[str, Any]) -> _Result:
+        """Apply a forward product and restore the primal output structure.
+
+        Args:
+            directions: Tangents keyed by active operand name.
+
+        Returns:
+            Output direction with the primal layout and native precision.
+        """
         outputs = replay(pack(directions), False)
         if isinstance(value, State):
             return State(
@@ -478,7 +579,18 @@ def linearize(binding, values, active):
             )
         return type(value)(*outputs) if len(outputs) > 1 else outputs[0]
 
-    def pull(seed):
+    def pull(seed: _Result) -> InputCotangents:
+        """Validate the output seed and apply the transpose product.
+
+        Args:
+            seed: Cotangent with the type and leaf shapes of the primal output.
+
+        Returns:
+            Gradients of the selected inputs with shared rows summed.
+
+        Raises:
+            ValueError: If the cotangent type or a leaf shape differs.
+        """
         if type(seed) is not type(value):
             raise ValueError("Cotangent structure mismatch")
         for x, y in zip(_parts(value), _parts(seed), strict=True):

@@ -19,6 +19,7 @@ class ArrayShape(Protocol):
     """Shape of a native input without reading its data on the host."""
 
     shape: tuple[int, ...]
+    """World count followed by the per-world dimensions."""
 
 
 class ExpressionGraph:
@@ -62,6 +63,9 @@ class ExpressionGraph:
 
         Returns:
             A reference to the scalar node.
+
+        Raises:
+            ValueError: If the expression belongs to another graph.
         """
         if isinstance(x, ScalarExpression) and x.graph is not self:
             raise ValueError("Cannot combine expressions from different graphs")
@@ -124,7 +128,11 @@ class ExpressionGraph:
             tangent: One perturbation per input.
 
         Returns:
-            Directional derivative as a new expression.
+            An array with the shape of outputs, including shape () for a scalar.
+
+        Raises:
+            ValueError: If an input belongs to another graph or the tangent
+                length differs from the input count.
         """
         if any(x.graph is not self for x in inputs):
             raise ValueError("Inputs must belong to this graph")
@@ -183,7 +191,7 @@ class ExpressionGraph:
 class ScalarExpression:
     """Reference to a scalar expression in a graph.
 
-    Args:
+    Attributes:
         graph: Graph that owns the expression.
         index: Position in the graph's ordered instruction list.
     """
@@ -299,6 +307,9 @@ class ScalarExpression:
 
         Returns:
             Unit literal for zero, otherwise a product expression.
+
+        Raises:
+            ValueError: If the exponent is negative.
         """
         if n < 0:
             raise ValueError("Expected a nonnegative exponent")

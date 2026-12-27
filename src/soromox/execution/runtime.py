@@ -16,7 +16,7 @@ from .status import Status
 from .worlds import group_worlds
 
 if TYPE_CHECKING:
-    from ..model import Frame, Model
+    from ..model import Frame, Model, ParameterRef
     from .warp.mechanics.workspace import Workspace
 
 
@@ -81,22 +81,27 @@ class ModelRuntime:
         name: str,
         *,
         derivative_mode: str = "mixed",
-        modes: tuple = (),
-        wrt: tuple = (),
+        modes: tuple[str, ...] = (),
+        wrt: tuple[str | ParameterRef, ...] = (),
     ) -> Query | DifferentiableQuery:
         """Resolve all structural requirements before any numerical launch.
 
         Args:
-            name: Public query name.
-            derivative_mode: Mixed, analytic or autodiff rule selection.
-            modes: Requested directional and transpose products.
-            wrt: Active operand names or typed parameter references.
+            name: Runtime operation name. Request "step" on a bound integrator.
+            derivative_mode: Use "mixed" to combine rules, "analytic" to require
+                analytical coverage or "autodiff" for automatic differentiation.
+            modes: Request "jvp", "vjp" or both. An empty tuple selects both
+                when another derivative option is set.
+            wrt: Operand names or single-entity parameter references. An empty
+                tuple selects every differentiable input supplied at evaluation.
 
         Returns:
-            A cached callable for this runtime.
+            The primal callable with default options. Requesting products, inputs
+            or a nondefault policy returns a differentiable query.
 
         Raises:
-            UnsupportedQueryError: If a model or option has no implementation.
+            ValueError: If the policy, product names or input selection are invalid.
+            UnsupportedQueryError: If the operation, layout or rules are unsupported.
         """
         if name == "step":
             raise UnsupportedQueryError(

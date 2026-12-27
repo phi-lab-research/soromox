@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from inspect import signature
 from threading import local
-from typing import Any
+from typing import TYPE_CHECKING, Any, Self
 
+from ..model import ParameterRef
 from . import arrays as storage
 from .queries import UnsupportedQueryError
+
+if TYPE_CHECKING:
+    from .runtime import ModelRuntime
 
 
 @dataclass
 class InputCotangents:
     """Reverse products in input storage order with shared rows summed.
+
+    Each inactive operand has value None.
 
     Args:
         params: Parameter cotangents.
@@ -23,58 +30,103 @@ class InputCotangents:
         acceleration: Acceleration cotangents for inverse dynamics.
     """
 
-    params: Any = None
-    state: Any = None
-    control: Any = None
+    params: storage.Parameters | None = None
+    """Parameter gradients with zeros for unselected fields of active parameters."""
+    state: storage.State | None = None
+    """State gradients in the input layout."""
+    control: storage.Control | None = None
+    """Command gradients with the original actuator and world axes."""
     external_force: Any = None
+    """Load gradients in generalized velocity order."""
     acceleration: Any = None
+    """Inverse dynamics gradients with respect to prescribed accelerations."""
 
 
 class Linearization:
-    """Retain one primal evaluation until explicitly closed.
+    """Reuse derivatives at one evaluation point until the recording closes.
 
-    Args:
-        modes: Requested derivative products.
-        push: Apply the linear map to input tangents.
-        pull: Apply the transpose map to an output cotangent.
+    Attributes:
+        modes: Products available at this point, "jvp" and/or "vjp".
     """
 
-    def __init__(self, modes, push, pull):
-        self.modes = modes
-        self._push = push
-        self._pull = pull
-
-    def close(self):
-        """Release the forward and reverse recordings."""
-        self._push = self._pull = None
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        self.close()
-
-    def jvp(self, **directions):
-        """Apply a forward product.
+    def __init__(
+        self,
+        modes: tuple[str, ...],
+        push: Callable[[dict[str, Any]], Any],
+        pull: Callable[[Any], InputCotangents],
+    ) -> None:
+        """Retain the backend callbacks and their numerical data.
 
         Args:
-            **directions: Tangents keyed by primal argument name.
+            modes: Product names requested when binding the query.
+            push: Map named input directions to an output direction.
+            pull: Map an output cotangent to gradients of the active inputs.
 
         Returns:
-            Directional variation with the primal output structure.
+            None. The recording owns the callbacks until close.
+        """
+        self.modes = modes
+        self._push: Callable[[dict[str, Any]], Any] | None = push
+        self._pull: Callable[[Any], InputCotangents] | None = pull
+
+    def close(self) -> None:
+        """Release both callbacks and their references to saved derivatives.
+
+        Returns:
+            None. Repeated calls are safe.
+        """
+        self._push = self._pull = None
+
+    def __enter__(self) -> Self:
+        """Use the recording for a sequence of products.
+
+        Returns:
+            This linearization.
+        """
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        """Release saved derivatives when leaving the context.
+
+        Args:
+            *exc: Exception type, value and traceback supplied by Python.
+
+        Returns:
+            None. Exceptions propagate to the caller.
+        """
+        self.close()
+
+    def jvp(self, **directions: Any) -> Any:
+        """Apply the Jacobian to one set of input directions.
+
+        Args:
+            **directions: Active input names mapped to tangents with the same
+                storage shape, dtype and device. Omitted inputs contribute zero.
+
+        Returns:
+            Directional derivative with the structure of the query result.
+
+        Raises:
+            RuntimeError: If the recording is closed or "jvp" was not requested.
+            ValueError: If a direction is outside the selection or has the wrong shape.
         """
         if self._push is None or "jvp" not in self.modes:
             raise RuntimeError("JVP unavailable or recording closed")
         return self._push(directions)
 
-    def vjp(self, seed):
+    def vjp(self, seed: Any) -> InputCotangents:
         """Apply a transpose product.
 
         Args:
             seed: Cotangent matching the primal result.
 
         Returns:
-            Cotangents keyed by primal argument.
+            Gradients of the active inputs. A shared input row receives the
+            sum over all worlds that used it.
+
+        Raises:
+            RuntimeError: If the recording is closed or "vjp" was not requested.
+            ValueError: If the seed structure or shapes differ from the result.
         """
         if self._pull is None or "vjp" not in self.modes:
             raise RuntimeError("VJP unavailable or recording closed")
@@ -94,16 +146,31 @@ class DifferentiableQuery:
         wrt: Active operands or typed parameter references.
     """
 
-    runtime: Any
+    runtime: ModelRuntime
+    """Owner of the homogeneous world batch."""
     name: str
-    operation: Any
+    """Name of the bound operation."""
+    operation: Callable[..., Any]
+    """Callable that evaluates the primal result."""
     derivative_mode: str
-    modes: tuple
-    wrt: tuple
+    """Rule selection shared by all recordings from this query."""
+    modes: tuple[str, ...]
+    """Requested products, "jvp" and/or "vjp"."""
+    wrt: tuple[str | ParameterRef, ...]
+    """Active inputs. An empty tuple selects all supplied differentiable operands."""
     _cache: local = field(default_factory=local, init=False, compare=False, repr=False)
     """Private backend plans for the calling thread, excluding numerical partials."""
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
+        """Validate the input selection and backend rule coverage.
+
+        Returns:
+            None. Validation happens before numerical evaluation.
+
+        Raises:
+            ValueError: If the policy, products or input selection are invalid.
+            UnsupportedQueryError: If worlds are heterogeneous or rules are missing.
+        """
         if self.derivative_mode not in ("mixed", "analytic", "autodiff"):
             raise ValueError("Choose mixed, analytic or autodiff")
         if not self.modes or not set(self.modes) <= {"jvp", "vjp"}:
@@ -125,10 +192,19 @@ class DifferentiableQuery:
                 raise ValueError("Foreign derivative field")
         self.runtime._ops.products.check(self)
 
-    def __call__(self, *args, **kwargs):
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        """Evaluate the primal operation without recording derivatives.
+
+        Args:
+            *args: Positional arguments of the bound query or step.
+            **kwargs: Named arguments forwarded to the same operation.
+
+        Returns:
+            The original operation result, including status when requested.
+        """
         return self.operation(*args, **kwargs)
 
-    def explain(self):
+    def explain(self) -> dict[str, Any]:
         """Report the bound policy and available directions.
 
         Returns:
@@ -142,15 +218,25 @@ class DifferentiableQuery:
             "wrt": self.wrt,
         }
 
-    def linearize(self, *args, **kwargs):
+    def linearize(self, *args: Any, **kwargs: Any) -> tuple[Any, Linearization]:
         """Evaluate once and retain the linear map.
+
+        Keep the primal buffers intact until the recording closes. Use the
+        recording as a context manager or call its close method after reuse.
 
         Args:
             *args: Positional primal operands.
             **kwargs: Named primal operands, including frame or external load.
 
         Returns:
-            Primal result and an explicitly closeable recording.
+            Primal result followed by a recording for repeated products.
+
+        Raises:
+            TypeError: If the arguments do not match the operation signature.
+            ValueError: If an active operand is absent or None.
+            UnsupportedQueryError: If status, errors, workspace or out is supplied,
+                or a backend cannot record this operation.
+            NumericalError: If the primal evaluation fails in a world.
         """
         values = signature(self.operation).bind(*args, **kwargs).arguments
         if any(k in values for k in ("status", "errors", "workspace", "out")):
@@ -167,7 +253,9 @@ class DifferentiableQuery:
             active = {k: v for k, v in active.items() if k in names}
         return self.runtime._ops.products.linearize(self, values, active)
 
-    def jvp(self, *args, tangents, **kwargs):
+    def jvp(
+        self, *args: Any, tangents: Mapping[str, Any], **kwargs: Any
+    ) -> tuple[Any, Any]:
         """Compute one directional product.
 
         Args:
@@ -176,13 +264,17 @@ class DifferentiableQuery:
             **kwargs: Named inputs.
 
         Returns:
-            Primal and directional derivative.
+            Primal result and its directional derivative in matching layouts.
+
+        Raises:
+            RuntimeError: If "jvp" was not requested.
+            ValueError: If a direction does not match an active input.
         """
         value, record = self.linearize(*args, **kwargs)
         with record:
             return value, record.jvp(**tangents)
 
-    def vjp(self, *args, seed, **kwargs):
+    def vjp(self, *args: Any, seed: Any, **kwargs: Any) -> tuple[Any, InputCotangents]:
         """Compute one transpose product.
 
         Args:
@@ -191,14 +283,24 @@ class DifferentiableQuery:
             **kwargs: Named inputs.
 
         Returns:
-            Primal and input gradients.
+            Primal result and input cotangents with shared rows summed.
+
+        Raises:
+            RuntimeError: If "vjp" was not requested.
+            ValueError: If the seed does not match the result.
         """
         value, record = self.linearize(*args, **kwargs)
         with record:
             return value, record.vjp(seed)
 
 
-def inputs(binding, active):
+def inputs(
+    binding: DifferentiableQuery, active: dict[str, Any]
+) -> tuple[
+    dict[tuple[str, tuple | None], Any],
+    Callable[[Mapping[str, Any]], tuple[Any, ...]],
+    Callable[..., dict[str, Any]],
+]:
     """Select storage leaves and build the inverse packing operation.
 
     Args:
@@ -206,11 +308,20 @@ def inputs(binding, active):
         active: Primal operands requested by the caller.
 
     Returns:
-        Flat array list and an unpacking callable.
+        Ordered mapping from (operand name, leaf key) to native array,
+        a tangent packer and a callable that rebuilds inputs or gradients.
     """
     refs = {storage.field_key(k) for k in binding.wrt if not isinstance(k, str)}
 
-    def entries(name, data):
+    def entries(data: Any) -> dict[tuple | None, Any]:
+        """Select storage leaves of an active argument.
+
+        Args:
+            data: Structured input or a single native array.
+
+        Returns:
+            Selected leaves in storage order, using None for a bare array.
+        """
         if isinstance(data, storage.Data):
             return {
                 k: x
@@ -222,10 +333,22 @@ def inputs(binding, active):
     selected = {
         (name, key): x
         for name, data in active.items()
-        for key, x in entries(name, data).items()
+        for key, x in entries(data).items()
     }
 
-    def unpack(arrays, *, gradients=False):
+    def unpack(arrays: Sequence[Any], *, gradients: bool = False) -> dict[str, Any]:
+        """Rebuild active arguments from a sequence of selected leaves.
+
+        Args:
+            arrays: Native arrays in the order of the selection.
+            gradients: Fill unselected fields with zeros instead of primal values.
+
+        Returns:
+            Containers keyed by operand name, referencing the supplied arrays.
+
+        Raises:
+            ValueError: If the number of arrays differs from the selection.
+        """
         result = dict(active)
         for name, data in active.items():
             if isinstance(data, storage.Data):
@@ -241,7 +364,18 @@ def inputs(binding, active):
                 result[name]._leaves[key] = array
         return result
 
-    def pack(directions):
+    def pack(directions: Mapping[str, Any]) -> tuple[Any, ...]:
+        """Validate and flatten one set of input directions.
+
+        Args:
+            directions: Tangent containers or native arrays keyed by operand.
+
+        Returns:
+            Native leaves in selection order with zeros for omitted operands.
+
+        Raises:
+            ValueError: If the names, container owners or shapes do not match.
+        """
         if not directions.keys() <= active.keys():
             raise ValueError("Direction outside selected inputs")
         seeds = []

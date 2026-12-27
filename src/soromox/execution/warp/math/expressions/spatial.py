@@ -15,7 +15,8 @@ def rotation_coefficients(x: Scalar) -> list[Scalar]:
         x: Squared rotation angle.
 
     Returns:
-        Coefficients of the skew matrix and its square in the exponential.
+        Coefficients of the skew matrix in the rotation, its square in
+        the rotation and its square in the translation Jacobian, in order.
     """
     delta = x - 0.25
     regular = step(delta)
@@ -41,7 +42,8 @@ def exp_se3(xi: np.ndarray) -> np.ndarray:
     """Evaluate a rigid transform from exponential coordinates.
 
     Args:
-        xi: Six components with angular coordinates first.
+        xi: Rotation vector in radians followed by three translation
+            coordinates in meters, expressed in the same frame.
 
     Returns:
         Homogeneous transform as a 4 by 4 array.

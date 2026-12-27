@@ -11,8 +11,8 @@ from tests.cases.mechanisms import compliant_arm, filtered_flexor
 from tests.execution.derivative_cases import check_products
 
 
-def test_products(device):
-    """Exercise both physical references.
+def test_products(device: str) -> None:
+    """Check articulated dynamics and filtered actuator products on Warp.
 
     Args:
         device: CPU or CUDA device.

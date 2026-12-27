@@ -31,17 +31,19 @@ def implicit_solve(matrix: Array, rhs: Array) -> Array:
     """Solve a positive definite system with a matrix action derivative.
 
     Args:
-        matrix: Generalized inertia.
-        rhs: Net generalized force.
+        matrix: Positive definite inertia of shape (nv, nv) in velocity order.
+        rhs: Net generalized force of shape (nv,).
 
     Returns:
-        Generalized acceleration.
+        Generalized acceleration of shape (nv,).
     """
     return cholesky_solve(matrix, rhs)[0]
 
 
 @implicit_solve.defjvp
-def _solve_jvp(primals: tuple, tangents: tuple) -> tuple:
+def _solve_jvp(
+    primals: tuple[Array, Array], tangents: tuple[Array, Array]
+) -> tuple[Array, Array]:
     """Apply the implicit function rule to the linear solve.
 
     Args:
@@ -49,7 +51,7 @@ def _solve_jvp(primals: tuple, tangents: tuple) -> tuple:
         tangents: Their variations.
 
     Returns:
-        Acceleration and its variation.
+        Acceleration a and its variation computed by solving M da = dr - dM a.
     """
     matrix, rhs = primals
     dm, dr = tangents

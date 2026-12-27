@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 import numpy as np
 
@@ -55,15 +55,23 @@ class Data:
         self.runtime = runtime
         self._leaves = leaves
 
-    def tangent(self, fields=None, **directions):
+    def tangent(
+        self, fields: Mapping[sm.ParameterRef, Any] | None = None, **directions: Any
+    ) -> Self:
         """Construct a direction in the original storage layout.
 
         Args:
-            fields: Typed parameter directions.
-            **directions: State or command directions.
+            fields: Directions keyed by single-entity parameter references.
+            **directions: State fields or actuator names mapped to native arrays
+                with the source shape, dtype and device, including shared rows.
 
         Returns:
-            Matching container with zero directions elsewhere.
+            New container referencing the supplied directions and zero arrays
+            for every omitted field.
+
+        Raises:
+            TypeError: If the array backend or dtype differs from the runtime.
+            ValueError: If a field, shape or device differs from the source.
         """
         return _tangent(self, dict(fields or {}) | directions)
 
@@ -412,7 +420,10 @@ def field_key(ref: sm.ParameterRef) -> tuple:
         ref: Reference obtained from model.parameters.
 
     Returns:
-        Key in the owning parameter container.
+        Owning model, entity specification and field name, in storage order.
+
+    Raises:
+        ValueError: If the reference does not select a single entity.
     """
     if not isinstance(ref, sm.ParameterRef) or ref.selection.keep_entity_axis:
         raise ValueError("Supply a parameter reference for a single entity")
@@ -420,7 +431,12 @@ def field_key(ref: sm.ParameterRef) -> tuple:
     return item.owner, item.spec, ref.name
 
 
-def _tangent(data, fields):
+_DataT = TypeVar("_DataT", bound=Data)
+
+
+def _tangent(
+    data: _DataT, fields: Mapping[sm.ParameterRef | str | tuple, Any]
+) -> _DataT:
     """Create a zero-filled direction with prescribed active leaves.
 
     Args:
@@ -429,6 +445,9 @@ def _tangent(data, fields):
 
     Returns:
         A matching native container with the same source row counts.
+
+    Raises:
+        ValueError: If a key or direction shape differs from the source.
     """
     run = data.runtime
     leaves = {k: run._ops.products.zeros_like(v) for k, v in data._leaves.items()}
