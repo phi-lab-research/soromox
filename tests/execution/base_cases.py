@@ -118,3 +118,7 @@ def check_configuration_rows(
         run.retract_configuration(q, displacement=q)
     with pytest.raises(ValueError, match="q_to.*7 columns"):
         run.configuration_difference(q, increments)
+    with pytest.raises(
+        ValueError, match="Unknown configuration operation unregistered"
+    ):
+        run._ops.apply_configuration_operation(q, q, "unregistered", has_free_root=True)

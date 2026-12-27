@@ -18,6 +18,7 @@ from .... import model as sm
 from ... import mechanics as mech
 from ...mechanics import DynamicsTerms, serial
 from ...mechanics import layout as offsets
+from ...queries import UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ..fields import bind_fields
 from .assembly import Dynamics
@@ -119,6 +120,8 @@ def _descriptions(
     """
     if runtime.backend != "warp":
         raise ValueError("Warp runtime required")
+    if name not in mech.OPERATIONS:
+        raise UnsupportedQueryError(f"No mechanical workspace for query: {name}")
     runtime.query(name)
     if isinstance(target, dict) and target.keys() != runtime.groups.keys():
         raise ValueError("Expected one frame per model")

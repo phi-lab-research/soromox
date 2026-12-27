@@ -15,6 +15,7 @@ from soromox.execution import (
     backends,
     mechanics,
 )
+from soromox.execution.actuation import queries as actuation
 from soromox.execution.status import OPERATION_IDS
 from tests.cases.mechanisms import compliant_arm
 
@@ -117,6 +118,8 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
     ] == expected_order
     with pytest.raises(UnsupportedQueryError, match="unregistered"):
         mechanics.bind(runtime, "unregistered", probe.resolve)
+    with pytest.raises(UnsupportedQueryError, match="unregistered"):
+        mechanics.output_shape("unregistered", 1, 2)
     for name, operands in families.items():
         direct = getattr(runtime, name)
         cached = runtime.query(name)
@@ -158,3 +161,27 @@ def test_operation_ids() -> None:
     assert OPERATION_IDS["dynamics_terms"] == 9
     assert OPERATION_IDS["inverse_dynamics"] == 8
     assert OPERATION_IDS["forward_dynamics"] == 7
+
+
+def test_actuation_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check direct and bound actuation signatures without evaluating a model.
+
+    Args:
+        monkeypatch: Substitute a backend that counts launches.
+
+    Returns:
+        None. Verify query order and rejection of unknown names.
+    """
+    probe = Probe()
+    monkeypatch.setattr(backends, "load_backend", lambda name: probe)
+    runtime = compliant_arm().build().prepare(backend="warp")
+    assert (
+        tuple(name for name in vars(ModelRuntime) if name in actuation.OPERATIONS)
+        == actuation.OPERATIONS
+    )
+    for name in actuation.OPERATIONS:
+        bound = actuation.bind(runtime, name, probe.resolve)
+        assert signature(getattr(runtime, name)) == signature(bound)
+    with pytest.raises(UnsupportedQueryError, match="unregistered"):
+        actuation.bind(runtime, "unregistered", probe.resolve)
+    assert probe.calls == 0

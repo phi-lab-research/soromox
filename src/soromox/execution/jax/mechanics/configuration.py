@@ -39,6 +39,9 @@ def apply_configuration_operation(
     Returns:
         One row per world in stored coordinates for rate, retraction, normalization,
         lift and transposed projection, or in velocity order otherwise.
+
+    Raises:
+        ValueError: If the configuration operation is unknown.
     """
     if not has_free_root:
         if operation == "rate":

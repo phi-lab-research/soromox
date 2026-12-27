@@ -8,7 +8,7 @@ import numpy as np
 from .... import model as sm
 from ...actuation.layout import span_layout
 from ...derivatives import DifferentiableQuery
-from ...mechanics import layout
+from ...mechanics import TERM_NAMES, layout
 from ...mechanics import serial as s
 from ...queries import UnsupportedQueryError
 from ..math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin, sqrt
@@ -312,7 +312,7 @@ def record(
         Symbolic arrays in the order used to flatten the primal result.
 
     Raises:
-        UnsupportedQueryError: If frame coordinates vary across worlds or
+        UnsupportedQueryError: If the query lacks a rule, frame coordinates vary across worlds or
             an actuator has command or effort limits.
     """
     run = binding.runtime
@@ -362,17 +362,16 @@ def record(
             configuration rates, accelerations and actuator rates.
         """
         mass, c, g, p = _terms(graph, plan, packed, q, v)
-        if name == "dynamics_terms":
-            return mass, c, g, p
-        for key, term in zip(
-            ("inertia_matrix", "coriolis_force", "gravity_force", "passive_force"),
-            (mass, c, g, p),
-            strict=True,
-        ):
+        terms = mass, c, g, p
+        for key, term in zip(TERM_NAMES, terms, strict=True):
             if name == key:
                 return (term,)
+        if name == "dynamics_terms":
+            return terms
         if name == "inverse_dynamics":
             return (mass @ values["acceleration"] + c + g + p,)
+        if name not in ("forward_dynamics", "state_derivative", "step"):
+            raise UnsupportedQueryError(f"Unknown Warp derivative query: {name}")
         force, zdot = _actuation(graph, model, params, q, z, values.get("control"))
         external = values.get("external_force")
         if external is not None:

@@ -72,7 +72,12 @@ def output_shape(
 
     Returns:
         Array dimensions or the four named dimensions for a combined query.
+
+    Raises:
+        UnsupportedQueryError: If the operation has no mechanical result layout.
     """
+    if name not in OPERATIONS:
+        raise UnsupportedQueryError(f"Unknown mechanical query: {name}")
     if name == "forward_kinematics":
         return (num_worlds, *sample_shape, 4, 4)
     if name == "jacobian":

@@ -183,9 +183,9 @@ def extract(value: jax.Array, start: int, shape: tuple) -> jax.Array:
     Returns:
         Batched leaf.
     """
-    n = value.shape[0]
-    return value.reshape(n, -1)[:, start : start + int(np.prod(shape))].reshape(
-        n, *shape
+    num_rows = value.shape[0]
+    return value.reshape(num_rows, -1)[:, start : start + int(np.prod(shape))].reshape(
+        num_rows, *shape
     )
 
 

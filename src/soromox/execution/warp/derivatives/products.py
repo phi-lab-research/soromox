@@ -451,7 +451,7 @@ def linearize(
     """
     run = binding.runtime
     device = run.device
-    n = run.num_worlds
+    num_worlds = run.num_worlds
     selected, pack, unpack = inputs(binding, active)
     if (
         binding.derivative_mode != "autodiff"
@@ -490,11 +490,13 @@ def linearize(
         cache.leaves = tuple(leaves)
     program = cache.program
     rows, sources, targets = program.rows, program.sources, program.targets
-    size = (n, rows.shape[0])
-    packed = wp.empty((n, program.input_width), dtype=wp.float64, device=device)
+    size = (num_worlds, rows.shape[0])
+    packed = wp.empty(
+        (num_worlds, program.input_width), dtype=wp.float64, device=device
+    )
     wp.launch(
         _pack_inputs_kernel,
-        dim=(n, len(leaves)),
+        dim=(num_worlds, len(leaves)),
         inputs=[cache.fields],
         outputs=[packed],
         device=device,
@@ -505,7 +507,7 @@ def linearize(
         forward = transpose = wp.empty(size, dtype=wp.vec2d, device=device)
         wp.launch(
             _record_kernel,
-            n,
+            num_worlds,
             inputs=[
                 rows,
                 packed,
@@ -530,7 +532,7 @@ def linearize(
         d = wp.zeros(size, dtype=wp.float64, device=device)
         wp.launch(
             _seed_kernel,
-            n,
+            num_worlds,
             inputs=[
                 describe_fields(run, tuple(data)),
                 targets if reverse else sources,
@@ -538,7 +540,9 @@ def linearize(
             ],
             device=device,
         )
-        wp.launch(_replay_kernel, n, inputs=[rows, slopes, reverse, d], device=device)
+        wp.launch(
+            _replay_kernel, num_worlds, inputs=[rows, slopes, reverse, d], device=device
+        )
         outputs = []
         start = 0
         slots = sources if reverse else targets

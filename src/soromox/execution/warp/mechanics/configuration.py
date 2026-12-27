@@ -33,7 +33,7 @@ _OPERATION_IDS = {
 def _apply_configuration_operation_kernel(
     q: wp.array2d[Any],
     operand: wp.array2d[Any],
-    operation: int,
+    operation_id: int,
     has_free_root: bool,
     scale: wp.float64,
     out: wp.array2d[Any],
@@ -43,7 +43,7 @@ def _apply_configuration_operation_kernel(
     Args:
         q: Stored coordinates.
         operand: Velocity, displacement or target.
-        operation: Operation index for a coordinate change or tangent transformation.
+        operation_id: Operation index for a coordinate change or tangent transformation.
         has_free_root: Whether the first four coordinates are a quaternion.
         scale: Retraction magnitude.
         out: Native result.
@@ -64,16 +64,16 @@ def _apply_configuration_operation_kernel(
             return
         orientation = wp.normalize(base)
         first_coordinate = 4
-        if operation >= _LIFT:
+        if operation_id >= _LIFT:
             factor = wp.float64(0.5)
-            if operation == _PROJECT or operation == _PROJECT_TRANSPOSE:
+            if operation_id == _PROJECT or operation_id == _PROJECT_TRANSPOSE:
                 factor = wp.float64(2.0) / wp.dot(base, base)
             vec = wp.vec3d(
                 wp.float64(operand[w, 0]),
                 wp.float64(operand[w, 1]),
                 wp.float64(operand[w, 2]),
             )
-            if operation == _LIFT or operation == _PROJECT_TRANSPOSE:
+            if operation_id == _LIFT or operation_id == _PROJECT_TRANSPOSE:
                 lifted = wp.quatd(vec, wp.float64(0.0)) * base
                 for i in range(4):
                     out[w, i] = type(q[w, 0])(factor * lifted[i])
@@ -88,7 +88,7 @@ def _apply_configuration_operation_kernel(
                 for i in range(4, q.shape[1]):
                     out[w, i - 1] = operand[w, i]
             return
-        if operation == _DIFFERENCE:
+        if operation_id == _DIFFERENCE:
             target = wp.quatd()
             for i in range(4):
                 target[i] = wp.float64(operand[w, i])
@@ -116,13 +116,13 @@ def _apply_configuration_operation_kernel(
             output_offset = -1
         else:
             result = orientation
-            if operation != _NORMALIZE:
+            if operation_id != _NORMALIZE:
                 vec = wp.vec3d(
                     wp.float64(operand[w, 0]),
                     wp.float64(operand[w, 1]),
                     wp.float64(operand[w, 2]),
                 )
-                if operation == _RATE:
+                if operation_id == _RATE:
                     result = wp.quatd(vec * wp.float64(0.5), wp.float64(0.0)) * base
                 else:
                     angle = scale * wp.length(vec)
@@ -135,12 +135,12 @@ def _apply_configuration_operation_kernel(
                 out[w, i] = type(q[w, 0])(result[i])
     for i in range(first_coordinate, q.shape[1]):
         j = i
-        if has_free_root and (operation == _RATE or operation == _RETRACT):
+        if has_free_root and (operation_id == _RATE or operation_id == _RETRACT):
             j = i - 1
         value = operand[w, j]
-        if operation == _RETRACT:
+        if operation_id == _RETRACT:
             value = q[w, i] + type(value)(scale) * value
-        elif operation == _DIFFERENCE:
+        elif operation_id == _DIFFERENCE:
             value -= q[w, i]
         out[w, i + output_offset] = value
 
@@ -167,7 +167,14 @@ def apply_configuration_operation(
     Returns:
         One row per world in stored coordinates for rate, retraction, normalization,
         lift and transposed projection, or in velocity order otherwise.
+
+    Raises:
+        ValueError: If the configuration operation is unknown.
     """
+    try:
+        operation_id = _OPERATION_IDS[operation]
+    except KeyError:
+        raise ValueError(f"Unknown configuration operation {operation}") from None
     width = q.shape[1] - int(
         has_free_root and operation in ("difference", "project", "lift_transpose")
     )
@@ -180,7 +187,7 @@ def apply_configuration_operation(
             inputs=[
                 q,
                 operand,
-                _OPERATION_IDS[operation],
+                operation_id,
                 has_free_root,
                 wp.float64(scale),
                 out,
