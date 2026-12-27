@@ -286,7 +286,9 @@ class _ForwardDynamicsQuery(_MechanicalQuery):
             groups, _ = self.runtime._ops.project(
                 self.runtime, params, state, control, external_force
             )
-            external_force = {model: g[0] for model, g in groups.items()}
+            external_force = {
+                model: terms.generalized_force for model, terms in groups.items()
+            }
             if len(groups) == 1:
                 external_force = next(iter(external_force.values()))
         if external_force is not None:

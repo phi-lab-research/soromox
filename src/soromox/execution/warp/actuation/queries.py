@@ -1,317 +1,468 @@
 # ruff: noqa: UP018
 """Project prescribed tendon and geared joint efforts in native Warp arrays."""
 
-from dataclasses import replace
+from collections.abc import Callable
+from functools import lru_cache
 from typing import Any
 
 import warp as wp
 
-from .... import model as sm
-from ...actuation.layout import span_layout
+from ....model import Model
+from ...actuation import layout
+from ...actuation.queries import ActuationTerms
+from ...arrays import Control, Parameters, State
+from ...runtime import ModelRuntime
+from ...status import Status
 from ..operands import gather
 
 
-@wp.kernel
-def _span_kernel(
-    nodes: wp.array2d[wp.float64],
-    basis: wp.array3d[wp.float64],
-    length: wp.array[Any],
-    reference: wp.array2d[Any],
+@wp.struct
+class _ProjectionLayout:
+    """Static device tables for one model, ordered by channel then node."""
+
+    channels: wp.array2d[int]
+    limits: wp.array2d[wp.float64]
+    node_indices: wp.array2d[int]
+    nodes: wp.array2d[wp.float64]
+    basis: wp.array3d[wp.float64]
+    time_constant_start: int
+    length_start: int
+    reference_strain_start: int
+
+
+@wp.struct
+class _Field32:
+    """View of a single precision input with one or many world rows."""
+
+    values: wp.array[wp.float32]
+
+
+@wp.struct
+class _Field64:
+    """View of a double precision input with one or many world rows."""
+
+    values: wp.array[wp.float64]
+
+
+@wp.func
+def _integrate_tendon(
+    plan: _ProjectionLayout,
+    params: wp.array[Any],
     q: wp.array2d[Any],
-    first_q: int,
-    first_v: int,
-    channel: int,
-    coordinate: wp.array2d[Any],
-    matrix: wp.array3d[Any],
-):
-    """Integrate negative length and project each strain variation by virtual work.
+    local_world_id: int,
+    channel_index: int,
+    actuation_matrix: wp.array3d[Any],
+) -> wp.float64:
+    """Project the material tangent by virtual work along one tendon.
 
     Args:
-        nodes: Weights, reference distances, offsets, slopes and directions.
-        basis: Local strain modes at the quadrature nodes.
-        length: Link lengths in meters.
-        reference: Intrinsic strain.
-        q: Configuration rows.
-        first_q: First configuration coefficient.
-        first_v: First strain velocity.
-        channel: Effort column.
-        coordinate: Accumulated shortening.
-        matrix: Signed projection columns.
+        plan: Quadrature, channel indices and local strain modes.
+        params: Physical fields in layout order.
+        q: Generalized coordinates.
+        local_world_id: Row within this model.
+        channel_index: Effort column owned by the calling thread.
+        actuation_matrix: Output projection in velocity order.
+
+    Returns:
+        Signed shortening in meters.
     """
-    w = wp.tid()
-    link_length = wp.float64(length[w % length.shape[0]])
-    row = w % reference.shape[0]
-    for i in range(nodes.shape[0]):
-        slope = wp.vec3d(wp.float64(0.0), nodes[i, 4], nodes[i, 5])
-        r = (
-            wp.vec3d(wp.float64(0.0), nodes[i, 2], nodes[i, 3])
-            + link_length * nodes[i, 1] * slope
+    coordinate = wp.float64(0.0)
+    first_node = plan.channels[channel_index, layout.NODE_START]
+    stop_node = plan.channels[channel_index, layout.NODE_STOP]
+    for node in range(first_node, stop_node):
+        link_index = plan.node_indices[node, layout.LINK_INDEX]
+        q_start = plan.node_indices[node, layout.Q_START]
+        v_start = plan.node_indices[node, layout.V_START]
+        num_modes = plan.node_indices[node, layout.NUM_MODES]
+        lengths = params[plan.length_start + link_index].values
+        reference_strain = params[plan.reference_strain_start + link_index].values
+        length = wp.float64(lengths[local_world_id % lengths.shape[0]])
+        reference_start = (local_world_id * 6) % reference_strain.shape[0]
+        slope = wp.vec3d(wp.float64(0.0), plan.nodes[node, 4], plan.nodes[node, 5])
+        offset = (
+            wp.vec3d(wp.float64(0.0), plan.nodes[node, 2], plan.nodes[node, 3])
+            + length * plan.nodes[node, 1] * slope
         )
-        k = wp.vec3d()
-        sigma = wp.vec3d()
-        for j in range(3):
-            k[j] = wp.float64(reference[row, j])
-            sigma[j] = wp.float64(reference[row, j + 3])
-            for c in range(basis.shape[1]):
-                k[j] += basis[i, c, j] * wp.float64(q[w, first_q + c])
-                sigma[j] += basis[i, c, j + 3] * wp.float64(q[w, first_q + c])
-        tangent = nodes[i, 6] * (sigma + wp.cross(k, r)) + slope
+        curvature = wp.vec3d()
+        extension = wp.vec3d()
+        for axis in range(3):
+            curvature[axis] = wp.float64(reference_strain[reference_start + axis])
+            extension[axis] = wp.float64(reference_strain[reference_start + axis + 3])
+            for mode in range(num_modes):
+                value = wp.float64(q[local_world_id, q_start + mode])
+                curvature[axis] += plan.basis[node, mode, axis] * value
+                extension[axis] += plan.basis[node, mode, axis + 3] * value
+        direction = plan.nodes[node, 6]
+        tangent = direction * (extension + wp.cross(curvature, offset)) + slope
         size = wp.length(tangent)
-        weight = -link_length * nodes[i, 0]
-        if link_length <= wp.float64(0.0) or size <= wp.float64(0.0):
+        weight = -length * plan.nodes[node, 0]
+        if length <= wp.float64(0.0) or size <= wp.float64(0.0):
             weight = wp.float64(wp.nan)
-        coordinate[w, channel] += type(reference[row, 0])(weight * size)
-        force = weight * nodes[i, 6] * wp.normalize(tangent)
-        moment = wp.cross(r, force)
-        for c in range(basis.shape[1]):
-            value = wp.float64(0.0)
-            for j in range(3):
-                value += moment[j] * basis[i, c, j] + force[j] * basis[i, c, j + 3]
-            matrix[w, first_v + c, channel] += type(reference[row, 0])(value)
+        coordinate += weight * size
+        force = weight * direction * wp.normalize(tangent)
+        moment = wp.cross(offset, force)
+        for mode in range(num_modes):
+            contribution = wp.float64(0.0)
+            for axis in range(3):
+                contribution += (
+                    moment[axis] * plan.basis[node, mode, axis]
+                    + force[axis] * plan.basis[node, mode, axis + 3]
+                )
+            actuation_matrix[local_world_id, v_start + mode, channel_index] += type(
+                q[0, 0]
+            )(contribution)
+    return coordinate
 
 
 @wp.kernel
-def _joint_kernel(
-    gear: wp.array[Any],
+def evaluate_actuation_kernel(
+    plan: _ProjectionLayout,
+    params: wp.array[Any],
     q: wp.array2d[Any],
-    qi: int,
-    vi: int,
-    channel: int,
-    coordinate: wp.array2d[Any],
-    matrix: wp.array3d[Any],
-):
-    """Write geared coordinate and signed force column.
-
-    Args:
-        gear: Per-world signed ratio.
-        q: Configuration.
-        qi: Position index.
-        vi: Velocity index.
-        channel: Effort index.
-        coordinate: Geared position.
-        matrix: Output effort projection.
-    """
-    w = wp.tid()
-    ratio = gear[w % gear.shape[0]]
-    if ratio == type(ratio)(0.0):
-        ratio = type(ratio)(wp.nan)
-    coordinate[w, channel] = ratio * q[w, qi]
-    matrix[w, vi, channel] = ratio
-
-
-@wp.kernel
-def _effort_kernel(
-    u: wp.array2d[Any],
-    z: wp.array2d[Any],
-    tau: wp.array[Any],
-    memory: int,
-    limits: wp.vec4d,
-    channel: int,
+    actuator_state: wp.array2d[Any],
+    commands: wp.array[Any],
+    has_control: bool,
+    compute_efforts: bool,
+    actuation_matrix: wp.array3d[Any],
+    transmission_coordinates: wp.array2d[Any],
     effort: wp.array2d[Any],
-    rates: wp.array2d[Any],
-):
-    """Apply command bounds, filter and effort bounds in that order.
+    actuator_state_dot: wp.array2d[Any],
+) -> None:
+    """Evaluate one transmission column per world and channel.
 
     Args:
-        u: One command column.
-        z: Actuator memory.
-        tau: Filter time constants.
-        memory: Filter index or minus one.
-        limits: Command and effort intervals.
-        channel: Output index.
-        effort: Limited efforts.
-        rates: Continuous state derivative.
+        plan: Device layout with command and effort bounds.
+        params: Gear, time constant, length and reference strain fields.
+        q: Generalized coordinates.
+        actuator_state: Current filter values.
+        commands: Command fields in channel order.
+        has_control: Read commands when supplied.
+        compute_efforts: Apply command bounds, filters and effort bounds.
+        actuation_matrix: Signed force projection.
+        transmission_coordinates: Geared joint positions or tendon shortening.
+        effort: Limited effort channels.
+        actuator_state_dot: Continuous filter derivatives.
     """
-    w = wp.tid()
-    raw = wp.float64(u[w % u.shape[0], 0])
-    x = wp.clamp(raw, limits[0], limits[1])
-    if memory >= 0:
-        t = wp.float64(tau[w % tau.shape[0]])
-        old = wp.float64(z[w, memory])
-        if t <= wp.float64(0.0) or not wp.isfinite(t) or not wp.isfinite(raw):
-            x = wp.float64(wp.nan)
-        rates[w, memory] = type(u[0, 0])((x - old) / t)
-        x = old
-    effort[w, channel] = type(u[0, 0])(wp.clamp(x, limits[2], limits[3]))
-    if not wp.isfinite(raw) or not wp.isfinite(x):
-        effort[w, channel] = type(u[0, 0])(wp.nan)
+    local_world_id, channel_index = wp.tid()
+    gear_index = plan.channels[channel_index, layout.GEAR_INDEX]
+    if gear_index >= 0:
+        gears = params[gear_index].values
+        gear = gears[local_world_id % gears.shape[0]]
+        if gear == type(gear)(0.0):
+            gear = type(gear)(wp.nan)
+        q_index = plan.channels[channel_index, layout.JOINT_Q]
+        v_index = plan.channels[channel_index, layout.JOINT_V]
+        actuation_matrix[local_world_id, v_index, channel_index] = gear
+        transmission_coordinates[local_world_id, channel_index] = (
+            gear * q[local_world_id, q_index]
+        )
+    else:
+        coordinate = _integrate_tendon(
+            plan, params, q, local_world_id, channel_index, actuation_matrix
+        )
+        transmission_coordinates[local_world_id, channel_index] = type(q[0, 0])(
+            coordinate
+        )
+    if compute_efforts:
+        command = wp.float64(0.0)
+        if has_control:
+            values = commands[channel_index].values
+            command = wp.float64(values[local_world_id % values.shape[0]])
+        value = wp.clamp(
+            command, plan.limits[channel_index, 0], plan.limits[channel_index, 1]
+        )
+        actuator_state_index = plan.channels[channel_index, layout.FILTER_INDEX]
+        if actuator_state_index >= 0:
+            time_constants = params[
+                plan.time_constant_start + actuator_state_index
+            ].values
+            time_constant = wp.float64(
+                time_constants[local_world_id % time_constants.shape[0]]
+            )
+            current = wp.float64(actuator_state[local_world_id, actuator_state_index])
+            if time_constant <= wp.float64(0.0) or not wp.isfinite(time_constant):
+                value = wp.float64(wp.nan)
+            actuator_state_dot[local_world_id, actuator_state_index] = type(q[0, 0])(
+                (value - current) / time_constant
+            )
+            value = current
+        limited = wp.clamp(
+            value, plan.limits[channel_index, 2], plan.limits[channel_index, 3]
+        )
+        if not wp.isfinite(command) or not wp.isfinite(value):
+            limited = wp.float64(wp.nan)
+        effort[local_world_id, channel_index] = type(q[0, 0])(limited)
 
 
 @wp.kernel
-def _project_kernel(
-    matrix: wp.array3d[Any],
-    coords: wp.array2d[Any],
+def project_actuation_kernel(
+    actuation_matrix: wp.array3d[Any],
+    transmission_coordinates: wp.array2d[Any],
     v: wp.array2d[Any],
     effort: wp.array2d[Any],
-    external: wp.array2d[Any],
-    rates: wp.array2d[Any],
-    ids: wp.array[int],
-    force: wp.array2d[Any],
-    speed: wp.array2d[Any],
-    codes: wp.array[int],
-):
+    external_force: wp.array2d[Any],
+    actuator_state_dot: wp.array2d[Any],
+    world_ids: wp.array[int],
+    generalized_force: wp.array2d[Any],
+    transmission_rates: wp.array2d[Any],
+    status_codes: wp.array[int],
+) -> None:
     """Compute power conjugate rates and forces in each world.
 
     Args:
-        matrix: Effort projection.
-        coords: Signed transmission coordinates.
+        actuation_matrix: Effort projection.
+        transmission_coordinates: Signed transmission coordinates.
         v: Generalized velocity.
         effort: Limited effort channels.
-        external: Additional generalized force.
-        rates: Filter derivatives.
-        ids: Global world order.
-        force: Total load.
-        speed: Transmission rates.
-        codes: Global status buffer.
+        external_force: Additional generalized force.
+        actuator_state_dot: Filter derivatives.
+        world_ids: Global world order.
+        generalized_force: Total load.
+        transmission_rates: Transmission velocities.
+        status_codes: Global status buffer.
     """
-    w = wp.tid()
+    local_world_id = wp.tid()
     valid = bool(True)
-    for j in range(v.shape[1]):
-        value = external[w % external.shape[0], j]
-        for c in range(matrix.shape[2]):
-            value += matrix[w, j, c] * effort[w, c]
-            speed[w, c] += matrix[w, j, c] * v[w, j]
-        force[w, j] = value
+    num_dofs = v.shape[1]
+    num_efforts = actuation_matrix.shape[2]
+    for dof in range(num_dofs):
+        value = external_force[local_world_id % external_force.shape[0], dof]
+        for channel_index in range(num_efforts):
+            entry = actuation_matrix[local_world_id, dof, channel_index]
+            value += entry * effort[local_world_id, channel_index]
+            transmission_rates[local_world_id, channel_index] += (
+                entry * v[local_world_id, dof]
+            )
+        generalized_force[local_world_id, dof] = value
         valid = valid and wp.isfinite(value)
-    for c in range(matrix.shape[2]):
+    for channel_index in range(num_efforts):
         valid = (
             valid
-            and wp.isfinite(coords[w, c])
-            and wp.isfinite(speed[w, c])
-            and wp.isfinite(effort[w, c])
+            and wp.isfinite(transmission_coordinates[local_world_id, channel_index])
+            and wp.isfinite(transmission_rates[local_world_id, channel_index])
+            and wp.isfinite(effort[local_world_id, channel_index])
         )
-    for j in range(rates.shape[1]):
-        valid = valid and wp.isfinite(rates[w, j])
+    for index in range(actuator_state_dot.shape[1]):
+        valid = valid and wp.isfinite(actuator_state_dot[local_world_id, index])
     if not valid:
-        codes[ids[w]] = 1
-        for j in range(v.shape[1]):
-            force[w, j] = type(v[w, j])(wp.nan)
+        status_codes[world_ids[local_world_id]] = 1
+        missing = type(v[0, 0])(wp.nan)
+        for dof in range(num_dofs):
+            generalized_force[local_world_id, dof] = missing
+            for channel_index in range(num_efforts):
+                actuation_matrix[local_world_id, dof, channel_index] = missing
+        for channel_index in range(num_efforts):
+            transmission_coordinates[local_world_id, channel_index] = missing
+            transmission_rates[local_world_id, channel_index] = missing
+        for index in range(actuator_state_dot.shape[1]):
+            actuator_state_dot[local_world_id, index] = missing
 
 
-def resolve(runtime):
-    """Upload each route once for a Warp model group.
+def _bind_fields(runtime: ModelRuntime, keys: tuple[tuple, ...]) -> Callable:
+    """Cache the device view table while its source buffers remain bound.
+
+    Args:
+        runtime: Device and precision.
+        keys: Fields in the order expected by the kernel.
+
+    Returns:
+        Accessor that reads in-place edits and rebinds replaced operands.
+    """
+    field_type = _Field64 if runtime.dtype == "float64" else _Field32
+
+    @lru_cache(maxsize=1)
+    def bind(data: Parameters | Control) -> wp.array:
+        """Upload array descriptors and retain the owner through the cache.
+
+        Args:
+            data: Physical fields or commands.
+
+        Returns:
+            Device array of contiguous field views.
+        """
+        fields = []
+        for key in keys:
+            field = field_type()
+            field.values = data._leaves[key].flatten()
+            fields.append(field)
+        return wp.array(fields, dtype=field_type, device=runtime.device)
+
+    return bind
+
+
+def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
+    """Upload static channel and routing tables once for a model group.
+
+    Args:
+        runtime: Selected Warp runtime.
+        model: Mechanism shared by the group.
+
+    Returns:
+        Evaluator with editable physical fields and commands.
+    """
+    device = runtime.device
+    dtype = getattr(wp, runtime.dtype)
+    ids = runtime.groups[model]
+    world_ids = wp.array(ids, dtype=int, device=device)
+    num_worlds, num_dofs, num_efforts = (
+        len(ids),
+        model.num_generalized_velocities,
+        model.num_efforts,
+    )
+    zero_load = wp.zeros((1, num_dofs), dtype=dtype, device=device)
+    if num_efforts:
+        host = layout.actuation_layout(model)
+        plan = _ProjectionLayout()
+        plan.channels = wp.array(host.channels, dtype=int, device=device)
+        plan.limits = wp.array(host.limits, dtype=wp.float64, device=device)
+        plan.node_indices = wp.array(host.node_indices, dtype=int, device=device)
+        plan.nodes = wp.array(host.nodes, dtype=wp.float64, device=device)
+        plan.basis = wp.array(host.basis, dtype=wp.float64, device=device)
+        plan.time_constant_start = len(host.gear_keys)
+        plan.length_start = plan.time_constant_start + len(host.time_constant_keys)
+        plan.reference_strain_start = plan.length_start + len(host.length_keys)
+        bind_params = _bind_fields(
+            runtime,
+            host.gear_keys
+            + host.time_constant_keys
+            + host.length_keys
+            + host.reference_strain_keys,
+        )
+        bind_commands = _bind_fields(runtime, host.command_keys)
+
+    def launch_actuation(
+        params: Parameters,
+        state: State,
+        control: Control | None,
+        external_force: wp.array | dict | None,
+        status_codes: wp.array,
+        *,
+        compute_efforts: bool,
+    ) -> ActuationTerms:
+        """Launch the batched projection for this group.
+
+        Args:
+            params: Physical fields.
+            state: Mechanical and actuator state.
+            control: Optional command channels.
+            external_force: Additional generalized force.
+            status_codes: Diagnostics in global world order.
+            compute_efforts: Apply commands, filters and effort bounds.
+
+        Returns:
+            Outputs in local world order.
+        """
+        group = state[model]
+        q, v, actuator_state = group.q, group.v, group.actuator_state
+        matrix = wp.zeros(
+            (num_worlds, num_dofs, num_efforts), dtype=dtype, device=device
+        )
+        coordinates = wp.empty((num_worlds, num_efforts), dtype=dtype, device=device)
+        transmission_rates, effort = (
+            wp.zeros_like(coordinates),
+            wp.zeros_like(coordinates),
+        )
+        actuator_state_dot, generalized_force = (
+            wp.zeros_like(actuator_state),
+            wp.empty_like(v),
+        )
+        if num_efforts:
+            fields = bind_params(params)
+            has_control = compute_efforts and control is not None
+            commands = bind_commands(control) if has_control else fields
+            wp.launch(
+                evaluate_actuation_kernel,
+                dim=(num_worlds, num_efforts),
+                inputs=[
+                    plan,
+                    fields,
+                    q,
+                    actuator_state,
+                    commands,
+                    has_control,
+                    compute_efforts,
+                ],
+                outputs=[matrix, coordinates, effort, actuator_state_dot],
+                device=device,
+            )
+        load = external_force
+        if load is None:
+            load = zero_load
+        elif isinstance(load, dict):
+            load = load[model]
+        elif len(runtime.groups) > 1 and load.shape[0] != 1:
+            load = gather(load, ids, None)
+        wp.launch(
+            project_actuation_kernel,
+            dim=num_worlds,
+            inputs=[
+                matrix,
+                coordinates,
+                v,
+                effort,
+                load,
+                actuator_state_dot,
+                world_ids,
+            ],
+            outputs=[generalized_force, transmission_rates, status_codes],
+            device=device,
+        )
+        return ActuationTerms(
+            generalized_force,
+            actuator_state_dot,
+            matrix,
+            coordinates,
+            transmission_rates,
+        )
+
+    return launch_actuation
+
+
+def resolve(runtime: ModelRuntime) -> Callable:
+    """Bind all model groups to native Warp evaluators.
 
     Args:
         runtime: Selected Warp runtime.
 
     Returns:
-        Evaluator with static route buffers and editable physical inputs.
+        Evaluator with shared world diagnostics.
     """
-    device = runtime.device
-    dtype = getattr(wp, runtime.dtype)
-    plans = {}
-    indices = {}
-    for model, ids in runtime.groups.items():
-        indices[model] = wp.array(ids, dtype=int, device=device)
-        for d in model.spec.actuators:
-            if isinstance(d.transmission, sm.Tendon):
-                plans[model, d] = []
-                for span in d.transmission.route.elements:
-                    p = span_layout(model, span)
-                    plans[model, d].append(
-                        replace(
-                            p,
-                            nodes=wp.array(p.nodes, dtype=wp.float64, device=device),
-                            basis=wp.array(p.basis, dtype=wp.float64, device=device),
-                        )
-                    )
+    launchers = {model: _bind_group(runtime, model) for model in runtime.groups}
 
-    def evaluate(params, state, control, external, geometry):
-        groups = {}
+    def evaluate(
+        params: Parameters,
+        state: State,
+        control: Control | None,
+        external_force: wp.array | dict | None,
+        *,
+        compute_efforts: bool,
+    ) -> tuple[dict[Model, ActuationTerms], Status]:
+        """Evaluate the projection once per distinct model.
+
+        Args:
+            params: Physical fields.
+            state: Mechanical and actuator state.
+            control: Optional command channels.
+            external_force: Additional generalized force.
+            compute_efforts: Apply commands, filters and effort bounds.
+
+        Returns:
+            Per-model outputs and global diagnostics.
+        """
         status = runtime.status()
-        codes = wp.zeros(runtime.num_worlds, dtype=int, device=device)
-        for model, ids in runtime.groups.items():
-            n, nv, ne = len(ids), model.num_generalized_velocities, model.num_efforts
-            q, v, z = state[model].q, state[model].v, state[model].actuator_state
-            matrix = wp.zeros((n, nv, ne), dtype=dtype, device=device)
-            coords = wp.zeros((n, ne), dtype=dtype, device=device)
-            speed, effort = wp.zeros_like(coords), wp.zeros_like(coords)
-            rates, force = wp.zeros_like(z), wp.zeros_like(v)
-            for c, d in enumerate(model.spec.actuators):
-                target = d.transmission
-                tendon = isinstance(target, sm.Tendon)
-                if tendon:
-                    for plan in plans[model, d]:
-                        link = params[model][plan.link]
-                        wp.launch(
-                            _span_kernel,
-                            n,
-                            inputs=[
-                                plan.nodes,
-                                plan.basis,
-                                link.length,
-                                link.reference_strain,
-                                q,
-                                plan.q.start,
-                                plan.v.start,
-                                c,
-                                coords,
-                                matrix,
-                            ],
-                            device=device,
-                        )
-                else:
-                    joint = model[target.joint].layout
-                    wp.launch(
-                        _joint_kernel,
-                        n,
-                        inputs=[
-                            params[model][d].gear,
-                            q,
-                            joint.q.start,
-                            joint.v.start,
-                            c,
-                            coords,
-                            matrix,
-                        ],
-                        device=device,
-                    )
-                if geometry:
-                    continue
-                u = (
-                    control[model][d].u
-                    if control is not None
-                    else wp.zeros((1, 1), dtype=dtype, device=device)
-                )
-                memory = model[d].actuator_state.start if d.command_filter else -1
-                tau = params[model][d].time_constant if memory >= 0 else u.flatten()
-                bounds = (0.0 if tendon else -float("inf"), float("inf"))
-                limits = wp.vec4d(
-                    *(d.command_ranges or (bounds,))[0],
-                    *(d.effort_ranges or (bounds,))[0],
-                )
-                wp.launch(
-                    _effort_kernel,
-                    n,
-                    inputs=[u, z, tau, memory, limits, c, effort, rates],
-                    device=device,
-                )
-            load = external
-            if load is None:
-                load = wp.zeros((1, nv), dtype=dtype, device=device)
-            elif isinstance(load, dict):
-                load = load[model]
-            elif len(runtime.groups) > 1 and load.shape[0] != 1:
-                load = gather(load, ids, None)
-            wp.launch(
-                _project_kernel,
-                n,
-                inputs=[
-                    matrix,
-                    coords,
-                    v,
-                    effort,
-                    load,
-                    rates,
-                    indices[model],
-                    force,
-                    speed,
-                    codes,
-                ],
-                device=device,
+        status_codes = wp.zeros(runtime.num_worlds, dtype=int, device=runtime.device)
+        groups = {
+            model: launch(
+                params,
+                state,
+                control,
+                external_force,
+                status_codes,
+                compute_efforts=compute_efforts,
             )
-            groups[model] = (force, rates, matrix, coords, speed)
-        status.record(codes, 10)
+            for model, launch in launchers.items()
+        }
+        status.record(status_codes, 10)
         return groups, status
 
     return evaluate

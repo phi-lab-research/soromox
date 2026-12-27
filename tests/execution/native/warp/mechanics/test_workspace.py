@@ -155,10 +155,8 @@ def test_fused_evaluation(device: str, name: str) -> None:
             (g.packed_params.ptr, g.result.ptr) for g in work.groups.values()
         ]
         auxiliary = (
-            actuation._effort_kernel,
-            actuation._span_kernel,
-            actuation._joint_kernel,
-            actuation._project_kernel,
+            actuation.evaluate_actuation_kernel,
+            actuation.project_actuation_kernel,
             kernels.pack_operands_kernel,
             kernels.cast_output_kernel,
             kernels.scatter_status_codes_kernel,

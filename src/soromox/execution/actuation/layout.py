@@ -1,7 +1,6 @@
 """Resolve material quadrature and scalar actuator channels at binding."""
 
 from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
 
@@ -17,8 +16,22 @@ class SpanLayout:
     link: sm.LinkSpec
     q: slice
     v: slice
-    nodes: Any
-    basis: Any
+    nodes: np.ndarray
+    mode_start: np.ndarray
+    cell_basis: np.ndarray
+
+    @property
+    def basis(self) -> np.ndarray:
+        """Expand the local modes for consumers operating on the entire link.
+
+        Returns:
+            Strain variations in full link coordinate order.
+        """
+        width = self.cell_basis.shape[1]
+        basis = np.zeros((len(self.nodes), self.q.stop - self.q.start, 6))
+        columns = self.mode_start[:, None] + np.arange(width)
+        basis[np.arange(len(self.nodes))[:, None], columns] = self.cell_basis
+        return basis
 
 
 def _fraction(frame: sm.Frame) -> float:
@@ -52,38 +65,165 @@ def span_layout(model: sm.Model, span: sm.Span) -> SpanLayout:
         Dimensionless weights, entrance distances, offsets, slopes and basis.
     """
     link = span.start.owner
-    layout = next(x for x in model.link_layouts if x.link is link)
+    layout = model[link].layout
     grid, choice = layout.quadrature, layout.spatial_discretization
     start, end = _fraction(span.start), _fraction(span.end)
     direction = np.sign(end - start)
     profile = span.routing.profile
     y, z = profile.intercept_yz
     dy, dz = profile.slope_yz
-    nodes, modes = [], []
-    for a, b in zip(grid.boundaries, grid.boundaries[1:]):
-        lo, hi = max(a, min(start, end)), min(b, max(start, end))
-        if hi <= lo:
+    # Locate each node once, even for a span crossing many cell boundaries.
+    fractions = np.asarray(grid.fractions)
+    boundaries = np.asarray(grid.boundaries)
+    intervals = np.searchsorted(boundaries, fractions, side="right") - 1
+    left, right = boundaries[intervals], boundaries[intervals + 1]
+    lower = np.maximum(left, min(start, end))
+    upper = np.minimum(right, max(start, end))
+    active = upper > lower
+    scale = (upper[active] - lower[active]) / (right[active] - left[active])
+    samples = lower[active] + (fractions[active] - left[active]) * scale
+    weights = np.asarray(grid.weights)[active] * scale
+    # With a constant material offset and constant strain, every quadrature
+    # point in a cell has exactly the same tangent and virtual work.
+    if (
+        dy == dz == 0
+        and (choice.basis is None or choice.basis.order == 0)
+        and samples.size
+    ):
+        cells = (samples * choice.cells).astype(np.int32)
+        starts = np.r_[0, np.flatnonzero(np.diff(cells)) + 1]
+        weights = np.add.reduceat(weights, starts)
+        samples = samples[starts]
+    nodes = np.empty((len(samples), 7))
+    nodes[:, 0] = weights
+    nodes[:, 1] = abs(samples - start)
+    nodes[:, 2:] = (y, z, dy, dz, direction)
+    width = choice.num_coordinates // choice.cells
+    cells = (samples * choice.cells).astype(np.int32)
+    modes = np.zeros((len(samples), width, 6))
+    if choice.basis:
+        order = choice.basis.order
+        values = np.polynomial.legendre.legvander(
+            2 * (samples * choice.cells - cells) - 1, order
+        )
+        components = choice.basis.strain_components
+        for index, component in enumerate(components):
+            first = index * (order + 1)
+            modes[:, first : first + order + 1, _COMPONENTS.index(component)] = values
+    return SpanLayout(link, layout.q, layout.v, nodes, cells * width, modes)
+
+
+# Integer columns in effort order. A negative index denotes an absent field.
+JOINT_Q, JOINT_V, GEAR_INDEX, FILTER_INDEX, NODE_START, NODE_STOP = range(6)
+# Integer columns in quadrature order.
+CHANNEL, LINK_INDEX, Q_START, V_START, NUM_MODES = range(5)
+
+
+@dataclass(frozen=True, slots=True)
+class ActuationLayout:
+    """Static projection tables shared by JAX and Warp.
+
+    Channel rows own contiguous ranges of quadrature nodes. Each node stores
+    only the modes of its cell. Inputs retain their original parameter keys so
+    a change in world sharing or a new command requires no layout rebuild.
+    """
+
+    channels: np.ndarray
+    """Joint, filter and quadrature indices in effort order."""
+    projection_channels: np.ndarray
+    """First channel with the same geometric projection for each effort."""
+    limits: np.ndarray
+    """Lower and upper command bounds followed by effort bounds."""
+    node_indices: np.ndarray
+    """Channel, link and strain slices in quadrature order."""
+    nodes: np.ndarray
+    """Weight, distance fraction, two offsets, two slopes and direction."""
+    basis: np.ndarray
+    """Strain basis of shape (nodes, maximum cell width, 6)."""
+    gear_keys: tuple[tuple, ...]
+    time_constant_keys: tuple[tuple, ...]
+    length_keys: tuple[tuple, ...]
+    reference_strain_keys: tuple[tuple, ...]
+    command_keys: tuple[tuple, ...]
+
+
+def actuation_layout(model: sm.Model) -> ActuationLayout:
+    """Resolve each transmission once, preserving declaration order.
+
+    Args:
+        model: Supported mechanism and spatial discretization.
+
+    Returns:
+        Channel tables with independent configuration and velocity indices.
+    """
+    channels = np.full((model.num_efforts, 6), -1, dtype=np.int32)
+    limits = np.empty((model.num_efforts, 4))
+    projection_channels = np.arange(model.num_efforts, dtype=np.int32)
+    routes: dict[sm.Route, int] = {}
+    links: dict[sm.LinkSpec, int] = {}
+    gears = []
+    filters = []
+    node_indices = []
+    nodes = []
+    modes = []
+    num_nodes = 0
+    for channel, drive in enumerate(model.spec.actuators):
+        target = drive.transmission
+        is_tendon = isinstance(target, sm.Tendon)
+        bounds = (0.0 if is_tendon else -np.inf, np.inf)
+        limits[channel] = (
+            *(drive.command_ranges or (bounds,))[0],
+            *(drive.effort_ranges or (bounds,))[0],
+        )
+        if drive.command_filter:
+            channels[channel, FILTER_INDEX] = model[drive].actuator_state.start
+            filters.append((model, drive, "time_constant"))
+        if isinstance(target, sm.JointEffort):
+            joint = model[target.joint].layout
+            channels[channel, :3] = (joint.q.start, joint.v.start, len(gears))
+            gears.append((model, drive, "gear"))
             continue
-        for f, w in zip(grid.fractions, grid.weights, strict=True):
-            if not a < f < b:
-                continue
-            t = lo + (f - a) * (hi - lo) / (b - a)
-            nodes.append(
-                (w * (hi - lo) / (b - a), abs(t - start), y, z, dy, dz, direction)
-            )
-            basis = np.zeros((layout.q.stop - layout.q.start, 6))
-            if choice.basis:
-                cell = int(t * choice.cells)
-                order = choice.basis.order
-                values = np.polynomial.legendre.legvander(
-                    2 * (t * choice.cells - cell) - 1, order
-                )[0]
-                components = choice.basis.strain_components
-                for i, component in enumerate(components):
-                    j = (cell * len(components) + i) * (order + 1)
-                    basis[j : j + order + 1, _COMPONENTS.index(component)] = values
-            modes.append(basis)
-    return SpanLayout(link, layout.q, layout.v, np.array(nodes), np.array(modes))
+        # Identical tendon geometry can share quadrature even when command
+        # limits, filter parameters and actuator states differ.
+        source = routes.setdefault(target.route, channel)
+        if source != channel:
+            projection_channels[channel] = source
+            channels[channel, NODE_START:] = channels[source, NODE_START:]
+            continue
+        channels[channel, NODE_START] = num_nodes
+        for span in target.route.elements:
+            plan = span_layout(model, span)
+            link_index = links.setdefault(plan.link, len(links))
+            width = plan.cell_basis.shape[1]
+            count = len(plan.nodes)
+            indices = np.empty((count, 5), dtype=np.int32)
+            indices[:] = (channel, link_index, plan.q.start, plan.v.start, width)
+            indices[:, Q_START] += plan.mode_start
+            indices[:, V_START] += plan.mode_start
+            modes.append(plan.cell_basis)
+            node_indices.append(indices)
+            nodes.append(plan.nodes)
+            num_nodes += count
+        channels[channel, NODE_STOP] = num_nodes
+
+    basis = np.zeros((num_nodes, max((a.shape[1] for a in modes), default=0), 6))
+    first_node = 0
+    for block in modes:
+        basis[first_node : first_node + len(block), : block.shape[1]] = block
+        first_node += len(block)
+    return ActuationLayout(
+        channels,
+        projection_channels,
+        limits,
+        np.concatenate(node_indices) if node_indices else np.empty((0, 5), np.int32),
+        np.concatenate(nodes) if nodes else np.empty((0, 7)),
+        basis,
+        tuple(gears),
+        tuple(filters),
+        tuple((model, link, "length") for link in links),
+        tuple((model, link, "reference_strain") for link in links),
+        tuple((model, drive, "u") for drive in model.spec.actuators),
+    )
 
 
 def unsupported(model: sm.Model) -> str | None:

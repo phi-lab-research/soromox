@@ -1,137 +1,186 @@
-"""Map prescribed material line tangents to signed tendon work."""
+"""Batched virtual work for prescribed tendons and geared joints."""
 
-import jax
+from collections.abc import Callable
+
 import jax.numpy as jnp
+import numpy as np
+from jax import Array
 
-from .... import model as sm
-from ...actuation.layout import span_layout
+from ....model import Model
+from ...actuation import layout
+from ...actuation.queries import ActuationTerms
+from ...arrays import Control, Parameters, State
+from ...runtime import ModelRuntime
+from ...status import Status
 from ..status import make_status
 
 
-def _span(plan, length, reference, q):
-    """Integrate negative length in the material frame.
+def _columns(data: Parameters | Control, keys: tuple[tuple, ...]) -> Array:
+    """Collect shared and per-world fields along the entity axis.
 
     Args:
-        plan: Static quadrature and basis.
-        length: Reference link length.
-        reference: Intrinsic strain.
-        q: Configuration of one world.
+        data: Runtime operands.
+        keys: Parameter or command keys in layout order.
 
     Returns:
-        Shortening coordinate in meters.
+        One row for all shared fields or one row per world.
     """
+    fields = [data._leaves[key] for key in keys]
+    return jnp.stack(jnp.broadcast_arrays(*fields), axis=1)
+
+
+def _project_tendons(
+    plan: layout.ActuationLayout,
+    params: Parameters,
+    q: Array,
+    coordinates: Array,
+    matrix: Array,
+) -> tuple[Array, Array, Array]:
+    """Accumulate signed shortening and its virtual work at all routed nodes.
+
+    Args:
+        plan: Static channel and quadrature indices.
+        params: Editable material properties.
+        q: Generalized coordinates.
+        coordinates: Signed displacements including joint contributions.
+        matrix: Effort projection including joint contributions.
+
+    Returns:
+        Updated coordinates, projection and per-world validity.
+    """
+    channels, links, q_start, v_start, num_modes = plan.node_indices.T
+    length = _columns(params, plan.length_keys)[:, links]
+    strain = _columns(params, plan.reference_strain_keys)[:, links, :]
+    basis = jnp.asarray(plan.basis, dtype=q.dtype)
+    width = basis.shape[1]
+    if width:
+        # Padded entries have zero basis. Redirect their indices to a valid DOF.
+        modes = np.arange(width)
+        active = modes < num_modes[:, None]
+        q_indices = np.where(active, q_start[:, None] + modes, 0)
+        strain = strain + jnp.einsum("wnk,nkj->wnj", q[:, q_indices], basis)
     weight, distance, y, z, dy, dz, direction = jnp.asarray(plan.nodes, dtype=q.dtype).T
-    strain = reference + jnp.einsum(
-        "nci,c->ni", jnp.asarray(plan.basis, dtype=q.dtype), q[plan.q]
-    )
     zero = jnp.zeros_like(y)
-    offset = jnp.stack((zero, y, z), axis=1)
-    slope = jnp.stack((zero, dy, dz), axis=1)
-    offset = offset + slope * (length * distance[:, None])
+    slope = jnp.stack((zero, dy, dz), axis=-1)
+    offset = jnp.stack((zero, y, z), axis=-1) + (length * distance)[..., None] * slope
     tangent = (
-        direction[:, None] * (strain[:, 3:] + jnp.cross(strain[:, :3], offset)) + slope
+        direction[:, None] * (strain[..., 3:] + jnp.cross(strain[..., :3], offset))
+        + slope
     )
-    return -length * jnp.dot(weight, jnp.linalg.norm(tangent, axis=1))
+    size = jnp.linalg.norm(tangent, axis=-1)
+    weight = -length * weight
+    coordinates = coordinates.at[:, channels].add(weight * size)
+    if width:
+        force = (weight * direction / size)[..., None] * tangent
+        wrench = jnp.concatenate((jnp.cross(offset, force), force), axis=-1)
+        values = jnp.einsum("wnj,nkj->wnk", wrench, basis)
+        v_indices = np.where(active, v_start[:, None] + modes, 0)
+        matrix = matrix.at[:, v_indices, channels[:, None]].add(values)
+    if np.any(plan.projection_channels != np.arange(len(plan.channels))):
+        coordinates = coordinates[:, plan.projection_channels]
+        matrix = matrix[:, :, plan.projection_channels]
+    return coordinates, matrix, jnp.all((length > 0) & (size > 0), axis=1)
 
 
-def resolve(runtime):
-    """Prepare the static route grids.
+def resolve(runtime: ModelRuntime) -> Callable:
+    """Bind joint and tendon indices before tracing.
 
     Args:
         runtime: Homogeneous JAX runtime.
 
     Returns:
-        A pure evaluator over world rows.
+        Pure evaluator over all worlds and channels.
     """
     model = runtime.models[0]
-    drives = model.spec.actuators
-    plans = {
-        d: tuple(span_layout(model, s) for s in d.transmission.route.elements)
-        for d in drives
-        if isinstance(d.transmission, sm.Tendon)
-    }
+    plan = layout.actuation_layout(model)
+    joints = np.flatnonzero(plan.channels[:, layout.GEAR_INDEX] >= 0)
+    joint_q = plan.channels[joints, layout.JOINT_Q]
+    joint_v = plan.channels[joints, layout.JOINT_V]
+    filtered = np.flatnonzero(plan.channels[:, layout.FILTER_INDEX] >= 0)
 
-    def evaluate(params, state, control, external, geometry):
+    def evaluate(
+        params: Parameters,
+        state: State,
+        control: Control | None,
+        external_force: Array | None,
+        *,
+        compute_efforts: bool,
+    ) -> tuple[dict[Model, ActuationTerms], Status]:
+        """Evaluate the instantaneous projection and optional command dynamics.
+
+        Args:
+            params: Physical fields.
+            state: Configuration, velocity and actuator state.
+            control: Optional command channels.
+            external_force: Additional generalized force.
+            compute_efforts: Apply commands, filters and effort bounds.
+
+        Returns:
+            Model results and diagnostics in world order.
+        """
         q, v = state.q, state.v
-        n = q.shape[0]
-        coords = []
-        columns = []
-        efforts = []
-        rates = []
-        valid = jnp.ones(n, dtype=bool)
-        for d in drives:
-            target = d.transmission
-            if isinstance(target, sm.JointEffort):
-                joint = model[target.joint].layout
-                gear = params[d].gear
-                coords.append(q[:, joint.q.start] * gear)
-                columns.append(jnp.zeros_like(v).at[:, joint.v.start].set(gear))
-                valid &= gear != 0
-            else:
-                value = (
-                    jnp.zeros_like(q[:, 0])
-                    if q.shape[1]
-                    else jnp.zeros(n, dtype=q.dtype)
+        num_worlds = q.shape[0]
+        coordinates = jnp.zeros((num_worlds, model.num_efforts), dtype=q.dtype)
+        matrix = jnp.zeros((*v.shape, model.num_efforts), dtype=q.dtype)
+        valid = jnp.ones(num_worlds, dtype=bool)
+        if joints.size:
+            gear = _columns(params, plan.gear_keys)
+            coordinates = coordinates.at[:, joints].set(q[:, joint_q] * gear)
+            matrix = matrix.at[:, joint_v, joints].set(gear)
+            valid &= jnp.all(gear != 0, axis=1)
+        if plan.length_keys:
+            coordinates, matrix, valid_tendons = _project_tendons(
+                plan, params, q, coordinates, matrix
+            )
+            valid &= valid_tendons
+
+        transmission_rates = jnp.einsum("wve,wv->we", matrix, v)
+        actuator_state_dot = jnp.zeros_like(state.actuator_state)
+        generalized_force = jnp.zeros_like(v)
+        if compute_efforts and model.num_efforts:
+            command = (
+                jnp.zeros_like(coordinates)
+                if control is None
+                else jnp.broadcast_to(
+                    _columns(control, plan.command_keys)[..., 0], coordinates.shape
                 )
-                column = jnp.zeros_like(v)
-                for plan in plans[d]:
-                    p = params[plan.link]
-                    length = jnp.broadcast_to(p.length, (n,))
-                    valid &= length > 0
-                    coord, gradient = jax.vmap(
-                        jax.value_and_grad(
-                            lambda length, ref, q, plan=plan: _span(
-                                plan, length, ref, q
-                            ),
-                            argnums=2,
-                        )
-                    )(length, jnp.broadcast_to(p.reference_strain, (n, 6)), q)
-                    value += coord
-                    column = column.at[:, plan.v].add(gradient[:, plan.q])
-                coords.append(value)
-                columns.append(column)
-            u = (
-                jnp.zeros(n, dtype=q.dtype)
-                if control is None or geometry
-                else jnp.broadcast_to(control[d].u[:, 0], (n,))
             )
-            valid &= jnp.isfinite(u)
-            if d.command_ranges:
-                u = jnp.clip(u, *d.command_ranges[0])
-            if isinstance(target, sm.Tendon):
-                u = jnp.maximum(u, 0.0)
-            if d.command_filter and not geometry:
-                z = state.actuator_state[:, model[d].actuator_state.start]
-                tau = params[d].time_constant
-                valid &= (tau > 0) & jnp.isfinite(tau) & jnp.isfinite(z)
-                rates.append((u - z) / tau)
-                u = z
-            if d.effort_ranges:
-                u = jnp.clip(u, *d.effort_ranges[0])
-            efforts.append(jnp.maximum(u, 0.0) if isinstance(target, sm.Tendon) else u)
-        matrix = (
-            jnp.stack(columns, axis=2)
-            if columns
-            else jnp.zeros((*v.shape, 0), dtype=q.dtype)
-        )
-        coordinate = jnp.stack(coords, axis=1) if coords else v[:, :0]
-        speed = jnp.einsum("wve,wv->we", matrix, v)
-        zdot = jnp.stack(rates, axis=1) if rates else state.actuator_state[:, :0]
-        force = (
-            jnp.einsum("wve,we->wv", matrix, jnp.stack(efforts, axis=1))
-            if efforts
-            else jnp.zeros_like(v)
-        )
-        if external is not None:
-            force = force + external
-        values = (force, zdot, matrix, coordinate, speed)
-        for arr in values:
-            valid &= jnp.all(jnp.isfinite(arr), axis=tuple(range(1, arr.ndim)))
-        return {
-            model: tuple(
-                jnp.where(valid.reshape((n,) + (1,) * (x.ndim - 1)), x, jnp.nan)
-                for x in values
+            valid &= jnp.all(jnp.isfinite(command), axis=1)
+            lower, upper, minimum, maximum = jnp.asarray(plan.limits, dtype=q.dtype).T
+            effort = jnp.clip(command, lower, upper)
+            if filtered.size:
+                time_constant = _columns(params, plan.time_constant_keys)
+                valid &= jnp.all(
+                    (time_constant > 0) & jnp.isfinite(time_constant), axis=1
+                )
+                actuator_state_dot = (
+                    effort[:, filtered] - state.actuator_state
+                ) / time_constant
+                effort = effort.at[:, filtered].set(state.actuator_state)
+            generalized_force = jnp.einsum(
+                "wve,we->wv", matrix, jnp.clip(effort, minimum, maximum)
             )
-        }, make_status(~valid, 10)
+        if external_force is not None:
+            generalized_force = generalized_force + external_force
+        terms = ActuationTerms(
+            generalized_force,
+            actuator_state_dot,
+            matrix,
+            coordinates,
+            transmission_rates,
+        )
+        for value in terms:
+            valid &= jnp.all(jnp.isfinite(value), axis=tuple(range(1, value.ndim)))
+        result = ActuationTerms(
+            *(
+                jnp.where(
+                    valid.reshape((num_worlds,) + (1,) * (value.ndim - 1)),
+                    value,
+                    jnp.nan,
+                )
+                for value in terms
+            )
+        )
+        return {model: result}, make_status(~valid, 10)
 
     return evaluate
