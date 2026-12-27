@@ -150,8 +150,11 @@ def sample_kernel(last_node, increment):
     return _sample_jvp
 
 
-class SpatialSampleJVP:
-    """Prepared SE(3) sampling with direct PCS points or ordered GVS cells."""
+class SpatialSampleJVPBase:
+    """Share SE(3) sampling buffers and launches between the point and cell kernels.
+
+    Each subclass supplies a kernel specialized for its traversal.
+    """
 
     def __init__(self, sampler, shape):
         """Retain sample locations and physical Jet views for graph replay.

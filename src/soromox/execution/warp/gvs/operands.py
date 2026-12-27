@@ -482,25 +482,28 @@ class GVSKinematicsOperands(eqx.Module):
 
 
 class GVSFloatingKinematicsOperands(eqx.Module):
-    """Floating GVS kinematics specialization over relative operands.
+    """Evaluate GVS kinematics in the base frame before composing the world pose.
+
+    The internal recurrence uses an identity mount. A separate kernel applies the
+    floating base pose and adds the base velocity columns to the Jacobian.
 
     Attributes:
         num_base_coordinates: Number of configuration entries for the base.
         num_base_velocities: Number of base twist components.
         num_velocities: Total Jacobian width, including base velocities.
-        relative: Internal kinematics evaluated relative to an identity mount.
+        base_relative_kinematics: Operands for the internal coordinates in the base frame.
     """
 
     num_base_coordinates: int = eqx.field(static=True)
     num_base_velocities: int = eqx.field(static=True)
     num_velocities: int = eqx.field(static=True)
-    relative: GVSKinematicsOperands
+    base_relative_kinematics: GVSKinematicsOperands
 
     @classmethod
     def from_model(
         cls, model: GVSOperandSource, *, block_dim: int
     ) -> GVSFloatingKinematicsOperands:
-        """Build identity-mounted relative operands for a floating GVS model.
+        """Prepare base frame kinematics for a floating GVS model.
 
         Args:
             model: Floating GVS model.
@@ -516,13 +519,13 @@ class GVSFloatingKinematicsOperands(eqx.Module):
             raise ValueError(
                 "Floating GVS kinematics operands require a floating model."
             )
-        relative_model = model._fixed_base_robot_at_pose()
+        fixed_base_model = model._fixed_base_robot_at_pose()
         return cls(
             num_base_coordinates=7,
             num_base_velocities=6,
             num_velocities=model.num_velocities,
-            relative=GVSKinematicsOperands.from_model(
-                relative_model, block_dim=block_dim
+            base_relative_kinematics=GVSKinematicsOperands.from_model(
+                fixed_base_model, block_dim=block_dim
             ),
         )
 
@@ -751,7 +754,9 @@ def recorded_kinematics_operands(model) -> RodKinematicsOperands:
         Spatial sampling constants for the recorded segment grid.
     """
     operands = (
-        GVSFloatingKinematicsOperands.from_model(model, block_dim=1).relative
+        GVSFloatingKinematicsOperands.from_model(
+            model, block_dim=1
+        ).base_relative_kinematics
         if model.floating_base
         else GVSKinematicsOperands.from_model(model, block_dim=1)
     )

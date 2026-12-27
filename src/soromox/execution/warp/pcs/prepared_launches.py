@@ -47,7 +47,9 @@ def point_grid(model, device) -> RodPointGrid:
     def sampling(grid):
         """Use the mounting frame for fixed rods and the root frame for floating rods."""
         if grid.operands.floating:
-            return PCSFloatingKinematicsOperands.from_model(model).relative
+            return PCSFloatingKinematicsOperands.from_model(
+                model
+            ).base_relative_kinematics
         return PCSKinematicsOperands.from_model(model)
 
     return RodPointGrid(

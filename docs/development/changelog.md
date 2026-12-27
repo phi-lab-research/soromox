@@ -61,8 +61,9 @@ Describe the delta from the last release, not intermediate development changes.
   `kinematics(grid, batch_size, num_samples, operation)` and
   `dynamics(grid, batch_size)`. Replace the model and device arguments with
   `point_grid(model, device)` for PCS or `cell_grid(model, device)` for GVS.
-  Pass the same PCS grid to
-  `PlanarPointRecording(model, grid)`
+  Pass the same PCS grid to `PlanarPointRecording(model, grid)`.
+  In `PCSFloatingKinematicsOperands` and `GVSFloatingKinematicsOperands`,
+  replace `relative` with `base_relative_kinematics`
   ([#365](https://github.com/phi-lab-research/soromox/pull/365),
   [#366](https://github.com/phi-lab-research/soromox/pull/366)).
 - In custom spatial kernels, replace `RodCellTermsData` with

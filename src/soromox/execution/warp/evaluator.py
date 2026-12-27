@@ -40,7 +40,10 @@ from .recording.vjp import DynamicsVJP
 from .rod import forward_dynamics, inverse_dynamics
 from .rod.jets import prepare_dynamics_jvp
 from .rod.jets.inertia import InertiaActionJVP, KineticEnergyJVP
-from .rod.jets.samples import planar_cells, planar_points, spatial_cells, spatial_points
+from .rod.jets.samples.planar_cells import PlanarCellSampleJVP
+from .rod.jets.samples.planar_points import PlanarPointSampleJVP
+from .rod.jets.samples.spatial_cells import SpatialCellSampleJVP
+from .rod.jets.samples.spatial_points import SpatialPointSampleJVP
 
 if TYPE_CHECKING:
     from .gvs.operands import GVSOperandSource
@@ -1268,13 +1271,17 @@ class KinematicsEvaluator:
             )
         shape = (rows, self._q[1])
         if self.owner.model.is_planar:
-            module = planar_cells if self.owner._planar_gvs else planar_points
-            sample = module.SampleJVP(
+            sampler = (
+                PlanarCellSampleJVP if self.owner._is_gvs else PlanarPointSampleJVP
+            )
+            sample = sampler(
                 self.owner._planar_recording, self._planar_locations, shape
             )
         else:
-            module = spatial_cells if self.owner._is_gvs else spatial_points
-            sample = module.SampleJVP(self._sampler.evaluators[0], shape)
+            sampler = (
+                SpatialCellSampleJVP if self.owner._is_gvs else SpatialPointSampleJVP
+            )
+            sample = sampler(self._sampler.evaluators[0], shape)
         return self._allocate(rows), self._allocate(rows), sample
 
     def _jvp(self, q, dq, parameters, workspace):

@@ -8,7 +8,7 @@ from ..cells import spatial as cells
 from ..common import J
 from ..motion import spatial
 from ..spatial import SpatialRodJetData
-from .spatial import SpatialSampleJVP, _SpatialSamplingData, sample_kernel
+from .spatial import SpatialSampleJVPBase, _SpatialSamplingData, sample_kernel
 
 
 @wp.func
@@ -205,7 +205,7 @@ def _increment(
     return x, b
 
 
-class SampleJVP(SpatialSampleJVP):
+class SpatialCellSampleJVP(SpatialSampleJVPBase):
     """Sample ordered GVS cells with the shared SE(3) transport kernel."""
 
     kernel = sample_kernel(_last_node, _increment)

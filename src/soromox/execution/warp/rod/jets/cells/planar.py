@@ -110,6 +110,42 @@ def basis_pair(
     return first, second
 
 
+@wp.func
+def magnus_increment(x: J.vec3, y: J.vec3, half: J.scalar, k: J.scalar):
+    """Integrate a full or partial planar cell with two Gauss samples.
+
+    Args:
+        x: Strain at the first node.
+        y: Strain at the second node.
+        half: Half the physical interval length.
+        k: Weight of the Lie bracket.
+
+    Returns:
+        Integrated planar twist and its variation.
+    """
+    return half * (x + y) + k * planar.bracket(x, y)
+
+
+@wp.func
+def magnus_direction(
+    x: J.vec3, y: J.vec3, b: J.vec3, c: J.vec3, half: J.scalar, k: J.scalar
+):
+    """Differentiate the planar Magnus increment along a rate or basis column.
+
+    Args:
+        x: Strain at the first node.
+        y: Strain at the second node.
+        b: Direction at the first node.
+        c: Direction at the second node.
+        half: Half the physical interval length.
+        k: Weight of the Lie bracket.
+
+    Returns:
+        Directional derivative of the integrated twist as a Jet.
+    """
+    return half * (b + c) + k * (planar.bracket(b, y) + planar.bracket(x, c))
+
+
 @wp.kernel
 def _local(
     models: Any,
@@ -153,8 +189,8 @@ def _local(
         u += a * v[e, idx]
         w += b * v[e, idx]
     h, k = magnus_weights(length)
-    omega = h * (x + y) + k * planar.bracket(x, y)
-    rate = h * (u + w) + k * (planar.bracket(u, y) + planar.bracket(x, w))
+    omega = magnus_increment(x, y, h, k)
+    rate = magnus_direction(x, y, u, w, h, k)
     curvature = wp.float64(2.0) * k * planar.bracket(u, w)
     coeff = planar.rotation_coefficients(
         omega[0].value,
@@ -170,9 +206,7 @@ def _local(
     rates[e, node] = rate
     for i in range(grid.columns.shape[1]):
         first, second = basis_pair(model, grid, node, segment, cell, i)
-        columns[e, node, i] = h * (first + second) + k * (
-            planar.bracket(first, y) + planar.bracket(x, second)
-        )
+        columns[e, node, i] = magnus_direction(x, y, first, second, h, k)
 
 
 @wp.kernel

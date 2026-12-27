@@ -846,7 +846,7 @@ def test_rod_derivative_docstrings() -> None:
     from soromox.execution.warp.rod.jets.samples import (
         spatial_points as spatial_point_samples,
     )
-    from soromox.execution.warp.rod.points.grid import point_strain_data
+    from soromox.execution.warp.rod.points.grid import RodPointGrid, point_strain_data
     from soromox.execution.warp.rod.samples import (
         locations,
     )
@@ -856,9 +856,10 @@ def test_rod_derivative_docstrings() -> None:
 
     functions = [
         planar_cell_data,
-        planar_sample_jets.SampleJVP.__call__,
-        planar_samples.SampleJVP.__call__,
-        spatial_samples.SpatialSampleJVP.__call__,
+        planar_sample_jets.PlanarCellSampleJVP.__call__,
+        planar_samples.PlanarPointSampleJVP.__call__,
+        spatial_samples.SpatialSampleJVPBase.__call__,
+        RodPointGrid.__init__,
         point_strain_data,
         prepare_dynamics_jvp,
         forward_jvp.JetAccelerationJVP.__call__,

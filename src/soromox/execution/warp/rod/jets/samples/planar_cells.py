@@ -7,9 +7,15 @@ from ....common.magnus import magnus_weights
 from ...cells.grid import PlanarCellData
 from ...samples.planar_cells import PlanarCellSamplesData, partial_basis
 from ..bindings import SampleBindings
-from ..cells.planar import PlanarCellJetData, basis_pair, model_data
+from ..cells.planar import (
+    PlanarCellJetData,
+    basis_pair,
+    magnus_direction,
+    magnus_increment,
+    model_data,
+)
 from ..common import J, model_at, seed_states
-from ..motion.planar import bracket, integrated_step, rotate, rotation_coefficients
+from ..motion.planar import integrated_step, rotate, rotation_coefficients
 
 wp.set_module_options({"enable_backward": False, "max_unroll": 1})
 
@@ -114,14 +120,14 @@ def _steps(
         x += a * value
         y += b * value
     h, k = magnus_weights(length)
-    omega = h * (x + y) + k * bracket(x, y)
+    omega = magnus_increment(x, y, h, k)
     coeff = rotation_coefficients(omega[0].value, wp.float64(0.0), False)
     step, X, T, _ = integrated_step(omega, wp.float64(1.0), coeff)
     delta[e, item] = step
     transform[e, item] = X
     for i in range(grid.columns.shape[1]):
         a, b = _basis(model, data, grid, node, segment, cell, i, start, width, partial)
-        columns[e, item, i] = T * (h * (a + b) + k * (bracket(a, y) + bracket(x, b)))
+        columns[e, item, i] = T * magnus_direction(x, y, a, b, h, k)
 
 
 @wp.func
@@ -248,7 +254,7 @@ def _samples(
             dmatrix[e, p, r, col] = world.grad[r, 0]
 
 
-class SampleJVP:
+class PlanarCellSampleJVP:
     """Prepared planar GVS sampling with reusable Jet storage."""
 
     def __init__(self, recorder, locations, shape):

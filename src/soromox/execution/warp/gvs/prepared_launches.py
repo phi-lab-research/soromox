@@ -229,7 +229,7 @@ def cell_grid(model, device) -> RodCellGrid:
         if grid.operands.floating:
             return GVSFloatingKinematicsOperands.from_model(
                 model, block_dim=source.block_dim
-            ).relative
+            ).base_relative_kinematics
         return GVSKinematicsOperands.from_model(model, block_dim=source.block_dim)
 
     return RodCellGrid(source, device, project=project, sampling_factory=sampling)

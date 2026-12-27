@@ -170,7 +170,7 @@ def _samples(
                     djacobians[environment, sample, r, index] = column.grad[r, 0]
 
 
-class SampleJVP:
+class PlanarPointSampleJVP:
     """Prepared planar PCS sampling at fixed reference locations."""
 
     def __init__(self, recorder, locations, shape):

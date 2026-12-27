@@ -491,25 +491,24 @@ class PCSKinematicsOperands(eqx.Module):
 
 
 class PCSFloatingKinematicsOperands(eqx.Module):
-    """Floating PCS kinematics specialization over fixed relative operands.
+    """Evaluate PCS kinematics in the base frame before composing the world pose.
 
-    The relative recurrence retains its internal coordinate width and identity mounting.
-    Runtime base coordinates and total Jacobian widths are handled by a separate
-    composition kernel.
+    The internal recurrence uses an identity mount. A separate kernel applies the
+    floating base pose and adds the base velocity columns to the Jacobian.
 
     Attributes:
         is_planar: Whether the rod moves in the XY plane.
         num_base_coordinates: Number of configuration entries for the base.
         num_base_velocities: Number of base twist components.
         num_velocities: Total Jacobian width, including base velocities.
-        relative: Internal kinematics evaluated relative to an identity mount.
+        base_relative_kinematics: Operands for the internal coordinates in the base frame.
     """
 
     is_planar: bool = eqx.field(static=True)
     num_base_coordinates: int = eqx.field(static=True)
     num_base_velocities: int = eqx.field(static=True)
     num_velocities: int = eqx.field(static=True)
-    relative: PCSKinematicsOperands
+    base_relative_kinematics: PCSKinematicsOperands
 
     @classmethod
     def from_model(cls, model: PCSOperandSource) -> PCSFloatingKinematicsOperands:
@@ -519,8 +518,7 @@ class PCSFloatingKinematicsOperands(eqx.Module):
             model: Floating PlanarPCS or PCS model.
 
         Returns:
-            Floating specialization containing identity-mounted relative
-            operands.
+            Floating specialization with kinematics in the base frame.
 
         Raises:
             ValueError: If the supplied model is fixed-base.
@@ -529,13 +527,13 @@ class PCSFloatingKinematicsOperands(eqx.Module):
             raise ValueError(
                 "Floating PCS kinematics operands require a floating model."
             )
-        relative_model = model._fixed_base_robot_at_pose()
+        fixed_base_model = model._fixed_base_robot_at_pose()
         return cls(
             is_planar=model.is_planar,
             num_base_coordinates=3 if model.is_planar else 7,
             num_base_velocities=3 if model.is_planar else 6,
             num_velocities=model.num_velocities,
-            relative=PCSKinematicsOperands.from_model(relative_model),
+            base_relative_kinematics=PCSKinematicsOperands.from_model(fixed_base_model),
         )
 
 

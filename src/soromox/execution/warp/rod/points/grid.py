@@ -103,6 +103,11 @@ class RodPointGrid:
         Args:
             operands: Planar or spatial segment data in internal coordinates.
             device: Target Warp device or alias.
+            sampling_factory: Optional callable that takes this grid and prepares
+                sampling geometry on first use. Omit for dynamics only.
+
+        Returns:
+            None. The grid retains the device arrays for subsequent launches.
         """
         self.operands = operands
         self.sampling_factory = sampling_factory

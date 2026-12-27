@@ -166,7 +166,7 @@ class PackedGVSLaunches(PackedLaunches):
                 op = (
                     GVSFloatingKinematicsOperands.from_model(
                         model, block_dim=self.block
-                    ).relative
+                    ).base_relative_kinematics
                     if model.floating_base
                     else GVSKinematicsOperands.from_model(model, block_dim=self.block)
                 )

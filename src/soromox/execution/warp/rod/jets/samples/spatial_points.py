@@ -5,7 +5,7 @@ import warp as wp
 from ..common import J
 from ..motion.spatial import SpatialVectorJet, accumulate, scale
 from ..spatial import SpatialRodJetData
-from .spatial import SpatialSampleJVP, _SpatialSamplingData, sample_kernel
+from .spatial import SpatialSampleJVPBase, _SpatialSamplingData, sample_kernel
 
 
 @wp.func
@@ -91,7 +91,7 @@ def _increment(
     return point_increment(model, q, environment, node, fraction, coordinate)
 
 
-class SampleJVP(SpatialSampleJVP):
+class SpatialPointSampleJVP(SpatialSampleJVPBase):
     """Sample direct PCS points with the shared SE(3) transport kernel."""
 
     kernel = sample_kernel(_last_node, _increment)
