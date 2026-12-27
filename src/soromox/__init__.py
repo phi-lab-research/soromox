@@ -20,6 +20,7 @@ from .execution import (
 )
 from .execution.integration import (
     RK4,
+    Diffrax,
     ExplicitRungeKutta,
     IntegrationMethod,
     Integrator,
@@ -29,6 +30,7 @@ from .execution.integration import (
 __version__ = version("soromox")
 
 __all__ = [
+    "Diffrax",
     "ExplicitRungeKutta",
     "IntegrationMethod",
     "Integrator",
