@@ -189,9 +189,11 @@ effort = recursive.inverse_dynamics(fields, initial, acceleration=a)
 inertial_effort = recursive.inertia_product(fields, initial, acceleration=a)
 ```
 
-Both forward solvers use the same recursive effort queries.
-`inertia_product` computes `M @ a`. `inverse_dynamics` also includes Coriolis,
-gravity and passive forces. Neither query requires a forward solve.
+Use `inertia_product` for the inertial effort alone. The recursive inverse
+query also includes velocity, gravity and passive terms. Both operations
+are available with either solver. For a recursive Warp solve, derivatives
+with respect to external force can reuse the local factors. General Warp
+derivative recordings still use the equivalent dense equations.
 
 On CUDA the dense solver splits eligible deformable models into separate
 passes for motion, projection, assembly and solution. The choice depends on
@@ -289,17 +291,6 @@ In Warp, pass `workspace`, `out` and `status` to reuse buffers. For mixed
 worlds, results are keyed by model and diagnostics keep global world order.
 JAX accepts `errors="return"` for use inside a transformation and rejects
 caller buffers.
-
-## Recursive dynamics
-
-To apply inertia without assembling the matrix, call
-`run.inertia_product(params, state, acceleration)`. Use
-`recursive_inverse_dynamics` to include velocity, gravity and passive terms.
-`recursive_forward_dynamics` accepts the same control and external effort
-as `forward_dynamics`. It solves by conjugate gradients. Check the returned
-status for convergence, particularly with very different inertia scales.
-Warp derivative products through these operations use the equivalent dense
-equations.
 
 ## Actuator forces and rates
 

@@ -45,7 +45,12 @@ def check_planar(backend: str, device: str, host: Callable[[Any], np.ndarray]) -
                     quadrature=sm.GaussLegendre(points=12 if rolling else 5),
                 )
             )
-            run = model.prepare(backend=backend, device=device, dtype="float64")
+            run = model.prepare(
+                backend=backend,
+                device=device,
+                dtype="float64",
+                forward_dynamics_solver="recursive" if plane else "dense",
+            )
             params = run.parameters()
             q = run._ops.array(run, [[0.45, 1.2, 0.6]] if rolling else [[0.0]])
             v = run._ops.array(run, [[2.0, 0.0, 0.0]] if rolling else [[1.0]])
@@ -58,6 +63,7 @@ def check_planar(backend: str, device: str, host: Callable[[Any], np.ndarray]) -
                         terms.inertia_matrix,
                         terms.gravity_force,
                         terms.coriolis_force,
+                        run.forward_dynamics(params, state),
                     )
                 ]
             )
@@ -73,6 +79,8 @@ def check_planar(backend: str, device: str, host: Callable[[Any], np.ndarray]) -
                     run.forward_kinematics(invalid, state, link.tip)
                 with pytest.raises(NumericalError):
                     run.passive_force(invalid, state)
+                with pytest.raises(NumericalError):
+                    run.forward_dynamics(invalid, state)
                 if rolling:
                     np.testing.assert_allclose(
                         results[0][0][0, 0, 0], 3.38593e-6, rtol=2.0e-6
