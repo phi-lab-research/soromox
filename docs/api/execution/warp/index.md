@@ -16,8 +16,12 @@ and velocities. PCS and GVS use the same layout in each geometry.
 | Planar (SE(2)) | 3 (angle, x, y) | 3 |
 | Spatial (SE(3)) | 7 (quaternion, position) | 6 |
 
-For planar GVS, this layout applies to the cell kernels for inertial force
-and its JVP. `WarpEvaluator` currently supports GVS only in SE(3).
+For planar GVS, pass `PlanarGVS(model)` from `soromox.execution.warp`
+to `WarpEvaluator`. Use an XY base pose, planar joints and a fixed strain
+basis with `kappa_z`, `sigma_x` or `sigma_y`. The view preserves the
+internal coordinate order. Use `derivative_method="analytical"` for
+inverse dynamics and acceleration JVPs. This view currently supports
+ordinary dynamics and these two analytical operations.
 
 ```python
 from soromox.execution.warp import WarpEvaluator

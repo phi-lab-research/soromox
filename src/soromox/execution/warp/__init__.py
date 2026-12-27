@@ -16,6 +16,7 @@ __all__ = [
     "RodDesignParametersBatch",
     "PreparedRodParameters",
     "WarpEvaluator",
+    "PlanarGVS",
 ]
 
 
@@ -34,6 +35,8 @@ def __getattr__(name):
         "PreparedRodParameters",
     ):
         from . import design as source
+    elif name == "PlanarGVS":
+        from .gvs import planar as source
     elif name == "WarpEvaluator":
         from . import evaluator as source
     else:

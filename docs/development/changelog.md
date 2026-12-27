@@ -31,6 +31,8 @@ Describe the delta from the last release, not intermediate development changes.
   with fixed or floating bases and sparse or dense strain bases
   ([#358](https://github.com/phi-lab-research/soromox/pull/358),
   [#364](https://github.com/phi-lab-research/soromox/pull/364)).
+- `WarpEvaluator` accepts a `PlanarGVS` view of an XY rod for dynamics
+  and analytical inverse dynamics and acceleration JVPs with either base.
 
 ### Changed
 

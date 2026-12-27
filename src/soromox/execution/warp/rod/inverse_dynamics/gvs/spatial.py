@@ -58,6 +58,8 @@ from soromox.execution.warp.rod.cell import (
 )
 from soromox.execution.warp.rod.operands import SpatialCellOperands
 
+from ...cells import active_nodes as cell_nodes
+from ...cells import coordinate_maps
 from ..common import direction_rows, prepare_launch
 from ..spatial_motion import (
     local_motion,
@@ -814,7 +816,7 @@ def prepare_inertial_force_and_jvp(
         )
     rows = direction_rows(batch_size, directions)
     device = wp.get_device(device)
-    joints, links = chain.coordinate_maps(operands, planar=False)
+    joints, links = coordinate_maps(operands, planar=False)
     floating = operands.floating
     nv = int(operands.num_velocities)
     nq = nv + int(floating)
@@ -897,9 +899,7 @@ def prepare_inertial_force_and_jvp(
         )
 
     chain.allocate_workspace(data, batch_size, rows, nodes, device, planar=False)
-    active_nodes = chain.active_nodes(
-        operands, data.weighted_inertias.shape[0] // segments
-    )
+    active_nodes = cell_nodes(operands, data.weighted_inertias.shape[0] // segments)
     data.chain = wp.array(active_nodes, dtype=wp.vec2i, device=device)
     # With multiple directions a kernel boundary must publish state values
     # before the direction threads read them.
