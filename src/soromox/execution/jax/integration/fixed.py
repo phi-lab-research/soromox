@@ -9,12 +9,6 @@ from ...integration import Continuation, Rollout
 from ...queries import UnsupportedQueryError
 from ..status import make_status, merge_status
 
-jax.tree_util.register_dataclass(
-    Continuation,
-    data_fields=["state", "valid", "solver_state"],
-    meta_fields=["signature"],
-)
-
 
 def commit(state, proposal, status, out, *, scratch=None):
     """Commit all finite fields together.

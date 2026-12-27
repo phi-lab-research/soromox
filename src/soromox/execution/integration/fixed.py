@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from math import isclose, isfinite
 from threading import local
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING
 
 from ..actuation import queries as actuation
 from ..arrays import State
@@ -13,31 +13,6 @@ from .protocols import StepOperator
 
 if TYPE_CHECKING:
     from ..runtime import ModelRuntime
-
-
-@dataclass(frozen=True)
-class Continuation:
-    """Accepted state and numerical history independent of the save grid.
-
-    Args:
-        signature: Integrator owning this checkpoint.
-        state: Accepted endpoint with per-world clocks.
-        valid: Boolean mask in global world order.
-        solver_state: Adaptive history, absent for fixed steps.
-    """
-
-    signature: Any
-    state: State
-    valid: Any
-    solver_state: Any = None
-
-
-class Rollout(NamedTuple):
-    """World first saved times, states and the independent continuation."""
-
-    times: Any
-    state: State
-    continuation: Continuation
 
 
 def ticks(value, dt, *, allow_zero=False):

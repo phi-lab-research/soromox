@@ -8,6 +8,7 @@ import pytest
 
 import soromox as smx
 import soromox.model as sm
+from soromox.execution.integration import Continuation, Rollout
 
 
 def rotor():
@@ -31,6 +32,23 @@ def rotor():
         command_filter=sm.FirstOrderFilter(time_constant=0.02),
     )
     return sm.ModelSpec(body, root_joint=axle, actuators=[drive]).build()
+
+
+def check_rollout(result, host, *, sample_time, end_time):
+    """Check a single saved sample and the independent restart clock.
+
+    Args:
+        result: Trajectory returned by rollout or resume for two worlds.
+        host: Device to NumPy conversion.
+        sample_time: Expected absolute time of the saved sample.
+        end_time: Expected absolute time of the accepted endpoint.
+    """
+    assert isinstance(result, Rollout)
+    assert isinstance(result.continuation, Continuation)
+    assert result.times.shape == (2, 1)
+    np.testing.assert_allclose(host(result.times), sample_time)
+    np.testing.assert_allclose(host(result.state.time), sample_time)
+    np.testing.assert_allclose(host(result.continuation.state.time), end_time)
 
 
 def check_steps(run, array, host):
@@ -68,6 +86,7 @@ def check_steps(run, array, host):
             solver = run.integrator(method, dt=0.02 / n)
             result = solver.rollout(params, x, control, duration=0.02, save_dt=0.001)
             assert result.times.shape == (2, 21)
+            assert result.continuation.solver_state is None
             final = result.continuation.state
             values = np.hstack(
                 [host(field) for field in (final.q, final.v, final.actuator_state)]
@@ -83,8 +102,8 @@ def check_steps(run, array, host):
     np.testing.assert_allclose(
         host(second.continuation.state.q), host(final.q), atol=1e-14
     )
-    np.testing.assert_allclose(host(first.times), 0.005)
-    np.testing.assert_allclose(host(second.times), 0.02)
+    check_rollout(first, host, sample_time=0.005, end_time=0.01)
+    check_rollout(second, host, sample_time=0.02, end_time=0.02)
     for dt in (0, -1.0, float("nan")):
         with pytest.raises(ValueError):
             run.integrator(smx.RK4(), dt=dt)

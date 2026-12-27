@@ -1,8 +1,8 @@
-"""Integration method contracts, coupled fixed steps and accepted endpoints."""
+"""Integration methods, recorded trajectories and restart checkpoints."""
 
-from .fixed import Continuation, Rollout
 from .partitioned import SemiImplicitEuler
 from .protocols import IntegrationMethod, Integrator
+from .rollout import Continuation, Rollout
 from .runge_kutta import RK4, ExplicitRungeKutta
 
 __all__ = [

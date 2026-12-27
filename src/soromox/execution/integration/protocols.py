@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_check
 
 from ..arrays import Control, Parameters, State
 from ..status import Status
+from .rollout import Continuation, Rollout
 
 if TYPE_CHECKING:
     from ..runtime import ModelRuntime
-    from .fixed import Continuation, Rollout
 
 
 @runtime_checkable
