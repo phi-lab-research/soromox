@@ -122,6 +122,7 @@ class LayoutGroup:
         if pairs:
             sources, targets, ranges = zip(*pairs, strict=True)
             device = self.runtime.device
+            submit.retain(pairs)
             submit.launch(
                 _transfer_kernel,
                 (len(pairs), max(n for _, n in ranges)),

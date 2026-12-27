@@ -69,6 +69,32 @@ class Linearization:
         self._push: Callable[[dict[str, Any]], Any] | None = push
         self._pull: Callable[[Any], InputCotangents] | None = pull
 
+    def bind_jvp(self, **directions: Any) -> Any:
+        """Prepare repeated Warp directional derivatives at this point.
+
+        Args:
+            **directions: Input direction buffers updated in place.
+
+        Returns:
+            A bound product valid while this linearization is open.
+        """
+        if self._runtime.backend != "warp":
+            raise UnsupportedQueryError("Product binding requires Warp")
+        return self._runtime._ops.bind_product(self, "jvp", **directions)
+
+    def bind_vjp(self, *, seed: Any) -> Any:
+        """Prepare repeated Warp transpose products at this point.
+
+        Args:
+            seed: Output cotangent buffers updated in place.
+
+        Returns:
+            A bound product valid while this linearization is open.
+        """
+        if self._runtime.backend != "warp":
+            raise UnsupportedQueryError("Product binding requires Warp")
+        return self._runtime._ops.bind_product(self, "vjp", seed=seed)
+
     def close(self) -> None:
         """Release both callbacks and their references to saved derivatives.
 
@@ -265,6 +291,22 @@ class DifferentiableQuery:
             if not names <= active.keys():
                 raise ValueError("Requested derivative input missing")
             active = {k: v for k, v in active.items() if k in names}
+        value, record = self._record(values, active)
+        record._runtime = self.runtime
+        return value, record
+
+    def _record(
+        self, values: dict[str, Any], active: dict[str, Any]
+    ) -> tuple[Any, Linearization]:
+        """Compose native products with the selected coordinate maps.
+
+        Args:
+            values: All primal arguments.
+            active: Selected differentiable arguments.
+
+        Returns:
+            The evaluated value and its local derivative map.
+        """
         value, record = self.runtime._ops.products.linearize(self, values, active)
         if len(self.runtime.groups) > 1:
             return value, record

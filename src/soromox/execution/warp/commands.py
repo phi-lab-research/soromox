@@ -15,6 +15,7 @@ class FieldTables:
     """Own device descriptors and the current input buffers they point to."""
 
     def __init__(self) -> None:
+        self.keep_alive: list[Any] = []
         self.tables: dict[Callable, wp.array] = {}
         self.sources: dict[Callable, Data] = {}
 
@@ -123,6 +124,7 @@ def launch(
         block_dim=block_dim,
     )
     if batch is not None and command is not None:
+        batch[1].keep_alive.extend((inputs, outputs))
         batch[0].append(command.launch)
 
 
@@ -157,3 +159,14 @@ def copy(target: wp.array, source: wp.array) -> None:
         wp.copy(target, source)
     else:
         batch[0].append(partial(wp.copy, target, source))
+
+
+def retain(value: Any) -> None:
+    """Keep indirect descriptor operands alive through the last launch.
+
+    Args:
+        value: The underlying arrays referenced by a descriptor table.
+    """
+    batch = _current.get()
+    if batch is not None:
+        batch[1].keep_alive.append(value)

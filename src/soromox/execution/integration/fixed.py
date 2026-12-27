@@ -6,12 +6,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from math import isclose, isfinite
 from threading import local
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..actuation import queries as actuation
-from ..arrays import State
+from ..arrays import Control, Parameters, State
 from ..derivatives import DifferentiableQuery
-from ..queries import UnsupportedQueryError
+from ..queries import ErrorPolicy, UnsupportedQueryError
+from ..status import Status
 from .protocols import StepOperator
 
 if TYPE_CHECKING:
@@ -175,6 +176,35 @@ class FixedStepIntegrator:
         status.raise_if_failed()
         return result
 
+    def capture(
+        self,
+        params: Parameters,
+        state: State,
+        control: Control | None = None,
+        *,
+        steps: int,
+        status: Status,
+    ) -> Any:
+        """Capture consecutive Warp CUDA steps with in-place continuation.
+
+        Args:
+            params: Bound physical inputs.
+            state: Entry state and destination for every replay.
+            control: Held input or zero commands.
+            steps: Positive number of advances per replay.
+            status: Diagnostics reset once per replay.
+
+        Returns:
+            A replay that advances the supplied state by steps times dt.
+        """
+        if self.runtime.backend != "warp" or not self.runtime.device.is_cuda:
+            raise UnsupportedQueryError("Step capture requires Warp CUDA")
+        if type(steps) is not int or steps < 1:
+            raise ValueError("Expected a positive step count")
+        return self.runtime._ops.capture_steps(
+            self, params, state, control, steps, status
+        )
+
     def rollout(
         self,
         params,
@@ -287,7 +317,7 @@ class FixedStepIntegrator:
         if name != "step":
             raise UnsupportedQueryError(name)
         if not (coordinates != "storage" or modes or wrt or derivative_mode != "mixed"):
-            return self.step
+            return StepQuery(self)
         return DifferentiableQuery(
             self.runtime,
             name,
@@ -297,3 +327,66 @@ class FixedStepIntegrator:
             tuple(wrt),
             coordinates,
         )
+
+
+@dataclass(frozen=True)
+class StepQuery:
+    """A callable fixed step with optional Warp command binding.
+
+    Args:
+        integrator: Owner of the time step and numerical method.
+    """
+
+    integrator: FixedStepIntegrator
+
+    def __call__(
+        self,
+        params: Parameters,
+        state: State,
+        control: Control | None = None,
+        *,
+        errors: ErrorPolicy = "raise",
+        out: State | None = None,
+    ) -> Any:
+        """Advance the coupled plant and actuator states.
+
+        Args:
+            params: Runtime parameters.
+            state: Initial state.
+            control: Held commands.
+            errors: Host checks or returned diagnostics.
+            out: Optional independent Warp state.
+
+        Returns:
+            Accepted state and optional diagnostics.
+        """
+        return self.integrator.step(params, state, control, errors=errors, out=out)
+
+    def bind(
+        self,
+        params: Parameters,
+        state: State,
+        control: Control | None = None,
+        *,
+        out: State,
+        status: Status,
+    ) -> Any:
+        """Bind a reusable Warp step to fixed device addresses.
+
+        Args:
+            params: Physical parameters.
+            state: Initial state.
+            control: Commands held during the step.
+            out: Independent writable state.
+            status: Sticky diagnostics shared by successive launches.
+
+        Returns:
+            Prepared Warp operation on the current stream.
+
+        Raises:
+            UnsupportedQueryError: If the runtime uses another backend.
+        """
+        run = self.integrator.runtime
+        if run.backend != "warp":
+            raise UnsupportedQueryError("Step binding requires Warp")
+        return run._ops.bind_step(self.integrator, params, state, control, out, status)

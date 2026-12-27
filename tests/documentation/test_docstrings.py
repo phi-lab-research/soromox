@@ -74,6 +74,7 @@ def test_execution_docstrings() -> None:
     files.append(execution / "jax/integration/diffrax.py")
     files.append(execution / "jax/backend.py")
     files.append(execution / "warp/backend.py")
+    files.append(execution / "warp/capture.py")
     files.append(execution / "warp/actuation/expressions.py")
     files.append(execution / "warp/integration/expressions.py")
     files.append(execution / "jax/integration/partitioned.py")
@@ -113,6 +114,7 @@ def test_execution_docstrings() -> None:
         ModelRuntime.coriolis_matrix,
         ModelRuntime.elastic_force,
         ModelRuntime.damping_force,
+        ModelRuntime.static_residual,
         ModelRuntime.kinetic_energy,
         ModelRuntime.gravitational_energy,
         ModelRuntime.elastic_energy,

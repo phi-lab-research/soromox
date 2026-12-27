@@ -218,6 +218,55 @@ def commit(state, proposal, status, out, *, scratch=None):
     return out, status
 
 
+def allocate_step_storage(
+    owner: Any, state: State, status: WarpStatus, codes: wp.array
+) -> _StepStorage:
+    """Allocate one set of trial and stage buffers for sequential launches.
+
+    Args:
+        owner: Fixed integrator.
+        state: State layout.
+        status: Sticky diagnostics.
+        codes: Temporary validation results.
+
+    Returns:
+        Private integration scratch with shared mechanical workspace.
+    """
+    run = owner.runtime
+    workspace = allocate_workspace(run, "forward_dynamics")
+
+    def empty_state() -> State:
+        """Allocate independent state fields.
+
+        Returns:
+            State with the caller's layout.
+        """
+        return State(run, {key: wp.empty_like(x) for key, x in state._leaves.items()})
+
+    def stage() -> _Stage:
+        """Reserve one derivative with shared diagnostics and solve scratch.
+
+        Returns:
+            Stage with an independent acceleration for every model.
+        """
+        outputs = {m: wp.empty_like(state[m].v) for m in run.groups}
+        return _Stage(
+            status,
+            codes,
+            next(iter(outputs.values())) if len(outputs) == 1 else outputs,
+            workspace,
+        )
+
+    return _StepStorage(
+        tuple(stage() for _ in range(owner.operator.rate_count)),
+        tuple(empty_state() for _ in range(owner.operator.trial_count)),
+        {
+            m: wp.array(rows, dtype=int, device=run.device)
+            for m, rows in run.groups.items()
+        },
+    )
+
+
 class _PreparedRollout:
     """Keep two alternating steps and a single history layout per integrator."""
 
@@ -237,41 +286,8 @@ class _PreparedRollout:
         self.status = run.status()
         self.codes = wp.empty_like(self.status.code)
         self.valid = wp.empty(run.num_worlds, dtype=bool, device=run.device)
-        workspace = allocate_workspace(run, "forward_dynamics")
-
-        def empty_state() -> State:
-            """Allocate independent state fields.
-
-            Returns:
-                State with the caller's layout.
-            """
-            return State(
-                run, {key: wp.empty_like(x) for key, x in state._leaves.items()}
-            )
-
-        def stage() -> _Stage:
-            """Reserve one derivative with shared diagnostics and solve scratch.
-
-            Returns:
-                Stage with an independent acceleration for every model.
-            """
-            outputs = {m: wp.empty_like(state[m].v) for m in run.groups}
-            return _Stage(
-                self.status,
-                self.codes,
-                next(iter(outputs.values())) if len(outputs) == 1 else outputs,
-                workspace,
-            )
-
-        self.scratch = _StepStorage(
-            tuple(stage() for _ in range(owner.operator.rate_count)),
-            tuple(empty_state() for _ in range(owner.operator.trial_count)),
-            {
-                m: wp.array(rows, dtype=int, device=run.device)
-                for m, rows in run.groups.items()
-            },
-        )
-        self.states = (empty_state(), empty_state())
+        self.scratch = allocate_step_storage(owner, state, self.status, self.codes)
+        self.states = (run.allocate_state(), run.allocate_state())
         self.steps = []
         for index, source in enumerate(self.states):
             with submit.prepare(self.tables) as calls:

@@ -194,3 +194,50 @@ Supported solvers are Tsit5, Dopri5 and Bosh3 with a PID controller.
 Use RecursiveCheckpointAdjoint for reverse differentiation, ForwardMode
 for directional products, or DirectAdjoint for both. Adaptive integration
 requires a duration. Calling `step` raises `UnsupportedQueryError`.
+
+## Prepared Warp steps and CUDA graphs
+
+For Warp CUDA, capture consecutive steps on the stream that will run them.
+Preparation restores the initial state. Each replay writes the accepted
+endpoint back to that same state, including for odd step counts.
+
+```python
+status = run.status()
+replay = solver.capture(params, state, control, steps=3, status=status)
+replay.launch()
+status.raise_if_failed()
+```
+
+For explicit buffers, each step must consume its predecessor’s output. The following pair
+advances by `2 * solver.dt` per replay and leaves the result in `state`.
+
+```python
+step = solver.query("step")
+scratch, status = run.allocate_state(), run.status()
+ab = step.bind(params, state, control, out=scratch, status=status)
+ba = step.bind(params, scratch, control, out=state, status=status)
+ab.warmup()
+ba.warmup()
+# Warmup advances the state. Restore the desired starting values in place.
+if ab.is_graphable() and ba.is_graphable():
+    replay = ab.capture(ba)
+    replay.launch()
+else:
+    status.clear()
+    ab.launch()
+    ba.launch()
+status.raise_if_failed()
+```
+
+Update parameters, commands and selected initial rows in place with
+`assign`. Bind again after replacing storage or changing streams. A captured
+sequence clears diagnostics once. A failed row keeps its last accepted
+state while the other worlds advance. Read `status.step` for the first
+failing step (zero based) and `status.time` for its input clock in seconds.
+With raw `wp.ScopedCapture`, record the status clear and keep every binding
+alive until the last replay.
+
+For repeated directions at a fixed point use
+`linear.bind_jvp(state=direction)` or `linear.bind_vjp(seed=seed)`. Warm up and capture each operation before
+updating its seed buffers in place. Keep the linearization open. Changing
+the primal point requires a fresh recording.

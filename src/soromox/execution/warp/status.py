@@ -71,6 +71,8 @@ class WarpStatus(Status):
 
     def clear(self) -> None:
         """Reset all failures and mark step and time as unavailable."""
+        if hasattr(self, "_counts"):
+            self._counts.zero_()
         self.code.zero_()
         self.operation.zero_()
         self.field.fill_(-1)
