@@ -25,7 +25,14 @@ def dynamics(model, device) -> RecordedDynamics:
 
 
 def from_cells(cells: SpatialCellData) -> RecordedDynamics:
-    """Bind recording workspaces to the spatial constants used by the sampler."""
+    """Bind recording workspaces to the spatial constants used by the sampler.
+
+    Args:
+        cells: Prepared spatial arrays of the original GVS model.
+
+    Returns:
+        A recorder sharing those arrays and owning its recording workspace.
+    """
     strain = native_strain_data(
         cells.operands.strain_parameterization, device=cells.device, requires_grad=True
     )

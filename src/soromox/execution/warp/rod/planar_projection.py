@@ -34,12 +34,12 @@ def planar_lift_base_kernel(
 
     Args:
         q: Planar configurations with yaw and position first.
-        v: Planar velocities with angular velocity first.
+        v: Planar velocities with angular velocity first, or None for poses.
         configuration: Zeroed spatial configurations with scalar last quaternions.
-        velocity: Zeroed spatial velocities with six base components.
+        velocity: Zeroed spatial velocities, or None when v is omitted.
 
     Returns:
-        None. Writes one spatial configuration and velocity per thread.
+        None. Writes one configuration and, when supplied, its velocity.
     """
     e = wp.tid()
     half = q[e, 0] * wp.float64(0.5)

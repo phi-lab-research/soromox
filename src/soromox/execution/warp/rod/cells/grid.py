@@ -173,6 +173,12 @@ class SpatialCellGeometry:
     """
 
     def __init__(self, op, device):
+        """Bind the joint maps, reference strains and basis samples.
+
+        Args:
+            op: Spatial segment and cell operands in chain order.
+            device: Warp device that owns the arrays.
+        """
         self.operands = op
         self.device = device
         segments, cells, width = op.num_segments, op.num_cells, op.max_dof
@@ -227,6 +233,12 @@ class SpatialCellData(SpatialCellGeometry):
     """Shared spatial dynamics arrays with lazily prepared derivative maps."""
 
     def __init__(self, op, device):
+        """Add the physical arrays used by dynamics to the cell geometry.
+
+        Args:
+            op: Spatial cell operands including sectional inertias and gravity.
+            device: Warp device that owns the arrays.
+        """
         super().__init__(op, device)
         masses = np.asarray(op.weighted_inertias)
         self.weighted_inertias = array(masses.reshape(-1, masses.shape[-1]), device)
@@ -236,7 +248,13 @@ class SpatialCellData(SpatialCellGeometry):
 
     @cached_property
     def derivative_maps(self):
-        """Reuse fixed maps and add the quaternion and velocity offsets once."""
+        """Build derivative indices once for this grid.
+
+        Returns:
+            Joint configuration indices, joint and link velocity indices, and the active
+            node chain. Floating configurations add seven base entries and velocities
+            add six.
+        """
         op = self.operands
         joints, links = coordinate_maps(op, planar=False)
         points = self.weighted_inertias.shape[0] // op.num_segments
@@ -250,6 +268,15 @@ class SpatialCellData(SpatialCellGeometry):
             )
 
         def shifted(indices, offset):
+            """Offset active columns while preserving inactive entries.
+
+            Args:
+                indices: Internal column indices, with negative sentinels.
+                offset: Number of base coordinates or velocities.
+
+            Returns:
+                Device indices for the full state.
+            """
             return array(np.where(indices < 0, -1, indices + offset), self.device)
 
         return shifted(joints, 7), shifted(joints, 6), shifted(links, 6), chain
@@ -257,12 +284,16 @@ class SpatialCellData(SpatialCellGeometry):
 
 @dataclass(frozen=True, eq=False)
 class RodCellGrid:
-    """One rod's topology and immutable device arrays for all batch sizes.
+    """Share one rod's topology and immutable arrays across batch sizes.
 
-    A planar view projects the original spatial operands once. The spatial
-    arrays are prepared only when sampling, Jets or recording need them.
-    Standalone grids use their supplied operands directly.
-    Each forward or derivative operation allocates its own mutable workspace.
+    Each operation owns its workspace. A planar view projects the original operands once
+    and binds spatial arrays only when needed.
+
+    Attributes:
+        source: Original planar or spatial operands in chain order.
+        device: Warp device that owns the arrays.
+        project: Optional conversion from spatial to planar operands.
+        operands: Operands used by the native forward and analytical kernels.
     """
 
     source: PlanarCellOperands | SpatialCellOperands
@@ -273,25 +304,41 @@ class RodCellGrid:
     operands: PlanarCellOperands | SpatialCellOperands = field(init=False)
 
     def __post_init__(self):
+        """Resolve the target device and apply the optional planar projection once."""
         object.__setattr__(self, "device", wp.get_device(self.device))
         operands = self.source if self.project is None else self.project(self.source)
         object.__setattr__(self, "operands", operands)
 
     @cached_property
     def data(self):
-        """Bind only the native geometry for forward and analytical calls."""
+        """Bind the native geometry on first use.
+
+        Returns:
+            Planar node arrays or the shared spatial cell arrays.
+        """
         if self.is_planar:
             return planar_cell_data(self.operands, self.device)
         return self.spatial_data
 
     @cached_property
     def spatial_data(self):
-        """Share the original spatial arrays across sampling, Jets and recording."""
+        """Bind the original spatial arrays for sampling, Jets and recording.
+
+        Returns:
+            Spatial data shared across plans.
+
+        Raises:
+            ValueError: If the grid was constructed from standalone planar operands.
+        """
         if isinstance(self.source, PlanarCellOperands):
             raise ValueError("Standalone planar cells have no spatial source")
         return SpatialCellData(self.source, self.device)
 
     @property
     def is_planar(self):
-        """Select the local motion kernels for these operands."""
+        """Select the local motion geometry.
+
+        Returns:
+            True when the active operands use SE(2) coordinates.
+        """
         return isinstance(self.operands, PlanarCellOperands)

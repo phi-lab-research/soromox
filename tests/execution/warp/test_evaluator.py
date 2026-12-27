@@ -749,7 +749,15 @@ def test_inertial_force_jvp_coordinate_map(
 
 
 def test_inertial_force_jvp_launch_contract(analytical_rod, native_warp_device):
-    """Reject invalid dimensions, overlapping buffers and tape recording."""
+    """Reject invalid dimensions, overlapping buffers and tape recording.
+
+    Args:
+        analytical_rod: Rod with analytical inverse dynamics derivatives.
+        native_warp_device: CPU or CUDA device under test.
+
+    Returns:
+        None. Checks the errors raised by invalid launches.
+    """
     model = analytical_rod
     prepare = (
         gvs_launches if isinstance(model, (GVS, PlanarGVS)) else pcs_launches
@@ -792,7 +800,16 @@ def test_inertial_force_jvp_launch_contract(analytical_rod, native_warp_device):
 def test_inverse_dynamics_jvp_optional_inputs(
     analytical_rod, native_warp_device, derivative_method
 ):
-    """Check omitted seeds, passive terms, output aliasing and unsupported inputs."""
+    """Check omitted seeds, passive terms, output aliasing and unsupported inputs.
+
+    Args:
+        analytical_rod: Rod with analytical inverse dynamics derivatives.
+        native_warp_device: CPU or CUDA device under test.
+        derivative_method: Requested rule for motion derivatives.
+
+    Returns:
+        None. Compares optional inputs with explicit seeds and checks validation.
+    """
     model = analytical_rod
     device = native_warp_device
     dyn = WarpEvaluator(model, device=device, batch_size=2).dynamics()
@@ -828,7 +845,16 @@ def test_inverse_dynamics_jvp_optional_inputs(
 def test_prepared_inertial_force_and_jvp_tracks_new_inputs(
     analytical_rod, native_warp_device, single_direction
 ):
-    """Replay single and shared state sweeps with updated and replaced arrays."""
+    """Replay single and shared state sweeps with updated and replaced arrays.
+
+    Args:
+        analytical_rod: Rod with analytical inverse dynamics derivatives.
+        native_warp_device: CPU or CUDA device under test.
+        single_direction: Whether to keep just one mixed direction.
+
+    Returns:
+        None. Checks every invocation against the reference.
+    """
     model = analytical_rod
     device = native_warp_device
     family = gvs_launches if isinstance(model, (GVS, PlanarGVS)) else pcs_launches
@@ -838,6 +864,14 @@ def test_prepared_inertial_force_and_jvp_tracks_new_inputs(
     ]
 
     def inputs(sample: tuple[np.ndarray, ...]) -> list[np.ndarray]:
+        """Batch one state with the requested seed rows.
+
+        Args:
+            sample: State and direction arrays.
+
+        Returns:
+            Batched q, v, a, dq, dv and da in launch order.
+        """
         q, v, a, dq, dv, da = sample
         if single_direction:
             # Use a mixed direction with nonzero configuration, velocity and acceleration seeds.
@@ -845,6 +879,14 @@ def test_prepared_inertial_force_and_jvp_tracks_new_inputs(
         return [q[None], v[None], a[None], dq, dv, da]
 
     def array(x: np.ndarray) -> wp.array:
+        """Copy test inputs to the launch device.
+
+        Args:
+            x: Host values.
+
+        Returns:
+            A double precision Warp array.
+        """
         return wp.array(x, dtype=wp.float64, device=device)
 
     rows = inputs(samples[0])[3].shape[0]
@@ -855,10 +897,27 @@ def test_prepared_inertial_force_and_jvp_tracks_new_inputs(
     )
 
     def call(arrays: list[wp.array]) -> tuple[np.ndarray, ...]:
+        """Run the prepared force evaluation.
+
+        Args:
+            arrays: State and direction arrays on the device.
+
+        Returns:
+            Host copies of the force and its directions.
+        """
         launch(*arrays, outputs)
         return tuple(output.numpy() for output in outputs)
 
     def check(actual: tuple[np.ndarray, ...], x: list[np.ndarray]) -> None:
+        """Check that the launch reads the current inputs.
+
+        Args:
+            actual: Force and derivative arrays.
+            x: Host inputs for the JAX reference.
+
+        Returns:
+            None. Compares both outputs with JAX.
+        """
         for got, want in zip(
             actual, inertial_force_jvp(model, device, *x), strict=True
         ):
@@ -1006,6 +1065,14 @@ def test_analytical_acceleration_jvp_concurrent_replay(request, factory):
     ]
 
     def evaluate(index):
+        """Run one of the independent acceleration plans.
+
+        Args:
+            index: Plan and input pair to use.
+
+        Returns:
+            Acceleration and its velocity derivative.
+        """
         q, v, force, dv = inputs[index]
         return solves[index](q, v, applied_force=force, dv=dv)
 
@@ -1146,11 +1213,29 @@ def test_unsupported_analytical_requests(operation, make_pcs_model, native_warp_
 
 @pytest.mark.parametrize("planar", [False, True], ids=["spatial", "planar"])
 def test_shared_gvs_grid(planar_gvs_model, planar, native_warp_device, monkeypatch):
-    """Each evaluator uploads the model only once across operations."""
+    """Each evaluator uploads the model only once across operations.
+
+    Args:
+        planar_gvs_model: Planar GVS rod with a fixed or floating base.
+        planar: Select the XY view or its spatial source.
+        native_warp_device: CPU or CUDA device under test.
+        monkeypatch: Pytest helper for tracking preparation calls.
+
+    Returns:
+        None. Checks that the operations use one cell grid.
+    """
     grids = []
     prepare = RodCellGrid.__post_init__
 
     def track(grid):
+        """Record grid construction for the reuse check.
+
+        Args:
+            grid: Newly constructed rod grid.
+
+        Returns:
+            None. Appends the initialized grid.
+        """
         prepare(grid)
         grids.append(grid)
 
@@ -1182,14 +1267,29 @@ def test_shared_gvs_grid(planar_gvs_model, planar, native_warp_device, monkeypat
 
 
 def test_unsupported_planar_gvs_recording(planar_gvs_model):
-    """Reject reverse mode when preparing the operation."""
+    """Reject reverse mode when preparing the operation.
+
+    Args:
+        planar_gvs_model: Planar GVS rod with a fixed or floating base.
+
+    Returns:
+        None. Checks that unsupported calls fail during preparation.
+    """
     dyn = WarpEvaluator(planar_gvs_model, device="cpu").dynamics()
     with pytest.raises(NotImplementedError, match="Planar GVS"):
         dyn.prepare_vjp()
 
 
 def test_sample_jvp_replay(analytical_rod, native_warp_device):
-    """A captured sample plan must keep reading the current state and seeds."""
+    """A captured sample plan must keep reading the current state and seeds.
+
+    Args:
+        analytical_rod: Rod with analytical inverse dynamics derivatives.
+        native_warp_device: CPU or CUDA device under test.
+
+    Returns:
+        None. Checks replay with updated inputs on CUDA.
+    """
     device = wp.get_device(native_warp_device)
     if not device.is_cuda:
         pytest.skip("CUDA graph replay")
@@ -2038,6 +2138,14 @@ def test_inertial_force_jvp_is_adjoint_to_recorded_vjp(
     state = np.repeat(np.arange(len(samples)), rows)
 
     def array(x: np.ndarray) -> wp.array:
+        """Copy test inputs to the launch device.
+
+        Args:
+            x: Host values.
+
+        Returns:
+            A double precision Warp array.
+        """
         return wp.array(x, dtype=wp.float64, device=device)
 
     dyn = WarpEvaluator(model, device=device, batch_size=len(samples)).dynamics()

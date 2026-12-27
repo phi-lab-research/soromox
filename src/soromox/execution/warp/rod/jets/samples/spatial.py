@@ -331,7 +331,14 @@ def _sample_jvp(
 
 @dataclass
 class _SampleWorkspace:
-    """Retain descriptor arrays and their Jet views for CUDA graph replay."""
+    """Retain descriptor arrays and their Jet views for CUDA graph replay.
+
+    Attributes:
+        samples: Fixed sample locations and basis metadata.
+        nominal: Descriptors for the original physical values.
+        physical: Cached descriptors for the current physical Jets.
+        rows: Bindings kept alive for graph replay, when reusable.
+    """
 
     samples: _SpatialSamplingData
     nominal: wp.array

@@ -425,7 +425,15 @@ def _samples(
 
 @wp.struct
 class _PlanarJetConversion:
-    """Live physical inputs and SE(2) destinations for one planar design."""
+    """Live physical inputs and SE(2) destinations for one planar design.
+
+    Attributes:
+        length: Segment length Jets.
+        weighted: Packed inertia components with quadrature weights.
+        scales: Strain scales after length normalization.
+        points: Local point distances including segment tips.
+        masses: Dense planar inertia Jets at each point.
+    """
 
     length: wp.array[J.scalar]
     weighted: wp.array2d[J.scalar]

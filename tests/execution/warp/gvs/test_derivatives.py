@@ -45,6 +45,16 @@ from ..conftest import ModelFactory, _spatial_link
 
 
 def _warp_array(wp: Any, value: Any, *, device: Any) -> Any:
+    """Copy a reference array to Warp.
+
+    Args:
+        wp: Warp module.
+        value: Array or array-like input.
+        device: Warp device that owns the arrays.
+
+    Returns:
+        An int32 array for integer input and a float64 array otherwise.
+    """
     array = np.asarray(value)
     dtype = wp.int32 if np.issubdtype(array.dtype, np.integer) else wp.float64
     return wp.array(array, dtype=dtype, device=device)
@@ -1105,7 +1115,15 @@ def test_cell_samples_validate_dimensions(cls, k):
 
 
 def test_planar_gvs_dynamics_jvp(planar_gvs_dynamics_case, native_warp_device):
-    """Compare force directions with JAX and recover the prescribed acceleration."""
+    """Compare force directions with JAX and recover the prescribed acceleration.
+
+    Args:
+        planar_gvs_dynamics_case: Rod and number of seeds per state.
+        native_warp_device: CPU or CUDA device under test.
+
+    Returns:
+        None. Checks the inverse and forward dynamics directions.
+    """
     model, directions = planar_gvs_dynamics_case
     device = native_warp_device
     dyn = WarpEvaluator(model, device=device, batch_size=2).dynamics()
@@ -1122,6 +1140,16 @@ def test_planar_gvs_dynamics_jvp(planar_gvs_dynamics_case, native_warp_device):
     assert_allclose(dx.numpy(), da.numpy(), atol=1e-8)
 
     def effort(q, v, a):
+        """Assemble the JAX inverse dynamics reference.
+
+        Args:
+            q: Configuration of one rod.
+            v: Generalized velocity.
+            a: Generalized acceleration.
+
+        Returns:
+            Generalized effort including bias and gravity.
+        """
         matrix, bias, gravity = jax_dynamics_terms(model, q, v)
         return matrix @ a + bias + gravity
 
@@ -1135,12 +1163,30 @@ def test_planar_gvs_dynamics_jvp(planar_gvs_dynamics_case, native_warp_device):
 
 
 def test_planar_gvs_cell_jets(planar_gvs_model, native_warp_device):
-    """Check state and action seeds and composition with analytical motion."""
+    """Check state and action seeds and composition with analytical motion.
+
+    Args:
+        planar_gvs_model: Planar GVS rod with a fixed or floating base.
+        native_warp_device: CPU or CUDA device under test.
+
+    Returns:
+        None. Compares dynamics, inertia action and kinetic energy with JAX.
+    """
     device = native_warp_device
     d = WarpEvaluator(planar_gvs_model, device=device).dynamics()
     q, v, a, dq, dv, da = planar_gvs_inputs(planar_gvs_model, device, worlds=1)
 
     def values(q, v, a):
+        """Collect the JAX quantities differentiated by the cell sweep.
+
+        Args:
+            q: Configuration of one rod.
+            v: Generalized velocity.
+            a: Generalized acceleration.
+
+        Returns:
+            Mass matrix, bias, gravity, inertia action, kinetic energy and effort.
+        """
         M, b, g = jax_dynamics_terms(planar_gvs_model, q, v)
         return M, b, g, M @ a, 0.5 * v @ M @ v, M @ a + b + g
 
@@ -1171,7 +1217,15 @@ def test_planar_gvs_cell_jets(planar_gvs_model, native_warp_device):
 
 
 def test_planar_gvs_material_samples(planar_gvs_model, native_warp_device):
-    """Cover both endpoints, a partial cell and the joint boundary."""
+    """Cover both endpoints, a partial cell and the joint boundary.
+
+    Args:
+        planar_gvs_model: Planar GVS rod with a fixed or floating base.
+        native_warp_device: CPU or CUDA device under test.
+
+    Returns:
+        None. Checks sampled values and their directional derivatives.
+    """
     device = native_warp_device
     rod = WarpEvaluator(planar_gvs_model, device=device)
     q, _, _, dq, _, _ = planar_gvs_inputs(planar_gvs_model, device, worlds=1)

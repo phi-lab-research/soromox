@@ -68,9 +68,20 @@ class PlanarRodJetData:
 
 @wp.struct
 class _PlanarConstants:
-    """Authored geometry for state derivatives, with no physical tangent storage.
+    """Store planar geometry for state derivatives without physical seeds.
 
-    Attributes match ``PlanarRodJetData`` with plain physical values.
+    Attributes:
+        floating: Whether the state includes a moving base.
+        indices: Velocity index per strain component, or minus one if inactive.
+        scales: Multiplier for each active strain component.
+        points: Local quadrature distances followed by each segment length.
+        masses: Quadrature weighted inertias and any tip inertia.
+        reference: Reference curvature and linear strain per segment.
+        gravity: Gravity in mount axes or world axes for a floating base.
+        base: Mount pose in yaw, x, y order, or None for a floating base.
+        eps: Exponential and tangent map tolerances.
+        derivative_method: Method code for differentiating planar convective
+            acceleration.
     """
 
     floating: bool

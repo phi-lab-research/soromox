@@ -34,7 +34,15 @@ from .serial_chain import planar_serial_chain, spatial_serial_chain
 
 
 def point_grid(model, device) -> RodPointGrid:
-    """Prepare planar or spatial PCS constants once on the selected device."""
+    """Prepare planar or spatial PCS constants once on the selected device.
+
+    Args:
+        model: Planar or spatial PCS model with either base type.
+        device: Warp device that owns the arrays.
+
+    Returns:
+        The point grid shared by forward, recording and derivative plans.
+    """
     return RodPointGrid(dynamics_operands(model, device), device)
 
 

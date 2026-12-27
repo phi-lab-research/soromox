@@ -275,6 +275,15 @@ def schedule(
     nodes = data.lengths.shape[0]
 
     def allocate(dtype, *shape):
+        """Allocate scratch space for every direction row.
+
+        Args:
+            dtype: Warp element type.
+            *shape: Dimensions following the row axis.
+
+        Returns:
+            Private device storage for this plan.
+        """
         return wp.empty((rows, *shape), dtype=dtype, device=q.device)
 
     ops = allocate(planar.PlanarMotionJet, nodes)

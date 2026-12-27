@@ -23,9 +23,50 @@ from .planar import PlanarGVS
 class GVSOperandSource(Protocol):
     """Structural source of precomputed GVS Warp operands.
 
-    The protocol lists only data used by the executor. It deliberately avoids
-    importing the concrete :class:`GVS` model and therefore keeps the execution
-    package acyclic.
+    The protocol lists only data used by the executor. It deliberately avoids importing
+    the concrete :class:`GVS` model and therefore keeps the execution package acyclic.
+
+    Attributes:
+        _uses_fixed_strain_basis: Whether the strain basis is independent of the
+            configuration.
+        num_segments: Number of joint and link pairs.
+        floating_base: Whether the state includes a moving base.
+        num_internal_dofs: Number of coordinates excluding the base.
+        num_velocities: Total generalized velocity count.
+        max_dof: Padded width of a local basis.
+        max_num_integration_points: Maximum number of integration points per segment.
+        B_Xs: Link basis sampled at integration points.
+        xi_ref_Xs: Reference strain at integration points.
+        inner_integration_weights: Weights for integration within each link.
+        B_joint: Joint basis in local coordinates.
+        xi_ref_joint: Reference joint strains.
+        joint_local_to_global: Joint columns mapped to internal coordinates.
+        joint_global_to_local: Internal coordinates mapped to joint columns.
+        link_local_to_global: Link columns mapped to internal coordinates.
+        link_global_to_local: Internal coordinates mapped to link columns.
+        active_dofs_per_segment: Number of active coordinates per segment.
+        scaled_B_Z1_values: Scaled link basis values at the first Magnus node.
+        scaled_B_Z2_values: Scaled link basis values at the second Magnus node.
+        link_basis_rows: Twist component associated with each local link column.
+        xi_ref_Z1: Reference strain at the first Magnus node.
+        xi_ref_Z2: Reference strain at the second Magnus node.
+        segment_lengths: Physical lengths of the links.
+        cell_widths: Normalized widths of the integration cells.
+        weighted_inertias: Quadrature weighted inertias and any tip inertia.
+        gravity_base: Gravity in mount axes.
+        g: Gravity in world axes.
+        g0: Mount transform in world coordinates.
+        integration_points: Normalized integration locations per link.
+        segment_end_positions: Cumulative distances to the ends of the links.
+        basis_type_index: Basis family for each segment.
+        basis_active_params: Active components of each basis.
+        basis_order_params: Orders for the active basis components.
+        scale_rotational_basis_by_length: Whether angular basis values are normalized by
+            link length.
+        Z1: First normalized Magnus node.
+        Z2: Second normalized Magnus node.
+        global_eps: Small angle threshold for the exponential map.
+        tangent_eps: Small angle threshold for the tangent map.
     """
 
     def _warp_strain_operands(self) -> GVSStrainOperands:
@@ -337,6 +378,7 @@ class GVSKinematicsOperands(eqx.Module):
         magnus_points: Normalized two-point Magnus quadrature coordinates.
         global_eps: Exponential-map threshold.
         tangent_eps: Tangent-map threshold.
+        strain_parameterization: Strain descriptors, or None for a fixed basis.
     """
 
     num_segments: int = eqx.field(static=True)
@@ -421,7 +463,14 @@ class GVSKinematicsOperands(eqx.Module):
 
 
 class GVSFloatingKinematicsOperands(eqx.Module):
-    """Floating GVS kinematics specialization over relative operands."""
+    """Floating GVS kinematics specialization over relative operands.
+
+    Attributes:
+        num_base_coordinates: Number of configuration entries for the base.
+        num_base_velocities: Number of base twist components.
+        num_velocities: Total Jacobian width, including base velocities.
+        relative: Internal kinematics evaluated relative to an identity mount.
+    """
 
     num_base_coordinates: int = eqx.field(static=True)
     num_base_velocities: int = eqx.field(static=True)
@@ -601,7 +650,14 @@ class GVSKinematicsShapes:
 
 
 def planar_operands(source: GVSOperands) -> PlanarCellOperands:
-    """Project a validated XY model onto the (wz, vx, vy) twist components."""
+    """Project a validated XY model onto the (wz, vx, vy) twist components.
+
+    Args:
+        source: Spatial GVS operands validated for motion in the XY plane.
+
+    Returns:
+        Planar cell operands with in-plane gravity, inertias and basis rows.
+    """
     inertia = source.weighted_inertias
     if inertia.shape[-1] == 36:
         matrix = inertia.reshape(*inertia.shape[:-1], 6, 6)

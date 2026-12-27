@@ -153,7 +153,14 @@ class WarpEvaluator:
 
     Use contiguous FP64 arrays on the selected device. Each row describes one
     rod. Configurations have `Nq` entries and velocities have `Nv` entries,
-    including the floating base when present.
+    including the floating base when present. With a moving base, planar rods
+    prepend yaw, x and y to the configuration and three components to the
+    velocity. Spatial rods prepend a quaternion (x, y, z, w) and XYZ position
+    to the configuration and six twist components to the velocity.
+
+    For a dense batch of E states and D directions per state, direction
+    arrays have E * D rows. The D rows for each state are consecutive.
+    For a group of different rods, supply one array per rod in model order.
 
     Pass ``PlanarGVS(model)`` to evaluate an XY view of a spatial GVS rod.
     The view validates the plane and defines the coordinate layout before
@@ -177,8 +184,9 @@ class WarpEvaluator:
         Args:
             model: PlanarPCS, PCS, PlanarGVS or GVS model.
             device: Warp device or alias. Defaults to Warp's current device.
-            design_parameters: Optional shared design or one physical design per world.
             batch_size: Positive number of rows sharing this model.
+            design_parameters (RodDesignParameters | RodDesignParametersBatch | Sequence | None):
+                A shared design or one design per world. Use None for model defaults.
 
         Returns:
             None. Individual operations allocate their workspaces at preparation.
@@ -220,8 +228,9 @@ class WarpEvaluator:
         Args:
             models: An ordered sequence of PlanarPCS, PCS, PlanarGVS or GVS models.
                 Use one row per model and supply arrays in model order.
-            design_parameters: Optional physical designs in model order.
             device: Common Warp device or alias.
+            design_parameters (RodDesignParameters | RodDesignParametersBatch | Sequence | None):
+                Designs in model order. Use None for model defaults.
 
         Returns:
             Evaluator for ordered sequences, allowing unequal sizes and bases.
@@ -259,7 +268,11 @@ class WarpEvaluator:
 
     @cached_property
     def _cell_grid(self):
-        """Share planar or spatial cells across forward and derivative operations."""
+        """Prepare one grid per GVS evaluator.
+
+        Returns:
+            The cell grid shared by dynamics, sampling and derivative plans.
+        """
         return gvs_launches.cell_grid(self.model, self.device)
 
     @cached_property
@@ -287,7 +300,8 @@ class WarpEvaluator:
         """Prepare the shared spatial operand bindings once.
 
         Returns:
-            Single-rod evaluators in batch order.
+            One dynamics recorder per world in batch order. Worlds sharing a
+            model reuse the same recorder.
         """
         if self._rods:
             return tuple(r._recorders[0] for r in self._rods)
@@ -387,6 +401,14 @@ class PreparedDynamicsJVP:
     """Bind physical inputs and one dynamics workspace per distinct batch row layout."""
 
     def __init__(self, dynamics, directions, include_inertia, *, derivative_method):
+        """Bind a Jet plan for each rod in the batch.
+
+        Args:
+            dynamics: Dynamics evaluator owning the state layout and model constants.
+            directions: Number of consecutive directions per state.
+            include_inertia: Whether to allocate inertia matrices and their derivatives.
+            derivative_method: Rule for differentiating local motion in each Jet sweep.
+        """
         self.directions = PhysicalDirections(dynamics.owner, directions)
         self.children = None
         if dynamics.owner._rods:
@@ -815,17 +837,21 @@ class DynamicsEvaluator:
         )
 
     def vjp(self, q, v, *, inertia=None, bias=None, gravity=None):
-        """Differentiate a dense state against one or more output seeds.
+        """Apply the transpose of the dynamics Jacobian to output seeds.
+
+        Supply at least one seed for the dense batch. Omitted seeds are zero.
+        Use a Warp tape to differentiate physical designs.
 
         Args:
-            q: Configuration rows.
-            v: Velocity rows.
-            inertia: Optional mass matrix seeds.
-            bias: Optional bias seeds.
-            gravity: Optional gravity seeds.
+            q (wp.array): Configurations of shape (E, Nq).
+            v (wp.array): Velocities of shape (E, Nv).
+            inertia (wp.array | None): Mass matrix seeds of shape (E * D, Nv, Nv).
+            bias (wp.array | None): Velocity bias seeds of shape (E * D, Nv).
+            gravity (wp.array | None): Gravity seeds of shape (E * D, Nv).
 
         Returns:
-            Fresh configuration and velocity gradients. Use a tape for design gradients.
+            result (tuple[wp.array, wp.array]): Configuration and velocity gradients
+                of shape (E * D, Nq) and (E * D, Nv), grouped by state.
         """
         seed = next((x for x in (inertia, bias, gravity) if x is not None), None)
         return self.prepare_vjp(directions=direction_count(q, seed))(
@@ -843,19 +869,23 @@ class DynamicsEvaluator:
         dparameters=None,
         include_inertia=True,
     ):
-        """Evaluate a directional derivative, treating omitted seeds as zero.
+        """Differentiate dynamics along each supplied direction.
+
+        Omitted state directions are zero. Supply physical directions as
+        precomputed Jets or as seeds for the bound designs.
 
         Args:
-            q: Configuration rows.
-            v: Velocity rows.
-            dq: Configuration directions.
-            dv: Velocity directions.
-            parameters: Precomputed physical Jets instead of direct physical seeds.
-            dparameters: Physical seeds for bound designs.
-            include_inertia: Compute the mass matrix and its tangent.
+            q (wp.array | Sequence): Configurations of shape (E, Nq) or one array per rod.
+            v (wp.array | Sequence): Velocities of shape (E, Nv) or one array per rod.
+            dq (wp.array | Sequence | None): Configuration directions (E * D, Nq).
+            dv (wp.array | Sequence | None): Velocity directions (E * D, Nv).
+            parameters (PreparedRodParameters | Sequence | None): Physical Jets.
+            dparameters (dict | Sequence | None): Design seeds by field or design.
+            include_inertia (bool): Compute the mass matrix and its derivative.
 
         Returns:
-            Fresh dynamics terms and tangents in world and direction order.
+            result (tuple): Values and derivatives as two DynamicsTerms objects, or two
+                lists in model order. Both use one row per state and direction.
         """
         count = direction_count(q, dq if dq is not None else dv, dparameters)
         return self.prepare_jvp(directions=count, include_inertia=include_inertia)(
@@ -872,18 +902,21 @@ class DynamicsEvaluator:
         retain_kinematics=False,
         include_inertia=True,
     ):
-        """Evaluate dynamics and record automatically on an active Warp tape.
+        """Evaluate dynamics and record the operation on an active Warp tape.
 
         Args:
-            q: Configuration rows.
-            v: Velocity rows.
-            outputs: Optional caller-owned storage outside a tape.
-            parameters: Prepared physical values overriding bound designs.
-            retain_kinematics: Retain nodes for sampling on the same tape.
-            include_inertia: Include the mass matrix in a recording.
+            q (wp.array | Sequence): Configurations of shape (E, Nq) or one array per rod.
+            v (wp.array | Sequence): Velocities of shape (E, Nv) or one array per rod.
+            outputs (DynamicsTerms | Sequence | None): Storage from allocate_outputs().
+                Omit this argument when recording.
+            parameters (PreparedRodParameters | Sequence | None): Physical values
+                overriding bound designs.
+            retain_kinematics (bool): Keep nodes for sampling on the same tape.
+            include_inertia (bool): Set to False on a tape to record only forces.
 
         Returns:
-            Dynamics terms, fresh unless outputs are supplied.
+            result (DynamicsTerms | Sequence[DynamicsTerms]): Inertia, bias and
+                gravity in supplied or fresh storage, in model order.
         """
         if wp._src.context.runtime.tape is not None:
             if outputs is not None:
@@ -1210,27 +1243,35 @@ class KinematicsEvaluator:
                 )
 
     def prepare_jvp(self, *, directions=1):
-        """Prepare repeated pose and Jacobian derivatives at fixed points.
+        """Prepare repeated pose and Jacobian derivatives at fixed material points.
 
         Args:
-            directions: Number of directions per world.
+            directions (int): Positive number of directions per world.
 
         Returns:
-            Callable owning its output and sampling workspaces.
+            result (ConfigurationJVP): A callable that reuses its output arrays and
+                sampling workspace. Each call overwrites the previous result.
+
+        Raises:
+            NotImplementedError: If the operation uses runtime points or
+                requests only poses or only Jacobians.
         """
         return ConfigurationJVP(self, directions)
 
     def jvp(self, q, *, dq=None, parameters=None, dparameters=None):
-        """Differentiate poses and Jacobians at fixed material points.
+        """Differentiate poses and inertial Jacobians at fixed material points.
 
         Args:
-            q: Configuration rows.
-            dq: Optional configuration directions.
-            parameters: Precomputed physical Jets.
-            dparameters: Physical seeds for bound designs.
+            q (wp.array | Sequence): Configurations of shape (E, Nq) or one array per rod.
+            dq (wp.array | Sequence | None): Configuration directions (E * D, Nq).
+                Omit for zero configuration directions.
+            parameters (PreparedRodParameters | Sequence | None): Physical Jets.
+            dparameters (dict | Sequence | None): Seeds for bound designs in
+                place of precomputed Jets.
 
         Returns:
-            Fresh samples and directional derivatives.
+            result (tuple): Sample values and derivatives as two Kinematics objects,
+                or two lists in model order. Each state has D consecutive rows.
         """
         return self.prepare_jvp(directions=direction_count(q, dq, dparameters))(
             q, dq=dq, parameters=parameters, dparameters=dparameters
@@ -1312,16 +1353,23 @@ class KinematicsEvaluator:
         return outputs, tangents
 
     def evaluate(self, q, outputs=None, *, s=None, parameters=None):
-        """Evaluate samples, recording fixed material points on an active tape.
+        """Sample poses or inertial Jacobians at material points.
+
+        Recording on a Warp tape requires fixed points and fresh outputs.
 
         Args:
-            q: Configuration rows.
-            outputs: Caller-owned arrays outside a tape.
-            s: Distances for runtime sampling.
-            parameters: Optional prepared physical inputs.
+            q (wp.array | Sequence): Configurations of shape (E, Nq) or one array per rod.
+            outputs (Kinematics | Sequence | None): Optional buffers from
+                allocate_outputs() for use outside a tape.
+            s (wp.array | Sequence | None): Distances from the base in metres,
+                shaped (E, S) for S runtime points. Omit for fixed points.
+            parameters (PreparedRodParameters | Sequence | None): Physical values
+                overriding bound designs.
 
         Returns:
-            Requested samples in world order.
+            result (Kinematics | Sequence[Kinematics]): Samples in model order.
+                Planar poses contain yaw, x and y. Spatial poses are 4 by 4
+                transforms. Unrequested fields are None.
         """
         parameters = self.owner._parameters(parameters)
         if wp._src.context.runtime.tape is not None:
@@ -1545,7 +1593,11 @@ class KinematicsEvaluator:
 
     @cached_property
     def _sampling_workspace(self):
-        """Return the shared node evaluator and zero velocities for sampling."""
+        """Prepare the node pass used when no history was supplied.
+
+        Returns:
+            A dynamics evaluator and zero velocities on the same device.
+        """
         dyn = DynamicsEvaluator(self.owner, packed=True)
         return dyn, wp.zeros(dyn._v, dtype=wp.float64, device=self.owner.device)
 

@@ -792,7 +792,9 @@ def test_rod_derivative_docstrings() -> None:
     """
     pytest.importorskip("warp")
     from soromox.execution.warp.gvs.planar import dynamics as planar_dynamics
+    from soromox.execution.warp.gvs.planar import kinematics as planar_kinematics
     from soromox.execution.warp.recording import vjp
+    from soromox.execution.warp.rod import planar_projection
     from soromox.execution.warp.rod.cells import planar as planar_cells
     from soromox.execution.warp.rod.cells.grid import planar_cell_data
     from soromox.execution.warp.rod.forward_dynamics import jvp as forward_jvp
@@ -805,9 +807,12 @@ def test_rod_derivative_docstrings() -> None:
     from soromox.execution.warp.rod.jets.points import planar as planar_point_jets
     from soromox.execution.warp.rod.jets.samples import planar as planar_samples
     from soromox.execution.warp.rod.jets.samples import spatial as spatial_samples
+    from soromox.execution.warp.rod.points.grid import point_strain_data
 
     functions = [
         planar_cell_data,
+        planar_kinematics.SampleJVP.__call__,
+        point_strain_data,
         prepare_dynamics_jvp,
         forward_jvp.JetAccelerationJVP.__call__,
         forward_jvp.AnalyticalAccelerationJVP.__call__,
@@ -821,6 +826,8 @@ def test_rod_derivative_docstrings() -> None:
     for module in (
         planar_cells,
         planar_dynamics,
+        planar_kinematics,
+        planar_projection,
         forward_jvp,
         solve,
         common,

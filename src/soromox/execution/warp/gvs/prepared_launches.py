@@ -209,7 +209,15 @@ class _LocalTerms:
 
 
 def cell_grid(model, device) -> RodCellGrid:
-    """Prepare planar or spatial GVS constants once on the selected device."""
+    """Prepare planar or spatial GVS constants once on the selected device.
+
+    Args:
+        model: Planar GVS view or spatial GVS model.
+        device: Warp device that owns the arrays.
+
+    Returns:
+        A reusable cell grid retaining the spatial source for sampling and recording.
+    """
     device = wp.get_device(device)
     source = recorded_dynamics_operands(model, device)
     project = planar_operands if isinstance(model, PlanarGVS) else None
@@ -288,7 +296,17 @@ def inertial_force_and_jvp(model, batch_size, device, directions=1):
 
 
 def kinematics(owner, count, operation):
-    """Prepare material sampling using the evaluator's original spatial cells."""
+    """Prepare material sampling using the evaluator's original spatial cells.
+
+    Args:
+        owner: Evaluator providing the model, cell grid and batch size.
+        count: Material points per rod.
+        operation: Requested outputs: pose, Jacobian or both.
+
+    Returns:
+        A launch accepting configurations, sample distances and output arrays in the
+        model’s coordinates.
+    """
     grid = owner._cell_grid
     model = owner.model.spatial if grid.is_planar else owner.model
     sample = _spatial_kinematics(

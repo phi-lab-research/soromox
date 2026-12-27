@@ -294,7 +294,17 @@ def _dense_samples(
 
 
 class _BasisKernels(NamedTuple):
-    """The two local actions and four kernels specialized for one basis layout."""
+    """The two local actions and four kernels specialized for one basis layout.
+
+    Attributes:
+        state_at: Evaluate motion terms at one node.
+        direction_at: Differentiate motion terms at one node.
+        state: Compute local terms across all states and nodes.
+        direction: Compute local derivatives across direction rows.
+        single: Evaluate values and a single direction together.
+        coordinates: Reduce projected wrenches into generalized forces and their
+            derivatives.
+    """
 
     state_at: wp.Function
     direction_at: wp.Function

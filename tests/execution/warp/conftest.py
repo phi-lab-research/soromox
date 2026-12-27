@@ -220,7 +220,11 @@ def make_gvs_model() -> ModelFactory:
 
 @pytest.fixture(scope="module")
 def make_planar_gvs_model() -> ModelFactory:
-    """Build an XY view with an optional coupled tip inertia and unequal quadrature."""
+    """Build an XY view with an optional coupled tip inertia and unequal quadrature.
+
+    Returns:
+        Factory for the two-link planar GVS model.
+    """
 
     def make(
         backend: ExecutionBackend,
@@ -229,7 +233,17 @@ def make_planar_gvs_model() -> ModelFactory:
         coupled=False,
         components=("kappa_z", "sigma_x"),
     ) -> PlanarGVS:
-        """Combine a variable link, a moving joint and a constant link."""
+        """Combine a variable link, a moving joint and a constant link.
+
+        Args:
+            backend: Execution backend of the spatial source.
+            floating_base: Whether the state includes a moving base.
+            coupled: Include coupled tip inertias and unequal quadrature counts.
+            components: Active planar strains in basis order.
+
+        Returns:
+            A planar GVS view with a rotated mount.
+        """
         segments = [
             GVSSegment(
                 link=_spatial_link(length),
@@ -266,7 +280,15 @@ def make_planar_gvs_model() -> ModelFactory:
 
 @pytest.fixture(scope="module", params=[False, True], ids=["fixed", "floating"])
 def planar_gvs_model(request, make_planar_gvs_model):
-    """Use the same rotated mount for fixed and floating planar GVS tests."""
+    """Use the same rotated mount for fixed and floating planar GVS tests.
+
+    Args:
+        request: Pytest request selecting the base type.
+        make_planar_gvs_model: Factory for the two-link planar GVS model.
+
+    Returns:
+        Planar GVS reference with the selected base.
+    """
     return make_planar_gvs_model("jax", floating_base=request.param)
 
 
@@ -274,7 +296,17 @@ def planar_gvs_model(request, make_planar_gvs_model):
     scope="module", params=[1, 2], ids=["coupled-single", "standard-multiple"]
 )
 def planar_gvs_dynamics_case(request, planar_gvs_model, make_planar_gvs_model):
-    """Exercise the single CUDA direction with coupled inertia and padded cells."""
+    """Pair the coupled inertia case with a single direction and the standard case with
+    two.
+
+    Args:
+        request: Pytest request selecting the direction count.
+        planar_gvs_model: Planar GVS view of the source rod.
+        make_planar_gvs_model: Factory for the two-link planar GVS model.
+
+    Returns:
+        The rod and the number of directions per state.
+    """
     model = planar_gvs_model
     if request.param == 1:
         model = make_planar_gvs_model(
@@ -397,9 +429,30 @@ def state_batch() -> Callable[[Any], tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray
 def make_rod_model(
     make_planar_pcs_model, make_pcs_model, make_planar_gvs_model, make_gvs_model
 ):
-    """Construct a JAX reference rod with the requested geometry and base."""
+    """Construct a JAX reference rod with the requested geometry and base.
+
+    Args:
+        make_planar_pcs_model: Planar PCS factory.
+        make_pcs_model: Spatial PCS factory.
+        make_planar_gvs_model: Factory for the two-link planar GVS model.
+        make_gvs_model: Spatial GVS factory.
+
+    Returns:
+        Reference rod factory for all four families.
+    """
 
     def make(family, *, floating_base=False, fixed_mount=False, constant_segments=()):
+        """Build the reference for one rod family.
+
+        Args:
+            family: Rod family or the spatial sigmoid strain case.
+            floating_base: Whether the state includes a moving base.
+            fixed_mount: Fix the first joint of the spatial GVS model.
+            constant_segments: Spatial GVS links with constant strain.
+
+        Returns:
+            A rod configured for JAX evaluation.
+        """
         if family == "planar_gvs":
             return make_planar_gvs_model("jax", floating_base=floating_base)
         if family in ("gvs", "sigmoid"):
@@ -428,7 +481,15 @@ _FIXED_BASIS_RODS = (
 
 
 def _jvp_model(case, make_rod_model):
-    """Fix the first GVS joint when a floating base already supplies its motion."""
+    """Fix the first GVS joint when a floating base already supplies its motion.
+
+    Args:
+        case: Family name with an optional floating suffix.
+        make_rod_model: Reference rod factory for all four families.
+
+    Returns:
+        A reference rod with the requested base.
+    """
     floating = case.endswith("_floating")
     return make_rod_model(
         case.removesuffix("_floating"), floating_base=floating, fixed_mount=floating
@@ -437,19 +498,44 @@ def _jvp_model(case, make_rod_model):
 
 @pytest.fixture(params=[*_FIXED_BASIS_RODS, "planar_gvs", "planar_gvs_floating"])
 def analytical_rod(request, make_rod_model):
-    """Fixed and floating rods with a direct analytical inverse dynamics launch."""
+    """Select a rod with analytical inverse dynamics derivatives.
+
+    Args:
+        request: Pytest request with the rod family and base type.
+        make_rod_model: Reference rod factory for all four families.
+
+    Returns:
+        A rod with the requested geometry and base.
+    """
     return _jvp_model(request.param, make_rod_model)
 
 
 @pytest.fixture(params=_FIXED_BASIS_RODS)
 def fixed_basis_rod(request, make_rod_model):
-    """Fixed basis rods with recording support."""
+    """Select a rod that supports recording.
+
+    Args:
+        request: Pytest request with the rod family and base type.
+        make_rod_model: Reference rod factory for all four families.
+
+    Returns:
+        A fixed basis rod with a fixed or floating base.
+    """
     return _jvp_model(request.param, make_rod_model)
 
 
 @pytest.fixture(params=[*_FIXED_BASIS_RODS, "sigmoid"])
 def rod_jvp_case(request, make_rod_model):
-    """Pair zero, small and ordinary rotations with three directions per state."""
+    """Pair zero, small and ordinary rotations with three directions per state.
+
+    Args:
+        request: Pytest request with the rod family and base type.
+        make_rod_model: Reference rod factory for all four families.
+
+    Returns:
+        The rod, a batch of configurations, velocities and accelerations, and their
+        direction arrays.
+    """
     family = request.param
     model = _jvp_model(family, make_rod_model)
     rng = np.random.default_rng(23)

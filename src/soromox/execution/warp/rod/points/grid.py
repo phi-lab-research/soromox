@@ -14,8 +14,20 @@ from ..operands import PlanarPointOperands, SpatialPointOperands
 class PointGridSource(Protocol):
     """Segment data for direct evaluation at quadrature points and link tips.
 
-    Strain indices are relative to the internal coordinates for both base
-    types. Gravity is in world axes for floating rods and mount axes otherwise.
+    Strain indices are relative to the internal coordinates for both base types. Gravity
+    is in world axes for floating rods and mount axes otherwise.
+
+    Attributes:
+        is_planar: Whether the rod moves in the XY plane.
+        num_segments: Number of segments.
+        active_strain_indices: Internal coordinate for each strain component, or a
+            negative index if inactive.
+        active_strain_scales: Multiplier for each active strain component.
+        reference_strain: Strain at zero internal coordinates.
+        local_points: Local quadrature distances followed by each segment length.
+        weighted_inertias: Quadrature weighted inertias and any tip inertia.
+        global_eps: Small angle threshold for the exponential map.
+        tangent_eps: Small angle threshold for the tangent map.
     """
 
     is_planar: bool
@@ -29,13 +41,31 @@ class PointGridSource(Protocol):
     tangent_eps: float
 
     @property
-    def floating(self) -> bool: ...
+    def floating(self) -> bool:
+        """Identify the base layout.
+
+        Returns:
+            True if the state includes the base pose and twist.
+        """
+        ...
 
     @property
-    def num_velocities(self) -> int: ...
+    def num_velocities(self) -> int:
+        """Count the columns of a point Jacobian.
+
+        Returns:
+            Total velocity width including any base motion.
+        """
+        ...
 
     @property
-    def gravity(self) -> ArrayLike: ...
+    def gravity(self) -> ArrayLike:
+        """Supply gravity for the point recurrence.
+
+        Returns:
+            Gravity in world axes for a moving base and mount axes otherwise.
+        """
+        ...
 
 
 def point_strain_data(op, device):

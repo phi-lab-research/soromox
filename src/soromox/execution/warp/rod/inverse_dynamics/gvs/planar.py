@@ -28,13 +28,37 @@ wp.set_module_options({"enable_backward": False})
 
 @wp.struct
 class PlanarInertialForceAndJVPData:
-    """Inputs and private workspace of one planar cell launch.
+    """Store inputs, workspace and outputs for the planar cell sweep.
 
-    The node state, motion and direction fields use the shared chain layout.
-    The two SE(2) matrices store the inverse adjoint and left Jacobian.
-    Each active node maps to one joint or link. Columns map local basis
-    entries to input columns including any base offset. Each range gives the
-    first node, node count and local column for one internal coordinate.
+    Each node represents a joint or a link cell. Direction rows for the same state are
+    consecutive.
+
+    Attributes:
+        floating: Whether the state includes a moving base.
+        columns: Local basis columns mapped to state indices including the base offset.
+        ranges: First node, node count and local column for each internal coordinate.
+        lengths: Integration lengths for the nodes.
+        reference: Reference strains at the integration nodes.
+        basis: Local basis vectors at the integration nodes.
+        weighted_inertias: Quadrature weighted inertias and any tip inertia.
+        gravity: Gravity in world or fixed mount axes.
+        q: Configuration rows.
+        v: Generalized velocity rows.
+        a: Generalized acceleration rows.
+        dq: Configuration directions.
+        dv: Velocity directions.
+        da: Acceleration directions.
+        node_transform: Inverse adjoint of each local transform.
+        node_jacobian: Left Jacobian of each local exponential.
+        node_state: State terms along the chain.
+        node_directions: Derivatives of the node state terms.
+        node_motion: Local motion terms for the chain sweep.
+        node_force_directions: Directional wrenches along the chain.
+        projection: Local columns for wrench projection.
+        projection_directions: Directional changes of the projection columns.
+        root_wrench: Wrench transmitted to the base.
+        force: Generalized force for each state.
+        force_jvp: Force derivative for each direction row.
     """
 
     floating: bool
