@@ -14,16 +14,23 @@ def _contour_kernel(
     width: wp.array[Any],
     angle: wp.array[Any],
     vertices: wp.array4d[Any],
-):
-    """Write one world point per thread.
+) -> None:
+    """Write one contour point in world coordinates per thread.
+
+    Launch (worlds, samples, points) threads on the pose stream. Each
+    thread writes its own xyz triple. Singleton dimensions and angles
+    broadcast over worlds. Keep all input buffers alive through the launch.
 
     Args:
-        poses: Sampled material poses.
-        grid: Unit contour points.
-        height: Local y dimension.
-        width: Local z dimension.
-        angle: Rotation about material x.
-        vertices: World positions.
+        poses: Material to world transforms ending in (4, 4).
+        grid: Dimensionless (points, 2) contour in local yz coordinates.
+        height: Local y scale in meters, shared or per world.
+        width: Local z scale in meters, shared or per world.
+        angle: Rotation about material x in radians, shared or per world.
+        vertices: Caller storage for world positions in meters.
+
+    Returns:
+        None. Fill vertices without modifying the input poses or grid.
     """
     w, i, j = wp.tid()
     y = grid[j, 0] * height[w % height.shape[0]]
@@ -39,18 +46,20 @@ def _contour_kernel(
         )
 
 
-def contours(poses, grid, height, width, angle):
+def contours(
+    poses: wp.array, grid: wp.array, height: wp.array, width: wp.array, angle: wp.array
+) -> wp.array:
     """Launch the material contour transformation.
 
     Args:
-        poses: Sampled material poses.
-        grid: Unit contour points.
-        height: Local y dimension.
-        width: Local z dimension.
-        angle: Rotation about material x.
+        poses: Material to world transforms ending in (4, 4).
+        grid: Dimensionless (points, 2) contour in local yz coordinates.
+        height: Local y scale in meters, shared or per world.
+        width: Local z scale in meters, shared or per world.
+        angle: Rotation about material x in radians, shared or per world.
 
     Returns:
-        Native vertices with trailing shape (points, 3).
+        World positions in meters shaped (worlds, *samples, points, 3).
     """
     shape = poses.shape[:-2]
     flat = (shape[0], prod(shape[1:]))

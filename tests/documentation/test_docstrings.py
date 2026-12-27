@@ -72,6 +72,11 @@ def test_execution_docstrings() -> None:
     files.extend([execution / "derivatives.py", execution / "warp" / "fields.py"])
     files.append(execution / "integration/diffrax.py")
     files.append(execution / "jax/integration/diffrax.py")
+    files.append(execution / "geometry.py")
+    files.append(execution / "jax/geometry.py")
+    files.append(execution / "warp/geometry.py")
+    files.append(execution / "jax/backend.py")
+    files.append(execution / "warp/backend.py")
     for path in files:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(node, ast.FunctionDef):

@@ -3,8 +3,8 @@
 from tests.execution.geometry_cases import check_geometry
 
 
-def test_geometry(device):
-    """Verify the requested device.
+def test_geometry(device: str) -> None:
+    """Check mechanical frames and cross sections on the selected Warp device.
 
     Args:
         device: Warp device.

@@ -4,7 +4,7 @@ import warp as wp
 from mechanisms import articulated, bending_rod, simulate
 
 
-def array(values):
+def array(values: list[float] | list[list[float]]) -> wp.array:
     """Create double precision device operands.
 
     Args:

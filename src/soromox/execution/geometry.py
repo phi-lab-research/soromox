@@ -1,17 +1,30 @@
 """Bind material contour queries to a model runtime."""
 
+from __future__ import annotations
+
 from math import pi
+from typing import Any
 
 import numpy as np
 
-from ..model import CrossSection, Link
-from .queries import Query, UnsupportedQueryError
+from ..model import CrossSection, Frame, Link, Model
+from .arrays import Parameters, State
+from .queries import ErrorPolicy, Query, UnsupportedQueryError
+from .status import Status
 
 
 class Contours(Query):
-    """Evaluate outer section vertices on the selected material frames."""
+    """Evaluate outer cross section vertices on the selected material frames."""
 
-    def __call__(self, params, state, target, *, points=32, errors="raise"):
+    def __call__(
+        self,
+        params: Parameters,
+        state: State,
+        target: Frame | dict[Model, Frame],
+        *,
+        points: int = 32,
+        errors: ErrorPolicy = "raise",
+    ) -> Any | tuple[Any, Status]:
         """Map reference contours into world coordinates.
 
         Args:
@@ -22,7 +35,14 @@ class Contours(Query):
             errors: Host check or device diagnostics.
 
         Returns:
-            World coordinates with trailing shape (points, 3), optionally with status.
+            World positions in meters shaped (worlds, *samples, points, 3),
+            grouped by model for heterogeneous batches. With errors="return",
+            the second result is the forward kinematics status.
+
+        Raises:
+            ValueError: If points is not a positive multiple of four or errors is invalid.
+            UnsupportedQueryError: If the target lacks a uniform cross section.
+            NumericalError: If a pose evaluation fails and errors is "raise".
         """
         if not isinstance(points, int) or points < 4 or points % 4:
             raise ValueError("points must be a positive multiple of four")

@@ -1,19 +1,29 @@
 """Common checks of device geometry and grouped query results."""
 
+from collections.abc import Callable
+from typing import Any
+
 import numpy as np
 import pytest
 
 from examples.runtime.mechanisms import articulated, bending_rod
 from soromox import UnsupportedQueryError
+from soromox.execution.runtime import ModelRuntime
+from soromox.model import Model
 from soromox.rendering.geometry import GeometryRequest
 
 
-def check_geometry(prepare, host):
-    """Check sampled positions, material contours and joint frames.
+def check_geometry(
+    prepare: Callable[[Model, int], ModelRuntime], host: Callable[[Any], np.ndarray]
+) -> None:
+    """Check sampled positions, cross section contours and joint frames.
 
     Args:
-        prepare: Bind the selected model and world count.
-        host: Copy a numerical result for comparison.
+        prepare: Bind a model and world count to the selected backend.
+        host: Copy a native result to NumPy.
+
+    Returns:
+        None. Compare contour centers and corners with material frame poses.
     """
     for count in (1, 2):
         for build in (bending_rod, articulated):

@@ -1,11 +1,15 @@
 """Shared public frontend examples for both numerical backends."""
 
+from collections.abc import Callable
+from typing import Any, Literal
+
 import soromox.model as sm
 from soromox import RK4
+from soromox.execution.integration import Rollout
 from soromox.rendering.geometry import GeometryRequest
 
 
-def bending_rod():
+def bending_rod() -> sm.Model:
     """Build a 20 cm tendon driven rod.
 
     Returns:
@@ -35,7 +39,7 @@ def bending_rod():
     )
 
 
-def articulated():
+def articulated() -> sm.Model:
     """Build two rigid bodies with joint compliance.
 
     Returns:
@@ -69,7 +73,12 @@ def articulated():
     )
 
 
-def simulate(model, backend, array, worlds=2):
+def simulate(
+    model: sm.Model,
+    backend: Literal["jax", "warp"],
+    array: Callable[..., Any],
+    worlds: int = 2,
+) -> Rollout:
     """Evaluate poses, loads and an RK4 trajectory.
 
     Args:
@@ -79,7 +88,7 @@ def simulate(model, backend, array, worlds=2):
         worlds: Number of independent instances.
 
     Returns:
-        Saved state history with world axis first.
+        Rollout with worlds first, samples second and a checkpoint at 10 ms.
     """
     run = model.prepare(
         backend=backend, device="cpu", dtype="float64", num_worlds=worlds

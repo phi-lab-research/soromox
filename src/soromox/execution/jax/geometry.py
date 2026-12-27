@@ -1,20 +1,23 @@
 """Transform cross sections with JAX poses."""
 
 import jax.numpy as jnp
+from jax import Array
 
 
-def contours(poses, grid, height, width, angle):
+def contours(
+    poses: Array, grid: Array, height: Array, width: Array, angle: Array
+) -> Array:
     """Apply the cross section angle and material frame.
 
     Args:
-        poses: Sampled material poses.
-        grid: Unit contour points.
-        height: Local y dimension.
-        width: Local z dimension.
-        angle: Rotation about material x.
+        poses: Material to world transforms ending in (4, 4).
+        grid: Dimensionless (points, 2) contour in local yz coordinates.
+        height: Local y scale in meters, shared or per world.
+        width: Local z scale in meters, shared or per world.
+        angle: Rotation about material x in radians, shared or per world.
 
     Returns:
-        Array of projected points in world axes.
+        World positions in meters shaped (worlds, *samples, points, 3).
     """
     y = height[:, None] * grid[:, 0]
     z = width[:, None] * grid[:, 1]
