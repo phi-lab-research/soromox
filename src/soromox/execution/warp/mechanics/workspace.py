@@ -8,6 +8,7 @@ Each evaluation refreshes physical fields from the supplied operands.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from math import prod
 from typing import Any
@@ -168,6 +169,12 @@ class _Buffers:
     """Private recursive factors for this model group."""
     stages: _Stages | None
     """Present only when the forward solve uses separate passes."""
+
+
+observe_solve: ContextVar[Callable[[_Buffers], None] | None] = ContextVar(
+    "observe_solve", default=None
+)
+"""A scoped observer for forward solves during linearization."""
 
 
 @dataclass(frozen=True)

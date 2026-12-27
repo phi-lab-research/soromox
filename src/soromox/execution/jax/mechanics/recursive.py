@@ -1,5 +1,7 @@
 """Project station forces by transposing the forward velocity recursion."""
 
+from collections.abc import Callable
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -8,6 +10,7 @@ from jax import Array
 from ...mechanics import layout
 from ...mechanics.blocks import BlockSchedule
 from ...status import StatusCode
+from ..derivatives.forward_dynamics import solve_with_factors
 from ..math.lie_algebra.so3 import skew as skew_matrix
 from .assembly import _mass_properties
 from .configuration import configuration_rate_matrix
@@ -161,6 +164,7 @@ def apply(
                 tensor,
                 armature,
                 operand - loads,
+                product,
             )
             singular = ~jnp.isfinite(value).all()
     code = jnp.where(
@@ -182,6 +186,7 @@ def _solve(
     tensor: Array,
     armature: Array,
     rhs: Array,
+    product: Callable[[Array], Array],
 ) -> Array:
     """Project each mass into its local block and eliminate from tip to base.
 
@@ -196,6 +201,7 @@ def _solve(
         tensor: Central inertia in world axes.
         armature: Joint armature in velocity order.
         rhs: Applied effort less all generalized bias and passive terms.
+        product: Inertia action for the implicit derivative.
 
     Returns:
         Generalized acceleration, with nonfinite entries for a failed pivot.
@@ -253,61 +259,86 @@ def _solve(
     # Unit pivots on unused padding keep local solves independent of block width.
     diagonal = jnp.append(armature, 1)[indices]
     blocks = blocks.at[:, 6 + local, 6 + local].add(diagonal)
-    loads = (
-        jnp.zeros((count, 6 + width), q.dtype)
-        .at[:, 6:]
-        .set(jnp.append(rhs, 0)[indices])
-    )
     parents = jnp.asarray(parents)
     attach = incoming - incoming[parents]
     transport = jnp.concatenate((jnp.broadcast_to(eye, (count, 6, 6)), attach), axis=-1)
 
-    def eliminate(step: int, carry: tuple[Array, Array]) -> tuple[Array, Array]:
-        """Condense a child into its parent and retain the recovery map.
+    def eliminate(step: int, matrices: Array) -> Array:
+        """Condense one block and store its factor and recovery map.
 
         Args:
             step: Index from the tip.
-            carry: Local kinetic matrices and loads.
+            matrices: Local kinetic blocks.
 
         Returns:
-            Updated matrices and loads for the next block.
+            Updated parent inertia and the factored child block.
         """
-        matrices, forces = carry
         i = count - 1 - step
-        parent = parents[i]
         matrix = matrices[i]
-        force = forces[i]
         factor = jnp.linalg.cholesky(matrix[6:, 6:])
-        solved = jax.scipy.linalg.cho_solve(
-            (factor, True), jnp.column_stack((matrix[6:, :6], force[6:]))
-        )
-        matrices = matrices.at[i, 6:, :6].set(solved[:, :6])
-        forces = forces.at[i, 6:].set(solved[:, 6])
+        coupling = jax.scipy.linalg.cho_solve((factor, True), matrix[6:, :6])
+        matrices = matrices.at[i, 6:, 6:].set(factor).at[i, 6:, :6].set(coupling)
         projection = transport[i]
-        condensed = matrix[:6, :6] - matrix[:6, 6:] @ solved[:, :6]
-        load = force[:6] - matrix[:6, 6:] @ solved[:, 6]
-        # Use an out-of-bounds scatter for a root with no parent.
-        dest = jnp.where(parent < 0, count, parent)
-        return (
-            matrices.at[dest].add(projection.T @ condensed @ projection, mode="drop"),
-            forces.at[dest].add(projection.T @ load, mode="drop"),
-        )
+        condensed = matrix[:6, :6] - matrix[:6, 6:] @ coupling
+        dest = jnp.where(parents[i] < 0, count, parents[i])
+        return matrices.at[dest].add(projection.T @ condensed @ projection, mode="drop")
 
-    reduced, loads = jax.lax.fori_loop(0, count, eliminate, (blocks, loads))
+    reduced = jax.lax.fori_loop(0, count, eliminate, blocks)
 
-    def recover(i: int, values: Array) -> Array:
-        """Recover accelerations at the solved parent's attachment.
+    def apply_factors(force: Array) -> Array:
+        """Solve for a new load with the retained local factors.
 
         Args:
-            i: Block in parent order.
-            values: Boundary and generalized accelerations.
+            force: Generalized force in velocity order.
 
         Returns:
-            Table with the current solution filled in.
+            Accelerations in velocity order.
         """
-        base = jnp.where(parents[i] >= 0, transport[i] @ values[parents[i]], 0)
-        acceleration = loads[i, 6:] - reduced[i, 6:, :6] @ base
-        return values.at[i].set(jnp.concatenate((base, acceleration)))
+        loads = (
+            jnp.zeros((count, 6 + width), q.dtype)
+            .at[:, 6:]
+            .set(jnp.append(force, 0)[indices])
+        )
 
-    result = jax.lax.fori_loop(0, count, recover, jnp.zeros_like(loads))
-    return result[:, 6:].reshape(-1)[np.flatnonzero(active)]
+        def condense(step: int, values: Array) -> Array:
+            """Transfer a child load to its parent boundary.
+
+            Args:
+                step: Index from the tip.
+                values: Boundary and local loads.
+
+            Returns:
+                Updated loads and solved local right hand side.
+            """
+            i = count - 1 - step
+            load = values[i]
+            solved = jax.scipy.linalg.cho_solve((reduced[i, 6:, 6:], True), load[6:])
+            residual = load[:6] - reduced[i, 6:, :6].T @ load[6:]
+            dest = jnp.where(parents[i] < 0, count, parents[i])
+            return (
+                values.at[i, 6:]
+                .set(solved)
+                .at[dest]
+                .add(transport[i].T @ residual, mode="drop")
+            )
+
+        loads = jax.lax.fori_loop(0, count, condense, loads)
+
+        def recover(i: int, values: Array) -> Array:
+            """Recover accelerations at the solved parent's attachment.
+
+            Args:
+                i: Block in parent order.
+                values: Boundary and generalized accelerations.
+
+            Returns:
+                Table with the current solution filled in.
+            """
+            base = jnp.where(parents[i] >= 0, transport[i] @ values[parents[i]], 0)
+            acceleration = loads[i, 6:] - reduced[i, 6:, :6] @ base
+            return values.at[i].set(jnp.concatenate((base, acceleration)))
+
+        result = jax.lax.fori_loop(0, count, recover, jnp.zeros_like(loads))
+        return result[:, 6:].reshape(-1)[np.flatnonzero(active)]
+
+    return solve_with_factors(product, apply_factors, rhs)

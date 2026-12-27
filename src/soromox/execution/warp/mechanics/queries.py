@@ -24,6 +24,7 @@ from .workspace import (
     _Buffers,
     _StrainBuffers,
     allocate_workspace,
+    observe_solve,
 )
 
 
@@ -167,6 +168,10 @@ def launch_mechanics(
     else:
         launch_pack_operands(group, params, state, generalized_input)
         _launch_packed(group, operation_id, output)
+        if operation_id == OPERATION_IDS["forward_dynamics"] and group.result.size:
+            observer = observe_solve.get()
+            if observer is not None:
+                observer(group)
     submit.launch(
         kernels.scatter_status_codes_kernel,
         dim=num_worlds,
