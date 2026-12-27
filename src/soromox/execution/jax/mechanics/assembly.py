@@ -1,16 +1,48 @@
 """Project distributed and attached inertias through a serial motion field."""
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from ...mechanics import DynamicsTerms, layout
+from ...mechanics import DynamicsTerms, layout, serial
 from ...mechanics.queries import ENERGY_COMPONENTS, TERM_NAMES
 from ...queries import UnsupportedQueryError
+from ..math.lie_algebra import se3
 from .configuration import configuration_rate_matrix
 from .kinematics import eval_frame_motion, point_jacobians
 from .strain import basis
+
+
+def mass_path(plan: layout.Dynamics) -> serial.Traversal:
+    """Retain one world transform per composite rigid inertia.
+
+    Args:
+        plan: Original quadrature layout.
+
+    Returns:
+        Traversal with the fixed shape samples represented by their common base.
+    """
+    if not plan.rigid_groups:
+        return plan.path
+    return replace(plan.path, targets=plan.path.targets[_active(plan)])
+
+
+def _active(plan: layout.Dynamics) -> np.ndarray:
+    """Select the first record of each rigid aggregate.
+
+    Args:
+        plan: Original quadrature layout.
+
+    Returns:
+        Indices of the retained sample records.
+    """
+    active = np.ones(len(plan.sites), bool)
+    for first, stop in plan.rigid_groups:
+        active[first + 1 : stop] = False
+    return np.flatnonzero(active)
 
 
 def _mass_properties(
@@ -111,6 +143,8 @@ def _mass_properties(
     nodes = plan.path.targets[: len(rods)]
     steps = jnp.asarray(plan.path.steps[nodes], dtype=q.dtype)
     B = basis(plan.path, steps, jnp.asarray(rods[:, layout.FRACTION], dtype=q.dtype))
+    for first, stop in plan.rigid_groups:
+        B = B.at[first:stop].set(0.0)
     strain = B @ q
     shear = young / (2 * (1 + nu))
     angular = jnp.stack([shear * torsion, young * iy, young * iz], axis=1)
@@ -119,10 +153,33 @@ def _mass_properties(
     bending = jnp.einsum("sij,sj->si", rotation, angular * curvature)
     stress = jnp.concatenate([bending, linear * strain[:, 3:]], axis=1)
     elastic = jnp.einsum("sin,si,s->n", B, stress, ds)
+    weights = area * rho * ds
+    centers = jnp.zeros((len(rods), 3), q.dtype)
+    for first, stop in plan.rigid_groups:
+        offset = int(rods[first, layout.LENGTH])
+        fractions = jnp.asarray(rods[first:stop, layout.FRACTION], dtype=q.dtype)
+        frames = jax.vmap(se3.exp)(
+            fractions[:, None] * params[offset] * params[offset + 1 : offset + 7]
+        )
+        rotation = frames[:, :3, :3]
+        position = frames[:, :3, 3]
+        part = weights[first:stop]
+        total = part.sum()
+        center = part @ position / jnp.where(total > 0, total, 1.0)
+        delta = position - center
+        second = delta.T @ (delta * part[:, None])
+        combined = (rotation @ tensor[first:stop] @ rotation.transpose(0, 2, 1)).sum(
+            axis=0
+        )
+        combined += jnp.eye(3, dtype=q.dtype) * jnp.trace(second) - second
+        tensor = tensor.at[first:stop].set(0.0).at[first].set(combined)
+        centers = centers.at[first].set(center)
+        weights = weights.at[first:stop].set(0.0).at[first].set(total)
+    active = _active(plan) if plan.rigid_groups else slice(None)
     return (
-        jnp.concatenate([area * rho * ds, mass]),
-        jnp.concatenate([jnp.zeros((len(rods), 3), q.dtype), com]),
-        jnp.concatenate([tensor, inertia]),
+        jnp.concatenate([weights, mass])[active],
+        jnp.concatenate([centers, com])[active],
+        jnp.concatenate([tensor, inertia])[active],
         elastic,
         valid,
     )
@@ -206,7 +263,9 @@ def assemble(
         Returns:
             Center transforms and auxiliary poses and validity.
         """
-        frames, ok = eval_frame_motion(plan.path, params, configuration, coordinates)
+        frames, ok = eval_frame_motion(
+            mass_path(plan), params, configuration, coordinates
+        )
         centers = frames.at[:, :3, 3].add(
             jnp.einsum("sij,sj->si", frames[:, :3, :3], com)
         )

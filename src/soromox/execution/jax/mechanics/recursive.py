@@ -10,7 +10,7 @@ from ...mechanics.blocks import BlockSchedule
 from ...status import StatusCode
 from ..math.lie_algebra.so3 import skew as skew_matrix
 from ..math.linear_algebra import factor_block, solve_block, solve_with_factors
-from .assembly import _mass_properties, eval_joint_terms
+from .assembly import _mass_properties, eval_joint_terms, mass_path
 from .motion import eval_motion
 
 
@@ -57,7 +57,7 @@ def eval_recursive_dynamics(
     # incoming spatial motion to isolate the current block's columns.
     seeds = jnp.eye(width, dtype=q.dtype)[np.broadcast_to(local, active.shape)[active]]
     poses, columns, omega, alpha, acceleration, ok = eval_motion(
-        plan.path, packed_params, q, v, coordinates, seeds, com
+        mass_path(plan), packed_params, q, v, coordinates, seeds, com
     )
     valid &= (
         ok

@@ -6,12 +6,7 @@ from typing import Any
 import warp as wp
 
 from ....status import OPERATION_IDS, StatusCode
-from ..assembly import (
-    Dynamics,
-    accumulate_point_inertia,
-    accumulate_site_terms,
-    joint_terms,
-)
+from ..assembly import Dynamics, accumulate_point_inertia, joint_terms, mass_at, refresh
 from ..dense import eval_forward_dynamics
 from ..kinematics import Path, eval_frame_motion, point_column
 
@@ -234,10 +229,11 @@ def evaluate_mechanics_kernel(
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
     )
+    changed = refresh(data, packed_params, world)
     for i in range(data.sites.shape[0]):
-        body = accumulate_site_terms(
-            data, path, packed_params, world, offset, num_dofs, i
-        )
+        if data.rigid[i] < 0:
+            continue
+        body = mass_at(data, path, packed_params, world, offset, num_dofs, i, changed)
         if body.mass < wp.float64(0.0):
             status = _INVALID_INPUT
         if operation_id != _PASSIVE_FORCE:

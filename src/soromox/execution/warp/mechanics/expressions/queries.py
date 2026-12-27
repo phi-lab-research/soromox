@@ -70,7 +70,11 @@ def eval_query(
             params[model, link.spec, "reference_strain"] + basis[0] @ q[link.layout.q]
         ]
     kinematic = name in ("forward_kinematics", "jacobian")
-    plan = None if kinematic else layout.dynamics(model, run.num_worlds)
+    plan = (
+        None
+        if kinematic
+        else layout.dynamics(model, run.num_worlds, reduce_rigid=False)
+    )
     path = (
         s.kinematics(model, run.num_worlds, values["target"])
         if kinematic

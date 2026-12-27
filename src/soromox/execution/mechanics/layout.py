@@ -70,14 +70,18 @@ class Dynamics:
     """Linear passive effort coefficients."""
     rest_energy: float
     """Elastic energy offset in joules."""
+    rigid_groups: tuple[tuple[int, int], ...]
 
 
-def dynamics(model: sm.Model, num_worlds: int) -> Dynamics:
+def dynamics(
+    model: sm.Model, num_worlds: int, *, reduce_rigid: bool = True
+) -> Dynamics:
     """Map physical masses and springs to motion nodes and velocity slices.
 
     Args:
         model: Validated serial mechanism.
         num_worlds: Number of instances in the group.
+        reduce_rigid: Collapse fixed shape inertia on the owning base.
 
     Returns:
         Topology and offsets. Numerical parameters stay in the caller arrays.
@@ -93,6 +97,7 @@ def dynamics(model: sm.Model, num_worlds: int) -> Dynamics:
             builder.add_field(joint, name)
     targets = []
     sites = []
+    groups = []
     for link_layout in model.link_layouts:
         link = link_layout.link
         grid = link_layout.quadrature
@@ -132,8 +137,13 @@ def dynamics(model: sm.Model, num_worlds: int) -> Dynamics:
             )
         for dimension in dimensions:
             builder.add_field(link, "cross_section_" + dimension, len(knots))
+        rigid = reduce_rigid and link_layout.spatial_discretization.basis is None
+        if rigid:
+            groups.append((len(sites), len(sites) + len(grid.fractions)))
         for fraction, weight in zip(grid.fractions, grid.weights, strict=True):
-            targets.append(builder.frame(link.frame(fraction=fraction)))
+            targets.append(
+                builder.frame(link.base if rigid else link.frame(fraction=fraction))
+            )
             inner = [np.interp(fraction, knots, values) for values in cavity.T]
             sites.append(
                 (
@@ -171,6 +181,7 @@ def dynamics(model: sm.Model, num_worlds: int) -> Dynamics:
             for x in model.spec.passive_elements
             if isinstance(x, sm.JointImpedance)
         ),
+        tuple(groups),
     )
 
 

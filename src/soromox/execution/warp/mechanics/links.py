@@ -44,6 +44,12 @@ def eval_link_motion(
     samples.second = lo + span * wp.float64(0.7886751345948129)
     for i in range(6):
         samples.left[i] = packed_params[local_world_id, field + 1 + i]
+    if int(steps[node, s.DEGREE]) == 0:
+        for k in range(int(steps[node, s.START]), int(steps[node, s.STOP])):
+            samples.left[components[k]] += packed_params[local_world_id, offset + k]
+        return samples, length > wp.float64(0.0) and end >= wp.float64(
+            0.0
+        ) and end <= wp.float64(1.0)
     samples.right = samples.left
     for k in range(int(steps[node, s.START]), int(steps[node, s.STOP])):
         q = packed_params[local_world_id, offset + k]

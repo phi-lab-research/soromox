@@ -1,6 +1,7 @@
 """Backbone increments at material sites and integration nodes."""
 
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from ...mechanics import serial as s
@@ -31,6 +32,40 @@ def eval_link_motion(
     lo = steps[:, s.LOWER]
     span = jnp.clip(end, lo, steps[:, s.UPPER]) - lo
     reference = params[field[:, None] + 1 + jnp.arange(6)]
-    left = reference + basis(plan, steps, lo + span * (0.5 - 3**0.5 / 6)) @ q
-    right = reference + basis(plan, steps, lo + span * (0.5 + 3**0.5 / 6)) @ q
-    return jnp.where(rod[:, None], increment(length * span, left, right), 0.0), valid
+    constant = np.flatnonzero(
+        (plan.steps[:, s.KIND] == s.BACKBONE) & (plan.steps[:, s.DEGREE] == 0)
+    )
+    variable = np.flatnonzero(plan.steps[:, s.DEGREE] > 0)
+    result = jnp.zeros_like(reference)
+    if len(constant):
+        rows = plan.steps[constant]
+        cols = np.arange(len(plan.components))
+        active = (cols >= rows[:, s.START, None]) & (cols < rows[:, s.STOP, None])
+        selector = active[:, None, :] & (np.arange(6)[:, None] == plan.components)
+        strain = reference[constant] + jnp.asarray(selector, dtype=q.dtype) @ q
+        result = result.at[constant].set(
+            strain * (length[constant] * span[constant])[:, None]
+        )
+    if len(variable):
+        left = (
+            reference[variable]
+            + basis(
+                plan,
+                steps[variable],
+                lo[variable] + span[variable] * (0.5 - 3**0.5 / 6),
+            )
+            @ q
+        )
+        right = (
+            reference[variable]
+            + basis(
+                plan,
+                steps[variable],
+                lo[variable] + span[variable] * (0.5 + 3**0.5 / 6),
+            )
+            @ q
+        )
+        result = result.at[variable].set(
+            increment(length[variable] * span[variable], left, right)
+        )
+    return result, valid

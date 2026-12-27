@@ -45,6 +45,19 @@ class Query(ABC):
             "device": str(runtime.device),
             "dtype": runtime.dtype,
             "worlds": tuple(runtime.groups.values()),
+            "links": tuple(
+                {
+                    item.link.name: "rigid body"
+                    if item.spatial_discretization is None
+                    else "rigid reference shape"
+                    if item.spatial_discretization.basis is None
+                    else "constant strain"
+                    if item.spatial_discretization.basis.order == 0
+                    else "variable strain"
+                    for item in model.link_layouts
+                }
+                for model in runtime.groups
+            ),
         }
 
     @abstractmethod

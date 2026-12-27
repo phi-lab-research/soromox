@@ -5,7 +5,7 @@ import warp as wp
 
 from ...mechanics import layout
 from ...mechanics import serial as s
-from ..math.lie_algebra import so3
+from ..math.lie_algebra import se3, so3
 from ..math.spatial import Vec6d, angular_part, linear_part
 from .kinematics import Path, point_column
 from .strain import basis_column
@@ -51,6 +51,9 @@ class Dynamics:
     terms: wp.array2d[wp.float64]
     recursive: bool
     masses: wp.array2d[Mass]
+    rigid: wp.array[int]
+    previous: wp.array2d[wp.float64]
+    ready: wp.array[int]
     accelerations: wp.array2d[Vec6d]
     reactions: wp.array2d[Vec6d]
 
@@ -247,6 +250,8 @@ def eval_mass_site(
         * wp.diag(wp.vec3d(iy + iz, iy, iz) * (rho * ds))
         * wp.transpose(rotation)
     )
+    if data.rigid[site] != 0:
+        return out, Vec6d(), wp.float64(0.0)
     node = path.targets[site]
     first = int(path.steps[node, s.START])
     stop = int(path.steps[node, s.STOP])
@@ -424,3 +429,89 @@ def accumulate_point_inertia(
                 data.terms[world, a * num_dofs + b] += value
                 if b != a:
                     data.terms[world, b * num_dofs + a] += value
+
+
+@wp.func
+def refresh(data: Dynamics, params: wp.array2d[wp.float64], world: int) -> bool:
+    """Check physical values before reuse, including direct device edits.
+
+    Args:
+        data: Workspace cache.
+        params: Packed device operands.
+        world: Model group row.
+
+    Returns:
+        Whether any rigid aggregate needs recomputation.
+    """
+    if data.ready.shape[0] == 0:
+        return False
+    changed = data.ready[world] == 0
+    for j in range(data.previous.shape[1]):
+        current = params[world, j]
+        if changed or data.previous[world, j] != current:
+            changed = True
+            data.previous[world, j] = current
+    data.ready[world] = 1
+    return changed
+
+
+@wp.func
+def mass_at(
+    data: Dynamics,
+    path: Path,
+    params: wp.array2d[wp.float64],
+    world: int,
+    offset: int,
+    num_dofs: int,
+    site: int,
+    changed: bool,
+) -> Mass:
+    """Reduce all the fixed shape samples to one inertia in the link base.
+
+    Args:
+        data: Physical metadata and mass cache.
+        path: Kinematic workspace.
+        params: Packed device operands.
+        world: Model group row.
+        offset: Configuration column.
+        num_dofs: Velocity width.
+        site: First quadrature index.
+        changed: Refresh the cached inertia for this world.
+
+    Returns:
+        One local center and inertia tensor about that center.
+    """
+    count = data.rigid[site]
+    if count == 0:
+        return accumulate_site_terms(data, path, params, world, offset, num_dofs, site)
+    if not changed:
+        return data.masses[world, site]
+    body = Mass()
+    field = int(data.sites[site, layout.LENGTH])
+    xi = Vec6d()
+    for i in range(6):
+        xi[i] = params[world, field + 1 + i] * params[world, field]
+    eye = wp.diag(wp.vec3d(wp.float64(1.0)))
+    for j in range(site, site + count):
+        sample_mass = accumulate_site_terms(
+            data, path, params, world, offset, num_dofs, j
+        )
+        if sample_mass.mass < wp.float64(0.0):
+            body.mass = wp.float64(-1.0)
+            break
+        frame = se3.exp(xi * data.sites[j, layout.FRACTION])
+        rotation = se3.rotation(frame)
+        point = wp.vec3d(frame[0, 3], frame[1, 3], frame[2, 3])
+        body.mass += sample_mass.mass
+        body.com += point * sample_mass.mass
+        body.inertia_com += (
+            rotation * sample_mass.inertia_com * wp.transpose(rotation)
+            + (eye * wp.dot(point, point) - wp.outer(point, point)) * sample_mass.mass
+        )
+    if body.mass > wp.float64(0.0):
+        body.com = body.com / body.mass
+        body.inertia_com -= (
+            eye * wp.dot(body.com, body.com) - wp.outer(body.com, body.com)
+        ) * body.mass
+    data.masses[world, site] = body
+    return body
