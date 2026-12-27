@@ -9,6 +9,7 @@ import numpy as np
 from ...model import Frame, FrameBinding, Link, Model
 from ..arrays import Parameters, State
 from ..queries import ErrorPolicy, Query, UnsupportedQueryError
+from .queries import _validate_operands
 from .serial import Builder
 
 OPERATIONS = (
@@ -26,13 +27,13 @@ OPERATIONS = (
 )
 
 
-def strain_map(model: Model, target: Frame, worlds: int) -> tuple[Link, np.ndarray]:
+def strain_map(model: Model, target: Frame, num_worlds: int) -> tuple[Link, np.ndarray]:
     """Resolve a frame to its reference field and scalar basis weights.
 
     Args:
         model: Selected homogeneous model.
         target: Sample frame on a rod.
-        worlds: Local world count.
+        num_worlds: Local world count.
 
     Returns:
         Resolved link and basis of shape (*grid, 6, link coordinates).
@@ -60,14 +61,14 @@ def strain_map(model: Model, target: Frame, worlds: int) -> tuple[Link, np.ndarr
         if target.coordinate is not None
         else float(target.binding == FrameBinding.TIP)
     )
-    if grid.shape[0] not in (1, worlds):
+    if grid.shape[0] not in (1, num_worlds):
         raise ValueError("Frame world count mismatch")
     choice = link.layout.spatial_discretization
     basis = np.zeros((*grid.shape, 6, choice.num_coordinates))
     if choice.basis is not None:
         degree = choice.basis.order
         width = choice.num_coordinates // choice.cells
-        components = Builder(model, worlds).components[link.layout.v]
+        components = Builder(model, num_worlds).components[link.layout.v]
         cell = np.minimum((grid * choice.cells).astype(int), choice.cells - 1)
         values = np.polynomial.legendre.legvander(
             2 * (grid * choice.cells - cell) - 1, degree
@@ -113,12 +114,7 @@ class Observable(Query):
         Returns:
             Value and optional status.
         """
-        if (
-            errors not in ("raise", "return")
-            or params.runtime is not self.runtime
-            or state.runtime is not self.runtime
-        ):
-            raise ValueError("Check runtime and error policy")
+        _validate_operands(self.runtime, params, state, errors)
         value, status = self.evaluate(self.runtime, self.name, params, state, target)
         if errors == "return":
             return value, status
@@ -146,7 +142,7 @@ class Strain(Observable):
             errors: Raise or return diagnostics.
 
         Returns:
-            Strain in material axes with shape (worlds, *samples, 6).
+            Strain in material axes with shape (W, *samples, 6).
             Angular strain in rad/m precedes dimensionless translational
             strain. With errors="return", status follows the strain array.
         """

@@ -12,7 +12,7 @@ from ....model import Frame
 from ...arrays import Parameters, State
 from ...mechanics import layout, observables
 from ...runtime import ModelRuntime
-from ...status import OPERATION_IDS
+from ...status import OPERATION_IDS, StatusCode
 from ..math.spatial import angular_part, linear_part
 from ..status import WarpStatus
 from .assembly import Dynamics, accumulate_point_inertia, joint_terms, section_terms
@@ -24,6 +24,7 @@ from .workspace import allocate_workspace
 # of the full motion traversal for these value kernels.
 wp.set_module_options({"enable_backward": False})
 
+_INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 _STIFFNESS = wp.constant(OPERATION_IDS["stiffness_matrix"])
 _DAMPING = wp.constant(OPERATION_IDS["damping_matrix"])
 _CORIOLIS = wp.constant(OPERATION_IDS["coriolis_matrix"])
@@ -43,7 +44,7 @@ def evaluate_strain_kernel(
     start: int,
     basis: wp.array3d[wp.float64],
     output: wp.array2d[Any],
-    codes: wp.array[int],
+    status_codes: wp.array[int],
 ) -> None:
     """Sample the reference field and strain increment without a dynamics solve.
 
@@ -53,7 +54,7 @@ def evaluate_strain_kernel(
         start: First coefficient of the selected link.
         basis: Six rows per sample in material coordinates.
         output: Flattened strain samples.
-        codes: Non-finite sample diagnostics.
+        status_codes: Non-finite sample diagnostics.
 
     Returns:
         None. Writes the strain samples and flags invalid results.
@@ -64,7 +65,7 @@ def evaluate_strain_kernel(
         value += basis[world % basis.shape[0], row, j] * wp.float64(q[world, start + j])
     output[world, row] = type(reference_strain[0, 0])(value)
     if not wp.isfinite(output[world, row]):
-        wp.atomic_max(codes, world, 1)
+        wp.atomic_max(status_codes, world, _INVALID_INPUT)
 
 
 @wp.func
@@ -145,9 +146,9 @@ def evaluate_observable_kernel(
     path: Path,
     data: Dynamics,
     free_base: bool,
-    operation: int,
+    operation_id: int,
     output: wp.array2d[Any],
-    codes: wp.array[int],
+    status_codes: wp.array[int],
 ) -> None:
     """Project only the requested material, joint and inertial quantities.
 
@@ -158,9 +159,9 @@ def evaluate_observable_kernel(
         path: Prepared motion and strain basis tables.
         data: Site properties and term scratch.
         free_base: Whether a quaternion precedes the base translation.
-        operation: Requested observable.
+        operation_id: Requested observable.
         output: Independent result rows.
-        codes: Invalid input or output per world.
+        status_codes: Invalid input or output per world.
 
     Returns:
         None. Writes the selected observable and per-world diagnostics.
@@ -174,13 +175,17 @@ def evaluate_observable_kernel(
     for k in range(params.shape[1]):
         if not wp.isfinite(params[world, k]):
             valid = False
-    kinetic = operation == _KINETIC or operation == _TOTAL
-    gravity = operation == _GRAVITY or operation == _POTENTIAL or operation == _TOTAL
-    elastic = operation == _ELASTIC or operation == _POTENTIAL or operation == _TOTAL
+    kinetic = operation_id == _KINETIC or operation_id == _TOTAL
+    gravity = (
+        operation_id == _GRAVITY or operation_id == _POTENTIAL or operation_id == _TOTAL
+    )
+    elastic = (
+        operation_id == _ELASTIC or operation_id == _POTENTIAL or operation_id == _TOTAL
+    )
     energy = wp.float64(0.0)
     if elastic:
         energy = data.rest_energy
-    if operation == _CORIOLIS:
+    if operation_id == _CORIOLIS:
         if not _coriolis_matrix(data, path, params, world, offset, num_dofs, output):
             valid = False
     else:
@@ -197,9 +202,9 @@ def evaluate_observable_kernel(
                 norm += entry_value * entry_value
             if norm == zero:
                 valid = False
-        if data.compute_stiffness or operation == _DAMPING:
+        if data.compute_stiffness or operation_id == _DAMPING:
             start = int(1)
-            if operation == _DAMPING:
+            if operation_id == _DAMPING:
                 start += num_dofs
             for j in range(num_dofs):
                 for k in range(num_dofs):
@@ -231,9 +236,9 @@ def evaluate_observable_kernel(
             stiffness = params[world, field + layout.STIFFNESS]
             damping = params[world, field + layout.DAMPING]
             rest = params[world, field + layout.REST]
-            if operation == _STIFFNESS:
+            if operation_id == _STIFFNESS:
                 data.terms[world, index * num_dofs + index] += stiffness
-            if operation == _DAMPING:
+            if operation_id == _DAMPING:
                 data.terms[world, index * num_dofs + index] += damping
             if kinetic:
                 rate = params[world, speed + index]
@@ -245,10 +250,10 @@ def evaluate_observable_kernel(
             data.terms[world, num_dofs * num_dofs + index] = (
                 damping * params[world, speed + index]
             )
-        if operation == _STIFFNESS or operation == _DAMPING:
+        if operation_id == _STIFFNESS or operation_id == _DAMPING:
             for entry in range(num_dofs * num_dofs):
                 output[world, entry] = type(output[0, 0])(data.terms[world, entry])
-        if elastic or operation == _ELASTIC_FORCE or operation == _DAMPING_FORCE:
+        if elastic or operation_id == _ELASTIC_FORCE or operation_id == _DAMPING_FORCE:
             for j in range(num_dofs):
                 loss = data.terms[world, num_dofs * num_dofs + j]
                 for k in range(num_dofs):
@@ -262,7 +267,7 @@ def evaluate_observable_kernel(
                         * params[world, offset + j]
                         * (restoring - data.impedance[j, 0])
                     )
-                elif operation == _ELASTIC_FORCE:
+                elif operation_id == _ELASTIC_FORCE:
                     output[world, j] = type(output[0, 0])(restoring)
                 else:
                     output[world, j] = type(output[0, 0])(loss)
@@ -271,7 +276,7 @@ def evaluate_observable_kernel(
     for j in range(output.shape[1]):
         if not wp.isfinite(output[world, j]):
             valid = False
-    codes[world] = wp.where(valid, 0, 1)
+    status_codes[world] = wp.where(valid, 0, _INVALID_INPUT)
     if not valid:
         for j in range(output.shape[1]):
             output[world, j] = type(output[0, 0])(wp.nan)
@@ -329,7 +334,7 @@ def bind_observable() -> Callable:
                 scratch.stream = stream
             link = scratch.link
             result = wp.empty(scratch.shape, dtype=state.q.dtype, device=device)
-            codes = wp.zeros(num_worlds, dtype=int, device=device)
+            status_codes = wp.zeros(num_worlds, dtype=int, device=device)
             wp.launch(
                 evaluate_strain_kernel,
                 dim=(num_worlds, prod(scratch.shape[1:])),
@@ -339,7 +344,10 @@ def bind_observable() -> Callable:
                     link.layout.q.start,
                     scratch.basis,
                 ],
-                outputs=[result.reshape((num_worlds, prod(scratch.shape[1:]))), codes],
+                outputs=[
+                    result.reshape((num_worlds, prod(scratch.shape[1:]))),
+                    status_codes,
+                ],
                 device=device,
             )
         else:
@@ -350,35 +358,35 @@ def bind_observable() -> Callable:
                 scratch.stream = stream
             group = scratch.group
             launch_pack_operands(group, params, state, None)
-            width = model.num_generalized_velocities
+            num_dofs = model.num_generalized_velocities
             shape = (
-                (width, width)
+                (num_dofs, num_dofs)
                 if name.endswith("_matrix")
-                else (width,)
+                else (num_dofs,)
                 if name.endswith("_force")
                 else ()
             )
             result = wp.empty(
                 (num_worlds, prod(shape)), dtype=state.q.dtype, device=device
             )
-            codes = group.status_codes
+            status_codes = group.status_codes
             wp.launch(
                 evaluate_observable_kernel,
                 dim=num_worlds,
                 inputs=[
                     group.packed_params,
-                    group.config_start + model.num_generalized_coordinates - width,
-                    width,
+                    group.config_start + model.num_generalized_coordinates - num_dofs,
+                    num_dofs,
                     group.path,
                     group.dynamics,
-                    model.num_generalized_coordinates != width,
+                    model.num_generalized_coordinates != num_dofs,
                     OPERATION_IDS[name],
                 ],
-                outputs=[result, codes],
+                outputs=[result, status_codes],
                 device=device,
             )
             result = result.reshape((num_worlds, *shape))
-        status.record(codes, OPERATION_IDS[name])
+        status.record(status_codes, OPERATION_IDS[name])
         return result, status
 
     return evaluate

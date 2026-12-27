@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from ...mechanics import layout, observables
-from ...status import OPERATION_IDS
+from ...status import OPERATION_IDS, StatusCode
 from ..operands import map_worlds
 from ..status import make_status
 from .assembly import assemble
@@ -94,4 +94,5 @@ def evaluate(
             *(params._leaves[k] for k in plan.path.fields),
         )
     valid &= jnp.all(jnp.isfinite(value), axis=tuple(range(1, value.ndim)))
-    return value, make_status(jnp.where(valid, 0, 1), OPERATION_IDS[name])
+    status_codes = jnp.where(valid, 0, int(StatusCode.INVALID_INPUT))
+    return value, make_status(status_codes, OPERATION_IDS[name])

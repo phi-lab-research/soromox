@@ -72,7 +72,8 @@ def unsupported(model: Model, name: str) -> str | None:
         Reason for rejecting the query, or None when supported.
     """
     if name in observables.OPERATIONS:
-        return mechanics.unsupported(model, "passive_force")
+        prerequisite = "forward_kinematics" if name == "strain" else "passive_force"
+        return mechanics.unsupported(model, prerequisite)
     if name in actuation.OPERATIONS:
         return actuation.unsupported(model) or mechanics.unsupported(model, "jacobian")
     return mechanics.unsupported(model, name)

@@ -82,6 +82,35 @@ def output_shape(
     return matrix if name == "inertia_matrix" else vector
 
 
+def _validate_operands(
+    runtime: ModelRuntime, params: Parameters, state: State, errors: ErrorPolicy
+) -> None:
+    """Check inputs shared by mechanical queries before launching a backend.
+
+    Args:
+        runtime: Owner of the query.
+        params: Physical parameters.
+        state: Mechanical and actuator state.
+        errors: Host or device error handling.
+
+    Returns:
+        None. Validate ownership and native arrays in place.
+
+    Raises:
+        TypeError: If the operands have the wrong type.
+        ValueError: If ownership, device, precision or error policy is invalid.
+    """
+    if errors not in ("raise", "return"):
+        raise ValueError("Choose errors='raise' or errors='return'")
+    if not isinstance(params, Parameters) or not isinstance(state, State):
+        raise TypeError("Expected Parameters and State")
+    for data in (params, state):
+        if data.runtime is not runtime:
+            raise ValueError("Operands must belong to this runtime")
+        for (_, _, key), leaf in data._leaves.items():
+            runtime._ops.validate(runtime, leaf, key)
+
+
 def _validate_vector(runtime: ModelRuntime, field: str, value: Any) -> None:
     """Validate an external force or acceleration before any numerical work.
 
@@ -146,15 +175,7 @@ class _MechanicalQuery(Query):
             ValueError: If an operand belongs to another runtime or the error policy is invalid.
             UnsupportedQueryError: If the backend cannot accept caller storage.
         """
-        if errors not in ("raise", "return"):
-            raise ValueError("Choose errors='raise' or errors='return'")
-        if not isinstance(params, Parameters) or not isinstance(state, State):
-            raise TypeError("Expected Parameters and State")
-        for data in (params, state):
-            if data.runtime is not self.runtime:
-                raise ValueError("Operands must belong to this runtime")
-            for (_, _, key), leaf in data._leaves.items():
-                self.runtime._ops.validate(self.runtime, leaf, key)
+        _validate_operands(self.runtime, params, state, errors)
         value, diagnostics = self.evaluate(
             params,
             state,
