@@ -55,6 +55,36 @@ class SpatialPointOperands:
     gravity: wp.array[wp.float64]
 
 
+@dataclass(frozen=True, slots=True)
+class PlanarCellOperands:
+    """Sampled affine SE(2) strain field for ordered GVS cells.
+
+    Each cell has two Gauss samples. The strain is the reference plus the
+    basis applied to the internal coordinates. Cells are ordered from base
+    to tip, including any massless intervals. Columns may span several cells.
+    This low-level layout accepts sampled data independently of a rod model.
+
+    Attributes:
+        num_velocities: Total velocity count, including any base coordinates.
+        floating: Whether angle, x and y precede the internal coordinates.
+        lengths: Physical cell lengths in metres, shape (cells,).
+        reference: Reference strains in angular, x, y order, shape (cells, 2).
+        basis: Strain columns at each sample, shape (cells, 2, internal DOFs).
+        weighted_inertias: Inertia at each cell exit, including quadrature
+            weights, with three diagonal or nine row-major entries per row.
+        gravity: One gravity vector in world axes for a floating base, or
+            mount axes for a fixed base.
+    """
+
+    num_velocities: int
+    floating: bool
+    lengths: wp.array[wp.float64]
+    reference: wp.array2d[wp.vec3d]
+    basis: wp.array3d[wp.vec3d]
+    weighted_inertias: wp.array2d[wp.float64]
+    gravity: wp.array[wp.vec3d]
+
+
 class SpatialRodOperands(eqx.Module):
     """Spatial rod arrays for a fixed base with gravity in the mount frame."""
 

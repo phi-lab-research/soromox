@@ -4,10 +4,12 @@ from collections.abc import Callable
 
 from ..operands import (
     FloatingSpatialRodOperands,
+    PlanarCellOperands,
     PlanarPointOperands,
     SpatialPointOperands,
     SpatialRodOperands,
 )
+from .gvs import planar as planar_cells
 from .gvs import spatial as spatial_cells
 from .jvp import (
     AnalyticalInverseDynamicsJVP,
@@ -27,6 +29,7 @@ __all__ = [
 def prepare_inertial_force_and_jvp(
     operands: PlanarPointOperands
     | SpatialPointOperands
+    | PlanarCellOperands
     | SpatialRodOperands
     | FloatingSpatialRodOperands,
     batch_size: int,
@@ -51,6 +54,10 @@ def prepare_inertial_force_and_jvp(
         )
     if isinstance(operands, SpatialPointOperands):
         return spatial.prepare_inertial_force_and_jvp(
+            operands, batch_size, device, directions=directions
+        )
+    if isinstance(operands, PlanarCellOperands):
+        return planar_cells.prepare_inertial_force_and_jvp(
             operands, batch_size, device, directions=directions
         )
     if isinstance(operands, (SpatialRodOperands, FloatingSpatialRodOperands)):
