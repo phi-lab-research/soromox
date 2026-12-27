@@ -6,6 +6,8 @@ from collections.abc import Sequence
 from math import isfinite
 from typing import TYPE_CHECKING, Any, cast
 
+import numpy as np
+
 from . import backends, defaults
 from .arrays import Control, Parameters, State, import_tree
 from .derivatives import DifferentiableQuery
@@ -83,6 +85,7 @@ class ModelRuntime:
         derivative_mode: str = "mixed",
         modes: tuple[str, ...] = (),
         wrt: tuple[str | ParameterRef, ...] = (),
+        coordinates: str = "storage",
     ) -> Query | DifferentiableQuery:
         """Resolve all structural requirements before any numerical launch.
 
@@ -94,6 +97,8 @@ class ModelRuntime:
                 when another derivative option is set.
             wrt: Operand names or single-entity parameter references. An empty
                 tuple selects every differentiable input supplied at evaluation.
+            coordinates: Use "storage" for the stored configuration or "tangent"
+                for perturbations in generalized velocity coordinates.
 
         Returns:
             The primal callable with default options. Requesting products, inputs
@@ -120,7 +125,7 @@ class ModelRuntime:
                         f"{self.backend} {name}, model {model.spec.root.name}, worlds {world_ids}: {reason}"
                     )
             self._queries[name] = self._ops.resolve(self, name)
-        if modes or wrt or derivative_mode != "mixed":
+        if coordinates != "storage" or modes or wrt or derivative_mode != "mixed":
             return DifferentiableQuery(
                 self,
                 name,
@@ -128,6 +133,7 @@ class ModelRuntime:
                 derivative_mode,
                 tuple(modes or ("jvp", "vjp")),
                 tuple(wrt),
+                coordinates,
             )
         return self._queries[name]
 
@@ -298,34 +304,68 @@ class ModelRuntime:
         state: State,
         target: Frame | dict[Model, Frame],
         *,
+        expressed_in: str = "world",
         errors: ErrorPolicy = "raise",
         workspace: Workspace | None = None,
         out: Any = None,
         status: Status | None = None,
     ) -> Any:
-        """Compute world angular and origin velocity Jacobians.
+        """Compute angular and origin velocity Jacobians.
 
         Args:
             params: Physical inputs.
             state: Current state.
             target: Frame or grid of frames, or a dictionary keyed by model.
+            expressed_in: World or local axes.
             errors: Use "raise" for a host check or "return" for device diagnostics.
             workspace: Reusable Warp scratch for this query and frame selection.
             out: Independent Warp result buffers in runtime precision.
             status: Warp diagnostics in global world order.
 
         Returns:
-            Native world angular and origin velocity Jacobians, optionally paired with status.
+            Native angular and origin velocity Jacobians, optionally paired with status.
         """
         return self.query("jacobian")(
             params,
             state,
             target,
+            expressed_in=expressed_in,
             errors=errors,
             workspace=workspace,
             out=out,
             status=status,
         )
+
+    def jacobian_time_derivative(
+        self,
+        params: Parameters,
+        state: State,
+        target: Frame,
+        *,
+        expressed_in: str = "world",
+    ) -> Any:
+        """Differentiate a frame Jacobian along the instantaneous velocity.
+
+        Args:
+            params: Fixed physical parameters.
+            state: Current state.
+            target: Material or joint frame.
+            expressed_in: World or local axes.
+
+        Returns:
+            Time derivative including rotation of the chosen axes.
+        """
+        query = self.query(
+            "jacobian", modes=("jvp",), wrt=("state",), coordinates="tangent"
+        )
+        direction = state.tangent(q=state.v, coordinates="tangent")
+        return query.jvp(
+            params,
+            state,
+            target,
+            expressed_in=expressed_in,
+            tangents={"state": direction},
+        )[1]
 
     def inertia_matrix(
         self,
@@ -677,3 +717,75 @@ class ModelRuntime:
             State with the default initial values.
         """
         return defaults.state(self)
+
+    def _configuration(self, q, operand, mode):
+        if len(self.groups) != 1:
+            raise UnsupportedQueryError(
+                "Supply a homogeneous runtime for configuration operations"
+            )
+        model = self.models[0]
+        for x, width in (
+            (q, model.num_generalized_coordinates),
+            (
+                operand,
+                model.num_generalized_coordinates
+                if mode == "difference"
+                else model.num_generalized_velocities,
+            ),
+        ):
+            self._ops.validate(self, x, mode)
+            if x.shape not in ((1, width), (self.num_worlds, width)):
+                raise ValueError(f"Expected {width} columns for {mode}")
+        result = self._ops.rotations.transform(
+            self._ops.broadcast(q, self.num_worlds),
+            self._ops.broadcast(operand, self.num_worlds),
+            mode,
+            model.spec.root_joint.kind == "free",
+        )
+        if (
+            model.spec.root_joint.kind == "free"
+            and mode == "difference"
+            and not self._ops.rotations.tracing(result)
+        ):
+            host = result.numpy() if hasattr(result, "numpy") else np.asarray(result)
+            if not np.isfinite(host).all():
+                raise ValueError(
+                    "Undefined difference at a zero quaternion or the pi cut"
+                )
+        return result
+
+    def configuration_derivative(self, q, v):
+        """Compute the stored coordinate derivative.
+
+        Args:
+            q: Configurations in storage order.
+            v: Generalized velocities.
+
+        Returns:
+            Rows of N(q) v.
+        """
+        return self._configuration(q, v, "rate")
+
+    def retract(self, q, delta):
+        """Apply a tangent increment.
+
+        Args:
+            q: Initial configurations.
+            delta: Increments in velocity order.
+
+        Returns:
+            Configurations with normalized free root rotations.
+        """
+        return self._configuration(q, delta, "retract")
+
+    def difference(self, q0, q1):
+        """Compute the shortest rotational displacement.
+
+        Args:
+            q0: Reference configurations.
+            q1: Target configurations.
+
+        Returns:
+            Displacements in velocity order.
+        """
+        return self._configuration(q0, q1, "difference")

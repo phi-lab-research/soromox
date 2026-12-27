@@ -43,7 +43,7 @@ def unsupported(model: Model, name: str) -> str | None:
         return "unknown mechanical operation"
     spec = model.spec
     for joint in spec.joints:
-        if joint.kind not in ("fixed", "revolute", "prismatic"):
+        if joint.kind not in ("fixed", "revolute", "prismatic", "planar", "free"):
             return f"unsupported joint kind {joint.kind}"
     if name not in KINEMATICS:
         if any(
@@ -214,6 +214,66 @@ class _KinematicsQuery(_MechanicalQuery):
         )
 
 
+class _JacobianQuery(_MechanicalQuery):
+    """Evaluate a Jacobian at the requested frame."""
+
+    def __call__(
+        self,
+        params: Parameters,
+        state: State,
+        target: Frame | dict[Model, Frame],
+        *,
+        expressed_in: str = "world",
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Evaluate a Jacobian at the requested frame.
+
+        Args:
+            params: Physical parameters of the bound runtime.
+            state: Current configuration and velocities.
+            target: Frame or per-model frames, including optional sample axes.
+            expressed_in: World or local axes.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Native results in world order, grouped by model for mixed layouts,
+            optionally paired with diagnostics.
+        """
+        if target is None:
+            raise TypeError("Supply a target Frame")
+        if expressed_in not in ("world", "local"):
+            raise ValueError("Choose world or local axes")
+        result = self._execute(
+            params,
+            state,
+            target=target,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
+
+        if expressed_in == "world":
+            return result
+        pose, _ = self.runtime.forward_kinematics(
+            params, state, target, errors="return"
+        )
+        jac, diagnostics = result if errors == "return" else (result, None)
+        rotate = self.runtime._ops.rotations.local
+        value = (
+            {m: rotate(pose[m], v) for m, v in jac.items()}
+            if isinstance(jac, dict)
+            else rotate(pose, jac)
+        )
+        return (value, diagnostics) if errors == "return" else value
+
+
 class _TermsQuery(_MechanicalQuery):
     """Evaluate a mechanical term or the complete set of terms."""
 
@@ -360,6 +420,8 @@ def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
     Returns:
         A callable with only the primary operands of the selected family.
     """
+    if name == "jacobian":
+        return _JacobianQuery(runtime, name, evaluate)
     if name in KINEMATICS:
         return _KinematicsQuery(runtime, name, evaluate)
     if name == "forward_dynamics":

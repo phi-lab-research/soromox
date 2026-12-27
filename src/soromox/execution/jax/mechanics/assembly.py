@@ -6,6 +6,7 @@ import numpy as np
 from jax import Array
 
 from ...mechanics import DynamicsTerms, layout
+from ..math.rotations import velocity_map
 from .kinematics import eval_frame_motion, point_jacobians
 from .strain import basis
 
@@ -112,6 +113,9 @@ def assemble(
     Returns:
         Named mechanical terms and the domain check.
     """
+    free = q.size != v.size
+    physical = q
+    q = q[1:] if free else q
     mass, com, inertia, passive, valid = _mass_properties(plan, params, q)
     valid &= jnp.isfinite(params).all() & jnp.isfinite(q).all() & jnp.isfinite(v).all()
     indices, axes, fields = plan.joints.T
@@ -156,8 +160,13 @@ def assemble(
             Velocity columns with primal poses and domain check.
         """
         derivative, (frames, ok) = jax.jacfwd(poses, has_aux=True)(configuration)
-        return point_jacobians(frames, derivative), (frames, ok)
+        columns = point_jacobians(frames, derivative)
+        return (columns @ velocity_map(configuration) if free else columns), (
+            frames,
+            ok,
+        )
 
+    q = physical
     rate = None
     if name in (
         "dynamics_terms",
@@ -165,7 +174,9 @@ def assemble(
         "inverse_dynamics",
         "coriolis_force",
     ):
-        J, rate, (frames, ok) = jax.jvp(jacobians, (q,), (v,), has_aux=True)
+        J, rate, (frames, ok) = jax.jvp(
+            jacobians, (q,), (velocity_map(q) @ v if free else v,), has_aux=True
+        )
     else:
         J, (frames, ok) = jacobians(q)
     valid &= ok

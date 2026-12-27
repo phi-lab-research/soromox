@@ -42,4 +42,6 @@ def combine(state, dt, stages, weights, *, elapsed, out=None):
         return x
 
     q = add(state.q, 0)
+    if state.runtime.models[0].spec.root_joint.kind == "free":
+        q = state.runtime._ops.rotations.transform(q, q, "normalize", True)
     return candidate(state, q, add(state.v, 1), add(state.actuator_state, 2), elapsed)

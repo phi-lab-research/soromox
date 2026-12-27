@@ -42,7 +42,9 @@ def drift(state, updated, dt):
         q = state._leaves[model, None, "q"]
         velocity = updated._leaves[model, None, "v"]
         out = updated._leaves[model, None, "q"]
-        add_rate(q, velocity, dt, out)
+        updated._leaves[model, None, "q"] = state.runtime._ops.rotations.transform(
+            q, velocity, "retract", model.spec.root_joint.kind == "free", dt, out=out
+        )
         time = state._leaves[model, None, "time"]
         add_rate(time, time, dt, updated._leaves[model, None, "time"], clock=True)
     return updated

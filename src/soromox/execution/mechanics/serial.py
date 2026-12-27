@@ -13,7 +13,7 @@ from ..queries import UnsupportedQueryError
 PARENT, KIND, FIELD, START, STOP, DEGREE, CELLS, CELL, LOWER, UPPER, METRIC, POSE = (
     range(12)
 )
-FIXED, REVOLUTE, PRISMATIC, BACKBONE = range(4)
+FIXED, REVOLUTE, PRISMATIC, BACKBONE, PLANAR, FREE = range(6)
 
 
 @dataclass
@@ -74,7 +74,9 @@ class Builder:
             )
             before = self.fixed(parent, joint.parent_xform)
             after = before
-            if joint.kind != "fixed":
+            if joint.kind in ("planar", "free"):
+                after = self.add(before, PLANAR if joint.kind == "planar" else FREE)
+            elif joint.kind != "fixed":
                 self.offsets[joint] = self.width
                 self.add_field(joint, "axis", 3)
                 kind = REVOLUTE if joint.kind == "revolute" else PRISMATIC
@@ -82,8 +84,8 @@ class Builder:
                     before,
                     kind,
                     self.offsets[joint],
-                    joint_layout.q.start,
-                    joint_layout.q.stop,
+                    joint_layout.v.start,
+                    joint_layout.v.stop,
                 )
             self.anchors.append((before, after))
             self.bases.append(self.fixed(after, joint.child_xform.inverse()))
@@ -95,7 +97,7 @@ class Builder:
                 if choice.basis is not None:
                     order = choice.basis.order
                     self.max_degree = max(self.max_degree, order)
-                    self.components[link_layout.q] = [
+                    self.components[link_layout.v] = [
                         _COMPONENTS.index(component)
                         for _ in range(choice.cells)
                         for component in choice.basis.strain_components
@@ -256,7 +258,7 @@ class Builder:
         )
         for left, right in zip(boundaries[:-1], boundaries[1:], strict=True):
             cell = int((left + right) * 0.5 * gvs.cells)
-            start = link.q.start + cell * width
+            start = link.v.start + cell * width
             # Refine variable strain transport independently of mass weights.
             points = np.linspace(
                 left, right, (gvs.quadrature.points if degree else 1) + 1

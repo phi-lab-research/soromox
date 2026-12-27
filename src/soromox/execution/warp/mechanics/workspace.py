@@ -245,7 +245,9 @@ def allocate_workspace(
             path,
             dynamics,
             wp.empty(
-                (num_worlds, size + 3 * num_dofs), dtype=wp.float64, device=device
+                (num_worlds, size + 2 * num_dofs + model.num_generalized_coordinates),
+                dtype=wp.float64,
+                device=device,
             ),
             wp.empty((num_worlds, width), dtype=wp.float64, device=device),
             wp.empty(num_worlds, dtype=wp.int32, device=device),

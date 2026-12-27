@@ -40,7 +40,7 @@ def dynamics(model: sm.Model, num_worlds: int) -> Dynamics:
     joints = []
     for motion in model.joint_layouts:
         joint = motion.joint
-        if joint.kind == "fixed":
+        if joint.kind in ("fixed", "planar", "free"):
             continue
         joints.append((motion.v.start, builder.offsets[joint], builder.width))
         for name in ("rest", "stiffness", "damping", "armature"):

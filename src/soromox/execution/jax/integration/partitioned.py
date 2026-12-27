@@ -36,5 +36,5 @@ def drift(state, updated, dt):
         Complete trial state.
     """
     velocity, memory = updated
-    q = state.q + dt * velocity
+    q = state.runtime.retract(state.q, dt * velocity)
     return candidate(state, q, velocity, memory, dt)

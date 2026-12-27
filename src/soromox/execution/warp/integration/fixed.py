@@ -22,6 +22,7 @@ class _Stage:
     acceleration: wp.array | dict
     workspace: Workspace
     projection: dict = field(default_factory=dict)
+    config_rates: dict = field(default_factory=dict)
 
 
 @dataclass

@@ -111,6 +111,8 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         cached = runtime.query(name)
         assert signature(direct) == signature(cached)
         options = {"external_force": None} if name == "forward_dynamics" else {}
+        if name == "jacobian":
+            options["expressed_in"] = "world"
         options.update(errors="raise", workspace=None, out=None, status=None)
         expected = [
             Parameter(

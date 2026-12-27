@@ -2,6 +2,8 @@
 
 import numpy as np
 
+from ..math.expressions.spatial import normalize_configuration, retract_configuration
+
 _State = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 _Rate = tuple[np.ndarray, np.ndarray, np.ndarray]
 
@@ -35,6 +37,8 @@ def combine(
             fields = [
                 x + dx * (dt * weight) for x, dx in zip(fields, rate, strict=True)
             ]
+    if len(fields[0]) != len(fields[1]):
+        fields[0] = normalize_configuration(fields[0])
     return (time + elapsed, *fields)
 
 
@@ -69,4 +73,4 @@ def drift(state: _State, updated: tuple[np.ndarray, np.ndarray], dt: float) -> _
     """
     time, q, _, _ = state
     velocity, memory = updated
-    return time + dt, q + velocity * dt, velocity, memory
+    return time + dt, retract_configuration(q, velocity, dt), velocity, memory

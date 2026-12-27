@@ -93,4 +93,9 @@ def combine(state, dt, stages, weights, *, elapsed, out=None):
                     source = y
             if source is x:
                 submit.copy(y, x)
+        if model.spec.root_joint.kind == "free":
+            q = fields[model, None, "q"]
+            fields[model, None, "q"] = state.runtime._ops.rotations.transform(
+                q, q, "normalize", True, out=q
+            )
     return result

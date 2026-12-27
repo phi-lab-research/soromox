@@ -1,0 +1,71 @@
+"""Free root motion against the rigid unit rotor."""
+
+import numpy as np
+import pytest
+
+import soromox as smx
+from soromox import model as sm
+from tests.execution.integration_cases import midpoint, rotor
+
+
+def check_base(backend, device, host):
+    """Compare offset twists, frame rates and configuration derivatives.
+
+    Args:
+        backend: Native execution engine.
+        device: Selected device.
+        host: Conversion for assertions.
+    """
+    for joint in (sm.JointSpec.free(), sm.JointSpec.planar()):
+        model = sm.ModelSpec(rotor().spec.root, root_joint=joint).build()
+        run = model.prepare(backend=backend, device=device, dtype="float64")
+        params = run.parameters()
+        free = joint.kind == "free"
+
+        def native(x, run=run):
+            return run._ops.array(run, np.asarray(x, dtype=np.float64))
+
+        v = native([[0.0, 0.0, 1.0, 1.0, 0.0, 0.0]] if free else [[1.0, 1.0, 0.0]])
+        x = run.state(params, v=v)
+        tip = model.spec.root.tip
+        q = run.retract(x.q, v)
+        np.testing.assert_allclose(host(run.difference(x.q, q)), host(v), atol=1e-10)
+        y = run.state(params, q=q, v=v)
+        world = host(run.jacobian(params, y, tip))[0]
+        local = host(run.jacobian(params, y, tip, expressed_in="local"))[0]
+        r = host(run.forward_kinematics(params, y, tip))[0, :3, :3]
+        np.testing.assert_allclose(
+            np.vstack([r @ local[:3], r @ local[3:]]), world, atol=1e-10
+        )
+        rate = host(run.jacobian_time_derivative(params, x, tip))[0]
+        np.testing.assert_allclose(rate @ host(v)[0], [0, 0, 0, -1, 0, 0], atol=1e-10)
+        dx = run.state_derivative(params, x)
+        np.testing.assert_allclose(
+            host(dx.q_dot), host(run.configuration_derivative(x.q, v))
+        )
+        assert dx.v_dot.shape == v.shape
+        if free:
+            negative = host(q).copy()
+            negative[:, :4] *= -1
+            np.testing.assert_allclose(
+                host(run.difference(q, native(negative))), 0, atol=1e-10
+            )
+            with pytest.raises(ValueError, match="pi cut"):
+                run.difference(x.q, native([[0, 0, 1, 0, 0, 0, 0]]))
+            with pytest.raises(ValueError, match="zero quaternion"):
+                run.difference(x.q, native([[0] * 7]))
+            np.testing.assert_allclose(host(dx.v_dot), [[0, 0, 0, 0, 0, -9.81]])
+            for method in (smx.SemiImplicitEuler(), midpoint()):
+                step = run.integrator(method, dt=0.01)
+                query = step.query("step", wrt=("state",), coordinates="tangent")
+                out, record = query.linearize(params, y)
+                np.testing.assert_allclose(
+                    np.linalg.norm(host(out.q)[0, :4]), 1.0, atol=1e-12
+                )
+                with record:
+                    d = y.tangent(q=v, coordinates="tangent")
+                    pushed = record.jvp(state=d)
+                    g = record.vjp(out.tangent(q=v, coordinates="tangent")).state
+                    assert g.q.shape == pushed.q.shape == v.shape
+                    np.testing.assert_allclose(host(pushed.q), host(v), atol=1e-10)
+                    np.testing.assert_allclose(host(g.q), host(v), atol=1e-10)
