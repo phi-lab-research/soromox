@@ -18,18 +18,21 @@ if TYPE_CHECKING:
 
 TERM_NAMES = tuple(field.name for field in dataclass_fields(DynamicsTerms))
 KINEMATICS = ("forward_kinematics", "jacobian", "strain")
-CONTROLLER_MATRICES = ("stiffness_matrix", "damping_matrix", "coriolis_matrix")
+DERIVED_MATRICES = ("stiffness_matrix", "damping_matrix", "coriolis_matrix")
+SYSTEM_MATRICES = ("inertia_matrix", *DERIVED_MATRICES)
 FORCE_COMPONENTS = ("elastic_force", "damping_force")
-ENERGIES = (
-    "kinetic_energy",
-    "gravitational_energy",
-    "elastic_energy",
-    "potential_energy",
-    "total_energy",
-)
+# Explicit components distinguish a physical energy from a similarly named query.
+ENERGY_COMPONENTS = {
+    "kinetic_energy": ("kinetic",),
+    "gravitational_energy": ("gravitational",),
+    "elastic_energy": ("elastic",),
+    "potential_energy": ("gravitational", "elastic"),
+    "total_energy": ("kinetic", "gravitational", "elastic"),
+}
+ENERGIES = tuple(ENERGY_COMPONENTS)
 TERM_QUERIES = (
     *TERM_NAMES,
-    *CONTROLLER_MATRICES,
+    *DERIVED_MATRICES,
     *FORCE_COMPONENTS,
     *ENERGIES,
     "dynamics_terms",
@@ -98,7 +101,7 @@ def output_shape(
     matrix = (num_worlds, num_dofs, num_dofs)
     if name == "dynamics_terms":
         return DynamicsTerms(matrix, vector, vector, vector)
-    return matrix if name == "inertia_matrix" or name in CONTROLLER_MATRICES else vector
+    return matrix if name in SYSTEM_MATRICES else vector
 
 
 def _validate_operands(

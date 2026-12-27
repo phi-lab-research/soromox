@@ -6,32 +6,40 @@ from typing import Any
 
 import numpy as np
 
-# Device kernels and diagnostics use the same IDs. Keep these stable when
-# changing the presentation order of queries or adding a new query family.
+# Each family has its own block of 100 IDs. Assign new operations explicitly
+# within their family so public query order and diagnostic IDs can evolve
+# independently. Zero is reserved for an unspecified operation.
 OPERATION_IDS = {
-    "forward_kinematics": 1,
-    "jacobian": 2,
-    "inertia_matrix": 3,
-    "coriolis_force": 4,
-    "gravity_force": 5,
-    "passive_force": 6,
-    "dynamics_terms": 9,
-    "inverse_dynamics": 8,
-    "forward_dynamics": 7,
-    "actuation": 10,
-    "fixed_step": 11,
-    "diffrax": 12,
-    "stiffness_matrix": 13,
-    "damping_matrix": 14,
-    "coriolis_matrix": 15,
-    "elastic_force": 16,
-    "damping_force": 17,
-    "kinetic_energy": 18,
-    "gravitational_energy": 19,
-    "elastic_energy": 20,
-    "potential_energy": 21,
-    "total_energy": 22,
-    "strain": 23,
+    # Kinematics
+    "forward_kinematics": 101,
+    "jacobian": 102,
+    "strain": 103,
+    # System matrices
+    "inertia_matrix": 201,
+    "stiffness_matrix": 202,
+    "damping_matrix": 203,
+    "coriolis_matrix": 204,
+    # Generalized forces
+    "coriolis_force": 301,
+    "gravity_force": 302,
+    "passive_force": 303,
+    "elastic_force": 304,
+    "damping_force": 305,
+    # Energies
+    "kinetic_energy": 401,
+    "gravitational_energy": 402,
+    "elastic_energy": 403,
+    "potential_energy": 404,
+    "total_energy": 405,
+    # Dynamics
+    "dynamics_terms": 501,
+    "inverse_dynamics": 502,
+    "forward_dynamics": 503,
+    # Actuation
+    "actuation": 601,
+    # Integration
+    "fixed_step": 701,
+    "diffrax": 702,
 }
 
 
@@ -57,7 +65,7 @@ class Status:
     Args:
         world_id: Global row IDs.
         code: Integer StatusCode values, zero on success.
-        operation: Operation IDs.
+        operation: Operation IDs for failed worlds, zero if unspecified.
         field: Field IDs or -1 for an unspecified field.
         step: First failing step or -1 outside integration.
         time: First failing time or NaN outside integration.

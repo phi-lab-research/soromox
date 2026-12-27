@@ -16,6 +16,11 @@ from soromox.execution import (
     mechanics,
 )
 from soromox.execution.actuation import queries as actuation
+from soromox.execution.mechanics.queries import (
+    ENERGIES,
+    FORCE_COMPONENTS,
+    SYSTEM_MATRICES,
+)
 from soromox.execution.status import OPERATION_IDS
 from tests.cases.mechanisms import compliant_arm
 
@@ -169,9 +174,20 @@ def test_operation_ids() -> None:
     assert set(mechanics.OPERATIONS) <= OPERATION_IDS.keys()
     assert len(set(OPERATION_IDS.values())) == len(OPERATION_IDS)
     assert 0 not in OPERATION_IDS.values()
-    assert OPERATION_IDS["dynamics_terms"] == 9
-    assert OPERATION_IDS["inverse_dynamics"] == 8
-    assert OPERATION_IDS["forward_dynamics"] == 7
+    families = {
+        1: mechanics.KINEMATICS,
+        2: SYSTEM_MATRICES,
+        3: ("coriolis_force", "gravity_force", "passive_force", *FORCE_COMPONENTS),
+        4: ENERGIES,
+        5: ("dynamics_terms", "inverse_dynamics", "forward_dynamics"),
+        6: ("actuation",),
+        7: ("fixed_step", "diffrax"),
+    }
+    for family, names in families.items():
+        assert all(OPERATION_IDS[name] // 100 == family for name in names)
+    assert OPERATION_IDS["dynamics_terms"] == 501
+    assert OPERATION_IDS["inverse_dynamics"] == 502
+    assert OPERATION_IDS["forward_dynamics"] == 503
 
 
 def test_actuation_signatures(monkeypatch: pytest.MonkeyPatch) -> None:

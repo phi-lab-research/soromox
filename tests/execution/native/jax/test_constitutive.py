@@ -1,5 +1,7 @@
 """Native material profiles."""
 
+from unittest.mock import patch
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -7,6 +9,8 @@ import pytest
 
 from soromox import model as sm
 from soromox.execution import UnsupportedQueryError
+from soromox.execution.jax.mechanics.assembly import assemble
+from soromox.execution.mechanics import layout
 from tests.cases.mechanisms import filtered_flexor
 from tests.execution.constitutive_cases import check_constitutive_terms
 
@@ -42,3 +46,24 @@ def test_mechanical_storage_and_strain() -> None:
             for option in ("workspace", "out", "status"):
                 with pytest.raises(UnsupportedQueryError, match=option):
                     op(params, state, *args, **{option: object()})
+
+
+def test_energy_dispatch() -> None:
+    """Reject unknown energy names and avoid building all motion columns.
+
+    Returns:
+        None. Verify explicit selection of scalar energy components.
+    """
+    model = filtered_flexor().build(
+        spatial_discretization=sm.GVS.legendre(order=0, strain_components=("sigma_x",))
+    )
+    plan = layout.dynamics(model, 1)
+    row = jnp.zeros(1)
+    with pytest.raises(UnsupportedQueryError, match="unknown_energy"):
+        assemble(plan, "unknown_energy", row, row, row, row)
+    run = model.prepare(backend="jax", device="cpu")
+    params = run.parameters()
+    state = run.state(params)
+    with patch.object(jax, "jacfwd", side_effect=AssertionError("full Jacobian")):
+        for query in (run.gravitational_energy, run.kinetic_energy, run.total_energy):
+            assert jnp.isfinite(query(params, state)).all()

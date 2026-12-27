@@ -1,5 +1,5 @@
 # ruff: noqa: UP018, SIM109
-"""Evaluate constitutive, controller and energy queries directly on the device."""
+"""Evaluate system matrices, force components and energies directly on the device."""
 
 from typing import Any
 
@@ -47,7 +47,7 @@ def _coriolis_matrix(
         world: World row owned by this thread.
         offset: First reduced configuration column.
         num_dofs: Velocity width.
-        output: Flattened controller matrix.
+        output: Flattened system matrix.
 
     Returns:
         Validity of the motion and mass computations.

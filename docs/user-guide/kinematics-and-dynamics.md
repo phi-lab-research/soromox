@@ -144,8 +144,8 @@ individual query, for example `run.gravity_force(params, state)`.
 | `gravity_force` | Effort G needed to balance gravity | `(W, nv)` |
 | `passive_force` | Effort P needed to balance rod elasticity, joint springs and damping | `(W, nv)` |
 
-All forces use the ordering of `state.v`. The signs match the effort a
-controller must supply. For example, when the mechanism is stationary,
+All forces use the ordering of `state.v`. The signs follow the inverse
+dynamics equation. For example, when the mechanism is stationary,
 `inverse_dynamics` at zero acceleration gives `G + P`. To hold the initial
 pose of a stationary model with two worlds, supply one shared acceleration.
 For low inertia coordinates, use double precision to reduce the effect of
@@ -177,13 +177,15 @@ defaults to zero and pairs with `state.v` in the power product. The equation
 above uses `tau` for total applied effort. Loads and prescribed accelerations accept native
 arrays of shape `(1, nv)` or `(W, nv)`.
 
-### Controller matrices and energies
+### System matrices and energies
 
-Use the same state and parameters for each dynamics term. The four fields
-of `dynamics_terms` are inertia, Coriolis force, gravity force and passive
-force. Request additional terms individually.
+Use the system matrices for vibration analysis, parameter identification
+and feedback control. Evaluate them at the same state and parameters.
+The four fields of `dynamics_terms` are the inertia matrix, Coriolis force,
+gravity force and passive force. Request additional terms individually.
 
 ```python
+M = run.inertia_matrix(params, state)
 K = run.stiffness_matrix(params, state)
 D = run.damping_matrix(params, state)
 C = run.coriolis_matrix(params, state)

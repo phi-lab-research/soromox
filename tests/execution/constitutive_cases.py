@@ -1,4 +1,4 @@
-"""Checks for varying geometry, material and controller operators."""
+"""Checks for varying geometry, material properties and system matrices."""
 
 from collections.abc import Callable
 from typing import Any
@@ -22,7 +22,7 @@ def check_constitutive_terms(
         host: Convert native results to NumPy for comparison.
 
     Returns:
-        None. Check energy, sampled strain and controller matrices.
+        None. Check energy, sampled strain and system matrices.
     """
     tube = sm.LinkSpec(
         "tube",
@@ -64,10 +64,17 @@ def check_constitutive_terms(
     assert host(diagnostics.code)[0] == StatusCode.INVALID_INPUT
     assert host(diagnostics.operation)[0] == OPERATION_IDS["strain"]
     np.testing.assert_allclose(host(run.stiffness_matrix(params, state)), k)
-    np.testing.assert_allclose(
-        host(run.total_energy(params, state)),
-        0.5 * 0.2**2 * k + 1.2 * g + 0.5 * 0.1**2 * m,
-    )
+    elastic = 0.5 * 0.2**2 * k
+    gravitational = 1.2 * g
+    kinetic = 0.5 * 0.1**2 * m
+    for query, expected in (
+        (run.elastic_energy, elastic),
+        (run.gravitational_energy, gravitational),
+        (run.kinetic_energy, kinetic),
+        (run.potential_energy, elastic + gravitational),
+        (run.total_energy, elastic + gravitational + kinetic),
+    ):
+        np.testing.assert_allclose(host(query(params, state)), expected)
     _, gradient = run.query("potential_energy", wrt=("state",)).vjp(
         params, state, seed=run._ops.array(run, [1.0])
     )
@@ -82,6 +89,11 @@ def check_constitutive_terms(
         v=run._ops.array(run, [[0.5, -0.3]]),
     )
     terms = run.dynamics_terms(params, state)
+    velocity = host(state.v)
+    np.testing.assert_allclose(
+        host(run.kinetic_energy(params, state)),
+        0.5 * np.einsum("wi,wij,wj->w", velocity, host(terms.inertia_matrix), velocity),
+    )
     for name, expected in (
         ("coriolis", terms.coriolis_force),
         ("damping", run.damping_force(params, state)),

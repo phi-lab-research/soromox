@@ -18,7 +18,7 @@ from .... import model as sm
 from ... import mechanics as mech
 from ...mechanics import DynamicsTerms, serial
 from ...mechanics import layout as offsets
-from ...mechanics.queries import CONTROLLER_MATRICES, ENERGIES, FORCE_COMPONENTS
+from ...mechanics.queries import DERIVED_MATRICES, ENERGIES, FORCE_COMPONENTS
 from ...mechanics.strain import StrainMap, strain_map
 from ...queries import UnsupportedQueryError
 from ...runtime import ModelRuntime
@@ -287,7 +287,7 @@ def allocate_workspace(
             else prod(layout.shape[1:])
         )
         direct = (
-            name in CONTROLLER_MATRICES or name in FORCE_COMPONENTS or name in ENERGIES
+            name in DERIVED_MATRICES or name in FORCE_COMPONENTS or name in ENERGIES
         )
         groups[model] = _Buffers(
             layout,

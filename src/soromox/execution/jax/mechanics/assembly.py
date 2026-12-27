@@ -6,6 +6,8 @@ import numpy as np
 from jax import Array
 
 from ...mechanics import DynamicsTerms, layout
+from ...mechanics.queries import ENERGY_COMPONENTS, TERM_NAMES
+from ...queries import UnsupportedQueryError
 from .configuration import configuration_rate_matrix
 from .kinematics import eval_frame_motion, point_jacobians
 from .strain import basis
@@ -134,7 +136,7 @@ def assemble(
     v: Array,
     coordinates: Array,
 ) -> tuple[DynamicsTerms[Array] | Array, Array]:
-    """Assemble compensation efforts and generalized inertia.
+    """Assemble compensation efforts, generalized inertia or a scalar energy.
 
     Args:
         plan: Serial dynamics layout.
@@ -145,13 +147,24 @@ def assemble(
         coordinates: Material coordinates of the current world's attachments.
 
     Returns:
-        Named mechanical terms and the domain check.
+        Named mechanical terms or a scalar energy and the domain check.
+
+    Raises:
+        UnsupportedQueryError: If no dynamics assembly is defined for the query.
     """
+    components = ENERGY_COMPONENTS.get(name)
+    coupled = name in ("dynamics_terms", "inverse_dynamics", "forward_dynamics")
+    if components is None and not coupled and name not in TERM_NAMES:
+        raise UnsupportedQueryError(f"Unknown dynamics assembly: {name}")
     free = q.size != v.size
     physical = q
     q = q[1:] if free else q
     mass, com, inertia, passive, valid = _mass_properties(plan, params, q)
-    valid &= jnp.isfinite(params).all() & jnp.isfinite(q).all() & jnp.isfinite(v).all()
+    valid &= (
+        jnp.isfinite(params).all()
+        & jnp.isfinite(physical).all()
+        & jnp.isfinite(v).all()
+    )
     indices, axes, fields = plan.joints.T
     axis = params[axes[:, None] + np.arange(3)]
     valid &= jnp.all(jnp.abs(jnp.linalg.norm(axis, axis=1) - 1) < 1e-5)
@@ -161,27 +174,6 @@ def assemble(
         params[fields + layout.STIFFNESS] * (q[indices] - params[fields + layout.REST])
         + params[fields + layout.DAMPING] * v[indices]
     )
-    matrix = jnp.diag(
-        jnp.zeros_like(v).at[indices].set(params[fields + layout.ARMATURE])
-    )
-    coriolis = jnp.zeros_like(v)
-    gravity = jnp.zeros_like(v)
-    if name.endswith("_energy"):
-        preload = (
-            impedance[:, 0]
-            .at[indices]
-            .add(params[fields + layout.STIFFNESS] * params[fields + layout.REST])
-        )
-        rest = plan.rest_energy + 0.5 * jnp.sum(
-            params[fields + layout.STIFFNESS] * params[fields + layout.REST] ** 2
-        )
-        damping = impedance[:, 1 + v.size :] @ v
-        damping = damping.at[indices].add(params[fields + layout.DAMPING] * v[indices])
-        elastic = 0.5 * q @ (passive - damping - preload) + rest
-        if name == "elastic_energy":
-            return elastic, valid
-    if name == "passive_force":
-        return DynamicsTerms(matrix, coriolis, gravity, passive), valid
 
     def poses(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
         """Shift body frames to their moving centers.
@@ -197,6 +189,52 @@ def assemble(
             jnp.einsum("sij,sj->si", frames[:, :3, :3], com)
         )
         return centers, (centers, ok)
+
+    if components is not None:
+        energy = jnp.zeros((), dtype=v.dtype)
+        if "elastic" in components:
+            preload = (
+                impedance[:, 0]
+                .at[indices]
+                .add(params[fields + layout.STIFFNESS] * params[fields + layout.REST])
+            )
+            rest = plan.rest_energy + 0.5 * jnp.sum(
+                params[fields + layout.STIFFNESS] * params[fields + layout.REST] ** 2
+            )
+            damping = impedance[:, 1 + v.size :] @ v
+            damping = damping.at[indices].add(
+                params[fields + layout.DAMPING] * v[indices]
+            )
+            energy += 0.5 * q @ (passive - damping - preload) + rest
+        if "kinetic" in components:
+            # A single directional derivative gives all center velocities.
+            velocity = configuration_rate_matrix(physical) @ v if free else v
+            frames, rates, (_, ok) = jax.jvp(
+                poses, (physical,), (velocity,), has_aux=True
+            )
+            valid &= ok
+            spin = frames[:, :3, :3].transpose(0, 2, 1) @ rates[:, :3, :3]
+            omega = spin[:, [2, 0, 1], [1, 2, 0]]
+            linear = rates[:, :3, 3]
+            energy += 0.5 * (
+                jnp.einsum("si,sij,sj->", omega, inertia, omega)
+                + jnp.einsum("s,si,si->", mass, linear, linear)
+                + jnp.sum(params[fields + layout.ARMATURE] * v[indices] ** 2)
+            )
+        if "gravitational" in components:
+            if "kinetic" not in components:
+                frames, (_, ok) = poses(physical)
+                valid &= ok
+            energy -= mass @ (frames[:, :3, 3] @ params[:3])
+        return energy, valid
+
+    matrix = jnp.diag(
+        jnp.zeros_like(v).at[indices].set(params[fields + layout.ARMATURE])
+    )
+    coriolis = jnp.zeros_like(v)
+    gravity = jnp.zeros_like(v)
+    if name == "passive_force":
+        return DynamicsTerms(matrix, coriolis, gravity, passive), valid
 
     def jacobians(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
         """Evaluate all point motion maps together.
@@ -218,12 +256,7 @@ def assemble(
 
     q = physical
     rate = None
-    if name in (
-        "dynamics_terms",
-        "inverse_dynamics",
-        "forward_dynamics",
-        "coriolis_force",
-    ):
+    if coupled or name == "coriolis_force":
         J, rate, (frames, ok) = jax.jvp(
             jacobians,
             (q,),
@@ -233,12 +266,6 @@ def assemble(
     else:
         J, (frames, ok) = jacobians(q)
     valid &= ok
-    if name.endswith("_energy"):
-        potential = -mass @ (frames[:, :3, 3] @ params[:3])
-        if name == "gravitational_energy":
-            return potential, valid
-        if name == "potential_energy":
-            return potential + elastic, valid
     angular, linear = J[:, :3], J[:, 3:]
     gravity = -jnp.einsum("s,sin,i->n", mass, linear, params[:3])
     if name != "gravity_force":
@@ -256,9 +283,4 @@ def assemble(
             coriolis = jnp.einsum("sin,si->n", angular, moment) + jnp.einsum(
                 "s,sin,si->n", mass, linear, acceleration[:, 3:]
             )
-    if name.endswith("_energy"):
-        kinetic = 0.5 * v @ matrix @ v
-        return (
-            kinetic if name == "kinetic_energy" else kinetic + potential + elastic
-        ), valid
     return DynamicsTerms(matrix, coriolis, gravity, passive), valid

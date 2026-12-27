@@ -1,4 +1,4 @@
-"""Controller matrices, force components and energies."""
+"""System matrices, force components and energies."""
 
 import jax
 import jax.numpy as jnp
@@ -14,7 +14,7 @@ from .configuration import configuration_rate_matrix
 def eval_dynamics_term(
     plan: layout.Dynamics, name: str, params: Array, q: Array, v: Array, grid: Array
 ) -> tuple[Array, Array]:
-    """Evaluate one controller matrix, passive force component or energy.
+    """Evaluate one system matrix, passive force component or energy.
 
     Args:
         plan: Serial dynamics layout for the model.

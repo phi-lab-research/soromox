@@ -82,6 +82,20 @@ Eager queries raise `NumericalError` on a failed world. Pass
 `status.raise_if_failed()` outside JAX transformations. Invalid arguments
 and unavailable operations always fail during validation.
 
+`status.operation` identifies the first failing operation in each world.
+Read it when `status.code` is nonzero. Both backends use the same ID
+ranges, independent of the order in which queries appear in the API.
+
+| IDs | Operations |
+|---|---|
+| 100–199 | Kinematics, including strain |
+| 200–299 | System matrices |
+| 300–399 | Generalized forces |
+| 400–499 | Energies |
+| 500–599 | Combined dynamics terms, inverse and forward dynamics |
+| 600–699 | Actuation |
+| 700–799 | Integration |
+
 ## Prepare data
 
 For a model with a rod handle `rod`, make a shared density and replace the

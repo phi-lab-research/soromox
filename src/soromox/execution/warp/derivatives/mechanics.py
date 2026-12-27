@@ -10,7 +10,7 @@ from ...actuation.layout import span_layout
 from ...derivatives import DifferentiableQuery
 from ...mechanics import TERM_NAMES, layout
 from ...mechanics import serial as s
-from ...mechanics.queries import CONTROLLER_MATRICES, ENERGIES, FORCE_COMPONENTS
+from ...mechanics.queries import DERIVED_MATRICES, ENERGIES, FORCE_COMPONENTS
 from ...mechanics.strain import strain_map
 from ...queries import UnsupportedQueryError
 from ..math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin, sqrt
@@ -427,7 +427,7 @@ def record(
             configuration rates, accelerations and actuator rates.
         """
         mass, c, g, p, d, elastic, gravity = _terms(graph, plan, packed, q, v)
-        if name in CONTROLLER_MATRICES:
+        if name in DERIVED_MATRICES:
             rows = []
             for unit in np.eye(len(v)):
                 if name == "stiffness_matrix":
