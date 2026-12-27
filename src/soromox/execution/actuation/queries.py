@@ -7,6 +7,7 @@ from typing import Any, NamedTuple
 from ..arrays import Control, Parameters, State
 from ..mechanics.queries import _validate_vector
 from ..queries import ErrorPolicy, Query
+from .layout import unsupported as unsupported
 
 OPERATIONS = (
     "actuation_matrix",
