@@ -18,6 +18,11 @@ class SiteContributions:
 
     The last axis of loads holds Coriolis, gravity and passive efforts in
     velocity order, followed by one scalar mass. Negative mass flags failure.
+
+    Attributes:
+        columns: Angular and linear point columns per site, world and velocity.
+        moments: Inertia times each angular column in world axes.
+        loads: Per-site effort contributions and mass in kilograms.
     """
 
     columns: wp.array3d[Vec6d]
@@ -35,6 +40,9 @@ def project_sites_kernel(
     sites: SiteContributions,
 ) -> None:
     """Project each quadrature sample or attached mass independently.
+
+    Launch (sites, worlds) threads after motion composition. Each thread
+    owns one site and world pair in the projection buffers.
 
     Args:
         packed_params: Packed group inputs.

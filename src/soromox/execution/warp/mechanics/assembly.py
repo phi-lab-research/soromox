@@ -37,6 +37,10 @@ class Dynamics:
         joints: Velocity indices and packed field offsets by joint axis.
         impedance: Preload, stiffness and damping coefficients.
         terms: Writable mechanical results, one row per world.
+        recursive: Whether to use spatial force recursion.
+        masses: Site inertias indexed by world and site.
+        accelerations: Spatial acceleration scratch by world and node.
+        reactions: Reaction wrenches accumulated toward the root.
     """
 
     rest_energy: wp.float64

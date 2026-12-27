@@ -16,6 +16,9 @@ def assemble_terms_kernel(
 ) -> None:
     """Assign one writer to each symmetric pair or generalized force entry.
 
+    Launch (term columns, worlds) threads after projection. Only the lower
+    triangle writers update symmetric entries. Each force has one writer.
+
     Args:
         num_dofs: Generalized velocity width.
         sites: Contributions in the same order as the fused traversal.

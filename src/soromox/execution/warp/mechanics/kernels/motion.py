@@ -24,6 +24,9 @@ def evaluate_increments_kernel(
 ) -> None:
     """Evaluate relative motion concurrently over increments and worlds.
 
+    Launch (increments, worlds) threads. Each writes one relative motion
+    and validity flag before composition on the same stream.
+
     Args:
         packed_params: Current physical parameters, state and applied load.
         offset: Configuration start adjusted for floating coordinates.
@@ -63,6 +66,9 @@ def compose_motion_kernel(
     status_codes: wp.array[int],
 ) -> None:
     """Compose increments in traversal order and initialize joint loads.
+
+    Launch one thread per world after increment evaluation. Each thread
+    replaces local poses in parent order and writes joint terms and status.
 
     Args:
         packed_params: Packed group inputs.

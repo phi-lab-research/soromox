@@ -69,10 +69,17 @@ class _StrainBuffers:
 
 @dataclass(frozen=True)
 class _Stages:
-    """Scratch for local motion validity and independent mass contributions."""
+    """Reuse the intermediate results of the staged forward solve.
+
+    Args:
+        valid: One validity flag per increment and world.
+        sites: Mass contributions projected independently for each site.
+    """
 
     valid: wp.array
+    """Increment validity in traversal order."""
     sites: SiteContributions
+    """Per-site scratch shared by projection, assembly and solve."""
 
 
 def _use_stages(num_worlds: int, num_dofs: int, plan: serial.Traversal) -> bool:
@@ -125,17 +132,41 @@ def _allocate_stages(
 
 @dataclass(frozen=True)
 class _Buffers:
+    """Hold reusable native buffers for one model group on a single stream.
+
+    Args:
+        layout: Group metadata and output dimensions.
+        bind_params: Accessor for the current parameter buffers.
+        config_start: First configuration column in the packed inputs.
+        world_ids: Mapping from group rows to caller world indices.
+        path: Traversal and motion scratch.
+        dynamics: Mass and force buffers, absent for kinematics.
+        packed_params: Packed inputs refreshed before each evaluation.
+        result: Group output in native storage.
+        status_codes: First failure code per local world.
+        stages: Optional CUDA scratch for the staged solve.
+    """
+
     layout: Layout
+    """Static shape and physical field order."""
     bind_params: Callable
+    """Rebinds native field views after parameter replacement."""
     config_start: int
+    """Scalar offset into each packed row."""
     world_ids: wp.array
+    """Scatter indices in global order."""
     path: Path
+    """Device descriptors and private motion buffers."""
     dynamics: Dynamics | None
+    """Group scratch for assembly and recursive solves."""
     packed_params: wp.array
+    """One row per local world."""
     result: wp.array | None
     """Double precision scratch, omitted when a kernel writes the destination directly."""
     status_codes: wp.array
+    """Group diagnostics before global scatter."""
     stages: _Stages | None
+    """Present only when the forward solve uses separate passes."""
 
 
 @dataclass(frozen=True)

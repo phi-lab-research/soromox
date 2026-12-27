@@ -101,6 +101,9 @@ def evaluate_recursive_kernel(
 ) -> None:
     """Apply a serial operator or solve using repeated inertia products.
 
+    Launch one thread per world. Each thread owns the motion, reaction and
+    solver scratch for its row until the result and status have been written.
+
     Args:
         params: Packed physical fields, state and forcing.
         offset: Start of the velocity aligned configuration slice.

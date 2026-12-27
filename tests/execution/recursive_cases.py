@@ -1,17 +1,25 @@
 """Dense and recursive consistency for serial motion."""
 
+from collections.abc import Callable
+from typing import Any
+
 import numpy as np
 
 from tests.cases.mechanisms import compliant_arm
 
 
-def check_recursion(backend, device, host):
-    """Check mixed joint axes, controller actions and solve derivatives.
+def check_recursion(
+    backend: str, device: str, host: Callable[[Any], np.ndarray]
+) -> None:
+    """Compare recursive and dense serial dynamics.
 
     Args:
-        backend: Native execution backend.
-        device: Runtime device.
-        host: Conversion for numerical comparisons.
+        backend: Numerical backend to prepare.
+        device: Target device.
+        host: Convert native results to NumPy for comparison.
+
+    Returns:
+        None. Check inverse effort, inertia products, accelerations and derivatives.
     """
     m = compliant_arm().build()
     run = m.prepare(backend=backend, device=device, dtype="float64", num_worlds=2)

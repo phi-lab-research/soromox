@@ -3,7 +3,7 @@
 from tests.execution.recursive_cases import check_recursion
 
 
-def test_recursion(device):
+def test_recursion(device: str) -> None:
     """Exercise Warp recursive dynamics.
 
     Args:

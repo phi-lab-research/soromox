@@ -23,6 +23,9 @@ def solve_forward_dynamics_kernel(
 ) -> None:
     """Solve for accelerations and propagate the first failure in each world.
 
+    Launch one thread per world after assembly on the same stream. The
+    factorization overwrites the inertia entries for that world.
+
     Args:
         packed_params: Physical parameters, state and applied load.
         offset: Configuration start adjusted for floating coordinates.

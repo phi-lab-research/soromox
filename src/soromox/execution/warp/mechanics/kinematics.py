@@ -18,6 +18,15 @@ from .strain import basis_column
 
 @wp.struct
 class Motion:
+    """Pose and motion propagated along a traversal.
+
+    Attributes:
+        rotation: Rotation from the node frame to its reference frame.
+        position: Node origin in reference axes, in meters.
+        velocity: Spatial velocity with angular components first.
+        bias: Spatial acceleration at zero generalized acceleration.
+    """
+
     rotation: wp.mat33d
     position: wp.vec3d
     velocity: Vec6d
@@ -26,6 +35,18 @@ class Motion:
 
 @wp.struct
 class Path:
+    """Device traversal shared by the dense and recursive evaluations.
+
+    Attributes:
+        steps: Parent indices, motion kinds and local coordinate slices.
+        coordinates: Material locations for each shared or world specific row.
+        components: Strain component index per reduced coordinate.
+        targets: Output node indices in query order.
+        poses: Writable motion records by world and node.
+        columns: Spatial velocity columns by world, node and coordinate.
+        recursive: Whether to retain relative columns for force recursion.
+    """
+
     steps: wp.array2d[wp.float64]
     coordinates: wp.array2d[wp.float64]
     components: wp.array[int]
