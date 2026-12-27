@@ -25,11 +25,14 @@ OPERATIONS = (
 
 
 class StateDerivative(NamedTuple):
-    """World rows of configuration, velocity and continuous actuator rates."""
+    """Time derivative of the complete mechanical and actuator state."""
 
     q_dot: Any
+    """Configuration rates in coordinate order."""
     v_dot: Any
+    """Generalized accelerations in velocity order."""
     actuator_state_dot: Any
+    """Continuous actuator rates, including command filter dynamics."""
 
 
 class ActuationTerms(NamedTuple):
@@ -91,7 +94,7 @@ class _ActuationForceQuery(Query):
         return evaluate(self, params, state, control, None, errors)
 
 
-class _StateDerivativeQuery(Query):
+class _PlantStateDerivativeQuery(Query):
     """Evaluate the continuous plant and actuator rates together."""
 
     def __call__(
@@ -130,7 +133,7 @@ def bind(runtime: ModelRuntime, name: str, evaluator: Callable) -> Query:
         Callable with the operation's operand signature.
     """
     cls = {
-        "state_derivative": _StateDerivativeQuery,
+        "state_derivative": _PlantStateDerivativeQuery,
         "actuation_force": _ActuationForceQuery,
     }.get(name, _TransmissionQuery)
     return cls(runtime, name, evaluator)

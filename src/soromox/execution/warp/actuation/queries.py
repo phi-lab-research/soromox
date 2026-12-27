@@ -2,7 +2,6 @@
 """Project prescribed tendon and geared joint efforts in native Warp arrays."""
 
 from collections.abc import Callable
-from functools import lru_cache
 from typing import Any
 
 import warp as wp
@@ -13,6 +12,7 @@ from ...actuation.queries import ActuationTerms
 from ...arrays import Control, Parameters, State
 from ...runtime import ModelRuntime
 from ...status import Status
+from ..fields import bind_fields
 from ..operands import gather
 
 
@@ -28,20 +28,6 @@ class _ProjectionLayout:
     time_constant_start: int
     length_start: int
     reference_strain_start: int
-
-
-@wp.struct
-class _Field32:
-    """View of a single precision input with one or many world rows."""
-
-    values: wp.array[wp.float32]
-
-
-@wp.struct
-class _Field64:
-    """View of a double precision input with one or many world rows."""
-
-    values: wp.array[wp.float64]
 
 
 @wp.func
@@ -196,13 +182,13 @@ def evaluate_actuation_kernel(
 
 @wp.kernel
 def project_actuation_kernel(
+    world_ids: wp.array[int],
+    v: wp.array2d[Any],
     actuation_matrix: wp.array3d[Any],
     transmission_coordinates: wp.array2d[Any],
-    v: wp.array2d[Any],
     effort: wp.array2d[Any],
-    external_force: wp.array2d[Any],
     actuator_state_dot: wp.array2d[Any],
-    world_ids: wp.array[int],
+    external_force: wp.array2d[Any],
     generalized_force: wp.array2d[Any],
     transmission_rates: wp.array2d[Any],
     status_codes: wp.array[int],
@@ -210,13 +196,13 @@ def project_actuation_kernel(
     """Compute power conjugate rates and forces in each world.
 
     Args:
+        world_ids: Global world order.
+        v: Generalized velocity.
         actuation_matrix: Effort projection.
         transmission_coordinates: Signed transmission coordinates.
-        v: Generalized velocity.
         effort: Limited effort channels.
-        external_force: Additional generalized force.
         actuator_state_dot: Filter derivatives.
-        world_ids: Global world order.
+        external_force: Additional generalized force.
         generalized_force: Total load.
         transmission_rates: Transmission velocities.
         status_codes: Global status buffer.
@@ -258,38 +244,6 @@ def project_actuation_kernel(
             actuator_state_dot[local_world_id, index] = missing
 
 
-def _bind_fields(runtime: ModelRuntime, keys: tuple[tuple, ...]) -> Callable:
-    """Cache the device view table while its source buffers remain bound.
-
-    Args:
-        runtime: Device and precision.
-        keys: Fields in the order expected by the kernel.
-
-    Returns:
-        Accessor that reads in-place edits and rebinds replaced operands.
-    """
-    field_type = _Field64 if runtime.dtype == "float64" else _Field32
-
-    @lru_cache(maxsize=1)
-    def bind(data: Parameters | Control) -> wp.array:
-        """Upload array descriptors and retain the owner through the cache.
-
-        Args:
-            data: Physical fields or commands.
-
-        Returns:
-            Device array of contiguous field views.
-        """
-        fields = []
-        for key in keys:
-            field = field_type()
-            field.values = data._leaves[key].flatten()
-            fields.append(field)
-        return wp.array(fields, dtype=field_type, device=runtime.device)
-
-    return bind
-
-
 def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
     """Upload static channel and routing tables once for a model group.
 
@@ -321,14 +275,14 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
         plan.time_constant_start = len(host.gear_keys)
         plan.length_start = plan.time_constant_start + len(host.time_constant_keys)
         plan.reference_strain_start = plan.length_start + len(host.length_keys)
-        bind_params = _bind_fields(
+        bind_params = bind_fields(
             runtime,
             host.gear_keys
             + host.time_constant_keys
             + host.length_keys
             + host.reference_strain_keys,
         )
-        bind_commands = _bind_fields(runtime, host.command_keys)
+        bind_commands = bind_fields(runtime, host.command_keys)
 
     def launch_actuation(
         params: Parameters,
@@ -396,13 +350,13 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
             project_actuation_kernel,
             dim=num_worlds,
             inputs=[
+                world_ids,
+                v,
                 matrix,
                 coordinates,
-                v,
                 effort,
-                load,
                 actuator_state_dot,
-                world_ids,
+                load,
             ],
             outputs=[generalized_force, transmission_rates, status_codes],
             device=device,

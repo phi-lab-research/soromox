@@ -171,3 +171,41 @@ def test_fused_evaluation(device: str, name: str) -> None:
             (kernels.evaluate_mechanics_kernel, 2),
             (kernels.evaluate_mechanics_kernel, 1),
         ]
+
+
+def test_bound_workspace_reuse(device: str) -> None:
+    """Reuse scratch and pack once while observing new parameter buffers.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    model = compliant_arm().build()
+    runtime = model.prepare(backend="warp", device=device, num_worlds=2)
+    params = runtime.parameters()
+    state = runtime.state(params)
+    query = runtime.query("forward_dynamics")
+    link = model.spec.links[-1]
+    edited = params.at[link].set(
+        mass=wp.array([0.8, 1.2], dtype=wp.float32, device=device)
+    )
+    with patch(
+        "soromox.execution.warp.mechanics.queries.allocate_workspace",
+        wraps=api.allocate_workspace,
+    ) as allocate:
+        original = query(params, state)
+        saved = original.numpy().copy()
+        with patch.object(wp, "launch", wraps=wp.launch) as launches:
+            changed = query(edited, state)
+    assert allocate.call_count == 1
+    assert (
+        sum(
+            c.args[0] is kernels.pack_operands_kernel
+            for c in launches.call_args_list
+            if c.args
+        )
+        == 1
+    )
+    assert original.ptr != changed.ptr
+    np.testing.assert_array_equal(original.numpy(), saved)
+    np.testing.assert_allclose(changed.numpy()[0], saved[0])
+    assert changed.numpy()[1, 1] > saved[1, 1]

@@ -25,35 +25,67 @@ _SINGULAR = wp.constant(int(StatusCode.SINGULAR))
 
 @wp.kernel
 def pack_operands_kernel(
-    source: wp.array[Any],
-    width: int,
-    start: int,
-    is_shared: bool,
     world_ids: wp.array[int],
+    fields: wp.array[Any],
+    q: wp.array2d[Any],
+    v: wp.array2d[Any],
+    generalized_input: wp.array2d[Any],
+    has_input: bool,
     use_global_ids: bool,
+    config_start: int,
     target: wp.array2d[wp.float64],
 ) -> None:
-    """Copy a physical field into the workspace, broadcasting singleton rows.
+    """Gather all fields and state blocks in one launch per model group.
 
     Args:
-        source: Contiguous flattened input.
-        width: Scalars per source row.
-        start: First destination column.
-        is_shared: Use source row zero for every world.
-        world_ids: Global world IDs of this group.
-        use_global_ids: Gather the source by global ID instead of local row.
-        target: Packed double precision inputs for this group.
+        world_ids: Caller row indices for this group.
+        fields: Physical leaf descriptors in traversal order.
+        q: Configuration in local world order.
+        v: Velocity in local world order.
+        generalized_input: Applied forces or prescribed accelerations.
+        has_input: Read the supplied input or fill its columns with zeros.
+        use_global_ids: Select global rows for a dense input.
+        config_start: First column after the physical parameters.
+        target: Packed double precision workspace.
 
     Returns:
-        None. Write the selected field into the target row.
+        None. Writes the packed operands into the workspace.
     """
-    local_world_id, j = wp.tid()
-    source_row = local_world_id
-    if use_global_ids:
-        source_row = world_ids[local_world_id]
-    if is_shared:
-        source_row = 0
-    target[local_world_id, start + j] = wp.float64(source[source_row * width + j])
+    local_world_id, block = wp.tid()
+    num_fields = fields.shape[0]
+    if block < num_fields:
+        field = fields[block]
+        if field.width == 0:
+            return
+        source = field.values
+        first = (local_world_id * field.width) % source.shape[0]
+        for column in range(field.width):
+            target[local_world_id, field.start + column] = wp.float64(
+                source[first + column]
+            )
+    elif block == num_fields:
+        for column in range(q.shape[1]):
+            target[local_world_id, config_start + column] = wp.float64(
+                q[local_world_id, column]
+            )
+    elif block == num_fields + 1:
+        for column in range(v.shape[1]):
+            target[local_world_id, config_start + q.shape[1] + column] = wp.float64(
+                v[local_world_id, column]
+            )
+    else:
+        row = local_world_id
+        if use_global_ids:
+            row = world_ids[local_world_id]
+        for column in range(v.shape[1]):
+            value = wp.float64(0.0)
+            if has_input:
+                value = wp.float64(
+                    generalized_input[row % generalized_input.shape[0], column]
+                )
+            target[local_world_id, config_start + q.shape[1] + v.shape[1] + column] = (
+                value
+            )
 
 
 @wp.kernel
