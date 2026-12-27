@@ -58,6 +58,7 @@ class Dynamics:
         joints: Coordinate indices and parameter offsets of joint axes.
         impedance: Preload, stiffness and damping coefficients by velocity row.
         rest_energy: Constant contribution to elastic energy in joules.
+        rigid_groups: Half-open site ranges reduced to rigid link inertias.
     """
 
     path: serial.Traversal
@@ -71,6 +72,7 @@ class Dynamics:
     rest_energy: float
     """Elastic energy offset in joules."""
     rigid_groups: tuple[tuple[int, int], ...]
+    """Start and exclusive stop of each rigid aggregate in quadrature order."""
 
 
 def dynamics(

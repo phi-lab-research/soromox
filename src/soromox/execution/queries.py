@@ -32,11 +32,12 @@ class Query(ABC):
     name: str
     evaluate: Callable
 
-    def explain(self) -> dict:
+    def explain(self) -> dict[str, Any]:
         """Describe the binding without launching numerical work.
 
         Returns:
-            Backend, operation, dtype, device and world groups.
+            Operation, backend, precision, device, world groups and a
+            mapping from link names to motion models for each group.
         """
         runtime = self.runtime
         return {

@@ -1,11 +1,14 @@
 """Constant strain reductions and material points across fixed connections."""
 
+from collections.abc import Callable
+from typing import Any
+
 import numpy as np
 
 from soromox import model as sm
 
 
-def rod(name, length):
+def rod(name: str, length: float) -> sm.LinkSpec:
     """Describe a uniform rod.
 
     Args:
@@ -24,13 +27,18 @@ def rod(name, length):
     )
 
 
-def check_constant(backend, device, host):
+def check_constant(
+    backend: str, device: str, host: Callable[[Any], np.ndarray]
+) -> None:
     """Compare fixed seams with cells and the rigid rod formula.
 
     Args:
-        backend: Native execution engine.
+        backend: Numerical backend to prepare.
         device: Target device.
-        host: Device to host conversion.
+        host: Convert native results to NumPy for comparison.
+
+    Returns:
+        None. Verify the tip pose and generalized inertia against the reference models.
     """
     results = []
     a, b = rod("a", 0.1), rod("b", 0.1)

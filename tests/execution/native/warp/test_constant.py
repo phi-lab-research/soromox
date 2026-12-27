@@ -7,7 +7,7 @@ from soromox.execution.warp import api
 from tests.execution.constant_cases import check_constant, rod
 
 
-def test_constant(device):
+def test_constant(device: str) -> None:
     """Exercise Warp constant strain.
 
     Args:
@@ -16,7 +16,7 @@ def test_constant(device):
     check_constant("warp", device, lambda x: x.numpy())
 
 
-def test_cache_refresh(device):
+def test_cache_refresh(device: str) -> None:
     """Reuse the composite inertia until a physical field changes.
 
     Args:

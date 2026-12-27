@@ -39,6 +39,9 @@ class Dynamics:
         terms: Writable mechanical results, one row per world.
         recursive: Whether to use spatial force recursion.
         masses: Site inertias indexed by world and site.
+        rigid: Sample count at each aggregate start, -1 inside and zero elsewhere.
+        previous: Last physical parameter row for each cached world.
+        ready: Per-world flag indicating whether a previous row is available.
         accelerations: Spatial acceleration scratch by world and node.
         reactions: Reaction wrenches accumulated toward the root.
     """
@@ -479,7 +482,8 @@ def mass_at(
         changed: Refresh the cached inertia for this world.
 
     Returns:
-        One local center and inertia tensor about that center.
+        Mass in kilograms, local center in meters and central inertia in
+        kg m². For a rigid group the first site stores the aggregate.
     """
     count = data.rigid[site]
     if count == 0:

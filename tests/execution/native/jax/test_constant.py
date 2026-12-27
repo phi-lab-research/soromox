@@ -7,14 +7,14 @@ from soromox import model as sm
 from tests.execution.constant_cases import check_constant, rod
 
 
-def test_constant():
+def test_constant() -> None:
     """Exercise JAX constant strain."""
     with jax.enable_x64(True):
         check_constant("jax", "cpu", np.asarray)
 
 
-def test_rigid_reduction_trace():
-    """Welded rigid links must share the same batch of scatter operations."""
+def test_rigid_reduction_trace() -> None:
+    """Check that welded rigid links share a batch of scatter operations."""
     counts = []
     for count in (1, 4):
         root = rod("root", 0.1)

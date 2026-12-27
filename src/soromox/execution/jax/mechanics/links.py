@@ -22,7 +22,9 @@ def eval_link_motion(
         coordinates: Endpoints in meters or link fractions.
 
     Returns:
-        Spatial increments and a scalar domain check.
+        One six-component increment per traversal row and a scalar
+        validity flag. Constant strain integrates over the clipped length.
+        Variable strain uses the two Gauss points of the clipped interval.
     """
     field = steps[:, s.FIELD].astype(int)
     rod = steps[:, s.KIND] == s.BACKBONE
