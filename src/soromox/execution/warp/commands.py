@@ -107,25 +107,22 @@ def launch(
         inputs: Kernel operands in declaration order.
         device: Runtime device.
         outputs: Optional destination buffers.
-        block_dim: Threads per CUDA block in a prepared command.
+        block_dim: Threads per CUDA block for direct and prepared execution.
 
     Returns:
         None. A prepared command retains its bound array arguments.
     """
     batch = _current.get()
-    if batch is None:
-        wp.launch(kernel, dim=dim, inputs=inputs, outputs=outputs or [], device=device)
-        return
     command = wp.launch(
         kernel,
         dim=dim,
         inputs=inputs,
         outputs=outputs or [],
         device=device,
-        record_cmd=True,
+        record_cmd=batch is not None,
         block_dim=block_dim,
     )
-    if command is not None:
+    if batch is not None and command is not None:
         batch[0].append(command.launch)
 
 
