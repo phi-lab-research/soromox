@@ -5,6 +5,8 @@ from typing import Any
 
 import warp as wp
 
+from .. import commands as submit
+
 
 @wp.kernel
 def _configuration_kernel(
@@ -137,7 +139,7 @@ def transform(
     if out is None:
         out = wp.empty((q.shape[0], width), dtype=q.dtype, device=q.device)
     if width:
-        wp.launch(
+        submit.launch(
             _configuration_kernel,
             q.shape[0],
             inputs=[
