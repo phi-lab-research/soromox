@@ -6,7 +6,7 @@ import pytest
 import soromox as smx
 from soromox import model as sm
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
-from tests.execution.integration_cases import Midpoint, rotor
+from tests.execution.integration_cases import midpoint, rotor
 
 
 def check_products(prepare, array, host):
@@ -88,11 +88,21 @@ def check_products(prepare, array, host):
     p = run.parameters()
     x = run.state(p)
     u = run.control(motor=array([[1.0], [2.0]]))
-    step = run.integrator(Midpoint(), dt=0.01).query("step", wrt=("state",))
-    y, linear = step.linearize(p, x, u)
     seed = array([[1.0], [1.0]])
-    with linear:
-        dy = linear.jvp(state=x.tangent(actuator_state=seed))
-        grad = linear.vjp(y.tangent(v=seed))
-        np.testing.assert_allclose(host(dy.v), 0.0075)
-        np.testing.assert_allclose(host(grad.state.actuator_state), 0.0075)
+    # Only the partitioned step feeds the new velocity into q for Euler.
+    explicit = smx.ExplicitRungeKutta(stages=(), weights=(1.0,))
+    for method, dq, dv in (
+        (explicit, 0.0, 0.01),
+        (smx.SemiImplicitEuler(), 0.0001, 0.01),
+        (midpoint(), 0.00005, 0.0075),
+    ):
+        solver = run.integrator(method, dt=0.01)
+        step = solver.query("step", wrt=("state",))
+        y, linear = step.linearize(p, x, u)
+        with linear:
+            dy = linear.jvp(state=x.tangent(actuator_state=seed))
+            grad = linear.vjp(y.tangent(q=seed, v=seed))
+            np.testing.assert_allclose(host(dy.q), dq)
+            np.testing.assert_allclose(host(dy.v), dv)
+            np.testing.assert_allclose(host(grad.state.actuator_state), dq + dv)
+            np.testing.assert_allclose(host(grad.state.v), 1.01)

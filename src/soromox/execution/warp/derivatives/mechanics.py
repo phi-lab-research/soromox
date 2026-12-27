@@ -4,11 +4,11 @@ import numpy as np
 
 from .... import model as sm
 from ...actuation.layout import span_layout
-from ...integration.fixed import RK4_WEIGHTS
 from ...mechanics import layout
 from ...mechanics import serial as s
 from ...queries import UnsupportedQueryError
 from ..math.expressions import cos, cross, exp_se3, positive, sin, sqrt
+from . import integration
 
 
 def _basis(path, row, f):
@@ -250,37 +250,23 @@ def record(graph, binding, values):
     if name != "step":
         return rhs(q, v, z)
     owner = binding.operation.__self__
-    dt = owner.dt
-    initial = (q, v, z)
-    stages = [rhs(*initial)]
-    if owner.semi_implicit:
-        new_v = v + stages[0][1] * dt
-        result = (q + new_v * dt, new_v, z + stages[0][2] * dt)
-    else:
 
-        def combine(weights):
-            """Record the linear combination used by the forward step.
+    def rates(current: tuple, index: int) -> tuple:
+        """Build the coupled rates for one symbolic state.
 
-            Args:
-                weights: Coefficients of the available derivative stages.
+        Args:
+            current: Trial clock, configuration, velocity and actuator memory.
+            index: Rate slot, unused for symbolic storage.
 
-            Returns:
-                Trial configuration, velocity and actuator state.
-            """
-            fields = []
-            for i, x in enumerate(initial):
-                if weights == RK4_WEIGHTS:
-                    a, b, c, d = (stage[i] for stage in stages)
-                    trial = x + (a + 2 * (b + c) + d) * (dt / 6)
-                else:
-                    trial = x
-                    for weight, stage in zip(weights, stages, strict=True):
-                        if weight:
-                            trial = trial + stage[i] * (dt * weight)
-                fields.append(trial)
-            return tuple(fields)
+        Returns:
+            Configuration, velocity and actuator rates.
+        """
+        return rhs(*current[1:])
 
-        for row in owner.stages:
-            stages.append(rhs(*combine(row)))
-        result = combine(owner.weights)
-    return (time + dt, *result)
+    return owner.operator.propose(
+        (time, q, v, z),
+        owner.dt,
+        rates=rates,
+        updates=integration,
+        trial=lambda index: None,
+    )

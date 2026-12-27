@@ -71,6 +71,9 @@ binding. Raise `smx.UnsupportedQueryError` for unavailable operations.
 
 ## Differentiate a step
 
+The bound method supplies the same update sequence for the forward step and
+its derivatives. For example, a change in acceleration affects the current
+configuration update in semi-implicit Euler through the updated velocity.
 Select active inputs at binding. For a homogeneous runtime and a rod handle
 `link`, use the input density itself as a direction to measure the response
 to a fractional density change. Both backends accept the same code.
