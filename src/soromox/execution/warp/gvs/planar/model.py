@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
-    from .operands import GVSOperandSource
+    from ..operands import GVSOperandSource
 
 
 @dataclass(frozen=True, eq=False)

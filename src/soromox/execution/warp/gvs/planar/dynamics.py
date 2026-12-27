@@ -3,17 +3,17 @@
 
 import warp as wp
 
-from ..common.magnus import magnus_jacobian_action
-from ..common.planar_inertia import planar_mass_action, planar_momentum_wrench
-from ..common.se2 import (
+from ...common.magnus import magnus_jacobian_action
+from ...common.planar_inertia import planar_mass_action, planar_momentum_wrench
+from ...common.se2 import (
     PlanarMotion,
     _load_planar_vector,
     _planar_spin,
     _rotate_planar_vector,
     compose_planar_motion,
 )
-from ..rod.cells.grid import GVSCellGrid
-from ..rod.cells.planar import (
+from ...rod.cells.grid import GVSCellGrid
+from ...rod.cells.planar import (
     PlanarCellData,
     cell_kinematics_from_samples,
     make_planar_samples,
@@ -155,7 +155,7 @@ def _project(
         gravity[e, row] = total
 
 
-def dynamics(grid: GVSCellGrid, batch_size: int):
+def prepare_planar_dynamics(grid: GVSCellGrid, batch_size: int):
     """Prepare planar GVS dynamics with a private workspace.
 
     Args:

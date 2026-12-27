@@ -27,7 +27,6 @@ from . import (
     launch_homogeneous_persistent_chain,
     launch_parameterized_cell_terms,
     launch_parameterized_gvs_kinematics,
-    planar_dynamics,
 )
 from .cell import CellProjection
 from .operands import (
@@ -37,6 +36,7 @@ from .operands import (
     GVSPipelineShapes,
     dynamics_operands,
 )
+from .planar.dynamics import prepare_planar_dynamics
 
 
 @wp.kernel(enable_backward=False)
@@ -222,7 +222,7 @@ def dynamics(grid: GVSCellGrid, batch_size: int):
         Callable writing the three dynamics terms.
     """
     if grid.is_planar:
-        return planar_dynamics.dynamics(grid, batch_size)
+        return prepare_planar_dynamics(grid, batch_size)
     op, geometry, device = grid.operands, grid.data, grid.device
     floating = op.floating
     local = _LocalTerms(geometry, batch_size, op.num_internal_dofs)

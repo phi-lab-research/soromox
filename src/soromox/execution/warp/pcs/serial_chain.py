@@ -20,10 +20,11 @@ from ..common.se2 import (
     compose_planar_motion,
 )
 from ..common.se3 import (
-    _ad_action,
+    SpatialMotion,
     _exponential_transform,
     _left_action,
     _left_total_derivative_action,
+    compose_spatial_motion,
 )
 from ..common.so2 import _rotation_matrix
 from ..common.spatial import _column_vector, momentum_wrench
@@ -134,11 +135,11 @@ def _spatial_point_motion(
         coefficients,
         spatial_left_jacobian_derivatives(angle_sq) * angle_sq_dot,
     )
-    transported = _transport(transform, velocity)
-    bias = _transport(transform, acceleration + derivative) - _ad_action(
-        local, transported
+    motion = SpatialMotion(local, _transport(transform, derivative))
+    twist, bias = compose_spatial_motion(
+        motion, _transport(transform, velocity), _transport(transform, acceleration)
     )
-    return transform, coefficients, transported + local, bias
+    return transform, coefficients, twist, bias
 
 
 def _make_serial_chain(planar: bool) -> wp.Kernel:

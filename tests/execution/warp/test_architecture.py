@@ -790,7 +790,7 @@ def test_rod_derivative_docstrings() -> None:
         None. Reports the function and any undocumented arguments.
     """
     pytest.importorskip("warp")
-    from soromox.execution.warp.gvs import planar_dynamics
+    from soromox.execution.warp.gvs.planar import dynamics as planar_dynamics
     from soromox.execution.warp.recording import vjp
     from soromox.execution.warp.rod.cells import planar as planar_cells
     from soromox.execution.warp.rod.forward_dynamics import jvp as forward_jvp
