@@ -27,10 +27,10 @@ def mass_path(plan: layout.Dynamics) -> serial.Traversal:
     """
     if not plan.rigid_groups:
         return plan.path
-    return replace(plan.path, targets=plan.path.targets[_active(plan)])
+    return replace(plan.path, targets=plan.path.targets[_active_site_indices(plan)])
 
 
-def _active(plan: layout.Dynamics) -> np.ndarray:
+def _active_site_indices(plan: layout.Dynamics) -> np.ndarray:
     """Select the first record of each rigid aggregate.
 
     Args:
@@ -197,7 +197,7 @@ def _mass_properties(
         tensor = tensor.at[starts].set(combined)
         centers = centers.at[starts].set(center)
         weights = weights.at[starts].set(total)
-    active = _active(plan) if plan.rigid_groups else slice(None)
+    active = _active_site_indices(plan) if plan.rigid_groups else slice(None)
     return (
         jnp.concatenate([weights, mass])[active],
         jnp.concatenate([centers, com])[active],

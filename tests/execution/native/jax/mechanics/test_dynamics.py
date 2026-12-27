@@ -191,7 +191,7 @@ def test_singular_zero_load(solver: str) -> None:
     assert np.isnan(a[1]).all()
 
 
-def test_rigid_reduction_trace() -> None:
+def test_rigid_inertia_scatter_count() -> None:
     """Check that welded rigid links share a batch of scatter operations."""
     counts = []
     for count in (1, 4):

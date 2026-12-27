@@ -9,7 +9,13 @@ from ...mechanics import serial as s
 from ...mechanics.blocks import BlockSchedule
 from ...status import OPERATION_IDS, StatusCode
 from ..math.spatial import Mat6, Vec6d, angular_part, linear_part
-from .assembly import Dynamics, joint_terms, mass_at, point_dynamics, refresh
+from .assembly import (
+    Dynamics,
+    eval_site_mass_properties,
+    joint_terms,
+    point_dynamics,
+    update_cached_params,
+)
 from .kinematics import (
     Path,
     active_columns,
@@ -61,7 +67,7 @@ def _project_generalized_effort(
         data.accelerations[world, node] = acc
         data.reactions[world, node] = Vec6d()
     for i in range(data.sites.shape[0]):
-        if data.rigid[i] < 0:
+        if data.rigid_group_sizes[i] < 0:
             continue
         node = path.targets[i]
         motion = path.poses[world, node]
@@ -129,11 +135,13 @@ def _prepare_recursive_dynamics(
     for i in range(params.shape[1]):
         if not wp.isfinite(params[world, i]):
             code = _INVALID
-    changed = refresh(data, params, world)
+    compute_rigid_inertia = update_cached_params(data, params, world)
     for i in range(data.sites.shape[0]):
-        if data.rigid[i] < 0:
+        if data.rigid_group_sizes[i] < 0:
             continue
-        body = mass_at(data, path, params, world, offset, num_dofs, i, changed)
+        body = eval_site_mass_properties(
+            data, path, params, world, offset, num_dofs, i, compute_rigid_inertia
+        )
         if body.mass < zero:
             code = _INVALID
         data.masses[world, i] = body
@@ -461,7 +469,7 @@ def forward_dynamics_kernel(
                 site_inertia = plan.inertia[world, child]
                 force = plan.load[world, child]
             else:
-                if data.rigid[site] < 0:
+                if data.rigid_group_sizes[site] < 0:
                     continue
                 mass = data.masses[world, site]
                 position, tensor, acc, moment = point_dynamics(

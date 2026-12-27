@@ -218,7 +218,7 @@ def test_bound_workspace_reuse(device: str) -> None:
     assert changed.numpy()[1, 1] > saved[1, 1]
 
 
-def test_cache_refresh(device: str) -> None:
+def test_rigid_inertia_cache_per_world(device: str) -> None:
     """Reuse the composite inertia until a physical field changes.
 
     Args:
@@ -228,22 +228,24 @@ def test_cache_refresh(device: str) -> None:
     model = sm.ModelSpec(
         link, root_joint=sm.JointSpec.revolute("roll", axis=(0, 0, 1))
     ).build(spatial_discretization=sm.GVS.rigid())
-    run = model.prepare(backend="warp", device=device, dtype="float64")
-    params = run.parameters()
+    run = model.prepare(backend="warp", device=device, dtype="float64", num_worlds=2)
+    params = (
+        run.parameters().at[link].set(length=run.import_arrays(np.array([0.2, 0.3])))
+    )
     state = run.state(params)
-    work = api.allocate_workspace(run, "inertia_matrix")
-    for length in (0.2, 0.2, 0.4, 0.2):
-        params[link].length.fill_(length)
-        value = run.inertia_matrix(params, state, workspace=work)
+    workspace = api.allocate_workspace(run, "inertia_matrix")
+    for lengths in ([0.2, 0.3], [0.2, 0.3], [0.4, 0.3], [0.4, 0.1], [0.2, 0.3]):
+        params[link].length.assign(np.asarray(lengths))
+        value = run.inertia_matrix(params, state, workspace=workspace)
         np.testing.assert_allclose(
-            value.numpy(),
-            pinned_rod_inertia(length),
+            value.numpy()[:, 0, 0],
+            pinned_rod_inertia(np.asarray(lengths)),
             rtol=1.0e-10,
         )
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
-def test_mixed_rigid_cache(device: str, solver: str) -> None:
+def test_rigid_tool_inertia_after_length_edits(device: str, solver: str) -> None:
     """Refresh a rigid rod attached to a variable strain link on repeated solves.
 
     Args:

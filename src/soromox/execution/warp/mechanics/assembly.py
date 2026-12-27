@@ -39,9 +39,11 @@ class Dynamics:
         terms: Writable mechanical results, one row per world.
         recursive: Whether to use spatial force recursion.
         masses: Site inertias indexed by world and site.
-        rigid: Sample count at each aggregate start, -1 inside and zero elsewhere.
-        previous: Last physical parameter row for each cached world.
-        ready: Per-world flag indicating whether a previous row is available.
+        rigid_group_sizes: Number of quadrature sites at the first site of each
+            rigid link, -1 at absorbed sites and 0 at independent sites.
+        cached_physical_params: Packed physical inputs used to compute each
+            world's rigid link inertias. Excludes state and control.
+        has_cached_params: Whether each world has initialized its parameter row.
         accelerations: Spatial acceleration scratch by world and node.
         reactions: Reaction wrenches accumulated toward the root.
     """
@@ -54,9 +56,9 @@ class Dynamics:
     terms: wp.array2d[wp.float64]
     recursive: bool
     masses: wp.array2d[Mass]
-    rigid: wp.array[int]
-    previous: wp.array2d[wp.float64]
-    ready: wp.array[int]
+    rigid_group_sizes: wp.array[int]
+    cached_physical_params: wp.array2d[wp.float64]
+    has_cached_params: wp.array[int]
     accelerations: wp.array2d[Vec6d]
     reactions: wp.array2d[Vec6d]
 
@@ -253,7 +255,7 @@ def eval_mass_site(
         * wp.diag(wp.vec3d(iy + iz, iy, iz) * (rho * ds))
         * wp.transpose(rotation)
     )
-    if data.rigid[site] != 0:
+    if data.rigid_group_sizes[site] != 0:
         return out, Vec6d(), wp.float64(0.0)
     node = path.targets[site]
     first = int(path.steps[node, s.START])
@@ -435,75 +437,99 @@ def accumulate_point_inertia(
 
 
 @wp.func
-def refresh(data: Dynamics, params: wp.array2d[wp.float64], world: int) -> bool:
-    """Check physical values before reuse, including direct device edits.
+def update_cached_params(
+    dynamics: Dynamics, packed_params: wp.array2d[wp.float64], local_world_id: int
+) -> bool:
+    """Update the physical inputs used to cache rigid link inertias.
 
     Args:
-        data: Workspace cache.
-        params: Packed device operands.
-        world: Model group row.
+        dynamics: Mass site layout and cache for this model group.
+        packed_params: Rows of physical fields followed by state and input.
+        local_world_id: World row within this model group.
 
     Returns:
-        Whether any rigid aggregate needs recomputation.
+        True on first use or after a physical parameter edit, including an
+        in-place device edit. False if this model has no rigid groups.
     """
-    if data.ready.shape[0] == 0:
+    if dynamics.has_cached_params.shape[0] == 0:
         return False
-    changed = data.ready[world] == 0
-    for j in range(data.previous.shape[1]):
-        current = params[world, j]
-        if changed or data.previous[world, j] != current:
-            changed = True
-            data.previous[world, j] = current
-    data.ready[world] = 1
-    return changed
+    compute_rigid_inertia = dynamics.has_cached_params[local_world_id] == 0
+    for field_index in range(dynamics.cached_physical_params.shape[1]):
+        value = packed_params[local_world_id, field_index]
+        if (
+            compute_rigid_inertia
+            or dynamics.cached_physical_params[local_world_id, field_index] != value
+        ):
+            compute_rigid_inertia = True
+            dynamics.cached_physical_params[local_world_id, field_index] = value
+    dynamics.has_cached_params[local_world_id] = 1
+    return compute_rigid_inertia
 
 
 @wp.func
-def mass_at(
-    data: Dynamics,
+def eval_site_mass_properties(
+    dynamics: Dynamics,
     path: Path,
-    params: wp.array2d[wp.float64],
-    world: int,
-    offset: int,
+    packed_params: wp.array2d[wp.float64],
+    local_world_id: int,
+    configuration_offset: int,
     num_dofs: int,
-    site: int,
-    changed: bool,
+    site_index: int,
+    compute_rigid_inertia: bool,
 ) -> Mass:
-    """Reduce all the fixed shape samples to one inertia in the link base.
+    """Evaluate one independent site or the combined inertia of a rigid link.
 
     Args:
-        data: Physical metadata and mass cache.
-        path: Kinematic workspace.
-        params: Packed device operands.
-        world: Model group row.
-        offset: Configuration column.
-        num_dofs: Velocity width.
-        site: First quadrature index.
-        changed: Refresh the cached inertia for this world.
+        dynamics: Mass site layout, elastic effort buffers and cached inertias.
+        path: Motion nodes and local basis indices.
+        packed_params: Rows of physical fields followed by state and input.
+        local_world_id: World row within this model group.
+        configuration_offset: First reduced configuration column in the packed row.
+        num_dofs: Number of generalized velocities.
+        site_index: Independent mass site or first site of a rigid group.
+        compute_rigid_inertia: Recompute rigid link inertia after a parameter change.
 
     Returns:
-        Mass in kilograms, local center in meters and central inertia in
-        kg m². For a rigid group the first site stores the aggregate.
+        Mass in kilograms, local center in meters and central inertia in kg m².
+        A rigid link stores its combined properties at the first site in the
+        link base frame. A negative mass indicates invalid input.
     """
-    count = data.rigid[site]
-    if count == 0:
-        return accumulate_site_terms(data, path, params, world, offset, num_dofs, site)
-    if not changed:
-        return data.masses[world, site]
+    num_sites = dynamics.rigid_group_sizes[site_index]
+    if num_sites == 0:
+        return accumulate_site_terms(
+            dynamics,
+            path,
+            packed_params,
+            local_world_id,
+            configuration_offset,
+            num_dofs,
+            site_index,
+        )
+    if not compute_rigid_inertia:
+        return dynamics.masses[local_world_id, site_index]
     body = Mass()
-    field = int(data.sites[site, layout.LENGTH])
+    length_offset = int(dynamics.sites[site_index, layout.LENGTH])
     xi = Vec6d()
     for i in range(6):
-        xi[i] = params[world, field + 1 + i] * params[world, field]
+        xi[i] = (
+            packed_params[local_world_id, length_offset + 1 + i]
+            * packed_params[local_world_id, length_offset]
+        )
     eye = wp.diag(wp.vec3d(wp.float64(1.0)))
-    for j in range(site, site + count):
+    for sample_index in range(site_index, site_index + num_sites):
         sample_mass = accumulate_site_terms(
-            data, path, params, world, offset, num_dofs, j
+            dynamics,
+            path,
+            packed_params,
+            local_world_id,
+            configuration_offset,
+            num_dofs,
+            sample_index,
         )
         if sample_mass.mass < wp.float64(0.0):
             body.mass = wp.float64(-1.0)
             break
-        frame = se3.exp(xi * data.sites[j, layout.FRACTION])
+        frame = se3.exp(xi * dynamics.sites[sample_index, layout.FRACTION])
         rotation = se3.rotation(frame)
         point = wp.vec3d(frame[0, 3], frame[1, 3], frame[2, 3])
         body.mass += sample_mass.mass
@@ -517,5 +543,5 @@ def mass_at(
         body.inertia_com -= (
             eye * wp.dot(body.com, body.com) - wp.outer(body.com, body.com)
         ) * body.mass
-    data.masses[world, site] = body
+    dynamics.masses[local_world_id, site_index] = body
     return body
