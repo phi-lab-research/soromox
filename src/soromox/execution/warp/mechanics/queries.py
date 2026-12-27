@@ -12,6 +12,7 @@ from ...arrays import Parameters, State
 from ...mechanics import DynamicsTerms
 from ...queries import Query
 from ...runtime import ModelRuntime
+from ...status import OPERATION_IDS
 from .. import commands as submit
 from ..status import WarpStatus
 from . import kernels
@@ -76,7 +77,7 @@ def launch_mechanics(
                 group.packed_params,
                 offset,
                 num_dofs,
-                operation_id == mech.OPERATIONS.index("jacobian") + 1,
+                operation_id == OPERATION_IDS["jacobian"],
             ],
             outputs=[group.result, group.status_codes],
             device=device,
@@ -164,7 +165,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
     Returns:
         Callable that refreshes the workspace and returns the original destination.
     """
-    operation_id = mech.OPERATIONS.index(name) + 1
+    operation_id = OPERATION_IDS[name]
 
     # Keep scratch private to the calling thread and stream. Only retain
     # the latest target, so varying frame grids cannot grow an unbounded cache.

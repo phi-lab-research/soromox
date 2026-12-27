@@ -5,7 +5,9 @@ import jax.numpy as jnp
 from jax import Array
 
 from ...mechanics import serial
-from ..math.lie_algebra import se3
+from ..math.lie_algebra import se2, se3
+from ..math.rotations import quaternion_to_rotation_matrix
+from .configuration import configuration_rate_matrix
 from .joints import eval_joint_motion
 from .links import eval_link_motion
 
@@ -26,9 +28,23 @@ def eval_frame_motion(
     """
     steps = jnp.asarray(plan.steps, dtype=q.dtype)
     fixed = steps[:, serial.POSE :].reshape(-1, 4, 4)
-    joint = eval_joint_motion(steps, params, q)
-    link, valid = eval_link_motion(plan, steps, params, q, coordinates)
+    free = q.shape[0] != len(plan.components)
+    values = q[1:] if free else q
+    joint = eval_joint_motion(steps, params, values)
+    link, valid = eval_link_motion(plan, steps, params, values, coordinates)
     increments = fixed @ jax.vmap(se3.exp)(joint + link)
+    for i in range(1, min(len(plan.steps), 3)):
+        kind = plan.steps[i, serial.KIND]
+        if kind == serial.FREE:
+            valid &= jnp.linalg.norm(q[:4]) > 0
+            increments = (
+                increments.at[i, :3, :3]
+                .set(quaternion_to_rotation_matrix(q[:4]))
+                .at[i, :3, 3]
+                .set(q[4:7])
+            )
+        if kind == serial.PLANAR:
+            increments = increments.at[i].set(se2.pose(q[0], q[1], q[2]))
     parents = steps[:, serial.PARENT].astype(int)
 
     def compose(index: int, poses: Array) -> Array:
@@ -93,6 +109,8 @@ def sample_frames(
     if jacobian:
         derivatives, (values, valid) = jax.jacfwd(poses, has_aux=True)(q)
         values = point_jacobians(values, derivatives)
+        if q.shape[0] != len(plan.components):
+            values = values @ configuration_rate_matrix(q)
     else:
         values, valid = eval_frame_motion(plan, params, q, coordinates)
     return values.reshape((*plan.sample_shape, *values.shape[1:])), valid

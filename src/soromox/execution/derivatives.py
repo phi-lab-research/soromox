@@ -144,6 +144,7 @@ class DifferentiableQuery:
         derivative_mode: Mixed, analytic or autodiff rule selection.
         modes: Requested JVP and VJP directions.
         wrt: Active operands or typed parameter references.
+        coordinates: Storage or tangent coordinates for state derivatives.
     """
 
     runtime: ModelRuntime
@@ -158,6 +159,8 @@ class DifferentiableQuery:
     """Requested products, "jvp" and/or "vjp"."""
     wrt: tuple[str | ParameterRef, ...]
     """Active inputs. An empty tuple selects all supplied differentiable operands."""
+    coordinates: str = "storage"
+    """Representation of state perturbations and cotangents."""
     _cache: local = field(default_factory=local, init=False, compare=False, repr=False)
     """Private backend plans for the calling thread, excluding numerical partials."""
 
@@ -171,6 +174,8 @@ class DifferentiableQuery:
             ValueError: If the policy, products or input selection are invalid.
             UnsupportedQueryError: If worlds are heterogeneous or rules are missing.
         """
+        if self.coordinates not in ("storage", "tangent"):
+            raise ValueError("Choose storage or tangent coordinates")
         if self.derivative_mode not in ("mixed", "analytic", "autodiff"):
             raise ValueError("Choose mixed, analytic or autodiff")
         if not self.modes or not set(self.modes) <= {"jvp", "vjp"}:
@@ -216,6 +221,7 @@ class DifferentiableQuery:
             "derivative_mode": self.derivative_mode,
             "modes": self.modes,
             "wrt": self.wrt,
+            "coordinates": self.coordinates,
         }
 
     def linearize(self, *args: Any, **kwargs: Any) -> tuple[Any, Linearization]:
@@ -251,7 +257,82 @@ class DifferentiableQuery:
             if not names <= active.keys():
                 raise ValueError("Requested derivative input missing")
             active = {k: v for k, v in active.items() if k in names}
-        return self.runtime._ops.products.linearize(self, values, active)
+        value, record = self.runtime._ops.products.linearize(self, values, active)
+        model = self.runtime.models[0]
+        if self.coordinates == "storage" or model.spec.root_joint.kind != "free":
+            return value, record
+
+        def transform_state_direction(
+            base: storage.State, direction: storage.State, operation: str
+        ) -> storage.State:
+            """Transform a free root direction at the specified configuration.
+
+            Args:
+                base: Primal state at the input or output of the operation.
+                direction: State tangent or cotangent in the source coordinates.
+                operation: Lift, projection or the transpose of either map.
+
+            Returns:
+                State with transformed configuration and shared remaining fields.
+
+            Raises:
+                ValueError: If the state owner or configuration width differs.
+            """
+            if (
+                not isinstance(direction, storage.State)
+                or direction.runtime is not self.runtime
+            ):
+                raise ValueError("Expected a state direction for this runtime")
+            target = base.v if operation in ("lift", "project_transpose") else base.q
+            self.runtime._ops.validate(self.runtime, direction.q, "direction")
+            if direction.q.shape != target.shape:
+                raise ValueError("Direction has incorrect configuration width")
+            q = self.runtime._ops.apply_configuration_operation(
+                base.q, direction.q, operation, has_free_root=True
+            )
+            return storage.State(
+                self.runtime, direction._leaves | {(model, None, "q"): q}
+            )
+
+        def push(directions: dict[str, Any]) -> Any:
+            """Lift input perturbations and project the output variation.
+
+            Args:
+                directions: Named tangents in the requested coordinates.
+
+            Returns:
+                Output direction with state configurations in tangent coordinates.
+            """
+            if "state" in directions:
+                directions["state"] = transform_state_direction(
+                    values["state"], directions["state"], "lift"
+                )
+            result = record.jvp(**directions)
+            return (
+                transform_state_direction(value, result, "project")
+                if isinstance(value, storage.State)
+                else result
+            )
+
+        def pull(seed: Any) -> InputCotangents:
+            """Transpose the output projection and the input lift.
+
+            Args:
+                seed: Cotangent matching the output in tangent coordinates.
+
+            Returns:
+                Input gradients with state cotangents in tangent coordinates.
+            """
+            if isinstance(value, storage.State):
+                seed = transform_state_direction(value, seed, "project_transpose")
+            result = record.vjp(seed)
+            if result.state is not None:
+                result.state = transform_state_direction(
+                    values["state"], result.state, "lift_transpose"
+                )
+            return result
+
+        return value, Linearization(self.modes, push, pull)
 
     def jvp(
         self, *args: Any, tangents: Mapping[str, Any], **kwargs: Any

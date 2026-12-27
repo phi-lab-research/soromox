@@ -7,6 +7,7 @@ import jax.numpy as jnp
 
 from ...integration import Continuation, Rollout
 from ...queries import UnsupportedQueryError
+from ...status import OPERATION_IDS
 from ..status import make_status, merge_status
 
 
@@ -28,7 +29,7 @@ def commit(state, proposal, status, out, *, scratch=None):
     invalid = ~jnp.all(
         jnp.isfinite(jnp.concatenate(tuple(proposal._leaves.values()), axis=1)), axis=1
     )
-    status = merge_status(status, make_status(invalid, 11))
+    status = merge_status(status, make_status(invalid, OPERATION_IDS["fixed_step"]))
     return jax.tree.map(
         lambda old, new: jnp.where(status.code[:, None] == 0, new, old), state, proposal
     ), status
@@ -57,7 +58,7 @@ def rollout(owner, params, state, control, count, ids, valid):
         jnp.zeros(owner.runtime.num_worlds, dtype=jnp.int32)
         if valid is None
         else ~valid,
-        11,
+        OPERATION_IDS["fixed_step"],
     )
     slots = [-1] * (count + 1)
     for slot, i in enumerate(ids):

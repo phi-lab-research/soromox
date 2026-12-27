@@ -10,7 +10,7 @@ from ...arrays import Parameters, State
 from ...mechanics import layout, serial
 from ...queries import Query, UnsupportedQueryError
 from ...runtime import ModelRuntime
-from ...status import Status, StatusCode
+from ...status import OPERATION_IDS, Status, StatusCode
 from ..operands import map_worlds
 from ..status import make_status
 from .assembly import assemble
@@ -57,14 +57,18 @@ def _one(
     else:
         assert plan is not None
         terms, valid = assemble(plan, name, packed_params, q, v, coordinates)
-        if name == "forward_dynamics":
+        if name in mech.TERM_NAMES:
+            result = getattr(terms, name)
+        elif name == "dynamics_terms":
+            result = terms
+        elif name == "inverse_dynamics":
+            result = eval_inverse_dynamics(terms, data)
+        elif name == "forward_dynamics":
             valid &= jnp.isfinite(data).all()
             result, singular = eval_forward_dynamics(terms, data)
             code = jnp.where(singular, int(StatusCode.SINGULAR), 0)
-        elif name == "inverse_dynamics":
-            result = eval_inverse_dynamics(terms, data)
         else:
-            result = terms if name == "dynamics_terms" else getattr(terms, name)
+            raise UnsupportedQueryError(f"Unknown mechanical query: {name}")
     for leaf in jax.tree_util.tree_leaves(result):
         valid &= (code != 0) | jnp.isfinite(leaf).all()
     code = jnp.where(valid, code, int(StatusCode.INVALID_INPUT))
@@ -160,6 +164,6 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         result, code = map_worlds(
             one, runtime.num_worlds, state.q, state.v, data, coordinates, *values
         )
-        return result, make_status(code, mech.OPERATIONS.index(name) + 1)
+        return result, make_status(code, OPERATION_IDS[name])
 
     return mech.bind(runtime, name, evaluate)

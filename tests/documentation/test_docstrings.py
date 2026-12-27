@@ -74,6 +74,10 @@ def test_execution_docstrings() -> None:
     files.append(execution / "jax/integration/diffrax.py")
     files.append(execution / "jax/backend.py")
     files.append(execution / "warp/backend.py")
+    files.append(execution / "jax/integration/partitioned.py")
+    files.append(execution / "warp/integration/partitioned.py")
+    files.append(execution / "jax/integration/runge_kutta.py")
+    files.append(execution / "warp/integration/runge_kutta.py")
     for path in files:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not isinstance(node, ast.FunctionDef):
@@ -99,6 +103,9 @@ def test_execution_docstrings() -> None:
     [
         ModelRuntime.query,
         ModelRuntime.cross_section_contours,
+        ModelRuntime.configuration_derivative,
+        ModelRuntime.retract_configuration,
+        ModelRuntime.configuration_difference,
         FixedStepIntegrator.query,
         Data.tangent,
         field_key,

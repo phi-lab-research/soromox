@@ -56,14 +56,20 @@ class Data:
         self._leaves = leaves
 
     def tangent(
-        self, fields: Mapping[sm.ParameterRef, Any] | None = None, **directions: Any
+        self,
+        fields: Mapping[sm.ParameterRef, Any] | None = None,
+        *,
+        coordinates: str = "storage",
+        **directions: Any,
     ) -> Self:
-        """Construct a direction in the original storage layout.
+        """Construct a direction for the selected state coordinates.
 
         Args:
             fields: Directions keyed by single-entity parameter references.
+            coordinates: Use "storage" for the original fields or "tangent"
+                for a state direction with one configuration entry per velocity.
             **directions: State fields or actuator names mapped to native arrays
-                with the source shape, dtype and device, including shared rows.
+                with the selected shape, source dtype, device and row count.
 
         Returns:
             New container referencing the supplied directions and zero arrays
@@ -73,6 +79,15 @@ class Data:
             TypeError: If the array backend or dtype differs from the runtime.
             ValueError: If a field, shape or device differs from the source.
         """
+        if coordinates == "tangent" and isinstance(self, State):
+            leaves = self._leaves.copy()
+            for model in self.runtime.groups:
+                leaves[model, None, "q"] = leaves[model, None, "v"]
+            return _tangent(
+                State(self.runtime, leaves), dict(fields or {}) | directions
+            )
+        if coordinates != "storage":
+            raise ValueError("Use storage coordinates or tangent for State")
         return _tangent(self, dict(fields or {}) | directions)
 
     def __getitem__(self, key: Any) -> Selection:

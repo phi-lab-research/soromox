@@ -8,11 +8,15 @@ import numpy as np
 from .... import model as sm
 from ...actuation.layout import span_layout
 from ...derivatives import DifferentiableQuery
-from ...mechanics import layout
+from ...mechanics import TERM_NAMES, layout
 from ...mechanics import serial as s
 from ...queries import UnsupportedQueryError
 from ..math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin, sqrt
 from ..math.expressions.graph import Scalar
+from ..math.expressions.spatial import (
+    configuration_rate,
+    normalize_configuration,
+)
 from . import integration
 
 
@@ -51,12 +55,24 @@ def _frames(path: s.Traversal, packed: np.ndarray, q: np.ndarray) -> list[np.nda
         One (4, 4) transform from each target frame to world coordinates
         in target order, with translation in meters.
     """
+    reduced = q[len(q) - len(path.components) :]
     poses = [np.eye(4, dtype=object)]
     for i, row in enumerate(path.steps[1:], 1):
         field = int(row[s.FIELD])
         kind = row[s.KIND]
         if kind == s.FIXED:
             motion = row[s.POSE :].reshape(4, 4)
+        elif kind == s.FREE:
+            x, y, z, w = normalize_configuration(q)[:4]
+            skew = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]], object)
+            motion = np.eye(4, dtype=object)
+            motion[:3, :3] += 2 * (skew * w + skew @ skew)
+            motion[:3, 3] = q[4:7]
+        elif kind == s.PLANAR:
+            c, b = cos(q[0]), sin(q[0])
+            motion = np.eye(4, dtype=object)
+            motion[:2, :2] = [[c, -b], [b, c]]
+            motion[:2, 3] = q[1:3]
         elif kind == s.BACKBONE:
             length = packed[field]
             end = path.coordinates[0, i]
@@ -66,7 +82,8 @@ def _frames(path: s.Traversal, packed: np.ndarray, q: np.ndarray) -> list[np.nda
             span = positive(end - lo) - positive(end - hi)
             h = length * span
             a, b = [
-                packed[field + 1 : field + 7] + _basis(path, row, lo + span * f) @ q
+                packed[field + 1 : field + 7]
+                + _basis(path, row, lo + span * f) @ reduced
                 for f in (0.21132486540518713, 0.7886751345948129)
             ]
             bracket = np.r_[
@@ -76,27 +93,32 @@ def _frames(path: s.Traversal, packed: np.ndarray, q: np.ndarray) -> list[np.nda
         else:
             xi = np.zeros(6, object)
             start = 3 if kind == s.PRISMATIC else 0
-            xi[start : start + 3] = packed[field : field + 3] * q[int(row[s.START])]
+            xi[start : start + 3] = (
+                packed[field : field + 3] * reduced[int(row[s.START])]
+            )
             motion = exp_se3(xi)
         poses.append(poses[int(row[s.PARENT])] @ motion)
     return [poses[i] for i in path.targets]
 
 
-def _jacobian(graph: ExpressionGraph, pose: np.ndarray, q: np.ndarray) -> np.ndarray:
+def _jacobian(
+    graph: ExpressionGraph, pose: np.ndarray, q: np.ndarray, num_dofs: int
+) -> np.ndarray:
     """Convert variations of a target pose into a geometric Jacobian.
 
     Args:
         graph: Owner of the symbolic pose and configuration.
         pose: Homogeneous transform from target to world.
-        q: Independent generalized coordinates in model order.
+        q: Generalized configuration in storage order.
+        num_dofs: Velocity width, excluding the extra quaternion coordinate.
 
     Returns:
         A (6, nv) matrix mapping generalized velocities to world angular
         velocity and target origin velocity, in rad/s and m/s respectively.
     """
-    result = np.empty((6, len(q)), object)
-    for i, seed in enumerate(np.eye(len(q))):
-        variation = graph.jvp(q, pose, tangent=seed)
+    result = np.empty((6, num_dofs), object)
+    for i, seed in enumerate(np.eye(num_dofs)):
+        variation = graph.jvp(q, pose, tangent=configuration_rate(q, seed))
         spin = variation[:3, :3] @ pose[:3, :3].T
         result[:3, i] = spin[[2, 0, 1], [1, 2, 0]]
         result[3:, i] = variation[:3, 3]
@@ -124,14 +146,15 @@ def _terms(
         vectors (nv,). Subtract all three vectors from the applied force.
     """
     path = plan.path
-    nv = len(v)
-    mass = np.zeros((nv, nv), object)
-    coriolis = np.zeros(nv, object)
-    gravity = np.zeros(nv, object)
-    passive = plan.impedance[:, 1:] @ np.r_[q, v] - plan.impedance[:, 0]
+    num_dofs = len(v)
+    mass = np.zeros((num_dofs, num_dofs), object)
+    coriolis = np.zeros(num_dofs, object)
+    gravity = np.zeros(num_dofs, object)
+    reduced = q[len(q) - num_dofs :]
+    passive = plan.impedance[:, 1:] @ np.r_[reduced, v] - plan.impedance[:, 0]
     for j, _, offset in plan.joints:
         rest, k, d, armature = p[offset : offset + 4]
-        passive[j] += k * (q[j] - rest) + d * v[j]
+        passive[j] += k * (reduced[j] - rest) + d * v[j]
         mass[j, j] += armature
     for node, pose, site in zip(
         path.targets, _frames(path, p, q), plan.sites, strict=True
@@ -166,13 +189,13 @@ def _terms(
             axes = np.array([[1.0, 0.0, 0.0], [0.0, c, -b], [0.0, b, c]], object)
             tensor = (axes @ np.diag([iy + iz, iy, iz]) @ axes.T) * (rho * ds)
             basis = _basis(path, path.steps[node], fraction)
-            strain = basis @ q
+            strain = basis @ reduced
             shear = young / (2 * (1 + nu))
             angular = axes @ np.diag([shear * torsion, young * iy, young * iz]) @ axes.T
             linear = np.diag([young, shear * 5 / 6, shear * 5 / 6]) * area
             passive += basis.T @ np.r_[angular @ strain[:3], linear @ strain[3:]] * ds
-        jac = _jacobian(graph, pose, q)
-        bias = graph.jvp(q, jac, tangent=v) @ v
+        jac = _jacobian(graph, pose, q, num_dofs)
+        bias = graph.jvp(q, jac, tangent=configuration_rate(q, v)) @ v
         a, b = jac[:3], jac[3:]
         omega = a @ v
         world = rotation @ tensor @ rotation.T
@@ -230,7 +253,8 @@ def _actuation(
     Raises:
         UnsupportedQueryError: If a drive specifies command or effort limits.
     """
-    force = np.zeros(len(q), object)
+    num_dofs = model.num_generalized_velocities
+    force = np.zeros(num_dofs, object)
     rates = []
     for drive in model.spec.actuators:
         target = drive.transmission
@@ -264,9 +288,12 @@ def _actuation(
                     )
                     tangent = (strain[3:] + cross(strain[:3], offset)) * sign + slope
                     coordinate -= length * weight * sqrt(tangent @ tangent)
-            for j, direction in enumerate(np.eye(len(q))):
+            for j, direction in enumerate(np.eye(num_dofs)):
                 force[j] += (
-                    positive(u) * graph.jvp(q, coordinate, tangent=direction).item()
+                    positive(u)
+                    * graph.jvp(
+                        q, coordinate, tangent=configuration_rate(q, direction)
+                    ).item()
                 )
     return force, np.asarray(rates, object)
 
@@ -285,7 +312,7 @@ def record(
         Symbolic arrays in the order used to flatten the primal result.
 
     Raises:
-        UnsupportedQueryError: If frame coordinates vary across worlds or
+        UnsupportedQueryError: If the query lacks a rule, frame coordinates vary across worlds or
             an actuator has command or effort limits.
     """
     run = binding.runtime
@@ -307,11 +334,18 @@ def record(
     packed = np.concatenate([params[k].ravel() for k in path.fields])
     if kinematic:
         poses = _frames(path, packed, q)
+        if values.get("expressed_in") == "local":
+            result = []
+            for pose in poses:
+                jac = _jacobian(graph, pose, q, len(v))
+                rotation = pose[:3, :3].T
+                result.append(np.vstack((rotation @ jac[:3], rotation @ jac[3:])))
+            return [np.stack(result)]
         return [
             np.stack(
                 poses
                 if name == "forward_kinematics"
-                else [_jacobian(graph, p, q) for p in poses]
+                else [_jacobian(graph, p, q, len(v)) for p in poses]
             )
         ]
 
@@ -328,23 +362,24 @@ def record(
             configuration rates, accelerations and actuator rates.
         """
         mass, c, g, p = _terms(graph, plan, packed, q, v)
-        if name == "dynamics_terms":
-            return mass, c, g, p
-        for key, term in zip(
-            ("inertia_matrix", "coriolis_force", "gravity_force", "passive_force"),
-            (mass, c, g, p),
-            strict=True,
-        ):
+        terms = mass, c, g, p
+        for key, term in zip(TERM_NAMES, terms, strict=True):
             if name == key:
                 return (term,)
+        if name == "dynamics_terms":
+            return terms
         if name == "inverse_dynamics":
             return (mass @ values["acceleration"] + c + g + p,)
+        if name not in ("forward_dynamics", "state_derivative", "step"):
+            raise UnsupportedQueryError(f"Unknown Warp derivative query: {name}")
         force, zdot = _actuation(graph, model, params, q, z, values.get("control"))
         external = values.get("external_force")
         if external is not None:
             force += external
         a = _solve(mass, force - c - g - p)
-        return (a,) if name == "forward_dynamics" else (v, a, zdot)
+        return (
+            (a,) if name == "forward_dynamics" else (configuration_rate(q, v), a, zdot)
+        )
 
     if name != "step":
         return rhs(q, v, z)

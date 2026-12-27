@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...model import CrossSection, Frame, JointImpedance, Model
 from ..arrays import Control, Parameters, State
-from ..queries import ErrorPolicy, Query
+from ..queries import ErrorPolicy, Query, UnsupportedQueryError
 from ..status import Status
 from .types import DynamicsTerms
 
@@ -21,9 +21,9 @@ KINEMATICS = ("forward_kinematics", "jacobian")
 OPERATIONS = (
     *KINEMATICS,
     *TERM_NAMES,
-    "forward_dynamics",
-    "inverse_dynamics",
     "dynamics_terms",
+    "inverse_dynamics",
+    "forward_dynamics",
 )
 
 
@@ -43,7 +43,7 @@ def unsupported(model: Model, name: str) -> str | None:
         return "unknown mechanical operation"
     spec = model.spec
     for joint in spec.joints:
-        if joint.kind not in ("fixed", "revolute", "prismatic"):
+        if joint.kind not in ("fixed", "revolute", "prismatic", "planar", "free"):
             return f"unsupported joint kind {joint.kind}"
     if name not in KINEMATICS:
         if any(
@@ -72,7 +72,12 @@ def output_shape(
 
     Returns:
         Array dimensions or the four named dimensions for a combined query.
+
+    Raises:
+        UnsupportedQueryError: If the operation has no mechanical result layout.
     """
+    if name not in OPERATIONS:
+        raise UnsupportedQueryError(f"Unknown mechanical query: {name}")
     if name == "forward_kinematics":
         return (num_worlds, *sample_shape, 4, 4)
     if name == "jacobian":
@@ -172,8 +177,8 @@ class _MechanicalQuery(Query):
         return value
 
 
-class _KinematicsQuery(_MechanicalQuery):
-    """Evaluate a pose or Jacobian at the requested frame."""
+class _ForwardKinematicsQuery(_MechanicalQuery):
+    """Evaluate the world pose of the requested frame."""
 
     def __call__(
         self,
@@ -186,7 +191,7 @@ class _KinematicsQuery(_MechanicalQuery):
         out: Any = None,
         status: Status | None = None,
     ) -> Any:
-        """Evaluate a pose or Jacobian at the requested frame.
+        """Evaluate the world pose of the requested frame.
 
         Args:
             params: Physical parameters of the bound runtime.
@@ -212,6 +217,66 @@ class _KinematicsQuery(_MechanicalQuery):
             out=out,
             status=status,
         )
+
+
+class _JacobianQuery(_MechanicalQuery):
+    """Evaluate a Jacobian at the requested frame."""
+
+    def __call__(
+        self,
+        params: Parameters,
+        state: State,
+        target: Frame | dict[Model, Frame],
+        *,
+        expressed_in: str = "world",
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Evaluate a Jacobian at the requested frame.
+
+        Args:
+            params: Physical parameters of the bound runtime.
+            state: Current configuration and velocities.
+            target: Frame or per-model frames, including optional sample axes.
+            expressed_in: World or local axes.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Native results in world order, grouped by model for mixed layouts,
+            optionally paired with diagnostics.
+        """
+        if target is None:
+            raise TypeError("Supply a target Frame")
+        if expressed_in not in ("world", "local"):
+            raise ValueError("Choose world or local axes")
+        result = self._execute(
+            params,
+            state,
+            target=target,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
+
+        if expressed_in == "world":
+            return result
+        pose, _ = self.runtime.forward_kinematics(
+            params, state, target, errors="return"
+        )
+        jacobian, diagnostics = result if errors == "return" else (result, None)
+        to_local = self.runtime._ops.rotate_jacobian_to_local
+        value = (
+            {model: to_local(pose[model], group) for model, group in jacobian.items()}
+            if isinstance(jacobian, dict)
+            else to_local(pose, jacobian)
+        )
+        return (value, diagnostics) if errors == "return" else value
 
 
 class _TermsQuery(_MechanicalQuery):
@@ -244,6 +309,49 @@ class _TermsQuery(_MechanicalQuery):
 
         return self._execute(
             params, state, errors=errors, workspace=workspace, out=out, status=status
+        )
+
+
+class _InverseDynamicsQuery(_MechanicalQuery):
+    """Compute the total effort for a prescribed acceleration."""
+
+    def __call__(
+        self,
+        params: Parameters,
+        state: State,
+        acceleration: Any,
+        *,
+        errors: ErrorPolicy = "raise",
+        workspace: Workspace | None = None,
+        out: Any = None,
+        status: Status | None = None,
+    ) -> Any:
+        """Compute the total effort for a prescribed acceleration.
+
+        Args:
+            params: Physical parameters of the bound runtime.
+            state: Current configuration and velocities.
+            acceleration: Native acceleration array of shape ``(1, nv)`` or ``(W, nv)``, or a dictionary by model.
+            errors: Use "raise" for a host check or "return" for device diagnostics.
+            workspace: Reusable Warp scratch for this query and frame selection.
+            out: Independent Warp result buffers in runtime precision.
+            status: Warp diagnostics in global world order.
+
+        Returns:
+            Native results in world order, grouped by model for mixed layouts,
+            optionally paired with diagnostics.
+        """
+        if acceleration is None:
+            raise TypeError("inverse_dynamics requires acceleration")
+        _validate_vector(self.runtime, "acceleration", acceleration)
+        return self._execute(
+            params,
+            state,
+            generalized_input=acceleration,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
         )
 
 
@@ -306,49 +414,6 @@ class _ForwardDynamicsQuery(_MechanicalQuery):
         )
 
 
-class _InverseDynamicsQuery(_MechanicalQuery):
-    """Compute the total effort for a prescribed acceleration."""
-
-    def __call__(
-        self,
-        params: Parameters,
-        state: State,
-        acceleration: Any,
-        *,
-        errors: ErrorPolicy = "raise",
-        workspace: Workspace | None = None,
-        out: Any = None,
-        status: Status | None = None,
-    ) -> Any:
-        """Compute the total effort for a prescribed acceleration.
-
-        Args:
-            params: Physical parameters of the bound runtime.
-            state: Current configuration and velocities.
-            acceleration: Native acceleration array of shape ``(1, nv)`` or ``(W, nv)``, or a dictionary by model.
-            errors: Use "raise" for a host check or "return" for device diagnostics.
-            workspace: Reusable Warp scratch for this query and frame selection.
-            out: Independent Warp result buffers in runtime precision.
-            status: Warp diagnostics in global world order.
-
-        Returns:
-            Native results in world order, grouped by model for mixed layouts,
-            optionally paired with diagnostics.
-        """
-        if acceleration is None:
-            raise TypeError("inverse_dynamics requires acceleration")
-        _validate_vector(self.runtime, "acceleration", acceleration)
-        return self._execute(
-            params,
-            state,
-            generalized_input=acceleration,
-            errors=errors,
-            workspace=workspace,
-            out=out,
-            status=status,
-        )
-
-
 def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
     """Bind the public signature for a validated mechanical operation.
 
@@ -359,11 +424,18 @@ def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
 
     Returns:
         A callable with only the primary operands of the selected family.
+
+    Raises:
+        UnsupportedQueryError: If no query family binds the requested operation.
     """
-    if name in KINEMATICS:
-        return _KinematicsQuery(runtime, name, evaluate)
-    if name == "forward_dynamics":
-        return _ForwardDynamicsQuery(runtime, name, evaluate)
+    if name == "forward_kinematics":
+        return _ForwardKinematicsQuery(runtime, name, evaluate)
+    if name == "jacobian":
+        return _JacobianQuery(runtime, name, evaluate)
+    if name in TERM_NAMES or name == "dynamics_terms":
+        return _TermsQuery(runtime, name, evaluate)
     if name == "inverse_dynamics":
         return _InverseDynamicsQuery(runtime, name, evaluate)
-    return _TermsQuery(runtime, name, evaluate)
+    if name == "forward_dynamics":
+        return _ForwardDynamicsQuery(runtime, name, evaluate)
+    raise UnsupportedQueryError(f"Unknown mechanical query: {name}")

@@ -56,6 +56,41 @@ both in world axes. Its nine columns correspond to two upper rod strain
 coefficients, the joint angle and six lower rod strain coefficients.
 Increase the integration intervals to check convergence for varying strain.
 
+## Generalized coordinates and velocities
+
+In array shapes, `nq` is the number of stored coordinates in `state.q`
+and `nv` is the number of generalized velocities in `state.v`. Read the
+counts from the model for each group of worlds.
+
+```python
+num_coordinates = model.num_generalized_coordinates
+num_dofs = model.num_generalized_velocities
+```
+
+A free root contributes
+seven coordinates (an xyzw quaternion and a translation) and six velocities
+(angular then linear). A planar root contributes heading, x and y.
+In the example above, apply a 0.1 radian increment to the hinge in
+both worlds. The third velocity column belongs to the hinge.
+
+```python
+import numpy as np
+
+increment = np.zeros((1, 9), dtype=np.float32)
+increment[0, 2] = 0.1
+delta = run.import_arrays(increment)
+q_dot = run.configuration_derivative(state.q, state.v)
+next_q = run.retract_configuration(state.q, displacement=delta)
+displacement = run.configuration_difference(q_from=state.q, q_to=next_q)
+```
+
+The derivative and updated configuration have shape `(W, nq)`. The
+displacement has shape `(W, nv)` and follows velocity order. Each input
+can have one shared row or one row per world. For a free root, the
+difference uses the shortest rotation. A zero quaternion or an ambiguous
+rotation at π raises `ValueError` in eager execution. Under JAX tracing
+or CUDA graph capture the affected rotation contains NaNs.
+
 ## Dynamics
 
 Dynamics use the same serial traversal as poses and Jacobians. Joint armature,
@@ -75,9 +110,12 @@ params = run.parameters()
 state = run.state(params)
 terms = run.dynamics_terms(params, state)
 assert terms.inertia_matrix.shape == (2, 9, 9)
-acceleration, status = run.forward_dynamics(params, state, errors="return")
+desired = run.import_arrays(np.zeros((1, num_dofs), dtype=np.float32))
+effort = run.inverse_dynamics(params, state, acceleration=desired)
+acceleration, status = run.forward_dynamics(
+    params, state, external_force=effort, errors="return"
+)
 status.raise_if_failed()
-effort = run.inverse_dynamics(params, state, acceleration)
 ```
 
 ### Force convention

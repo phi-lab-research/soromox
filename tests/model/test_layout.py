@@ -68,15 +68,23 @@ def test_shared_basis_and_coefficient_order() -> None:
 
 
 @pytest.mark.parametrize(
-    ("mount", "nq", "nv"),
+    ("mount", "num_coordinates", "num_dofs"),
     [
         (smx.JointSpec.fixed(), 0, 0),
         (smx.JointSpec.planar(), 3, 3),
         (smx.JointSpec.free(), 7, 6),
     ],
 )
-def test_root_and_compound_widths(mount: smx.JointSpec, nq: int, nv: int) -> None:
-    """Track the quaternion offset through strain and scalar joint blocks."""
+def test_root_and_compound_widths(
+    mount: smx.JointSpec, num_coordinates: int, num_dofs: int
+) -> None:
+    """Track the quaternion offset through strain and scalar joint blocks.
+
+    Args:
+        mount: Joint connecting the first link to the world.
+        num_coordinates: Stored coordinates contributed by this joint.
+        num_dofs: Generalized velocities contributed by this joint.
+    """
     root, child = hinged_rod().links
     yaw = smx.JointSpec.revolute("yaw", axis=(0, 0, 1))
     slide = smx.JointSpec.prismatic("slide", axis=(0, 1, 0))
@@ -89,16 +97,16 @@ def test_root_and_compound_widths(mount: smx.JointSpec, nq: int, nv: int) -> Non
     )
     first = model.link_layouts[0]
     base, wrist_layout = model.joint_layouts
-    assert base.q == slice(0, nq)
-    assert base.v == slice(0, nv)
-    assert first.q == slice(nq, nq + 1)
-    assert first.v == slice(nv, nv + 1)
+    assert base.q == slice(0, num_coordinates)
+    assert base.v == slice(0, num_dofs)
+    assert first.q == slice(num_coordinates, num_coordinates + 1)
+    assert first.v == slice(num_dofs, num_dofs + 1)
     assert wrist_layout.joint.motions == (yaw, slide)
-    assert wrist_layout.q == slice(nq + 1, nq + 3)
-    assert wrist_layout.v == slice(nv + 1, nv + 3)
+    assert wrist_layout.q == slice(num_coordinates + 1, num_coordinates + 3)
+    assert wrist_layout.v == slice(num_dofs + 1, num_dofs + 3)
     assert (model.num_generalized_coordinates, model.num_generalized_velocities) == (
-        nq + 4,
-        nv + 4,
+        num_coordinates + 4,
+        num_dofs + 4,
     )
 
 

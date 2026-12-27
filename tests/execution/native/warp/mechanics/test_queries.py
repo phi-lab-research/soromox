@@ -8,6 +8,7 @@ import warp as wp
 
 from soromox import ModelRuntime
 from soromox import model as sm
+from soromox.execution import UnsupportedQueryError
 from soromox.execution.warp import api
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
 from tests.execution.mechanical_cases import (
@@ -76,3 +77,21 @@ def test_interleaved_mechanics(device: str) -> None:
     np.testing.assert_array_equal(status.code.numpy(), [0, 2, 0, 0])
     assert np.isnan(value[rod].numpy()[0]).all()
     np.testing.assert_allclose(value[arm].numpy()[:, 1], 1.5696 / 0.052, rtol=1e-6)
+
+
+def test_unsupported_workspace(device: str) -> None:
+    """Reject queries without a mechanical buffer layout before allocation.
+
+    Args:
+        device: Warp device alias.
+
+    Returns:
+        None. Verify queries with their own result layouts fail explicitly.
+    """
+    run = compliant_arm().build().prepare(backend="warp", device=device)
+    for name in ("cross_section_contours", "actuation_matrix"):
+        run.query(name)
+        with pytest.raises(UnsupportedQueryError, match=name):
+            api.allocate_output(run, name)
+        with pytest.raises(UnsupportedQueryError, match=name):
+            api.allocate_workspace(run, name)

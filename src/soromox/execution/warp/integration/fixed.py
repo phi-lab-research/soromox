@@ -8,6 +8,7 @@ import warp as wp
 
 from ...arrays import Control, Parameters, State
 from ...integration import Continuation, Rollout
+from ...status import OPERATION_IDS
 from .. import commands as submit
 from ..mechanics.workspace import Workspace, allocate_workspace
 from ..status import WarpStatus
@@ -15,13 +16,23 @@ from ..status import WarpStatus
 
 @dataclass
 class _Stage:
-    """Keep each derivative live until the final weighted sum."""
+    """Keep each derivative live until the final weighted sum.
+
+    Args:
+        status: World diagnostics for this stage.
+        codes: Per-world failure codes.
+        acceleration: Native acceleration rows, grouped by model when needed.
+        workspace: Private mechanical scratch for the stage.
+        projection: Reusable actuation buffers by model.
+        configuration_rates: Storage for configuration rates including quaternion rates.
+    """
 
     status: WarpStatus
     codes: wp.array
     acceleration: wp.array | dict
     workspace: Workspace
     projection: dict = field(default_factory=dict)
+    configuration_rates: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -203,7 +214,7 @@ def commit(state, proposal, status, out, *, scratch=None):
             outputs=[*fields[8:], codes],
             device=run.device,
         )
-    status.record(codes, 11)
+    status.record(codes, OPERATION_IDS["fixed_step"])
     return out, status
 
 
@@ -351,7 +362,7 @@ class _PreparedRollout:
                 inputs=[valid, self.codes],
                 device=valid.device,
             )
-            self.status.record(self.codes, 11)
+            self.status.record(self.codes, OPERATION_IDS["fixed_step"])
 
     def execute(
         self, owner: Any, count: int, ids: tuple[int, ...]

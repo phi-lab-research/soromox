@@ -253,6 +253,7 @@ class FixedStepIntegrator:
         derivative_mode: str = "mixed",
         modes: tuple[str, ...] = (),
         wrt: tuple[str | ParameterRef, ...] = (),
+        coordinates: str = "storage",
     ) -> Callable | DifferentiableQuery:
         """Bind a step for evaluation or linearization.
 
@@ -264,6 +265,8 @@ class FixedStepIntegrator:
                 when another derivative option is set.
             wrt: Operand names or single-entity parameter references. An empty
                 tuple selects every differentiable input supplied at evaluation.
+            coordinates: Use "storage" for the stored configuration or "tangent"
+                for perturbations in generalized velocity coordinates.
 
         Returns:
             The primal callable with default options. Requesting products, inputs
@@ -275,7 +278,7 @@ class FixedStepIntegrator:
         """
         if name != "step":
             raise UnsupportedQueryError(name)
-        if not (modes or wrt or derivative_mode != "mixed"):
+        if not (coordinates != "storage" or modes or wrt or derivative_mode != "mixed"):
             return self.step
         return DifferentiableQuery(
             self.runtime,
@@ -284,4 +287,5 @@ class FixedStepIntegrator:
             derivative_mode,
             tuple(modes or ("jvp", "vjp")),
             tuple(wrt),
+            coordinates,
         )

@@ -15,6 +15,8 @@ from soromox.execution import (
     backends,
     mechanics,
 )
+from soromox.execution.actuation import queries as actuation
+from soromox.execution.status import OPERATION_IDS
 from tests.cases.mechanisms import compliant_arm
 
 
@@ -106,11 +108,25 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         "inverse_dynamics": ("acceleration",),
         "forward_dynamics": ("control",),
     }
+    assert tuple(families) == mechanics.OPERATIONS
+    expected_order = list(families)
+    expected_order.insert(
+        expected_order.index("jacobian") + 1, "jacobian_time_derivative"
+    )
+    assert [
+        name for name in vars(ModelRuntime) if name in expected_order
+    ] == expected_order
+    with pytest.raises(UnsupportedQueryError, match="unregistered"):
+        mechanics.bind(runtime, "unregistered", probe.resolve)
+    with pytest.raises(UnsupportedQueryError, match="unregistered"):
+        mechanics.output_shape("unregistered", 1, 2)
     for name, operands in families.items():
         direct = getattr(runtime, name)
         cached = runtime.query(name)
         assert signature(direct) == signature(cached)
         options = {"external_force": None} if name == "forward_dynamics" else {}
+        if name == "jacobian":
+            options["expressed_in"] = "world"
         options.update(errors="raise", workspace=None, out=None, status=None)
         expected = [
             Parameter(
@@ -134,4 +150,38 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
     for forward in (runtime.forward_dynamics, runtime.query("forward_dynamics")):
         with pytest.raises(TypeError, match="tau"):
             forward(None, None, tau=None)
+    assert probe.calls == 0
+
+
+def test_operation_ids() -> None:
+    """Keep operation IDs distinct and independent of method order."""
+    assert set(mechanics.OPERATIONS) <= OPERATION_IDS.keys()
+    assert len(set(OPERATION_IDS.values())) == len(OPERATION_IDS)
+    assert 0 not in OPERATION_IDS.values()
+    assert OPERATION_IDS["dynamics_terms"] == 9
+    assert OPERATION_IDS["inverse_dynamics"] == 8
+    assert OPERATION_IDS["forward_dynamics"] == 7
+
+
+def test_actuation_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check direct and bound actuation signatures without evaluating a model.
+
+    Args:
+        monkeypatch: Substitute a backend that counts launches.
+
+    Returns:
+        None. Verify query order and rejection of unknown names.
+    """
+    probe = Probe()
+    monkeypatch.setattr(backends, "load_backend", lambda name: probe)
+    runtime = compliant_arm().build().prepare(backend="warp")
+    assert (
+        tuple(name for name in vars(ModelRuntime) if name in actuation.OPERATIONS)
+        == actuation.OPERATIONS
+    )
+    for name in actuation.OPERATIONS:
+        bound = actuation.bind(runtime, name, probe.resolve)
+        assert signature(getattr(runtime, name)) == signature(bound)
+    with pytest.raises(UnsupportedQueryError, match="unregistered"):
+        actuation.bind(runtime, "unregistered", probe.resolve)
     assert probe.calls == 0

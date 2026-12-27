@@ -7,21 +7,13 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ..arrays import Control, Parameters, State
 from ..mechanics.queries import _validate_vector
-from ..queries import ErrorPolicy, Query
+from ..queries import ErrorPolicy, Query, UnsupportedQueryError
 from .layout import unsupported as unsupported
 
 if TYPE_CHECKING:
     from ...model import Model
     from ..runtime import ModelRuntime
     from ..status import Status
-
-OPERATIONS = (
-    "actuation_matrix",
-    "actuation_force",
-    "transmission_coordinates",
-    "transmission_rates",
-    "state_derivative",
-)
 
 
 class StateDerivative(NamedTuple):
@@ -121,6 +113,16 @@ class _PlantStateDerivativeQuery(Query):
         return evaluate(self, params, state, control, external_force, errors)
 
 
+_QUERY_TYPES = {
+    "actuation_matrix": _TransmissionQuery,
+    "transmission_coordinates": _TransmissionQuery,
+    "transmission_rates": _TransmissionQuery,
+    "actuation_force": _ActuationForceQuery,
+    "state_derivative": _PlantStateDerivativeQuery,
+}
+OPERATIONS = tuple(_QUERY_TYPES)
+
+
 def bind(runtime: ModelRuntime, name: str, evaluator: Callable) -> Query:
     """Bind an actuator query.
 
@@ -131,11 +133,14 @@ def bind(runtime: ModelRuntime, name: str, evaluator: Callable) -> Query:
 
     Returns:
         Callable with the operation's operand signature.
+
+    Raises:
+        UnsupportedQueryError: If the name has no actuator binding.
     """
-    cls = {
-        "state_derivative": _PlantStateDerivativeQuery,
-        "actuation_force": _ActuationForceQuery,
-    }.get(name, _TransmissionQuery)
+    try:
+        cls = _QUERY_TYPES[name]
+    except KeyError:
+        raise UnsupportedQueryError(f"Unknown actuation query: {name}") from None
     return cls(runtime, name, evaluator)
 
 
@@ -248,8 +253,15 @@ def evaluate(
         )
         if solve_status is not status:
             status = run._ops.merge_status(status, solve_status)
-        velocity = state.v if len(groups) == 1 else {m: state[m].v for m in groups}
-        value = StateDerivative(velocity, acceleration, select("actuator_state_dot"))
+        if stage is None:
+            configuration_rates = run._ops.configuration_rates(state)
+        else:
+            configuration_rates = run._ops.configuration_rates(
+                state, out=stage.configuration_rates
+            )
+        value = StateDerivative(
+            configuration_rates, acceleration, select("actuator_state_dot")
+        )
     else:
         value = select("generalized_force" if name == "actuation_force" else name)
     if errors == "return":

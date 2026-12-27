@@ -10,6 +10,7 @@ import warp as wp
 from soromox import ModelRuntime
 from soromox import model as sm
 from soromox.execution import NumericalError, StatusCode
+from soromox.execution.warp.operands import can_read_on_host
 from tests.cases.inputs import FIVE_WORLDS
 from tests.cases.mechanisms import filtered_flexor, hinged_rod
 
@@ -126,3 +127,18 @@ def test_status_and_import(device: str) -> None:
     if device != "cpu":
         with pytest.raises(ValueError, match="cuda"):
             run.control(flexor=wp.ones((2, 1), dtype=wp.float32, device="cpu"))
+
+
+def test_host_access_during_capture(device: str) -> None:
+    """Inspect ordinary arrays only outside graph capture.
+
+    Args:
+        device: Warp device name.
+    """
+    values = wp.ones(2, device=device)
+    assert can_read_on_host(values)
+    if device != "cpu":
+        with wp.ScopedCapture(device=device):
+            assert not can_read_on_host(values)
+            values.zero_()
+        assert can_read_on_host(values)

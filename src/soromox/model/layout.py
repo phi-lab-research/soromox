@@ -152,7 +152,7 @@ def resolve_layout(
     pending: list[tuple[LinkSpec, JointSpec, int | None]] = [
         (spec.root, spec.root_joint, None)
     ]
-    nq = nv = 0
+    num_coordinates = num_dofs = 0
     while pending:
         link, joint, parent = pending.pop()
         choice = choices.get(link)
@@ -168,11 +168,18 @@ def resolve_layout(
             grid = choice._resolve(strain_plane=link.strain_plane, breakpoints=splits)
             width = choice.num_coordinates
 
-        joint_nq, joint_nv = _joint_widths(joint)
-        q_start, v_start = nq + joint_nq, nv + joint_nv
+        joint_num_coordinates, joint_num_dofs = _joint_widths(joint)
+        q_start, v_start = (
+            num_coordinates + joint_num_coordinates,
+            num_dofs + joint_num_dofs,
+        )
         index = len(links)
         joints.append(
-            JointLayout(joint=joint, q=slice(nq, q_start), v=slice(nv, v_start))
+            JointLayout(
+                joint=joint,
+                q=slice(num_coordinates, q_start),
+                v=slice(num_dofs, v_start),
+            )
         )
         links.append(
             LinkLayout(
@@ -184,7 +191,7 @@ def resolve_layout(
                 v=slice(v_start, v_start + width),
             )
         )
-        nq, nv = q_start + width, v_start + width
+        num_coordinates, num_dofs = q_start + width, v_start + width
         for child, mount in reversed(children.get(link, ())):
             pending.append((child, mount, index))
     return tuple(links), tuple(joints)

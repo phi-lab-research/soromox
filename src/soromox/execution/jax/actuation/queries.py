@@ -11,7 +11,7 @@ from ...actuation import layout
 from ...actuation.queries import ActuationTerms
 from ...arrays import Control, Parameters, State
 from ...runtime import ModelRuntime
-from ...status import Status
+from ...status import OPERATION_IDS, Status
 from ..status import make_status
 
 
@@ -181,6 +181,6 @@ def resolve(runtime: ModelRuntime) -> Callable:
                 for value in terms
             )
         )
-        return {model: result}, make_status(~valid, 10)
+        return {model: result}, make_status(~valid, OPERATION_IDS["actuation"])
 
     return evaluate

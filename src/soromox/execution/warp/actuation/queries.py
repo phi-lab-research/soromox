@@ -11,7 +11,7 @@ from ...actuation import layout
 from ...actuation.queries import ActuationTerms
 from ...arrays import Control, Parameters, State
 from ...runtime import ModelRuntime
-from ...status import Status
+from ...status import OPERATION_IDS, Status
 from .. import commands as submit
 from ..fields import bind_fields
 from ..operands import gather
@@ -446,7 +446,7 @@ def resolve(runtime: ModelRuntime) -> Callable:
             )
             for model, launch in launchers.items()
         }
-        status.record(status_codes, 10)
+        status.record(status_codes, OPERATION_IDS["actuation"])
         return groups, status
 
     return evaluate

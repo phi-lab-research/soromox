@@ -4,7 +4,7 @@
 import warp as wp
 
 from ...mechanics import serial as s
-from ..math.lie_algebra import se3
+from ..math.lie_algebra import se3, so2
 from ..math.lie_algebra.jacobian_coefficients import (
     spatial_left_jacobian_coefficients,
     spatial_left_jacobian_derivatives,
@@ -126,6 +126,57 @@ def eval_frame_motion(
         screw = Vec6d()
         samples = magnus.Samples()
         transform = wp.mat44d()
+        if kind == s.FREE or kind == s.PLANAR:
+            root_motion = Motion()
+            position = wp.vec3d()
+            shift = int(0)
+            count = int(6)
+            if kind == s.FREE:
+                quat = wp.quatd(
+                    packed_params[local_world_id, offset - 1],
+                    packed_params[local_world_id, offset],
+                    packed_params[local_world_id, offset + 1],
+                    packed_params[local_world_id, offset + 2],
+                )
+                if not (wp.length(quat) > wp.float64(0.0)):
+                    valid = False
+                root_motion.rotation = base.rotation * wp.quat_to_matrix(
+                    wp.normalize(quat)
+                )
+                for k in range(3):
+                    position[k] = packed_params[local_world_id, offset + 3 + k]
+            else:
+                shift = 2
+                count = 3
+                base_angle = packed_params[local_world_id, offset]
+                root_motion.rotation = base.rotation * so2.exp(base_angle)
+                for k in range(2):
+                    position[k] = packed_params[local_world_id, offset + 1 + k]
+            root_motion.position = base.position + base.rotation * position
+            if compute_columns:
+                base_speed = Vec6d()
+                for j in range(num_dofs):
+                    col = Vec6d()
+                    if j < count:
+                        col[shift + j] = wp.float64(1.0)
+                        base_speed[shift + j] = packed_params[
+                            local_world_id, offset + num_dofs + j
+                        ]
+                    path.columns[local_world_id, node, j] = transport(
+                        base, point_column(col, -position)
+                    )
+                root_motion.velocity = transport(
+                    base, point_column(base_speed, -position)
+                )
+                root_motion.bias = transport(
+                    base,
+                    spatial_vector(
+                        wp.vec3d(),
+                        -wp.cross(angular_part(base_speed), linear_part(base_speed)),
+                    ),
+                )
+            path.poses[local_world_id, node] = root_motion
+            continue
         if kind == s.FIXED:
             for a in range(4):
                 for b in range(4):

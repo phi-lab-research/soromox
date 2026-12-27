@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 
 from soromox import model as sm
-from soromox.execution import UnsupportedQueryError
 from tests.cases.mechanisms import filtered_flexor
 from tests.execution.mechanical_cases import (
     check_arm,
@@ -54,10 +53,9 @@ def test_mechanical_reference(case: Callable) -> None:
 
 
 def test_layout_support_is_checked_at_query_binding() -> None:
-    """Reject floating bases before tracing."""
+    """Bind floating bases without evaluating the model."""
     spec = filtered_flexor().with_actuators()
     spec = sm.ModelSpec(spec.root, root_joint=sm.JointSpec.free("base"))
     model = spec.build(spatial_discretization=sm.GVS.legendre(order=1))
     run = model.prepare(backend="jax", device="cpu")
-    with pytest.raises(UnsupportedQueryError, match="free"):
-        run.query("forward_dynamics")
+    assert run.query("forward_dynamics").name == "forward_dynamics"
