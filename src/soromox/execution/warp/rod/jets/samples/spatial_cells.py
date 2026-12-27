@@ -155,7 +155,8 @@ def _last_node(model: SpatialRodJetData, samples: _SpatialSamplingData, sample: 
     )
 
 
-@wp.func
+# Avoid copying the spatial descriptors at every step of the CPU loop.
+@wp.func(inline=True)
 def _increment(
     model: SpatialRodJetData,
     samples: _SpatialSamplingData,
