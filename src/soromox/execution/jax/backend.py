@@ -71,8 +71,8 @@ def resolve(runtime, name):
 
 
 try:
-    from .integration.diffrax import Adaptive
+    from .integration.diffrax import DiffraxIntegrator
 except ModuleNotFoundError as error:
     if error.name != "diffrax":
         raise
-    Adaptive = None
+    DiffraxIntegrator = None

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from ..queries import UnsupportedQueryError
 
 if TYPE_CHECKING:
-    from ..jax.integration.diffrax import Adaptive
+    import diffrax as dfx
+
+    from ..jax.integration.diffrax import DiffraxIntegrator
     from ..runtime import ModelRuntime
 
 
@@ -23,12 +25,16 @@ class Diffrax:
         max_steps: Positive bound on attempted steps per world.
     """
 
-    solver: Any
-    stepsize_controller: Any
-    adjoint: Any
+    solver: dfx.AbstractSolver
+    """Explicit method used independently in each world."""
+    stepsize_controller: dfx.AbstractStepSizeController
+    """Adaptive step size policy and tolerances."""
+    adjoint: dfx.AbstractAdjoint
+    """Differentiation strategy used by the Diffrax solve."""
     max_steps: int = 4096
+    """Attempt limit per world and interval, including rejected trials."""
 
-    def bind(self, runtime: ModelRuntime, *, dt: float) -> Adaptive:
+    def bind(self, runtime: ModelRuntime, *, dt: float) -> DiffraxIntegrator:
         """Prepare an adaptive rollout for JAX.
 
         Args:
@@ -39,8 +45,10 @@ class Diffrax:
             Adaptive integrator with continuation support.
 
         Raises:
-            UnsupportedQueryError: The runtime cannot execute Diffrax.
+            ValueError: If dt or the step budget is invalid.
+            UnsupportedQueryError: If the backend, solver, controller or adjoint
+                cannot provide the requested integration.
         """
-        if runtime.backend != "jax" or runtime._ops.Adaptive is None:
+        if runtime.backend != "jax" or runtime._ops.DiffraxIntegrator is None:
             raise UnsupportedQueryError("Diffrax requires JAX and the diffrax package")
-        return runtime._ops.Adaptive(runtime, self, dt)
+        return runtime._ops.DiffraxIntegrator(runtime, self, dt)

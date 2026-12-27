@@ -7,10 +7,16 @@ import numpy as np
 import pytest
 
 import soromox as smx
+from soromox.execution.integration import Rollout
+from soromox.execution.jax.integration.diffrax import (
+    DiffraxIntegrator,
+    DiffraxRestartState,
+)
+from soromox.execution.status import Status
 from tests.execution.integration_cases import check_rollout, rotor
 
 
-def test_adaptive_restart():
+def test_adaptive_restart() -> None:
     """Recover the exact filter law through two intervals and an unsaved boundary."""
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         run = rotor().prepare(
@@ -28,7 +34,19 @@ def test_adaptive_restart():
         with pytest.raises(smx.UnsupportedQueryError):
             solver.step(p, x)
 
-        def loss(u):
+        assert isinstance(solver, DiffraxIntegrator)
+
+        def loss(
+            u: jax.Array,
+        ) -> tuple[jax.Array, tuple[Rollout, Rollout, Status, Status]]:
+            """Differentiate a resumed solve with respect to a held command.
+
+            Args:
+                u: Motor commands with one row per world.
+
+            Returns:
+                Summed terminal filter values and both rollouts and statuses.
+            """
             control = run.control(motor=u)
             first, status = solver.rollout(
                 p, x, control, duration=0.015, save_at=[0.01], errors="return"
@@ -46,7 +64,7 @@ def test_adaptive_restart():
         second.raise_if_failed()
         check_rollout(first, np.asarray, sample_time=0.01, end_time=0.015)
         check_rollout(last, np.asarray, sample_time=0.03, end_time=0.03)
-        assert last.continuation.solver_state is not None
+        assert isinstance(last.continuation.solver_state, DiffraxRestartState)
         expected = 1 - np.exp(-1.5)
         np.testing.assert_allclose(gradient, expected, atol=1e-8)
         np.testing.assert_allclose(value, 3 * expected, atol=1e-8)
@@ -67,7 +85,7 @@ def test_adaptive_restart():
             )
 
 
-def test_failure_is_local():
+def test_failure_is_local() -> None:
     """Limit the step budget so only the moving world needs a retry."""
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         run = rotor().prepare(
