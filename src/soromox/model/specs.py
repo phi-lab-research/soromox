@@ -184,7 +184,7 @@ class LinkSpec(_FrameOwner):
             length: Rod reference length [m]. Supplying it selects rod geometry.
             density: Rod density [kg/m³].
             cross_section: Cross section or profile perpendicular to the undeformed local x axis.
-            material: Elastic properties of the rod.
+            material: Uniform elastic properties or a profile over link fractions.
             reference_strain: Six components ordered as curvature and twist
                 about x, y, z [rad/m], then translational strain along x, y, z.
                 The default (0, 0, 0, 1, 0, 0) describes a straight rod.
@@ -194,6 +194,9 @@ class LinkSpec(_FrameOwner):
             inertia_com: Central body tensor in the base axes [kg·m²].
             tip: Fixed tip pose or translation [m] for a body. Defaults to
                 identity. The resulting pose is stored in ``tip_transform``.
+
+        Returns:
+            None. Store the validated rod or prescribed body properties.
 
         Raises:
             ValueError: If either description is incomplete, both are supplied,

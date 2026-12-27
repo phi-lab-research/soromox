@@ -87,6 +87,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
 
     Returns:
         Backend query.
+
+    Raises:
+        UnsupportedQueryError: If an observable spans multiple model groups.
     """
     if name == "cross_section_contours":
         return resolve_contours(runtime, name)

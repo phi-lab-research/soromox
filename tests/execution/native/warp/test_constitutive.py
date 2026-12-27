@@ -9,7 +9,7 @@ from tests.cases.mechanisms import compliant_arm
 from tests.execution.constitutive_cases import check_observables
 
 
-def test_observables(device):
+def test_observables(device: str) -> None:
     """Exercise Warp observables.
 
     Args:
@@ -18,7 +18,7 @@ def test_observables(device):
     check_observables("warp", device, lambda x: x.numpy())
 
 
-def test_direct_observables(device):
+def test_direct_observables(device: str) -> None:
     """Read changed joint fields without constructing a derivative recording.
 
     Args:

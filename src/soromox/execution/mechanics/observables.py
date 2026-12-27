@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from ...model import Frame, FrameBinding, Link
+from ...model import Frame, FrameBinding, Link, Model
 from ..arrays import Parameters, State
 from ..queries import ErrorPolicy, Query, UnsupportedQueryError
 from .serial import Builder
@@ -26,7 +26,7 @@ OPERATIONS = (
 )
 
 
-def strain_map(model: Any, target: Frame, worlds: int) -> tuple[Any, np.ndarray]:
+def strain_map(model: Model, target: Frame, worlds: int) -> tuple[Link, np.ndarray]:
     """Resolve a frame to its reference field and scalar basis weights.
 
     Args:
@@ -35,7 +35,13 @@ def strain_map(model: Any, target: Frame, worlds: int) -> tuple[Any, np.ndarray]
         worlds: Local world count.
 
     Returns:
-        Parameter key and map from link coordinates into angular and linear strain.
+        Resolved link and basis of shape (*grid, 6, link coordinates).
+        The first grid axis contains one shared row or one row per world.
+
+    Raises:
+        TypeError: If the target has no owning frame.
+        UnsupportedQueryError: If the target is not a supported rod location.
+        ValueError: If the coordinate rows do not match the world count.
     """
     if not isinstance(target, Frame) or target.owner is None:
         raise TypeError("Expected a rod frame")
@@ -140,6 +146,8 @@ class Strain(Observable):
             errors: Raise or return diagnostics.
 
         Returns:
-            Native strain values with optional status.
+            Strain in material axes with shape (worlds, *samples, 6).
+            Angular strain in rad/m precedes dimensionless translational
+            strain. With errors="return", status follows the strain array.
         """
         return self._sample(params, state, target, errors)

@@ -846,7 +846,8 @@ class ModelRuntime:
             errors: Raise or return diagnostics.
 
         Returns:
-            One matrix per world in velocity order.
+            Matrix of shape (W, nv, nv) in velocity order, optionally
+            paired with status.
         """
         return self.query("stiffness_matrix")(params, state, errors=errors)
 
@@ -861,7 +862,8 @@ class ModelRuntime:
             errors: Raise or return diagnostics.
 
         Returns:
-            One matrix per world in velocity order.
+            Matrix of shape (W, nv, nv) in velocity order, optionally
+            paired with status.
         """
         return self.query("damping_matrix")(params, state, errors=errors)
 
@@ -876,7 +878,8 @@ class ModelRuntime:
             errors: Raise or return diagnostics.
 
         Returns:
-            One matrix per world in velocity order.
+            Matrix of shape (W, nv, nv) in velocity order, optionally
+            paired with status.
         """
         return self.query("coriolis_matrix")(params, state, errors=errors)
 
@@ -891,7 +894,7 @@ class ModelRuntime:
             errors: Raise or return diagnostics.
 
         Returns:
-            One generalized force per world.
+            Generalized effort of shape (W, nv), optionally paired with status.
         """
         return self.query("elastic_force")(params, state, errors=errors)
 
@@ -906,7 +909,7 @@ class ModelRuntime:
             errors: Raise or return diagnostics.
 
         Returns:
-            One generalized force per world.
+            Generalized effort of shape (W, nv), optionally paired with status.
         """
         return self.query("damping_force")(params, state, errors=errors)
 
@@ -921,7 +924,7 @@ class ModelRuntime:
             errors: Raise or return diagnostics.
 
         Returns:
-            One scalar per world.
+            Energy in joules of shape (W,), optionally paired with status.
         """
         return self.query("kinetic_energy")(params, state, errors=errors)
 
@@ -936,7 +939,7 @@ class ModelRuntime:
             errors: Raise or return diagnostics.
 
         Returns:
-            One scalar per world.
+            Energy in joules of shape (W,), optionally paired with status.
         """
         return self.query("gravitational_energy")(params, state, errors=errors)
 
@@ -951,7 +954,7 @@ class ModelRuntime:
             errors: Raise or return diagnostics.
 
         Returns:
-            One scalar per world.
+            Energy in joules of shape (W,), optionally paired with status.
         """
         return self.query("elastic_energy")(params, state, errors=errors)
 
@@ -966,7 +969,7 @@ class ModelRuntime:
             errors: Raise or return diagnostics.
 
         Returns:
-            One scalar per world.
+            Energy in joules of shape (W,), optionally paired with status.
         """
         return self.query("potential_energy")(params, state, errors=errors)
 
@@ -981,7 +984,7 @@ class ModelRuntime:
             errors: Raise or return diagnostics.
 
         Returns:
-            One scalar per world.
+            Energy in joules of shape (W,), optionally paired with status.
         """
         return self.query("total_energy")(params, state, errors=errors)
 
@@ -1002,6 +1005,8 @@ class ModelRuntime:
             errors: Raise or return diagnostics.
 
         Returns:
-            Angular and linear strain at each material point.
+            Strain of shape (W, *samples, 6) in material axes, optionally
+            paired with status. Angular strain in rad/m comes first, followed
+            by dimensionless translational strain.
         """
         return self.query("strain")(params, state, target, errors=errors)

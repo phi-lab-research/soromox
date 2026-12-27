@@ -1,18 +1,26 @@
 """Checks for varying geometry, material and controller operators."""
 
+from collections.abc import Callable
+from typing import Any
+
 import numpy as np
 
 from soromox import model as sm
 from tests.cases.mechanisms import compliant_arm
 
 
-def check_observables(backend, device, host):
-    """Compare tube energies to independent polynomial integrals.
+def check_observables(
+    backend: str, device: str, host: Callable[[Any], np.ndarray]
+) -> None:
+    """Compare tube energies with independent polynomial integrals.
 
     Args:
-        backend: Native array backend.
+        backend: Numerical backend to prepare.
         device: Target device.
-        host: Conversion for assertions.
+        host: Convert native results to NumPy for comparison.
+
+    Returns:
+        None. Check energy, sampled strain and controller matrices.
     """
     tube = sm.LinkSpec(
         "tube",

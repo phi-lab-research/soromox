@@ -238,7 +238,15 @@ class MaterialProfile:
     """Isotropic Young moduli and Poisson ratios."""
 
     def __post_init__(self) -> None:
-        """Check the interval and freeze the knot values."""
+        """Check the interval and freeze the knot values.
+
+        Returns:
+            None. Store immutable positions and material samples.
+
+        Raises:
+            ValueError: If the knot count, order or endpoints are invalid.
+            TypeError: If a sample is not an isotropic material.
+        """
         materials = tuple(self.materials)
         knots = _as_vector(self.knots, len(materials), "material knots")
         if (

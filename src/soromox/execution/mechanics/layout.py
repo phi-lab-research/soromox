@@ -50,13 +50,26 @@ REST, STIFFNESS, DAMPING, ARMATURE = range(4)
 
 @dataclass
 class Dynamics:
-    """Physical inputs for a complete group, with one row per mass site."""
+    """Shared layout for the mass sites and elastic elements of one group.
+
+    Args:
+        path: Motion traversal with a target at each mass site.
+        sites: Site geometry, quadrature weights and interpolation indices.
+        joints: Coordinate indices and parameter offsets of joint axes.
+        impedance: Preload, stiffness and damping coefficients by velocity row.
+        rest_energy: Constant contribution to elastic energy in joules.
+    """
 
     path: serial.Traversal
+    """Motion nodes in parent order."""
     sites: np.ndarray
+    """One row per attached mass or quadrature point."""
     joints: np.ndarray
+    """Joint offsets in the packed physical fields."""
     impedance: np.ndarray
+    """Linear passive effort coefficients."""
     rest_energy: float
+    """Elastic energy offset in joules."""
 
 
 def dynamics(model: sm.Model, num_worlds: int) -> Dynamics:

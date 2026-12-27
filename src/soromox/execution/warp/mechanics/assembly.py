@@ -13,6 +13,17 @@ from .strain import basis_column
 
 @wp.struct
 class Dynamics:
+    """Physical fields and output buffers for one group of worlds.
+
+    Attributes:
+        rest_energy: Constant elastic energy contribution in joules.
+        compute_stiffness: Whether to assemble elastic stiffness terms.
+        sites: Quadrature and mass site descriptors in traversal order.
+        joints: Velocity indices and packed field offsets by joint axis.
+        impedance: Preload, stiffness and damping coefficients.
+        terms: Writable mechanical results, one row per world.
+    """
+
     rest_energy: wp.float64
     compute_stiffness: bool
     sites: wp.array2d[wp.float64]
@@ -23,6 +34,14 @@ class Dynamics:
 
 @wp.struct
 class Mass:
+    """Inertial properties at a mass site.
+
+    Attributes:
+        mass: Site mass in kilograms.
+        com: Center of mass offset in local meters.
+        inertia_com: Central inertia tensor in local axes in kg m².
+    """
+
     mass: wp.float64
     com: wp.vec3d
     inertia_com: wp.mat33d
