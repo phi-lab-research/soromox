@@ -259,3 +259,40 @@ def rod_with_rigid_spacer() -> smx.Model:
     spec = smx.ModelSpec(a).attach(b, parent=a.tip).attach(c, parent=b.tip)
     bend = smx.GVS.legendre(order=0, strain_components=("kappa_y",))
     return spec.build(spatial_discretization={a: bend, b: smx.GVS.rigid(), c: bend})
+
+
+def bending_rod(
+    *, rolling: bool, plane: str | None = "xy", order: int = 0, points: int = 5
+) -> smx.Model:
+    """Build the same bending rod with planar or full spatial transport.
+
+    Args:
+        rolling: Allow rotation about the longitudinal axis at the base.
+        plane: Local strain plane, or None for spatial transport.
+        order: Legendre degree for the bending strain.
+        points: Quadrature points per interval.
+
+    Returns:
+        Rod model with a fixed or rolling base.
+    """
+    link = smx.LinkSpec(
+        "bend",
+        length=0.15,
+        density=1000.0,
+        material=smx.IsotropicMaterial(2.0e6, 0.45),
+        cross_section=smx.CrossSection.circular(radius=0.01),
+        strain_plane=plane,
+    )
+    joint = (
+        smx.JointSpec.revolute("roll", axis=(1, 0, 0))
+        if rolling
+        else smx.JointSpec.fixed()
+    )
+    spec = smx.ModelSpec(link, root_joint=joint)
+    return spec.build(
+        spatial_discretization=smx.GVS.legendre(
+            order=order,
+            strain_components=("kappa_z",),
+            quadrature=smx.GaussLegendre(points=points),
+        )
+    )

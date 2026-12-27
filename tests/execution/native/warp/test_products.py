@@ -18,6 +18,7 @@ from tests.cases.mechanisms import (
 from tests.execution.derivative_cases import (
     check_forward_dynamics_derivatives,
     check_products,
+    check_straight_rod_jacobian,
 )
 
 
@@ -285,3 +286,15 @@ def test_root_translation(mode: str) -> None:
         gradient = record.vjp(delta).state
         np.testing.assert_array_equal(gradient.q.numpy()[:, 4:7], 0.0)
         np.testing.assert_array_equal(gradient.v.numpy()[:, 3:6], 0.0)
+
+
+def test_straight_rod_jacobian(device: str) -> None:
+    """Check the pose derivative of a straight planar rod.
+
+    Args:
+        device: Warp device alias.
+    """
+    check_straight_rod_jacobian(
+        lambda m: m.prepare(backend="warp", device=device, dtype="float64"),
+        lambda x: x.numpy(),
+    )
