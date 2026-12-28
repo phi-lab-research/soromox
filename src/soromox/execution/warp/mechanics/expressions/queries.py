@@ -1,6 +1,7 @@
 """Bind scalar mechanics expressions once for a homogeneous batch."""
 
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -82,8 +83,10 @@ def eval_query(
         else plan.path
     )
     path.coordinates = graph.sample(path.coordinates)[None]
-    if len(path.basis_samples) > 1:
-        path.basis_samples = graph.sample(path.basis_samples)[None]
+    if len(path.strain_basis.samples) > 1:
+        path.strain_basis = replace(
+            path.strain_basis, samples=graph.sample(path.strain_basis.samples)[None]
+        )
     packed = np.concatenate([params[k].ravel() for k in path.fields])
     if kinematic:
         poses = eval_frame_poses(path, packed, q)
