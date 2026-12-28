@@ -2,7 +2,6 @@
 """Forward and transpose replay of local partials on Warp."""
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -14,9 +13,7 @@ from ...derivatives import DifferentiableQuery, InputCotangents, Linearization, 
 from ...mechanics import OPERATIONS, DynamicsTerms
 from ...queries import UnsupportedQueryError
 from .. import commands as submit
-from .. import workspace
 from ..fields import describe_fields
-from ..math.expressions import ExpressionGraph
 from ..math.expressions import graph as ops
 from ..math.expressions.evaluation import eval_operation
 from ..mechanics.factors import ForwardDynamicsStage, InertiaFactors
@@ -24,10 +21,8 @@ from ..mechanics.workspace import allocate_workspace, observe_solve
 from . import groups
 from .autodiff import local_partials
 from .forward_dynamics import (
-    ImplicitSolveSlots,
     apply_inverse_inertia,
 )
-from .mechanics import record
 
 zeros_like = wp.zeros_like
 _Result = State | DynamicsTerms[wp.array] | StateDerivative | wp.array
@@ -167,7 +162,7 @@ def _pack_inputs_kernel(fields: wp.array[Any], packed: wp.array2d[wp.float64]) -
 
     Args:
         fields: Native views retaining singleton or local world rows.
-        packed: Dynamic input values for the scalar program.
+        packed: Dynamic input values for the derivative instructions.
 
     Returns:
         None. Write each field to its assigned columns in packed.
@@ -261,91 +256,6 @@ def _parts(x: _Result) -> list[wp.array]:
     return [x]
 
 
-@dataclass(frozen=True)
-class _DerivativeProgram:
-    """Immutable device program for a single operation and input layout.
-
-    Args:
-        rows: Compacted instructions in dependency order.
-        sources: Slot indices for the selected input scalars.
-        targets: Slot indices for the output scalars.
-        boundaries: Implicit solve sites between scalar instruction ranges.
-        samples: Optional per-world material samples.
-        input_width: Number of primal scalars packed per world.
-    """
-
-    rows: wp.array
-    """Four columns per instruction for operation, two sources and literal."""
-    sources: wp.array
-    """Input slots in tangent order."""
-    targets: wp.array
-    """Result slots in output order, allowing repeated indices."""
-    boundaries: tuple[ImplicitSolveSlots, ...]
-    """Solve boundaries in chronological order, with compact slot indices."""
-    samples: tuple[wp.array, ...]
-    """Device sample grids in graph input order."""
-    input_width: int
-    """Packed row width including inactive primal inputs."""
-
-
-def _compile(
-    binding: DifferentiableQuery,
-    values: dict[str, Any],
-    selected: tuple[tuple[str, tuple | None], ...],
-    stages: list[ForwardDynamicsStage],
-) -> _DerivativeProgram:
-    """Resolve scalar dependencies once for the requested input and output layout.
-
-    Args:
-        binding: Fixed query or step.
-        values: Primal containers supplying shapes and static choices.
-        selected: Active field keys in tangent order.
-        stages: Primal accelerations and factors for this operation.
-
-    Returns:
-        Device program independent of numerical values and buffer addresses.
-    """
-    graph = ExpressionGraph()
-    symbols = {}
-    args = {}
-    for name, x in values.items():
-        if isinstance(x, Data):
-            args[name] = {}
-            for key, leaf in x._leaves.items():
-                args[name][key] = symbols[name, key] = graph.input(leaf)
-        elif isinstance(x, wp.array):
-            args[name] = symbols[name, None] = graph.input(x)
-        else:
-            args[name] = x
-    boundaries = []
-    result = record(graph, binding, args, stages, boundaries)
-    if len(boundaries) != len(stages):
-        raise RuntimeError("Integration and derivative stages disagree")
-    sources = [
-        graph.scalar(a).index for key in selected for a in np.ravel(symbols[key])
-    ]
-    targets = [graph.scalar(a).index for x in result for a in np.ravel(x)]
-    roots = [slot for pair in boundaries for indices in pair for slot in indices]
-    rows, slots = graph.compact(sources + targets + roots)
-    device = binding.runtime.device
-    return _DerivativeProgram(
-        wp.array(rows, dtype=wp.float64, device=device),
-        wp.array([slots[i] for i in sources], dtype=int, device=device),
-        wp.array([slots[i] for i in targets], dtype=int, device=device),
-        tuple(
-            ImplicitSolveSlots(
-                slots[outputs[0]],
-                wp.array([slots[i] for i in inputs], dtype=int, device=device),
-            )
-            for inputs, outputs in boundaries
-        ),
-        tuple(
-            binding.runtime._ops.array(binding.runtime, grid) for grid in graph.samples
-        ),
-        graph.input_width,
-    )
-
-
 def _force_products(
     binding: DifferentiableQuery,
     values: dict[str, Any],
@@ -424,7 +334,7 @@ def _force_products(
 def linearize(
     binding: DifferentiableQuery, values: dict[str, Any], active: dict[str, Any]
 ) -> tuple[_Result, Linearization]:
-    """Reuse the static program and evaluate fresh partials at the current point.
+    """Reuse the derivative instructions and evaluate fresh partials at the current point.
 
     Compilation and allocation precede replay. Keep the primal buffers alive
     on the recording stream. This host operation does not support capture.
@@ -486,25 +396,26 @@ def linearize(
     )
     cache = binding._cache
     if getattr(cache, "key", None) != key:
-        cache.program = workspace.program(
-            binding,
-            values,
-            key,
-            lambda: _compile(binding, values, tuple(selected), stages),
+        cache.instructions = run._derivative_cache.get_or_build(
+            binding, values, key, stages
         )
         cache.key = key
         cache.leaves = ()
-    leaves.extend(cache.program.samples)
+    leaves.extend(cache.instructions.samples)
     if len(cache.leaves) != len(leaves) or any(
         a is not b for a, b in zip(cache.leaves, leaves, strict=True)
     ):
         cache.fields = describe_fields(run, tuple(leaves))
         cache.leaves = tuple(leaves)
-    program = cache.program
-    rows, sources, targets = program.rows, program.sources, program.targets
+    instructions = cache.instructions
+    rows, sources, targets = (
+        instructions.rows,
+        instructions.sources,
+        instructions.targets,
+    )
     size = (num_worlds, rows.shape[0])
     packed = wp.empty(
-        (num_worlds, program.input_width), dtype=wp.float64, device=device
+        (num_worlds, instructions.input_width), dtype=wp.float64, device=device
     )
     wp.launch(
         _pack_inputs_kernel,
@@ -516,7 +427,7 @@ def linearize(
     if stages:
         # Pack the same primal twice. The first slot holds acceleration fixed
         # inside the residual. Only the second receives the implicit tangent.
-        offset = program.input_width - 2 * sum(
+        offset = instructions.input_width - 2 * sum(
             stage.acceleration.shape[1] for stage in stages
         )
         for stage in stages:
@@ -567,7 +478,7 @@ def linearize(
         )
         cursor = rows.shape[0] if reverse else 0
         for i in reversed(range(len(stages))) if reverse else range(len(stages)):
-            boundary = program.boundaries[i]
+            boundary = instructions.boundaries[i]
             start, stop = sorted((cursor, boundary.output))
             submit.launch(
                 _replay_kernel,

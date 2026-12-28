@@ -1,6 +1,6 @@
 """Design replacements at Warp episode boundaries."""
 
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, replace
 from unittest.mock import patch
 
 import numpy as np
@@ -9,8 +9,10 @@ import warp as wp
 
 import soromox as smx
 from soromox import model as sm
-from soromox.execution.warp import updates
-from soromox.execution.warp.derivatives import products
+from soromox.execution import ModelReplacementResult, ModelReplacementStats
+from soromox.execution.warp import model_replacement
+from soromox.execution.warp.api import CudaGraph
+from soromox.execution.warp.derivatives import instructions
 from soromox.model import presets
 from tests.cases.mechanisms import filtered_flexor, hinged_rod
 from tests.execution.integration_cases import rotor
@@ -38,10 +40,15 @@ def test_replacement(device: str) -> None:
     old_b = x[b].q.ptr
     solver = run.integrator(smx.RK4(), dt=1e-4)
     checkpoint = solver.rollout(p, x, u, duration=1e-4).continuation
-    plan = run.plan_update({3: rod})
-    assert plan.explain()["worlds"] == (3,)
-    assert plan.explain()["recapture"]
-    next_run, params, state, controls = plan.apply(p, x, u)
+    replacement = run.replace_world_models({3: rod}, p, x, u)
+    assert isinstance(replacement, ModelReplacementResult)
+    assert isinstance(replacement.stats, ModelReplacementStats)
+    assert replacement.stats.changed_worlds == (3,)
+    assert 0 < replacement.stats.allocated_bytes <= replacement.stats.storage_bytes
+    with pytest.raises(FrozenInstanceError):
+        replacement.stats.reused_fields = 0
+    next_run, params = replacement.runtime, replacement.params
+    state, controls = replacement.state, replacement.control
     assert state[a].q.ptr == old_a
     assert state[b].q.ptr == old_b
     assert state[rod].world_ids == (3,)
@@ -61,15 +68,36 @@ def test_replacement(device: str) -> None:
     with pytest.raises(RuntimeError, match="retired"):
         solver.resume(checkpoint, p, u, duration=1e-4)
     with pytest.raises(RuntimeError, match="retired"):
-        plan.apply(p, x, u)
-    back = next_run.plan_update({3: b})
-    final, params, state, controls = back.apply(params, state, controls)
+        run.replace_world_models({3: rod}, p, x, u)
+    back = next_run.replace_world_models({3: b}, params, state, controls)
+    final, params = back.runtime, back.params
+    state, controls = back.state, back.control
     assert state[b].q.ptr == old_b
-    assert back.explain()["capacity_overflows"] > 0
+    assert back.stats.capacity_overflows > 0
     np.testing.assert_equal(state[b].q.numpy(), [[0.25], [0.0]])
     np.testing.assert_equal(params[b][b.spec.root].mass.numpy(), [2.0, 1.0])
     np.testing.assert_equal(controls[b].u.numpy(), [[0.5], [0.0]])
     assert final.models == (a, b, a, b, a)
+
+
+def test_replace_multiple_worlds(device: str) -> None:
+    """Move two worlds across groups and reset only the selected rows.
+
+    Args:
+        device: CPU or CUDA.
+    """
+    a, b = rotor(), rotor()
+    run = smx.ModelRuntime.from_models([a, b, a, b], backend="warp", device=device)
+    params, state, control = run.parameters(), run.allocate_state(), run.control()
+    state[a].q.fill_(0.25)
+    state[b].q.fill_(0.75)
+    result = run.replace_world_models({3: a, 0: b}, params, state, control)
+    assert result.runtime.models == (b, b, a, a)
+    assert result.stats.changed_worlds == (0, 3)
+    assert result.state[a].world_ids == (2, 3)
+    assert result.state[b].world_ids == (0, 1)
+    np.testing.assert_equal(result.state[a].q.numpy(), [[0.25], [0.0]])
+    np.testing.assert_equal(result.state[b].q.numpy(), [[0.0], [0.75]])
 
 
 def test_update_guards(device: str) -> None:
@@ -82,22 +110,43 @@ def test_update_guards(device: str) -> None:
     run = model.prepare(backend="warp", device=device)
     p, x, u = run.parameters(), run.allocate_state(), run.control()
     with pytest.raises(ValueError):
-        run.plan_update({-1: model})
-    plan = run.plan_update({0: rotor()})
+        run.replace_world_models({-1: model}, p, x, u)
+    replacements = {0: rotor()}
     query = run.query("inertia_matrix", wrt=("state",))
     with query.linearize(p, x)[1], pytest.raises(RuntimeError, match="recordings"):
-        plan.apply(p, x, u)
+        run.replace_world_models(replacements, p, x, u)
     with wp.Tape(), pytest.raises(RuntimeError, match="recordings"):
-        plan.apply(p, x, u)
+        run.replace_world_models(replacements, p, x, u)
     x.q.fill_(0.2)
     with (
-        patch.object(updates.defaults, "control", side_effect=MemoryError),
+        patch.object(model_replacement.defaults, "control", side_effect=MemoryError),
         pytest.raises(MemoryError),
     ):
-        plan.apply(p, x, u)
+        run.replace_world_models(replacements, p, x, u)
+    original_copy = wp.copy
+    injected = False
+
+    def fail_after_write(dest: wp.array, source: wp.array) -> None:
+        """Fail once after overwriting the accepted configuration.
+
+        Args:
+            dest: Reused field or backup destination.
+            source: Staged field or original value.
+        """
+        nonlocal injected
+        original_copy(dest, source)
+        if dest.ptr == x.q.ptr and not injected:
+            injected = True
+            raise RuntimeError("injected write failure")
+
+    with (
+        patch.object(model_replacement.wp, "copy", side_effect=fail_after_write),
+        pytest.raises(RuntimeError, match="injected"),
+    ):
+        run.replace_world_models(replacements, p, x, u)
     np.testing.assert_allclose(x.q.numpy(), 0.2)
     np.testing.assert_allclose(run.inertia_matrix(p, x).numpy(), 1.0)
-    plan.apply(p, x, u)
+    run.replace_world_models(replacements, p, x, u)
     with pytest.raises(RuntimeError, match="retired"):
         query.linearize(p, x)
 
@@ -119,7 +168,8 @@ def test_material_rows(device: str) -> None:
     p, x, u = run.parameters(), run.allocate_state(), run.control()
     expected = run.inertia_matrix(p, x).numpy()
     assert expected[0, 0, 0] < expected[2, 0, 0]
-    new, p, x, u = run.plan_update({1: rotor()}).apply(p, x, u)
+    result = run.replace_world_models({1: rotor()}, p, x, u)
+    new, p, x = result.runtime, result.params, result.state
     np.testing.assert_allclose(
         new.inertia_matrix(p, x)[model].numpy(), expected[[0, 2]]
     )
@@ -145,28 +195,37 @@ def test_reuse_cuda_graph() -> None:
     ab.warmup()
     ba.warmup()
     graph = ab.capture(ba)
-    plan = run.plan_update({0: b})
-    assert not plan.explain()["recapture"]
-    new, p, x, u = plan.apply(p, x, u)
+    assert isinstance(graph, CudaGraph)
+    result = run.replace_world_models({0: b}, p, x, u)
+    new, p, x, u = result.runtime, result.params, result.state, result.control
     with pytest.raises(RuntimeError, match="retired"):
         graph.launch()
-    replay = plan.rebind(graph)
-    assert replay.graph is graph.graph
-    assert plan.explain()["reused_graphs"] == 1
+    with wp.ScopedStream(wp.Stream(run.device)):
+        assert not result.can_rebind_graph(graph)
+        with pytest.raises(RuntimeError, match="stream"):
+            result.rebind_graph(graph)
+    with patch.dict(x._leaves, {key: wp.clone(arr) for key, arr in x._leaves.items()}):
+        assert not result.can_rebind_graph(graph)
+        with pytest.raises(RuntimeError, match="storage"):
+            result.rebind_graph(graph)
+    assert result.can_rebind_graph(graph)
+    rebound = result.rebind_graph(graph)
+    assert rebound.graph is graph.graph
     u.motor.fill_(1.0)
-    replay.launch()
+    rebound.launch()
     status.raise_if_failed()
     np.testing.assert_allclose(x.time.numpy(), 2e-4)
     assert x.v.numpy().item() > 0
     rod = filtered_flexor().build(
         spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
     )
-    change = new.plan_update({0: rod})
-    change.apply(p, x, u)
+    change = new.replace_world_models({0: rod}, p, x, u)
+    assert not result.can_rebind_graph(graph)
+    assert not change.can_rebind_graph(rebound)
     with pytest.raises(ValueError, match="new graph"):
-        change.rebind(replay)
+        change.rebind_graph(rebound)
     with pytest.raises(RuntimeError, match="retired"):
-        replay.launch()
+        rebound.launch()
 
 
 def test_reuse_workspace(device: str) -> None:
@@ -181,14 +240,14 @@ def test_reuse_workspace(device: str) -> None:
     run = first.prepare(backend="warp", device=device, dtype="float64")
     p, x = run.parameters(), run.allocate_state()
     before = run.inertia_matrix(p, x).numpy().copy()
-    plan = run.plan_update({0: second})
-    new, p, x, _ = plan.apply(p, x, run.control())
-    assert plan.explain()["reused_workspaces"] == 1
+    result = run.replace_world_models({0: second}, p, x, run.control())
+    new, p, x = result.runtime, result.params, result.state
+    assert result.stats.reused_workspaces == 1
     np.testing.assert_allclose(new.inertia_matrix(p, x).numpy(), 2 * before)
 
 
 def test_distinct_masses(device: str) -> None:
-    """Share a program while preserving each model's inertia and gradient.
+    """Share derivative instructions while preserving each model's inertia and gradient.
 
     Args:
         device: CPU or CUDA.
@@ -203,7 +262,9 @@ def test_distinct_masses(device: str) -> None:
     for model in run.groups:
         x[model].v.fill_(1.0)
     op = run.query("kinetic_energy", wrt=("state",))
-    with patch.object(products, "record", wraps=products.record) as compile_program:
+    with patch.object(
+        instructions, "record", wraps=instructions.record
+    ) as build_instructions:
         value, linear = op.linearize(p, x)
         with linear:
             grad = linear.vjp({m: wp.ones_like(y) for m, y in value.items()}).state
@@ -211,7 +272,7 @@ def test_distinct_masses(device: str) -> None:
                 inertia = mass * 0.4**2 / 3
                 np.testing.assert_allclose(value[m].numpy(), inertia / 2)
                 np.testing.assert_allclose(grad[m].v.numpy(), inertia)
-        assert compile_program.call_count == 1
+        assert build_instructions.call_count == 1
 
 
 def test_strain_after_mount_selection(device: str) -> None:
@@ -232,7 +293,8 @@ def test_strain_after_mount_selection(device: str) -> None:
     x.q.fill_(0.1)
     reference = run.strain(p, x, b.tip).numpy()[[0, 2]]
     poses = run.forward_kinematics(p, x, b.tip).numpy()[[0, 2]]
-    run, p, x, u = run.plan_update({1: other}).apply(p, x, u)
+    result = run.replace_world_models({1: other}, p, x, u)
+    run, p, x = result.runtime, result.params, result.state
     frames = {m: b.tip, other: a.tip}
     np.testing.assert_allclose(run.forward_kinematics(p, x, frames)[m].numpy(), poses)
     direction = x.tangent()
@@ -248,7 +310,7 @@ def test_strain_after_mount_selection(device: str) -> None:
                 np.testing.assert_allclose(delta[m].numpy()[:, 2], 2.0)
 
 
-def test_program_reuse(device: str) -> None:
+def test_derivative_instruction_reuse(device: str) -> None:
     """Reuse instructions across a mass edit and evaluate fresh partials.
 
     Args:
@@ -259,7 +321,9 @@ def test_program_reuse(device: str) -> None:
     )
     run = first.prepare(backend="warp", device=device, dtype="float64")
     p, x, u = run.parameters(), run.allocate_state(), run.control()
-    with patch.object(products, "_compile", wraps=products._compile) as compile_program:
+    with patch.object(
+        instructions, "_build_instructions", wraps=instructions._build_instructions
+    ) as build_instructions:
         for mass in (1.0, 2.0):
             x.v.fill_(1.0)
             value, linear = run.query("kinetic_energy", wrt=("state",)).linearize(p, x)
@@ -267,13 +331,13 @@ def test_program_reuse(device: str) -> None:
                 grad = linear.vjp(wp.ones_like(value)).state
                 np.testing.assert_allclose(grad.v.numpy(), mass * 0.4**2 / 3)
             if mass == 1.0:
-                plan = run.plan_update({0: second})
-                run, p, x, u = plan.apply(p, x, u)
-        assert compile_program.call_count == 1
-        assert plan.explain()["program_hits"] == 1
-        assert plan.explain()["program_builds"] == 0
+                result = run.replace_world_models({0: second}, p, x, u)
+                run, p, x = result.runtime, result.params, result.state
+        assert build_instructions.call_count == 1
+        assert run._derivative_cache.hits == 1
+        assert run._derivative_cache.misses == 0
         run.query("gravitational_energy", wrt=("state",)).linearize(p, x)[1].close()
-        assert plan.explain()["program_builds"] == 1
+        assert run._derivative_cache.misses == 1
 
 
 @pytest.mark.parametrize("consecutive", [False, True])
@@ -302,14 +366,16 @@ def test_graph_entry_state(consecutive: bool) -> None:
         graph = op.capture()
     x.time.fill_(9.0)
     accepted = graph.launch()
-    plan = run.plan_update({0: replace(m.spec, gravity=(0.0, 0.0, -1.0)).build()})
-    _, _, updated, _ = plan.apply(p, accepted, u)
+    replacement = replace(m.spec, gravity=(0.0, 0.0, -1.0)).build()
+    result = run.replace_world_models({0: replacement}, p, accepted, u)
+    updated = result.state
+    assert result.can_rebind_graph(graph) == consecutive
     if consecutive:
-        assert plan.rebind(graph).launch() is updated
+        assert result.rebind_graph(graph).launch() is updated
         np.testing.assert_allclose(updated.time.numpy(), 0.003)
     else:
         with pytest.raises(ValueError, match="entry state"):
-            plan.rebind(graph)
+            result.rebind_graph(graph)
         np.testing.assert_allclose(updated.time.numpy(), 0.0)
 
 
@@ -335,7 +401,7 @@ def test_packed_workspace(device: str) -> None:
         np.testing.assert_allclose(
             run.inertia_matrix(p, x)[b].numpy(), 2 * before[:1] + (4 - 2) * 0.2**2
         )
-    plan = run.plan_update({1: c})
-    run, p, x, u = plan.apply(p, x, u)
-    assert plan.explain()["reused_workspaces"] == 1
+    result = run.replace_world_models({1: c}, p, x, u)
+    run, p, x = result.runtime, result.params, result.state
+    assert result.stats.reused_workspaces == 1
     np.testing.assert_allclose(run.inertia_matrix(p, x)[c].numpy(), 3 * before[:1])

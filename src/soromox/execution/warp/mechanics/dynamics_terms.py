@@ -17,7 +17,7 @@ from .assembly import (
 )
 from .kinematics import Path, eval_frame_motion, point_column
 
-# Products use the explicit derivative program. Avoid generating a second adjoint
+# Products use the recorded derivative instructions. Avoid generating a second adjoint
 # of the full motion traversal for these value kernels.
 wp.set_module_options({"enable_backward": False})
 

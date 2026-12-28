@@ -359,7 +359,7 @@ def allocate_workspace(
         name: Query name.
         target: Frame for a pose, Jacobian or strain sample.
         fused: Force a single dense forward kernel to reduce CUDA scratch.
-        _reuse: Internal runtime scratch transferred across a design update.
+        _reuse: Internal runtime scratch transferred across a model replacement.
 
     Returns:
         Reusable workspace with independent group buffers.

@@ -176,7 +176,7 @@ class BoundOperation:
             return False
         return self._warm and self._stream is not None
 
-    def capture(self, *following: "BoundOperation") -> "Replay":
+    def capture(self, *following: "BoundOperation") -> "CudaGraph":
         """Capture a sequence with one diagnostic reset per replay.
 
         Args:
@@ -192,7 +192,7 @@ class BoundOperation:
 
     def _capture(
         self, operations: tuple["BoundOperation", ...], *, continue_in_place: bool
-    ) -> "Replay":
+    ) -> "CudaGraph":
         """Check dependencies and record the sequence.
 
         Args:
@@ -200,7 +200,7 @@ class BoundOperation:
             continue_in_place: Copy an odd endpoint back to the entry buffer.
 
         Returns:
-            Replay with a stable destination.
+            Captured sequence with a stable destination.
         """
         if self.status is not None:
             for previous, current in zip(operations, operations[1:]):
@@ -229,11 +229,11 @@ class BoundOperation:
                 for key, x in self.inputs[1]._leaves.items():
                     if x.size:
                         wp.copy(x, operations[-1].out._leaves[key])
-        return Replay(operations, capture.graph, continue_in_place)
+        return CudaGraph(operations, capture.graph, continue_in_place)
 
 
 @dataclass(frozen=True)
-class Replay:
+class CudaGraph:
     """A CUDA graph and its live bindings.
 
     Args:
@@ -352,7 +352,7 @@ def capture_steps(
     control: Control | None,
     steps: int,
     status: WarpStatus,
-) -> Replay:
+) -> CudaGraph:
     """Warm alternating buffers and restore the initial state before capture.
 
     Args:

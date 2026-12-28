@@ -51,7 +51,7 @@ def test_stage_storage(device: str, method: smx.IntegrationMethod, count: int) -
     )
     control = runtime.control(motor=wp.array([[1.0]], dtype=wp.float32, device=device))
     solver.rollout(params, state, control, duration=0.0001)
-    storage = solver._scratch.program.scratch
+    storage = solver._scratch.rollout.scratch
     assert len(storage.stages) == len(storage.trials) == count
     assert len({s.acceleration.ptr for s in storage.stages}) == count
     assert len({s.q.ptr for s in storage.trials}) == count
@@ -59,7 +59,7 @@ def test_stage_storage(device: str, method: smx.IntegrationMethod, count: int) -
     for duration in (0.0001, 0.0008):
         with patch.object(wp, "empty_like", wraps=wp.empty_like) as allocations:
             result = solver.rollout(params, state, control, duration=duration)
-        assert solver._scratch.program.scratch is storage
+        assert solver._scratch.rollout.scratch is storage
         counts.append(allocations.call_count)
         assert result.continuation.state.v.numpy()[0, 0] > 0.0
     assert counts[0] == counts[1]
@@ -169,10 +169,10 @@ def test_stream_rebind(device: str) -> None:
     state = run.state(params)
     control = run.control(motor=wp.array([[1.0]], dtype=wp.float32, device=device))
     expected = solver.rollout(params, state, control, duration=0.0003)
-    original = solver._scratch.program
+    original = solver._scratch.rollout
     with wp.ScopedStream(wp.Stream(device)):
         actual = solver.rollout(params, state, control, duration=0.0003)
-        assert solver._scratch.program is not original
+        assert solver._scratch.rollout is not original
     np.testing.assert_allclose(actual.state.q.numpy(), expected.state.q.numpy())
 
 

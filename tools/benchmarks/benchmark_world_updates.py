@@ -6,6 +6,7 @@ Run from the checkout with the Warp extra, for example
 
 import argparse
 import json
+from dataclasses import asdict
 from time import perf_counter
 
 import numpy as np
@@ -45,7 +46,7 @@ def measure(device: str, case: str, repeats: int) -> dict:
         solver.step(p, x, u)
         wp.synchronize_device(device)
         start = perf_counter()
-        plan = None
+        result = None
         if case == "numeric":
             p[c][c.spec.root].assign(mass=run.import_arrays(np.array([2.0])))
         elif case == "reset":
@@ -56,16 +57,16 @@ def measure(device: str, case: str, repeats: int) -> dict:
                 "new_layout": rod,
                 "overflow": b,
             }[case]
-            plan = run.plan_update({3: replacement})
-            run, p, x, u = plan.apply(p, x, u)
+            result = run.replace_world_models({3: replacement}, p, x, u)
+            run, p, x, u = result.runtime, result.params, result.state, result.control
             solver = run.integrator(SemiImplicitEuler(), dt=1e-4)
         solver.step(p, x, u)
         wp.synchronize_device(device)
         if iteration:
             samples.append(perf_counter() - start)
     info = (
-        plan.explain()
-        if plan
+        asdict(result.stats)
+        if result
         else {
             "storage_bytes": sum(
                 a.capacity for data in (p, x, u) for a in data._leaves.values()

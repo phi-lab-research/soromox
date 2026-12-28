@@ -3,7 +3,9 @@
 from collections.abc import Mapping
 from copy import copy
 from dataclasses import replace
+from functools import partial
 from typing import Any
+from weakref import ReferenceType, ref
 
 import numpy as np
 import warp as wp
@@ -11,8 +13,9 @@ import warp as wp
 from ... import model as sm
 from .. import defaults
 from ..arrays import Control, Data, Parameters, State
+from ..model_replacement import ModelReplacementResult, ModelReplacementStats
 from ..runtime import ModelRuntime
-from .capture import Replay
+from .capture import CudaGraph
 from .fields import bind_fields, describe_fields
 from .groups import partition
 from .layouts import entities, layout_signature
@@ -42,7 +45,40 @@ def _move_kernel(
             y[row * width + j] = x[(old * width + j) % x.shape[0]]
 
 
-class UpdatePlan:
+def replace_world_models(
+    runtime: ModelRuntime,
+    replacements: Mapping[int, sm.Model],
+    params: Parameters,
+    state: State,
+    control: Control,
+) -> ModelReplacementResult:
+    """Stage a batch of replacements and commit only after validation.
+
+    Args:
+        runtime: Warp runtime at an episode boundary.
+        replacements: Global IDs and their new models.
+        params: Current physical fields.
+        state: Accepted state.
+        control: Current commands.
+
+    Returns:
+        New runtime and operands with measured storage reuse.
+    """
+    if (
+        runtime.device.is_capturing
+        or runtime.device.runtime.tape is not None
+        or runtime._recordings
+    ):
+        raise RuntimeError(
+            "Finish capture and close active recordings before replacement"
+        )
+    for operand, cls in ((params, Parameters), (state, State), (control, Control)):
+        if not isinstance(operand, cls) or operand.runtime is not runtime:
+            raise ValueError("Supply operands from the original runtime")
+    return _ModelReplacement(runtime, replacements).apply(params, state, control)
+
+
+class _ModelReplacement:
     """Single-use replacement transaction for an idle Warp runtime."""
 
     def __init__(
@@ -57,11 +93,15 @@ class UpdatePlan:
         Returns:
             None. Store the prepared metadata without changing live data.
         """
-        if not replacements or any(
-            type(i) is not int
-            or not 0 <= i < runtime.num_worlds
-            or not isinstance(m, sm.Model)
-            for i, m in replacements.items()
+        if (
+            not isinstance(replacements, Mapping)
+            or not replacements
+            or any(
+                type(i) is not int
+                or not 0 <= i < runtime.num_worlds
+                or not isinstance(m, sm.Model)
+                for i, m in replacements.items()
+            )
         ):
             raise ValueError("Supply valid world IDs and built replacement models")
         self._old = runtime
@@ -78,18 +118,6 @@ class UpdatePlan:
         self._rows = {}
         self._limits = {}
         self._mapping = {}
-        self._stats = {
-            "retained_fields": 0,
-            "reused_workspaces": 0,
-            "discarded_workspaces": 0,
-            "storage_bytes": 0,
-            "staging_bytes": 0,
-            "reused_fields": 0,
-            "new_fields": 0,
-            "capacity_overflows": 0,
-            "reused_graphs": 0,
-        }
-        self._applied = False
         self._compatible = True
         changed = set(self._changed)
         old_groups = {ids: m for m, ids in runtime.groups.items()}
@@ -132,23 +160,6 @@ class UpdatePlan:
                     )
                 self._next._frame_rows[model] = selected
 
-    def explain(self) -> dict[str, Any]:
-        """Report affected layouts and measured storage reuse.
-
-        Returns:
-            Global changes, changed model groups, structural eligibility for
-            replay and counters for the last successful transaction.
-        """
-        return {
-            "worlds": self._changed,
-            "affected_groups": tuple(self._next.groups[m] for m in self._rows),
-            "rebind": not self._compatible,
-            "recapture": not self._compatible,
-            "program_hits": getattr(self._next._programs, "hits", 0),
-            "program_builds": getattr(self._next._programs, "builds", 0),
-            **self._stats,
-        }
-
     def _stage(
         self, data: Data, create: Any, copies: list, stats: dict[str, int]
     ) -> Data:
@@ -187,6 +198,7 @@ class UpdatePlan:
             if key not in previous:
                 leaves[key] = dest
                 stats["new_fields"] += 1
+                stats["allocated_bytes"] += dest.capacity
                 continue
             old_key, source = previous[key]
             if source.shape[1:] != dest.shape[1:]:
@@ -216,6 +228,7 @@ class UpdatePlan:
             elif dest.size:
                 leaves[key] = dest
                 stats["new_fields"] += 1
+                stats["allocated_bytes"] += dest.capacity
                 stats["capacity_overflows"] += 1
             else:
                 leaves[key] = dest
@@ -258,8 +271,7 @@ class UpdatePlan:
                 destination = current.get(group.runtime._world_ids)
                 if destination is not None:
                     self._transfer_workspaces(group.runtime, destination, stats)
-        if hasattr(old._programs, "entries"):
-            self._next._programs.entries = old._programs.entries.copy()
+        self._next._derivative_cache.entries = old._derivative_cache.entries.copy()
 
     def _transfer_workspaces(
         self, old: ModelRuntime, new: ModelRuntime, stats: dict[str, int]
@@ -298,7 +310,7 @@ class UpdatePlan:
 
     def apply(
         self, params: Parameters, state: State, control: Control
-    ) -> tuple[ModelRuntime, Parameters, State, Control]:
+    ) -> ModelReplacementResult:
         """Commit replacement rows, resetting their clocks and actuator memory.
 
         Call between episodes after all readers on other streams have finished.
@@ -316,19 +328,18 @@ class UpdatePlan:
             ValueError: For foreign inputs or incompatible storage.
         """
         old = self._old
-        old._check_live()
-        if (
-            old.device.is_capturing
-            or old.device.runtime.tape is not None
-            or old._recordings
-        ):
-            raise RuntimeError(
-                "Finish capture and close active recordings before an update"
-            )
-        for x, cls in ((params, Parameters), (state, State), (control, Control)):
-            if not isinstance(x, cls) or x.runtime is not old:
-                raise ValueError("Supply operands from the original runtime")
-        stats = self._stats.copy()
+        stats = dict.fromkeys(
+            (
+                "retained_fields",
+                "reused_workspaces",
+                "discarded_workspaces",
+                "reused_fields",
+                "new_fields",
+                "capacity_overflows",
+                "allocated_bytes",
+            ),
+            0,
+        )
         copies = []
         new_params = self._stage(params, defaults.parameters, copies, stats)
         new_state = self._stage(state, defaults.state, copies, stats)
@@ -340,6 +351,26 @@ class UpdatePlan:
             for x in obj._leaves.values()
         )
         stats["staging_bytes"] = sum(x.capacity for _, x in copies) * 2
+        rebind = None
+        if old.device.is_cuda and self._compatible and not stats["capacity_overflows"]:
+            rebind = partial(
+                _rebind_graph,
+                source=(ref(params), ref(state), ref(control)),
+                destination=(new_params, new_state, new_control),
+                mapping=self._mapping,
+            )
+        result = ModelReplacementResult(
+            self._next,
+            new_params,
+            new_state,
+            new_control,
+            ModelReplacementStats(
+                changed_worlds=self._changed,
+                affected_groups=tuple(self._next.groups[m] for m in self._rows),
+                **stats,
+            ),
+            _rebind=rebind,
+        )
         # Validate all destinations and finish staging before touching old storage.
         if old.device.is_cuda:
             wp.synchronize_stream(wp.get_stream(old.device))
@@ -352,80 +383,88 @@ class UpdatePlan:
         except Exception:
             for (dest, _), backup in zip(copies, backups, strict=True):
                 wp.copy(dest, backup)
+            if old.device.is_cuda:
+                wp.synchronize_stream(wp.get_stream(old.device))
             raise
-        self._stats = stats
-        self._compatible &= not stats["capacity_overflows"]
-        self._applied = True
-        self._source = (params, state, control)
-        self._destination = (new_params, new_state, new_control)
         old._retired = True
-        return self._next, new_params, new_state, new_control
+        return result
 
-    def rebind(self, replay: Replay) -> Replay:
-        """Transfer a compatible graph without recording new CUDA commands.
+
+def _rebind_graph(
+    graph: CudaGraph,
+    *,
+    source: tuple[
+        ReferenceType[Parameters], ReferenceType[State], ReferenceType[Control]
+    ],
+    destination: tuple[Parameters, State, Control],
+    mapping: dict[tuple, tuple],
+) -> CudaGraph:
+    """Validate every operation before transferring a captured step chain.
+
+    Args:
+        graph: Original CUDA graph with its bound operations.
+        source: Original operand identities without retaining retired buffers.
+        destination: Returned parameters, state and control.
+        mapping: Original field owners mapped to replacement owners.
+
+    Returns:
+        Checked bindings sharing the captured CUDA commands.
+
+    Raises:
+        ValueError: If operands, entry state or step order differ.
+        RuntimeError: If storage or the current stream differs from capture.
+    """
+    if not isinstance(graph, CudaGraph) or not graph.operations:
+        raise ValueError("Expected a captured CUDA step graph")
+    params, state, control = (item() for item in source)
+    if params is None or state is None or control is None:
+        raise ValueError("Expected a step graph with the original operands")
+    runtime = destination[0].runtime
+    entry = state
+    for op in graph.operations:
+        if op._record is not None or op.inputs[1] is not entry:
+            raise ValueError(
+                "The graph must start at the updated entry state and consume consecutive outputs"
+            )
+        entry = op.out
+    mapped = {
+        id(x): y for x, y in zip((params, state, control), destination, strict=True)
+    }
+
+    def migrate(x: State) -> State:
+        """Wrap scratch state fields under the new model handles.
 
         Args:
-            replay: Step graph using the original parameters and commands.
+            x: An original state or step destination.
 
         Returns:
-            A checked replay on the new runtime reusing the CUDA graph.
-
-        Raises:
-            ValueError: If grouping, layout, ownership or addresses changed.
+            State with the same addresses and remapped owners.
         """
-        if not self._applied or not self._compatible:
-            raise ValueError("This update requires a new graph")
-        self._next._check_live()
-        params, entry, control = self._source
-        for op in replay.operations:
-            if op._record is not None or op.inputs[1] is not entry:
-                raise ValueError(
-                    "The graph must start at the updated entry state and consume consecutive outputs"
-                )
-            entry = op.out
-        mapped = {
-            id(x): y for x, y in zip(self._source, self._destination, strict=True)
-        }
-
-        def migrate(x: State) -> State:
-            """Wrap scratch state fields under the new model handles.
-
-            Args:
-                x: An original state or step destination.
-
-            Returns:
-                State with the same addresses and remapped owners.
-            """
-            if id(x) not in mapped:
-                mapped[id(x)] = State(
-                    self._next,
-                    {
-                        (*self._mapping[m, e], k): v
-                        for (m, e, k), v in x._leaves.items()
-                    },
-                )
-            return mapped[id(x)]
-
-        operations = []
-        for op in replay.operations:
-            if (
-                op.runtime is not self._old
-                or op._record is not None
-                or op.inputs[0] is not params
-                or op.inputs[2] is not control
-            ):
-                raise ValueError("Expected a step graph with the updated operands")
-            new = copy(op)
-            new.runtime = self._next
-            new._integrator = replace(op._integrator, runtime=self._next)
-            new.inputs = (
-                mapped[id(params)],
-                migrate(op.inputs[1]),
-                mapped[id(control)],
+        if id(x) not in mapped:
+            mapped[id(x)] = State(
+                runtime,
+                {(*mapping[m, e], k): v for (m, e, k), v in x._leaves.items()},
             )
-            new.out = migrate(op.out)
-            if new._signature() != op._addresses:
-                raise ValueError("Captured addresses changed")
-            operations.append(new)
-        self._stats["reused_graphs"] += 1
-        return replace(replay, operations=tuple(operations))
+        return mapped[id(x)]
+
+    operations = []
+    for op in graph.operations:
+        if (
+            op.runtime is not params.runtime
+            or op._record is not None
+            or op.inputs[0] is not params
+            or op.inputs[2] is not control
+        ):
+            raise ValueError("Expected a step graph with the updated operands")
+        new = copy(op)
+        new.runtime = runtime
+        new._integrator = replace(op._integrator, runtime=runtime)
+        new.inputs = (
+            mapped[id(params)],
+            migrate(op.inputs[1]),
+            mapped[id(control)],
+        )
+        new.out = migrate(op.out)
+        new._validate()
+        operations.append(new)
+    return replace(graph, operations=tuple(operations))

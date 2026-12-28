@@ -9,7 +9,7 @@ from soromox import ModelRuntime
 from soromox import model as sm
 from soromox.execution.status import OPERATION_IDS, StatusCode
 from soromox.execution.warp import api
-from soromox.execution.warp.derivatives import products
+from soromox.execution.warp.derivatives import instructions
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
 from tests.execution.constitutive_cases import (
     check_constitutive_terms,
@@ -39,7 +39,7 @@ def test_direct_constitutive_terms(device: str) -> None:
     params = run.parameters()
     shoulder = model.joint_layouts[0].joint
     state = run.state(params, q=run._ops.array(run, [[0.5, 0.0]]))
-    with patch.object(products, "record", side_effect=AssertionError):
+    with patch.object(instructions, "record", side_effect=AssertionError):
         original = run.stiffness_matrix(params, state)
         params = params.at[shoulder].set(
             stiffness=run._ops.array(run, [2.0, 4.0]),

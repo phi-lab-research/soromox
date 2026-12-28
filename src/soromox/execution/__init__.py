@@ -13,6 +13,7 @@ from .config import (
     default_gvs_block_dim,
 )
 from .mechanics import DynamicsTerms
+from .model_replacement import ModelReplacementResult, ModelReplacementStats
 from .queries import UnsupportedQueryError
 from .runtime import ModelRuntime
 from .status import NumericalError, Status, StatusCode
@@ -23,6 +24,8 @@ __all__ = [
     "State",
     "Control",
     "ModelRuntime",
+    "ModelReplacementResult",
+    "ModelReplacementStats",
     "UnsupportedQueryError",
     "Status",
     "StatusCode",

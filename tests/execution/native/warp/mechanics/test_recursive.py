@@ -97,6 +97,6 @@ def test_recording_size() -> None:
         p = run.parameters()
         op = run.query("forward_dynamics", wrt=("state",))
         with op.linearize(p, run.state(p))[1]:
-            assert len(op._cache.program.boundaries) == 1
-            sizes.append(op._cache.program.rows.shape[0])
+            assert len(op._cache.instructions.boundaries) == 1
+            sizes.append(op._cache.instructions.rows.shape[0])
     assert sizes[2] - sizes[1] <= 2.1 * (sizes[1] - sizes[0])

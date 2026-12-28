@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from soromox import model as sm
-from soromox.execution import Control, Parameters, State, Status
+from soromox.execution import Control, Parameters, State, Status, UnsupportedQueryError
 from soromox.execution.jax.operands import can_read_on_host, map_worlds
 from tests.cases.mechanisms import filtered_flexor, hinged_rod
 
@@ -124,3 +124,13 @@ def test_host_access_during_tracing() -> None:
     values = jnp.arange(3)
     assert can_read_on_host(values)
     assert not jax.jit(can_read_on_host)(values)
+
+
+def test_reject_model_replacement() -> None:
+    """Reject replacement before consuming a homogeneous JAX runtime."""
+    model = filtered_flexor().build(spatial_discretization=sm.GVS.legendre(order=0))
+    run = model.prepare(backend="jax", device="cpu")
+    params = run.parameters()
+    with pytest.raises(UnsupportedQueryError, match="Warp"):
+        run.replace_world_models({0: model}, params, run.state(params), run.control())
+    assert run.state(params).q.shape[0] == 1

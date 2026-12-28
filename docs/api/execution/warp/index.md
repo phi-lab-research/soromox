@@ -209,8 +209,10 @@ use during replay.
 
 ::: soromox.execution.warp.api.BoundOperation
 
-::: soromox.execution.warp.api.Replay
+::: soromox.execution.warp.api.CudaGraph
 
 ## Episode boundaries
 
-::: soromox.execution.warp.updates.UpdatePlan
+::: soromox.execution.ModelReplacementResult
+
+::: soromox.execution.ModelReplacementStats

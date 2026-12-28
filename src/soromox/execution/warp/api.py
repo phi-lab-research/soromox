@@ -5,7 +5,7 @@ explicit workspace. Reuse workspace sequentially on the same device stream.
 Each evaluation refreshes physical fields from the supplied operands.
 """
 
-from .capture import BoundOperation, Replay
+from .capture import BoundOperation, CudaGraph
 from .mechanics.workspace import (
     Layout,
     Workspace,
@@ -16,7 +16,7 @@ from .mechanics.workspace import (
 
 __all__ = [
     "BoundOperation",
-    "Replay",
+    "CudaGraph",
     "Layout",
     "Workspace",
     "allocate_output",

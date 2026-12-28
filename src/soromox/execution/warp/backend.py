@@ -12,10 +12,12 @@ from .actuation import queries as projection
 from .capture import bind as bind_step
 from .capture import bind_product, capture_steps
 from .derivatives import products
+from .derivatives.instructions import _DerivativeInstructionCache
 from .math.rotations import rotate_jacobian_to_local
 from .mechanics.configuration import apply_configuration_operation, configuration_rates
 from .mechanics.cross_sections import resolve as resolve_contours
 from .mechanics.queries import resolve as resolve_mechanics
+from .model_replacement import replace_world_models
 from .operands import (
     array,
     broadcast,
@@ -30,7 +32,6 @@ from .operands import (
     validate,
 )
 from .status import merge_status
-from .updates import UpdatePlan
 
 if TYPE_CHECKING:
     from ...model import Model
@@ -38,7 +39,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "groups",
-    "UpdatePlan",
+    "replace_world_models",
+    "create_derivative_cache",
     "bind_step",
     "bind_product",
     "capture_steps",
@@ -95,3 +97,12 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
     if name == "cross_section_contours":
         return resolve_contours(runtime, name)
     return actuation.resolve(runtime, name, resolve_mechanics, projection.resolve)
+
+
+def create_derivative_cache() -> _DerivativeInstructionCache:
+    """Create a cache for this runtime and its compatible replacements.
+
+    Returns:
+        An empty cache of derivative instructions local to each thread.
+    """
+    return _DerivativeInstructionCache()

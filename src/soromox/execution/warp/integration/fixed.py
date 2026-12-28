@@ -461,7 +461,7 @@ def rollout(owner, params, state, control, count, ids, valid):
     stream = wp.get_stream(run.device) if run.device.is_cuda else None
     key = (stream, control is not None)
     if getattr(cache, "key", None) != key:
-        cache.program = _PreparedRollout(owner, params, state, control)
+        cache.rollout = _PreparedRollout(owner, params, state, control)
         cache.key = key
-    cache.program.reset(params, state, control, valid)
-    return cache.program.execute(owner, count, ids)
+    cache.rollout.reset(params, state, control, valid)
+    return cache.rollout.execute(owner, count, ids)

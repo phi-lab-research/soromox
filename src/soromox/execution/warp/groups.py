@@ -199,7 +199,7 @@ def partition(
             num_worlds=total,
             forward_dynamics_solver=run.forward_dynamics_solver,
         )
-        local._programs = run._programs
+        local._derivative_cache = run._derivative_cache
         local._frame_rows = run._frame_rows.copy()
         local._world_ids = tuple(row for model in models for row in run.groups[model])
         owners = {

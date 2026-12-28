@@ -15,6 +15,7 @@ from .arrays import Control, Parameters, State, import_tree
 from .derivatives import DifferentiableQuery
 from .integration import IntegrationMethod, Integrator
 from .integration.protocols import SolverT
+from .model_replacement import ModelReplacementResult
 from .queries import ErrorPolicy, Query, UnsupportedQueryError
 from .status import Status
 from .worlds import group_worlds
@@ -22,7 +23,6 @@ from .worlds import group_worlds
 if TYPE_CHECKING:
     from ..model import Frame, Model, ParameterRef
     from .warp.mechanics.workspace import Workspace
-    from .warp.updates import UpdatePlan
 
 
 _Array = TypeVar("_Array")
@@ -69,7 +69,8 @@ class ModelRuntime:
         self._queries: dict[str, Query] = {}
         self._retired = False
         self._workspaces = local()
-        self._programs = local()
+        if backend == "warp":
+            self._derivative_cache = self._ops.create_derivative_cache()
         self._recordings: WeakSet = WeakSet()
         self._frame_rows: dict[Model, tuple[int, ...]] = {}
         self._capacity: dict[tuple, Any] = {}
@@ -77,25 +78,41 @@ class ModelRuntime:
     def _check_live(self) -> None:
         """Reject bindings from a completed design replacement."""
         if self._retired:
-            raise RuntimeError("Runtime retired by a design update")
+            raise RuntimeError("Runtime retired by a model replacement")
 
-    def plan_update(self, replacements: Mapping[int, Model]) -> UpdatePlan:
-        """Plan a batch of design replacements at an episode boundary.
+    def replace_world_models(
+        self,
+        replacements: Mapping[int, Model],
+        params: Parameters,
+        state: State,
+        control: Control,
+    ) -> ModelReplacementResult:
+        """Replace selected world models between episodes on Warp.
+
+        Finish pending readers and close linearizations first. Success retires
+        this runtime. Failure leaves it usable. Replaced worlds start from
+        defaults, while surviving worlds retain their global IDs and data.
 
         Args:
-            replacements: Global world indices mapped to new built models.
+            replacements: Global world IDs mapped to built models.
+            params: Current physical parameters.
+            state: Accepted state, also the entry buffer for graph reuse.
+            control: Current commands.
 
         Returns:
-            A single use plan with a cost report and transactional apply method.
+            New runtime, parameters, state, control and replacement statistics.
 
         Raises:
-            UnsupportedQueryError: If the runtime is not using Warp.
-            ValueError: If an index or replacement is invalid.
+            UnsupportedQueryError: If the backend is not Warp.
+            ValueError: If a world ID, model or operand is invalid.
+            RuntimeError: If the runtime is retired, recording or capturing.
         """
         self._check_live()
         if self.backend != "warp":
-            raise UnsupportedQueryError("Design replacement requires Warp")
-        return self._ops.UpdatePlan(self, replacements)
+            raise UnsupportedQueryError("Model replacement requires Warp")
+        return self._ops.replace_world_models(
+            self, replacements, params, state, control
+        )
 
     @property
     def forward_dynamics_solver(self) -> str:

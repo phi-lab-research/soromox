@@ -18,6 +18,7 @@ from .protocols import StepOperator
 if TYPE_CHECKING:
     from ...model import ParameterRef
     from ..runtime import ModelRuntime
+    from ..warp.capture import CudaGraph
 
 
 def ticks(value, dt, *, allow_zero=False):
@@ -184,7 +185,7 @@ class FixedStepIntegrator:
         *,
         steps: int,
         status: Status,
-    ) -> Any:
+    ) -> CudaGraph:
         """Capture consecutive Warp CUDA steps with in-place continuation.
 
         Args:
@@ -195,7 +196,7 @@ class FixedStepIntegrator:
             status: Diagnostics reset once per replay.
 
         Returns:
-            A replay that advances the supplied state by steps times dt.
+            A CUDA graph that advances the supplied state by steps times dt.
         """
         if self.runtime.backend != "warp" or not self.runtime.device.is_cuda:
             raise UnsupportedQueryError("Step capture requires Warp CUDA")

@@ -191,40 +191,55 @@ model's output shape, ordered input fields and global `world_ids`.
 `allocate_output` returns a dictionary keyed by model. Pass targets in the
 same form for frame queries. Status rows always follow global world order.
 
-## Replace Warp worlds between episodes
+## Replace world models between episodes
 
-Use `params.at` or `assign` when only numerical values change. To replace a
-mechanism or its spatial discretization, prepare the new model and use
-global world IDs. In this example world 3 is the fourth world.
+Use `params.at` or `assign` for numerical edits. On Warp, use
+`replace_world_models` to change a mechanism or its spatial discretization.
+Finish pending work and close linearizations first. The keys are global
+world IDs. Here, world 3 is the fourth world.
 
 ```python
 replacement = edited_spec.build(spatial_discretization=edited_bases)
-plan = run.plan_update({3: replacement})
-requirements = plan.explain()
-run, params, state, control = plan.apply(params, state, control)
-usage = plan.explain()
+result = run.replace_world_models({3: replacement}, params, state, control)
+run, params = result.runtime, result.params
+state, control = result.state, result.control
+print(result.stats.reused_fields, result.stats.allocated_bytes)
 ```
 
-Finish outstanding work and close recordings before applying the update.
-New rows start from model defaults, including actuator memory, time and
-commands. Surviving rows keep their physical fields and states. An update
-that fails validation leaves the original runtime available. A successful
-commit retires the old runtime, queries and continuations. Use the returned
-operands for future calls. Raw array views can alias reused storage.
+Replaced worlds start from model defaults, including time, actuator memory
+and commands. Other worlds retain their IDs, parameters, states and commands.
+Use those IDs to update any external controller state. JAX raises
+`UnsupportedQueryError` for model replacement.
 
-A group can shrink and later grow into its former capacity. Larger groups
-allocate additional storage. The report counts retained and reused fields,
-capacity overflows and mechanical workspaces. After an update, `program_hits`
-and `program_builds` count reused and newly constructed derivative programs
-on the current thread. Each linearization evaluates fresh numerical values. `storage_bytes` covers the
-operand arrays. `staging_bytes` covers the staged copies and rollback
-buffers for writes into reused storage.
+A failed replacement leaves the original runtime usable. Success retires its
+bindings. Use the returned operands and recreate integrators on the new runtime.
+Old array views can still alias reused storage.
 
-Recreate integrators for the new runtime. If the committed plan reports
-`recapture=False`, use `replay = plan.rebind(replay)` for a compatible
-step graph. Pass the graph’s entry state to `plan.apply` along with its
-bound parameters and commands. If a manual sequence leaves the accepted
-state in a different buffer, capture a new graph from that state. The
-integrator’s `capture` method always returns results to its entry buffer.
-The transfer validates addresses and layouts. A change to the step method,
-duration, world partition or spatial basis requires a fresh capture.
+`result.stats` records storage and workspace reuse at replacement time.
+A group can shrink and later grow into its original capacity. Larger groups
+need new allocations. `storage_bytes` counts the returned operand capacity,
+`allocated_bytes` counts newly allocated output fields in bytes and
+`staging_bytes` covers staged writes and rollback copies.
+
+### Reuse a captured step sequence
+
+Pass the original graph's parameters, entry state and control to
+`replace_world_models`. For the [three step example](jit-and-cuda-graphs.md),
+keep the same integration method, step duration and stream.
+
+```python
+if result.can_rebind_graph(graph):
+    graph = result.rebind_graph(graph)
+else:
+    status = run.status()
+    solver = run.integrator(smx.RK4(), dt=0.001)
+    graph = solver.capture(params, state, control, steps=3, status=status)
+
+graph.launch()
+status.raise_if_failed()
+```
+
+Rebinding checks the graph's step sequence, world grouping, layouts, stream
+and buffer addresses. It retains the original status buffers. Capture again
+if the method or step duration changes, or if a manually bound sequence
+leaves the accepted state in a different buffer.

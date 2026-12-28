@@ -168,7 +168,7 @@ def linearize(
         return combine(run, parts)
 
     def pull(seed: Any) -> InputCotangents:
-        """Transpose each layout program and reduce broadcast inputs.
+        """Transpose each layout’s derivative instructions and reduce broadcast inputs.
 
         Args:
             seed: Output cotangents in the primal layout.

@@ -94,10 +94,10 @@ def test_bound_products(device: str) -> None:
     for bound in (forward, reverse):
         bound.warmup()
     for bound, is_forward in ((forward, True), (reverse, False)):
-        program = bound.capture() if device != "cpu" else bound
+        operation = bound.capture() if device != "cpu" else bound
         for factor in (1.0, 3.0):
             seed.v.fill_(factor)
-            value = program.launch()
+            value = operation.launch()
             expected = linear.jvp(state=seed) if is_forward else linear.vjp(seed).state
             actual = value if is_forward else value.state
             for key, ref in expected._leaves.items():
