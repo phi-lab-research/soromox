@@ -7,7 +7,7 @@ from ...mechanics import layout, traversal
 from ..math.lie_algebra import se3, so3
 from ..math.spatial import Vec6d, angular_part, linear_part
 from .kinematics import Path, point_column
-from .strain_basis import basis_column
+from .strain_basis import strain_basis_column
 
 
 @wp.struct
@@ -277,9 +277,9 @@ def eval_mass_site(
     delta_xi = Vec6d()
     for j in range(first, stop):
         delta_xi += (
-            basis_column(
+            strain_basis_column(
                 path.steps,
-                path.basis,
+                path.strain_basis,
                 world,
                 params[world, int(path.steps[node, traversal.FIELD])],
                 node,
@@ -301,9 +301,9 @@ def eval_mass_site(
         # The constitutive law is linear in the active strain coefficients.
         # Contract only the basis columns belonging to this material cell.
         for j in range(first, stop):
-            row_basis = basis_column(
+            row_basis = strain_basis_column(
                 path.steps,
-                path.basis,
+                path.strain_basis,
                 world,
                 params[world, int(path.steps[node, traversal.FIELD])],
                 node,
@@ -314,9 +314,9 @@ def eval_mass_site(
             column_moment = angular_modulus * angular_part(row_basis)
             force = linear_modulus * linear_part(row_basis)
             for k in range(first, stop):
-                column_basis = basis_column(
+                column_basis = strain_basis_column(
                     path.steps,
-                    path.basis,
+                    path.strain_basis,
                     world,
                     params[world, int(path.steps[node, traversal.FIELD])],
                     node,
@@ -375,9 +375,9 @@ def accumulate_site_terms(
     if data.recursive:
         row = 0
     for j in range(first, stop):
-        column = basis_column(
+        column = strain_basis_column(
             path.steps,
-            path.basis,
+            path.strain_basis,
             world,
             params[world, int(path.steps[node, traversal.FIELD])],
             node,

@@ -30,7 +30,7 @@ def eval_strain_basis(
     basis = np.zeros((6, width), object)
     offset = int(row[traversal.SAMPLE_START])
     if offset >= 0:
-        values = path.basis.samples[0, offset : offset + width, slot]
+        values = path.strain_basis.samples[0, offset : offset + width, slot]
     else:
         n = int(row[traversal.DEGREE])
         x = 2 * (f * row[traversal.CELLS] - row[traversal.CELL]) - 1
@@ -41,13 +41,13 @@ def eval_strain_basis(
             )
         base = int(row[traversal.COEFFICIENT_START])
         if base >= 0:
-            values = path.basis.coefficients[base : base + width, : n + 1] @ np.asarray(
-                polynomials[: n + 1], object
-            )
+            values = path.strain_basis.coefficients[
+                base : base + width, : n + 1
+            ] @ np.asarray(polynomials[: n + 1], object)
         else:
             values = [polynomials[j % (n + 1)] for j in range(width)]
     for j in range(width):
-        axis = path.basis.components[start + j]
+        axis = path.strain_basis.components[start + j]
         coefficient = values[j]
         basis[axis, j] = (
             coefficient / length

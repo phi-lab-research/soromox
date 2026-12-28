@@ -25,7 +25,7 @@ def eval_relative_motion(
     Returns:
         Local transforms starting with identity and the Magnus increments by node.
     """
-    reduced = q[len(q) - len(path.basis.components) :]
+    reduced = q[len(q) - len(path.strain_basis.components) :]
     poses = [np.eye(4, dtype=object)]
     increments = {}
     for i, row in enumerate(path.steps[1:], 1):
@@ -53,7 +53,7 @@ def eval_relative_motion(
             span = positive(end - lo) - positive(end - hi)
             h = length * span
             cell = reduced[int(row[traversal.START]) : int(row[traversal.STOP])]
-            if not row[traversal.VARIABLE]:
+            if not row[traversal.IS_VARIABLE_STRAIN]:
                 increments[i] = (
                     packed[field + 1 : field + 7]
                     + eval_strain_basis(path, row, lo, length) @ cell

@@ -23,9 +23,9 @@ class StrainBasisTable:
 
 
 @wp.func
-def basis_column(
+def strain_basis_column(
     steps: wp.array2d[wp.float64],
-    basis: StrainBasisTable,
+    strain_basis: StrainBasisTable,
     world: int,
     length: wp.float64,
     node: int,
@@ -37,7 +37,7 @@ def basis_column(
 
     Args:
         steps: Increment descriptors.
-        basis: Native strain tables.
+        strain_basis: Native strain tables.
         world: Local world row.
         length: Current reference link length.
         node: Current increment.
@@ -48,14 +48,16 @@ def basis_column(
     Returns:
         Spatial derivative of strain with respect to this coordinate.
     """
-    components = basis.components
+    components = strain_basis.components
     start = int(steps[node, traversal.SAMPLE_START])
     value = wp.float64(1.0)
     if start >= 0:
         column = start + column_index - int(steps[node, traversal.START])
-        value = basis.samples[world % basis.samples.shape[0], column, slot]
+        value = strain_basis.samples[
+            world % strain_basis.samples.shape[0], column, slot
+        ]
     else:
-        modes = basis.coefficients
+        modes = strain_basis.coefficients
         degree = (column_index - int(steps[node, traversal.START])) % (
             1 + int(steps[node, traversal.DEGREE])
         )

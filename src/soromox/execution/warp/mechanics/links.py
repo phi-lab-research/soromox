@@ -4,13 +4,13 @@ import warp as wp
 
 from ...mechanics import traversal
 from .magnus import Samples
-from .strain_basis import StrainBasisTable, basis_column
+from .strain_basis import StrainBasisTable, strain_basis_column
 
 
 @wp.func
 def eval_link_motion(
     steps: wp.array2d[wp.float64],
-    basis: StrainBasisTable,
+    strain_basis: StrainBasisTable,
     packed_params: wp.array2d[wp.float64],
     local_world_id: int,
     node: int,
@@ -21,7 +21,7 @@ def eval_link_motion(
 
     Args:
         steps: Increment descriptors.
-        basis: Shared strain component maps and mode values.
+        strain_basis: Shared strain component maps and mode values.
         packed_params: World rows of physical fields followed by state.
         local_world_id: Group row.
         node: Current step.
@@ -52,14 +52,14 @@ def eval_link_motion(
         or samples.left[5] != wp.float64(0.0)
     ):
         return samples, False
-    if int(steps[node, traversal.VARIABLE]) == 0:
+    if int(steps[node, traversal.IS_VARIABLE_STRAIN]) == 0:
         for k in range(
             int(steps[node, traversal.START]), int(steps[node, traversal.STOP])
         ):
             samples.left += (
-                basis_column(
+                strain_basis_column(
                     steps,
-                    basis,
+                    strain_basis,
                     local_world_id,
                     length,
                     node,
@@ -77,9 +77,9 @@ def eval_link_motion(
         q = packed_params[local_world_id, offset + k]
         samples.left = (
             samples.left
-            + basis_column(
+            + strain_basis_column(
                 steps,
-                basis,
+                strain_basis,
                 local_world_id,
                 length,
                 node,
@@ -91,9 +91,9 @@ def eval_link_motion(
         )
         samples.right = (
             samples.right
-            + basis_column(
+            + strain_basis_column(
                 steps,
-                basis,
+                strain_basis,
                 local_world_id,
                 length,
                 node,

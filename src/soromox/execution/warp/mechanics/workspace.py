@@ -517,13 +517,15 @@ def allocate_path(
     path = Path()
     path.steps = wp.array(plan.steps, dtype=wp.float64, device=device)
     path.coordinates = wp.array(plan.coordinates, dtype=wp.float64, device=device)
-    path.basis.components = wp.array(
-        plan.basis.components, dtype=wp.int32, device=device
+    path.strain_basis.components = wp.array(
+        plan.strain_basis.components, dtype=wp.int32, device=device
     )
-    path.basis.coefficients = wp.array(
-        plan.basis.coefficients, dtype=wp.float64, device=device
+    path.strain_basis.coefficients = wp.array(
+        plan.strain_basis.coefficients, dtype=wp.float64, device=device
     )
-    path.basis.samples = wp.array(plan.basis.samples, dtype=wp.float64, device=device)
+    path.strain_basis.samples = wp.array(
+        plan.strain_basis.samples, dtype=wp.float64, device=device
+    )
     path.targets = wp.array(plan.targets, dtype=wp.int32, device=device)
     path.poses = wp.empty(  # type: ignore[assignment]
         (num_worlds, len(plan.steps)), dtype=Motion, device=device

@@ -23,7 +23,7 @@ from .strain_basis import (
     FIELD,
     START,
     STOP,
-    VARIABLE,
+    IS_VARIABLE_STRAIN,
     CELLS,
     CELL,
     LOWER,
@@ -55,7 +55,7 @@ class Traversal:
     coordinates: np.ndarray
     targets: np.ndarray
     sample_shape: tuple[int, ...]
-    basis: StrainBasisTable
+    strain_basis: StrainBasisTable
 
 
 class Builder:
@@ -145,7 +145,7 @@ class Builder:
         start: int = 0,
         stop: int = 0,
         *,
-        variable: bool = False,
+        is_variable_strain: bool = False,
         cells: int = 1,
         cell: int = 0,
         lower: float = 0.0,
@@ -163,7 +163,7 @@ class Builder:
             field: Physical field offset.
             start: First coordinate.
             stop: Exclusive coordinate limit.
-            variable: Whether strain needs two integration samples.
+            is_variable_strain: Whether strain varies within the cell and needs two samples.
             cells: Strain cells on this link.
             cell: Current strain cell.
             lower: Interval start as a link fraction.
@@ -182,7 +182,7 @@ class Builder:
             field,
             start,
             stop,
-            int(variable),
+            int(is_variable_strain),
             cells,
             cell,
             lower,
@@ -273,17 +273,19 @@ class Builder:
         link = self.model.link_layouts[index]
         gvs = link.spatial_discretization
         assert gvs is not None and link.quadrature is not None
-        variable = not gvs.is_constant
+        is_variable_strain = not gvs.is_constant
         width = gvs.num_coordinates // gvs.cells
         boundaries = (
-            link.quadrature.boundaries if variable else np.linspace(0, 1, gvs.cells + 1)
+            link.quadrature.boundaries
+            if is_variable_strain
+            else np.linspace(0, 1, gvs.cells + 1)
         )
         for left, right in zip(boundaries[:-1], boundaries[1:], strict=True):
             cell = int((left + right) * 0.5 * gvs.cells)
             start = link.v.start + cell * width
             # Refine variable strain transport independently of mass weights.
             points = np.linspace(
-                left, right, (gvs.quadrature.points if variable else 1) + 1
+                left, right, (gvs.quadrature.points if is_variable_strain else 1) + 1
             )
             for lo, hi in zip(points[:-1], points[1:], strict=True):
                 if not metric and np.max(endpoint) <= lo:
@@ -295,7 +297,7 @@ class Builder:
                     self.offsets[link.link],
                     start,
                     start + width,
-                    variable=variable,
+                    is_variable_strain=is_variable_strain,
                     cells=gvs.cells,
                     cell=cell,
                     lower=lo,

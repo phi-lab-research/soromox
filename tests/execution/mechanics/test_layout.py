@@ -93,7 +93,7 @@ def test_serial_coordinate_widths() -> None:
         )
         model = spec.build(spatial_discretization=choice)
         path = traversal.kinematics(model, 2, spec.root.tip)
-        assert len(path.basis.components) == width
+        assert len(path.strain_basis.components) == width
         assert path.steps[-1, traversal.STOP] == width
         assert path.steps[-1, traversal.KIND] == traversal.BACKBONE
 

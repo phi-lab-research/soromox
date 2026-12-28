@@ -29,7 +29,7 @@ def eval_relative_motion(
     """
     steps = jnp.asarray(plan.steps, dtype=q.dtype)
     fixed = steps[:, traversal.POSE : traversal.COEFFICIENT_START].reshape(-1, 4, 4)
-    free = q.shape[0] != len(plan.basis.components)
+    free = q.shape[0] != len(plan.strain_basis.components)
     values = q[1:] if free else q
     joint = eval_joint_motion(steps, params, values)
     link, valid = eval_link_motion(plan, steps, params, values, coordinates)
@@ -167,7 +167,7 @@ def sample_frames(
     if jacobian:
         derivatives, (values, valid) = jax.jacfwd(poses, has_aux=True)(q)
         values = point_jacobians(values, derivatives)
-        if q.shape[0] != len(plan.basis.components):
+        if q.shape[0] != len(plan.strain_basis.components):
             values = values @ configuration_rate_matrix(q)
     else:
         values, valid = eval_frame_motion(plan, params, q, coordinates)

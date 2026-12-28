@@ -189,9 +189,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             path = plan.path
         values = [params._leaves[k] for k in path.fields]
         coordinates = runtime._ops.array(runtime, path.coordinates)
-        varying_modes = len(path.basis.samples) > 1
+        varying_modes = len(path.strain_basis.samples) > 1
         if varying_modes:
-            values.append(runtime._ops.array(runtime, path.basis.samples))
+            values.append(runtime._ops.array(runtime, path.strain_basis.samples))
         data = (
             jnp.zeros(
                 (1, model.num_generalized_velocities),
@@ -222,7 +222,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 samples = leaves[-1]
                 leaves = leaves[:-1]
                 local_path = replace(
-                    path, basis=replace(path.basis, samples=samples[None])
+                    path, strain_basis=replace(path.strain_basis, samples=samples[None])
                 )
                 if plan is None:
                     local_mount = local_path

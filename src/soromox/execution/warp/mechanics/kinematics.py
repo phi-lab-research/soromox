@@ -13,7 +13,7 @@ from ..math.spatial import Vec6d, angular_part, linear_part
 from . import magnus
 from .joints import eval_joint_motion
 from .links import eval_link_motion
-from .strain_basis import StrainBasisTable, basis_column
+from .strain_basis import StrainBasisTable, strain_basis_column
 
 
 @wp.struct
@@ -40,7 +40,7 @@ class Path:
     Attributes:
         steps: Parent indices, motion kinds and local coordinate slices.
         coordinates: Material locations for each shared or world specific row.
-        basis: Shared strain component maps and mode values.
+        strain_basis: Shared strain component maps and mode values.
         targets: Output node indices in query order.
         poses: Writable motion records by world and node.
         columns: Spatial velocity columns by world, node and coordinate.
@@ -49,7 +49,7 @@ class Path:
 
     steps: wp.array2d[wp.float64]
     coordinates: wp.array2d[wp.float64]
-    basis: StrainBasisTable
+    strain_basis: StrainBasisTable
     targets: wp.array[int]
     poses: wp.array2d[Motion]
     columns: wp.array3d[Vec6d]
@@ -185,7 +185,7 @@ def eval_increment(
     start = int(steps[node, traversal.START])
     stop = int(steps[node, traversal.STOP])
     is_planar = int(steps[node, traversal.IS_PLANAR]) == 1
-    is_constant_strain = int(steps[node, traversal.VARIABLE]) == 0
+    is_constant_strain = int(steps[node, traversal.IS_VARIABLE_STRAIN]) == 0
     xi = Vec6d()
     screw = Vec6d()
     samples = magnus.Samples()
@@ -248,7 +248,7 @@ def eval_increment(
         if kind == traversal.BACKBONE:
             samples, ok = eval_link_motion(
                 steps,
-                path.basis,
+                path.strain_basis,
                 packed_params,
                 local_world_id,
                 node,
@@ -308,9 +308,9 @@ def eval_increment(
                     length = packed_params[
                         local_world_id, int(steps[node, traversal.FIELD])
                     ]
-                    left = basis_column(
+                    left = strain_basis_column(
                         steps,
-                        path.basis,
+                        path.strain_basis,
                         local_world_id,
                         length,
                         node,
@@ -319,9 +319,9 @@ def eval_increment(
                         traversal.LEFT,
                     )
                     if not is_constant_strain:
-                        right = basis_column(
+                        right = strain_basis_column(
                             steps,
-                            path.basis,
+                            path.strain_basis,
                             local_world_id,
                             length,
                             node,
