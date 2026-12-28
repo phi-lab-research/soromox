@@ -57,6 +57,11 @@ both in world axes. Its nine columns correspond to two upper rod strain
 coefficients, the joint angle and six lower rod strain coefficients.
 Increase the integration intervals to check convergence for varying strain.
 
+On a tree the Jacobian still has one column for every velocity in the model.
+In the [two-finger example](modeling/selections.md#follow-a-branch),
+`run.jacobian(params, state, right.tip)` has seven columns. Column 3 is
+zero because bending the left finger alone cannot move the right tip.
+
 Strain uses the same frame argument at a rod base, tip or grid of material
 fractions. It includes the reference strain. The first three components are
 angular strain in rad/m and the last three are dimensionless translational
@@ -171,6 +176,11 @@ All quadrature points in a cell share its strain coordinates. Each contributes
 inertia at its own location. A mount specified in meters can move between
 cells as the rod length changes. The solver groups cells when needed to
 preserve the coupling at that mount.
+
+A force on the left finger in the [hinged rod example](modeling/selections.md#follow-a-branch)
+can accelerate the right finger through their shared support. Both solvers
+account for the mass of the distal link beyond the fork. The recursive
+solver combines the reactions of both fingers at their attachment frame.
 
 === "JAX"
 
@@ -344,59 +354,6 @@ order filter uses its current value for the effort and returns
 `(command - value) / time_constant` in `rates.actuator_state_dot`.
 The other fields are `rates.q_dot` and `rates.v_dot`. A query leaves
 the input state intact. Pass `external_force` to add a separate load once.
-
-## Branch loads
-
-Start with the [two fingers on a hinged rod](modeling/selections.md#follow-a-branch).
-Here both fingers attach three quarters of the way along the distal link.
-The distal link continues past the fork and its entire mass contributes to
-the dynamics. Use `distal.tip` instead to put the fork at the end.
-
-```python
-fork = distal.frame(fraction=0.75)
-tree = smx.ModelSpec(proximal).attach(distal, parent=proximal.tip, joint=elbow)
-tree = tree.attach(left, parent=fork, joint=smx.JointSpec.fixed(
-    parent_xform=smx.Transform(rpy=(0, 0, 0.4)),
-))
-tree = tree.attach(right, parent=fork, joint=knuckle)
-model = tree.build(spatial_discretization={
-    proximal: bend, distal: bend, left: bend, right: linear,
-})
-```
-
-=== "JAX"
-
-    ```python
-    run = model.prepare(backend="jax", num_worlds=2, forward_dynamics_solver="recursive")
-    ```
-
-=== "Warp"
-
-    ```python
-    run = model.prepare(backend="warp", num_worlds=2, forward_dynamics_solver="recursive")
-    ```
-
-```python
-params = run.parameters()
-state = run.state(params)
-left_pose = run.forward_kinematics(params, state, left.tip)
-right_jacobian = run.jacobian(params, state, right.tip)
-acceleration = run.forward_dynamics(params, state)
-assert left_pose.shape == (2, 4, 4)
-assert right_jacobian.shape == (2, 6, 7)
-assert acceleration.shape == (2, 7)
-```
-
-The right tip Jacobian has one column for each velocity in the full model.
-Column 3 is zero because bending the left finger alone cannot move the
-right tip. A force on the left finger can still accelerate the right finger
-through the moving trunk. The recursive solver sums both reactions at the
-fork before passing them toward the root. The dense solver uses the same
-mounts when assembling the inertia matrix.
-
-Attaching more children creates an open tree. Adding a point or weld
-closure with `constrain` creates a closed chain. You can build and inspect
-that model, but numerical queries raise `UnsupportedQueryError`.
 
 ## Combine a rotary stage and a rod in Warp
 

@@ -39,7 +39,7 @@ def pack_operands_kernel(
     use_global_ids: bool,
     config_start: int,
     dof_indices: wp.array[int],
-    num_active: int,
+    num_active_dofs: int,
     target: wp.array2d[wp.float64],
 ) -> None:
     """Gather all fields and state blocks in one launch per model group.
@@ -54,7 +54,7 @@ def pack_operands_kernel(
         use_global_ids: Select global rows for a dense input.
         config_start: First column after the physical parameters.
         dof_indices: Model columns for a compact frame query.
-        num_active: Number of velocity columns on the selected path.
+        num_active_dofs: Number of velocity columns packed for this query.
         target: Packed double precision workspace.
 
     Returns:
@@ -72,20 +72,20 @@ def pack_operands_kernel(
             target[local_world_id, field.start + column] = wp.float64(
                 source[first + column]
             )
-    elif num_active < v.shape[1]:
+    elif num_active_dofs < v.shape[1]:
         # Frame queries need only the selected configuration and velocity.
         start = config_start + q.shape[1] - v.shape[1]
         if block == num_fields:
             if start > config_start:
                 target[local_world_id, config_start] = wp.float64(q[local_world_id, 0])
-            for column in range(num_active):
+            for column in range(num_active_dofs):
                 source_col = dof_indices[column] + q.shape[1] - v.shape[1]
                 target[local_world_id, start + column] = wp.float64(
                     q[local_world_id, source_col]
                 )
         elif block == num_fields + 1:
-            for column in range(num_active):
-                target[local_world_id, start + num_active + column] = wp.float64(
+            for column in range(num_active_dofs):
+                target[local_world_id, start + num_active_dofs + column] = wp.float64(
                     v[local_world_id, dof_indices[column]]
                 )
     elif block == num_fields:
@@ -175,21 +175,21 @@ def evaluate_frames_kernel(
         None. Store results and flag invalid worlds.
     """
     world = wp.tid()
-    num_active = path.strain_basis.components.shape[0]
+    num_active_dofs = path.strain_basis.components.shape[0]
     valid = eval_frame_motion(
-        path, packed_params, world, offset, num_active, compute_columns, False
+        path, packed_params, world, offset, num_active_dofs, compute_columns, False
     )
-    if compute_columns and num_active < num_dofs:
+    if compute_columns and num_active_dofs < num_dofs:
         for j in range(result.shape[1]):
             result[world, j] = wp.float64(0.0)
     for i in range(path.targets.shape[0]):
         node = path.targets[i]
         frame = path.poses[world, node]
         if compute_columns:
-            for j in range(num_active):
+            for j in range(num_active_dofs):
                 col = point_column(path.columns[world, node, j], frame.position)
                 destination = j
-                if num_active < num_dofs:
+                if num_active_dofs < num_dofs:
                     destination = dof_indices[j]
                 for k in range(6):
                     result[world, (6 * i + k) * num_dofs + destination] = col[k]

@@ -25,7 +25,7 @@ Use `run.explain("forward_kinematics")` to inspect support and
 the same arguments as the corresponding runtime method. For example,
 `run.query("forward_kinematics")(params, state, target=rod.tip)` gives the
 same pose as `run.forward_kinematics(params, state, target=rod.tip)`. Both
-backends support [open kinematic trees](../kinematics-and-dynamics.md#branch-loads).
+backends support [open kinematic trees](../kinematics-and-dynamics.md#kinematics-of-chains-and-trees).
 A model with a point or weld closure raises `UnsupportedQueryError` at query
 binding, including when only one world in a Warp batch has a closure.
 See [Kinematics and Dynamics](../kinematics-and-dynamics.md) for frame

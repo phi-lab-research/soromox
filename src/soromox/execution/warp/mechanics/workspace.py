@@ -494,7 +494,7 @@ def allocate_workspace(
         )
         path.recursive = recursive
         size = plan.width
-        num_active = len(plan.strain_basis.components)
+        num_active_dofs = len(plan.strain_basis.components)
         width = (
             num_dofs * num_dofs + 3 * num_dofs
             if isinstance(layout.shape, DynamicsTerms)
@@ -525,7 +525,7 @@ def allocate_workspace(
                 (
                     num_worlds,
                     size
-                    + 3 * num_active
+                    + 3 * num_active_dofs
                     + model.num_generalized_coordinates
                     - num_dofs,
                 ),
