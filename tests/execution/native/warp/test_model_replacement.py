@@ -108,7 +108,7 @@ def test_replace_models_in_multiple_worlds(device: str) -> None:
     np.testing.assert_equal(result.state[b].q.numpy(), [[0.0], [0.75]])
 
 
-def test_update_guards(device: str) -> None:
+def test_model_replacement_guards(device: str) -> None:
     """Reject live recordings and leave the old runtime valid after a failure.
 
     Args:

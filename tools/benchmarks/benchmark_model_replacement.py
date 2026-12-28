@@ -1,10 +1,11 @@
-"""Measure Warp model replacements and numerical edits through the first accepted step.
+"""Measure Warp model replacement latency and rollout performance.
 
 Run from the checkout with the Warp extra, for example
-`python -m tools.benchmarks.benchmark_world_updates --device cuda:0`.
-Use --topology --worlds 256 --models 64 --capture-steps 2 for a captured edit.
+`python -m tools.benchmarks.benchmark_model_replacement --device cuda:0`.
+The default cases compare mass updates and velocity resets with model replacements.
+Use --topology --worlds 256 --models 64 --capture-steps 2 to include graph capture.
 Use --rollout rod --models 16 --steps 64 to time compatible GVS models.
-Use --rollout edited --models 256 --steps 8 to time rollouts after a replacement.
+Use --rollout after-replacement --models 256 --steps 8 to time rollouts after a replacement.
 For first-use compilation, start a fresh process with an empty WARP_CACHE_PATH.
 Warp module times are included in each phase and reported separately when logged.
 """
@@ -31,12 +32,12 @@ from soromox.model.presets import pendulum
 from tests.cases.mechanisms import filtered_flexor
 
 
-def measure(device: str, case: str, repeats: int) -> dict:
-    """Measure one edit type after compiling the relevant device kernels.
+def measure_first_step(device: str, case: str, repeats: int) -> dict:
+    """Time a parameter change, state reset or model replacement through the next step.
 
     Args:
         device: Warp device alias.
-        case: Edit applied to global world three.
+        case: Operation applied to world 3.
         repeats: Timed independent runs after warmup.
 
     Returns:
@@ -45,9 +46,7 @@ def measure(device: str, case: str, repeats: int) -> dict:
     a = pendulum(lengths=(0.4,), masses=(1.0,)).build()
     b = pendulum(lengths=(0.4,), masses=(2.0,)).build()
     c = pendulum(lengths=(0.4,), masses=(3.0,)).build()
-    rod = filtered_flexor().build(
-        spatial_discretization=GVS.legendre(order=1, strain_components=("kappa_z",))
-    )
+    rod = _rod()
     compatible = pendulum(lengths=(0.4,), masses=(1.5,)).build()
     samples = []
     for iteration in range(repeats + 1):
@@ -60,15 +59,15 @@ def measure(device: str, case: str, repeats: int) -> dict:
         wp.synchronize_device(device)
         start = perf_counter()
         result = None
-        if case == "numeric":
+        if case == "mass_update":
             p[c][c.spec.root].assign(mass=run.import_arrays(np.array([2.0])))
-        elif case == "reset":
+        elif case == "velocity_reset":
             x.world(3).assign(v=run.import_arrays(np.array([[0.0]])))
         else:
             replacement = {
-                "compatible": compatible,
-                "new_layout": rod,
-                "overflow": b,
+                "compatible_replacement": compatible,
+                "new_layout_replacement": rod,
+                "capacity_overflow": b,
             }[case]
             result = run.replace_models({3: replacement}, p, x, u)
             run, p, x, u = result.runtime, result.params, result.state, result.control
@@ -119,7 +118,7 @@ def measure_rollout(
         repeats: Timed trials after three warmup calls per schedule.
         worlds: Number of worlds.
         models: Number of independent builds before any replacement.
-        case: Rigid pendulums, GVS rods or pendulums after a topology edit.
+        case: Rigid pendulums, GVS rods or pendulums after one model replacement.
         steps: Integration steps per call.
 
     Returns:
@@ -138,14 +137,16 @@ def measure_rollout(
         dtype="float64",
     )
     params, state, control = run.parameters(), run.allocate_state(), run.control()
-    if case == "edited":
+    if case == "after-replacement":
         replacement = pendulum(lengths=(0.4, 0.4), masses=(1.0, 1.0)).build()
-        edit = run.replace_models({worlds // 2: replacement}, params, state, control)
+        assignment = run.replace_models(
+            {worlds // 2: replacement}, params, state, control
+        )
         run, params, state, control = (
-            edit.runtime,
-            edit.params,
-            edit.state,
-            edit.control,
+            assignment.runtime,
+            assignment.params,
+            assignment.state,
+            assignment.control,
         )
     dt = 0.0001
     solver = run.integrator(SemiImplicitEuler(), dt=dt)
@@ -197,7 +198,7 @@ def measure_topology(
     rod: bool,
     prewarm: bool,
 ) -> dict:
-    """Time a topology edit from construction through a checked advance.
+    """Time a topology change from model construction through the first accepted step.
 
     Args:
         device: Warp device alias.
@@ -207,13 +208,13 @@ def measure_topology(
         layouts: Number of different initial serial link counts.
         capture_steps: Steps in the CUDA graph, or zero for an eager step.
         rod: Replace a rigid model with a deformable rod.
-        prewarm: Prepare the destination kernel families before timing edits.
+        prewarm: Prepare the destination kernel families before timing replacements.
 
     Returns:
         First use and warm latencies, including graph preparation and launch.
     """
 
-    def replacement() -> Model:
+    def build_replacement() -> Model:
         """Build the new mechanism.
 
         Returns:
@@ -275,7 +276,7 @@ def measure_topology(
     prep = now()
     if prewarm:
         target = initial.copy()
-        target[world] = replacement()
+        target[world] = build_replacement()
         representative = ModelRuntime.from_models(
             target, backend="warp", device=device, dtype="float64"
         )
@@ -310,9 +311,9 @@ def measure_topology(
                         patch.object(owner, name, timed(getattr(owner, name)))
                     )
             start = now()
-            change = replacement()
+            replacement = build_replacement()
             built = now()
-            result = run.replace_models({world: change}, params, state, control)
+            result = run.replace_models({world: replacement}, params, state, control)
             replaced = now()
             solver = result.runtime.integrator(method, dt=1e-4)
             if capture_steps:
@@ -369,7 +370,11 @@ if __name__ == "__main__":
     parser.add_argument("--repeats", type=int, default=25)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--topology", action="store_true")
-    mode.add_argument("--rollout", choices=("rigid", "rod", "edited"))
+    mode.add_argument(
+        "--rollout",
+        choices=("rigid", "rod", "after-replacement"),
+        help="Time repeated rollouts on rigid models, GVS rods or rigid models after replacing one pendulum with a two-link pendulum.",
+    )
     parser.add_argument("--steps", type=int, default=64)
     parser.add_argument("--worlds", type=int, default=256)
     parser.add_argument("--models", type=int, default=1)
@@ -417,5 +422,11 @@ if __name__ == "__main__":
             )
         )
     else:
-        for case in ("numeric", "reset", "compatible", "new_layout", "overflow"):
-            print(json.dumps(measure(args.device, case, args.repeats)))
+        for case in (
+            "mass_update",
+            "velocity_reset",
+            "compatible_replacement",
+            "new_layout_replacement",
+            "capacity_overflow",
+        ):
+            print(json.dumps(measure_first_step(args.device, case, args.repeats)))
