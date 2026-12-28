@@ -18,7 +18,7 @@ class ModelReplacementStats:
     """Snapshot of operand storage and workspace reuse at commit time.
 
     Attributes:
-        changed_worlds: Replaced global world IDs in ascending order.
+        changed_worlds: Global IDs of worlds assigned a model, in ascending order.
         affected_groups: Global IDs in each rebuilt model group.
         retained_fields: Fields kept without writing their buffers.
         reused_fields: Fields written into existing allocations.
@@ -50,9 +50,9 @@ class ModelReplacementResult:
 
     Attributes:
         runtime: New runtime in the original world order.
-        params: Physical parameters including defaults for replaced worlds.
+        params: Physical parameters including defaults for the selected worlds.
         state: Accepted states with new rows initialized at time zero.
-        control: Commands with defaults for replaced worlds.
+        control: Commands with defaults for the selected worlds.
         stats: Immutable storage and reuse counts for this replacement.
     """
 

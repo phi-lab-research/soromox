@@ -132,5 +132,5 @@ def test_reject_model_replacement() -> None:
     run = model.prepare(backend="jax", device="cpu")
     params = run.parameters()
     with pytest.raises(UnsupportedQueryError, match="Warp"):
-        run.replace_world_models({0: model}, params, run.state(params), run.control())
+        run.replace_models({0: model}, params, run.state(params), run.control())
     assert run.state(params).q.shape[0] == 1

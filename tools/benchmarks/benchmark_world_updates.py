@@ -70,7 +70,7 @@ def measure(device: str, case: str, repeats: int) -> dict:
                 "new_layout": rod,
                 "overflow": b,
             }[case]
-            result = run.replace_world_models({3: replacement}, p, x, u)
+            result = run.replace_models({3: replacement}, p, x, u)
             run, p, x, u = result.runtime, result.params, result.state, result.control
             solver = run.integrator(SemiImplicitEuler(), dt=1e-4)
         solver.step(p, x, u)
@@ -140,9 +140,7 @@ def measure_rollout(
     params, state, control = run.parameters(), run.allocate_state(), run.control()
     if case == "edited":
         replacement = pendulum(lengths=(0.4, 0.4), masses=(1.0, 1.0)).build()
-        edit = run.replace_world_models(
-            {worlds // 2: replacement}, params, state, control
-        )
+        edit = run.replace_models({worlds // 2: replacement}, params, state, control)
         run, params, state, control = (
             edit.runtime,
             edit.params,
@@ -314,7 +312,7 @@ def measure_topology(
             start = now()
             change = replacement()
             built = now()
-            result = run.replace_world_models({world: change}, params, state, control)
+            result = run.replace_models({world: change}, params, state, control)
             replaced = now()
             solver = result.runtime.integrator(method, dt=1e-4)
             if capture_steps:

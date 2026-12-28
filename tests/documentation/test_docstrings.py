@@ -108,7 +108,7 @@ def test_execution_docstrings() -> None:
     "operation",
     [
         ModelRuntime.query,
-        ModelRuntime.replace_world_models,
+        ModelRuntime.replace_models,
         ModelRuntime.cross_section_contours,
         ModelRuntime.configuration_derivative,
         ModelRuntime.retract_configuration,

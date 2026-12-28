@@ -1,4 +1,4 @@
-"""Replace world models on Warp."""
+"""Change model assignments on Warp."""
 
 from dataclasses import FrozenInstanceError, replace
 from unittest.mock import patch
@@ -18,8 +18,8 @@ from tests.cases.mechanisms import filtered_flexor, hinged_rod
 from tests.execution.integration_cases import rotor
 
 
-def test_replacement(device: str) -> None:
-    """Replace world three and check retained memory, capacity and reset.
+def test_replace_models(device: str) -> None:
+    """Change the model in world 3 and check retained memory, capacity and reset.
 
     Args:
         device: CPU or CUDA.
@@ -40,7 +40,7 @@ def test_replacement(device: str) -> None:
     old_b = x[b].q.ptr
     solver = run.integrator(smx.RK4(), dt=1e-4)
     checkpoint = solver.rollout(p, x, u, duration=1e-4).continuation
-    replacement = run.replace_world_models({3: rod}, p, x, u)
+    replacement = run.replace_models({3: rod}, p, x, u)
     assert isinstance(replacement, ModelReplacementResult)
     assert isinstance(replacement.stats, ModelReplacementStats)
     assert replacement.stats.changed_worlds == (3,)
@@ -76,8 +76,8 @@ def test_replacement(device: str) -> None:
     with pytest.raises(RuntimeError, match="retired"):
         solver.resume(checkpoint, p, u, duration=1e-4)
     with pytest.raises(RuntimeError, match="retired"):
-        run.replace_world_models({3: rod}, p, x, u)
-    back = next_run.replace_world_models({3: b}, params, state, controls)
+        run.replace_models({3: rod}, p, x, u)
+    back = next_run.replace_models({3: b}, params, state, controls)
     final, params = back.runtime, back.params
     state, controls = back.state, back.control
     assert state[b].q.ptr == old_b
@@ -88,7 +88,7 @@ def test_replacement(device: str) -> None:
     assert final.models == (a, b, a, b, a)
 
 
-def test_replace_multiple_worlds(device: str) -> None:
+def test_replace_models_in_multiple_worlds(device: str) -> None:
     """Move two worlds across groups and reset only the selected rows.
 
     Args:
@@ -99,7 +99,7 @@ def test_replace_multiple_worlds(device: str) -> None:
     params, state, control = run.parameters(), run.allocate_state(), run.control()
     state[a].q.fill_(0.25)
     state[b].q.fill_(0.75)
-    result = run.replace_world_models({3: a, 0: b}, params, state, control)
+    result = run.replace_models({3: a, 0: b}, params, state, control)
     assert result.runtime.models == (b, b, a, a)
     assert result.stats.changed_worlds == (0, 3)
     assert result.state[a].world_ids == (2, 3)
@@ -118,19 +118,19 @@ def test_update_guards(device: str) -> None:
     run = model.prepare(backend="warp", device=device)
     p, x, u = run.parameters(), run.allocate_state(), run.control()
     with pytest.raises(ValueError):
-        run.replace_world_models({-1: model}, p, x, u)
+        run.replace_models({-1: model}, p, x, u)
     replacements = {0: rotor()}
     query = run.query("inertia_matrix", wrt=("state",))
     with query.linearize(p, x)[1], pytest.raises(RuntimeError, match="recordings"):
-        run.replace_world_models(replacements, p, x, u)
+        run.replace_models(replacements, p, x, u)
     with wp.Tape(), pytest.raises(RuntimeError, match="recordings"):
-        run.replace_world_models(replacements, p, x, u)
+        run.replace_models(replacements, p, x, u)
     x.q.fill_(0.2)
     with (
         patch.object(model_replacement.defaults, "control", side_effect=MemoryError),
         pytest.raises(MemoryError),
     ):
-        run.replace_world_models(replacements, p, x, u)
+        run.replace_models(replacements, p, x, u)
     q, v = x.q, x.v
     original_copy = wp.copy
     injected = False
@@ -152,10 +152,10 @@ def test_update_guards(device: str) -> None:
         patch.object(model_replacement.wp, "copy", side_effect=fail_after_write),
         pytest.raises(RuntimeError, match="injected"),
     ):
-        run.replace_world_models(replacements, p, x, u)
+        run.replace_models(replacements, p, x, u)
     np.testing.assert_allclose(x.q.numpy(), 0.2)
     np.testing.assert_allclose(run.inertia_matrix(p, x).numpy(), 1.0)
-    run.replace_world_models(replacements, p, x, u)
+    run.replace_models(replacements, p, x, u)
     with pytest.raises(RuntimeError, match="retired"):
         query.linearize(p, x)
     for operation in (
@@ -186,7 +186,7 @@ def test_material_rows(device: str) -> None:
     p, x, u = run.parameters(), run.allocate_state(), run.control()
     expected = run.inertia_matrix(p, x).numpy()
     assert expected[0, 0, 0] < expected[2, 0, 0]
-    result = run.replace_world_models({1: rotor()}, p, x, u)
+    result = run.replace_models({1: rotor()}, p, x, u)
     new, p, x = result.runtime, result.params, result.state
     np.testing.assert_allclose(
         new.inertia_matrix(p, x)[model].numpy(), expected[[0, 2]]
@@ -211,7 +211,7 @@ def test_restore_mounts(device: str, removed: tuple[int, ...]) -> None:
     run = model.prepare(backend="warp", device=device, num_worlds=3, dtype="float64")
     p, x, u = run.parameters(), run.allocate_state(), run.control()
     expected = run.inertia_matrix(p, x).numpy().copy()
-    result = run.replace_world_models(dict.fromkeys(removed, rotor()), p, x, u)
+    result = run.replace_models(dict.fromkeys(removed, rotor()), p, x, u)
     operands = (result.params, result.state, result.control)
     retained = result.runtime._capacity
     assert result.stats.storage_bytes == sum(
@@ -224,7 +224,7 @@ def test_restore_mounts(device: str, removed: tuple[int, ...]) -> None:
             leaf.capacity for obj in operands for leaf in obj._leaves.values()
         )
     for world in reversed(removed):
-        result = result.runtime.replace_world_models(
+        result = result.runtime.replace_models(
             {world: model}, result.params, result.state, result.control
         )
         ids = result.state[model].world_ids
@@ -262,7 +262,7 @@ def test_independent_workspace_reuse(device: str) -> None:
     rod = filtered_flexor().build(
         spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
     )
-    result = run.replace_world_models({1: rod}, p, x, u)
+    result = run.replace_models({1: rod}, p, x, u)
     assert result.stats.reused_workspaces == 2
     after = result.runtime.inertia_matrix(result.params, result.state)
     np.testing.assert_allclose(after[first].numpy(), before)
@@ -290,7 +290,7 @@ def test_reuse_cuda_graph() -> None:
     ba.warmup()
     graph = ab.capture(ba)
     assert isinstance(graph, CudaGraph)
-    result = run.replace_world_models({0: b}, p, x, u)
+    result = run.replace_models({0: b}, p, x, u)
     new, p, x, u = result.runtime, result.params, result.state, result.control
     with pytest.raises(RuntimeError, match="retired"):
         graph.launch()
@@ -313,7 +313,7 @@ def test_reuse_cuda_graph() -> None:
     rod = filtered_flexor().build(
         spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
     )
-    change = new.replace_world_models({0: rod}, p, x, u)
+    change = new.replace_models({0: rod}, p, x, u)
     assert not result.can_rebind_graph(graph)
     assert not change.can_rebind_graph(rebound)
     with pytest.raises(ValueError, match="new graph"):
@@ -334,7 +334,7 @@ def test_reuse_workspace(device: str) -> None:
     run = first.prepare(backend="warp", device=device, dtype="float64")
     p, x = run.parameters(), run.allocate_state()
     before = run.inertia_matrix(p, x).numpy().copy()
-    result = run.replace_world_models({0: second}, p, x, run.control())
+    result = run.replace_models({0: second}, p, x, run.control())
     new, p, x = result.runtime, result.params, result.state
     assert result.stats.reused_workspaces == 1
     np.testing.assert_allclose(new.inertia_matrix(p, x).numpy(), 2 * before)
@@ -387,7 +387,7 @@ def test_strain_after_mount_selection(device: str) -> None:
     x.q.fill_(0.1)
     reference = run.strain(p, x, b.tip).numpy()[[0, 2]]
     poses = run.forward_kinematics(p, x, b.tip).numpy()[[0, 2]]
-    result = run.replace_world_models({1: other}, p, x, u)
+    result = run.replace_models({1: other}, p, x, u)
     run, p, x = result.runtime, result.params, result.state
     frames = {m: b.tip, other: a.tip}
     np.testing.assert_allclose(run.forward_kinematics(p, x, frames)[m].numpy(), poses)
@@ -425,7 +425,7 @@ def test_derivative_instruction_reuse(device: str) -> None:
                 grad = linear.vjp(wp.ones_like(value)).state
                 np.testing.assert_allclose(grad.v.numpy(), mass * 0.4**2 / 3)
             if mass == 1.0:
-                result = run.replace_world_models({0: second}, p, x, u)
+                result = run.replace_models({0: second}, p, x, u)
                 run, p, x = result.runtime, result.params, result.state
         assert build_instructions.call_count == 1
         assert run._derivative_cache.hits == 1
@@ -461,7 +461,7 @@ def test_graph_entry_state(consecutive: bool) -> None:
     x.time.fill_(9.0)
     accepted = graph.launch()
     replacement = replace(m.spec, gravity=(0.0, 0.0, -1.0)).build()
-    result = run.replace_world_models({0: replacement}, p, accepted, u)
+    result = run.replace_models({0: replacement}, p, accepted, u)
     updated = result.state
     assert result.can_rebind_graph(graph) == consecutive
     if consecutive:
@@ -497,7 +497,7 @@ def test_packed_workspace(device: str) -> None:
         np.testing.assert_allclose(
             run.inertia_matrix(p, x)[b].numpy(), 2 * before[:1] + (4 - 2) * 0.2**2
         )
-    result = run.replace_world_models({1: c}, p, x, u)
+    result = run.replace_models({1: c}, p, x, u)
     run, p, x = result.runtime, result.params, result.state
     assert result.stats.reused_workspaces == 1
     np.testing.assert_allclose(run.inertia_matrix(p, x)[c].numpy(), 3 * before[:1])
@@ -523,7 +523,7 @@ def test_rebind_packed_graph() -> None:
     graph = solver.capture(p, x, u, steps=5, status=status)
     for key, leaf in x._leaves.items():
         np.testing.assert_array_equal(leaf.numpy(), initial[key])
-    result = run.replace_world_models({1: c}, p, x, u)
+    result = run.replace_models({1: c}, p, x, u)
     assert result.can_rebind_graph(graph)
     updated = result.rebind_graph(graph)
     assert len(set(updated.operations)) == 2

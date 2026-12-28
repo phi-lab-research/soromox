@@ -1,4 +1,4 @@
-"""Replace world models on Warp and preserve unaffected rows."""
+"""Change model assignments on Warp and preserve unaffected rows."""
 
 from collections.abc import Mapping
 from copy import copy
@@ -44,7 +44,7 @@ def _move_kernel(
             y[row * width + j] = x[(old * width + j) % x.shape[0]]
 
 
-def replace_world_models(
+def replace_models(
     runtime: ModelRuntime,
     replacements: Mapping[int, sm.Model],
     params: Parameters,
@@ -83,7 +83,7 @@ class _ModelReplacement:
     def __init__(
         self, runtime: ModelRuntime, replacements: Mapping[int, sm.Model]
     ) -> None:
-        """Validate the new world order and compare layout requirements.
+        """Validate model assignments and compare layout requirements.
 
         Args:
             runtime: Idle Warp runtime.

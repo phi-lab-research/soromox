@@ -83,18 +83,19 @@ class ModelRuntime:
         if self._retired:
             raise RuntimeError("Runtime retired by a model replacement")
 
-    def replace_world_models(
+    def replace_models(
         self,
         replacements: Mapping[int, Model],
         params: Parameters,
         state: State,
         control: Control,
     ) -> ModelReplacementResult:
-        """Replace selected world models on Warp.
+        """Change the models assigned to selected worlds on Warp.
 
         Finish pending readers and close linearizations first. Success retires
-        this runtime. Failure leaves it usable. Replaced worlds start from
-        defaults, while surviving worlds retain their global IDs and data.
+        this runtime. Failure leaves it usable. Selected worlds start from
+        model defaults. All worlds keep their global IDs, and unselected
+        worlds retain their parameters, state and commands.
 
         Args:
             replacements: Global world IDs mapped to built models.
@@ -113,9 +114,7 @@ class ModelRuntime:
         self._check_live()
         if self.backend != "warp":
             raise UnsupportedQueryError("Model replacement requires Warp")
-        return self._ops.replace_world_models(
-            self, replacements, params, state, control
-        )
+        return self._ops.replace_models(self, replacements, params, state, control)
 
     @property
     def forward_dynamics_solver(self) -> str:

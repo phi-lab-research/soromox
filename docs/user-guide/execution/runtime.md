@@ -191,23 +191,32 @@ model's output shape, ordered input fields and global `world_ids`.
 `allocate_output` returns a dictionary keyed by model. Pass targets in the
 same form for frame queries. Status rows always follow global world order.
 
-## Replace world models
+## Changing models in selected worlds
 
-Use `params.at` or `assign` for numerical edits. On Warp, use
-`replace_world_models` to change a mechanism or its spatial discretization.
-Finish pending work and close linearizations first. The keys are global
-world IDs. Here, world 3 is the fourth world.
+Choose the operation based on what changes.
+
+| Change | Operation |
+| --- | --- |
+| Material properties or dimensions | Update `params` with `params.at` or `assign` |
+| Initial configuration or velocity | Update `state` |
+| Actuator commands | Update `control` |
+| Mechanism topology or spatial discretization | Call `run.replace_models()` on Warp |
+
+Finish pending work and close linearizations first. Pass a mapping from
+global world IDs to built models. This example changes the model in world 3,
+the fourth world in the batch.
 
 ```python
 replacement = edited_spec.build(spatial_discretization=edited_bases)
-result = run.replace_world_models({3: replacement}, params, state, control)
+result = run.replace_models({3: replacement}, params, state, control)
 run, params = result.runtime, result.params
 state, control = result.state, result.control
 print(result.stats.reused_fields, result.stats.allocated_bytes)
 ```
 
-Replaced worlds start from model defaults, including time, actuator memory
-and commands. Other worlds retain their IDs, parameters, states and commands.
+All worlds keep their global IDs. Selected worlds start from model defaults,
+including time, actuator memory and commands. Other worlds retain their
+parameters, states and commands.
 Use those IDs to update any external controller state. Returning a world to a
 previous model restores its original mounting coordinates. If the model specifies
 one mount per world, supply a new build to assign it to different world IDs.
@@ -244,7 +253,7 @@ with the actual inputs after warmup.
 ### Reuse a captured step sequence
 
 Pass the original graph's parameters, entry state and control to
-`replace_world_models`. For the [three step example](jit-and-cuda-graphs.md),
+`replace_models`. For the [three step example](jit-and-cuda-graphs.md),
 keep the same integration method, step duration and stream.
 
 ```python

@@ -17,7 +17,7 @@ from .math.rotations import rotate_jacobian_to_local
 from .mechanics.configuration import apply_configuration_operation, configuration_rates
 from .mechanics.cross_sections import resolve as resolve_contours
 from .mechanics.queries import resolve as resolve_mechanics
-from .model_replacement import replace_world_models
+from .model_replacement import replace_models
 from .operands import (
     array,
     broadcast,
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "groups",
-    "replace_world_models",
+    "replace_models",
     "create_derivative_cache",
     "bind_step",
     "bind_product",
