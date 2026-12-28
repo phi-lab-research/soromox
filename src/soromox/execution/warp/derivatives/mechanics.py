@@ -34,7 +34,7 @@ def record(
         Symbolic arrays in the order used to flatten the primal result.
 
     Raises:
-        UnsupportedQueryError: If the query lacks a rule, frame coordinates vary across worlds or
+        UnsupportedQueryError: If the query lacks a rule or
             an actuator has command or effort limits.
     """
 

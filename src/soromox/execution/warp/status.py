@@ -134,18 +134,25 @@ class WarpStatus(Status):
             )
 
 
-def allocate(num_worlds: int, device: Any) -> WarpStatus:
+def allocate(
+    num_worlds: int, device: Any, *, world_ids: tuple[int, ...] | None = None
+) -> WarpStatus:
     """Create status storage in global order.
 
     Args:
         num_worlds: Number of worlds.
         device: Warp device.
+        world_ids: Original world IDs when recording a subset of a batch.
 
     Returns:
         Cleared status.
     """
     status = WarpStatus(
-        wp.array(list(range(num_worlds)), dtype=wp.int32, device=device),
+        wp.array(
+            world_ids if world_ids is not None else list(range(num_worlds)),
+            dtype=wp.int32,
+            device=device,
+        ),
         wp.empty(num_worlds, dtype=wp.int32, device=device),
         wp.empty(num_worlds, dtype=wp.int32, device=device),
         wp.empty(num_worlds, dtype=wp.int32, device=device),

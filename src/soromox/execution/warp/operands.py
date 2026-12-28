@@ -32,7 +32,11 @@ def status(runtime: ModelRuntime) -> WarpStatus:
     Returns:
         Mutable status in world order.
     """
-    return allocate(runtime.num_worlds, runtime.device)
+    return allocate(
+        runtime.num_worlds,
+        runtime.device,
+        world_ids=getattr(runtime, "_world_ids", None),
+    )
 
 
 def array(runtime: ModelRuntime, value: Any) -> wp.array:
