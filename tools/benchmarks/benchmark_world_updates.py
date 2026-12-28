@@ -1,4 +1,4 @@
-"""Measure Warp episode updates through the first accepted step.
+"""Measure Warp model replacements and numerical edits through the first accepted step.
 
 Run from the checkout with the Warp extra, for example
 `python -m tools.benchmarks.benchmark_world_updates --device cuda:0`.

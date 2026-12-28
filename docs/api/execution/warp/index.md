@@ -211,7 +211,7 @@ use during replay.
 
 ::: soromox.execution.warp.api.CudaGraph
 
-## Episode boundaries
+## Replace world models
 
 ::: soromox.execution.ModelReplacementResult
 

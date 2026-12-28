@@ -1,4 +1,4 @@
-"""Replace Warp worlds between episodes and preserve unaffected rows."""
+"""Replace world models on Warp and preserve unaffected rows."""
 
 from collections.abc import Mapping
 from copy import copy
@@ -55,7 +55,7 @@ def replace_world_models(
     """Stage a batch of replacements and commit only after validation.
 
     Args:
-        runtime: Warp runtime at an episode boundary.
+        runtime: Warp runtime after pending operations have finished.
         replacements: Global IDs and their new models.
         params: Current physical fields.
         state: Accepted state.
@@ -87,7 +87,7 @@ class _ModelReplacement:
         """Validate the new world order and compare layout requirements.
 
         Args:
-            runtime: Runtime at an episode boundary.
+            runtime: Idle Warp runtime.
             replacements: Global rows mapped to built mechanisms.
 
         Returns:
@@ -313,7 +313,7 @@ class _ModelReplacement:
     ) -> ModelReplacementResult:
         """Commit replacement rows, resetting their clocks and actuator memory.
 
-        Call between episodes after all readers on other streams have finished.
+        Wait for all readers on other streams to finish before calling.
 
         Args:
             params: Current physical fields.

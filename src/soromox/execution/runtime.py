@@ -87,7 +87,7 @@ class ModelRuntime:
         state: State,
         control: Control,
     ) -> ModelReplacementResult:
-        """Replace selected world models between episodes on Warp.
+        """Replace selected world models on Warp.
 
         Finish pending readers and close linearizations first. Success retires
         this runtime. Failure leaves it usable. Replaced worlds start from

@@ -1,4 +1,4 @@
-"""Design replacements at Warp episode boundaries."""
+"""Replace world models on Warp."""
 
 from dataclasses import FrozenInstanceError, replace
 from unittest.mock import patch

@@ -191,7 +191,7 @@ model's output shape, ordered input fields and global `world_ids`.
 `allocate_output` returns a dictionary keyed by model. Pass targets in the
 same form for frame queries. Status rows always follow global world order.
 
-## Replace world models between episodes
+## Replace world models
 
 Use `params.at` or `assign` for numerical edits. On Warp, use
 `replace_world_models` to change a mechanism or its spatial discretization.
