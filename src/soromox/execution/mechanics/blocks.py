@@ -44,10 +44,8 @@ def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:
         UnsupportedQueryError: If motion ranges overlap or lack a common entrance.
     """
     steps = path.steps
-    ranges = steps[:, [traversal.START, traversal.STOP]].astype(np.int32)
+    ranges = path.velocity_ranges()
     kinds = steps[:, traversal.KIND]
-    ranges[kinds == traversal.FREE, 1] = 6
-    ranges[kinds == traversal.PLANAR, 1] = 3
     # Only merge links where clipping actually changes a cell entrance.
     entrances: dict[int, int] = {}
     merged: set[int] = set()

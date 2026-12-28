@@ -9,10 +9,11 @@ import pytest
 
 from soromox import DynamicsTerms, ModelRuntime, NumericalError, SemiImplicitEuler
 from soromox import model as sm
-from soromox.execution import StatusCode
+from soromox.execution import StatusCode, UnsupportedQueryError
 from soromox.execution.status import OPERATION_IDS
 from tests.cases.mechanisms import (
     Arm,
+    CosineBasis,
     bending_rod,
     compliant_arm,
     filtered_flexor,
@@ -756,7 +757,74 @@ def check_planar_dynamics(prepare: Prepare, host: ToHost, *, rolling: bool) -> N
         np.testing.assert_allclose(projected, spatial, atol=1.0e-12)
 
 
+def check_branch_selection(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Check traversal order and a floating branch with noncontiguous columns.
+
+    Args:
+        prepare: Bind two worlds.
+        array: Upload numeric inputs.
+        host: Read native outputs.
+
+    Returns:
+        None. Verify bulk edits, sibling isolation and the full velocity map.
+    """
+    root = uniform_rod("root", 0.1)
+    left = uniform_rod("left", 0.2)
+    right = uniform_rod("right", 0.3)
+    tip = uniform_rod("tip", 0.4)
+    left_slide, right_slide, tip_slide = (
+        sm.JointSpec.prismatic(name, axis=(1, 0, 0), stiffness=float(i))
+        for i, name in enumerate(("left_slide", "right_slide", "tip_slide"), start=1)
+    )
+    spec = sm.ModelSpec(root, root_joint=sm.JointSpec.free())
+    spec = spec.attach(left, parent=root.tip, joint=left_slide)
+    spec = spec.attach(right, parent=root.tip, joint=right_slide)
+    # This metric mount needs a polynomial basis only when visiting the left branch.
+    spec = spec.attach(tip, parent=left.frame(s=0.1), joint=tip_slide)
+    axial = sm.GVS.legendre(order=0, strain_components=("sigma_x",))
+    custom = sm.GVS(
+        basis=CosineBasis(strain_components=("sigma_x",)),
+        quadrature=sm.GaussLegendre(points=6),
+    )
+    model = spec.build(
+        spatial_discretization={root: axial, left: custom, right: axial, tip: axial}
+    )
+    run = prepare(model)
+    params = run.parameters()
+    np.testing.assert_allclose(host(params.link_length), [[0.1, 0.2, 0.4, 0.3]])
+    np.testing.assert_equal(host(params.joint_stiffness), [[1, 3, 2]])
+    params = params.at[model].set(
+        link_length=array([[0.1, 0.2, 0.8, 0.5]]),
+        joint_stiffness=array([[4.0, 5.0, 6.0]]),
+    )
+    np.testing.assert_equal(host(params[tip].length), [0.8])
+    np.testing.assert_equal(host(params[right_slide].stiffness), [6])
+    q = host(run.state(params).q).copy()
+    q[:, 4] = [0.1, 0.2]
+    q[:, model[right_slide].layout.q] = 0.03
+    q[:, model[right].layout.q] = 0.2
+    state = run.state(params, q=array(q))
+    pose = host(run.forward_kinematics(params, state, right.tip))
+    np.testing.assert_allclose(pose[:, 0, 3], [0.83, 0.93])
+    jac = host(run.jacobian(params, state, right.tip))
+    assert jac.shape == (2, 6, 13)
+    np.testing.assert_equal(jac[:, :, 7:11], 0)
+    np.testing.assert_allclose(
+        jac[:, 3, :], [[0, 0, 0, 1, 0, 0, 0.1, 0, 0, 0, 0, 1, 0.5]] * 2
+    )
+    np.testing.assert_equal(host(run.jacobian(params, state, sm.world_frame)), 0)
+    for anchor, expected in (
+        (right_slide.parent_anchor, 0),
+        (right_slide.child_anchor, 1),
+    ):
+        columns = host(run.jacobian(params, state, anchor))
+        np.testing.assert_equal(columns[:, 3, model[right_slide].layout.v], expected)
+    with pytest.raises(UnsupportedQueryError, match="fractional"):
+        run.forward_kinematics(params, state, tip.tip)
+
+
 MECHANICAL_CASES = (
+    check_branch_selection,
     check_arm,
     check_axial_modes,
     check_rod,

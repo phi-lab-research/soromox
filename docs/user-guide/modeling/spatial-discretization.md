@@ -42,8 +42,12 @@ The elbow angle comes next. At fraction `f` along the lower link, the
 curvature increment is `q[3] + q[4] * (2*f - 1)` in radians per meter.
 In general the coefficients run by cell, then strain component, then
 the mode order specified by the basis. The state places each joint immediately
-before its child link. Both layout lists follow the same traversal order,
-with parents before children and siblings in declaration order. A free
+before its child link. Both layout lists follow depth-first traversal,
+with parents before children and siblings in declaration order. Bulk
+parameters such as `params.link_length` and `params.joint_stiffness` use
+this order and skip entities without the requested field. For example,
+adding a child to the left branch after declaring both branches places
+that child before the right branch in the layout. A free
 root uses seven positions and six velocities, so use each layout's `.v`
 slice for rates.
 

@@ -5,7 +5,9 @@ import pytest
 import warp as wp
 
 from soromox import ModelRuntime, SemiImplicitEuler
-from tests.cases.mechanisms import compliant_arm, hinged_tree, mixed_tree
+from soromox import model as sm
+from soromox.execution.warp import api
+from tests.cases.mechanisms import compliant_arm, hinged_tree, mixed_tree, uniform_rod
 from tests.execution.derivative_cases import check_forward_dynamics_derivatives
 from tests.execution.mechanical_cases import (
     check_hinged_tree,
@@ -62,53 +64,113 @@ def test_interior_fork(device: str) -> None:
     )
 
 
+@pytest.mark.parametrize("siblings", [1, 127])
+def test_branch_workspace(device: str, siblings: int) -> None:
+    """Keep scratch proportional to the selected path as the fork widens.
+
+    Args:
+        device: Warp CPU or CUDA device.
+        siblings: Number of branches preceding the selected child.
+    """
+    root = uniform_rod("root", 0.2)
+    spec = sm.ModelSpec(root)
+    for i in range(siblings + 1):
+        child = uniform_rod(f"child{i}", 0.1)
+        joint = sm.JointSpec.revolute(f"hinge{i}", axis=(0, 0, 1))
+        spec = spec.attach(child, parent=root.tip, joint=joint)
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(order=0, strain_components=("kappa_z",))
+    )
+    run = model.prepare(backend="warp", device=device, dtype="float64", num_worlds=2)
+    workspace = api.allocate_workspace(run, "jacobian", target=child.tip)
+    group = workspace.groups[model]
+    assert group.path.columns.shape == (2, 4, 3)
+    np.testing.assert_equal(
+        group.dof_indices.numpy(), [0, 2 * siblings + 1, 2 * siblings + 2]
+    )
+    params = run.parameters()
+    jac = run.jacobian(
+        params, run.state(params), child.tip, workspace=workspace
+    ).numpy()
+    np.testing.assert_equal(jac[:, :, 1:-2], 0)
+    np.testing.assert_allclose(jac[:, 2, [0, -2, -1]], [[0.2, 1, 0.1]] * 2)
+
+
 def test_replace_and_advance_trees(device: str) -> None:
-    """Compare a packed rollout after replacement with individual model steps.
+    """Compare surviving rows with independent steps computed before each edit.
 
     Args:
         device: Warp CPU or CUDA device.
     """
     rigid = hinged_tree()
-    rod = mixed_tree()
+    rod = mixed_tree(fraction=(0.35, 0.75, 0.5))
     other = hinged_tree()
     chain = compliant_arm().build()
-    original = ModelRuntime.from_models(
-        [rigid, chain, rigid, rod, chain],
+    run = ModelRuntime.from_models(
+        [rigid, rod, rigid, rod, chain, rod],
         backend="warp",
         device=device,
         dtype="float64",
         forward_dynamics_solver="recursive",
     )
-    params, state, control = (
-        original.parameters(),
-        original.allocate_state(),
-        original.control(),
+    lengths = np.array([0.2, 0.24, 0.28])
+    params = (
+        run.parameters().at[rod][rod.spec.root].set(length=run.import_arrays(lengths))
     )
-    state[rigid].v.fill_(0.3)
-    state[rod].v.fill_(-0.2)
-    result = original.replace_models({1: other}, params, state, control)
-    run, params, state, control = (
-        result.runtime,
-        result.params,
-        result.state,
-        result.control,
-    )
-    assert state[rigid].world_ids == (0, 2)
-    assert state[other].world_ids == (1,)
-    solver = run.integrator(SemiImplicitEuler(), dt=1e-5)
-    rollout = solver.rollout(params, state, control, duration=2e-5)
-    for model, rows in run.groups.items():
+    state, control = run.allocate_state(), run.control()
+    for model in (rigid, rod):
+        rows = state[model]
+        values = np.arange(1, rows.q.size + 1, dtype=float).reshape(rows.q.shape)
+        rows.q.assign(0.01 * values)
+        rows.v.assign(-0.02 * values)
+
+    # Replacement can reuse the input buffers. Save independent references first.
+    expected = {}
+    for model in (rigid, rod, chain, other):
+        count = len(run.groups.get(model, ()))
         local = model.prepare(
-            backend="warp", device=device, dtype="float64", num_worlds=len(rows)
+            backend="warp", device=device, dtype="float64", num_worlds=count or 1
         )
         fields = local.parameters()
-        reference = local.state(fields, v=state[model].v)
+        if model is rod:
+            fields = fields.at[rod.spec.root].set(length=local.import_arrays(lengths))
+        reference = local.allocate_state()
+        if count:
+            reference.q.assign(state[model].q)
+            reference.v.assign(state[model].v)
         direct = local.integrator(SemiImplicitEuler(), dt=1e-5)
         for _ in range(2):
             reference = direct.step(fields, reference)
-        np.testing.assert_allclose(
-            rollout.continuation.state[model].v.numpy(), reference.v.numpy(), atol=1e-10
+        expected[model] = reference.q.numpy().copy(), reference.v.numpy().copy()
+
+    for removed, world in enumerate((1, 3), start=1):
+        result = run.replace_models({world: other}, params, state, control)
+        run, params, state, control = (
+            result.runtime,
+            result.params,
+            result.state,
+            result.control,
         )
+        assert state[rigid].world_ids == (0, 2)
+        assert state[rod].world_ids == (1, 3, 5)[removed:]
+        assert state[other].world_ids == (1, 3)[:removed]
+        np.testing.assert_equal(
+            params[rod][rod.spec.root].length.numpy(), lengths[removed:]
+        )
+        solver = run.integrator(SemiImplicitEuler(), dt=1e-5)
+        rollout = solver.rollout(params, state, control, duration=2e-5)
+        for model in run.groups:
+            actual = rollout.continuation.state[model]
+            for values, baseline in zip(
+                (actual.q, actual.v), expected[model], strict=True
+            ):
+                if model is rod:
+                    baseline = baseline[removed:]
+                elif model is other:
+                    baseline = np.repeat(baseline, removed, axis=0)
+                np.testing.assert_allclose(
+                    values.numpy(), baseline, atol=1e-10, rtol=1e-10
+                )
     if wp.get_device(device).is_cuda:
         status = run.status()
         graph = solver.capture(params, state, control, steps=2, status=status)

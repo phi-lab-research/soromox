@@ -256,12 +256,17 @@ class Selection:
                 if name == "gravity":
                     return [(model, None, name)], None, "single"
                 prefix, _, field = name.partition("_")
-                entities: Sequence[Any] = {
-                    "link": model.spec.links,
-                    "joint": model.spec.joints,
-                    "inertia": model.spec.inertias,
-                    "actuator": model.spec.actuators,
-                }.get(prefix, ())
+                # Filter after ordering so bulk columns agree with model handles.
+                entities: Sequence[Any]
+                if prefix == "link":
+                    entities = tuple(layout.link for layout in model.link_layouts)
+                elif prefix == "joint":
+                    entities = tuple(layout.joint for layout in model.joint_layouts)
+                else:
+                    entities = {
+                        "inertia": model.spec.inertias,
+                        "actuator": model.spec.actuators,
+                    }.get(prefix, ())
                 key = tuple(
                     item
                     for item in entities

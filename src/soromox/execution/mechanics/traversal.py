@@ -1,6 +1,7 @@
 """Lower tree connectivity and material frames to shared SE(3) increments."""
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -56,6 +57,42 @@ class Traversal:
     targets: np.ndarray
     sample_shape: tuple[int, ...]
     strain_basis: StrainBasisTable
+    dof_indices: np.ndarray | None = None
+    """Model velocity indices of compact frame columns, or None for all columns."""
+
+    def compact(self) -> "Traversal":
+        """Restrict frame evaluation to coordinates affecting at least one sample.
+
+        Returns:
+            A traversal with contiguous local ranges and a map back to model
+            columns. Full paths retain the original coordinate layout.
+        """
+        num_dofs = len(self.strain_basis.components)
+        active = np.zeros(num_dofs, dtype=bool)
+        for start, stop in self.velocity_ranges():
+            active[start:stop] = True
+        if active.all():
+            return self
+        indices = np.flatnonzero(active).astype(np.int32)
+        steps = self.steps.copy()
+        offsets = np.concatenate(([0], active.cumsum()))
+        steps[:, [START, STOP]] = offsets[steps[:, [START, STOP]].astype(int)]
+        basis = replace(
+            self.strain_basis, components=self.strain_basis.components[indices]
+        )
+        return replace(self, steps=steps, strain_basis=basis, dof_indices=indices)
+
+    def velocity_ranges(self) -> np.ndarray:
+        """Resolve the velocity slice of each increment, including the root.
+
+        Returns:
+            Start and exclusive stop indices in traversal order.
+        """
+        ranges = self.steps[:, [START, STOP]].astype(np.int32)
+        kinds = self.steps[:, KIND]
+        ranges[kinds == FREE, 1] = 6
+        ranges[kinds == PLANAR, 1] = 3
+        return ranges
 
 
 class Builder:
@@ -66,6 +103,8 @@ class Builder:
         model: sm.Model,
         num_worlds: int,
         frame_rows: tuple[int, ...] | None = None,
+        *,
+        target: sm.Frame | None = None,
     ) -> None:
         """Resolve field offsets in traversal order.
 
@@ -73,6 +112,7 @@ class Builder:
             model: Built model of an open tree.
             num_worlds: Number of worlds in this group.
             frame_rows: Source rows of per-world physical mounts after regrouping.
+            target: Restrict preparation to the ancestors of this frame for kinematics.
 
         Returns:
             None. Initialize the identity node and physical fields.
@@ -90,20 +130,36 @@ class Builder:
         self.strain_bases: dict[int, StrainBasisLayout] = {}
         self.add(0)
         self.add_field(None, "gravity", 3)
-        self.edges = {edge.child: edge for edge in model.spec.connections}
-        self.bases = []
-        self.anchors = []
-        for link_layout, joint_layout in zip(
-            model.link_layouts, model.joint_layouts, strict=True
-        ):
+        edges = {edge.child: edge for edge in model.spec.connections}
+        self.bases: dict[int, int] = {}
+        self.anchors: dict[int, tuple[int, int]] = {}
+        indices: Iterable[int] = range(len(model.link_layouts))
+        target_index = None
+        if target is not None:
+            ancestors = []
+            target_index = None if target.owner is None else model[target.owner].index
+            index = target_index
+            while index is not None:
+                ancestors.append(index)
+                index = model.link_layouts[index].parent_index
+            indices = reversed(ancestors)
+        for index in indices:
+            link_layout = model.link_layouts[index]
+            joint_layout = model.joint_layouts[index]
             joint = joint_layout.joint
             link = link_layout.link
             parent = (
                 0
                 if link_layout.parent_index is None
-                else self.frame(self.edges[link].parent)
+                else self.frame(edges[link].parent)
             )
             before = self.fixed(parent, joint.parent_xform)
+            binding = (
+                target.binding if target is not None and index == target_index else None
+            )
+            if binding == sm.FrameBinding.PARENT_ANCHOR:
+                self.anchors[index] = before, before
+                break
             after = before
             if joint.kind in ("planar", "free"):
                 after = self.add(before, PLANAR if joint.kind == "planar" else FREE)
@@ -118,8 +174,12 @@ class Builder:
                     joint_layout.v.start,
                     joint_layout.v.stop,
                 )
-            self.anchors.append((before, after))
-            self.bases.append(self.fixed(after, joint.child_xform.inverse()))
+            self.anchors[index] = before, after
+            if binding == sm.FrameBinding.CHILD_ANCHOR:
+                break
+            self.bases[index] = self.fixed(after, joint.child_xform.inverse())
+            if binding == sm.FrameBinding.BASE:
+                break
             choice = link_layout.spatial_discretization
             if choice is not None:
                 self.offsets[link] = self.width
@@ -429,7 +489,7 @@ def kinematics(
     """
     if not isinstance(target, sm.Frame):
         raise TypeError("Supply a target Frame")
-    builder = Builder(model, num_worlds, frame_rows)
+    builder = Builder(model, num_worlds, frame_rows, target=target)
     grid = np.atleast_1d(target.coordinate if target.coordinate is not None else 1.0)
     nodes = [
         builder.frame(target, column) for column in grid.reshape(grid.shape[0], -1).T
