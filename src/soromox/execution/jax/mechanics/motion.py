@@ -1,14 +1,12 @@
 """Transport local pose variations, velocities and bias accelerations in one tree traversal."""
 
-from itertools import groupby
-
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
 from ...mechanics import traversal
-from ...mechanics.blocks import dependency_levels
+from ...mechanics.scheduling import LevelSchedule
 from ..math.lie_algebra.so3 import skew, vee
 from ..math.linear_algebra import small_matrix_product
 from .configuration import configuration_rate_matrix
@@ -85,9 +83,10 @@ def _compose_levels(incoming: np.ndarray, internal: np.ndarray, local: Array) ->
     Returns:
         World motions in internal node order.
     """
-    levels = dependency_levels(incoming)
+    # The known identity at node zero seeds the first level.
+    schedule = LevelSchedule.from_parents(incoming[1:] - 1)
+    internal = internal[1:]
     batches = [local[:1]]
-    previous = levels[0]
 
     def advance(parent: Array, inputs: tuple[Array, Array]) -> tuple[Array, Array]:
         """Advance all internal nodes of one level.
@@ -104,15 +103,11 @@ def _compose_levels(incoming: np.ndarray, internal: np.ndarray, local: Array) ->
         return result, result
 
     # Trace once per run of equal widths, even for long parallel chains.
-    last = batches[0]
-    for width, group in groupby(levels[1:], key=len):
-        rows = np.stack(list(group))
-        offsets = np.stack(
-            [
-                np.searchsorted(prev, incoming[row])
-                for prev, row in zip((previous, *rows[:-1]), rows, strict=True)
-            ]
-        )
+    last = local[:1]
+    for run in schedule.runs:
+        rows = run.nodes
+        offsets = run.parent_indices
+        width = rows.shape[1]
         increments = local[internal[rows]]
         if len(rows) == 1:
             last, _ = advance(last, (offsets[0], increments[0]))
@@ -125,8 +120,8 @@ def _compose_levels(incoming: np.ndarray, internal: np.ndarray, local: Array) ->
                 (np.vstack([np.arange(width), offsets[1:]]), increments),
             )
             batches.append(motions.reshape(-1, *local.shape[1:]))
-        previous = rows[-1]
-    return jnp.concatenate(batches)[np.argsort(np.concatenate(levels))]
+    order = np.concatenate(([0], schedule.order + 1))
+    return jnp.concatenate(batches)[order]
 
 
 def eval_motion(
@@ -152,7 +147,7 @@ def eval_motion(
     Returns:
         Center poses, node positions, motion columns at each node origin,
         angular velocities, angular and linear bias accelerations, and validity.
-        All vectors use world axes.
+        Positions are relative to the root translation. All vectors use world axes.
     """
 
     def rate(x: Array, velocity: Array) -> Array:
@@ -190,6 +185,11 @@ def eval_motion(
     velocity, pose_ddot, (poses, variations, valid) = jax.jvp(
         local_velocity, (q,), (rate(q, v),), has_aux=True
     )
+    # Omit common translations before composing the small link displacements.
+    # Strip only the pose values after differentiation so moving roots retain
+    # their velocity columns and their contributions to bias acceleration.
+    for node in path.root_translations:
+        poses = poses.at[node, :3, 3].set(0)
     local = jnp.concatenate(
         (poses[:, None], variations, velocity[:, None], pose_ddot[:, None]), axis=1
     )

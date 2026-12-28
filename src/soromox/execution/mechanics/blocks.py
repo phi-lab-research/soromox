@@ -1,11 +1,13 @@
 """Partition tree motion into independently eliminable coordinate blocks."""
 
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 
 from ..queries import UnsupportedQueryError
 from . import traversal
+from .scheduling import LevelSchedule
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,18 @@ class BlockSchedule:
     sources: np.ndarray
     prefixes: np.ndarray
     width: int
+
+    @cached_property
+    def levels(self) -> LevelSchedule | None:
+        """Prepare level runs only for branching block layouts.
+
+        Returns:
+            Shared indexing for the inward and outward passes, or None for a chain.
+        """
+        parents = self.blocks[:, 2]
+        if np.array_equal(parents, np.arange(len(parents)) - 1):
+            return None
+        return LevelSchedule.from_parents(parents)
 
 
 def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:
@@ -129,32 +143,3 @@ def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:
         np.asarray(prefixes, np.int32).reshape(-1, 4),
         int(width),
     )
-
-
-def dependency_levels(parents: np.ndarray) -> tuple[np.ndarray, ...]:
-    """Group parent-ordered nodes by depth in stable storage order.
-
-    Args:
-        parents: Parent indices for motion nodes or coordinate blocks. A
-            negative index or the world node's self reference denotes a root.
-
-    Returns:
-        Read-only arrays of independent nodes, from roots to deepest leaves.
-
-    Raises:
-        ValueError: If a parent does not precede its child.
-    """
-    levels: list[list[int]] = []
-    depths: list[int] = []
-    for node, parent in enumerate(parents):
-        if parent >= node and (node, parent) != (0, 0):
-            raise ValueError("Expected parents before children")
-        depth = 0 if parent < 0 or node == 0 else depths[parent] + 1
-        depths.append(depth)
-        if depth == len(levels):
-            levels.append([])
-        levels[depth].append(node)
-    result = tuple(np.asarray(level, np.int32) for level in levels)
-    for indices in result:
-        indices.setflags(write=False)
-    return result

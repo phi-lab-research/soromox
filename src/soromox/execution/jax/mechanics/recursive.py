@@ -1,8 +1,6 @@
 """Assemble and eliminate local inertia and effort blocks in tree order."""
 
 from collections.abc import Callable
-from functools import partial
-from itertools import groupby
 
 import jax
 import jax.numpy as jnp
@@ -10,7 +8,8 @@ import numpy as np
 from jax import Array
 
 from ...mechanics import layout
-from ...mechanics.blocks import BlockSchedule, dependency_levels
+from ...mechanics.blocks import BlockSchedule
+from ...mechanics.scheduling import LevelSchedule
 from ...status import StatusCode
 from ..math.linear_algebra import (
     factor_block,
@@ -102,7 +101,8 @@ def eval_recursive_dynamics(
     # Unit pivots on unused padding keep local solves independent of block width.
     diagonal = jnp.append(armature, 1)[indices]
     blocks = blocks.at[:, 6 + local, 6 + local].add(diagonal)
-    levels = dependency_levels(parents)
+    levels = schedule.levels
+    active_indices = np.flatnonzero(active)
     # A root has no incoming velocity. Give it its own anchor so the unused
     # map never reads the last block through a negative parent index.
     parent_anchors = anchors[np.where(parents < 0, np.arange(count), parents)]
@@ -120,11 +120,7 @@ def eval_recursive_dynamics(
         Returns:
             One padded row per local block.
         """
-        return (
-            jnp.zeros((count, 6 + width), q.dtype)
-            .at[:, 6:]
-            .set(jnp.append(vector, 0)[indices])
-        )
+        return jnp.pad(jnp.append(vector, 0)[indices], ((0, 0), (6, 0)))
 
     # Project bias wrenches onto boundary and local coordinates. The inward
     # pass transmits both to the parent alongside the condensed inertia.
@@ -170,11 +166,11 @@ def eval_recursive_dynamics(
             base = jnp.where(
                 parents[i] >= 0, attachment_maps[i] @ values[parents[i]], 0
             )
-            acceleration = solved[i, 6:] - factors[i, 6:, :6] @ base
+            acceleration = solved[i, 6:] - factors[i, :, :6] @ base
             return values.at[i].set(jnp.concatenate((base, acceleration)))
 
         result = jax.lax.fori_loop(0, count, advance, jnp.zeros_like(solved))
-        return result[:, 6:].reshape(-1)[np.flatnonzero(active)]
+        return result[:, 6:].reshape(-1)[active_indices]
 
     def eliminate_blocks(
         matrices: Array, attachment_maps: Array, forces: Array
@@ -190,19 +186,15 @@ def eval_recursive_dynamics(
             Generalized acceleration and reusable Cholesky and coupling blocks.
         """
 
-        condense_block = partial(
-            _condense, combine_projections=plan.path.motion_groups is not None
-        )
-        if len(levels) < count:
-            return _solve_levels(
-                matrices,
-                attachment_maps,
-                forces,
-                schedule.blocks[:, 2],
-                levels,
-                active,
-                condense_block,
+        if levels is not None:
+            lower, solved = _inward_levels(
+                levels, _eliminate, (matrices, forces), (attachment_maps,)
             )
+            values = _outward_levels(
+                levels, attachment_maps, solved[:, :, 6], solved[:, :, :6]
+            )
+            factors = jnp.concatenate((solved[:, :, :6], lower), axis=2)
+            return values[:, 6:].reshape(-1)[active_indices], factors
 
         def eliminate(step: int, carry: tuple[Array, Array]) -> tuple[Array, Array]:
             """Eliminate a local block after incorporating child contributions.
@@ -218,9 +210,7 @@ def eval_recursive_dynamics(
             i = count - 1 - step
             matrix = table[i]
             load = rhs[i]
-            lower, solved, projected, net = condense_block(
-                matrix, attachment_maps[i], load
-            )
+            lower, solved, projected, net = _condense(matrix, attachment_maps[i], load)
             table = table.at[i, 6:, 6:].set(lower).at[i, 6:, :6].set(solved[:, :6])
             rhs = rhs.at[i, 6:].set(solved[:, 6])
             dest = jnp.where(parents[i] < 0, count, parents[i])
@@ -230,6 +220,7 @@ def eval_recursive_dynamics(
             )
 
         factors, solved = jax.lax.fori_loop(0, count, eliminate, (matrices, forces))
+        factors = factors[:, 6:, :]
         return recover_accelerations(factors, attachment_maps, solved), factors
 
     def effort_residual(
@@ -246,6 +237,14 @@ def eval_recursive_dynamics(
         Returns:
             Generalized force residual in velocity order.
         """
+
+        if levels is not None:
+            motions = _outward_levels(
+                levels, attachment_maps, jnp.append(direction, 0)[indices]
+            )
+            loads = jnp.einsum("ijk,ik->ij", matrices, motions) - forces
+            (efforts,) = _inward_levels(levels, _project, (loads,), (attachment_maps,))
+            return efforts.reshape(-1)[active_indices]
 
         def propagate(i: int, values: Array) -> Array:
             """Evaluate the incoming motion of one block.
@@ -281,7 +280,7 @@ def eval_recursive_dynamics(
         motions = jax.lax.fori_loop(0, count, propagate, pack_local_loads(direction))
         loads = jnp.einsum("ijk,ik->ij", matrices, motions) - forces
         result = jax.lax.fori_loop(0, count, project, loads)
-        return result[:, 6:].reshape(-1)[np.flatnonzero(active)]
+        return result[:, 6:].reshape(-1)[active_indices]
 
     def solve_with_saved_factors(
         reduced: Array, attachment_maps: Array, force: Array
@@ -298,6 +297,17 @@ def eval_recursive_dynamics(
         """
         loads = pack_local_loads(force)
 
+        if levels is not None:
+            # The solved coupling transmits each load without a triangular
+            # solve. Once all right hand sides are known, solve every block
+            # in one batch, including blocks at different depths.
+            (rhs,) = _inward_levels(
+                levels, _transfer_load, (loads,), (attachment_maps, reduced[:, :, :6])
+            )
+            solved = jax.vmap(solve_block)(reduced[:, :, 6:], rhs)
+            values = _outward_levels(levels, attachment_maps, solved, reduced[:, :, :6])
+            return values[:, 6:].reshape(-1)[active_indices]
+
         def condense(step: int, values: Array) -> Array:
             """Transfer a child load to its parent boundary.
 
@@ -310,15 +320,12 @@ def eval_recursive_dynamics(
             """
             i = count - 1 - step
             load = values[i]
-            solved = solve_block(reduced[i, 6:, 6:], load[6:])
-            boundary_load = load[:6] - reduced[i, 6:, :6].T @ load[6:]
-            dest = jnp.where(parents[i] < 0, count, parents[i])
-            return (
-                values.at[i, 6:]
-                .set(solved)
-                .at[dest]
-                .add(attachment_maps[i].T @ boundary_load, mode="drop")
+            (projected,), (rhs,) = _transfer_load(
+                load, attachment_maps[i], reduced[i, :, :6]
             )
+            solved = solve_block(reduced[i, :, 6:], rhs)
+            dest = jnp.where(parents[i] < 0, count, parents[i])
+            return values.at[i, 6:].set(solved).at[dest].add(projected, mode="drop")
 
         loads = jax.lax.fori_loop(0, count, condense, loads)
 
@@ -355,14 +362,23 @@ def _group_sum(values: Array, owners: np.ndarray, count: int) -> Array:
     Returns:
         Summed contributions in block order.
     """
-    width, remainder = divmod(len(owners), count)
-    if not remainder and np.array_equal(owners, np.repeat(np.arange(count), width)):
-        return values.reshape(count, width, *values.shape[1:]).sum(axis=1)
+    # A moving root can own no mass sites. Reduce the populated blocks
+    # before placing them so identical worlds avoid unordered atomic sums.
+    if not len(owners):
+        return jnp.zeros((count, *values.shape[1:]), values.dtype)
+    populated, sizes = np.unique(owners, return_counts=True)
+    if np.all(sizes == sizes[0]) and np.all(np.diff(owners) >= 0):
+        sums = values.reshape(len(populated), sizes[0], *values.shape[1:]).sum(axis=1)
+        if len(populated) == count:
+            return sums
+        return (
+            jnp.zeros((count, *values.shape[1:]), values.dtype).at[populated].set(sums)
+        )
     return jax.ops.segment_sum(values, jnp.asarray(owners), num_segments=count)
 
 
 def _condense(
-    matrix: Array, attachment_map: Array, load: Array, *, combine_projections: bool
+    matrix: Array, attachment_map: Array, load: Array
 ) -> tuple[Array, Array, Array, Array]:
     """Eliminate a block and project its boundary terms into its parent.
 
@@ -370,7 +386,6 @@ def _condense(
         matrix: Local kinetic form including six incoming directions.
         attachment_map: Map from parent coordinates to the incoming motion.
         load: Local force and boundary load.
-        combine_projections: Contract all seven solved columns together.
 
     Returns:
         Cholesky factor, solved coupling and load, projected inertia and load.
@@ -380,13 +395,9 @@ def _condense(
     coupling = matrix[6:, :6]
     lower = factor_block(matrix[6:, 6:])
     solved = solve_block(lower, jnp.column_stack((coupling, load[6:])))
-    if combine_projections:
-        update = small_matrix_product(coupling.T, solved)
-        condensed = matrix[:6, :6] - update[:, :6]
-        net = load[:6] - update[:, 6]
-    else:
-        condensed = matrix[:6, :6] - coupling.T @ solved[:, :6]
-        net = load[:6] - coupling.T @ solved[:, 6]
+    update = small_matrix_product(coupling.T, solved)
+    condensed = matrix[:6, :6] - update[:, :6]
+    net = load[:6] - update[:, 6]
     return (
         lower,
         solved,
@@ -395,198 +406,213 @@ def _condense(
     )
 
 
-_CondenseBlock = Callable[[Array, Array, Array], tuple[Array, Array, Array, Array]]
+_Columns = tuple[Array, ...]
 
 
-def _solve_levels(
-    matrices: Array,
-    attachment_maps: Array,
-    forces: Array,
-    parents: np.ndarray,
-    levels: tuple[np.ndarray, ...],
-    active: np.ndarray,
-    condense_block: _CondenseBlock,
-) -> tuple[Array, Array]:
-    """Batch independent eliminations and substitutions at each tree depth.
+def _eliminate(
+    matrix: Array, load: Array, attachment: Array
+) -> tuple[_Columns, _Columns]:
+    """Condense one block during the inward factorization.
 
     Args:
-        matrices: Local inertia blocks in coordinate order.
-        attachment_maps: Motion maps at the actual child attachments.
-        forces: Boundary and local loads.
-        parents: Parent block indices, negative for roots.
-        levels: Independent block indices from root to leaves.
-        active: Mask of real coordinates in padded blocks.
-        condense_block: Local elimination with the selected projection order.
+        matrix: Inertia including child contributions.
+        load: Generalized and incoming boundary forces.
+        attachment: Parent to child motion map.
 
     Returns:
-        Accelerations in velocity order and factors for implicit derivatives.
+        Contributions to the parent and the factors and solutions for this block.
     """
-    # A parent may have no children, or children at different material frames.
-    owners = [
-        np.searchsorted(levels[i - 1], parents[level])
-        for i, level in enumerate(levels)
-        if i
-    ]
-    # Keep changes in width outside scans. In a run of equally wide levels,
-    # only a fork paired with a terminating branch needs a reduction.
-    runs = []
-    start = 0
-    for width, group in groupby(levels, key=len):
-        rows = np.stack(list(group))
-        stop = start + len(rows)
-        offsets = np.asarray(owners[start : stop - 1], dtype=np.int32).reshape(
-            -1, width
-        )
-        runs.append((start, stop, rows, offsets))
-        start = stop
+    lower, solved, inertia, force = _condense(matrix, attachment, load)
+    return (inertia, force), (lower, solved)
 
-    factors = []
-    solutions = []
-    projected = loads = None
-    for _, stop, rows, offsets in reversed(runs):
-        indices = rows[-1]
-        matrix, rhs = matrices[indices], forces[indices]
-        if projected is not None and loads is not None:
-            matrix += _group_sum(projected, owners[stop - 1], len(indices))
-            rhs += _group_sum(loads, owners[stop - 1], len(indices))
-        lower, solved, projected, loads = jax.vmap(condense_block)(
-            matrix, attachment_maps[indices], rhs
-        )
-        factor = jnp.concatenate((solved[:, :, :6], lower), axis=2)
-        if len(rows) == 1:
-            factors.append(factor)
-            solutions.append(solved[None])
-            continue
 
-        (projected, loads), (previous_factors, previous_solutions) = _condense_run(
-            matrices,
-            attachment_maps,
-            forces,
-            rows[:-1],
-            offsets,
-            projected,
-            loads,
-            condense_block,
-        )
-        factors.append(
-            jnp.concatenate((previous_factors.reshape(-1, *factor.shape[1:]), factor))
-        )
-        solutions.append(jnp.concatenate((previous_solutions, solved[None])))
+def _project(load: Array, attachment: Array) -> tuple[_Columns, _Columns]:
+    """Project a residual wrench into the parent.
 
-    motions = []
-    last = None
-    for (start, _, rows, offsets), solved in zip(
-        runs, reversed(solutions), strict=True
-    ):
-        indices = rows[0]
-        if last is None:
-            base = jnp.zeros((len(indices), 6), dtype=solved.dtype)
-        else:
-            parent = last[owners[start - 1]]
-            base = (attachment_maps[indices] @ parent[..., None])[..., 0]
-        first = _recover_level(base, solved[0])
-        last = first
-        motions.append(first)
-        if len(rows) > 1:
-            last, rest = jax.lax.scan(
-                _recover_next, first, (attachment_maps[rows[1:]], offsets, solved[1:])
+    Args:
+        load: Residual including child contributions.
+        attachment: Parent to child motion map.
+
+    Returns:
+        Transmitted load and the local generalized effort.
+    """
+    return (attachment.T @ load[:6],), (load[6:],)
+
+
+def _transfer_load(
+    load: Array, attachment: Array, coupling: Array
+) -> tuple[_Columns, _Columns]:
+    """Condense a new load with saved factors.
+
+    Args:
+        load: Local and incoming forces including child contributions.
+        attachment: Parent to child motion map.
+        coupling: Saved solution for the six boundary directions.
+
+    Returns:
+        Transmitted load and the local right hand side.
+    """
+    boundary = load[:6] - coupling.T @ load[6:]
+    return (attachment.T @ boundary,), (load[6:],)
+
+
+def _selection(indices: np.ndarray) -> slice | np.ndarray:
+    """Use a view for contiguous blocks and a gather for irregular branches.
+
+    Args:
+        indices: Nonempty storage indices for a level or a permutation.
+
+    Returns:
+        Equivalent static slice or the original row indices.
+    """
+    if np.all(np.diff(indices) == 1):
+        return slice(int(indices[0]), int(indices[-1]) + 1)
+    return indices
+
+
+def _inward_levels(
+    schedule: LevelSchedule,
+    operation: Callable[..., tuple[_Columns, _Columns]],
+    terms: _Columns,
+    operands: _Columns,
+) -> _Columns:
+    """Reduce contributions from children before processing each parent.
+
+    Args:
+        schedule: Block levels in root to leaf order.
+        operation: Single block calculation returning parent contributions and local results.
+        terms: Block quantities that receive additive child contributions.
+        operands: Remaining inputs such as transforms and retained factors.
+
+    Returns:
+        Local results in block storage order.
+    """
+    step = jax.vmap(operation)
+    results = []
+    contributions = ()
+    owners = None
+    for run in reversed(schedule.runs):
+        rows = run.nodes
+        width = rows.shape[1]
+        last = _selection(rows[-1])
+        data = tuple(x[last] for x in terms)
+        if owners is not None:
+            data = tuple(
+                x + _group_sum(y, owners, width)
+                for x, y in zip(data, contributions, strict=True)
             )
-            motions.append(rest.reshape(-1, first.shape[-1]))
-    order = np.argsort(np.concatenate(levels))
-    acceleration = jnp.concatenate(motions)[order, 6:].reshape(-1)[
-        np.flatnonzero(active)
-    ]
-    return acceleration, matrices.at[:, 6:, :].set(
-        jnp.concatenate(factors[::-1])[order]
+        contributions, output = step(*data, *(x[last] for x in operands))
+        owners = run.parent_indices[0]
+        results.append(output)
+        if len(rows) > 1:
+            contributions, previous = _scan_inward(
+                step,
+                run.parent_indices[1:],
+                contributions,
+                tuple(x[rows[:-1]] for x in terms),
+                tuple(x[rows[:-1]] for x in operands),
+            )
+            results.append(tuple(x.reshape(-1, *x.shape[2:]) for x in previous))
+    order = _selection(schedule.order)
+    return tuple(
+        jnp.concatenate(values)[order]
+        for values in zip(*reversed(results), strict=True)
     )
 
 
-def _condense_run(
-    matrices: Array,
-    attachment_maps: Array,
-    forces: Array,
-    rows: np.ndarray,
+def _scan_inward(
+    step: Callable[..., tuple[_Columns, _Columns]],
     offsets: np.ndarray,
-    projected: Array,
-    loads: Array,
-    condense_block: _CondenseBlock,
-) -> tuple[tuple[Array, Array], tuple[Array, Array]]:
-    """Scan inward across consecutive levels of equal width.
+    contributions: _Columns,
+    terms: _Columns,
+    operands: _Columns,
+) -> tuple[_Columns, _Columns]:
+    """Scan the remaining levels of a run after the deepest level.
 
     Args:
-        matrices: Local kinetic forms.
-        attachment_maps: Parent attachment transforms.
-        forces: Uncondensed loads.
-        rows: Block indices by depth, excluding the deepest level.
-        offsets: Parent position of each child within its preceding level.
-        projected: Inertia contributions from the deepest level.
-        loads: Corresponding load contributions.
-        condense_block: Local elimination with the selected projection order.
+        step: Batched block operation.
+        offsets: Child to parent positions in the preceding level.
+        contributions: Contributions from the deepest level.
+        terms: Additive terms by level and block.
+        operands: Other inputs by level and block.
 
     Returns:
-        Parent contributions and retained factors and solutions in depth order.
+        Parent contributions and results in increasing depth order.
     """
-    width = rows.shape[1]
+    width = offsets.shape[1]
     independent = np.all(offsets == np.arange(width))
 
     def inward(
-        carry: tuple[Array, Array], inputs: tuple[Array, Array, Array, Array]
-    ) -> tuple[tuple[Array, Array], tuple[Array, Array]]:
-        """Reduce children and eliminate one level.
+        carry: _Columns, inputs: tuple[Array, _Columns, _Columns]
+    ) -> tuple[_Columns, _Columns]:
+        """Advance one depth toward the roots.
 
         Args:
-            carry: Child inertias and loads.
-            inputs: Local matrices, attachment maps, loads and parent offsets.
+            carry: Contributions of the deeper level.
+            inputs: Parent offsets, additive terms and remaining operands.
 
         Returns:
-            Condensed contributions and local factors and solutions.
+            New contributions and local results.
         """
-        matrix, attachment_map, force, parents = inputs
-        inertia, load = carry
+        parents, local, args = inputs
         if not independent:
-            inertia = jax.ops.segment_sum(inertia, parents, num_segments=width)
-            load = jax.ops.segment_sum(load, parents, num_segments=width)
-        lower, solved, inertia, load = jax.vmap(condense_block)(
-            matrix + inertia, attachment_map, force + load
-        )
-        factor = jnp.concatenate((solved[:, :, :6], lower), axis=2)
-        return (inertia, load), (factor, solved)
+            carry = tuple(
+                jax.ops.segment_sum(x, parents, num_segments=width) for x in carry
+            )
+        return step(*(x + y for x, y in zip(local, carry, strict=True)), *args)
 
-    return jax.lax.scan(
-        inward,
-        (projected, loads),
-        (matrices[rows], attachment_maps[rows], forces[rows], offsets),
-        reverse=True,
-    )
+    return jax.lax.scan(inward, contributions, (offsets, terms, operands), reverse=True)
 
 
-def _recover_level(base: Array, solved: Array) -> Array:
-    """Substitute incoming accelerations at one depth.
+def _outward_levels(
+    schedule: LevelSchedule,
+    maps: Array,
+    local: Array,
+    coupling: Array | None = None,
+) -> Array:
+    """Propagate prescribed directions or recover solved accelerations.
 
     Args:
-        base: Incoming boundary accelerations.
-        solved: Solved coupling and load columns.
+        schedule: Block levels in root to leaf order.
+        maps: Incoming motion maps.
+        local: Prescribed directions or solved local right hand sides.
+        coupling: Solved boundary coupling for substitution, omitted for prescribed motion.
 
     Returns:
-        Boundary and local accelerations for each block.
+        Boundary and local motion in block order.
     """
-    acceleration = solved[:, :, 6] - (solved[:, :, :6] @ base[..., None])[..., 0]
-    return jnp.concatenate((base, acceleration), axis=1)
 
+    def advance(parent: Array, inputs: _Columns) -> tuple[Array, Array]:
+        """Transport parent motion and optionally substitute the local solution.
 
-def _recover_next(
-    parent: Array, inputs: tuple[Array, Array, Array]
-) -> tuple[Array, Array]:
-    """Propagate one level along a run of equal widths.
+        Args:
+            parent: Boundary and local motion of the preceding level.
+            inputs: Parent indices, motion maps, local values and optional coupling.
 
-    Args:
-        parent: Boundary and local accelerations at the preceding depth.
-        inputs: Attachment maps, parent offsets and solved columns.
+        Returns:
+            Child motion as the carry and the output.
+        """
+        offsets, transforms, values, *blocks = inputs
+        base = (transforms @ parent[offsets, :, None])[..., 0]
+        if blocks:
+            values = values - (blocks[0] @ base[..., None])[..., 0]
+        result = jnp.concatenate((base, values), axis=1)
+        return result, result
 
-    Returns:
-        Child accelerations as carry and scan output.
-    """
-    attachment_maps, offsets, solved = inputs
-    base = (attachment_maps @ parent[offsets, :, None])[..., 0]
-    result = _recover_level(base, solved)
-    return result, result
+    motions = []
+    last = None
+    args = (maps, local) if coupling is None else (maps, local, coupling)
+    for run in schedule.runs:
+        rows = run.nodes
+        first = _selection(rows[0])
+        if last is None:
+            last = jnp.pad(local[first], ((0, 0), (6, 0)))
+        else:
+            last, _ = advance(last, (run.parent_indices[0], *(x[first] for x in args)))
+        motions.append(last)
+        if len(rows) > 1:
+            last, rest = jax.lax.scan(
+                advance, last, (run.parent_indices[1:], *(x[rows[1:]] for x in args))
+            )
+            motions.append(rest.reshape(-1, rest.shape[-1]))
+    return jnp.concatenate(motions)[_selection(schedule.order)]

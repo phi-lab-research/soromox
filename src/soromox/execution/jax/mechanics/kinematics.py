@@ -2,7 +2,6 @@
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 from jax import Array
 
 from ...mechanics import traversal
@@ -46,40 +45,20 @@ def eval_relative_motion(
     values = q[1:] if free else q
     links, valid = eval_link_motion(plan, steps, params, values, coordinates)
     groups = plan.motion_groups
-    if groups is not None:
-        # Keep the local exponentials compact through differentiation. Only
-        # the final poses need to be in parent order for tree propagation.
-        parts = [fixed[groups.fixed]]
-        for group, xi in zip(groups.strain, links, strict=True):
-            if group.planar:
-                poses, planar_valid = _planar_increments(xi)
-                valid &= planar_valid
-                parts.append(poses)
-            else:
-                parts.append(jax.vmap(se3.exp)(xi))
-        if len(groups.joints):
-            joint = eval_joint_motion(steps[groups.joints], params, values)
-            parts.append(jax.vmap(se3.exp)(joint))
-        increments = jnp.concatenate(parts)[groups.order]
-    else:
-        xi = eval_joint_motion(steps, params, values) + links[0]
-        planar_indices = np.flatnonzero(plan.steps[:, traversal.IS_PLANAR])
-        spatial_indices = np.flatnonzero(
-            (plan.steps[:, traversal.IS_PLANAR] == 0)
-            & np.isin(
-                plan.steps[:, traversal.KIND],
-                (traversal.PRISMATIC, traversal.REVOLUTE, traversal.BACKBONE),
-            )
-        )
-        increments = fixed
-        if len(spatial_indices):
-            increments = increments.at[spatial_indices].set(
-                jax.vmap(se3.exp)(xi[spatial_indices])
-            )
-        if len(planar_indices):
-            poses, planar_valid = _planar_increments(xi[planar_indices])
+    # Keep the local exponentials compact through differentiation. Only
+    # the final poses need to be in parent order for tree propagation.
+    parts = [fixed[groups.fixed]]
+    for group, xi in zip(groups.strain, links, strict=True):
+        if group.planar:
+            poses, planar_valid = _planar_increments(xi)
             valid &= planar_valid
-            increments = increments.at[planar_indices].set(poses)
+            parts.append(poses)
+        else:
+            parts.append(jax.vmap(se3.exp)(xi))
+    if len(groups.joints):
+        joint = eval_joint_motion(steps[groups.joints], params, values)
+        parts.append(jax.vmap(se3.exp)(joint))
+    increments = jnp.concatenate(parts)[groups.order]
     for i in range(1, min(len(plan.steps), 3)):
         kind = plan.steps[i, traversal.KIND]
         if kind == traversal.FREE:

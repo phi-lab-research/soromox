@@ -20,13 +20,14 @@ from .... import model as sm
 from ... import mechanics as mech
 from ...mechanics import DynamicsTerms, traversal
 from ...mechanics import layout as offsets
-from ...mechanics.blocks import BlockSchedule, dependency_levels, elimination_schedule
+from ...mechanics.blocks import BlockSchedule, elimination_schedule
 from ...mechanics.queries import (
     DERIVED_MATRICES,
     EFFORT_QUERIES,
     ENERGIES,
     FORCE_COMPONENTS,
 )
+from ...mechanics.scheduling import dependency_levels
 from ...mechanics.strain import StrainMap, strain_map
 from ...queries import UnsupportedQueryError
 from ...runtime import ModelRuntime

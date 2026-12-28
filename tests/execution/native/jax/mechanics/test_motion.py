@@ -1,6 +1,5 @@
 """Independent checks of the shared motion traversal."""
 
-from dataclasses import replace
 from functools import partial
 from unittest.mock import patch
 
@@ -182,8 +181,7 @@ def test_grouped_motion(case: str) -> None:
 
     with jax.enable_x64(True):
         path = layout.dynamics(model, 1).path
-        groups = traversal.MotionGroups.from_steps(path.steps)
-        grouped = replace(path, motion_groups=groups)
+        groups = path.motion_groups
         packed = np.concatenate(
             (groups.fixed, *(g.indices for g in groups.strain), groups.joints)
         )
@@ -196,28 +194,13 @@ def test_grouped_motion(case: str) -> None:
         q = jnp.linspace(0.1, 0.5, model.num_generalized_coordinates)
         tangent = jnp.cos(q)
 
-        def evaluate(
-            plan: traversal.Traversal,
-        ) -> tuple[jax.Array, jax.Array, jax.Array]:
-            """Differentiate the local poses with a fixed traversal.
-
-            Args:
-                plan: Traversal with or without compact motion groups.
-
-            Returns:
-                Poses, directional derivatives and validity flag.
-            """
-            motion = partial(eval_relative_motion, plan, fields, coordinates=grid)
-            return jax.jvp(motion, (q,), (tangent,), has_aux=True)
-
-        expected, derivative, valid = evaluate(path)
-        actual, grouped_derivative, grouped_valid = evaluate(grouped)
-        assert valid and grouped_valid
-        np.testing.assert_allclose(actual, expected, atol=1e-13, rtol=1e-13)
-        np.testing.assert_allclose(
-            grouped_derivative, derivative, atol=1e-13, rtol=1e-13
-        )
+        motion = partial(eval_relative_motion, path, fields, coordinates=grid)
+        _, derivative, valid = jax.jvp(motion, (q,), (tangent,), has_aux=True)
+        assert valid
+        h = 2e-6
+        difference = (motion(q + h * tangent)[0] - motion(q - h * tangent)[0]) / (2 * h)
+        np.testing.assert_allclose(derivative, difference, atol=2e-9, rtol=2e-9)
         if case == "mixed":
             index = int(path.steps[groups.strain[0].indices[0], traversal.FIELD])
             invalid = fields.at[index + 1].set(0.1)
-            assert not eval_relative_motion(grouped, invalid, q, grid)[1]
+            assert not eval_relative_motion(path, invalid, q, grid)[1]

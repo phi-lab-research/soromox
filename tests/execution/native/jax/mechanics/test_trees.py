@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from soromox import model as sm
+from soromox.execution.arrays import State
 from tests.cases.mechanisms import hinged_tree, mixed_tree, uniform_rod
 from tests.execution.derivative_cases import check_forward_dynamics_derivatives
 from tests.execution.mechanical_cases import (
@@ -114,7 +115,14 @@ def test_deep_elimination(
         tolerance: Maximum relative acceleration error per world.
     """
     links = [uniform_rod(f"link{i}", 0.12) for i in range(count)]
-    spec = sm.ModelSpec(links[0], gravity=(0, -9.81, 0))
+    # Translate the mount before composing subintervals that are not exactly
+    # representable in float32. Gravity and the equations are translation invariant.
+    mount = sm.Transform(xyz=(100.0, 0.0, 0.0)) if spatial else sm.Transform()
+    spec = sm.ModelSpec(
+        links[0],
+        root_joint=sm.JointSpec.fixed(parent_xform=mount),
+        gravity=(0, -9.81, 0),
+    )
     for i, child in enumerate(links[1:], 1):
         parent = i - 1
         if topology == "binary":
@@ -220,6 +228,29 @@ def test_equal_width_forks() -> None:
             fn = jax.jit(acceleration)
             value, tangent = jax.jvp(fn, (load,), (load,))
             _, pullback = jax.vjp(fn, load)
+            if solver == "recursive":
+                # The two inward reductions use different parent maps along
+                # this equal-width run. Check against dense assembly.
+                terms = jax.jit(run.dynamics_terms, static_argnames="errors")(
+                    params, state, errors="return"
+                )[0]
+                expected = (terms.inertia_matrix @ load[..., None])[..., 0]
+                product = jax.jit(run.inertia_product, static_argnames="errors")(
+                    params, state, load, errors="return"
+                )[0]
+                effort = jax.jit(run.inverse_dynamics, static_argnames="errors")(
+                    params, state, load, errors="return"
+                )[0]
+                np.testing.assert_allclose(product, expected, rtol=1e-9, atol=1e-11)
+                np.testing.assert_allclose(
+                    effort,
+                    expected
+                    + terms.gravity_force
+                    + terms.coriolis_force
+                    + terms.passive_force,
+                    rtol=1e-9,
+                    atol=1e-11,
+                )
             results.append(np.asarray([value, tangent, pullback(load)[0]]))
         np.testing.assert_allclose(results[0], results[1], rtol=1e-8, atol=1e-8)
 
@@ -228,3 +259,80 @@ def test_cpu_workers_require_warp() -> None:
     """Reject Warp CPU execution settings on JAX."""
     with pytest.raises(ValueError, match="num_threads"):
         hinged_tree().prepare(backend="jax", device="cpu", num_threads=1)
+
+
+@pytest.mark.parametrize("joint", [sm.JointSpec.planar(), sm.JointSpec.free()])
+def test_translated_root(joint: sm.JointSpec) -> None:
+    """Keep absolute frame positions and root motion in translated dynamics.
+
+    Args:
+        joint: A planar or floating base with translational coordinates.
+    """
+    rod = uniform_rod("rod", 0.137)
+    model = sm.ModelSpec(rod, root_joint=joint).build(
+        spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
+    )
+    run = model.prepare(
+        backend="jax",
+        dtype="float32",
+        num_worlds=2,
+        forward_dynamics_solver="recursive",
+    )
+    params = run.parameters()
+    q = np.asarray(run.state(params).q).copy()
+    q[:, -2:] = (0.3, -0.13)
+    q[1, 4 if joint.kind == "free" else 1] = 100.0
+    v = np.broadcast_to(
+        np.linspace(0.1, 0.6, model.num_generalized_velocities),
+        (2, model.num_generalized_velocities),
+    )
+    x = run.state(
+        params, q=run.import_arrays(q), v=run.import_arrays(v.astype(np.float32))
+    )
+
+    def evaluate(state: State) -> tuple[jax.Array, ...]:
+        """Evaluate poses and forces for two copies at different origins.
+
+        Args:
+            state: Equal velocities and strains, translated base positions.
+
+        Returns:
+            Tip frames, accelerations, inverse efforts and inertia products.
+        """
+        return (
+            run.forward_kinematics(params, state, rod.tip, errors="return")[0],
+            run.forward_dynamics(params, state, errors="return")[0],
+            run.inverse_dynamics(params, state, state.v, errors="return")[0],
+            run.inertia_product(params, state, state.v, errors="return")[0],
+        )
+
+    frames, *mechanics = jax.jit(evaluate)(x)
+    np.testing.assert_allclose(
+        frames[1, :3, 3] - frames[0, :3, 3], [100, 0, 0], atol=1e-5
+    )
+    for result in mechanics:
+        assert np.isfinite(result).all()
+        np.testing.assert_allclose(result[0], result[1], rtol=1e-5, atol=1e-6)
+    # A zeroed root velocity column could also produce identical forces in
+    # both worlds. Compare with the inertia of the unshifted model.
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        dense = model.prepare(backend="jax", device="cpu", dtype="float64")
+        fields = dense.parameters()
+        initial = dense.state(
+            fields,
+            q=dense.import_arrays(q[:1].astype(np.float64)),
+            v=dense.import_arrays(v[:1].copy()),
+        )
+        terms, status = jax.jit(dense.dynamics_terms, static_argnames="errors")(
+            fields, initial, errors="return"
+        )
+        status.raise_if_failed()
+        inertia = np.asarray(terms.inertia_matrix[0])
+        bias = np.asarray(
+            (terms.gravity_force + terms.coriolis_force + terms.passive_force)[0]
+        )
+        product = inertia @ v[0]
+        expected = (np.linalg.solve(inertia, -bias), product + bias, product)
+        for value, reference in zip(mechanics, expected, strict=True):
+            error = np.linalg.norm(np.asarray(value[1]) - reference)
+            assert error < 0.004 * np.linalg.norm(reference)

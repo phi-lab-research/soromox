@@ -22,8 +22,8 @@ def eval_link_motion(
         coordinates: Endpoints in meters or link fractions.
 
     Returns:
-        Six-component increments in compact strain groups or one table in
-        traversal order, followed by a scalar validity flag. Constant strain
+        Six-component increments per strain group in packing order and
+        a scalar validity flag. Constant strain
         integrates over the clipped length. Variable strain uses the two
         Gauss points of the clipped interval.
     """
@@ -64,18 +64,6 @@ def eval_link_motion(
         )
         return increment(distance, left, right)
 
-    if plan.motion_groups is not None:
-        return tuple(
-            integrate(group.indices, group.variable)
-            for group in plan.motion_groups.strain
-        ), valid
-
-    result = jnp.zeros_like(reference)
-    for variable in (False, True):
-        indices = np.flatnonzero(
-            (plan.steps[:, traversal.KIND] == traversal.BACKBONE)
-            & (plan.steps[:, traversal.IS_VARIABLE_STRAIN] == variable)
-        )
-        if len(indices):
-            result = result.at[indices].set(integrate(indices, variable))
-    return (result,), valid
+    return tuple(
+        integrate(group.indices, group.variable) for group in plan.motion_groups.strain
+    ), valid

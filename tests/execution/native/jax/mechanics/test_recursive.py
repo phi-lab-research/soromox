@@ -94,11 +94,18 @@ def test_combined_projection() -> None:
             matrix = jnp.asarray(basis.T @ basis + np.eye(size))
             attachment = jnp.asarray(rng.normal(size=(6, size)))
             load = jnp.asarray(rng.normal(size=size))
-            expected = recursive._condense(
-                matrix, attachment, load, combine_projections=False
+            coupling = np.asarray(matrix[6:, :6])
+            inertia = np.asarray(matrix[6:, 6:])
+            solved = np.linalg.solve(inertia, np.column_stack((coupling, load[6:])))
+            reduced = np.asarray(matrix[:6, :6]) - coupling.T @ solved[:, :6]
+            net = np.asarray(load[:6]) - coupling.T @ solved[:, 6]
+            transform = np.asarray(attachment)
+            expected = (
+                np.linalg.cholesky(inertia),
+                solved,
+                transform.T @ reduced @ transform,
+                transform.T @ net,
             )
-            actual = recursive._condense(
-                matrix, attachment, load, combine_projections=True
-            )
+            actual = recursive._condense(matrix, attachment, load)
             for value, reference in zip(actual, expected, strict=True):
                 np.testing.assert_allclose(value, reference, atol=1e-12, rtol=1e-12)

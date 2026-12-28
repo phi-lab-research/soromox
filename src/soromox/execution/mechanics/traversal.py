@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -119,8 +120,17 @@ class Traversal:
     dof_indices: np.ndarray | None = None
     """Model velocity indices of compact frame columns, or None for all columns."""
 
-    motion_groups: MotionGroups | None = None
-    """Optional batches for evaluating independent increments before propagation."""
+    root_translations: tuple[int, ...] = ()
+    """Mount and joint increments translating the entire mechanism."""
+
+    @cached_property
+    def motion_groups(self) -> MotionGroups:
+        """Group the increments without duplicating tables for other backends.
+
+        Returns:
+            Static operation batches and their inverse permutation.
+        """
+        return MotionGroups.from_steps(self.steps)
 
     def compact(self) -> "Traversal":
         """Restrict frame evaluation to coordinates affecting at least one sample.
@@ -505,6 +515,10 @@ class Builder:
             if samples
             else np.empty((1, 0, 3))
         )
+        before, after = self.anchors.get(0, (0, 0))
+        translations = (before,) if before else ()
+        if steps[after, KIND] in (FREE, PLANAR, PRISMATIC):
+            translations += (after,)
         return Traversal(
             tuple(self.fields),
             self.width,
@@ -513,6 +527,7 @@ class Builder:
             np.array(targets, np.int32),
             shape,
             StrainBasisTable(self.components, coefficients, table),
+            root_translations=translations,
         )
 
 
