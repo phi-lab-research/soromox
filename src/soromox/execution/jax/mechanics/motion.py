@@ -49,6 +49,42 @@ def _traverse(path: traversal.Traversal, local: Array) -> Array:
     if len(internal) == 1:
         return local
     incoming = indices[internal]
+    if np.array_equal(incoming[1:], np.arange(len(internal) - 1)):
+        # A serial scan needs neither a batch dimension nor a parent gather.
+        def advance(parent: Array, child: Array) -> tuple[Array, Array]:
+            """Compose a single child along the chain.
+
+            Args:
+                parent: Motion of the preceding node.
+                child: Relative motion of the next node.
+
+            Returns:
+                World motion as the carry and output of this step.
+            """
+            result = _compose(parent, child)
+            return result, result
+
+        _, chain = jax.lax.scan(advance, local[0], local[internal[1:]])
+        nodes = jnp.concatenate((local[:1], chain))
+    else:
+        nodes = _compose_levels(incoming, internal, local)
+    leaves = np.setdiff1d(np.arange(len(parents)), internal)
+    tips = jax.vmap(_compose)(nodes[indices[leaves]], local[leaves])
+    order = np.argsort(np.concatenate((internal, leaves)))
+    return jnp.concatenate((nodes, tips))[order]
+
+
+def _compose_levels(incoming: np.ndarray, internal: np.ndarray, local: Array) -> Array:
+    """Compose independent internal motions together at each depth.
+
+    Args:
+        incoming: Parent indices in the compact internal node table.
+        internal: Traversal indices of internal nodes.
+        local: Relative motions of all nodes.
+
+    Returns:
+        World motions in internal node order.
+    """
     levels = dependency_levels(incoming)
     batches = [local[:1]]
     previous = levels[0]
@@ -90,11 +126,7 @@ def _traverse(path: traversal.Traversal, local: Array) -> Array:
             )
             batches.append(motions.reshape(-1, *local.shape[1:]))
         previous = rows[-1]
-    nodes = jnp.concatenate(batches)[np.argsort(np.concatenate(levels))]
-    leaves = np.setdiff1d(np.arange(len(parents)), internal)
-    tips = jax.vmap(_compose)(nodes[indices[leaves]], local[leaves])
-    order = np.argsort(np.concatenate((internal, leaves)))
-    return jnp.concatenate((nodes, tips))[order]
+    return jnp.concatenate(batches)[np.argsort(np.concatenate(levels))]
 
 
 def eval_motion(
