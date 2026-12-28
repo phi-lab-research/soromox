@@ -10,7 +10,7 @@ from ...arrays import Control, Parameters, State
 from ...integration import Continuation, Rollout
 from ...status import OPERATION_IDS
 from .. import commands as submit
-from ..mechanics.workspace import Workspace, allocate_workspace
+from ..mechanics.workspace import Workspace, runtime_workspace
 from ..status import WarpStatus
 
 
@@ -233,7 +233,7 @@ def allocate_step_storage(
         Private integration scratch with shared mechanical workspace.
     """
     run = owner.runtime
-    workspace = allocate_workspace(run, "forward_dynamics")
+    workspace = runtime_workspace(run, "forward_dynamics")
 
     def empty_state() -> State:
         """Allocate independent state fields.

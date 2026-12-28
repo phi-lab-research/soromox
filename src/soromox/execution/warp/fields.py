@@ -4,6 +4,7 @@ from collections.abc import Callable
 from functools import lru_cache
 from math import prod
 
+import numpy as np
 import warp as wp
 
 from ..arrays import Data
@@ -71,13 +72,26 @@ def describe_fields(runtime: ModelRuntime, arrays: tuple[wp.array, ...]) -> wp.a
         arrays alive until the last kernel reading the views finishes.
     """
     field_type = _Field64 if runtime.dtype == "float64" else _Field32
-    fields = []
-    start = 0
-    for source in arrays:
-        field = field_type()
-        field.start = start
-        field.width = prod(source.shape[1:])
-        start += field.width
-        field.values = source.flatten()
-        fields.append(field)
+    dtype = getattr(wp, runtime.dtype)
+    if any(
+        x.dtype != dtype or x.device != runtime.device or not x.is_contiguous
+        for x in arrays
+    ):
+        raise ValueError(
+            "Expected contiguous fields of the runtime precision and device"
+        )
+    # Use Warp's own structured dtype. Construct the contiguous 1D views in
+    # bulk to avoid allocating a Python struct and a flattened array per field.
+    fields = np.zeros(len(arrays), dtype=field_type.numpy_dtype())
+    widths = fields["width"]
+    widths[:] = [prod(x.shape[1:]) for x in arrays]
+    fields["start"][1:] = np.cumsum(widths[:-1])
+    views = fields["values"]
+    views["data"] = [x.ptr or 0 for x in arrays]
+    views["grad"] = [
+        x.grad.ptr if x.grad is not None and x.grad.ptr else 0 for x in arrays
+    ]
+    views["ndim"] = 1
+    views["shape"][:, 0] = [x.size for x in arrays]
+    views["strides"][:, 0] = np.dtype(runtime.dtype).itemsize
     return wp.array(fields, dtype=field_type, device=runtime.device)

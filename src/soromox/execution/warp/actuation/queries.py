@@ -405,7 +405,13 @@ def resolve(runtime: ModelRuntime) -> Callable:
     Returns:
         Evaluator with shared world diagnostics.
     """
-    launchers = {model: _bind_group(runtime, model) for model in runtime.groups}
+    # A packed step binds the local runtimes. Avoid uploading every original
+    # model's projection tables until a query needs individual groups.
+    launchers = (
+        {model: _bind_group(runtime, model) for model in runtime.groups}
+        if len(runtime.groups) == 1
+        else None
+    )
 
     def evaluate(
         params: Parameters,
@@ -443,6 +449,9 @@ def resolve(runtime: ModelRuntime) -> Callable:
                 external_force,
                 compute_efforts=compute_efforts,
             )
+        nonlocal launchers
+        if launchers is None:
+            launchers = {model: _bind_group(runtime, model) for model in runtime.groups}
         if stage is None:
             status = runtime.status()
             status_codes = wp.zeros(

@@ -208,8 +208,10 @@ print(result.stats.reused_fields, result.stats.allocated_bytes)
 
 Replaced worlds start from model defaults, including time, actuator memory
 and commands. Other worlds retain their IDs, parameters, states and commands.
-Use those IDs to update any external controller state. JAX raises
-`UnsupportedQueryError` for model replacement.
+Use those IDs to update any external controller state. Returning a world to a
+previous model restores its original mounting coordinates. If the model specifies
+one mount per world, supply a new build to assign it to different world IDs.
+JAX raises `UnsupportedQueryError` for model replacement.
 
 A failed replacement leaves the original runtime usable. Success retires its
 bindings. Use the returned operands and recreate integrators on the new runtime.
@@ -217,9 +219,27 @@ Old array views can still alias reused storage.
 
 `result.stats` records storage and workspace reuse at replacement time.
 A group can shrink and later grow into its original capacity. Larger groups
-need new allocations. `storage_bytes` counts the returned operand capacity,
+need new allocations. `storage_bytes` includes the full capacity of retained buffers,
 `allocated_bytes` counts newly allocated output fields in bytes and
 `staging_bytes` covers staged writes and rollback copies.
+
+### Warm up Warp kernels
+
+Before evaluating many designs, use a representative runtime for each solver,
+precision and type of mechanism. Include a batch with multiple models sharing
+a layout if you plan to use packed steps.
+
+```python
+from soromox.execution.warp import api
+
+for representative in representative_runtimes:
+    api.warmup_kernels(representative.integrator(smx.SemiImplicitEuler(), dt=0.001))
+```
+
+Warmup runs a step from model defaults in private buffers and prepares the
+row transfer kernel. It moves compilation work ahead of the first edit.
+A new kernel family can still trigger compilation. Capture the CUDA graph
+with the actual inputs after warmup.
 
 ### Reuse a captured step sequence
 
@@ -240,6 +260,8 @@ status.raise_if_failed()
 ```
 
 Rebinding checks the graph's step sequence, world grouping, layouts, stream
-and buffer addresses. It retains the original status buffers. Capture again
-if the method or step duration changes, or if a manually bound sequence
-leaves the accepted state in a different buffer.
+and buffer addresses. It retains the original status buffers. Compatible
+layouts share packed steps and can retain mechanical workspaces across edits
+to other layouts. Capture a new graph when the world grouping, method or
+step duration changes, or when a manually bound sequence leaves the accepted
+state in a different buffer.

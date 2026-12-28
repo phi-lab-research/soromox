@@ -1,7 +1,6 @@
 """Structural compatibility of model builds for grouped Warp execution."""
 
 from dataclasses import fields, is_dataclass
-from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -23,7 +22,6 @@ def entities(model: sm.Model) -> tuple:
     return (None, *spec.links, *spec.joints, *spec.inertias, *spec.actuators)
 
 
-@lru_cache
 def layout_signature(model: sm.Model) -> tuple:
     """Compare captured constants and distinguish them from editable fields.
 
@@ -33,6 +31,8 @@ def layout_signature(model: sm.Model) -> tuple:
     Returns:
         Ordered graph, attachment, actuation and spatial layout signature.
     """
+    if model._layout_signature is not None:
+        return model._layout_signature
     indices = {id(x): i for i, x in enumerate(entities(model)) if x is not None}
 
     defaults = parameter_values(model)
@@ -84,9 +84,12 @@ def layout_signature(model: sm.Model) -> tuple:
             if (id(value), f.name) not in editable
         )
 
-    return (
+    signature = (
         freeze(model.spec),
         tuple((name, x.shape) for (_, name), x in defaults.items()),
         tuple(freeze(x, True) for x in entities(model)),
         tuple(x.spatial_discretization for x in model.link_layouts),
     )
+    # The structural key has exactly the lifetime of this immutable build.
+    object.__setattr__(model, "_layout_signature", signature)
+    return signature

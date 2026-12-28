@@ -71,7 +71,12 @@ class LayoutGroup:
     owners: dict[tuple, Any]
 
     def pack(
-        self, data: Data, *, reverse: Data | None = None, reuse: bool = False
+        self,
+        data: Data,
+        *,
+        reverse: Data | None = None,
+        reuse: bool = False,
+        write_back: bool = False,
     ) -> Data:
         """Join fields or distribute their gradients with one device launch.
 
@@ -80,10 +85,15 @@ class LayoutGroup:
             reverse: Packed cotangents for a transpose transfer.
             reuse: Refresh private eager scratch when the same input returns.
                 Recordings always own independent buffers.
+            write_back: Scatter a packed step into the caller's full state buffers.
 
         Returns:
             Local operands or gradients in the caller's storage.
         """
+        if write_back and (
+            not isinstance(data, State) or reverse is None or len(self.spans) == 1
+        ):
+            raise ValueError("Scatter requires a packed state and multiple models")
         model = self.runtime.models[0]
         if reuse and len(self.spans) > 1:
             scratch = self.runtime._workspaces
@@ -122,11 +132,16 @@ class LayoutGroup:
                 target = leaves[local]
             else:
                 target = reverse._leaves[local]
-                source = leaves[key] = wp.empty(
-                    (source.shape[0], *target.shape[1:]),
-                    dtype=target.dtype,
-                    device=target.device,
-                )
+                if write_back:
+                    if source.shape[0] != self.spans[owner][1]:
+                        raise ValueError("Step output needs one row per world")
+                    leaves[key] = source
+                else:
+                    source = leaves[key] = wp.empty(
+                        (source.shape[0], *target.shape[1:]),
+                        dtype=target.dtype,
+                        device=target.device,
+                    )
             if (
                 source.shape[1:] != target.shape[1:]
                 or target.shape[0] != self.runtime.num_worlds
@@ -288,13 +303,14 @@ def combine(run: ModelRuntime, parts: dict[Model, Any]) -> Any:
 
 
 @wp.kernel
-def _scatter_status_kernel(
+def _transfer_status_kernel(
     ids: wp.array[int],
     code: wp.array[int],
     operation: wp.array[int],
     field: wp.array[int],
     step: wp.array[int],
     time: wp.array[wp.float64],
+    gather: bool,
     codes: wp.array[int],
     operations: wp.array[int],
     fields: wp.array[int],
@@ -310,6 +326,7 @@ def _scatter_status_kernel(
         field: Local field identifiers.
         step: Local failure steps.
         time: Local failure times.
+        gather: Read global rows into local storage before a bound step.
         codes: Global failure codes.
         operations: Global operation identifiers.
         fields: Global field identifiers.
@@ -321,6 +338,13 @@ def _scatter_status_kernel(
     """
     i = wp.tid()
     j = ids[i]
+    if gather:
+        code[i] = codes[j]
+        operation[i] = operations[j]
+        field[i] = fields[j]
+        step[i] = steps[j]
+        time[i] = times[j]
+        return
     codes[j] = code[i]
     operations[j] = operation[i]
     fields[j] = field[i]
@@ -381,24 +405,33 @@ def execute(
                 *args[:2], generalized_input=args[2]
             )
         parts.update(split(group, result))
-        submit.launch(
-            _scatter_status_kernel,
-            local.num_worlds,
-            inputs=[
-                diagnostics.world_id,
-                diagnostics.code,
-                diagnostics.operation,
-                diagnostics.field,
-                diagnostics.step,
-                diagnostics.time,
-            ],
-            outputs=[
-                status.code,
-                status.operation,
-                status.field,
-                status.step,
-                status.time,
-            ],
-            device=run.device,
-        )
+        transfer_status(diagnostics, status, gather=False)
     return combine(run, parts), status
+
+
+def transfer_status(local: WarpStatus, status: WarpStatus, *, gather: bool) -> None:
+    """Move sticky diagnostics between packed and global world order.
+
+    Args:
+        local: Diagnostics with the original global world IDs.
+        status: Caller storage in global order.
+        gather: Read global rows before the step or scatter local results after it.
+
+    Returns:
+        None. Submit one transfer for this layout.
+    """
+    submit.launch(
+        _transfer_status_kernel,
+        local.code.size,
+        inputs=[
+            local.world_id,
+            local.code,
+            local.operation,
+            local.field,
+            local.step,
+            local.time,
+            gather,
+        ],
+        outputs=[status.code, status.operation, status.field, status.step, status.time],
+        device=status.code.device,
+    )

@@ -7,7 +7,6 @@ from functools import partial
 from typing import Any
 from weakref import ReferenceType, ref
 
-import numpy as np
 import warp as wp
 
 from ... import model as sm
@@ -113,6 +112,11 @@ class _ModelReplacement:
             dtype=runtime.dtype,
             forward_dynamics_solver=runtime.forward_dynamics_solver,
         )
+        # Preserve original physical rows even while a model has no active worlds.
+        self._next._mount_worlds = runtime._mount_worlds.copy()
+        for model, ids in runtime.groups.items():
+            if model not in self._next.groups:
+                self._select_mounts(model, ids)
         self._next.query("state_derivative")
         self._next.query("forward_dynamics")
         self._rows = {}
@@ -123,42 +127,53 @@ class _ModelReplacement:
         old_groups = {ids: m for m, ids in runtime.groups.items()}
         for model, ids in self._next.groups.items():
             old_ids = runtime.groups.get(model, ())
-            indices = {row: i for i, row in enumerate(old_ids)}
-            rows = tuple(-1 if row in changed else indices[row] for row in ids)
-            if changed.intersection(ids) or ids != old_ids:
+            if ids != old_ids or not changed.isdisjoint(ids):
+                indices = {row: i for i, row in enumerate(old_ids)}
+                rows = tuple(-1 if row in changed else indices[row] for row in ids)
                 self._rows[model] = rows
                 self._limits[model] = min(rows), max(rows)
+            self._select_mounts(model, ids)
             previous = old_groups.get(ids)
-            if previous is not None and (
-                previous is model
-                or layout_signature(previous) == layout_signature(model)
+            if (
+                previous is not None
+                and runtime._frame_rows.get(previous)
+                == self._next._frame_rows.get(model)
+                and (
+                    previous is model
+                    or layout_signature(previous) == layout_signature(model)
+                )
             ):
                 keys = zip(entities(previous), entities(model), strict=True)
                 for a, b in keys:
                     self._mapping[previous, a] = (model, b)
             else:
                 self._compatible = False
-            mounts = [x.frame for x in model.spec.inertias] + [
-                x.parent for x in model.spec.connections
-            ]
-            for frame in mounts:
-                size = np.atleast_1d(frame.coordinate).shape[0]
-                if size == 1:
-                    continue
-                prior = runtime._frame_rows.get(model, tuple(range(len(old_ids))))
-                selected = tuple(
-                    prior[indices[row]] if row in indices else i
-                    for i, row in enumerate(ids)
+
+    def _select_mounts(self, model: sm.Model, ids: tuple[int, ...]) -> None:
+        """Resolve physical mount coordinates by their original global world IDs.
+
+        Args:
+            model: Model entering, leaving or remaining in the batch.
+            ids: Current global world IDs in local order.
+
+        Returns:
+            None. Preserve the original order while the build is reachable.
+        """
+        mounts = [item.frame for item in model.spec.inertias]
+        mounts.extend(edge.parent for edge in model.spec.connections)
+        for frame in mounts:
+            if not isinstance(frame.coordinate, tuple) or len(frame.coordinate) == 1:
+                continue
+            original = self._next._mount_worlds.setdefault(
+                model, self._old.groups.get(model, ids)
+            )
+            rows = {world: i for i, world in enumerate(original)}
+            if len(frame.coordinate) != len(original) or not rows.keys() >= set(ids):
+                raise ValueError(
+                    "Supply a new model with matching per-world mount coordinates"
                 )
-                if (
-                    any(i >= size for i in selected)
-                    or len(set(selected)) != len(selected)
-                    or (not old_ids and size != len(ids))
-                ):
-                    raise ValueError(
-                        "Supply a new model with matching per-world mount coordinates"
-                    )
-                self._next._frame_rows[model] = selected
+            if ids != original and model in self._next.groups:
+                self._next._frame_rows[model] = tuple(rows[world] for world in ids)
 
     def _stage(
         self, data: Data, create: Any, copies: list, stats: dict[str, int]
@@ -182,8 +197,9 @@ class _ModelReplacement:
             if model in run.groups and model not in self._rows:
                 leaves[key] = x
                 stats["retained_fields"] += 1
-                if key in self._old._capacity:
-                    run._capacity[key] = self._old._capacity[key]
+                capacity = self._old._capacity.get(key)
+                if capacity is not None and capacity.ptr == x.ptr:
+                    run._capacity[key] = capacity
             elif (model, entity) in self._mapping:
                 previous[(*self._mapping[model, entity], name)] = (key, x)
             elif model in run.groups:
@@ -265,12 +281,21 @@ class _ModelReplacement:
         """
         old = self._old
         self._transfer_workspaces(old, self._next, stats)
-        if self._compatible and hasattr(old, "_layout_groups"):
+        if hasattr(old, "_layout_groups"):
             current = {g.runtime._world_ids: g.runtime for g in partition(self._next)}
             for group in old._layout_groups:
                 destination = current.get(group.runtime._world_ids)
-                if destination is not None:
+                source = group.runtime.models[0]
+                if destination is not None and self._mapping.get((source, None)) == (
+                    destination.models[0],
+                    None,
+                ):
                     self._transfer_workspaces(group.runtime, destination, stats)
+                else:
+                    cached = getattr(group.runtime._workspaces, "groups", {})
+                    stats["discarded_workspaces"] += sum(
+                        len(groups) for _, groups in cached.values()
+                    )
         self._next._derivative_cache.entries = old._derivative_cache.entries.copy()
 
     def _transfer_workspaces(
@@ -346,9 +371,9 @@ class _ModelReplacement:
         new_control = self._stage(control, defaults.control, copies, stats)
         self._reuse_workspaces(stats)
         stats["storage_bytes"] = sum(
-            x.capacity
+            self._next._capacity.get(key, x).capacity
             for obj in (new_params, new_state, new_control)
-            for x in obj._leaves.values()
+            for key, x in obj._leaves.items()
         )
         stats["staging_bytes"] = sum(x.capacity for _, x in copies) * 2
         rebind = None
@@ -447,8 +472,8 @@ def _rebind_graph(
             )
         return mapped[id(x)]
 
-    operations = []
-    for op in graph.operations:
+    rebound = {}
+    for op in dict.fromkeys(graph.operations):
         if (
             op.runtime is not params.runtime
             or op._record is not None
@@ -466,5 +491,5 @@ def _rebind_graph(
         )
         new.out = migrate(op.out)
         new._validate()
-        operations.append(new)
-    return replace(graph, operations=tuple(operations))
+        rebound[op] = new
+    return replace(graph, operations=tuple(rebound[op] for op in graph.operations))

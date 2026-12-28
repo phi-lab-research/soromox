@@ -344,6 +344,28 @@ def _allocate_output(runtime: ModelRuntime, descriptions: Iterable[Layout]) -> A
     return next(iter(outputs.values())) if len(outputs) == 1 else outputs
 
 
+def runtime_workspace(runtime: ModelRuntime, name: str) -> Workspace:
+    """Reuse group buffers for sequential queries and bound steps on one stream.
+
+    Args:
+        runtime: Runtime owning the current model group layouts.
+        name: Mechanical operation without a frame target.
+
+    Returns:
+        Workspace with fresh diagnostics and reusable per-model scratch.
+    """
+    stream = wp.get_stream(runtime.device) if runtime.device.is_cuda else None
+    cache = runtime._workspaces
+    if not hasattr(cache, "groups"):
+        cache.groups = {}
+    previous, groups = cache.groups.get(name, (None, {}))
+    workspace = allocate_workspace(
+        runtime, name, _reuse=groups if previous == stream else None
+    )
+    cache.groups[name] = (stream, workspace.groups)
+    return workspace
+
+
 def allocate_workspace(
     runtime: ModelRuntime,
     name: str,

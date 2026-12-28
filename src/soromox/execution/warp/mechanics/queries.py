@@ -26,6 +26,7 @@ from .workspace import (
     _StrainBuffers,
     allocate_workspace,
     observe_solve,
+    runtime_workspace,
 )
 
 
@@ -369,18 +370,11 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 or workspace.target != target
                 or scratch.stream != stream
             ):
-                reuse = {}
-                if target is None:
-                    if not hasattr(runtime._workspaces, "groups"):
-                        runtime._workspaces.groups = {}
-                    previous, groups = runtime._workspaces.groups.get(name, (None, {}))
-                    if previous == stream:
-                        reuse = groups
-                workspace = allocate_workspace(
-                    runtime, name, target=target, _reuse=reuse
+                workspace = (
+                    runtime_workspace(runtime, name)
+                    if target is None
+                    else allocate_workspace(runtime, name, target=target)
                 )
-                if target is None:
-                    runtime._workspaces.groups[name] = (stream, workspace.groups)
                 scratch.workspace = workspace
                 scratch.stream = stream
         elif (

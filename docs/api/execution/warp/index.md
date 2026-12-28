@@ -211,6 +211,8 @@ use during replay.
 
 ::: soromox.execution.warp.api.CudaGraph
 
+::: soromox.execution.warp.api.warmup_kernels
+
 ## Replace world models
 
 ::: soromox.execution.ModelReplacementResult

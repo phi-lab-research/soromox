@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from .graph import ModelSpec
 
 
-@dataclass(frozen=True, slots=True, eq=False, init=False)
+@dataclass(frozen=True, slots=True, weakref_slot=True, eq=False, init=False)
 class Model:
     """Represent a physical mechanism with a fixed spatial discretization.
 
@@ -34,6 +34,7 @@ class Model:
     joint_layouts: tuple[JointLayout, ...]
     """Incoming joint coordinates in the same order as their child links."""
 
+    _layout_signature: tuple | None = field(init=False, repr=False)
     _indices: dict[_Spec, int] = field(repr=False)
     _command_slices: tuple[slice, ...] = field(repr=False)
     _state_slices: tuple[slice, ...] = field(repr=False)
@@ -55,6 +56,7 @@ class Model:
             TypeError: If a spatial discretization has the wrong type.
             ValueError: If targets, strain support or integration rules are invalid.
         """
+        object.__setattr__(self, "_layout_signature", None)
         object.__setattr__(self, "spec", spec)
         links, joints = resolve_layout(spec, spatial_discretization)
         object.__setattr__(self, "link_layouts", links)

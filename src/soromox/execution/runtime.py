@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from math import isfinite
 from threading import local
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
-from weakref import WeakSet
+from weakref import WeakKeyDictionary, WeakSet
 
 import numpy as np
 
@@ -72,6 +72,9 @@ class ModelRuntime:
         if backend == "warp":
             self._derivative_cache = self._ops.create_derivative_cache()
         self._recordings: WeakSet = WeakSet()
+        self._mount_worlds: WeakKeyDictionary[Model, tuple[int, ...]] = (
+            WeakKeyDictionary()
+        )
         self._frame_rows: dict[Model, tuple[int, ...]] = {}
         self._capacity: dict[tuple, Any] = {}
 
@@ -280,6 +283,7 @@ class ModelRuntime:
         Returns:
             Arrays on this runtime's backend and device.
         """
+        self._check_live()
         return import_tree(self, tree, copy)
 
     def status(self) -> Any:
@@ -288,6 +292,7 @@ class ModelRuntime:
         Returns:
             Success codes for every world.
         """
+        self._check_live()
         return self._ops.status(self)
 
     def frame_samples(self, frame: Any) -> Any:
@@ -299,6 +304,7 @@ class ModelRuntime:
         Returns:
             Native abscissas or fractions with shape (W,) or (W, S).
         """
+        self._check_live()
         if frame.coordinate is None:
             raise ValueError("Expected material coordinates")
         if len(self.groups) != 1:
@@ -1221,6 +1227,7 @@ class ModelRuntime:
             TypeError: If the backend or precision differs.
             ValueError: If placement, row count or coordinate width differs.
         """
+        self._check_live()
         if len(self.groups) != 1:
             raise UnsupportedQueryError(
                 "Configuration operations require all worlds to share one model"

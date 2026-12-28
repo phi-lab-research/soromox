@@ -10,8 +10,8 @@ import warp as wp
 import soromox as smx
 from soromox import model as sm
 from soromox.execution import ModelReplacementResult, ModelReplacementStats
-from soromox.execution.warp import model_replacement
-from soromox.execution.warp.api import CudaGraph
+from soromox.execution.warp import layouts, model_replacement
+from soromox.execution.warp.api import CudaGraph, warmup_kernels
 from soromox.execution.warp.derivatives import instructions
 from soromox.model import presets
 from tests.cases.mechanisms import filtered_flexor, hinged_rod
@@ -123,6 +123,7 @@ def test_update_guards(device: str) -> None:
         pytest.raises(MemoryError),
     ):
         run.replace_world_models(replacements, p, x, u)
+    q, v = x.q, x.v
     original_copy = wp.copy
     injected = False
 
@@ -149,6 +150,15 @@ def test_update_guards(device: str) -> None:
     run.replace_world_models(replacements, p, x, u)
     with pytest.raises(RuntimeError, match="retired"):
         query.linearize(p, x)
+    for operation in (
+        run.configuration_derivative,
+        run.retract_configuration,
+        run.configuration_difference,
+    ):
+        with pytest.raises(RuntimeError, match="retired"):
+            operation(q, v)
+    with pytest.raises(RuntimeError, match="retired"):
+        run.status()
 
 
 def test_material_rows(device: str) -> None:
@@ -173,6 +183,82 @@ def test_material_rows(device: str) -> None:
     np.testing.assert_allclose(
         new.inertia_matrix(p, x)[model].numpy(), expected[[0, 2]]
     )
+
+
+@pytest.mark.parametrize("removed", [(1, 2), (0, 2), (0, 1, 2)])
+def test_restore_mounts(device: str, removed: tuple[int, ...]) -> None:
+    """Recover original coordinates after removal and noncontiguous reinsertion.
+
+    Args:
+        device: CPU or CUDA.
+        removed: Global IDs temporarily assigned to a rigid rotor.
+    """
+    spec = filtered_flexor()
+    mass = sm.InertiaSpec(
+        "sensor", frame=spec.root.frame(fraction=(0.25, 0.5, 0.75)), mass=0.01
+    )
+    model = spec.with_inertias(mass).build(
+        spatial_discretization=sm.GVS.legendre(order=0, strain_components=("kappa_z",))
+    )
+    run = model.prepare(backend="warp", device=device, num_worlds=3, dtype="float64")
+    p, x, u = run.parameters(), run.allocate_state(), run.control()
+    expected = run.inertia_matrix(p, x).numpy().copy()
+    result = run.replace_world_models(dict.fromkeys(removed, rotor()), p, x, u)
+    operands = (result.params, result.state, result.control)
+    retained = result.runtime._capacity
+    assert result.stats.storage_bytes == sum(
+        retained.get(key, leaf).capacity
+        for obj in operands
+        for key, leaf in obj._leaves.items()
+    )
+    if len(removed) < 3:
+        assert result.stats.storage_bytes > sum(
+            leaf.capacity for obj in operands for leaf in obj._leaves.values()
+        )
+    for world in reversed(removed):
+        result = result.runtime.replace_world_models(
+            {world: model}, result.params, result.state, result.control
+        )
+        ids = result.state[model].world_ids
+        value = result.runtime.inertia_matrix(result.params, result.state)
+        np.testing.assert_allclose(
+            value[model].numpy() if isinstance(value, dict) else value.numpy(),
+            expected[list(ids)],
+        )
+
+
+def test_signature_lifetime() -> None:
+    """A live model keeps its key when many other designs are inspected."""
+    models = [rotor() for _ in range(256)]
+    keys = [layouts.layout_signature(model) for model in models]
+    with patch.object(layouts, "parameter_values", side_effect=AssertionError):
+        for model, key in zip(models, keys, strict=True):
+            assert layouts.layout_signature(model) is key
+
+
+def test_independent_workspace_reuse(device: str) -> None:
+    """Keep packed scratch even if another layout changes.
+
+    Args:
+        device: CPU or CUDA.
+    """
+    first, second = rotor(), rotor()
+    other = presets.pendulum(lengths=(0.4, 0.2), masses=(1.0, 2.0)).build()
+    run = smx.ModelRuntime.from_models(
+        [first, other, second], backend="warp", device=device
+    )
+    p, x, u = run.parameters(), run.allocate_state(), run.control()
+    solver = run.integrator(smx.SemiImplicitEuler(), dt=0.001)
+    warmup_kernels(solver)
+    before = run.inertia_matrix(p, x)[first].numpy().copy()
+    rod = filtered_flexor().build(
+        spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
+    )
+    result = run.replace_world_models({1: rod}, p, x, u)
+    assert result.stats.reused_workspaces == 2
+    after = result.runtime.inertia_matrix(result.params, result.state)
+    np.testing.assert_allclose(after[first].numpy(), before)
+    assert result.state[first].time.numpy().item() == 0
 
 
 def test_reuse_cuda_graph() -> None:
@@ -371,7 +457,9 @@ def test_graph_entry_state(consecutive: bool) -> None:
     updated = result.state
     assert result.can_rebind_graph(graph) == consecutive
     if consecutive:
-        assert result.rebind_graph(graph).launch() is updated
+        rebound = result.rebind_graph(graph)
+        assert rebound.operations[0] is rebound.operations[2]
+        assert rebound.launch() is updated
         np.testing.assert_allclose(updated.time.numpy(), 0.003)
     else:
         with pytest.raises(ValueError, match="entry state"):
@@ -405,3 +493,38 @@ def test_packed_workspace(device: str) -> None:
     run, p, x = result.runtime, result.params, result.state
     assert result.stats.reused_workspaces == 1
     np.testing.assert_allclose(run.inertia_matrix(p, x)[c].numpy(), 3 * before[:1])
+
+
+def test_rebind_packed_graph() -> None:
+    """Retain inputs through warmup and compare a rebound graph to eager steps."""
+    if not wp.is_cuda_available():
+        pytest.skip("Requires CUDA")
+    a, b, c = (
+        presets.pendulum(lengths=(0.4,), masses=(m,)).build() for m in (1.0, 2.0, 3.0)
+    )
+    other = rotor()
+    run = smx.ModelRuntime.from_models(
+        [a, b, a, other], backend="warp", device="cuda:0", dtype="float64"
+    )
+    p, x, u = run.parameters(), run.allocate_state(), run.control()
+    status = run.status()
+    x[a].v.fill_(1.0)
+    x[other].time.fill_(2.0)
+    solver = run.integrator(smx.SemiImplicitEuler(), dt=0.001)
+    initial = {key: leaf.numpy().copy() for key, leaf in x._leaves.items()}
+    graph = solver.capture(p, x, u, steps=5, status=status)
+    for key, leaf in x._leaves.items():
+        np.testing.assert_array_equal(leaf.numpy(), initial[key])
+    result = run.replace_world_models({1: c}, p, x, u)
+    assert result.can_rebind_graph(graph)
+    updated = result.rebind_graph(graph)
+    assert len(set(updated.operations)) == 2
+    solver = result.runtime.integrator(smx.SemiImplicitEuler(), dt=0.001)
+    expected = result.state
+    result.params[c].gravity.fill_(1.5)
+    for _ in range(5):
+        expected = solver.step(result.params, expected, result.control)
+    updated.launch()
+    status.raise_if_failed()
+    for key, leaf in result.state._leaves.items():
+        np.testing.assert_allclose(leaf.numpy(), expected._leaves[key].numpy())
