@@ -38,6 +38,7 @@ class ModelRuntime:
         backend: str,
         device: str | None = None,
         dtype: str = "float32",
+        num_threads: int | None = None,
         forward_dynamics_solver: str = "dense",
     ) -> None:
         """Prepare layout and device metadata.
@@ -47,6 +48,9 @@ class ModelRuntime:
             backend: Explicit numerical backend.
             device: Backend device name or its default.
             dtype: Floating point precision, float32 or float64.
+            num_threads: Maximum CPU workers for Warp mechanics. Defaults to the
+                available CPUs, capped by world count. One runs inline. Leave
+                unset on JAX and CUDA.
             forward_dynamics_solver: Use "dense" for Cholesky or "recursive" for
                 direct elimination of joint and strain coordinates.
         """
@@ -66,6 +70,17 @@ class ModelRuntime:
         self.backend = backend
         self._ops = backends.load_backend(backend)
         self.device = self._ops.select_device(device, dtype)
+        self._cpu_pool = None
+        self._num_threads: int | None = None
+        if num_threads is not None:
+            if type(num_threads) is not int or num_threads < 1:
+                raise ValueError("num_threads must be a positive integer")
+            if backend != "warp" or not self.device.is_cpu:
+                raise ValueError("num_threads requires Warp on CPU")
+        if backend == "warp" and getattr(self.device, "is_cpu", False):
+            self._num_threads, self._cpu_pool = self._ops.cpu_workers(
+                self.num_worlds, num_threads
+            )
         self._queries: dict[str, Query] = {}
         self._retired = False
         self._workspaces = local()
@@ -117,6 +132,15 @@ class ModelRuntime:
         return self._ops.replace_models(self, replacements, params, state, control)
 
     @property
+    def num_threads(self) -> int | None:
+        """Return the effective worker limit for Warp CPU mechanics.
+
+        Returns:
+            Maximum concurrent world ranges, or None on JAX and CUDA.
+        """
+        return self._num_threads
+
+    @property
     def forward_dynamics_solver(self) -> str:
         """Return the method bound to forward dynamics and integration stages.
 
@@ -133,6 +157,7 @@ class ModelRuntime:
         backend: str,
         device: str | None = None,
         dtype: str = "float32",
+        num_threads: int | None = None,
         forward_dynamics_solver: str = "dense",
     ) -> ModelRuntime:
         """Bind an ordered batch of built models.
@@ -142,6 +167,9 @@ class ModelRuntime:
             backend: Explicit numerical backend.
             device: Backend device name or its default.
             dtype: Floating point precision.
+            num_threads: Maximum CPU workers for Warp mechanics. Defaults to the
+                available CPUs, capped by world count. One runs inline. Leave
+                unset on JAX and CUDA.
             forward_dynamics_solver: Use "dense" for Cholesky or "recursive" for
                 direct elimination of joint and strain coordinates.
 
@@ -153,6 +181,7 @@ class ModelRuntime:
             backend=backend,
             device=device,
             dtype=dtype,
+            num_threads=num_threads,
             forward_dynamics_solver=forward_dynamics_solver,
         )
 

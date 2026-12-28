@@ -87,6 +87,7 @@ class Model:
         num_worlds: int = 1,
         device: str | None = None,
         dtype: str = "float32",
+        num_threads: int | None = None,
         forward_dynamics_solver: str = "dense",
     ) -> execution.ModelRuntime:
         """Bind identical model layouts to a numerical backend.
@@ -96,6 +97,9 @@ class Model:
             num_worlds: Number of independent instances.
             device: Device name, for example cpu or cuda:0.
             dtype: Floating point precision, float32 or float64.
+            num_threads: Maximum CPU workers for Warp mechanics. Defaults to the
+                available CPUs, capped by world count. One runs inline. Leave
+                unset on JAX and CUDA.
             forward_dynamics_solver: Use "dense" for Cholesky or "recursive" for
                 direct elimination of joint and strain coordinates.
 
@@ -109,6 +113,7 @@ class Model:
             backend=backend,
             device=device,
             dtype=dtype,
+            num_threads=num_threads,
             forward_dynamics_solver=forward_dynamics_solver,
         )
 

@@ -11,6 +11,7 @@ from . import groups, integration
 from .actuation import queries as projection
 from .capture import bind as bind_step
 from .capture import bind_product, capture_steps
+from .commands import cpu_workers
 from .derivatives import products
 from .derivatives.instructions import _DerivativeInstructionCache
 from .math.rotations import rotate_jacobian_to_local
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "groups",
+    "cpu_workers",
     "replace_models",
     "create_derivative_cache",
     "bind_step",

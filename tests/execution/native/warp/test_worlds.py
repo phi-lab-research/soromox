@@ -1,5 +1,6 @@
 """Heterogeneous products and model identity checks on Warp."""
 
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import numpy as np
@@ -316,3 +317,121 @@ def test_sampled_frame_products(device: str) -> None:
         seed[:, 0, 3] = 1.0
         gradient = linear.vjp(wp.array(seed, dtype=wp.float64, device=device))
         np.testing.assert_allclose(gradient.state.q.numpy()[:, 0], expected, rtol=1e-6)
+
+
+def test_cpu_worker_limit(device: str) -> None:
+    """Validate explicit limits and the affinity based CPU default.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    model = rotor()
+    if device != "cpu":
+        with pytest.raises(ValueError, match="num_threads"):
+            model.prepare(backend="warp", device=device, num_threads=2)
+        return
+    for invalid in (True, 0, -2, 1.5):
+        with pytest.raises(ValueError, match="num_threads"):
+            model.prepare(backend="warp", device=device, num_threads=invalid)
+    with patch.object(
+        commands.os, "sched_getaffinity", return_value={2, 4}, create=True
+    ):
+        runtime = model.prepare(backend="warp", device=device, num_worlds=7)
+        assert runtime.num_threads == 2
+    single = model.prepare(backend="warp", device=device, num_threads=8)
+    assert single.num_threads == 1
+    assert single._cpu_pool is None
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_cpu_world_ranges(solver: str) -> None:
+    """Compare uneven disjoint launches and repeated steps with serial execution.
+
+    Args:
+        solver: Forward dynamics algorithm under test.
+    """
+    model = filtered_flexor().build(spatial_discretization=sm.GVS.legendre(order=1))
+    options = {
+        "backend": "warp",
+        "device": "cpu",
+        "dtype": "float64",
+        "forward_dynamics_solver": solver,
+        "num_worlds": 7,
+    }
+    serial = model.prepare(**options, num_threads=1)
+    parallel = model.prepare(**options, num_threads=3)
+    assert parallel.num_threads == 3
+    rng = np.random.default_rng(528)
+    q = rng.normal(0, 0.01, (7, model.num_generalized_coordinates))
+    v = rng.normal(0, 0.01, (7, model.num_generalized_velocities))
+    with patch.object(
+        commands, "world_commands", wraps=commands.world_commands
+    ) as bind:
+        for runtime in (serial, parallel):
+            params = runtime.parameters()
+            state = runtime.state(
+                params, q=runtime.import_arrays(q), v=runtime.import_arrays(v)
+            )
+            integrator = runtime.integrator(smx.SemiImplicitEuler(), dt=1e-6)
+            outputs = []
+            for length in (0.12, 0.16):
+                params = params.at[model.spec.root].set(
+                    length=runtime.import_arrays(np.linspace(length, length + 0.01, 7))
+                )
+                outputs.append(runtime.forward_dynamics(params, state).numpy().copy())
+                result = integrator.rollout(params, state, duration=4e-6)
+                outputs.append(result.continuation.state.v.numpy().copy())
+            if runtime is serial:
+                assert not bind.called
+                expected = outputs
+            else:
+                assert bind.call_count == 1
+                np.testing.assert_array_equal(outputs, expected)
+                assert not np.array_equal(outputs[0], outputs[2])
+
+
+def test_shared_cpu_workers() -> None:
+    """Reuse a bounded pool across layout grouping and model replacement."""
+    first, second = rotor(), rotor()
+    runtime = smx.ModelRuntime.from_models(
+        [first, second, first, second, first],
+        backend="warp",
+        device="cpu",
+        num_threads=2,
+    )
+    pool = runtime._cpu_pool
+    params = runtime.parameters()
+    state = runtime.allocate_state()
+    runtime.forward_dynamics(params, state)
+    assert all(group.runtime._cpu_pool is pool for group in runtime._layout_groups)
+    changed = runtime.replace_models({2: second}, params, state, runtime.control())
+    assert changed.runtime._cpu_pool is pool
+    assert changed.runtime.num_threads == 2
+    changed.runtime.forward_dynamics(changed.params, changed.state)
+
+
+def test_concurrent_cpu_queries() -> None:
+    """Keep native ranges and input buffers isolated between host callers."""
+    run = rotor().prepare(backend="warp", device="cpu", num_worlds=7, num_threads=3)
+    params = run.parameters()
+    state = run.state(params)
+    inputs = [
+        run.import_arrays(np.full((7, 1), value, dtype=np.float32))
+        for value in (1.0, -2.0)
+    ]
+
+    def solve(load: wp.array) -> np.ndarray:
+        """Evaluate dynamics from one caller.
+
+        Args:
+            load: Generalized effort for this batch.
+
+        Returns:
+            Independent acceleration rows.
+        """
+        return run.forward_dynamics(params, state, external_force=load).numpy().copy()
+
+    expected = [solve(load) for load in inputs]
+    with ThreadPoolExecutor(max_workers=2) as callers:
+        actual = list(callers.map(solve, inputs * 4))
+    np.testing.assert_array_equal(actual, expected * 4)

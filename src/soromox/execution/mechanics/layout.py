@@ -86,6 +86,7 @@ def dynamics(
     num_worlds: int,
     *,
     reduce_rigid: bool = True,
+    sample_polynomials: bool = False,
     frame_rows: tuple[int, ...] | None = None,
 ) -> Dynamics:
     """Map physical masses and springs to motion nodes and velocity slices.
@@ -94,6 +95,7 @@ def dynamics(
         model: Validated open kinematic tree.
         num_worlds: Number of instances in the group.
         reduce_rigid: Collapse fixed shape inertia on the owning base.
+        sample_polynomials: Cache shared modes at fixed fractional sites.
         frame_rows: Original rows of world-dependent physical mounts.
 
     Returns:
@@ -185,7 +187,7 @@ def dynamics(
         builder.add_field(owner, "com", 3)
         builder.add_field(owner, "inertia_com", 9)
     return Dynamics(
-        builder.finish(targets),
+        builder.finish(targets, sample_polynomials=sample_polynomials),
         np.asarray(sites, float),
         np.array(joints, np.int32).reshape(-1, 3),
         coupling(model),

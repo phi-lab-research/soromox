@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import prod
 from typing import Any
 
@@ -257,6 +257,7 @@ class _Buffers:
         stages: Optional CUDA scratch for dense projection.
         tree: Optional CUDA schedules for recursive forward dynamics.
         dof_indices: Model columns for a compact frame query, otherwise None.
+        bound_commands: Cached execution on stable internal arrays.
     """
 
     layout: Layout
@@ -285,6 +286,10 @@ class _Buffers:
     """Branch schedules and recursive diagnostics."""
     dof_indices: wp.array | None
     """Velocity column map for frame gathering and Jacobian scatter."""
+    bound_commands: dict[int, Callable[[], None]] = field(
+        default_factory=dict, compare=False
+    )
+    """Commands keyed by operation, valid only for this workspace."""
 
 
 observe_solve: ContextVar[Callable[[_Buffers], None] | None] = ContextVar(
@@ -353,7 +358,9 @@ def _describe(
     else:
         if target is not None:
             raise TypeError("Unexpected frame for a dynamics query")
-        description = offsets.dynamics(model, num_worlds, frame_rows=frame_rows)
+        description = offsets.dynamics(
+            model, num_worlds, frame_rows=frame_rows, sample_polynomials=True
+        )
         path = description.path
     shape = mech.output_shape(
         name, num_worlds, model.num_generalized_velocities, path.sample_shape
@@ -577,7 +584,18 @@ def allocate_workspace(
                 terms_width = 2 * num_dofs
                 schedule = elimination_schedule(plan)
                 width = schedule.width
-                if device.is_cuda and num_dofs:
+                # A rigid serial chain has neither independent strain samples
+                # nor sibling blocks. Its fused traversal needs no branch barriers.
+                if (
+                    device.is_cuda
+                    and num_dofs
+                    and (
+                        _use_stages(num_dofs, plan)
+                        or not np.array_equal(
+                            schedule.blocks[:, 2], np.arange(len(schedule.blocks)) - 1
+                        )
+                    )
+                ):
                     tree = _allocate_tree_stages(
                         plan, schedule, rigid_group_sizes, num_worlds, device
                     )

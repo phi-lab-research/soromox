@@ -381,12 +381,19 @@ class Builder:
                 )
         return parent
 
-    def finish(self, targets: list[int], shape: tuple[int, ...] = ()) -> Traversal:
+    def finish(
+        self,
+        targets: list[int],
+        shape: tuple[int, ...] = (),
+        *,
+        sample_polynomials: bool = False,
+    ) -> Traversal:
         """Freeze numeric tables for a backend binding.
 
         Args:
             targets: Selected nodes in output order.
             shape: Frame sample axes after the world axis.
+            sample_polynomials: Reuse polynomial values at shared, fixed sites.
 
         Returns:
             Packed steps, field keys and requested output nodes.
@@ -404,13 +411,21 @@ class Builder:
         steps = np.pad(steps, ((0, 0), (0, 4)))
         steps[:, COEFFICIENT_START] = -1
         steps[:, SAMPLE_START] = -1
+        shared = None
+        if sample_polynomials and np.all(coordinates == coordinates[:1]):
+            shared = steps[:, METRIC] == 0
         for field, layout in self.strain_bases.items():
             selected = (steps[:, KIND] == BACKBONE) & (steps[:, FIELD] == field)
             steps[selected, NORMALIZE] = layout.basis.normalize_rotation
             if isinstance(layout, PolynomialBasisLayout):
                 steps[selected, DEGREE] = layout.basis.order
                 steps[selected, COEFFICIENT_START] = offsets.get(layout.basis, -1)
-            elif np.any(selected):
+                if shared is None or layout.basis.order == 0:
+                    continue
+                # Metric abscissas move when lengths change. Distinct per-world
+                # endpoints also keep the recurrence to bound table storage.
+                selected &= shared
+            if np.any(selected):
                 block = _sample_intervals(
                     layout, steps[selected], coordinates[:, selected]
                 )
@@ -442,7 +457,7 @@ class Builder:
 def _sample_intervals(
     layout: StrainBasisLayout, steps: np.ndarray, coordinates: np.ndarray
 ) -> np.ndarray:
-    """Tabulate custom modes at both Magnus samples and the material site.
+    """Tabulate strain modes at both Magnus samples and the material site.
 
     Args:
         layout: Column order and sampling rule for the selected link.

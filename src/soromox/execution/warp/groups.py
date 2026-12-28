@@ -212,8 +212,10 @@ def partition(
             device=run.device,
             dtype=run.dtype,
             num_worlds=total,
+            num_threads=run.num_threads,
             forward_dynamics_solver=run.forward_dynamics_solver,
         )
+        local._cpu_pool = run._cpu_pool
         local._derivative_cache = run._derivative_cache
         local._frame_rows = run._frame_rows.copy()
         local._world_ids = tuple(row for model in models for row in run.groups[model])

@@ -159,6 +159,7 @@ def _prepare_recursive_dynamics(
 
 @wp.kernel
 def generalized_effort_kernel(
+    first_world: int,
     params: wp.array2d[wp.float64],
     offset: int,
     num_dofs: int,
@@ -174,6 +175,7 @@ def generalized_effort_kernel(
     solver scratch for its row until the result and status have been written.
 
     Args:
+        first_world: First packed row assigned to this launch.
         params: Packed physical fields, state and forcing.
         offset: Start of the velocity aligned configuration slice.
         num_dofs: Velocity width.
@@ -186,7 +188,7 @@ def generalized_effort_kernel(
     Returns:
         None. Record the generalized effort and validity.
     """
-    world = wp.tid()
+    world = first_world + wp.tid()
     code = _prepare_recursive_dynamics(
         params, offset, num_dofs, path, data, world, operation_id != _PRODUCT
     )
@@ -557,6 +559,7 @@ def eliminate_block(
 
 @wp.kernel
 def forward_dynamics_kernel(
+    first_world: int,
     params: wp.array2d[wp.float64],
     offset: int,
     num_dofs: int,
@@ -569,6 +572,7 @@ def forward_dynamics_kernel(
     """Eliminate one joint or GVS cell at a time, then recover accelerations.
 
     Args:
+        first_world: First packed row assigned to this launch.
         params: Packed fields, configuration, velocity and total effort.
         offset: Start of the velocity aligned configuration slice.
         num_dofs: Generalized velocity width.
@@ -582,7 +586,7 @@ def forward_dynamics_kernel(
         None. Factor each local inertia with reverse LDL elimination. A
         nonpositive pivot fails even when the applied load vanishes.
     """
-    world = wp.tid()
+    world = first_world + wp.tid()
     for node in range(1, path.steps.shape[0]):
         start, stop = active_columns(path, node)
         for col_index in range(stop - start, path.columns.shape[2]):

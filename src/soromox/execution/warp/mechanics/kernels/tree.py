@@ -101,6 +101,43 @@ def compose_branches_kernel(
             accumulate_columns(path, plan, world, prefixes[node])
 
 
+@wp.func
+def recover_branch(
+    plan: RecursiveFactors,
+    path: Path,
+    nodes: wp.array[int],
+    ranges: wp.array[int],
+    branch: int,
+    world: int,
+    result: wp.array2d[wp.float64],
+    codes: wp.array2d[int],
+) -> None:
+    """Substitute solved parent accelerations along independent branches.
+
+    Args:
+        plan: Retained factors and boundary storage.
+        path: Local motion columns.
+        nodes: Block indices in branch order.
+        ranges: Half-open offsets for each branch.
+        branch: Index of a single serial stretch.
+        world: Local world index.
+        result: Reduced loads overwritten with accelerations.
+        codes: Per-block diagnostics from elimination.
+
+    Returns:
+        None. Record nonfinite substitutions without hiding failed pivots.
+    """
+    for i in range(ranges[branch], ranges[branch + 1]):
+        block = nodes[i]
+        parent = plan.blocks[block, 2]
+        if parent >= 0:
+            codes[block, world] = codes[parent, world]
+        if codes[block, world] == 0:
+            codes[block, world] = recover_block(
+                plan, path.columns, world, result, block
+            )
+
+
 @wp.kernel
 def eliminate_branches_kernel(
     params: wp.array2d[wp.float64],
@@ -169,6 +206,10 @@ def eliminate_branches_kernel(
             )
         codes[block, world] = code
 
+    # No other branch contributes to a root after its inward pass.
+    if first == 0:
+        recover_branch(plan, path, nodes, ranges, branch, world, result, codes)
+
 
 @wp.kernel
 def recover_branches_kernel(
@@ -195,16 +236,7 @@ def recover_branches_kernel(
         None. Record nonfinite substitutions without hiding failed pivots.
     """
     task, world = wp.tid()
-    branch = first + task
-    for i in range(ranges[branch], ranges[branch + 1]):
-        block = nodes[i]
-        parent = plan.blocks[block, 2]
-        if parent >= 0:
-            codes[block, world] = codes[parent, world]
-        if codes[block, world] == 0:
-            codes[block, world] = recover_block(
-                plan, path.columns, world, result, block
-            )
+    recover_branch(plan, path, nodes, ranges, first + task, world, result, codes)
 
 
 @wp.kernel
