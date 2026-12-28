@@ -312,7 +312,7 @@ def recover_block(
     columns: wp.array3d[Vec6d],
     world: int,
     result: wp.array2d[wp.float64],
-    b: int,
+    block: int,
 ) -> int:
     """Substitute the parent acceleration at the current attachment.
 
@@ -321,23 +321,23 @@ def recover_block(
         columns: Local motion columns.
         world: Group row.
         result: Solved loads overwritten with accelerations.
-        b: Block index.
+        block: Block index.
 
     Returns:
         Numerical status of the local substitution.
     """
     code = int(0)
-    parent = plan.blocks[b, 2]
+    parent = plan.blocks[block, 2]
     base = Vec6d()
     if parent >= 0:
-        attach = plan.blocks[b, 3]
+        attach = plan.blocks[block, 3]
         base = plan.load[world, parent]
         start = plan.blocks[parent, 0]
         for k in range(plan.blocks[parent, 1] - start):
             base += columns[world, attach, k] * result[world, start + k]
-    plan.load[world, b] = base
-    first = plan.blocks[b, 0]
-    for j in range(first, plan.blocks[b, 1]):
+    plan.load[world, block] = base
+    first = plan.blocks[block, 0]
+    for j in range(first, plan.blocks[block, 1]):
         rhs = result[world, j] - wp.dot(base, plan.coupling[world, j])
         for k in range(j - first):
             rhs -= plan.diagonal[world, j, k] * result[world, first + k]
@@ -421,22 +421,24 @@ def solve_recursive_inertia_kernel(
 
 
 @wp.func
-def accumulate_columns(path: Path, plan: RecursiveFactors, world: int, j: int) -> None:
+def accumulate_columns(
+    path: Path, plan: RecursiveFactors, world: int, prefix_index: int
+) -> None:
     """Combine local columns with the preceding interval of the same block.
 
     Args:
         path: Transported motion columns.
         plan: Block prefix records.
         world: Group row.
-        j: Prefix record index.
+        prefix_index: Prefix record index.
 
     Returns:
         None. Update the columns of the destination node in place.
     """
-    node = plan.prefix[j, 0]
-    prev = plan.prefix[j, 1]
-    shift = plan.prefix[j, 2]
-    local_width = plan.prefix[j, 3]
+    node = plan.prefix[prefix_index, 0]
+    prev = plan.prefix[prefix_index, 1]
+    shift = plan.prefix[prefix_index, 2]
+    local_width = plan.prefix[prefix_index, 3]
     # A clipped path may group several adjacent cells. Move the new
     # columns backwards in storage order to preserve overlapping inputs.
     for step in range(local_width):
@@ -460,7 +462,7 @@ def eliminate_block(
     data: Dynamics,
     plan: RecursiveFactors,
     world: int,
-    b: int,
+    block: int,
     gravity: wp.vec3d,
     result: wp.array2d[wp.float64],
 ) -> int:
@@ -474,7 +476,7 @@ def eliminate_block(
         data: Mass properties, passive effort and armature.
         plan: Block schedule and factor storage.
         world: Group row.
-        b: Block index.
+        block: Block index.
         gravity: World gravity.
         result: Reduced efforts in velocity order.
 
@@ -483,9 +485,9 @@ def eliminate_block(
     """
     code = int(0)
     zero = wp.float64(0.0)
-    first = plan.blocks[b, 0]
-    width = plan.blocks[b, 1] - first
-    parent = plan.blocks[b, 2]
+    first = plan.blocks[block, 0]
+    width = plan.blocks[block, 1] - first
+    parent = plan.blocks[block, 2]
     inertia = Mat6()
     load = Vec6d()
     for a in range(width):
@@ -497,7 +499,7 @@ def eliminate_block(
         for k in range(a):
             plan.diagonal[world, j, k] = zero
         plan.diagonal[world, j, a] = data.terms[world, num_dofs + j]
-    for item in range(plan.blocks[b, 4], plan.blocks[b, 5]):
+    for item in range(plan.blocks[block, 4], plan.blocks[block, 5]):
         node = plan.sources[item, 0]
         site = plan.sources[item, 1]
         site_inertia = Mat6()
@@ -552,8 +554,8 @@ def eliminate_block(
                 plan.diagonal[world, first + k, column] -= (
                     scale * plan.diagonal[world, j, column]
                 )
-    plan.inertia[world, b] = inertia
-    plan.load[world, b] = load
+    plan.inertia[world, block] = inertia
+    plan.load[world, block] = load
     return code
 
 

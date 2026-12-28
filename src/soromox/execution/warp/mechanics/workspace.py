@@ -191,7 +191,7 @@ class _TreeStages:
         prefixes: Map from motion node to the local prefix record.
         fixed_sites: Mass sites processed during initialization.
         valid: Increment validity per world.
-        codes: Block diagnostics per world.
+        block_status_codes: Block diagnostics per world.
     """
 
     motion: _Branches
@@ -199,7 +199,7 @@ class _TreeStages:
     prefixes: wp.array
     fixed_sites: wp.array
     valid: wp.array
-    codes: wp.array
+    block_status_codes: wp.array
 
 
 def _allocate_tree_stages(

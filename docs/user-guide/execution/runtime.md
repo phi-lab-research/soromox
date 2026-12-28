@@ -31,6 +31,12 @@ Forward dynamics with either solver, inverse dynamics, inertia products and
 frame queries split independent worlds among workers. Steps and rollouts
 reuse the same workers. Each world advances in time order.
 
+JAX batches worlds with `vmap`. XLA schedules the compiled computation on
+CPU. To limit the CPUs available to JAX on Linux, set the process affinity
+before startup, for example with `taskset -c 0-7 python simulate.py` on a
+machine where CPUs 0 through 7 are available. This applies to the whole
+process. `JAX_NUM_CPU_DEVICES` sets the number of logical devices.
+
 Use `run.explain("forward_kinematics")` to inspect support and
 `run.query("forward_kinematics")` to obtain the operation. A cached query accepts
 the same arguments as the corresponding runtime method. For example,

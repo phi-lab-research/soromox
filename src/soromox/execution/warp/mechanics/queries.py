@@ -180,7 +180,7 @@ def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
         device=device,
         block_dim=32,
     )
-    for first, count in tree.motion.levels:
+    for first_branch, count in tree.motion.levels:
         submit.launch(
             tree_kernels.compose_branches_kernel,
             dim=(count, worlds),
@@ -190,12 +190,12 @@ def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
                 tree.prefixes,
                 tree.motion.nodes,
                 tree.motion.ranges,
-                first,
+                first_branch,
             ],
             device=device,
             block_dim=32,
         )
-    for first, count in reversed(tree.blocks.levels):
+    for first_branch, count in reversed(tree.blocks.levels):
         submit.launch(
             tree_kernels.eliminate_branches_kernel,
             dim=(count, worlds),
@@ -205,15 +205,15 @@ def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
                 group.factors,
                 tree.blocks.nodes,
                 tree.blocks.ranges,
-                first,
+                first_branch,
                 group.result,
-                tree.codes,
+                tree.block_status_codes,
             ],
             device=device,
             block_dim=32,
         )
     # Root branches substitute immediately in the elimination kernel.
-    for first, count in tree.blocks.levels[1:]:
+    for first_branch, count in tree.blocks.levels[1:]:
         submit.launch(
             tree_kernels.recover_branches_kernel,
             dim=(count, worlds),
@@ -222,9 +222,9 @@ def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
                 group.path,
                 tree.blocks.nodes,
                 tree.blocks.ranges,
-                first,
+                first_branch,
                 group.result,
-                tree.codes,
+                tree.block_status_codes,
             ],
             device=device,
             block_dim=32,
@@ -232,7 +232,7 @@ def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
     submit.launch(
         tree_kernels.finish_tree_kernel,
         dim=worlds,
-        inputs=[tree.codes, group.result, group.status_codes],
+        inputs=[tree.block_status_codes, group.result, group.status_codes],
         device=device,
         block_dim=32,
     )

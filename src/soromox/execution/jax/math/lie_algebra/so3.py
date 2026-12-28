@@ -9,20 +9,21 @@ from .jacobian_coefficients import (
 )
 
 
-def _rotation_magnitude(omega: Array, eps: float | Array) -> Array:
-    """Return a differentiability-aware norm of a rotation vector.
+def rotation_angle(omega: Array, eps: float | Array = 1e-10) -> Array:
+    """Return the rotation angle with a finite derivative at zero.
 
-    The helper returns ``norm(omega)`` outside the ``eps`` ball and exact zero
+    The function returns ``norm(omega)`` outside the ``eps`` ball and exact zero
     inside it. This avoids evaluating ``sqrt(dot(omega, omega))`` at the origin
     in branches that are meant to use small-angle series expansions.
 
     Args:
-        omega: Rotation vector with shape ``(3,)``.
-        eps: Small nonnegative scalar threshold.
+        omega: Rotation vector with shape ``(3,)`` or ``(3, 1)``.
+        eps: Nonnegative threshold in radians.
 
     Returns:
-        Scalar array containing the regularized rotation angle.
+        Regularized rotation angle in radians.
     """
+    omega = jnp.asarray(omega).reshape(-1)
     theta_sq = jnp.dot(omega, omega)
     eps_arr = jnp.asarray(eps, dtype=omega.dtype)
     small = theta_sq <= eps_arr**2
@@ -91,28 +92,14 @@ def exp(omega: Array, eps: float | Array = 1e-10) -> Array:
         omega: Rotation vector with shape ``(3,)`` or ``(3, 1)``. Its direction
             is the rotation axis and its Euclidean norm is the angle in
             radians.
-        eps: Small nonnegative scalar threshold. If ``norm(omega) <= eps``,
+        eps: Nonnegative threshold in radians. If ``norm(omega) <= eps``,
             the small-angle series branch is used.
 
     Returns:
         Rotation matrix with shape ``(3, 3)``.
     """
     omega = jnp.asarray(omega).reshape(-1)
-    theta = _rotation_magnitude(omega, eps)
-    return _rodrigues(omega, theta, eps)
-
-
-def _rodrigues(omega: Array, theta: Array, eps: float | Array) -> Array:
-    """Evaluate Rodrigues' formula without a batched matrix multiplication.
-
-    Args:
-        omega: Rotation vector.
-        theta: Regularized rotation angle.
-        eps: Minimum threshold for the series expansion.
-
-    Returns:
-        Rotation matrix with shape ``(3, 3)``.
-    """
+    theta = rotation_angle(omega, eps)
     sinc = sine_over_angle(theta, eps)
     cosc = one_minus_cosine_over_angle_squared(theta, eps)
     # Use the actual squared norm even inside the regularization interval.

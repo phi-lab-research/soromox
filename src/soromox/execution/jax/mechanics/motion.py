@@ -89,17 +89,17 @@ def _compose_levels(incoming: np.ndarray, internal: np.ndarray, local: Array) ->
     batches = [local[:1]]
     previous = levels[0]
 
-    def advance(parent: Array, args: tuple[Array, Array]) -> tuple[Array, Array]:
+    def advance(parent: Array, inputs: tuple[Array, Array]) -> tuple[Array, Array]:
         """Advance all internal nodes of one level.
 
         Args:
             parent: Motions at the preceding level.
-            args: Parent offsets and local increments.
+            inputs: Parent offsets and local increments.
 
         Returns:
             Composed motions as both carry and output.
         """
-        offsets, increments = args
+        offsets, increments = inputs
         result = jax.vmap(_compose)(parent[offsets], increments)
         return result, result
 
