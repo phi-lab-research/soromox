@@ -20,7 +20,7 @@ from .... import model as sm
 from ... import mechanics as mech
 from ...mechanics import DynamicsTerms, traversal
 from ...mechanics import layout as offsets
-from ...mechanics.blocks import elimination_schedule
+from ...mechanics.blocks import BlockSchedule, dependency_levels, elimination_schedule
 from ...mechanics.queries import (
     DERIVED_MATRICES,
     EFFORT_QUERIES,
@@ -130,6 +130,116 @@ def _allocate_stages(
 
 
 @dataclass(frozen=True)
+class _Branches:
+    """Group serial stretches between forks for concurrent execution.
+
+    Attributes:
+        nodes: Flattened nodes within branches in parent order.
+        ranges: Start of each branch and final exclusive end.
+        levels: First branch and number of parallel branches per launch.
+    """
+
+    nodes: wp.array
+    ranges: wp.array
+    levels: tuple[tuple[int, int], ...]
+
+
+def _branches(parents: np.ndarray, device: Any) -> _Branches:
+    """Pack each unbranched stretch into a single thread's work.
+
+    Args:
+        parents: Parent indices in topological order, negative for roots.
+        device: CUDA device for the immutable index tables.
+
+    Returns:
+        Device tables and launch boundaries at each fork depth.
+    """
+    children = np.bincount(parents[parents >= 0], minlength=len(parents))
+    owners = np.empty(len(parents), np.int32)
+    branches: list[list[int]] = []
+    incoming = []
+    for node, parent in enumerate(parents):
+        if parent < 0 or children[parent] != 1:
+            incoming.append(-1 if parent < 0 else owners[parent])
+            owners[node] = len(branches)
+            branches.append([])
+        else:
+            owners[node] = owners[parent]
+        branches[owners[node]].append(node)
+    nodes = []
+    ranges = [0]
+    levels = []
+    for level in dependency_levels(np.asarray(incoming)):
+        levels.append((len(ranges) - 1, len(level)))
+        for index in level:
+            nodes.extend(branches[index])
+            ranges.append(len(nodes))
+    return _Branches(
+        wp.array(nodes, dtype=int, device=device),
+        wp.array(ranges, dtype=int, device=device),
+        tuple(levels),
+    )
+
+
+@dataclass(frozen=True)
+class _TreeStages:
+    """Own a recursive solve's CUDA schedule and diagnostics.
+
+    Attributes:
+        motion: Parent-relative motion branches including the identity root.
+        blocks: Coordinate branches for inward and outward substitution.
+        prefixes: Map from motion node to the local prefix record.
+        fixed_sites: Mass sites processed during initialization.
+        valid: Increment validity per world.
+        codes: Block diagnostics per world.
+    """
+
+    motion: _Branches
+    blocks: _Branches
+    prefixes: wp.array
+    fixed_sites: wp.array
+    valid: wp.array
+    codes: wp.array
+
+
+def _allocate_tree_stages(
+    plan: traversal.Traversal,
+    schedule: BlockSchedule,
+    rigid_sizes: np.ndarray,
+    num_worlds: int,
+    device: Any,
+) -> _TreeStages:
+    """Prepare independent motion and factor schedules once per layout.
+
+    Args:
+        plan: Motion increments and quadrature targets.
+        schedule: Recursive block partition.
+        rigid_sizes: Rigid group lengths, negative for aggregated members.
+        num_worlds: Local batch size.
+        device: CUDA device.
+
+    Returns:
+        Reusable branch descriptors and per-world scratch.
+    """
+    parents = plan.steps[:, traversal.PARENT].astype(np.int32)
+    parents[0] = -1
+    prefixes = np.full(len(parents), -1, np.int32)
+    prefixes[schedule.prefixes[:, 0]] = np.arange(len(schedule.prefixes))
+    owned = np.zeros(len(plan.targets), dtype=bool)
+    sites = schedule.sources[:, 1]
+    owned[sites[sites >= 0]] = True
+    fixed_sites = np.flatnonzero((rigid_sizes > 0) | (~owned & (rigid_sizes == 0)))
+    return _TreeStages(
+        _branches(parents, device),
+        _branches(schedule.blocks[:, 2], device),
+        wp.array(prefixes, dtype=int, device=device),
+        wp.array(fixed_sites.astype(np.int32), dtype=int, device=device),
+        wp.empty((len(parents) - 1, num_worlds), dtype=int, device=device),
+        wp.empty((len(schedule.blocks), num_worlds), dtype=int, device=device),
+    )
+
+
+@dataclass(frozen=True)
 class _Buffers:
     """Hold reusable native buffers for one model group on a single stream.
 
@@ -144,7 +254,8 @@ class _Buffers:
         result: Group output in native storage.
         status_codes: First failure code per local world.
         factors: Local factors for direct recursive forward dynamics.
-        stages: Optional CUDA scratch for the staged solve.
+        stages: Optional CUDA scratch for dense projection.
+        tree: Optional CUDA schedules for recursive forward dynamics.
         dof_indices: Model columns for a compact frame query, otherwise None.
     """
 
@@ -170,6 +281,8 @@ class _Buffers:
     """Private recursive factors for this model group."""
     stages: _Stages | None
     """Present only when the forward solve uses separate passes."""
+    tree: _TreeStages | None
+    """Branch schedules and recursive diagnostics."""
     dof_indices: wp.array | None
     """Velocity column map for frame gathering and Jacobian scatter."""
 
@@ -421,6 +534,7 @@ def allocate_workspace(
         )
         recursive = name in EFFORT_QUERIES or recursive_forward
         factors = None
+        tree = None
         width = num_dofs
         dynamics = None
         if isinstance(sites, offsets.Dynamics):
@@ -463,6 +577,10 @@ def allocate_workspace(
                 terms_width = 2 * num_dofs
                 schedule = elimination_schedule(plan)
                 width = schedule.width
+                if device.is_cuda and num_dofs:
+                    tree = _allocate_tree_stages(
+                        plan, schedule, rigid_group_sizes, num_worlds, device
+                    )
                 factors = allocate_recursive_factors(
                     schedule, num_worlds, num_dofs, device
                 )
@@ -538,6 +656,7 @@ def allocate_workspace(
             status_codes,
             factors,
             stages,
+            tree,
             None
             if plan.dof_indices is None
             else wp.array(plan.dof_indices, dtype=wp.int32, device=device),

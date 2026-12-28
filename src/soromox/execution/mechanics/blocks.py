@@ -129,3 +129,32 @@ def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:
         np.asarray(prefixes, np.int32).reshape(-1, 4),
         int(width),
     )
+
+
+def dependency_levels(parents: np.ndarray) -> tuple[np.ndarray, ...]:
+    """Group parent-ordered nodes by depth in stable storage order.
+
+    Args:
+        parents: Parent indices for motion nodes or coordinate blocks. A
+            negative index or the world node's self reference denotes a root.
+
+    Returns:
+        Read-only arrays of independent nodes, from roots to deepest leaves.
+
+    Raises:
+        ValueError: If a parent does not precede its child.
+    """
+    levels: list[list[int]] = []
+    depths: list[int] = []
+    for node, parent in enumerate(parents):
+        if parent >= node and (node, parent) != (0, 0):
+            raise ValueError("Expected parents before children")
+        depth = 0 if parent < 0 or node == 0 else depths[parent] + 1
+        depths.append(depth)
+        if depth == len(levels):
+            levels.append([])
+        levels[depth].append(node)
+    result = tuple(np.asarray(level, np.int32) for level in levels)
+    for indices in result:
+        indices.setflags(write=False)
+    return result

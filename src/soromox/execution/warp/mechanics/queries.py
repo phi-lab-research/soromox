@@ -18,6 +18,7 @@ from .. import groups as batches
 from ..status import WarpStatus
 from . import kernels, recursive
 from .dynamics_terms import evaluate_dynamics_term_kernel
+from .kernels import tree as tree_kernels
 from .strain import evaluate_strain_kernel
 from .workspace import (
     Workspace,
@@ -123,6 +124,99 @@ def _launch_stages(group: _Buffers, offset: int, num_dofs: int) -> None:
         dim=num_worlds,
         inputs=[*operands, data.terms, stages.sites.loads],
         outputs=[group.result, group.status_codes],
+        device=device,
+        block_dim=32,
+    )
+
+
+def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
+    """Submit branch kernels on the same stream as operand packing.
+
+    Args:
+        group: One homogeneous group and its recursive workspace.
+        offset: Velocity-aligned configuration start.
+        num_dofs: Generalized velocity width.
+
+    Returns:
+        None. Write accelerations, status and reusable factors.
+    """
+    tree = group.tree
+    assert tree is not None
+    device = group.packed_params.device
+    worlds = len(group.layout.world_ids)
+    motion = [group.packed_params, offset, num_dofs, group.path]
+    submit.launch(
+        kernels.evaluate_increments_kernel,
+        dim=tree.valid.shape,
+        inputs=[*motion, tree.valid],
+        device=device,
+        block_dim=32,
+    )
+    submit.launch(
+        tree_kernels.initialize_tree_kernel,
+        dim=worlds,
+        inputs=[
+            *motion,
+            group.dynamics,
+            tree.valid,
+            tree.fixed_sites,
+            group.status_codes,
+        ],
+        device=device,
+        block_dim=32,
+    )
+    for first, count in tree.motion.levels:
+        submit.launch(
+            tree_kernels.compose_branches_kernel,
+            dim=(count, worlds),
+            inputs=[
+                group.path,
+                group.factors,
+                tree.prefixes,
+                tree.motion.nodes,
+                tree.motion.ranges,
+                first,
+            ],
+            device=device,
+            block_dim=32,
+        )
+    for first, count in reversed(tree.blocks.levels):
+        submit.launch(
+            tree_kernels.eliminate_branches_kernel,
+            dim=(count, worlds),
+            inputs=[
+                *motion,
+                group.dynamics,
+                group.factors,
+                tree.blocks.nodes,
+                tree.blocks.ranges,
+                first,
+                group.result,
+                tree.codes,
+            ],
+            device=device,
+            block_dim=32,
+        )
+    for first, count in tree.blocks.levels:
+        submit.launch(
+            tree_kernels.recover_branches_kernel,
+            dim=(count, worlds),
+            inputs=[
+                group.factors,
+                group.path,
+                tree.blocks.nodes,
+                tree.blocks.ranges,
+                first,
+                group.result,
+                tree.codes,
+            ],
+            device=device,
+            block_dim=32,
+        )
+    submit.launch(
+        tree_kernels.finish_tree_kernel,
+        dim=worlds,
+        inputs=[tree.codes, group.result, group.status_codes],
         device=device,
         block_dim=32,
     )
@@ -239,6 +333,8 @@ def _launch_packed(group: _Buffers, operation_id: int, output: Any) -> None:
             outputs=[group.result, group.status_codes],
             device=device,
         )
+    elif group.tree is not None:
+        _launch_tree(group, offset, num_dofs)
     elif group.stages is not None:
         _launch_stages(group, offset, num_dofs)
     else:

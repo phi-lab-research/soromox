@@ -305,6 +305,47 @@ def spatial_inertia(position: wp.vec3d, tensor: wp.mat33d, mass: wp.float64) -> 
 
 
 @wp.func
+def recover_block(
+    plan: RecursiveFactors,
+    columns: wp.array3d[Vec6d],
+    world: int,
+    result: wp.array2d[wp.float64],
+    b: int,
+) -> int:
+    """Substitute the parent acceleration at the current attachment.
+
+    Args:
+        plan: Factors and boundary accelerations.
+        columns: Local motion columns.
+        world: Group row.
+        result: Solved loads overwritten with accelerations.
+        b: Block index.
+
+    Returns:
+        Numerical status of the local substitution.
+    """
+    code = int(0)
+    parent = plan.blocks[b, 2]
+    base = Vec6d()
+    if parent >= 0:
+        attach = plan.blocks[b, 3]
+        base = plan.load[world, parent]
+        start = plan.blocks[parent, 0]
+        for k in range(plan.blocks[parent, 1] - start):
+            base += columns[world, attach, k] * result[world, start + k]
+    plan.load[world, b] = base
+    first = plan.blocks[b, 0]
+    for j in range(first, plan.blocks[b, 1]):
+        rhs = result[world, j] - wp.dot(base, plan.coupling[world, j])
+        for k in range(j - first):
+            rhs -= plan.diagonal[world, j, k] * result[world, first + k]
+        result[world, j] = rhs / plan.diagonal[world, j, j - first]
+        if not wp.isfinite(result[world, j]):
+            code = _INVALID
+    return code
+
+
+@wp.func
 def _recover_accelerations(
     plan: RecursiveFactors,
     columns: wp.array3d[Vec6d],
@@ -327,23 +368,7 @@ def _recover_accelerations(
     for b in range(count):
         if code != 0:
             break
-        parent = plan.blocks[b, 2]
-        base = Vec6d()
-        if parent >= 0:
-            attach = plan.blocks[b, 3]
-            base = plan.load[world, parent]
-            start = plan.blocks[parent, 0]
-            for k in range(plan.blocks[parent, 1] - start):
-                base += columns[world, attach, k] * result[world, start + k]
-        plan.load[world, b] = base
-        first = plan.blocks[b, 0]
-        for j in range(first, plan.blocks[b, 1]):
-            rhs = result[world, j] - wp.dot(base, plan.coupling[world, j])
-            for k in range(j - first):
-                rhs -= plan.diagonal[world, j, k] * result[world, first + k]
-            result[world, j] = rhs / plan.diagonal[world, j, j - first]
-            if not wp.isfinite(result[world, j]):
-                code = _INVALID
+        code = recover_block(plan, columns, world, result, b)
     return code
 
 
@@ -393,6 +418,143 @@ def solve_recursive_inertia_kernel(
     _recover_accelerations(plan, columns, world, result)
 
 
+@wp.func
+def accumulate_columns(path: Path, plan: RecursiveFactors, world: int, j: int) -> None:
+    """Combine local columns with the preceding interval of the same block.
+
+    Args:
+        path: Transported motion columns.
+        plan: Block prefix records.
+        world: Group row.
+        j: Prefix record index.
+
+    Returns:
+        None. Update the columns of the destination node in place.
+    """
+    node = plan.prefix[j, 0]
+    prev = plan.prefix[j, 1]
+    shift = plan.prefix[j, 2]
+    local_width = plan.prefix[j, 3]
+    # A clipped path may group several adjacent cells. Move the new
+    # columns backwards in storage order to preserve overlapping inputs.
+    for step in range(local_width):
+        a = local_width - 1 - step
+        col = path.columns[world, node, a]
+        if shift == 0 or int(path.steps[prev, traversal.START]) == int(
+            path.steps[node, traversal.START]
+        ):
+            col += path.columns[world, prev, shift + a]
+        path.columns[world, node, shift + a] = col
+    for k in range(shift):
+        path.columns[world, node, k] = path.columns[world, prev, k]
+
+
+@wp.func
+def eliminate_block(
+    params: wp.array2d[wp.float64],
+    offset: int,
+    num_dofs: int,
+    path: Path,
+    data: Dynamics,
+    plan: RecursiveFactors,
+    world: int,
+    b: int,
+    gravity: wp.vec3d,
+    result: wp.array2d[wp.float64],
+) -> int:
+    """Gather sources in order, factor one block and store its boundary load.
+
+    Args:
+        params: Packed fields and state.
+        offset: Velocity-aligned configuration start.
+        num_dofs: Velocity width.
+        path: World motion and local columns.
+        data: Mass properties, passive effort and armature.
+        plan: Block schedule and factor storage.
+        world: Group row.
+        b: Block index.
+        gravity: World gravity.
+        result: Reduced efforts in velocity order.
+
+    Returns:
+        Singular status for a failed pivot, otherwise zero.
+    """
+    code = int(0)
+    zero = wp.float64(0.0)
+    first = plan.blocks[b, 0]
+    width = plan.blocks[b, 1] - first
+    parent = plan.blocks[b, 2]
+    inertia = Mat6()
+    load = Vec6d()
+    for a in range(width):
+        j = first + a
+        plan.coupling[world, j] = Vec6d()
+        result[world, j] = (
+            params[world, offset + 2 * num_dofs + j] - data.terms[world, j]
+        )
+        for k in range(a):
+            plan.diagonal[world, j, k] = zero
+        plan.diagonal[world, j, a] = data.terms[world, num_dofs + j]
+    for item in range(plan.blocks[b, 4], plan.blocks[b, 5]):
+        node = plan.sources[item, 0]
+        site = plan.sources[item, 1]
+        site_inertia = Mat6()
+        force = Vec6d()
+        if site < 0:
+            child = plan.sources[item, 2]
+            site_inertia = plan.inertia[world, child]
+            force = plan.load[world, child]
+        else:
+            if data.rigid_group_sizes[site] < 0:
+                continue
+            mass = data.masses[world, site]
+            position, tensor, acc, moment = point_dynamics(
+                data, path, world, path.targets[site], mass, True
+            )
+            site_inertia = spatial_inertia(position, tensor, mass.mass)
+            f = mass.mass * (gravity - acc)
+            force = spatial_vector(wp.cross(position, f) - moment, f)
+        if parent >= 0:
+            inertia += site_inertia
+            load += force
+        for a in range(width):
+            j = first + a
+            screw = path.columns[world, node, a]
+            momentum = site_inertia * screw
+            if parent >= 0:
+                plan.coupling[world, j] += momentum
+            result[world, j] += wp.dot(force, screw)
+            for k in range(a + 1):
+                plan.diagonal[world, j, k] += wp.dot(
+                    momentum, path.columns[world, node, k]
+                )
+    # Reverse scalar LDL^T within the block. Preserve factors for recovery.
+    for step in range(width):
+        a = width - 1 - step
+        j = first + a
+        pivot = plan.diagonal[world, j, a]
+        if not wp.isfinite(pivot) or pivot <= zero:
+            code = _SINGULAR
+            break
+        inv = wp.float64(1.0) / pivot
+        coupling = plan.coupling[world, j]
+        rhs = result[world, j]
+        if parent >= 0:
+            inertia -= wp.outer(coupling, coupling * inv)
+            load -= coupling * (rhs * inv)
+        for k in range(a):
+            scale = plan.diagonal[world, j, k] * inv
+            result[world, first + k] -= scale * rhs
+            plan.coupling[world, first + k] -= coupling * scale
+            for column in range(k + 1):
+                plan.diagonal[world, first + k, column] -= (
+                    scale * plan.diagonal[world, j, column]
+                )
+    plan.inertia[world, b] = inertia
+    plan.load[world, b] = load
+    return code
+
+
 @wp.kernel
 def forward_dynamics_kernel(
     params: wp.array2d[wp.float64],
@@ -421,8 +583,6 @@ def forward_dynamics_kernel(
         nonpositive pivot fails even when the applied load vanishes.
     """
     world = wp.tid()
-    zero = wp.float64(0.0)
-    code = int(0)
     for node in range(1, path.steps.shape[0]):
         start, stop = active_columns(path, node)
         for col_index in range(stop - start, path.columns.shape[2]):
@@ -433,98 +593,15 @@ def forward_dynamics_kernel(
     gravity = wp.vec3d(params[world, 0], params[world, 1], params[world, 2])
     # Motion due to this cell only, accumulated to each sample.
     for j in range(plan.prefix.shape[0]):
-        node = plan.prefix[j, 0]
-        prev = plan.prefix[j, 1]
-        shift = plan.prefix[j, 2]
-        local_width = plan.prefix[j, 3]
-        # A clipped path may group several adjacent cells. Move the new
-        # columns backwards in storage order to preserve overlapping inputs.
-        for step in range(local_width):
-            a = local_width - 1 - step
-            col = path.columns[world, node, a]
-            if shift == 0 or int(path.steps[prev, traversal.START]) == int(
-                path.steps[node, traversal.START]
-            ):
-                col += path.columns[world, prev, shift + a]
-            path.columns[world, node, shift + a] = col
-        for k in range(shift):
-            path.columns[world, node, k] = path.columns[world, prev, k]
+        accumulate_columns(path, plan, world, j)
     count = plan.blocks.shape[0]
     for rev in range(count):
         if code != 0:
             break
         b = count - 1 - rev
-        first = plan.blocks[b, 0]
-        width = plan.blocks[b, 1] - first
-        parent = plan.blocks[b, 2]
-        inertia = Mat6()
-        load = Vec6d()
-        for a in range(width):
-            j = first + a
-            plan.coupling[world, j] = Vec6d()
-            result[world, j] = (
-                params[world, offset + 2 * num_dofs + j] - data.terms[world, j]
-            )
-            for k in range(a):
-                plan.diagonal[world, j, k] = zero
-            plan.diagonal[world, j, a] = data.terms[world, num_dofs + j]
-        for item in range(plan.blocks[b, 4], plan.blocks[b, 5]):
-            node = plan.sources[item, 0]
-            site = plan.sources[item, 1]
-            site_inertia = Mat6()
-            force = Vec6d()
-            if site < 0:
-                child = plan.sources[item, 2]
-                site_inertia = plan.inertia[world, child]
-                force = plan.load[world, child]
-            else:
-                if data.rigid_group_sizes[site] < 0:
-                    continue
-                mass = data.masses[world, site]
-                position, tensor, acc, moment = point_dynamics(
-                    data, path, world, path.targets[site], mass, True
-                )
-                site_inertia = spatial_inertia(position, tensor, mass.mass)
-                f = mass.mass * (gravity - acc)
-                force = spatial_vector(wp.cross(position, f) - moment, f)
-            if parent >= 0:
-                inertia += site_inertia
-                load += force
-            for a in range(width):
-                j = first + a
-                screw = path.columns[world, node, a]
-                momentum = site_inertia * screw
-                if parent >= 0:
-                    plan.coupling[world, j] += momentum
-                result[world, j] += wp.dot(force, screw)
-                for k in range(a + 1):
-                    plan.diagonal[world, j, k] += wp.dot(
-                        momentum, path.columns[world, node, k]
-                    )
-        # Reverse scalar LDL^T within the block. Preserve factors for recovery.
-        for step in range(width):
-            a = width - 1 - step
-            j = first + a
-            pivot = plan.diagonal[world, j, a]
-            if not wp.isfinite(pivot) or pivot <= zero:
-                code = _SINGULAR
-                break
-            inv = wp.float64(1.0) / pivot
-            coupling = plan.coupling[world, j]
-            rhs = result[world, j]
-            if parent >= 0:
-                inertia -= wp.outer(coupling, coupling * inv)
-                load -= coupling * (rhs * inv)
-            for k in range(a):
-                scale = plan.diagonal[world, j, k] * inv
-                result[world, first + k] -= scale * rhs
-                plan.coupling[world, first + k] -= coupling * scale
-                for column in range(k + 1):
-                    plan.diagonal[world, first + k, column] -= (
-                        scale * plan.diagonal[world, j, column]
-                    )
-        plan.inertia[world, b] = inertia
-        plan.load[world, b] = load
+        code = eliminate_block(
+            params, offset, num_dofs, path, data, plan, world, b, gravity, result
+        )
     if code == 0:
         code = _recover_accelerations(plan, path.columns, world, result)
     status_codes[world] = code

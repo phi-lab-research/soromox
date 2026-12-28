@@ -6,7 +6,9 @@ import numpy as np
 from jax import Array
 
 from ...mechanics import traversal
+from ...mechanics.blocks import dependency_levels
 from ..math.lie_algebra.so3 import skew, vee
+from ..math.linear_algebra import small_matrix_product
 from .configuration import configuration_rate_matrix
 from .kinematics import eval_relative_motion, point_jacobians
 
@@ -22,9 +24,11 @@ def _compose(parent: Array, local: Array) -> Array:
     Returns:
         World transform and derivatives for the child frame.
     """
-    pose = parent[0] @ local[0]
-    variations = parent[0] @ local[1:] + parent[1:] @ local[0]
-    pose_ddot = variations[-1] + 2 * (parent[-2] @ local[-2])
+    pose = small_matrix_product(parent[0], local[0])
+    variations = small_matrix_product(parent[0], local[1:]) + small_matrix_product(
+        parent[1:], local[0]
+    )
+    pose_ddot = variations[-1] + 2 * (small_matrix_product(parent[-2], local[-2]))
     return jnp.concatenate((pose[None], variations[:-1], pose_ddot[None]))
 
 
@@ -61,23 +65,13 @@ def _traverse(path: traversal.Traversal, local: Array) -> Array:
         _, chain = jax.lax.scan(advance, local[0], local[internal[1:]])
         nodes = jnp.concatenate((local[:1], chain))
     else:
-        # A clipped metric attachment may follow a second sequence of
-        # increments with a common entrance and different intermediate poses.
-        previous = jnp.asarray(incoming)
-
-        def advance_branch(i: int, nodes: Array) -> Array:
-            """Resolve a node whose parent precedes it in the internal table.
-
-            Args:
-                i: Child index in the compact table.
-                nodes: Motions with all earlier parents resolved.
-
-            Returns:
-                Updated table with the new world motion.
-            """
-            return nodes.at[i].set(_compose(nodes[previous[i - 1]], nodes[i]))
-
-        nodes = jax.lax.fori_loop(1, len(internal), advance_branch, local[internal])
+        # Branches share a parent pose. Compose each level in a single batch.
+        levels = dependency_levels(parents)
+        batches = [local[:1]]
+        for previous, current in zip(levels, levels[1:]):
+            positions = np.searchsorted(previous, parents[current])
+            batches.append(jax.vmap(_compose)(batches[-1][positions], local[current]))
+        return jnp.concatenate(batches)[np.argsort(np.concatenate(levels))]
     leaves = np.setdiff1d(np.arange(len(parents)), internal)
     tips = jax.vmap(_compose)(nodes[indices[leaves]], local[leaves])
     order = np.argsort(np.concatenate((internal, leaves)))
@@ -150,15 +144,22 @@ def eval_motion(
     world = _traverse(path, local)
     poses = world[:, 0]
     columns = point_jacobians(poses, jnp.moveaxis(world[:, 1:-2], 1, -1))
-    columns = columns.at[:, 3:].add(jax.vmap(skew)(poses[:, :3, 3]) @ columns[:, :3])
+    columns = columns.at[:, 3:].add(
+        small_matrix_product(jax.vmap(skew)(poses[:, :3, 3]), columns[:, :3])
+    )
     samples = world[path.targets]
     centers = samples[:, 0]
     rotation = centers[:, :3, :3]
-    centers = centers.at[:, :3, 3].add((rotation @ com[..., None])[..., 0])
+    centers = centers.at[:, :3, 3].add(
+        (small_matrix_product(rotation, com[..., None]))[..., 0]
+    )
     first = samples[:, -2, :3, :3]
     second = samples[:, -1, :3]
-    omega = jax.vmap(vee)(first @ rotation.mT)
+    omega = jax.vmap(vee)(small_matrix_product(first, rotation.mT))
     # The centrifugal part of R'' R^T is symmetric and vanishes under vee.
-    alpha = jax.vmap(vee)(second[:, :, :3] @ rotation.mT)
-    acceleration = second[:, :, 3] + (second[:, :, :3] @ com[..., None])[..., 0]
+    alpha = jax.vmap(vee)(small_matrix_product(second[:, :, :3], rotation.mT))
+    acceleration = (
+        second[:, :, 3]
+        + (small_matrix_product(second[:, :, :3], com[..., None]))[..., 0]
+    )
     return centers, columns, omega, alpha, acceleration, valid

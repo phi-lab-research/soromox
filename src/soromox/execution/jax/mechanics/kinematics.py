@@ -127,8 +127,11 @@ def point_jacobians(poses: Array, derivatives: Array) -> Array:
     Returns:
         World angular and point velocity columns of shape (sites, 6, nv).
     """
-    spin = jnp.einsum("sikn,sjk->sijn", derivatives[:, :3, :3], poses[:, :3, :3])
-    angular = spin[:, [2, 0, 1], [1, 2, 0], :]
+    # Only the three off-diagonal entries of each skew matrix are needed.
+    angular = jnp.sum(
+        derivatives[:, [2, 0, 1], :3, :] * poses[:, [1, 2, 0], :3, None],
+        axis=2,
+    )
     return jnp.concatenate((angular, derivatives[:, :3, 3]), axis=1)
 
 

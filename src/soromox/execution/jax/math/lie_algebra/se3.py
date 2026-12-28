@@ -27,14 +27,16 @@ def exp(xi: Array, eps: float | Array = 1e-10) -> Array:
     """
     xi = jnp.asarray(xi).reshape(-1)
     theta = so3._rotation_magnitude(xi[:3], eps)
-    omega_hat = so3.skew(xi[:3])
-    omega_hat_sq = omega_hat @ omega_hat
+    omega, linear = xi[:3], xi[3:]
     cosc = one_minus_cosine_over_angle_squared(theta, eps)
     tanc = angle_minus_sine_over_angle_cubed(theta, eps)
-    V = jnp.eye(3, dtype=xi.dtype) + cosc * omega_hat + tanc * omega_hat_sq
-    p = V @ xi[3:]
-    R = so3._exp_from_skew(omega_hat, theta, eps)
-
+    # Apply the left Jacobian directly via the vector triple product.
+    p = (
+        (1 - tanc * jnp.sum(omega * omega)) * linear
+        + cosc * jnp.cross(omega, linear)
+        + tanc * jnp.sum(omega * linear) * omega
+    )
+    R = so3._rodrigues(omega, theta, eps)
     return jnp.block(
         [
             [R, p.reshape((3, 1))],

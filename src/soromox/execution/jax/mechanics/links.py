@@ -6,7 +6,7 @@ from jax import Array
 
 from ...mechanics import traversal
 from .magnus import increment
-from .strain_basis import eval_strain_basis
+from .strain_basis import eval_strain_delta
 
 
 def eval_link_motion(
@@ -48,48 +48,32 @@ def eval_link_motion(
     result = jnp.zeros_like(reference)
     if len(constant_strain_indices):
         rows = plan.steps[constant_strain_indices]
-        cols = np.arange(len(plan.strain_basis.components))
-        active = (cols >= rows[:, traversal.START, None]) & (
-            cols < rows[:, traversal.STOP, None]
+        delta = eval_strain_delta(
+            plan, rows, lo[constant_strain_indices], params, q, traversal.END
         )
-        selector = active[:, None, :] & (
-            np.arange(6)[:, None] == plan.strain_basis.components
-        )
-        delta = jnp.asarray(selector, dtype=q.dtype) @ q
-        if plan.steps[:, traversal.NORMALIZE].any():
-            scale = jnp.where(
-                rows[:, traversal.NORMALIZE], length[constant_strain_indices], 1
-            )
-            delta = delta.at[:, :3].divide(scale[:, None])
         strain = reference[constant_strain_indices] + delta
         result = result.at[constant_strain_indices].set(
             strain
             * (length[constant_strain_indices] * span[constant_strain_indices])[:, None]
         )
     if len(variable_strain_indices):
-        left = (
-            reference[variable_strain_indices]
-            + eval_strain_basis(
-                plan,
-                steps[variable_strain_indices],
-                lo[variable_strain_indices]
-                + span[variable_strain_indices] * (0.5 - 3**0.5 / 6),
-                params,
-                traversal.LEFT,
-            )
-            @ q
+        left = reference[variable_strain_indices] + eval_strain_delta(
+            plan,
+            plan.steps[variable_strain_indices],
+            lo[variable_strain_indices]
+            + span[variable_strain_indices] * (0.5 - 3**0.5 / 6),
+            params,
+            q,
+            traversal.LEFT,
         )
-        right = (
-            reference[variable_strain_indices]
-            + eval_strain_basis(
-                plan,
-                steps[variable_strain_indices],
-                lo[variable_strain_indices]
-                + span[variable_strain_indices] * (0.5 + 3**0.5 / 6),
-                params,
-                traversal.RIGHT,
-            )
-            @ q
+        right = reference[variable_strain_indices] + eval_strain_delta(
+            plan,
+            plan.steps[variable_strain_indices],
+            lo[variable_strain_indices]
+            + span[variable_strain_indices] * (0.5 + 3**0.5 / 6),
+            params,
+            q,
+            traversal.RIGHT,
         )
         result = result.at[variable_strain_indices].set(
             increment(

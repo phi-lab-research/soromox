@@ -1,0 +1,217 @@
+# ruff: noqa: UP018
+"""Independent branch work for recursive CUDA forward dynamics."""
+
+import warp as wp
+
+from ....mechanics import traversal
+from ....status import StatusCode
+from ...math.spatial import Vec6d
+from ..assembly import Dynamics, eval_site_mass_properties, update_cached_params
+from ..kinematics import Path, active_columns, transport
+from ..recursive import (
+    RecursiveFactors,
+    accumulate_columns,
+    eliminate_block,
+    recover_block,
+)
+from .motion import compose_pose, initialize_motion
+
+wp.set_module_options({"enable_backward": False})
+_INVALID = wp.constant(int(StatusCode.INVALID_INPUT))
+
+
+@wp.kernel
+def initialize_tree_kernel(
+    params: wp.array2d[wp.float64],
+    offset: int,
+    num_dofs: int,
+    path: Path,
+    data: Dynamics,
+    valid: wp.array2d[int],
+    fixed_sites: wp.array[int],
+    status_codes: wp.array[int],
+) -> None:
+    """Initialize loads and validate masses outside deformable blocks.
+
+    Args:
+        params: Packed inputs.
+        offset: Velocity-aligned configuration start.
+        num_dofs: Velocity width.
+        path: Local increments and column buffers.
+        data: Joint, mass and effort storage.
+        valid: Per-increment validity.
+        fixed_sites: Rigid aggregates and sites without an owning block.
+        status_codes: Group diagnostics.
+
+    Returns:
+        None. Refresh joint terms, root motion and cached rigid properties.
+    """
+    world = wp.tid()
+    ok = initialize_motion(params, offset, num_dofs, path, data, valid, world)
+    refresh = update_cached_params(data, params, world)
+    for index in range(fixed_sites.shape[0]):
+        site = fixed_sites[index]
+        mass = eval_site_mass_properties(
+            data, path, params, world, offset, num_dofs, site, refresh
+        )
+        if mass.mass < wp.float64(0.0):
+            ok = False
+        data.masses[world, site] = mass
+    status_codes[world] = wp.where(ok, 0, _INVALID)
+
+
+@wp.kernel
+def compose_branches_kernel(
+    path: Path,
+    plan: RecursiveFactors,
+    prefixes: wp.array[int],
+    nodes: wp.array[int],
+    ranges: wp.array[int],
+    first: int,
+) -> None:
+    """Advance each independent branch from its already composed parent.
+
+    Args:
+        path: Motion increments and local columns.
+        plan: Local block metadata.
+        prefixes: Prefix record per node, negative for a new block.
+        nodes: Motion indices in branch order.
+        ranges: Half-open offsets for each branch.
+        first: First branch in the current level.
+
+    Returns:
+        None. Store world motions and block-local columns for the next level.
+    """
+    task, world = wp.tid()
+    branch = first + task
+    for i in range(ranges[branch], ranges[branch + 1]):
+        node = nodes[i]
+        if node == 0:
+            continue
+        parent = int(path.steps[node, traversal.PARENT])
+        base = path.poses[world, parent]
+        compose_pose(path, world, node, base)
+        start, stop = active_columns(path, node)
+        for j in range(path.columns.shape[2]):
+            column = Vec6d()
+            if j < stop - start:
+                column = transport(base, path.columns[world, node, j])
+            path.columns[world, node, j] = column
+        if prefixes[node] >= 0:
+            accumulate_columns(path, plan, world, prefixes[node])
+
+
+@wp.kernel
+def eliminate_branches_kernel(
+    params: wp.array2d[wp.float64],
+    offset: int,
+    num_dofs: int,
+    path: Path,
+    data: Dynamics,
+    plan: RecursiveFactors,
+    nodes: wp.array[int],
+    ranges: wp.array[int],
+    first: int,
+    result: wp.array2d[wp.float64],
+    codes: wp.array2d[int],
+) -> None:
+    """Assemble and eliminate independent branches from leaves inward.
+
+    Args:
+        params: Packed inputs.
+        offset: Velocity-aligned configuration start.
+        num_dofs: Velocity width.
+        path: World motions and block columns.
+        data: Mass and effort storage.
+        plan: Coordinate blocks and retained factors.
+        nodes: Block indices in branch order.
+        ranges: Half-open offsets for each branch.
+        first: First branch in this level.
+        result: Reduced efforts.
+        codes: Per-block diagnostics.
+
+    Returns:
+        None. Store one contribution per block for its parent to read.
+    """
+    task, world = wp.tid()
+    branch = first + task
+    gravity = wp.vec3d(params[world, 0], params[world, 1], params[world, 2])
+    for step in range(ranges[branch + 1] - ranges[branch]):
+        block = nodes[ranges[branch + 1] - 1 - step]
+        # Only this block can write its strain coordinates in data.terms.
+        valid = bool(True)
+        for item in range(plan.blocks[block, 4], plan.blocks[block, 5]):
+            site = plan.sources[item, 1]
+            if site >= 0:  # noqa: SIM102 - guard the device array read for child entries
+                if data.rigid_group_sizes[site] == 0:
+                    mass = eval_site_mass_properties(
+                        data, path, params, world, offset, num_dofs, site, True
+                    )
+                    if mass.mass < wp.float64(0.0):
+                        valid = False
+                    data.masses[world, site] = mass
+        code = eliminate_block(
+            params, offset, num_dofs, path, data, plan, world, block, gravity, result
+        )
+        codes[block, world] = wp.where(valid, code, _INVALID)
+
+
+@wp.kernel
+def recover_branches_kernel(
+    plan: RecursiveFactors,
+    path: Path,
+    nodes: wp.array[int],
+    ranges: wp.array[int],
+    first: int,
+    result: wp.array2d[wp.float64],
+    codes: wp.array2d[int],
+) -> None:
+    """Substitute solved parent accelerations along independent branches.
+
+    Args:
+        plan: Retained factors and boundary storage.
+        path: Local motion columns.
+        nodes: Block indices in branch order.
+        ranges: Half-open offsets for each branch.
+        first: First branch in the current level.
+        result: Reduced loads overwritten with accelerations.
+        codes: Per-block diagnostics from elimination.
+
+    Returns:
+        None. Record nonfinite substitutions without hiding failed pivots.
+    """
+    task, world = wp.tid()
+    branch = first + task
+    for i in range(ranges[branch], ranges[branch + 1]):
+        block = nodes[i]
+        if codes[block, world] == 0:
+            codes[block, world] = recover_block(
+                plan, path.columns, world, result, block
+            )
+
+
+@wp.kernel
+def finish_tree_kernel(
+    codes: wp.array2d[int],
+    result: wp.array2d[wp.float64],
+    status_codes: wp.array[int],
+) -> None:
+    """Combine branch diagnostics after substitution.
+
+    Args:
+        codes: Independent block results.
+        result: Group accelerations.
+        status_codes: Input diagnostics in world order.
+
+    Returns:
+        None. Preserve input errors and mask failed worlds with NaNs.
+    """
+    world = wp.tid()
+    code = status_codes[world]
+    if code == 0:
+        for block in range(codes.shape[0]):
+            code = wp.max(code, codes[block, world])
+    status_codes[world] = code
+    if code != 0:
+        for j in range(result.shape[1]):
+            result[world, j] = wp.float64(wp.nan)

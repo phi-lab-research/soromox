@@ -99,22 +99,26 @@ def exp(omega: Array, eps: float | Array = 1e-10) -> Array:
     """
     omega = jnp.asarray(omega).reshape(-1)
     theta = _rotation_magnitude(omega, eps)
-    omega_hat = skew(omega)
-    return _exp_from_skew(omega_hat, theta, eps)
+    return _rodrigues(omega, theta, eps)
 
 
-def _exp_from_skew(omega_hat: Array, theta: Array, eps: float | Array) -> Array:
-    """Evaluate Rodrigues' formula from a precomputed skew matrix and angle.
+def _rodrigues(omega: Array, theta: Array, eps: float | Array) -> Array:
+    """Evaluate Rodrigues' formula without a batched matrix multiplication.
 
     Args:
-        omega_hat: Skew matrix of the rotation vector.
-        theta: Rotation magnitude in radians.
+        omega: Rotation vector.
+        theta: Regularized rotation angle.
         eps: Minimum threshold for the series expansion.
 
     Returns:
         Rotation matrix with shape ``(3, 3)``.
     """
-    omega_hat_sq = omega_hat @ omega_hat
     sinc = sine_over_angle(theta, eps)
     cosc = one_minus_cosine_over_angle_squared(theta, eps)
-    return jnp.eye(3, dtype=omega_hat.dtype) + sinc * omega_hat + cosc * omega_hat_sq
+    # Use the actual squared norm even inside the regularization interval.
+    identity = jnp.eye(3, dtype=omega.dtype)
+    return (
+        (1 - cosc * jnp.sum(omega * omega)) * identity
+        + sinc * skew(omega)
+        + cosc * jnp.outer(omega, omega)
+    )
