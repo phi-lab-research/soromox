@@ -82,7 +82,11 @@ class Dynamics:
 
 
 def dynamics(
-    model: sm.Model, num_worlds: int, *, reduce_rigid: bool = True
+    model: sm.Model,
+    num_worlds: int,
+    *,
+    reduce_rigid: bool = True,
+    frame_rows: tuple[int, ...] | None = None,
 ) -> Dynamics:
     """Map physical masses and springs to motion nodes and velocity slices.
 
@@ -90,11 +94,12 @@ def dynamics(
         model: Validated serial mechanism.
         num_worlds: Number of instances in the group.
         reduce_rigid: Collapse fixed shape inertia on the owning base.
+        frame_rows: Original rows of world-dependent physical mounts.
 
     Returns:
         Topology and offsets. Numerical parameters stay in the caller arrays.
     """
-    builder = traversal.Builder(model, num_worlds)
+    builder = traversal.Builder(model, num_worlds, frame_rows)
     joints = []
     for motion in model.joint_layouts:
         joint = motion.joint

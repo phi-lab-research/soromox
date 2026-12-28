@@ -196,7 +196,7 @@ def test_bound_workspace_reuse(device: str) -> None:
         mass=wp.array([0.8, 1.2], dtype=wp.float32, device=device)
     )
     with patch(
-        "soromox.execution.warp.mechanics.queries.allocate_workspace",
+        "soromox.execution.warp.mechanics.workspace.allocate_workspace",
         wraps=api.allocate_workspace,
     ) as allocate:
         original = query(params, state)

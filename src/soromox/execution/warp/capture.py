@@ -1,7 +1,7 @@
 """Prepare fixed Warp commands before optional CUDA graph capture."""
 
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import warp as wp
@@ -10,7 +10,7 @@ from ..arrays import Control, Data, Parameters, State
 from ..derivatives import InputCotangents, Linearization
 from ..integration.fixed import FixedStepIntegrator
 from ..runtime import ModelRuntime
-from . import commands
+from . import commands, groups
 from .integration.fixed import allocate_step_storage
 from .status import WarpStatus
 
@@ -116,10 +116,12 @@ class BoundOperation:
         Returns:
             Device addresses, dimensions, strides and dtypes.
         """
-        return tuple(
-            (x.ptr, x.shape, x.strides, x.dtype, x.device)
-            for x in _arrays((self.inputs, self.out, self.status))
-        )
+        # Keep one flat signature. Large batches otherwise create thousands
+        # of short-lived tuples on every launch and trigger cyclic collection.
+        signature = []
+        for x in _arrays((self.inputs, self.out, self.status)):
+            signature.extend((x.ptr, x.shape, x.strides, x.dtype, x.device))
+        return tuple(signature)
 
     def _validate(self) -> None:
         """Reject stale streams, closed products and replaced arrays.
@@ -127,6 +129,7 @@ class BoundOperation:
         Returns:
             None. Raise before submitting invalid commands.
         """
+        self.runtime._check_live()
         if self._record is not None and self._record._push is None:
             raise RuntimeError("Linearization closed")
         if (
@@ -157,11 +160,12 @@ class BoundOperation:
         self._validate()
         if self.status is not None:
             self.status.clear()
-        output = self.launch()
+        for call in self._calls:
+            call()
         if self.status is not None:
             self.status.raise_if_failed()
         self._warm = True
-        return output
+        return self.out
 
     def is_graphable(self) -> bool:
         """Check device, warmup and current storage.
@@ -175,7 +179,7 @@ class BoundOperation:
             return False
         return self._warm and self._stream is not None
 
-    def capture(self, *following: "BoundOperation") -> "Replay":
+    def capture(self, *following: "BoundOperation") -> "CudaGraph":
         """Capture a sequence with one diagnostic reset per replay.
 
         Args:
@@ -191,7 +195,7 @@ class BoundOperation:
 
     def _capture(
         self, operations: tuple["BoundOperation", ...], *, continue_in_place: bool
-    ) -> "Replay":
+    ) -> "CudaGraph":
         """Check dependencies and record the sequence.
 
         Args:
@@ -199,7 +203,7 @@ class BoundOperation:
             continue_in_place: Copy an odd endpoint back to the entry buffer.
 
         Returns:
-            Replay with a stable destination.
+            Captured sequence with a stable destination.
         """
         if self.status is not None:
             for previous, current in zip(operations, operations[1:]):
@@ -210,7 +214,7 @@ class BoundOperation:
                     self._integrator.operator,
                 ):
                     raise ValueError("Use the same integration method and dt")
-        for op in operations:
+        for op in dict.fromkeys(operations):
             if (
                 op.runtime is not self.runtime
                 or op.status is not self.status
@@ -223,16 +227,17 @@ class BoundOperation:
             if self.status is not None:
                 self.status.clear()
             for op in operations:
-                op.launch()
+                for call in op._calls:
+                    call()
             if continue_in_place and operations[-1].out is not self.inputs[1]:
                 for key, x in self.inputs[1]._leaves.items():
                     if x.size:
                         wp.copy(x, operations[-1].out._leaves[key])
-        return Replay(operations, capture.graph, continue_in_place)
+        return CudaGraph(operations, capture.graph, continue_in_place)
 
 
 @dataclass(frozen=True)
-class Replay:
+class CudaGraph:
     """A CUDA graph and its live bindings.
 
     Args:
@@ -251,7 +256,7 @@ class Replay:
         Returns:
             Accepted entry state for consecutive steps or the last destination.
         """
-        for op in self.operations:
+        for op in dict.fromkeys(self.operations):
             op._validate()
         wp.capture_launch(self.graph, stream=self.operations[0]._stream)
         return (
@@ -295,25 +300,28 @@ def bind(
         raise ValueError("Supply an independent output state on this runtime")
     if not hasattr(status, "_counts"):
         status._counts = wp.zeros_like(status.code)
-    scratch = allocate_step_storage(owner, state, status, wp.empty_like(status.code))
+    run._check_live()
+    if (
+        not isinstance(params, Parameters)
+        or params.runtime is not run
+        or (
+            control is not None
+            and (not isinstance(control, Control) or control.runtime is not run)
+        )
+    ):
+        raise ValueError("Supply parameters and control from this runtime")
     tables = commands.FieldTables()
     with commands.prepare(tables) as calls:
-        commands.retain(scratch)
-        owner._advance(params, state, control, status, out, scratch=scratch)
-        for model, ids in scratch.world_ids.items():
-            commands.launch(
-                _stamp_kernel,
-                ids.size,
-                inputs=[
-                    ids,
-                    state[model].time,
-                    status.code,
-                    status.step,
-                    status.time,
-                    status._counts,
-                ],
-                device=run.device,
+        if groups.can_group(run):
+            _bind_groups(owner, params, state, control, out, status)
+        else:
+            scratch = allocate_step_storage(
+                owner, state, status, wp.empty_like(status.code)
             )
+            commands.retain(scratch)
+            owner._advance(params, state, control, out=out, scratch=scratch)
+            for model, ids in scratch.world_ids.items():
+                _stamp(status, ids, state[model].time)
     return BoundOperation(
         run,
         calls,
@@ -323,6 +331,75 @@ def bind(
         status=status,
         integrator=owner,
     )
+
+
+def _stamp(status: WarpStatus, ids: wp.array, clocks: wp.array) -> None:
+    """Record the input clock of the first failed step.
+
+    Args:
+        status: Global diagnostic buffers.
+        ids: Original world IDs in input row order.
+        clocks: Time at the start of each local step.
+
+    Returns:
+        None. Increment the global step counters once per world.
+    """
+    commands.launch(
+        _stamp_kernel,
+        ids.size,
+        inputs=[ids, clocks, status.code, status.step, status.time, status._counts],
+        device=ids.device,
+    )
+
+
+def _bind_groups(
+    owner: FixedStepIntegrator,
+    params: Parameters,
+    state: State,
+    control: Control | None,
+    out: State,
+    status: WarpStatus,
+) -> None:
+    """Bind one step per compatible layout and preserve global diagnostics.
+
+    Args:
+        owner: Fixed integration rule and runtime.
+        params: Physical fields read on each replay.
+        state: Accepted state in model order.
+        control: Commands read on each replay.
+        out: Independent destination in model order.
+        status: Sticky diagnostics shared by consecutive steps.
+
+    Returns:
+        None. Append transfers and integration commands to the current binding.
+    """
+    run = owner.runtime
+    used = {x.ptr for x in state._leaves.values() if x.size}
+    for key, source in state._leaves.items():
+        dest = out._leaves[key]
+        run._ops.validate(run, dest, "out")
+        if dest.shape != source.shape or (dest.size and dest.ptr in used):
+            raise ValueError("Expected independent state output")
+        used.add(dest.ptr)
+    for group in groups.partition(run):
+        local = group.runtime
+        solver = replace(owner, runtime=local)
+        diagnostics = local.status()
+        groups.transfer_status(diagnostics, status, gather=True)
+        physical = group.pack(params, reuse=True)
+        current = group.pack(state, reuse=True)
+        command = group.pack(control, reuse=True) if control is not None else None
+        packed = len(group.spans) > 1
+        dest = local.allocate_state() if packed else group.pack(out)
+        scratch = allocate_step_storage(
+            solver, current, diagnostics, wp.empty_like(diagnostics.code)
+        )
+        commands.retain((scratch, current, dest, physical, command, diagnostics))
+        solver._advance(physical, current, command, out=dest, scratch=scratch)
+        if packed:
+            group.pack(out, reverse=dest, write_back=True)
+        groups.transfer_status(diagnostics, status, gather=False)
+        _stamp(status, diagnostics.world_id, current.time)
 
 
 def bind_product(linear: Linearization, mode: str, **seeds: Any) -> BoundOperation:
@@ -344,6 +421,39 @@ def bind_product(linear: Linearization, mode: str, **seeds: Any) -> BoundOperati
     return BoundOperation(linear._runtime, calls, tables, seeds, result, record=linear)
 
 
+def _prepare_restore(
+    state: State, backups: commands.FieldTables
+) -> tuple[Callable, ...]:
+    """Save the entry state before warming the second step direction.
+
+    Args:
+        state: Input buffers reused as destinations during warmup.
+        backups: Owner of the temporary state buffers and restore descriptors.
+
+    Returns:
+        Commands to restore all input fields, including after failed warmup.
+    """
+    run = state.runtime
+    packed = []
+    single = set(run.groups)
+    if groups.can_group(run):
+        for group in groups.partition(run):
+            if len(group.spans) > 1:
+                packed.append((group, group.pack(state)))
+                single.difference_update(group.spans)
+    copies = [
+        (x, wp.clone(x))
+        for (model, _, _), x in state._leaves.items()
+        if model in single and x.size
+    ]
+    with commands.prepare(backups) as restore:
+        for group, saved in packed:
+            group.pack(state, reverse=saved, write_back=True)
+        for dest, source in copies:
+            commands.copy(dest, source)
+    return tuple(restore)
+
+
 def capture_steps(
     owner: FixedStepIntegrator,
     params: Parameters,
@@ -351,7 +461,7 @@ def capture_steps(
     control: Control | None,
     steps: int,
     status: WarpStatus,
-) -> Replay:
+) -> CudaGraph:
     """Warm alternating buffers and restore the initial state before capture.
 
     Args:
@@ -365,20 +475,25 @@ def capture_steps(
     Returns:
         A graph that continues from the last accepted state on each launch.
     """
-    scratch = owner.runtime.allocate_state()
+    owner.runtime._check_live()
+    if not isinstance(state, State) or state.runtime is not owner.runtime:
+        raise ValueError("Expected state from this runtime")
+    scratch = State(
+        owner.runtime, {k: wp.empty_like(x) for k, x in state._leaves.items()}
+    )
     forward = bind(owner, params, state, control, out=scratch, status=status)
     pair = [forward]
     if steps > 1:
         pair.append(bind(owner, params, scratch, control, out=state, status=status))
-    saved = {
-        key: wp.clone(x) for key, x in state._leaves.items() if x.size and steps > 1
-    }
+    # Prepare all restore commands before warmup can overwrite the input.
+    backups = commands.FieldTables()
+    restore = _prepare_restore(state, backups) if steps > 1 else ()
     try:
         for operation in pair:
             operation.warmup()
     finally:
-        for key, x in saved.items():
-            wp.copy(state._leaves[key], x)
+        for call in restore:
+            call()
         status.clear()
     return forward._capture(
         tuple(pair[i % 2] for i in range(steps)), continue_in_place=True

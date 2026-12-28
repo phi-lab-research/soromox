@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from math import isfinite
+from threading import local
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
+from weakref import WeakKeyDictionary, WeakSet
 
 import numpy as np
 
@@ -13,6 +15,7 @@ from .arrays import Control, Parameters, State, import_tree
 from .derivatives import DifferentiableQuery
 from .integration import IntegrationMethod, Integrator
 from .integration.protocols import SolverT
+from .model_replacement import ModelReplacementResult
 from .queries import ErrorPolicy, Query, UnsupportedQueryError
 from .status import Status
 from .worlds import group_worlds
@@ -64,6 +67,54 @@ class ModelRuntime:
         self._ops = backends.load_backend(backend)
         self.device = self._ops.select_device(device, dtype)
         self._queries: dict[str, Query] = {}
+        self._retired = False
+        self._workspaces = local()
+        if backend == "warp":
+            self._derivative_cache = self._ops.create_derivative_cache()
+        self._recordings: WeakSet = WeakSet()
+        self._mount_worlds: WeakKeyDictionary[Model, tuple[int, ...]] = (
+            WeakKeyDictionary()
+        )
+        self._frame_rows: dict[Model, tuple[int, ...]] = {}
+        self._capacity: dict[tuple, Any] = {}
+
+    def _check_live(self) -> None:
+        """Reject bindings from a completed design replacement."""
+        if self._retired:
+            raise RuntimeError("Runtime retired by a model replacement")
+
+    def replace_models(
+        self,
+        replacements: Mapping[int, Model],
+        params: Parameters,
+        state: State,
+        control: Control,
+    ) -> ModelReplacementResult:
+        """Change the models assigned to selected worlds on Warp.
+
+        Finish pending readers and close linearizations first. Success retires
+        this runtime. Failure leaves it usable. Selected worlds start from
+        model defaults. All worlds keep their global IDs, and unselected
+        worlds retain their parameters, state and commands.
+
+        Args:
+            replacements: Global world IDs mapped to built models.
+            params: Current physical parameters.
+            state: Accepted state, also the entry buffer for graph reuse.
+            control: Current commands.
+
+        Returns:
+            New runtime, parameters, state, control and replacement statistics.
+
+        Raises:
+            UnsupportedQueryError: If the backend is not Warp.
+            ValueError: If a world ID, model or operand is invalid.
+            RuntimeError: If the runtime is retired, recording or capturing.
+        """
+        self._check_live()
+        if self.backend != "warp":
+            raise UnsupportedQueryError("Model replacement requires Warp")
+        return self._ops.replace_models(self, replacements, params, state, control)
 
     @property
     def forward_dynamics_solver(self) -> str:
@@ -135,6 +186,7 @@ class ModelRuntime:
             ValueError: If the policy, product names or input selection are invalid.
             UnsupportedQueryError: If the operation, layout or rules are unsupported.
         """
+        self._check_live()
         if name == "step":
             raise UnsupportedQueryError(
                 "Bind an integrator with a method and dt before requesting step"
@@ -188,6 +240,7 @@ class ModelRuntime:
         Returns:
             Shared defaults with one leaf per editable field.
         """
+        self._check_live()
         return defaults.parameters(self)
 
     def state(self, params: Parameters, **fields: Any) -> State:
@@ -202,6 +255,7 @@ class ModelRuntime:
         """
         if not isinstance(params, Parameters) or params.runtime is not self:
             raise ValueError("Expected parameters of this runtime")
+        self._check_live()
         state = defaults.state(self)
         return cast(State, state.at.set(**fields)) if fields else state
 
@@ -214,6 +268,7 @@ class ModelRuntime:
         Returns:
             Control inputs in actuator order.
         """
+        self._check_live()
         control = defaults.control(self)
         return cast(Control, control.at.set(**fields)) if fields else control
 
@@ -227,6 +282,7 @@ class ModelRuntime:
         Returns:
             Arrays on this runtime's backend and device.
         """
+        self._check_live()
         return import_tree(self, tree, copy)
 
     def status(self) -> Any:
@@ -235,6 +291,7 @@ class ModelRuntime:
         Returns:
             Success codes for every world.
         """
+        self._check_live()
         return self._ops.status(self)
 
     def frame_samples(self, frame: Any) -> Any:
@@ -246,6 +303,7 @@ class ModelRuntime:
         Returns:
             Native abscissas or fractions with shape (W,) or (W, S).
         """
+        self._check_live()
         if frame.coordinate is None:
             raise ValueError("Expected material coordinates")
         if len(self.groups) != 1:
@@ -1120,6 +1178,7 @@ class ModelRuntime:
             UnsupportedQueryError: The method is unavailable on this runtime.
             TypeError: The bound object lacks a required operation.
         """
+        self._check_live()
         if not isfinite(dt) or dt <= 0:
             raise ValueError("dt must be positive and finite")
         if not isinstance(method, IntegrationMethod) or not callable(method.bind):
@@ -1140,6 +1199,7 @@ class ModelRuntime:
         Returns:
             State with the default initial values.
         """
+        self._check_live()
         return defaults.state(self)
 
     def _apply_configuration_operation(
@@ -1166,6 +1226,7 @@ class ModelRuntime:
             TypeError: If the backend or precision differs.
             ValueError: If placement, row count or coordinate width differs.
         """
+        self._check_live()
         if len(self.groups) != 1:
             raise UnsupportedQueryError(
                 "Configuration operations require all worlds to share one model"

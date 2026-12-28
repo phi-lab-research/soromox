@@ -75,10 +75,17 @@ def eval_query(
     plan = (
         None
         if kinematic
-        else layout.dynamics(model, run.num_worlds, reduce_rigid=False)
+        else layout.dynamics(
+            model,
+            run.num_worlds,
+            reduce_rigid=False,
+            frame_rows=run._frame_rows.get(model),
+        )
     )
     path = (
-        traversal.kinematics(model, run.num_worlds, values["target"])
+        traversal.kinematics(
+            model, run.num_worlds, values["target"], run._frame_rows.get(model)
+        )
         if kinematic
         else plan.path
     )

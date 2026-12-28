@@ -190,3 +190,87 @@ For mixed models, `api.layouts(run, "forward_dynamics")` reports each
 model's output shape, ordered input fields and global `world_ids`.
 `allocate_output` returns a dictionary keyed by model. Pass targets in the
 same form for frame queries. Status rows always follow global world order.
+
+## Changing models in selected worlds
+
+Choose the operation based on what changes.
+
+| Change | Operation |
+| --- | --- |
+| Material properties or dimensions | Update `params` with `params.at` or `assign` |
+| Initial configuration or velocity | Update `state` |
+| Actuator commands | Update `control` |
+| Mechanism topology or spatial discretization | Call `run.replace_models()` on Warp |
+
+Finish pending work and close linearizations first. Pass a mapping from
+global world IDs to built models. This example changes the model in world 3,
+the fourth world in the batch.
+
+```python
+replacement = edited_spec.build(spatial_discretization=edited_bases)
+result = run.replace_models({3: replacement}, params, state, control)
+run, params = result.runtime, result.params
+state, control = result.state, result.control
+print(result.stats.reused_fields, result.stats.allocated_bytes)
+```
+
+All worlds keep their global IDs. Selected worlds start from model defaults,
+including time, actuator memory and commands. Other worlds retain their
+parameters, states and commands.
+Use those IDs to update any external controller state. Returning a world to a
+previous model restores its original mounting coordinates. If the model specifies
+one mount per world, supply a new build to assign it to different world IDs.
+JAX raises `UnsupportedQueryError` for model replacement.
+
+A failed replacement leaves the original runtime usable. Success retires its
+bindings. Use the returned operands and recreate integrators on the new runtime.
+Old array views can still alias reused storage.
+
+`result.stats` records storage and workspace reuse at replacement time.
+A group can shrink and later grow into its original capacity. Larger groups
+need new allocations. `storage_bytes` includes the full capacity of retained buffers,
+`allocated_bytes` counts newly allocated output fields in bytes and
+`staging_bytes` covers staged writes and rollback copies.
+
+### Warm up Warp kernels
+
+Before evaluating many designs, use a representative runtime for each solver,
+precision and type of mechanism. Include a batch with multiple models sharing
+a layout if you plan to use packed steps.
+
+```python
+from soromox.execution.warp import api
+
+for representative in representative_runtimes:
+    api.warmup_kernels(representative.integrator(smx.SemiImplicitEuler(), dt=0.001))
+```
+
+Warmup runs a step from model defaults in private buffers and prepares the
+row transfer kernel. It moves compilation work ahead of the first edit.
+A new kernel family can still trigger compilation. Capture the CUDA graph
+with the actual inputs after warmup.
+
+### Reuse a captured step sequence
+
+Pass the original graph's parameters, entry state and control to
+`replace_models`. For the [three step example](jit-and-cuda-graphs.md),
+keep the same integration method, step duration and stream.
+
+```python
+if result.can_rebind_graph(graph):
+    graph = result.rebind_graph(graph)
+else:
+    status = run.status()
+    solver = run.integrator(smx.RK4(), dt=0.001)
+    graph = solver.capture(params, state, control, steps=3, status=status)
+
+graph.launch()
+status.raise_if_failed()
+```
+
+Rebinding checks the graph's step sequence, world grouping, layouts, stream
+and buffer addresses. It retains the original status buffers. Compatible
+layouts share packed steps and can retain mechanical workspaces across edits
+to other layouts. Capture a new graph when the world grouping, method or
+step duration changes, or when a manually bound sequence leaves the accepted
+state in a different buffer.

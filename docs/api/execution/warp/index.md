@@ -209,4 +209,16 @@ use during replay.
 
 ::: soromox.execution.warp.api.BoundOperation
 
-::: soromox.execution.warp.api.Replay
+::: soromox.execution.warp.api.CudaGraph
+
+::: soromox.execution.warp.api.warmup_kernels
+
+## Changing models in selected worlds
+
+`ModelRuntime.replace_models()` maps global world IDs to built models.
+See [Changing models in selected worlds](../../../user-guide/execution/runtime.md#changing-models-in-selected-worlds)
+for an example and the rules for reusing a captured graph.
+
+::: soromox.execution.ModelReplacementResult
+
+::: soromox.execution.ModelReplacementStats

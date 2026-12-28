@@ -7,7 +7,7 @@ import pytest
 import warp as wp
 
 from soromox import model as sm
-from soromox.execution.warp.derivatives import products
+from soromox.execution.warp.derivatives import instructions, products
 from soromox.execution.warp.mechanics.expressions import assembly
 from tests.cases.mechanisms import (
     compliant_arm,
@@ -67,7 +67,7 @@ def test_independent_recordings(device: str, solver: str) -> None:
     )
     load = wp.array([[0.0, 1.0], [0.0, 1.0]], dtype=wp.float64, device=device)
     op = runtime.query("forward_dynamics", wrt=("external_force", "state"))
-    with patch.object(products, "record", wraps=products.record) as record:
+    with patch.object(instructions, "record", wraps=instructions.record) as record:
         with op.linearize(params, state, external_force=load)[1] as first:
             before = first.jvp(external_force=load).numpy()
             with op.linearize(changed, state, external_force=load)[1] as second:
@@ -96,7 +96,7 @@ def test_force_solve(device: str) -> None:
             "forward_dynamics", wrt=("external_force",), derivative_mode=mode
         )
         with (
-            patch.object(products, "record", side_effect=AssertionError),
+            patch.object(instructions, "record", side_effect=AssertionError),
             op.linearize(params, state, external_force=force)[1] as linear,
         ):
             changed = params.at[model.spec.links[-1]].set(

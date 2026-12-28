@@ -197,7 +197,11 @@ class Workspace:
 
 
 def _describe(
-    model: sm.Model, world_ids: tuple[int, ...], name: str, target: sm.Frame | None
+    model: sm.Model,
+    world_ids: tuple[int, ...],
+    name: str,
+    target: sm.Frame | None,
+    frame_rows: tuple[int, ...] | None = None,
 ) -> tuple[Layout, offsets.Dynamics | traversal.Traversal | StrainMap]:
     """Encode frames, resolved quadrature and body offsets once per binding.
 
@@ -206,6 +210,7 @@ def _describe(
         world_ids: Its global world indices.
         name: Bound operation.
         target: Optional frame and sample grid.
+        frame_rows: Original rows of per-world physical mounts.
 
     Returns:
         Output description and packed site rows in group order.
@@ -227,12 +232,12 @@ def _describe(
                 (model, samples.link.spec, "reference_strain"),
             )
             return Layout(model, world_ids, shape, fields), samples
-        path = traversal.kinematics(model, num_worlds, target)
+        path = traversal.kinematics(model, num_worlds, target, frame_rows)
         description: traversal.Traversal | offsets.Dynamics = path
     else:
         if target is not None:
             raise TypeError("Unexpected frame for a dynamics query")
-        description = offsets.dynamics(model, num_worlds)
+        description = offsets.dynamics(model, num_worlds, frame_rows=frame_rows)
         path = description.path
     shape = mech.output_shape(
         name, num_worlds, model.num_generalized_velocities, path.sample_shape
@@ -241,7 +246,7 @@ def _describe(
 
 
 def _descriptions(
-    runtime: ModelRuntime, name: str, target: Any
+    runtime: ModelRuntime, name: str, target: Any, skip: tuple[sm.Model, ...] = ()
 ) -> list[tuple[Layout, offsets.Dynamics | traversal.Traversal | StrainMap]]:
     """Resolve the device contract for all groups before launching.
 
@@ -249,6 +254,7 @@ def _descriptions(
         runtime: Warp runtime owning all groups.
         name: Mechanical query.
         target: Frame, model to frame mapping or None.
+        skip: Model groups already backed by compatible runtime storage.
 
     Returns:
         Descriptions in first occurrence order, one per built model.
@@ -261,8 +267,15 @@ def _descriptions(
     if isinstance(target, dict) and target.keys() != runtime.groups.keys():
         raise ValueError("Expected one frame per model")
     return [
-        _describe(m, world_ids, name, target[m] if isinstance(target, dict) else target)
+        _describe(
+            m,
+            world_ids,
+            name,
+            target[m] if isinstance(target, dict) else target,
+            runtime._frame_rows.get(m),
+        )
         for m, world_ids in runtime.groups.items()
+        if m not in skip
     ]
 
 
@@ -331,8 +344,35 @@ def _allocate_output(runtime: ModelRuntime, descriptions: Iterable[Layout]) -> A
     return next(iter(outputs.values())) if len(outputs) == 1 else outputs
 
 
+def runtime_workspace(runtime: ModelRuntime, name: str) -> Workspace:
+    """Reuse group buffers for sequential queries and bound steps on one stream.
+
+    Args:
+        runtime: Runtime owning the current model group layouts.
+        name: Mechanical operation without a frame target.
+
+    Returns:
+        Workspace with fresh diagnostics and reusable per-model scratch.
+    """
+    stream = wp.get_stream(runtime.device) if runtime.device.is_cuda else None
+    cache = runtime._workspaces
+    if not hasattr(cache, "groups"):
+        cache.groups = {}
+    previous, groups = cache.groups.get(name, (None, {}))
+    workspace = allocate_workspace(
+        runtime, name, _reuse=groups if previous == stream else None
+    )
+    cache.groups[name] = (stream, workspace.groups)
+    return workspace
+
+
 def allocate_workspace(
-    runtime: ModelRuntime, name: str, *, target: Any = None, fused: bool = False
+    runtime: ModelRuntime,
+    name: str,
+    *,
+    target: Any = None,
+    fused: bool = False,
+    _reuse: dict | None = None,
 ) -> Workspace:
     """Allocate double precision assembly scratch on the runtime device.
 
@@ -341,6 +381,7 @@ def allocate_workspace(
         name: Query name.
         target: Frame for a pose, Jacobian or strain sample.
         fused: Force a single dense forward kernel to reduce CUDA scratch.
+        _reuse: Internal runtime scratch transferred across a model replacement.
 
     Returns:
         Reusable workspace with independent group buffers.
@@ -351,7 +392,8 @@ def allocate_workspace(
         raise ValueError("fused=True requires dense forward dynamics")
     device = runtime.device
     groups: dict[sm.Model, _Buffers | _StrainBuffers] = {}
-    for layout, sites in _descriptions(runtime, name, target):
+    groups.update(_reuse or {})
+    for layout, sites in _descriptions(runtime, name, target, tuple(groups)):
         model = layout.model
         num_dofs = model.num_generalized_velocities
         num_worlds = len(layout.world_ids)
@@ -490,7 +532,7 @@ def allocate_workspace(
         runtime,
         name,
         dict(target) if isinstance(target, dict) else target,
-        groups,
+        {m: groups[m] for m in runtime.groups},
         wp.empty(runtime.num_worlds, dtype=wp.int32, device=device),
     )
 

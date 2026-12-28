@@ -70,17 +70,42 @@ class LayoutGroup:
     spans: dict[Model, tuple[int, int]]
     owners: dict[tuple, Any]
 
-    def pack(self, data: Data, *, reverse: Data | None = None) -> Data:
+    def pack(
+        self,
+        data: Data,
+        *,
+        reverse: Data | None = None,
+        reuse: bool = False,
+        write_back: bool = False,
+    ) -> Data:
         """Join fields or distribute their gradients with one device launch.
 
         Args:
             data: Original inputs supplying field shapes.
             reverse: Packed cotangents for a transpose transfer.
+            reuse: Refresh private eager scratch when the same input returns.
+                Recordings always own independent buffers.
+            write_back: Scatter a packed step into the caller's full state buffers.
 
         Returns:
             Local operands or gradients in the caller's storage.
         """
+        if write_back and (
+            not isinstance(data, State) or reverse is None or len(self.spans) == 1
+        ):
+            raise ValueError("Scatter requires a packed state and multiple models")
         model = self.runtime.models[0]
+        if reuse and len(self.spans) > 1:
+            scratch = self.runtime._workspaces
+            if not hasattr(scratch, "transfers"):
+                scratch.transfers = {}
+            device = self.runtime.device
+            stream = wp.get_stream(device) if device.is_cuda else None
+            cached = scratch.transfers.get(type(data))
+            if cached is not None and cached[0] is data and cached[1] == stream:
+                _, _, packed, dim, inputs = cached
+                submit.launch(_transfer_kernel, dim, inputs=inputs, device=device)
+                return packed
         leaves = {}
         pairs = []
         for key, source in data._leaves.items():
@@ -107,11 +132,16 @@ class LayoutGroup:
                 target = leaves[local]
             else:
                 target = reverse._leaves[local]
-                source = leaves[key] = wp.empty(
-                    (source.shape[0], *target.shape[1:]),
-                    dtype=target.dtype,
-                    device=target.device,
-                )
+                if write_back:
+                    if source.shape[0] != self.spans[owner][1]:
+                        raise ValueError("Step output needs one row per world")
+                    leaves[key] = source
+                else:
+                    source = leaves[key] = wp.empty(
+                        (source.shape[0], *target.shape[1:]),
+                        dtype=target.dtype,
+                        device=target.device,
+                    )
             if (
                 source.shape[1:] != target.shape[1:]
                 or target.shape[0] != self.runtime.num_worlds
@@ -119,22 +149,24 @@ class LayoutGroup:
                 raise ValueError("Packed field shape mismatch")
             if source.size:
                 pairs.append((source, target, self.spans[owner]))
+        result = type(data)(
+            data.runtime if reverse is not None else self.runtime, leaves
+        )
         if pairs:
             sources, targets, ranges = zip(*pairs, strict=True)
             device = self.runtime.device
             submit.retain(pairs)
-            submit.launch(
-                _transfer_kernel,
-                (len(pairs), max(n for _, n in ranges)),
-                inputs=[
-                    describe_fields(self.runtime, sources),
-                    describe_fields(self.runtime, targets),
-                    wp.array(ranges, dtype=int, device=device),
-                    reverse is not None,
-                ],
-                device=device,
-            )
-        return type(data)(data.runtime if reverse is not None else self.runtime, leaves)
+            dim = (len(pairs), max(n for _, n in ranges))
+            inputs = [
+                describe_fields(self.runtime, sources),
+                describe_fields(self.runtime, targets),
+                wp.array(ranges, dtype=int, device=device),
+                reverse is not None,
+            ]
+            if reuse:
+                scratch.transfers[type(data)] = data, stream, result, dim, inputs
+            submit.launch(_transfer_kernel, dim, inputs=inputs, device=device)
+        return result
 
 
 def partition(
@@ -182,6 +214,8 @@ def partition(
             num_worlds=total,
             forward_dynamics_solver=run.forward_dynamics_solver,
         )
+        local._derivative_cache = run._derivative_cache
+        local._frame_rows = run._frame_rows.copy()
         local._world_ids = tuple(row for model in models for row in run.groups[model])
         owners = {
             (m, x): y
@@ -269,13 +303,14 @@ def combine(run: ModelRuntime, parts: dict[Model, Any]) -> Any:
 
 
 @wp.kernel
-def _scatter_status_kernel(
+def _transfer_status_kernel(
     ids: wp.array[int],
     code: wp.array[int],
     operation: wp.array[int],
     field: wp.array[int],
     step: wp.array[int],
     time: wp.array[wp.float64],
+    gather: bool,
     codes: wp.array[int],
     operations: wp.array[int],
     fields: wp.array[int],
@@ -291,6 +326,7 @@ def _scatter_status_kernel(
         field: Local field identifiers.
         step: Local failure steps.
         time: Local failure times.
+        gather: Read global rows into local storage before a bound step.
         codes: Global failure codes.
         operations: Global operation identifiers.
         fields: Global field identifiers.
@@ -302,6 +338,13 @@ def _scatter_status_kernel(
     """
     i = wp.tid()
     j = ids[i]
+    if gather:
+        code[i] = codes[j]
+        operation[i] = operations[j]
+        field[i] = fields[j]
+        step[i] = steps[j]
+        time[i] = times[j]
+        return
     codes[j] = code[i]
     operations[j] = operation[i]
     fields[j] = field[i]
@@ -344,7 +387,7 @@ def execute(
             if isinstance(x, Data):
                 if x.runtime is not run:
                     raise ValueError("Expected operands from this runtime")
-                args.append(group.pack(x))
+                args.append(group.pack(x, reuse=True))
             elif isinstance(x, dict):
                 data = Data(run, {(m, None, "input"): a for m, a in x.items()})
                 args.append(group.pack(data)._leaves[local.models[0], None, "input"])
@@ -362,24 +405,33 @@ def execute(
                 *args[:2], generalized_input=args[2]
             )
         parts.update(split(group, result))
-        submit.launch(
-            _scatter_status_kernel,
-            local.num_worlds,
-            inputs=[
-                diagnostics.world_id,
-                diagnostics.code,
-                diagnostics.operation,
-                diagnostics.field,
-                diagnostics.step,
-                diagnostics.time,
-            ],
-            outputs=[
-                status.code,
-                status.operation,
-                status.field,
-                status.step,
-                status.time,
-            ],
-            device=run.device,
-        )
+        transfer_status(diagnostics, status, gather=False)
     return combine(run, parts), status
+
+
+def transfer_status(local: WarpStatus, status: WarpStatus, *, gather: bool) -> None:
+    """Move sticky diagnostics between packed and global world order.
+
+    Args:
+        local: Diagnostics with the original global world IDs.
+        status: Caller storage in global order.
+        gather: Read global rows before the step or scatter local results after it.
+
+    Returns:
+        None. Submit one transfer for this layout.
+    """
+    submit.launch(
+        _transfer_status_kernel,
+        local.code.size,
+        inputs=[
+            local.world_id,
+            local.code,
+            local.operation,
+            local.field,
+            local.step,
+            local.time,
+            gather,
+        ],
+        outputs=[status.code, status.operation, status.field, status.step, status.time],
+        device=status.code.device,
+    )

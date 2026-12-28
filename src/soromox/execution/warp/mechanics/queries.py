@@ -26,6 +26,7 @@ from .workspace import (
     _StrainBuffers,
     allocate_workspace,
     observe_solve,
+    runtime_workspace,
 )
 
 
@@ -369,7 +370,11 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 or workspace.target != target
                 or scratch.stream != stream
             ):
-                workspace = allocate_workspace(runtime, name, target=target)
+                workspace = (
+                    runtime_workspace(runtime, name)
+                    if target is None
+                    else allocate_workspace(runtime, name, target=target)
+                )
                 scratch.workspace = workspace
                 scratch.stream = stream
         elif (

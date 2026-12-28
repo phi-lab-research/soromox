@@ -31,6 +31,10 @@ class Probe:
     def __init__(self):
         self.calls = 0
 
+    def create_derivative_cache(self) -> object:
+        """Return a placeholder for the Warp instruction cache."""
+        return object()
+
     def select_device(self, device, dtype):
         return device
 

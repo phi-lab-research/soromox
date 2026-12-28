@@ -102,6 +102,8 @@ class Linearization:
             None. Repeated calls are safe.
         """
         self._push = self._pull = None
+        if hasattr(self, "_runtime"):
+            self._runtime._recordings.discard(self)
 
     def __enter__(self) -> Self:
         """Use the recording for a sequence of products.
@@ -278,6 +280,7 @@ class DifferentiableQuery:
                 or a backend cannot record this operation.
             NumericalError: If the primal evaluation fails in a world.
         """
+        self.runtime._check_live()
         values = signature(self.operation).bind(*args, **kwargs).arguments
         if any(k in values for k in ("status", "errors", "workspace", "out")):
             raise UnsupportedQueryError("Linearize with independent eager outputs")
@@ -293,6 +296,8 @@ class DifferentiableQuery:
             active = {k: v for k, v in active.items() if k in names}
         value, record = self._record(values, active)
         record._runtime = self.runtime
+        if self.runtime.backend == "warp":
+            self.runtime._recordings.add(record)
         return value, record
 
     def _record(

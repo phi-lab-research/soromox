@@ -9,7 +9,7 @@ import warp as wp
 import soromox as smx
 from soromox import model as sm
 from soromox.execution.warp import commands
-from soromox.execution.warp.derivatives import products
+from soromox.execution.warp.derivatives import instructions
 from tests.cases.mechanisms import CosineBasis, filtered_flexor, hinged_rod
 from tests.execution.integration_cases import rotor
 
@@ -150,7 +150,9 @@ def test_shared_program(device: str) -> None:
     op = run.integrator(smx.SemiImplicitEuler(), dt=1e-4).query(
         "step", wrt=("state", "params")
     )
-    with patch.object(products, "record", wraps=products.record) as compile_program:
+    with patch.object(
+        instructions, "record", wraps=instructions.record
+    ) as build_instructions:
         for _ in range(2):
             value, linear = op.linearize(params, state, control)
             seed = value.tangent()
@@ -162,7 +164,7 @@ def test_shared_program(device: str) -> None:
             )
             np.testing.assert_array_equal(dx.state[b].q.numpy(), 0.0)
             linear.close()
-        assert compile_program.call_count == 1
+        assert build_instructions.call_count == 1
     state[b].v.fill_(1.0)
     energy, linear = run.query("kinetic_energy", wrt=("state",)).linearize(
         params, state

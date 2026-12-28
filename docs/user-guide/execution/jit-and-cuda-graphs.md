@@ -58,17 +58,17 @@ model = presets.pendulum(lengths=(0.2,), masses=(0.1,)).build()
     solver = run.integrator(smx.RK4(), dt=0.001)
 
     status = run.status()
-    replay = solver.capture(params, state, control, steps=3, status=status)
+    graph = solver.capture(params, state, control, steps=3, status=status)
     for _ in range(2):
-        replay.launch()
+        graph.launch()
         status.raise_if_failed()
     ```
 
-    Capture requires a CUDA device. The integrator warms up the operations
+    Capture returns a `CudaGraph` and requires a CUDA device. The integrator warms up the operations
     and restores the initial state. Each launch writes the endpoint back
     to `state`, even for an odd number of steps. Update parameters, commands
     or initial rows in place with `assign`. Capture again after replacing
-    storage or changing streams.
+    storage or changing streams. See [reusing a graph after model replacement](runtime.md#reuse-a-captured-step-sequence).
 
 Both examples check [diagnostics](runtime.md#diagnostics) on the host
 after each call. On a failed step the affected world keeps its last accepted

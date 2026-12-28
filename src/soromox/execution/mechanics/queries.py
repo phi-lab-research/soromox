@@ -125,6 +125,7 @@ def _validate_operands(
         TypeError: If the operands have the wrong type.
         ValueError: If ownership, device, precision or error policy is invalid.
     """
+    runtime._check_live()
     if errors not in ("raise", "return"):
         raise ValueError("Choose errors='raise' or errors='return'")
     if not isinstance(params, Parameters) or not isinstance(state, State):

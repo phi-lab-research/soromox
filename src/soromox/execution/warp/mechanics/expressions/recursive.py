@@ -63,7 +63,7 @@ def record_block_elimination(
         merged[:, shift : shift + width] += columns[node]
         columns[node] = merged
     # The schedule is topological. Record each child before its parent,
-    # once per program, independently of the number of worlds.
+    # once per instruction sequence, independently of the number of worlds.
     condensed = {}
     recovery = {}
     for i in reversed(range(len(schedule.blocks))):

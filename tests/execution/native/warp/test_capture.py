@@ -8,6 +8,7 @@ import warp as wp
 
 import soromox as smx
 from soromox import model as sm
+from soromox.execution.warp import commands as submit
 from tests.cases.mechanisms import (
     filtered_flexor,
     floating_rod_with_payload,
@@ -94,10 +95,10 @@ def test_bound_products(device: str) -> None:
     for bound in (forward, reverse):
         bound.warmup()
     for bound, is_forward in ((forward, True), (reverse, False)):
-        program = bound.capture() if device != "cpu" else bound
+        operation = bound.capture() if device != "cpu" else bound
         for factor in (1.0, 3.0):
             seed.v.fill_(factor)
-            value = program.launch()
+            value = operation.launch()
             expected = linear.jvp(state=seed) if is_forward else linear.vjp(seed).state
             actual = value if is_forward else value.state
             for key, ref in expected._leaves.items():
@@ -269,3 +270,84 @@ def test_grouped_products(device: str, mode: str) -> None:
             for model in run.groups:
                 np.testing.assert_allclose(dy[model].numpy(), ref[model].numpy())
                 np.testing.assert_allclose(grad[model].v.numpy(), adj[model].v.numpy())
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_packed_steps(device: str, solver: str) -> None:
+    """Pack noncontiguous rows and recover independently from an invalid command.
+
+    Args:
+        device: CPU or CUDA.
+        solver: Forward dynamics algorithm.
+    """
+    a, b = rotor(), rotor()
+    run = smx.ModelRuntime.from_models(
+        [a, b, a],
+        backend="warp",
+        device=device,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    p, x, y, u = (
+        run.parameters(),
+        run.allocate_state(),
+        run.allocate_state(),
+        run.control(),
+    )
+    status = run.status()
+    integrator = run.integrator(smx.SemiImplicitEuler(), dt=0.001)
+    step = integrator.query("step")
+    with pytest.raises(ValueError, match="independent"):
+        step.bind(p, x, u, out=x, status=status)
+    forward = step.bind(p, x, u, out=y, status=status)
+    backward = step.bind(p, y, u, out=x, status=status)
+    forward.warmup()
+    backward.warmup()
+    graph = forward.capture(backward) if device != "cpu" else None
+    x[a].time.zero_()
+    x[b].time.zero_()
+    u[a].motor.fill_(0.5)
+    u[b].motor.fill_(np.nan)
+    for fail in (True, False):
+        if not fail:
+            u[b].motor.fill_(1.25)
+            expected = integrator.step(p, integrator.step(p, x, u), u)
+        if graph:
+            graph.launch()
+        else:
+            status.clear()
+            forward.launch()
+            backward.launch()
+        if fail:
+            np.testing.assert_array_equal(status.step.numpy(), [-1, 0, -1])
+            np.testing.assert_allclose(x[a].time.numpy(), 0.002)
+            np.testing.assert_allclose(x[b].time.numpy(), 0.0)
+            assert x[b].v.numpy().item() == 0.0
+        else:
+            status.raise_if_failed()
+            for key, leaf in x._leaves.items():
+                np.testing.assert_allclose(leaf.numpy(), expected._leaves[key].numpy())
+
+
+def test_packed_binding_count(device: str) -> None:
+    """Bind one command sequence per layout regardless of model count.
+
+    Args:
+        device: CPU or CUDA.
+    """
+    counts = []
+    for count in (2, 16):
+        run = smx.ModelRuntime.from_models(
+            [rotor() for _ in range(count)], backend="warp", device=device
+        )
+        step = run.integrator(smx.SemiImplicitEuler(), dt=0.001).query("step")
+        with patch.object(submit, "launch", wraps=submit.launch) as launches:
+            step.bind(
+                run.parameters(),
+                run.allocate_state(),
+                run.control(),
+                out=run.allocate_state(),
+                status=run.status(),
+            )
+            counts.append(launches.call_count)
+    assert counts[0] == counts[1] > 0

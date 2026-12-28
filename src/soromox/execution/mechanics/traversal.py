@@ -61,16 +61,23 @@ class Traversal:
 class Builder:
     """Share common ancestors across sampled frames and inertias."""
 
-    def __init__(self, model: sm.Model, num_worlds: int) -> None:
+    def __init__(
+        self,
+        model: sm.Model,
+        num_worlds: int,
+        frame_rows: tuple[int, ...] | None = None,
+    ) -> None:
         """Resolve field offsets in traversal order.
 
         Args:
             model: Built serial model.
             num_worlds: Number of worlds in this group.
+            frame_rows: Source rows of per-world physical mounts after regrouping.
 
         Returns:
             None. Initialize the identity node and physical fields.
         """
+        self.frame_rows = frame_rows
         self.model = model
         self.num_worlds = num_worlds
         self.fields: list[tuple] = []
@@ -250,6 +257,12 @@ class Builder:
                     endpoint = (
                         coordinate if coordinate is not None else frame.coordinate
                     )
+                    if (
+                        coordinate is None
+                        and self.frame_rows is not None
+                        and np.size(endpoint) > 1
+                    ):
+                        endpoint = np.asarray(endpoint)[list(self.frame_rows)]
                     node = self.backbone(
                         node,
                         handle.index,
@@ -397,20 +410,26 @@ def _sample_intervals(
     return values.swapaxes(-1, -2).reshape(len(coordinates), -1, 3)
 
 
-def kinematics(model: sm.Model, num_worlds: int, target: sm.Frame) -> Traversal:
+def kinematics(
+    model: sm.Model,
+    num_worlds: int,
+    target: sm.Frame,
+    frame_rows: tuple[int, ...] | None = None,
+) -> Traversal:
     """Build the pose and Jacobian traversal for a frame grid.
 
     Args:
         model: Owner of the selection.
         num_worlds: Local world count.
         target: One frame or a sample grid.
+        frame_rows: Source rows of physical mounts after regrouping.
 
     Returns:
         One path per sample with common ancestors shared.
     """
     if not isinstance(target, sm.Frame):
         raise TypeError("Supply a target Frame")
-    builder = Builder(model, num_worlds)
+    builder = Builder(model, num_worlds, frame_rows)
     grid = np.atleast_1d(target.coordinate if target.coordinate is not None else 1.0)
     nodes = [
         builder.frame(target, column) for column in grid.reshape(grid.shape[0], -1).T

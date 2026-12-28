@@ -30,13 +30,13 @@ def _transfer_kernel(
     d: wp.array2d[wp.float64],
     vector: wp.array2d[wp.float64],
 ) -> None:
-    """Move one vector per world between the scalar program and the solve.
+    """Move one vector per world between the scalar derivative instructions and the solve.
 
     Args:
         slots: Net effort indices, possibly repeated.
         start: First acceleration index.
         reverse: Read acceleration cotangents and accumulate into net efforts.
-        scatter: Transfer solved values into the scalar program.
+        scatter: Transfer solved values into the scalar derivative instructions.
         d: Scalar tangent or adjoint table.
         vector: Seed or solved vector.
 

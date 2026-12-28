@@ -1,7 +1,7 @@
 # ruff: noqa: UP018
 """Warp proposal validation, rollback and sparse endpoint recording."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import warp as wp
@@ -10,7 +10,8 @@ from ...arrays import Control, Parameters, State
 from ...integration import Continuation, Rollout
 from ...status import OPERATION_IDS
 from .. import commands as submit
-from ..mechanics.workspace import Workspace, allocate_workspace
+from .. import groups
+from ..mechanics.workspace import Workspace, runtime_workspace
 from ..status import WarpStatus
 
 
@@ -158,15 +159,18 @@ def _valid_kernel(codes: wp.array[int], valid: wp.array[bool]):
 
 
 @wp.kernel
-def _resume_kernel(valid: wp.array[bool], codes: wp.array[int]):
+def _resume_kernel(
+    valid: wp.array[bool], world_ids: wp.array[int], codes: wp.array[int]
+) -> None:
     """Validate restart eligibility.
 
     Args:
-        valid: Checkpoint mask.
+        valid: Checkpoint mask in global order.
+        world_ids: Global world index for each local row.
         codes: World status.
     """
     w = wp.tid()
-    if not valid[w]:
+    if not valid[world_ids[w]]:
         codes[w] = 1
 
 
@@ -233,7 +237,7 @@ def allocate_step_storage(
         Private integration scratch with shared mechanical workspace.
     """
     run = owner.runtime
-    workspace = allocate_workspace(run, "forward_dynamics")
+    workspace = runtime_workspace(run, "forward_dynamics")
 
     def empty_state() -> State:
         """Allocate independent state fields.
@@ -285,7 +289,6 @@ class _PreparedRollout:
         self.tables = submit.FieldTables()
         self.status = run.status()
         self.codes = wp.empty_like(self.status.code)
-        self.valid = wp.empty(run.num_worlds, dtype=bool, device=run.device)
         self.scratch = allocate_step_storage(owner, state, self.status, self.codes)
         self.states = (run.allocate_state(), run.allocate_state())
         self.steps = []
@@ -301,13 +304,6 @@ class _PreparedRollout:
                 )
             self.steps.append(calls)
         self.sample_count = 0
-        self.finish = wp.launch(
-            _valid_kernel,
-            run.num_worlds,
-            inputs=[self.status.code, self.valid],
-            device=run.device,
-            record_cmd=True,
-        )
 
     def bind_history(self, count: int) -> None:
         """Bind both save directions once per output shape.
@@ -374,24 +370,24 @@ class _PreparedRollout:
             self.codes.zero_()
             wp.launch(
                 _resume_kernel,
-                valid.size,
-                inputs=[valid, self.codes],
+                self.codes.size,
+                inputs=[valid, self.status.world_id, self.codes],
                 device=valid.device,
             )
             self.status.record(self.codes, OPERATION_IDS["fixed_step"])
 
     def execute(
         self, owner: Any, count: int, ids: tuple[int, ...]
-    ) -> tuple[Rollout, WarpStatus]:
+    ) -> tuple[State, State]:
         """Advance to each sample and then to the requested endpoint.
 
         Args:
-            owner: Integrator owning the returned continuation.
+            owner: Integrator for this execution layout.
             count: Total number of steps.
             ids: Increasing sample indices including any initial sample.
 
         Returns:
-            Independent history, continuation and diagnostic buffers.
+            Independent saved samples and endpoint state for this layout.
         """
         run = owner.runtime
         self.bind_history(len(ids))
@@ -405,36 +401,67 @@ class _PreparedRollout:
                 for command in self.saves[step % 2]:
                     command.set_param_at_index(1, slot)
                     command.launch()
-        self.finish.launch()
-        samples = {key: wp.clone(x) for key, x in self.samples.items()}
-        times = {
-            m: samples[m, None, "time"].reshape((len(rows), len(ids)))
-            for m, rows in run.groups.items()
-        }
+        samples = State(run, {k: wp.clone(x) for k, x in self.samples.items()})
         last = State(
             run, {k: wp.clone(x) for k, x in self.states[count % 2]._leaves.items()}
         )
-        status = WarpStatus(
-            *(
-                wp.clone(x)
-                for x in (
-                    self.status.world_id,
-                    self.status.code,
-                    self.status.operation,
-                    self.status.field,
-                    self.status.step,
-                    self.status.time,
-                )
-            )
+        return samples, last
+
+
+def _grouped_rollout(
+    owner: Any,
+    params: Parameters,
+    state: State,
+    control: Control | None,
+    count: int,
+    ids: tuple[int, ...],
+    valid: wp.array | None,
+) -> tuple[State, State]:
+    """Pack once per layout and restore model views after the final step.
+
+    Args:
+        owner: Integrator for the original world order.
+        params: Physical parameters by model.
+        state: Initial state or continuation.
+        control: Optional held commands by model.
+        count: Number of integration steps.
+        ids: Selected sample indices.
+        valid: Optional global continuation mask.
+
+    Returns:
+        Saved samples and endpoint state indexed by the original models.
+    """
+    histories, endpoints = {}, {}
+    for group, local in owner._scratch.layouts:
+        packed_params = group.pack(params, reuse=True)
+        packed_state = group.pack(state, reuse=True)
+        packed_control = (
+            group.pack(control, reuse=True) if control is not None else None
         )
-        return Rollout(
-            next(iter(times.values())) if len(times) == 1 else times,
-            State(run, samples),
-            Continuation(owner, last, wp.clone(self.valid)),
-        ), status
+        if not hasattr(local._scratch, "rollout"):
+            local._scratch.rollout = _PreparedRollout(
+                local, packed_params, packed_state, packed_control
+            )
+        prepared = local._scratch.rollout
+        prepared.reset(packed_params, packed_state, packed_control, valid)
+        history, endpoint = prepared.execute(local, count, ids)
+        histories.update(groups.split(group, history))
+        endpoints.update(groups.split(group, endpoint))
+        groups.transfer_status(prepared.status, owner._scratch.status, gather=False)
+    return groups.combine(owner.runtime, histories), groups.combine(
+        owner.runtime, endpoints
+    )
 
 
-def rollout(owner, params, state, control, count, ids, valid):
+def rollout(
+    owner: Any,
+    params: Parameters,
+    state: State,
+    control: Control | None,
+    count: int,
+    ids: tuple[int, ...],
+    valid: wp.array | None,
+) -> tuple[Rollout, WarpStatus]:
     """Reuse typed launches for one integrator on its current thread and stream.
 
     Args:
@@ -457,11 +484,63 @@ def rollout(owner, params, state, control, count, ids, valid):
             raise TypeError(f"Expected {cls.__name__}")
         if data.runtime is not run:
             raise ValueError("Operands must belong to this runtime")
+    if valid is not None and (
+        valid.shape != (run.num_worlds,)
+        or valid.dtype != wp.bool
+        or valid.device != run.device
+    ):
+        raise ValueError(
+            "Expected one continuation flag per world on the runtime device"
+        )
     cache = owner._scratch
     stream = wp.get_stream(run.device) if run.device.is_cuda else None
     key = (stream, control is not None)
     if getattr(cache, "key", None) != key:
-        cache.program = _PreparedRollout(owner, params, state, control)
+        if groups.can_group(run):
+            cache.layouts = [
+                (g, replace(owner, runtime=g.runtime)) for g in groups.partition(run)
+            ]
+            cache.status = run.status()
+        else:
+            cache.layouts = ()
+            cache.rollout = _PreparedRollout(owner, params, state, control)
+            cache.status = cache.rollout.status
+        cache.valid = wp.empty(run.num_worlds, dtype=bool, device=run.device)
+        cache.finish = wp.launch(
+            _valid_kernel,
+            run.num_worlds,
+            inputs=[cache.status.code, cache.valid],
+            device=run.device,
+            record_cmd=True,
+        )
         cache.key = key
-    cache.program.reset(params, state, control, valid)
-    return cache.program.execute(owner, count, ids)
+    if cache.layouts:
+        samples, last = _grouped_rollout(
+            owner, params, state, control, count, ids, valid
+        )
+    else:
+        cache.rollout.reset(params, state, control, valid)
+        samples, last = cache.rollout.execute(owner, count, ids)
+    cache.finish.launch()
+    times = {
+        m: samples._leaves[m, None, "time"].reshape((len(rows), len(ids)))
+        for m, rows in run.groups.items()
+    }
+    status = WarpStatus(
+        *(
+            wp.clone(x)
+            for x in (
+                cache.status.world_id,
+                cache.status.code,
+                cache.status.operation,
+                cache.status.field,
+                cache.status.step,
+                cache.status.time,
+            )
+        )
+    )
+    return Rollout(
+        next(iter(times.values())) if len(times) == 1 else times,
+        samples,
+        Continuation(owner, last, wp.clone(cache.valid)),
+    ), status
