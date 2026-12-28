@@ -333,8 +333,10 @@ class FixedStepIntegrator:
 class StepQuery:
     """A callable fixed step with optional Warp command binding.
 
-    Args:
-        integrator: Owner of the time step and numerical method.
+    Obtain this query with `solver.query("step")`.
+
+    Attributes:
+        integrator: Fixed step integrator that owns the method and step duration.
     """
 
     integrator: FixedStepIntegrator

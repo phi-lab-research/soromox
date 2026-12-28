@@ -74,6 +74,7 @@ nav:
       - Execution:
           - Model Runtime: user-guide/execution/runtime.md
           - Devices and Backends: user-guide/execution-devices-and-backends.md
+          - JAX JIT and Warp CUDA Graphs: user-guide/execution/jit-and-cuda-graphs.md
           - Parameters and Optimization: user-guide/parameters-and-optimization.md
       - Kinematics and Dynamics: user-guide/kinematics-and-dynamics.md
       - Time Integration: user-guide/integration.md
