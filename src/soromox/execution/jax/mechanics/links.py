@@ -11,7 +11,7 @@ from .strain_basis import eval_strain_delta
 
 def eval_link_motion(
     plan: traversal.Traversal, steps: Array, params: Array, q: Array, coordinates: Array
-) -> tuple[Array, Array]:
+) -> tuple[tuple[Array, ...], Array]:
     """Clip the last interval to each requested reference coordinate.
 
     Args:
@@ -22,9 +22,10 @@ def eval_link_motion(
         coordinates: Endpoints in meters or link fractions.
 
     Returns:
-        One six-component increment per traversal row and a scalar
-        validity flag. Constant strain integrates over the clipped length.
-        Variable strain uses the two Gauss points of the clipped interval.
+        Six-component increments in compact strain groups or one table in
+        traversal order, followed by a scalar validity flag. Constant strain
+        integrates over the clipped length. Variable strain uses the two
+        Gauss points of the clipped interval.
     """
     field = steps[:, traversal.FIELD].astype(int)
     rod = steps[:, traversal.KIND] == traversal.BACKBONE
@@ -38,48 +39,43 @@ def eval_link_motion(
     if len(planar_indices):
         valid &= jnp.all(reference[planar_indices][:, jnp.array([0, 1, 5])] == 0.0)
 
-    constant_strain_indices = np.flatnonzero(
-        (plan.steps[:, traversal.KIND] == traversal.BACKBONE)
-        & (plan.steps[:, traversal.IS_VARIABLE_STRAIN] == 0)
-    )
-    variable_strain_indices = np.flatnonzero(
-        plan.steps[:, traversal.IS_VARIABLE_STRAIN] > 0
-    )
+    def integrate(indices: np.ndarray, variable: bool) -> Array:
+        """Evaluate one batch of constant or variable strain increments.
+
+        Args:
+            indices: Backbone rows in the batch.
+            variable: Whether to integrate using two Gauss points.
+
+        Returns:
+            Exponential coordinates for each clipped interval.
+        """
+        rows = plan.steps[indices]
+        start, width = lo[indices], span[indices]
+        distance = length[indices] * width
+        initial = reference[indices]
+        if not variable:
+            delta = eval_strain_delta(plan, rows, start, params, q, traversal.END)
+            return (initial + delta) * distance[:, None]
+        left = initial + eval_strain_delta(
+            plan, rows, start + width * (0.5 - 3**0.5 / 6), params, q, traversal.LEFT
+        )
+        right = initial + eval_strain_delta(
+            plan, rows, start + width * (0.5 + 3**0.5 / 6), params, q, traversal.RIGHT
+        )
+        return increment(distance, left, right)
+
+    if plan.motion_groups is not None:
+        return tuple(
+            integrate(group.indices, group.variable)
+            for group in plan.motion_groups.strain
+        ), valid
+
     result = jnp.zeros_like(reference)
-    if len(constant_strain_indices):
-        rows = plan.steps[constant_strain_indices]
-        delta = eval_strain_delta(
-            plan, rows, lo[constant_strain_indices], params, q, traversal.END
+    for variable in (False, True):
+        indices = np.flatnonzero(
+            (plan.steps[:, traversal.KIND] == traversal.BACKBONE)
+            & (plan.steps[:, traversal.IS_VARIABLE_STRAIN] == variable)
         )
-        strain = reference[constant_strain_indices] + delta
-        result = result.at[constant_strain_indices].set(
-            strain
-            * (length[constant_strain_indices] * span[constant_strain_indices])[:, None]
-        )
-    if len(variable_strain_indices):
-        left = reference[variable_strain_indices] + eval_strain_delta(
-            plan,
-            plan.steps[variable_strain_indices],
-            lo[variable_strain_indices]
-            + span[variable_strain_indices] * (0.5 - 3**0.5 / 6),
-            params,
-            q,
-            traversal.LEFT,
-        )
-        right = reference[variable_strain_indices] + eval_strain_delta(
-            plan,
-            plan.steps[variable_strain_indices],
-            lo[variable_strain_indices]
-            + span[variable_strain_indices] * (0.5 + 3**0.5 / 6),
-            params,
-            q,
-            traversal.RIGHT,
-        )
-        result = result.at[variable_strain_indices].set(
-            increment(
-                length[variable_strain_indices] * span[variable_strain_indices],
-                left,
-                right,
-            )
-        )
-    return result, valid
+        if len(indices):
+            result = result.at[indices].set(integrate(indices, variable))
+    return (result,), valid

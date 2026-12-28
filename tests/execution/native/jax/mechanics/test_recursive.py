@@ -82,3 +82,23 @@ def test_inward_pass() -> None:
     traversal.assert_called_once()
     solve.assert_called_once()
     assert solve.call_args.args[1].shape == (2, 7)
+
+
+def test_combined_projection() -> None:
+    """Compare all seven condensed columns with separate inertia and load products."""
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(37)
+        for width in (1, 2, 6):
+            size = 6 + width
+            basis = rng.normal(size=(size, size))
+            matrix = jnp.asarray(basis.T @ basis + np.eye(size))
+            attachment = jnp.asarray(rng.normal(size=(6, size)))
+            load = jnp.asarray(rng.normal(size=size))
+            expected = recursive._condense(
+                matrix, attachment, load, combine_projections=False
+            )
+            actual = recursive._condense(
+                matrix, attachment, load, combine_projections=True
+            )
+            for value, reference in zip(actual, expected, strict=True):
+                np.testing.assert_allclose(value, reference, atol=1e-12, rtol=1e-12)

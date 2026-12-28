@@ -42,6 +42,65 @@ LEFT, RIGHT, END = range(3)
 FIXED, REVOLUTE, PRISMATIC, BACKBONE, PLANAR, FREE = range(6)
 
 
+@dataclass(frozen=True)
+class StrainGroup:
+    """Backbone intervals that share an integration rule and exponential.
+
+    Attributes:
+        indices: Row indices in the original traversal.
+        variable: Use two Gauss points for variable strain.
+        planar: Use the planar exponential in the local xy plane.
+    """
+
+    indices: np.ndarray
+    variable: bool
+    planar: bool
+
+
+@dataclass(frozen=True)
+class MotionGroups:
+    """Static row indices for evaluating increments by operation.
+
+    Attributes:
+        fixed: Constant poses and mounts for free and planar roots.
+        strain: Nonempty batches of backbone intervals.
+        joints: Scalar revolute and prismatic joint rows.
+        order: Gather from the concatenated batches back to traversal order.
+    """
+
+    fixed: np.ndarray
+    strain: tuple[StrainGroup, ...]
+    joints: np.ndarray
+    order: np.ndarray
+
+    @classmethod
+    def from_steps(cls, steps: np.ndarray) -> "MotionGroups":
+        """Partition a traversal by the operation performed at each node.
+
+        Args:
+            steps: Static traversal rows in parent order.
+
+        Returns:
+            Nonempty strain batches, scalar joints, and the remaining poses.
+            Free and planar roots start from their fixed mounting transforms.
+        """
+        kinds = steps[:, KIND]
+        fixed = np.flatnonzero(np.isin(kinds, (FIXED, PLANAR, FREE)))
+        joints = np.flatnonzero(np.isin(kinds, (REVOLUTE, PRISMATIC)))
+        strain = []
+        for variable in (False, True):
+            for planar in (True, False):
+                indices = np.flatnonzero(
+                    (kinds == BACKBONE)
+                    & (steps[:, IS_VARIABLE_STRAIN] == variable)
+                    & (steps[:, IS_PLANAR] == planar)
+                )
+                if len(indices):
+                    strain.append(StrainGroup(indices, variable, planar))
+        packed = np.concatenate((fixed, *(group.indices for group in strain), joints))
+        return cls(fixed, tuple(strain), joints, np.argsort(packed))
+
+
 @dataclass
 class Traversal:
     """Parent ordered increments and the nodes selected by one query.
@@ -59,6 +118,9 @@ class Traversal:
     strain_basis: StrainBasisTable
     dof_indices: np.ndarray | None = None
     """Model velocity indices of compact frame columns, or None for all columns."""
+
+    motion_groups: MotionGroups | None = None
+    """Optional batches for evaluating independent increments before propagation."""
 
     def compact(self) -> "Traversal":
         """Restrict frame evaluation to coordinates affecting at least one sample.

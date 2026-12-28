@@ -138,6 +138,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         name == "forward_dynamics" and runtime.forward_dynamics_solver == "recursive"
     ):
         assert plan is not None
+        if runtime.device.platform == "gpu":
+            groups = traversal.MotionGroups.from_steps(plan.path.steps)
+            plan = replace(plan, path=replace(plan.path, motion_groups=groups))
         schedule = elimination_schedule(mass_path(plan))
 
     def evaluate(

@@ -195,7 +195,6 @@ def test_equal_width_forks() -> None:
         for solver in ("dense", "recursive"):
             run = model.prepare(
                 backend="jax",
-                device="cpu",
                 dtype="float64",
                 forward_dynamics_solver=solver,
             )
