@@ -1,4 +1,4 @@
-"""Group Warp recordings by layout while preserving user model identities."""
+"""Bind derivative queries to compatible groups of Warp worlds."""
 
 from dataclasses import dataclass, replace
 from typing import Any
@@ -8,25 +8,27 @@ import warp as wp
 from ...actuation.queries import StateDerivative
 from ...arrays import Data, State
 from ...derivatives import DifferentiableQuery, InputCotangents, Linearization
-from ..groups import Group, combine, partition, split
+from ..groups import LayoutGroup, combine, partition, split
 from ..layouts import entities
 
 
 @dataclass
-class _Group(Group):
-    """Local derivative binding.
+class _DerivativeQueryGroup(LayoutGroup):
+    """A layout group with a derivative query bound to its local runtime.
 
     Args:
         runtime: Local execution runtime.
-        spans: Model spans.
-        owners: Parameter owner mapping.
-        query: Selected operation and derivative policy.
+        spans: First packed row and world count for each original model.
+        owners: Mapping from original entities to local parameter owners.
+        query: Local operation, selected inputs and derivative policy.
     """
 
     query: DifferentiableQuery
 
 
-def _groups(binding: DifferentiableQuery, separate: bool) -> list[_Group]:
+def _bind_derivative_groups(
+    binding: DifferentiableQuery, separate: bool
+) -> list[_DerivativeQueryGroup]:
     """Cache local bindings for identical graphs and spatial layouts.
 
     Args:
@@ -34,7 +36,7 @@ def _groups(binding: DifferentiableQuery, separate: bool) -> list[_Group]:
         separate: Preserve model-specific frame or load selections.
 
     Returns:
-        One reusable derivative program owner per compatible layout.
+        Layout groups with their bound derivative queries.
     """
     cache = binding._cache
     if getattr(cache, "separate", None) == separate:
@@ -67,7 +69,7 @@ def _groups(binding: DifferentiableQuery, separate: bool) -> list[_Group]:
             ref for ref in binding.wrt if isinstance(ref, str) or ref.owner is first
         )
         query = replace(binding, runtime=local, operation=operation, wrt=wrt)
-        batches.append(_Group(local, group.spans, group.owners, query))
+        batches.append(_DerivativeQueryGroup(local, group.spans, group.owners, query))
     cache.groups, cache.separate = batches, separate
     return batches
 
@@ -87,9 +89,9 @@ def linearize(
     """
     run = binding.runtime
     separate = "target" in values or binding.name == "dynamics_terms"
-    groups = _groups(binding, separate)
+    groups = _bind_derivative_groups(binding, separate)
 
-    def select(group: _Group, x: Any) -> Any:
+    def select(group: _DerivativeQueryGroup, x: Any) -> Any:
         """Select a model mapping or pack an owned container.
 
         Args:

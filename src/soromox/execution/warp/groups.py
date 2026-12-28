@@ -1,4 +1,4 @@
-"""Group Warp recordings by layout while preserving user model identities."""
+"""Pack worlds by execution layout and restore results for each original model."""
 
 from collections import defaultdict
 from dataclasses import dataclass, fields, replace
@@ -57,13 +57,13 @@ def _transfer_kernel(
 
 
 @dataclass
-class Group:
-    """One homogeneous program and model spans in its row order.
+class LayoutGroup:
+    """Worlds that share a Warp execution layout and a local runtime.
 
     Args:
-        runtime: Homogeneous runtime for compatible builds.
+        runtime: Runtime that executes all packed rows using the first model.
         spans: First row and count for each original model.
-        owners: Parameter owner on the first build for each original entity.
+        owners: Mapping from each original model and entity to its owner in the first model.
     """
 
     runtime: ModelRuntime
@@ -141,7 +141,7 @@ def partition(
     selections: dict[Model, tuple] | None = None,
     *,
     separate: bool = False,
-) -> list[Group]:
+) -> list[LayoutGroup]:
     """Group compatible models in local occurrence order.
 
     Args:
@@ -187,13 +187,13 @@ def partition(
             for m in models
             for x, y in zip(entities(m), entities(first), strict=True)
         }
-        batches.append(Group(local, spans, owners))
+        batches.append(LayoutGroup(local, spans, owners))
     if selections is None and not separate:
         run._layout_groups = batches
     return batches
 
 
-def split(group: Group, result: Any) -> dict[Model, Any]:
+def split(group: LayoutGroup, result: Any) -> dict[Model, Any]:
     """Expose contiguous model views of a packed query result.
 
     Args:
