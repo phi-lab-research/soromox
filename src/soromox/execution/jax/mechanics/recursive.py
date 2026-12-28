@@ -1,4 +1,4 @@
-"""Assemble and eliminate local inertia and effort blocks in serial order."""
+"""Assemble and eliminate local inertia and effort blocks in tree order."""
 
 import jax
 import jax.numpy as jnp
@@ -25,7 +25,7 @@ def eval_recursive_dynamics(
     generalized_input: Array,
     coordinates: Array,
 ) -> tuple[Array, Array]:
-    """Evaluate serial dynamics without materializing station Jacobians or M.
+    """Evaluate tree dynamics without materializing station Jacobians or M.
 
     Args:
         plan: Mass points and traversal.

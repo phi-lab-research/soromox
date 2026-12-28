@@ -76,8 +76,12 @@ def test_binding_and_numerical_errors(monkeypatch):
         op(*args)
 
 
-def test_world_identity_and_structure(monkeypatch):
-    """Keep repeated model identities separate from different builds."""
+def test_world_identity_and_structure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep repeated model identities separate from different builds.
+
+    Args:
+        monkeypatch: Supply a backend that records numerical calls.
+    """
     spec = compliant_arm()
     a, b = spec.build(), spec.build()
     with pytest.raises(UnsupportedQueryError, match="homogeneous"):
@@ -89,9 +93,31 @@ def test_world_identity_and_structure(monkeypatch):
     monkeypatch.setattr(backends, "load_backend", lambda name: Probe())
     run = ModelRuntime.from_models([a, b, a], backend="warp")
     assert run.groups == {a: (0, 2), b: (1,)}
-    tree = spec.attach(compliant_arm().root, parent=spec.root.tip).build()
-    with pytest.raises(UnsupportedQueryError, match="branches"):
-        tree.prepare(backend="warp").query("forward_kinematics")
+
+
+def test_tree_and_closure_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve open trees and reject closures before any numerical launch.
+
+    Args:
+        monkeypatch: Supply a backend that records numerical calls.
+    """
+    probe = Probe()
+    monkeypatch.setattr(backends, "load_backend", lambda name: probe)
+    spec = compliant_arm()
+    tree = spec.attach(compliant_arm().root, parent=spec.root.tip)
+    model = tree.build()
+    for backend in ("jax", "warp"):
+        assert callable(model.prepare(backend=backend).query("forward_kinematics"))
+    for kind in ("point", "weld"):
+        loop = tree.constrain(
+            "bridge", tree.links[1].tip, tree.links[2].tip, kind=kind
+        ).build()
+        mixed = ModelRuntime.from_models([model, loop, model], backend="warp")
+        with pytest.raises(UnsupportedQueryError, match=r"worlds \(1,\).*closures"):
+            mixed.query("forward_kinematics")
+        with pytest.raises(UnsupportedQueryError, match="closures"):
+            loop.prepare(backend="jax").query("forward_dynamics")
+    assert probe.calls == 0
 
 
 def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:

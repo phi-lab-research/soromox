@@ -322,3 +322,75 @@ def bending_rod(
             quadrature=smx.GaussLegendre(points=points),
         )
     )
+
+
+def hinged_tree(*, reverse: bool = False) -> smx.Model:
+    """Build a planar Y with three independent hinge angles.
+
+    Args:
+        reverse: Declare the shorter child first to permute the local coordinates.
+
+    Returns:
+        A rotating trunk with two independently moving rigid links at its tip.
+    """
+    bodies = [
+        smx.LinkSpec(
+            name,
+            mass=mass,
+            com=(length / 2, 0, 0),
+            inertia_com=smx.diagonal_inertia(inertia, inertia, inertia),
+            tip=(length, 0, 0),
+        )
+        for name, length, mass, inertia in (
+            ("trunk", 1.0, 2.0, 0.2),
+            ("left", 0.8, 1.5, 0.1),
+            ("right", 0.6, 1.0, 0.05),
+        )
+    ]
+    trunk, left, right = bodies
+    spec = smx.ModelSpec(
+        trunk,
+        gravity=(0, -9.81, 0),
+        root_joint=smx.JointSpec.revolute("base", axis=(0, 0, 1)),
+    )
+    for link in (right, left) if reverse else (left, right):
+        spec = spec.attach(
+            link,
+            parent=trunk.tip,
+            joint=smx.JointSpec.revolute(link.name + "_hinge", axis=(0, 0, 1)),
+        )
+    return spec.build()
+
+
+def mixed_tree(*, fraction: float | tuple[float, ...] = 0.75) -> smx.Model:
+    """Attach two different branches to the same material frame.
+
+    Args:
+        fraction: Fork location along the trunk, shared or specified per world.
+
+    Returns:
+        A variable strain trunk with a flexible child and a hinged rigid tool.
+    """
+    trunk = uniform_rod("trunk", 0.24)
+    finger = uniform_rod("finger", 0.12)
+    tool = smx.LinkSpec(
+        "tool",
+        mass=0.08,
+        com=(0.03, 0, 0),
+        tip=(0.06, 0, 0),
+        inertia_com=smx.diagonal_inertia(2e-5, 4e-5, 4e-5),
+    )
+    fork = trunk.frame(fraction=fraction)
+    left = smx.JointSpec.fixed(parent_xform=smx.Transform(rpy=(0, 0, 0.4)))
+    right = smx.JointSpec.revolute(
+        "hinge", axis=(0, 0, 1), parent_xform=smx.Transform(rpy=(0, 0, -0.5))
+    )
+    spec = smx.ModelSpec(trunk, gravity=(0, -9.81, 0))
+    spec = spec.attach(finger, parent=fork, joint=left)
+    spec = spec.attach(tool, parent=fork, joint=right)
+    return spec.build(
+        spatial_discretization={
+            trunk: smx.GVS.legendre(order=1, strain_components=("kappa_z",)),
+            finger: smx.GVS.legendre(order=0, strain_components=("kappa_z",)),
+        }
+    )

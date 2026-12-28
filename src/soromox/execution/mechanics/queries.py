@@ -49,7 +49,7 @@ OPERATIONS = (
 
 
 def unsupported(model: Model, name: str) -> str | None:
-    """Check serial joint and material support.
+    """Check joint and material support for an open tree.
 
     Args:
         model: Resolved layout.

@@ -193,10 +193,9 @@ class ModelRuntime:
             )
         if name not in self._queries:
             for model, world_ids in self.groups.items():
-                parents = [edge.parent.owner for edge in model.spec.connections]
-                if len(set(parents)) != len(parents) or model.spec.closures:
+                if model.spec.closures:
                     raise UnsupportedQueryError(
-                        f"{self.backend} {name}, worlds {world_ids}: branches and closures are unsupported"
+                        f"{self.backend} {name}, worlds {world_ids}: point and weld closures are unsupported"
                     )
                 reason = self._ops.unsupported(model, name)
                 if reason:

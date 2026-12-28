@@ -1,5 +1,5 @@
 # ruff: noqa: UP018
-"""Joint, material and attached inertia projection for serial models."""
+"""Joint, material and attached inertia projection for open trees."""
 
 import warp as wp
 

@@ -17,7 +17,7 @@ def eval_dynamics_term(
     """Evaluate one system matrix, passive force component or energy.
 
     Args:
-        plan: Serial dynamics layout for the model.
+        plan: Tree dynamics layout for the model.
         name: Requested dynamics term.
         params: Packed physical inputs for one world.
         q: Configuration in storage order.

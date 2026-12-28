@@ -7,16 +7,18 @@ from typing import Any
 import numpy as np
 import pytest
 
-from soromox import DynamicsTerms, ModelRuntime, NumericalError
+from soromox import DynamicsTerms, ModelRuntime, NumericalError, SemiImplicitEuler
 from soromox import model as sm
-from soromox.execution import StatusCode
+from soromox.execution import StatusCode, UnsupportedQueryError
 from soromox.execution.status import OPERATION_IDS
 from tests.cases.mechanisms import (
     Arm,
+    CosineBasis,
     bending_rod,
     compliant_arm,
     filtered_flexor,
     floating_rod_with_payload,
+    mixed_tree,
     rod_with_rigid_spacer,
     rotary_stage,
     serial_model,
@@ -755,7 +757,74 @@ def check_planar_dynamics(prepare: Prepare, host: ToHost, *, rolling: bool) -> N
         np.testing.assert_allclose(projected, spatial, atol=1.0e-12)
 
 
+def check_branch_selection(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Check traversal order and a floating branch with noncontiguous columns.
+
+    Args:
+        prepare: Bind two worlds.
+        array: Upload numeric inputs.
+        host: Read native outputs.
+
+    Returns:
+        None. Verify bulk edits, sibling isolation and the full velocity map.
+    """
+    root = uniform_rod("root", 0.1)
+    left = uniform_rod("left", 0.2)
+    right = uniform_rod("right", 0.3)
+    tip = uniform_rod("tip", 0.4)
+    left_slide, right_slide, tip_slide = (
+        sm.JointSpec.prismatic(name, axis=(1, 0, 0), stiffness=float(i))
+        for i, name in enumerate(("left_slide", "right_slide", "tip_slide"), start=1)
+    )
+    spec = sm.ModelSpec(root, root_joint=sm.JointSpec.free())
+    spec = spec.attach(left, parent=root.tip, joint=left_slide)
+    spec = spec.attach(right, parent=root.tip, joint=right_slide)
+    # This metric mount needs a polynomial basis only when visiting the left branch.
+    spec = spec.attach(tip, parent=left.frame(s=0.1), joint=tip_slide)
+    axial = sm.GVS.legendre(order=0, strain_components=("sigma_x",))
+    custom = sm.GVS(
+        basis=CosineBasis(strain_components=("sigma_x",)),
+        quadrature=sm.GaussLegendre(points=6),
+    )
+    model = spec.build(
+        spatial_discretization={root: axial, left: custom, right: axial, tip: axial}
+    )
+    run = prepare(model)
+    params = run.parameters()
+    np.testing.assert_allclose(host(params.link_length), [[0.1, 0.2, 0.4, 0.3]])
+    np.testing.assert_equal(host(params.joint_stiffness), [[1, 3, 2]])
+    params = params.at[model].set(
+        link_length=array([[0.1, 0.2, 0.8, 0.5]]),
+        joint_stiffness=array([[4.0, 5.0, 6.0]]),
+    )
+    np.testing.assert_equal(host(params[tip].length), [0.8])
+    np.testing.assert_equal(host(params[right_slide].stiffness), [6])
+    q = host(run.state(params).q).copy()
+    q[:, 4] = [0.1, 0.2]
+    q[:, model[right_slide].layout.q] = 0.03
+    q[:, model[right].layout.q] = 0.2
+    state = run.state(params, q=array(q))
+    pose = host(run.forward_kinematics(params, state, right.tip))
+    np.testing.assert_allclose(pose[:, 0, 3], [0.83, 0.93])
+    jac = host(run.jacobian(params, state, right.tip))
+    assert jac.shape == (2, 6, 13)
+    np.testing.assert_equal(jac[:, :, 7:11], 0)
+    np.testing.assert_allclose(
+        jac[:, 3, :], [[0, 0, 0, 1, 0, 0, 0.1, 0, 0, 0, 0, 1, 0.5]] * 2
+    )
+    np.testing.assert_equal(host(run.jacobian(params, state, sm.world_frame)), 0)
+    for anchor, expected in (
+        (right_slide.parent_anchor, 0),
+        (right_slide.child_anchor, 1),
+    ):
+        columns = host(run.jacobian(params, state, anchor))
+        np.testing.assert_equal(columns[:, 3, model[right_slide].layout.v], expected)
+    with pytest.raises(UnsupportedQueryError, match="fractional"):
+        run.forward_kinematics(params, state, tip.tip)
+
+
 MECHANICAL_CASES = (
+    check_branch_selection,
     check_arm,
     check_axial_modes,
     check_rod,
@@ -769,3 +838,189 @@ MECHANICAL_CASES = (
     check_rigid_inertia,
 )
 ROD_DYNAMICS_CASES = (serial_model, floating_rod_with_payload, rod_with_rigid_spacer)
+
+
+def check_hinged_tree(run: ModelRuntime, host: ToHost) -> None:
+    """Compare a rigid Y to planar point velocities and Newton's second law.
+
+    Args:
+        run: Two double precision worlds of the three hinge mechanism.
+        host: Copy a backend result to NumPy.
+
+    Returns:
+        None. Check sibling isolation, joint torques and coupled acceleration.
+    """
+    params = run.parameters()
+    model = run.models[0]
+    q = np.array([[0.3, 0.65, -0.8], [-0.2, 0.4, -0.7]])
+    v = np.array([[0.2, -0.8, 0.3], [-0.7, 0.2, 0.9]])
+    # All reference quantities use trunk, left, right order, even if the model
+    # declares the right hinge first.
+    order = [0, 1, 2] if model.spec.links[1].name == "left" else [0, 2, 1]
+    state = run.state(
+        params,
+        q=run.import_arrays(q[:, order].copy()),
+        v=run.import_arrays(v[:, order].copy()),
+    )
+    inertia = np.zeros((2, 3, 3))
+    gravity = np.zeros((2, 3))
+    bias = np.zeros((2, 3))
+    angles = q @ np.array([[1, 1, 1], [0, 1, 0], [0, 0, 1]])
+    unit = np.stack((np.cos(angles), np.sin(angles)), axis=-1)
+    normal = np.stack((-np.sin(angles), np.cos(angles)), axis=-1)
+    for i, (length, mass, moment) in enumerate(
+        ((1.0, 2.0, 0.2), (0.8, 1.5, 0.1), (0.6, 1.0, 0.05))
+    ):
+        angular = np.zeros(3)
+        angular[0] = angular[i] = 1
+        spin = v @ angular
+        lever = normal[:, i, :, None] * angular
+        linear = 0.5 * length * lever
+        centripetal = -0.5 * length * unit[:, i] * spin[:, None] ** 2
+        if i:
+            linear[:, :, 0] += normal[:, 0]
+            centripetal -= unit[:, 0] * v[:, :1] ** 2
+            tip = model.spec.links[order[i]].tip
+            pose = host(run.forward_kinematics(params, state, tip))
+            jac = host(run.jacobian(params, state, tip))[:, :, order]
+            np.testing.assert_allclose(
+                pose[:, :2, 3], unit[:, 0] + length * unit[:, i], atol=1e-12
+            )
+            np.testing.assert_allclose(
+                jac[:, 3:5], linear + 0.5 * length * lever, atol=1e-12
+            )
+            np.testing.assert_array_equal(jac[:, :, 3 - i], 0)
+        inertia += mass * (linear.transpose(0, 2, 1) @ linear) + moment * np.outer(
+            angular, angular
+        )
+        gravity += 9.81 * mass * linear[:, 1]
+        bias += mass * np.einsum("wij,wi->wj", linear, centripetal)
+    terms = run.dynamics_terms(params, state)
+    np.testing.assert_allclose(
+        host(terms.inertia_matrix)[:, order][:, :, order], inertia, atol=1e-12
+    )
+    np.testing.assert_allclose(host(terms.gravity_force)[:, order], gravity, atol=1e-12)
+    np.testing.assert_allclose(host(terms.coriolis_force)[:, order], bias, atol=1e-12)
+    # A torque on the left accelerates the right through the mobile trunk,
+    # although the sibling block of the inertia matrix itself is zero.
+    torque = np.array([0.0, 1.0, 0.0])
+    expected = np.linalg.solve(inertia, torque)
+    assert np.all(np.abs(expected[:, 2]) > 1e-3)
+    force = run.import_arrays((torque + gravity + bias)[:, order].copy())
+    actual = run.forward_dynamics(params, state, external_force=force)
+    np.testing.assert_allclose(host(actual)[:, order], expected, atol=1e-10)
+    np.testing.assert_allclose(
+        host(run.inverse_dynamics(params, state, actual)), host(force), atol=1e-10
+    )
+
+
+def check_mixed_tree(prepare: Prepare, host: ToHost) -> None:
+    """Compare the interior fork with the two individual paths through the trunk.
+
+    Args:
+        prepare: Bind a model in two double precision worlds.
+        host: Copy a backend result to NumPy.
+
+    Returns:
+        None. Check path kinematics, virtual work and shared trunk inertia.
+    """
+    model = mixed_tree(fraction=(0.35, 0.75))
+    run = prepare(model)
+    params = run.parameters()
+    q = np.array([[0.3, -0.5, 0.7, 0.1], [-0.6, 0.9, -0.3, 0.2]])
+    velocity = np.array([[0.8, 0.2, -0.2, -0.9], [-0.2, 0.1, 0.4, 0.7]])
+    state = run.state(params, q=run.import_arrays(q), v=run.import_arrays(velocity))
+    expected = np.zeros((2, 4, 4))
+    basis = {item.link: item.spatial_discretization for item in model.link_layouts}
+    # Each path includes the complete distributed mass of the trunk. Subtract
+    # one copy, including the part beyond the interior attachment.
+    for i, edge in enumerate((*model.spec.connections, None)):
+        spec = replace(model.spec, connections=() if edge is None else (edge,))
+        path = prepare(
+            spec.build(
+                spatial_discretization={
+                    link: basis[link] for link in spec.links if basis[link] is not None
+                }
+            )
+        )
+        fields = path.parameters()
+        columns = [0, 1] if edge is None else [0, 1, 2 + i]
+        x = path.state(fields, q=path.import_arrays(q[:, columns].copy()))
+        rows = np.ix_(columns, columns)
+        expected[:, rows[0], rows[1]] += (-1 if edge is None else 1) * host(
+            path.inertia_matrix(fields, x)
+        )
+        if edge is None:
+            continue
+        tip = edge.child.tip
+        np.testing.assert_allclose(
+            host(run.forward_kinematics(params, state, tip)),
+            host(path.forward_kinematics(fields, x, tip)),
+            atol=1e-12,
+        )
+        jac = host(run.jacobian(params, state, tip))
+        np.testing.assert_allclose(
+            jac[:, :, columns], host(path.jacobian(fields, x, tip)), atol=1e-12
+        )
+        np.testing.assert_allclose(jac[:, :, 3 - i], 0, atol=1e-13)
+        force = np.array([0.4, -0.1, 0.3])
+        effort = force @ jac[:, 3:]
+        h = 1e-6
+        tips = []
+        for sign in (1, -1):
+            shifted = run.state(params, q=run.import_arrays(q + sign * h * velocity))
+            tips.append(host(run.forward_kinematics(params, shifted, tip))[:, :3, 3])
+        power = (tips[0] - tips[1]) @ force / (2 * h)
+        np.testing.assert_allclose(np.sum(effort * velocity, axis=1), power, atol=1e-9)
+    np.testing.assert_allclose(
+        host(run.inertia_matrix(params, state)), expected, atol=1e-13
+    )
+
+
+def check_nested_tree(prepare: Prepare, host: ToHost) -> None:
+    """Drive one joint of a fork with two children and two siblings.
+
+    Args:
+        prepare: Bind the tree in two double precision worlds.
+        host: Copy a backend result to NumPy.
+
+    Returns:
+        None. Verify the inertial response in depth-first coordinate order.
+    """
+    bodies = [
+        sm.LinkSpec(name, mass=mass, inertia_com=sm.diagonal_inertia(1, 1, 1))
+        for name, mass in (
+            ("root", 2),
+            ("fork", 1),
+            ("a", 3),
+            ("b", 4),
+            ("c", 5),
+            ("d", 6),
+        )
+    ]
+    joints = [sm.JointSpec.prismatic(link.name, axis=(1, 0, 0)) for link in bodies]
+    spec = sm.ModelSpec(bodies[0], root_joint=joints[0], gravity=(0, 0, 0))
+    # Declare both siblings before adding the children of the moving fork.
+    for child, parent in enumerate((0, 0, 0, 1, 1), start=1):
+        spec = spec.attach(
+            bodies[child], parent=bodies[parent].tip, joint=joints[child]
+        )
+    drive = sm.ActuatorSpec(
+        "drive", transmission=sm.JointEffort(joints[1]), model=sm.DirectEffort()
+    )
+    run = prepare(spec.with_actuators(drive).build())
+    params = run.parameters()
+    command = np.array([[1.0], [-0.5]])
+    control = run.control(drive=run.import_arrays(command))
+    dt = 0.001
+    integrator = run.integrator(SemiImplicitEuler(), dt=dt)
+    result = integrator.rollout(params, run.state(params), control, duration=2 * dt)
+    # Equal and opposite forces act on the fork and root. Each undriven
+    # slider remains stationary in world axes, so it cancels its parent's motion.
+    acceleration = command * np.array([-0.5, 1.5, -1.0, -1.0, 0.5, 0.5])
+    np.testing.assert_allclose(
+        host(result.continuation.state.v), 2 * dt * acceleration, atol=1e-13
+    )
+    np.testing.assert_allclose(
+        host(result.continuation.state.q), 3 * dt**2 * acceleration, atol=1e-13
+    )

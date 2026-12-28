@@ -8,6 +8,8 @@ once on the host, before you choose a numerical backend.
 
 Consider a rod with a hinged elbow and two fingers. A weld joins the left
 finger to the distal link. A moving knuckle connects the right finger.
+Both fingers attach three quarters of the way along the distal link.
+Use `distal.tip` for the fork to mount them at its end instead.
 
 ```python
 import soromox.model as smx
@@ -26,8 +28,11 @@ right = rod("right", 0.08)
 elbow = smx.JointSpec.revolute("elbow", axis=(0, 0, 1))
 knuckle = smx.JointSpec.revolute("knuckle", axis=(0, 0, 1))
 spec = smx.ModelSpec(proximal).attach(distal, parent=proximal.tip, joint=elbow)
-spec = spec.attach(left, parent=distal.tip)
-spec = spec.attach(right, parent=distal.tip, joint=knuckle)
+fork = distal.frame(fraction=0.75)
+spec = spec.attach(left, parent=fork, joint=smx.JointSpec.fixed(
+    parent_xform=smx.Transform(rpy=(0, 0, 0.4)),
+))
+spec = spec.attach(right, parent=fork, joint=knuckle)
 
 bend = smx.GVS.legendre(order=0, strain_components=("kappa_z",))
 linear = smx.GVS.legendre(order=1, strain_components=("kappa_z",))
@@ -75,6 +80,8 @@ appear once after expanding all paths.
 Use `v_indices` and `v_offsets` for velocities. A free base contributes
 seven configuration columns and six velocity columns. The selected columns
 describe storage. The world pose of a finger also depends on its ancestors.
+See [Kinematics of chains and trees](../kinematics-and-dynamics.md#kinematics-of-chains-and-trees)
+for how this affects the Jacobian.
 
 ## Identify physical inputs
 

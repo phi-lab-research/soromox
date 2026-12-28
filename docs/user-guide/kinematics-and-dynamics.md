@@ -5,10 +5,10 @@ your worlds. Call `run.explain("forward_dynamics")` to check support for a
 specific operation. An unsupported layout raises `UnsupportedQueryError`
 before numerical work begins.
 
-## Serial kinematics
+## Kinematics of chains and trees
 
-JAX and Warp evaluate poses and Jacobians along chains of fixed, revolute
-and prismatic joints. Each joint composes its parent transform, relative
+JAX and Warp evaluate poses and Jacobians on open trees with fixed,
+revolute and prismatic joints. Each joint composes its parent transform, relative
 motion and inverse child transform. Combine rigid bodies, rigid backbones
 and Legendre strain fields of different orders. Use `fraction` for a material
 point that follows length edits and `s` for a distance in meters.
@@ -56,6 +56,11 @@ Each pose maps local points to world coordinates. The Jacobian maps
 both in world axes. Its nine columns correspond to two upper rod strain
 coefficients, the joint angle and six lower rod strain coefficients.
 Increase the integration intervals to check convergence for varying strain.
+
+On a tree the Jacobian still has one column for every velocity in the model.
+In the [two-finger example](modeling/selections.md#follow-a-branch),
+`run.jacobian(params, state, right.tip)` has seven columns. Column 3 is
+zero because bending the left finger alone cannot move the right tip.
 
 Strain uses the same frame argument at a rod base, tip or grid of material
 fractions. It includes the reference strain. The first three components are
@@ -124,7 +129,7 @@ or CUDA graph capture the affected rotation contains NaNs.
 
 ## Dynamics
 
-Dynamics use the same serial traversal as poses and Jacobians. Joint armature,
+Dynamics follow the same tree as poses and Jacobians. Joint armature,
 spring and damping loads use velocity order. Each rod contributes distributed
 inertia at its quadrature nodes. A rigid rod keeps this inertia with zero
 strain coordinates. You can attach extra inertia at a material point or on
@@ -140,7 +145,7 @@ You can update the outer dimensions and material values in `params`.
 The cavity dimensions are fixed at build time. Hollow torsion uses the
 difference between the outer and inner torsion approximations.
 
-Use the same two worlds and nine coordinates as in [Serial kinematics](#serial-kinematics).
+Use the same two worlds and nine coordinates as in [Kinematics of chains and trees](#kinematics-of-chains-and-trees).
 
 ```python
 params = run.parameters()
@@ -171,6 +176,11 @@ All quadrature points in a cell share its strain coordinates. Each contributes
 inertia at its own location. A mount specified in meters can move between
 cells as the rod length changes. The solver groups cells when needed to
 preserve the coupling at that mount.
+
+A force on the left finger in the [hinged rod example](modeling/selections.md#follow-a-branch)
+can accelerate the right finger through their shared support. Both solvers
+account for the mass of the distal link beyond the fork. The recursive
+solver combines the reactions of both fingers at their attachment frame.
 
 === "JAX"
 

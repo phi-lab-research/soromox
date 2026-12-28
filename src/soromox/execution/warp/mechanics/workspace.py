@@ -145,6 +145,7 @@ class _Buffers:
         status_codes: First failure code per local world.
         factors: Local factors for direct recursive forward dynamics.
         stages: Optional CUDA scratch for the staged solve.
+        dof_indices: Model columns for a compact frame query, otherwise None.
     """
 
     layout: Layout
@@ -169,6 +170,8 @@ class _Buffers:
     """Private recursive factors for this model group."""
     stages: _Stages | None
     """Present only when the forward solve uses separate passes."""
+    dof_indices: wp.array | None
+    """Velocity column map for frame gathering and Jacobian scatter."""
 
 
 observe_solve: ContextVar[Callable[[_Buffers], None] | None] = ContextVar(
@@ -232,7 +235,7 @@ def _describe(
                 (model, samples.link.spec, "reference_strain"),
             )
             return Layout(model, world_ids, shape, fields), samples
-        path = traversal.kinematics(model, num_worlds, target, frame_rows)
+        path = traversal.kinematics(model, num_worlds, target, frame_rows).compact()
         description: traversal.Traversal | offsets.Dynamics = path
     else:
         if target is not None:
@@ -485,11 +488,13 @@ def allocate_workspace(
             )
         else:
             plan = sites
+            width = len(plan.strain_basis.components)
         path = allocate_path(
             plan, num_worlds, width, device, name != "forward_kinematics"
         )
         path.recursive = recursive
         size = plan.width
+        num_active_dofs = len(plan.strain_basis.components)
         width = (
             num_dofs * num_dofs + 3 * num_dofs
             if isinstance(layout.shape, DynamicsTerms)
@@ -517,7 +522,13 @@ def allocate_workspace(
             path,
             dynamics,
             wp.empty(
-                (num_worlds, size + 2 * num_dofs + model.num_generalized_coordinates),
+                (
+                    num_worlds,
+                    size
+                    + 3 * num_active_dofs
+                    + model.num_generalized_coordinates
+                    - num_dofs,
+                ),
                 dtype=wp.float64,
                 device=device,
             ),
@@ -527,6 +538,9 @@ def allocate_workspace(
             status_codes,
             factors,
             stages,
+            None
+            if plan.dof_indices is None
+            else wp.array(plan.dof_indices, dtype=wp.int32, device=device),
         )
     return Workspace(
         runtime,

@@ -1,4 +1,4 @@
-"""Project distributed and attached inertias through a serial motion field."""
+"""Project distributed and attached inertias through a tree of motion increments."""
 
 from dataclasses import replace
 
@@ -252,7 +252,7 @@ def assemble(
     """Assemble compensation efforts, generalized inertia or a scalar energy.
 
     Args:
-        plan: Serial dynamics layout.
+        plan: Tree dynamics layout.
         name: Individual term or combined solve.
         params: One world of physical inputs.
         q: Generalized coordinates.

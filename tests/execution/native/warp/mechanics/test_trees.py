@@ -1,0 +1,202 @@
+"""Warp open tree mechanics, mixed model batches and CUDA replay."""
+
+import numpy as np
+import pytest
+import warp as wp
+
+from soromox import ModelRuntime, SemiImplicitEuler
+from soromox import model as sm
+from soromox.execution.warp import api
+from tests.cases.mechanisms import compliant_arm, hinged_tree, mixed_tree, uniform_rod
+from tests.execution.derivative_cases import check_forward_dynamics_derivatives
+from tests.execution.mechanical_cases import (
+    check_hinged_tree,
+    check_mixed_tree,
+    check_nested_tree,
+)
+
+
+def test_tree_derivatives(device: str) -> None:
+    """Check both directions through a shared GVS trunk and its child loads.
+
+    Args:
+        device: Warp CPU or CUDA device.
+    """
+    run = mixed_tree().prepare(
+        backend="warp",
+        device=device,
+        dtype="float64",
+        num_worlds=2,
+        forward_dynamics_solver="recursive",
+    )
+    check_forward_dynamics_derivatives(run, lambda x: x.numpy())
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_hinged_tree(device: str, solver: str) -> None:
+    """Check the Y mechanism against independent rigid body mechanics.
+
+    Args:
+        device: Warp device.
+        solver: Solver used to recover coupled accelerations.
+    """
+    run = hinged_tree(reverse=solver == "recursive").prepare(
+        backend="warp",
+        device=device,
+        dtype="float64",
+        num_worlds=2,
+        forward_dynamics_solver=solver,
+    )
+    check_hinged_tree(run, lambda x: x.numpy())
+
+
+def test_interior_fork(device: str) -> None:
+    """Check two branches mounted on a variable strain trunk.
+
+    Args:
+        device: Warp device.
+    """
+    check_mixed_tree(
+        lambda model: model.prepare(
+            backend="warp", device=device, dtype="float64", num_worlds=2
+        ),
+        lambda x: x.numpy(),
+    )
+
+
+@pytest.mark.parametrize("siblings", [1, 127])
+def test_branch_workspace(device: str, siblings: int) -> None:
+    """Keep scratch proportional to the selected path as the fork widens.
+
+    Args:
+        device: Warp CPU or CUDA device.
+        siblings: Number of branches preceding the selected child.
+    """
+    root = uniform_rod("root", 0.2)
+    spec = sm.ModelSpec(root)
+    for i in range(siblings + 1):
+        child = uniform_rod(f"child{i}", 0.1)
+        joint = sm.JointSpec.revolute(f"hinge{i}", axis=(0, 0, 1))
+        spec = spec.attach(child, parent=root.tip, joint=joint)
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(order=0, strain_components=("kappa_z",))
+    )
+    run = model.prepare(backend="warp", device=device, dtype="float64", num_worlds=2)
+    workspace = api.allocate_workspace(run, "jacobian", target=child.tip)
+    group = workspace.groups[model]
+    assert group.path.columns.shape == (2, 4, 3)
+    np.testing.assert_equal(
+        group.dof_indices.numpy(), [0, 2 * siblings + 1, 2 * siblings + 2]
+    )
+    params = run.parameters()
+    jac = run.jacobian(
+        params, run.state(params), child.tip, workspace=workspace
+    ).numpy()
+    np.testing.assert_equal(jac[:, :, 1:-2], 0)
+    np.testing.assert_allclose(jac[:, 2, [0, -2, -1]], [[0.2, 1, 0.1]] * 2)
+
+
+def test_replace_and_advance_trees(device: str) -> None:
+    """Compare surviving rows with independent steps computed before each edit.
+
+    Args:
+        device: Warp CPU or CUDA device.
+    """
+    rigid = hinged_tree()
+    rod = mixed_tree(fraction=(0.35, 0.75, 0.5))
+    other = hinged_tree()
+    chain = compliant_arm().build()
+    run = ModelRuntime.from_models(
+        [rigid, rod, rigid, rod, chain, rod],
+        backend="warp",
+        device=device,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    lengths = np.array([0.2, 0.24, 0.28])
+    params = (
+        run.parameters().at[rod][rod.spec.root].set(length=run.import_arrays(lengths))
+    )
+    state, control = run.allocate_state(), run.control()
+    for model in (rigid, rod):
+        rows = state[model]
+        values = np.arange(1, rows.q.size + 1, dtype=float).reshape(rows.q.shape)
+        rows.q.assign(0.01 * values)
+        rows.v.assign(-0.02 * values)
+
+    # Replacement can reuse the input buffers. Save independent references first.
+    expected = {}
+    for model in (rigid, rod, chain, other):
+        count = len(run.groups.get(model, ()))
+        local = model.prepare(
+            backend="warp", device=device, dtype="float64", num_worlds=count or 1
+        )
+        fields = local.parameters()
+        if model is rod:
+            fields = fields.at[rod.spec.root].set(length=local.import_arrays(lengths))
+        reference = local.allocate_state()
+        if count:
+            reference.q.assign(state[model].q)
+            reference.v.assign(state[model].v)
+        direct = local.integrator(SemiImplicitEuler(), dt=1e-5)
+        for _ in range(2):
+            reference = direct.step(fields, reference)
+        expected[model] = reference.q.numpy().copy(), reference.v.numpy().copy()
+
+    for removed, world in enumerate((1, 3), start=1):
+        result = run.replace_models({world: other}, params, state, control)
+        run, params, state, control = (
+            result.runtime,
+            result.params,
+            result.state,
+            result.control,
+        )
+        assert state[rigid].world_ids == (0, 2)
+        assert state[rod].world_ids == (1, 3, 5)[removed:]
+        assert state[other].world_ids == (1, 3)[:removed]
+        np.testing.assert_equal(
+            params[rod][rod.spec.root].length.numpy(), lengths[removed:]
+        )
+        solver = run.integrator(SemiImplicitEuler(), dt=1e-5)
+        rollout = solver.rollout(params, state, control, duration=2e-5)
+        for model in run.groups:
+            actual = rollout.continuation.state[model]
+            for values, baseline in zip(
+                (actual.q, actual.v), expected[model], strict=True
+            ):
+                if model is rod:
+                    baseline = baseline[removed:]
+                elif model is other:
+                    baseline = np.repeat(baseline, removed, axis=0)
+                np.testing.assert_allclose(
+                    values.numpy(), baseline, atol=1e-10, rtol=1e-10
+                )
+    if wp.get_device(device).is_cuda:
+        status = run.status()
+        graph = solver.capture(params, state, control, steps=2, status=status)
+        graph.launch()
+        status.raise_if_failed()
+        for model in run.groups:
+            np.testing.assert_allclose(
+                state[model].v.numpy(),
+                rollout.continuation.state[model].v.numpy(),
+                atol=1e-10,
+            )
+
+
+def test_nested_rollout(device: str) -> None:
+    """Advance a nested tree with one internal drive.
+
+    Args:
+        device: Warp CPU or CUDA device.
+    """
+    check_nested_tree(
+        lambda model: model.prepare(
+            backend="warp",
+            device=device,
+            num_worlds=2,
+            dtype="float64",
+            forward_dynamics_solver="recursive",
+        ),
+        lambda x: x.numpy(),
+    )

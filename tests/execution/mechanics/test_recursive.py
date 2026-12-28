@@ -6,7 +6,7 @@ from soromox import ModelRuntime
 from soromox.execution import UnsupportedQueryError, backends
 from soromox.execution.mechanics import layout
 from soromox.execution.mechanics.blocks import elimination_schedule
-from tests.cases.mechanisms import floating_rod_with_payload, serial_model
+from tests.cases.mechanisms import floating_rod_with_payload, mixed_tree, serial_model
 from tests.execution.test_runtime import Probe
 
 
@@ -50,3 +50,16 @@ def test_cell_partition() -> None:
     # The metric mounting point can cross a cell boundary after a length edit.
     merged = elimination_schedule(layout.dynamics(floating_rod_with_payload(), 2).path)
     assert merged.blocks[:, :2].tolist() == [[0, 6], [6, 18]]
+
+
+def test_interior_fork_sources() -> None:
+    """Both children contribute to one shared node inside the trunk."""
+    path = layout.dynamics(mixed_tree(), 2).path
+    schedule = elimination_schedule(path)
+    assert schedule.blocks[:, 2].tolist() == [-1, 0, 0]
+    _, _, _, _, begin, end = schedule.blocks[0]
+    sources = schedule.sources[begin:end]
+    children = sources[sources[:, 1] < 0]
+    assert sorted(children[:, 2]) == [1, 2]
+    assert children[0, 0] == children[1, 0] != 0
+    assert schedule.blocks[1:, 3].tolist() == children[:, 0].tolist()

@@ -1,4 +1,4 @@
-"""Instantaneous kinematics and mechanics for serial mechanisms."""
+"""Instantaneous kinematics and mechanics for open kinematic trees."""
 
 from dataclasses import replace
 
@@ -65,9 +65,19 @@ def _one(
     code = jnp.asarray(StatusCode.OK, dtype=jnp.int32)
     result: _Result
     if target is not None:
+        indices = target.dof_indices
+        if indices is not None:
+            # A free root stores one extra quaternion coordinate before column zero.
+            if indices.size and q.size != v.size:
+                q = jnp.concatenate((q[:1], q[1:][indices]))
+            else:
+                q = q[indices]
         result, valid = sample_frames(
             target, packed_params, q, coordinates, name == "jacobian"
         )
+        if indices is not None and name == "jacobian":
+            full = jnp.zeros((*result.shape[:-1], v.size), dtype=result.dtype)
+            result = full.at[..., indices].set(result)
         valid &= jnp.isfinite(q).all()
     elif name in DERIVED_MATRICES or name in FORCE_COMPONENTS or name in ENERGIES:
         assert plan is not None
@@ -183,7 +193,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         mount = None
         if plan is None:
             assert target is not None
-            mount = traversal.kinematics(model, runtime.num_worlds, target)
+            mount = traversal.kinematics(model, runtime.num_worlds, target).compact()
             path = mount
         else:
             path = plan.path

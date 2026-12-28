@@ -147,7 +147,7 @@ def record_recursive_dynamics(
 
     Args:
         graph: Scalar recording for one world.
-        plan: Mass sites and serial motions.
+        plan: Mass sites and parent-relative motions.
         packed_params: Packed physical parameters.
         q: Configuration in storage order.
         v: Velocity in tangent coordinates.

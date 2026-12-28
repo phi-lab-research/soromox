@@ -91,7 +91,7 @@ def dynamics(
     """Map physical masses and springs to motion nodes and velocity slices.
 
     Args:
-        model: Validated serial mechanism.
+        model: Validated open kinematic tree.
         num_worlds: Number of instances in the group.
         reduce_rigid: Collapse fixed shape inertia on the owning base.
         frame_rows: Original rows of world-dependent physical mounts.

@@ -1,4 +1,4 @@
-"""Serial increments, strain bases and frame poses in scalar expressions."""
+"""Parent-relative increments, strain bases and frame poses in scalar expressions."""
 
 import numpy as np
 
