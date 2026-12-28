@@ -281,6 +281,14 @@ A numerical failure marks all fields of the failed world with NaNs.
 A singular inertia matrix can still be inspected and multiplied. Solving
 for acceleration requires a nonsingular matrix.
 
+### Static balance
+
+`runtime.static_residual(params, state)` returns the effort required to hold
+the current configuration. It adds gravitational and elastic compensation
+at zero velocity. Subtract the applied generalized load to test equilibrium.
+A free equilibrium has zero residual. Request derivatives through
+`runtime.query("static_residual", wrt=("state",))` on either backend.
+
 ### System matrices and energies
 
 Use the system matrices for vibration analysis, parameter identification

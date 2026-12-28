@@ -56,7 +56,7 @@ class Query(ABC):
                     if item.spatial_discretization.basis is None
                     else ("planar " if item.link.strain_plane == "xy" else "spatial ")
                     + "constant strain"
-                    if item.spatial_discretization.basis.order == 0
+                    if item.spatial_discretization.is_constant
                     else ("planar " if item.link.strain_plane == "xy" else "spatial ")
                     + "variable strain"
                     for item in model.link_layouts

@@ -7,44 +7,9 @@ from dataclasses import dataclass
 from math import prod
 
 from .quadrature import GaussLegendre, QuadratureLayout, _integer
+from .strain_basis import _COMPONENTS, LegendreBasis, StrainBasis
 
-_COMPONENTS = ("kappa_x", "kappa_y", "kappa_z", "sigma_x", "sigma_y", "sigma_z")
 _XY_COMPONENTS = ("kappa_z", "sigma_x", "sigma_y")
-
-
-@dataclass(frozen=True, slots=True)
-class LegendreBasis:
-    """Describe independent Legendre coefficients in each strain cell.
-
-    Use the ordinary Legendre polynomials on [-1, 1] from cell start to end.
-    Each coefficient has the units of its strain component.
-
-    Args:
-        order: Maximum degree, including degree zero.
-        strain_components: Nonempty subset of kappa_x, kappa_y, kappa_z
-            [rad/m], sigma_x, sigma_y, sigma_z [dimensionless], in that order.
-
-    Raises:
-        ValueError: If the degree or component sequence is invalid.
-    """
-
-    order: int
-    """Largest polynomial degree per active component."""
-    strain_components: tuple[str, ...] = _COMPONENTS
-    """Active components in canonical strain order."""
-
-    def __post_init__(self) -> None:
-        """Freeze the component sequence and check canonical order."""
-        object.__setattr__(self, "order", _integer(self.order, "order", minimum=0))
-        components = tuple(self.strain_components)
-        if not components or components != tuple(
-            c for c in _COMPONENTS if c in components
-        ):
-            raise ValueError(
-                "strain_components must be a nonempty, unique subset in order "
-                f"{_COMPONENTS}"
-            )
-        object.__setattr__(self, "strain_components", components)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -63,7 +28,7 @@ class GVS:
             into more than one strain cell.
     """
 
-    basis: LegendreBasis | None
+    basis: StrainBasis | None
     """Basis shared by all cells, or None for a rigid shape."""
     cells: int = 1
     """Number of independent sets of coefficients."""
@@ -72,8 +37,8 @@ class GVS:
 
     def __post_init__(self) -> None:
         """Validate the partition independently of the physical link."""
-        if self.basis is not None and not isinstance(self.basis, LegendreBasis):
-            raise TypeError("Expected a LegendreBasis or None")
+        if self.basis is not None and not isinstance(self.basis, StrainBasis):
+            raise TypeError("Expected a StrainBasis or None")
         object.__setattr__(self, "cells", _integer(self.cells, "cells"))
         if self.basis is None and self.cells != 1:
             raise ValueError("A rigid link has one integration region")
@@ -98,6 +63,7 @@ class GVS:
         *,
         order: int,
         cells: int = 1,
+        normalize_rotation: bool = False,
         strain_components: Sequence[str] = _COMPONENTS,
         quadrature: GaussLegendre = GaussLegendre(),
     ) -> GVS:
@@ -106,6 +72,7 @@ class GVS:
         Args:
             order: Nonnegative polynomial degree. Zero gives constant increments.
             cells: Positive number of equal cells per link.
+            normalize_rotation: Divide angular modes by the current reference link length.
             strain_components: Active components in canonical order.
             quadrature: Integration rule. Build requires at least order + 1
                 nodes per cell before additional physical splits.
@@ -117,22 +84,49 @@ class GVS:
             ValueError: If the order, partition or component sequence is invalid.
         """
         return cls(
-            basis=LegendreBasis(order, tuple(strain_components)),
+            basis=LegendreBasis(
+                order,
+                strain_components=tuple(strain_components),
+                normalize_rotation=normalize_rotation,
+            ),
             cells=cells,
             quadrature=quadrature,
         )
 
     @property
-    def coefficient_shape(self) -> tuple[int, int, int]:
+    def is_constant(self) -> bool:
+        """Identify the constant strain integration shortcut.
+
+        Returns:
+            True for rigid links and the built-in unit mode.
+        """
+        return self.basis is None or (
+            type(self.basis) is LegendreBasis and self.basis.order == 0
+        )
+
+    @property
+    def normalize_rotation(self) -> bool:
+        """Determine the units of angular coordinates.
+
+        Returns:
+            True for integrated angles in radians.
+        """
+        return self.basis is not None and self.basis.normalize_rotation
+
+    @property
+    def coefficient_shape(self) -> tuple[int, ...]:
         """Describe the row-major layout of the strain block.
 
         Returns:
-            Counts of cells, active components and degrees, in that order.
-            The last axis varies fastest. A rigid link has shape (1, 0, 0).
+            Counts of cells, active components and modes, in that order.
+            Unequal widths use a flat coordinate axis per cell. A rigid link has shape (1, 0, 0).
         """
         if self.basis is None:
             return 1, 0, 0
-        return self.cells, len(self.basis.strain_components), self.basis.order + 1
+        counts = self.basis.mode_counts
+        if len(set(counts)) > 1:
+            return self.cells, sum(counts)
+        return self.cells, len(counts), counts[0]
 
     @property
     def num_coordinates(self) -> int:
@@ -165,9 +159,9 @@ class GVS:
                 raise ValueError(f"strain_plane='xy' only permits {_XY_COMPONENTS}")
             if (
                 self.quadrature.points * self.quadrature.intervals
-                < self.basis.order + 1
+                < self.basis.minimum_quadrature_points
             ):
                 raise ValueError(
-                    "Legendre quadrature requires at least order + 1 nodes per cell"
+                    f"Quadrature requires at least {self.basis.minimum_quadrature_points} nodes per cell for this basis"
                 )
         return self.quadrature.resolve(cells=self.cells, breakpoints=breakpoints)

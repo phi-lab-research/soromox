@@ -12,7 +12,12 @@ from soromox.execution import UnsupportedQueryError
 from soromox.execution.jax.mechanics.assembly import assemble
 from soromox.execution.mechanics import layout
 from tests.cases.mechanisms import filtered_flexor
-from tests.execution.constitutive_cases import check_constitutive_terms
+from tests.execution.constitutive_cases import (
+    check_constitutive_terms,
+    check_custom_modes,
+    check_mixed_modes,
+    check_static_balance,
+)
 
 
 def test_constitutive_terms() -> None:
@@ -67,3 +72,21 @@ def test_energy_dispatch() -> None:
     with patch.object(jax, "jacfwd", side_effect=AssertionError("full Jacobian")):
         for query in (run.gravitational_energy, run.kinetic_energy, run.total_energy):
             assert jnp.isfinite(query(params, state)).all()
+
+
+def test_static_balance() -> None:
+    """Check user modes and static compensation on JAX."""
+    with jax.enable_x64(True):
+        check_static_balance("jax", "cpu", np.asarray)
+
+
+def test_custom_modes() -> None:
+    """Integrate an axial cosine mode on JAX."""
+    with jax.enable_x64(True):
+        check_custom_modes("jax", "cpu", np.asarray)
+
+
+def test_mixed_modes() -> None:
+    """Check mixed strain families and length derivatives on JAX."""
+    with jax.enable_x64(True):
+        check_mixed_modes("jax", "cpu", np.asarray)

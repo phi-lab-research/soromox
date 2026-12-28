@@ -4,6 +4,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from . import so2
+from .jacobian_coefficients import sine_over_angle
 
 
 def pose(angle: Array, x: Array, y: Array) -> Array:
@@ -36,6 +37,6 @@ def exp(xi: Array) -> Array:
         Embedded planar exponential.
     """
     angle, x, y = xi
-    a = jnp.sinc(angle / jnp.pi)
-    b = 0.5 * angle * jnp.sinc(angle / (2 * jnp.pi)) ** 2
+    a = sine_over_angle(angle)
+    b = 0.5 * angle * sine_over_angle(0.5 * angle) ** 2
     return pose(angle, a * x - b * y, b * x + a * y)

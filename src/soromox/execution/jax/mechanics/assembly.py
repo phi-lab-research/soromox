@@ -13,7 +13,7 @@ from ...queries import UnsupportedQueryError
 from ..math.lie_algebra import se3
 from .configuration import configuration_rate_matrix
 from .kinematics import eval_frame_motion, point_jacobians
-from .strain import basis
+from .strain_basis import eval_strain_basis
 
 
 def mass_path(plan: layout.Dynamics) -> traversal.Traversal:
@@ -145,7 +145,9 @@ def _mass_properties(
     ) @ rotation.transpose(0, 2, 1)
     nodes = plan.path.targets[: len(rods)]
     steps = jnp.asarray(plan.path.steps[nodes], dtype=q.dtype)
-    B = basis(plan.path, steps, jnp.asarray(rods[:, layout.FRACTION], dtype=q.dtype))
+    B = eval_strain_basis(
+        plan.path, steps, jnp.asarray(rods[:, layout.FRACTION], dtype=q.dtype), params
+    )
     if plan.rigid_groups:
         starts, stops = np.asarray(plan.rigid_groups).T
         sites = np.concatenate([np.arange(a, b) for a, b in plan.rigid_groups])
@@ -265,7 +267,12 @@ def assemble(
     """
     components = ENERGY_COMPONENTS.get(name)
     coupled = name in ("dynamics_terms", "forward_dynamics")
-    if components is None and not coupled and name not in TERM_NAMES:
+    if (
+        components is None
+        and not coupled
+        and name not in TERM_NAMES
+        and name != "static_residual"
+    ):
         raise UnsupportedQueryError(f"Unknown dynamics assembly: {name}")
     free = q.size != v.size
     physical = q
@@ -374,6 +381,8 @@ def assemble(
     valid &= ok
     angular, linear = J[:, :3], J[:, 3:]
     gravity = -jnp.einsum("s,sin,i->n", mass, linear, params[:3])
+    if name == "static_residual":
+        return DynamicsTerms(matrix, coriolis, gravity, passive), valid
     if plan.supports_planar_inertia:
         spin = angular[:, 2]
         iz = inertia[:, 2, 2]

@@ -123,7 +123,7 @@ def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:
         rows.extend(items)
         cursor = end
         width = max(width, end - first)
-    if cursor != len(path.components):
+    if cursor != len(path.strain_basis.components):
         raise UnsupportedQueryError("Incomplete recursive coordinate partition")
     return BlockSchedule(
         np.asarray(blocks, np.int32).reshape(-1, 6),

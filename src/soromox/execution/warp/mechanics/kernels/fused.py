@@ -22,6 +22,7 @@ _CORIOLIS_FORCE = wp.constant(OPERATION_IDS["coriolis_force"])
 _GRAVITY_FORCE = wp.constant(OPERATION_IDS["gravity_force"])
 _PASSIVE_FORCE = wp.constant(OPERATION_IDS["passive_force"])
 _DYNAMICS_TERMS = wp.constant(OPERATION_IDS["dynamics_terms"])
+_STATIC_RESIDUAL = wp.constant(OPERATION_IDS["static_residual"])
 _FORWARD_DYNAMICS = wp.constant(OPERATION_IDS["forward_dynamics"])
 _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 _SINGULAR = wp.constant(int(StatusCode.SINGULAR))
@@ -216,7 +217,11 @@ def evaluate_mechanics_kernel(
     )
     compute_inertia = combined or operation_id == _INERTIA_MATRIX
     compute_coriolis = combined or operation_id == _CORIOLIS_FORCE
-    compute_gravity = combined or operation_id == _GRAVITY_FORCE
+    static_balance = operation_id == _STATIC_RESIDUAL
+    compute_gravity = combined or operation_id == _GRAVITY_FORCE or static_balance
+    if static_balance:
+        for j in range(num_dofs):
+            packed_params[world, offset + num_dofs + j] = wp.float64(0.0)
     status = int(0)
     valid = eval_frame_motion(
         path,
@@ -267,12 +272,14 @@ def evaluate_mechanics_kernel(
         start = int(0)
         if operation_id == _CORIOLIS_FORCE:
             start = num_dofs * num_dofs
-        elif operation_id == _GRAVITY_FORCE:
+        elif operation_id == _GRAVITY_FORCE or static_balance:
             start = num_dofs * num_dofs + num_dofs
         elif operation_id == _PASSIVE_FORCE:
             start = num_dofs * num_dofs + 2 * num_dofs
         for j in range(result.shape[1]):
             result[world, j] = data.terms[world, start + j]
+            if static_balance:
+                result[world, j] += data.terms[world, start + num_dofs + j]
     for j in range(result.shape[1]):
         if status == 0 and not wp.isfinite(result[world, j]):
             status = _INVALID_INPUT

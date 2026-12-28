@@ -6,17 +6,24 @@ from typing import Any
 import numpy as np
 
 from ... import model as sm
-from ...model.spatial_discretization import _COMPONENTS
 from ..queries import UnsupportedQueryError
+from .strain_basis import (
+    PolynomialBasisLayout,
+    StrainBasisLayout,
+    StrainBasisTable,
+    pack_coefficients,
+    prepare_strain_basis,
+    sample_strain_basis,
+)
 
-# Scalar columns of a step. The last 16 entries hold a row-major fixed pose.
+# Scalar columns of a step. Basis offsets follow the fixed pose.
 (
     PARENT,
     KIND,
     FIELD,
     START,
     STOP,
-    DEGREE,
+    IS_VARIABLE_STRAIN,
     CELLS,
     CELL,
     LOWER,
@@ -25,6 +32,12 @@ from ..queries import UnsupportedQueryError
     IS_PLANAR,
     POSE,
 ) = range(13)
+COEFFICIENT_START = POSE + 16
+NORMALIZE = COEFFICIENT_START + 1
+DEGREE = NORMALIZE + 1
+SAMPLE_START = DEGREE + 1
+# Columns in each sampled mode row.
+LEFT, RIGHT, END = range(3)
 FIXED, REVOLUTE, PRISMATIC, BACKBONE, PLANAR, FREE = range(6)
 
 
@@ -40,10 +53,9 @@ class Traversal:
     width: int
     steps: np.ndarray
     coordinates: np.ndarray
-    components: np.ndarray
     targets: np.ndarray
     sample_shape: tuple[int, ...]
-    max_degree: int
+    strain_basis: StrainBasisTable
 
 
 class Builder:
@@ -68,7 +80,7 @@ class Builder:
         self.coordinates: list[np.ndarray] = []
         self.indices: dict[tuple, int] = {}
         self.components = np.zeros(model.num_generalized_velocities, np.int32)
-        self.max_degree = 0
+        self.strain_bases: dict[int, StrainBasisLayout] = {}
         self.add(0)
         self.add_field(None, "gravity", 3)
         self.edges = {edge.child: edge for edge in model.spec.connections}
@@ -106,15 +118,10 @@ class Builder:
                 self.offsets[link] = self.width
                 self.add_field(link, "length")
                 self.add_field(link, "reference_strain", 6)
-                if choice.basis is not None:
-                    order = choice.basis.order
-                    self.max_degree = max(self.max_degree, order)
-                    self.components[link_layout.v] = [
-                        _COMPONENTS.index(component)
-                        for _ in range(choice.cells)
-                        for component in choice.basis.strain_components
-                        for _ in range(order + 1)
-                    ]
+                layout = prepare_strain_basis(choice)
+                if layout is not None:
+                    self.strain_bases[self.offsets[link]] = layout
+                    self.components[link_layout.v] = layout.components * layout.cells
 
     def add_field(self, owner: Any, name: str, width: int = 1) -> None:
         """Register physical storage shared by all worlds.
@@ -138,7 +145,7 @@ class Builder:
         start: int = 0,
         stop: int = 0,
         *,
-        degree: int = 0,
+        is_variable_strain: bool = False,
         cells: int = 1,
         cell: int = 0,
         lower: float = 0.0,
@@ -156,7 +163,7 @@ class Builder:
             field: Physical field offset.
             start: First coordinate.
             stop: Exclusive coordinate limit.
-            degree: Maximum Legendre degree.
+            is_variable_strain: Whether strain varies within the cell and needs two samples.
             cells: Strain cells on this link.
             cell: Current strain cell.
             lower: Interval start as a link fraction.
@@ -175,7 +182,7 @@ class Builder:
             field,
             start,
             stop,
-            degree,
+            int(is_variable_strain),
             cells,
             cell,
             lower,
@@ -266,17 +273,19 @@ class Builder:
         link = self.model.link_layouts[index]
         gvs = link.spatial_discretization
         assert gvs is not None and link.quadrature is not None
-        degree = gvs.basis.order if gvs.basis else 0
+        is_variable_strain = not gvs.is_constant
         width = gvs.num_coordinates // gvs.cells
         boundaries = (
-            link.quadrature.boundaries if degree else np.linspace(0, 1, gvs.cells + 1)
+            link.quadrature.boundaries
+            if is_variable_strain
+            else np.linspace(0, 1, gvs.cells + 1)
         )
         for left, right in zip(boundaries[:-1], boundaries[1:], strict=True):
             cell = int((left + right) * 0.5 * gvs.cells)
             start = link.v.start + cell * width
             # Refine variable strain transport independently of mass weights.
             points = np.linspace(
-                left, right, (gvs.quadrature.points if degree else 1) + 1
+                left, right, (gvs.quadrature.points if is_variable_strain else 1) + 1
             )
             for lo, hi in zip(points[:-1], points[1:], strict=True):
                 if not metric and np.max(endpoint) <= lo:
@@ -288,7 +297,7 @@ class Builder:
                     self.offsets[link.link],
                     start,
                     start + width,
-                    degree=degree,
+                    is_variable_strain=is_variable_strain,
                     cells=gvs.cells,
                     cell=cell,
                     lower=lo,
@@ -309,16 +318,83 @@ class Builder:
         Returns:
             Packed steps, field keys and requested output nodes.
         """
+        steps = np.asarray(self.steps, float)
+        coordinates = np.stack(self.coordinates, axis=1).astype(float)
+        active_fields = set(steps[steps[:, KIND] == BACKBONE, FIELD])
+        coefficients, offsets = pack_coefficients(
+            layout
+            for field, layout in self.strain_bases.items()
+            if field in active_fields
+        )
+        samples = []
+        sample_count = 0
+        steps = np.pad(steps, ((0, 0), (0, 4)))
+        steps[:, COEFFICIENT_START] = -1
+        steps[:, SAMPLE_START] = -1
+        for field, layout in self.strain_bases.items():
+            selected = (steps[:, KIND] == BACKBONE) & (steps[:, FIELD] == field)
+            steps[selected, NORMALIZE] = layout.basis.normalize_rotation
+            if isinstance(layout, PolynomialBasisLayout):
+                steps[selected, DEGREE] = layout.basis.order
+                steps[selected, COEFFICIENT_START] = offsets.get(layout.basis, -1)
+            elif np.any(selected):
+                block = _sample_intervals(
+                    layout, steps[selected], coordinates[:, selected]
+                )
+                width = len(layout.components)
+                steps[selected, SAMPLE_START] = (
+                    sample_count + np.arange(np.sum(selected)) * width
+                )
+                sample_count += block.shape[1]
+                samples.append(block)
+        worlds = max((len(x) for x in samples), default=1)
+        table = (
+            np.concatenate(
+                [np.broadcast_to(x, (worlds, *x.shape[1:])) for x in samples], axis=1
+            )
+            if samples
+            else np.empty((1, 0, 3))
+        )
         return Traversal(
             tuple(self.fields),
             self.width,
-            np.asarray(self.steps, float),
-            np.stack(self.coordinates, axis=1).astype(float),
-            self.components,
+            steps,
+            coordinates,
             np.array(targets, np.int32),
             shape,
-            self.max_degree,
+            StrainBasisTable(self.components, coefficients, table),
         )
+
+
+def _sample_intervals(
+    layout: StrainBasisLayout, steps: np.ndarray, coordinates: np.ndarray
+) -> np.ndarray:
+    """Tabulate custom modes at both Magnus samples and the material site.
+
+    Args:
+        layout: Column order and sampling rule for the selected link.
+        steps: Intervals belonging to one link.
+        coordinates: Shared or per-world endpoints of the selected intervals.
+
+    Returns:
+        Unscaled values by world, interval column and sample slot.
+
+    Raises:
+        UnsupportedQueryError: If editable length determines the sample locations.
+    """
+    if steps[:, METRIC].any():
+        raise UnsupportedQueryError(
+            "Custom strain modes require fractional frames. Use PolynomialBasis.interpolate for metric frames."
+        )
+    if np.all(coordinates == coordinates[:1]):
+        coordinates = coordinates[:1]
+    lower = steps[:, LOWER]
+    span = np.clip(coordinates, lower, steps[:, UPPER]) - lower
+    fraction = lower[None, :, None] + span[..., None] * np.array(
+        [0.5 - 3**0.5 / 6, 0.5 + 3**0.5 / 6, 1.0]
+    )
+    values = sample_strain_basis(layout, fraction, steps[None, :, CELL, None])
+    return values.swapaxes(-1, -2).reshape(len(coordinates), -1, 3)
 
 
 def kinematics(model: sm.Model, num_worlds: int, target: sm.Frame) -> Traversal:

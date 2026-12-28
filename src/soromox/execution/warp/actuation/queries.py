@@ -64,6 +64,9 @@ def _integrate_tendon(
         lengths = params[plan.length_start + link_index].values
         reference_strain = params[plan.reference_strain_start + link_index].values
         length = wp.float64(lengths[local_world_id % lengths.shape[0]])
+        scale = wp.float64(1.0)
+        if plan.node_indices[node, layout.NORMALIZE] != 0:
+            scale = scale / length
         reference_start = (local_world_id * 6) % reference_strain.shape[0]
         slope = wp.vec3d(wp.float64(0.0), plan.nodes[node, 4], plan.nodes[node, 5])
         offset = (
@@ -77,7 +80,7 @@ def _integrate_tendon(
             extension[axis] = wp.float64(reference_strain[reference_start + axis + 3])
             for mode in range(num_modes):
                 value = wp.float64(q[local_world_id, q_start + mode])
-                curvature[axis] += plan.basis[node, mode, axis] * value
+                curvature[axis] += scale * plan.basis[node, mode, axis] * value
                 extension[axis] += plan.basis[node, mode, axis + 3] * value
         direction = plan.nodes[node, 6]
         tangent = direction * (extension + wp.cross(curvature, offset)) + slope
@@ -92,7 +95,7 @@ def _integrate_tendon(
             contribution = wp.float64(0.0)
             for axis in range(3):
                 contribution += (
-                    moment[axis] * plan.basis[node, mode, axis]
+                    moment[axis] * scale * plan.basis[node, mode, axis]
                     + force[axis] * plan.basis[node, mode, axis + 3]
                 )
             actuation_matrix[local_world_id, v_start + mode, channel_index] += type(

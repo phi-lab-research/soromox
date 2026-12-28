@@ -65,8 +65,12 @@ def eval_query(
         link, basis = strain_map(model, values["target"], run.num_worlds)
         if not np.all(basis == basis[:1]):
             raise UnsupportedQueryError("Warp strain requires shared samples")
+        weights = basis[0]
+        if link.layout.spatial_discretization.normalize_rotation:
+            weights = weights.astype(object)
+            weights[..., :3, :] /= params[model, link.spec, "length"].item()
         return [
-            params[model, link.spec, "reference_strain"] + basis[0] @ q[link.layout.q]
+            params[model, link.spec, "reference_strain"] + weights @ q[link.layout.q]
         ]
     kinematic = name in ("forward_kinematics", "jacobian")
     plan = (
@@ -149,6 +153,8 @@ def eval_query(
         mass, c, g, p, d, elastic, gravity = assembly.assemble(
             graph, plan, packed, q, v
         )
+        if name == "static_residual":
+            return (g + p - d,)
         if name in DERIVED_MATRICES:
             rows = []
             for unit in np.eye(len(v)):

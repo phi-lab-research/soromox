@@ -4,13 +4,13 @@ import warp as wp
 
 from ...mechanics import traversal
 from .magnus import Samples
-from .strain import basis_column
+from .strain_basis import StrainBasisTable, strain_basis_column
 
 
 @wp.func
 def eval_link_motion(
     steps: wp.array2d[wp.float64],
-    components: wp.array[int],
+    strain_basis: StrainBasisTable,
     packed_params: wp.array2d[wp.float64],
     local_world_id: int,
     node: int,
@@ -21,7 +21,7 @@ def eval_link_motion(
 
     Args:
         steps: Increment descriptors.
-        components: Component index of each coefficient.
+        strain_basis: Shared strain component maps and mode values.
         packed_params: World rows of physical fields followed by state.
         local_world_id: Group row.
         node: Current step.
@@ -52,11 +52,23 @@ def eval_link_motion(
         or samples.left[5] != wp.float64(0.0)
     ):
         return samples, False
-    if int(steps[node, traversal.DEGREE]) == 0:
+    if int(steps[node, traversal.IS_VARIABLE_STRAIN]) == 0:
         for k in range(
             int(steps[node, traversal.START]), int(steps[node, traversal.STOP])
         ):
-            samples.left[components[k]] += packed_params[local_world_id, offset + k]
+            samples.left += (
+                strain_basis_column(
+                    steps,
+                    strain_basis,
+                    local_world_id,
+                    length,
+                    node,
+                    k,
+                    samples.first,
+                    traversal.LEFT,
+                )
+                * packed_params[local_world_id, offset + k]
+            )
         return samples, length > wp.float64(0.0) and end >= wp.float64(
             0.0
         ) and end <= wp.float64(1.0)
@@ -64,10 +76,32 @@ def eval_link_motion(
     for k in range(int(steps[node, traversal.START]), int(steps[node, traversal.STOP])):
         q = packed_params[local_world_id, offset + k]
         samples.left = (
-            samples.left + basis_column(steps, components, node, k, samples.first) * q
+            samples.left
+            + strain_basis_column(
+                steps,
+                strain_basis,
+                local_world_id,
+                length,
+                node,
+                k,
+                samples.first,
+                traversal.LEFT,
+            )
+            * q
         )
         samples.right = (
-            samples.right + basis_column(steps, components, node, k, samples.second) * q
+            samples.right
+            + strain_basis_column(
+                steps,
+                strain_basis,
+                local_world_id,
+                length,
+                node,
+                k,
+                samples.second,
+                traversal.RIGHT,
+            )
+            * q
         )
     return samples, length > wp.float64(0.0) and end >= wp.float64(
         0.0

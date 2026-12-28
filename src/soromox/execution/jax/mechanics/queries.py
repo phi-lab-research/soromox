@@ -1,5 +1,7 @@
 """Instantaneous kinematics and mechanics for serial mechanisms."""
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 from jax import Array
@@ -83,8 +85,12 @@ def _one(
                 generalized_input=data,
                 coordinates=coordinates,
             )
+        if name == "static_residual":
+            v = jnp.zeros_like(v)
         terms, valid = assemble(plan, name, packed_params, q, v, coordinates)
-        if name in mech.TERM_NAMES:
+        if name == "static_residual":
+            result = terms.gravity_force + terms.passive_force
+        elif name in mech.TERM_NAMES:
             result = getattr(terms, name)
         elif name == "dynamics_terms":
             result = terms
@@ -159,8 +165,15 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         if name == "strain":
             assert target is not None
             link, weights = strain_map(model, target, runtime.num_worlds)
+            if link.layout.spatial_discretization.normalize_rotation:
+                length = params._leaves[model, link.spec, "length"]
+                weights = jnp.asarray(weights, dtype=state.q.dtype)
+                angular = (jnp.arange(6) < 3)[:, None]
+                weights = weights / jnp.where(
+                    angular, length.reshape((-1,) + (1,) * (weights.ndim - 1)), 1
+                )
             result, valid = sample_strain(
-                runtime._ops.array(runtime, weights),
+                jnp.asarray(weights, dtype=state.q.dtype),
                 state.q[:, link.layout.q],
                 params._leaves[model, link.spec, "reference_strain"],
                 runtime.num_worlds,
@@ -176,6 +189,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             path = plan.path
         values = [params._leaves[k] for k in path.fields]
         coordinates = runtime._ops.array(runtime, path.coordinates)
+        varying_modes = len(path.strain_basis.samples) > 1
+        if varying_modes:
+            values.append(runtime._ops.array(runtime, path.strain_basis.samples))
         data = (
             jnp.zeros(
                 (1, model.num_generalized_velocities),
@@ -201,9 +217,28 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             Returns:
                 One query value and scalar failure code.
             """
+            local_plan, local_mount = plan, mount
+            if varying_modes:
+                samples = leaves[-1]
+                leaves = leaves[:-1]
+                local_path = replace(
+                    path, strain_basis=replace(path.strain_basis, samples=samples[None])
+                )
+                if plan is None:
+                    local_mount = local_path
+                else:
+                    local_plan = replace(plan, path=local_path)
             packed_params = jnp.concatenate([jnp.ravel(x) for x in leaves])
             return _one(
-                plan, name, mount, packed_params, q, v, operand, endpoints, schedule
+                local_plan,
+                name,
+                local_mount,
+                packed_params,
+                q,
+                v,
+                operand,
+                endpoints,
+                schedule,
             )
 
         result, code = map_worlds(

@@ -7,8 +7,16 @@ import numpy as np
 import pytest
 
 from soromox import model as sm
+from soromox.execution import UnsupportedQueryError
 from soromox.execution.status import OPERATION_IDS, StatusCode
-from tests.cases.mechanisms import compliant_arm
+from soromox.model import presets
+from tests.cases.mechanisms import (
+    CosineBasis,
+    Flexor,
+    compliant_arm,
+    filtered_flexor,
+    hinged_rod,
+)
 
 
 def check_constitutive_terms(
@@ -105,4 +113,216 @@ def check_constitutive_terms(
     np.testing.assert_allclose(
         host(run.elastic_force(params, state)) + host(run.damping_force(params, state)),
         host(terms.passive_force),
+    )
+
+
+def check_static_balance(
+    backend: str, device: str, host: Callable[[Any], np.ndarray]
+) -> None:
+    """Verify held effort and a custom axial field against analytic integrals.
+
+    Args:
+        backend: Backend name.
+        device: Execution device.
+        host: Copy native values for comparison.
+    """
+    model = presets.pendulum(lengths=(0.4,), masses=(2.0,)).build()
+    run = model.prepare(backend=backend, device=device, dtype="float64")
+    params = run.parameters()
+    state = run.state(params)
+    hold = run.static_residual(params, state)
+    np.testing.assert_allclose(host(hold), 2 * 9.81 * 0.2)
+    np.testing.assert_allclose(
+        host(run.forward_dynamics(params, state, external_force=hold)), 0.0, atol=1e-10
+    )
+    with pytest.raises(UnsupportedQueryError):
+        run.query("inverse_kinematics")
+    basis = sm.PolynomialBasis(
+        order=1,
+        name="endpoints",
+        strain_components=("sigma_x",),
+        coefficients=((0.5, -0.5), (0.5, 0.5)),
+    )
+    spec = sm.ModelSpec(
+        sm.LinkSpec(
+            "axial_rod",
+            length=0.2,
+            density=1000.0,
+            strain_plane="xy",
+            cross_section=sm.CrossSection.circular(radius=0.01),
+            material=sm.IsotropicMaterial(1e6, 0.3),
+        ),
+        gravity=(0, -9.81, 0),
+    )
+    model = spec.build(spatial_discretization=sm.GVS(basis=basis))
+    run = model.prepare(backend=backend, device=device, dtype="float64")
+    params = run.parameters()
+    state = run.state(
+        params, q=run._ops.array(run, [[0.1, 0.3]]), v=run._ops.array(run, [[0.1, 0.2]])
+    )
+    np.testing.assert_allclose(
+        host(run.forward_kinematics(params, state, spec.root.tip))[0, 0, 3], 0.24
+    )
+    np.testing.assert_allclose(
+        host(run.strain(params, state, spec.root.frame(fraction=[[0.0, 0.5, 1.0]])))[
+            0, :, 3
+        ],
+        [1.1, 1.2, 1.3],
+    )
+    stiffness = 1e6 * np.pi * 0.01**2 * 0.2 * np.array([[2.0, 1.0], [1.0, 2.0]]) / 6
+    np.testing.assert_allclose(
+        host(run.static_residual(params, state)), [[0.1, 0.3]] @ stiffness
+    )
+    _, grad = run.query("static_residual", wrt=("state",)).vjp(
+        params, state, seed=run._ops.array(run, [[1.0, 0.0]])
+    )
+    np.testing.assert_allclose(host(grad.state.q), stiffness[:1])
+
+    # A constant bend specified in radians keeps its orientation as length changes.
+    rod = filtered_flexor()
+    modes = sm.PolynomialBasis(
+        name="reduced",
+        order=2,
+        strain_components=("kappa_z", "sigma_x"),
+        coefficients=((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+        mode_counts=(1, 2),
+        normalize_rotation=True,
+    )
+    model = rod.build(spatial_discretization=sm.GVS(basis=modes))
+    run = model.prepare(backend=backend, device=device, num_worlds=2, dtype="float64")
+    lengths = run._ops.array(run, [0.2, 0.4])
+    params = run.parameters().at[rod.root].set(length=lengths)
+    state = run.state(params, q=run._ops.array(run, [[0.1, 0.0, 0.0]]))
+    target = rod.root.tip
+    np.testing.assert_allclose(
+        host(run.strain(params, state, target))[:, 2], [0.5, 0.25]
+    )
+    np.testing.assert_allclose(
+        host(run.forward_kinematics(params, state, target))[:, 1, 0], np.sin(0.1)
+    )
+    moment = host(run.actuation_matrix(params, state))[:, 0, 0]
+    np.testing.assert_allclose(moment[0], moment[1])
+    assert abs(moment[0]) > 0
+    ref = model.parameters[rod.root].length
+    _, delta = run.query("strain", wrt=(ref,)).jvp(
+        params, state, target, tangents={"params": params.tangent({ref: lengths})}
+    )
+    np.testing.assert_allclose(host(delta)[:, 2], [-0.5, -0.25])
+
+
+def check_custom_modes(
+    backend: str, device: str, host: Callable[[Any], np.ndarray]
+) -> None:
+    """Compare a nonpolynomial axial mode with its closed form integrals.
+
+    Args:
+        backend: Native implementation.
+        device: Selected device.
+        host: Convert the result to NumPy.
+
+    Returns:
+        None. Check geometry, tendon projection, elasticity and derivatives.
+    """
+    case = Flexor()
+    spec = filtered_flexor()
+    choice = sm.GVS(
+        basis=CosineBasis(strain_components=("sigma_x",)),
+        quadrature=sm.GaussLegendre(points=6, intervals=2),
+    )
+    model = spec.build(spatial_discretization=choice)
+    run = model.prepare(backend=backend, device=device, dtype="float64", num_worlds=2)
+    params = run.parameters()
+    state = run.state(params, q=run._ops.array(run, [[0.1], [0.2]]))
+    fractions = np.array([0.25, 0.75])
+    target = spec.root.frame(fraction=tuple(fractions))
+    weights = 0.5 * (np.sin(2 * fractions - 1) + np.sin(1.0))
+    poses = host(run.forward_kinematics(params, state, target))
+    np.testing.assert_allclose(
+        poses[:, 0, 3], case.length * (fractions + weights * [0.1, 0.2]), rtol=1e-7
+    )
+    jacobian = host(run.jacobian(params, state, target))
+    np.testing.assert_allclose(jacobian[:, 3, 0], case.length * weights, rtol=1e-6)
+    stiffness = (
+        case.young_modulus
+        * case.width
+        * case.height
+        * case.length
+        * (0.5 + np.sin(2.0) / 4)
+    )
+    np.testing.assert_allclose(
+        host(run.stiffness_matrix(params, state)), stiffness, rtol=1e-8
+    )
+    np.testing.assert_allclose(
+        np.abs(host(run.actuation_matrix(params, state))),
+        case.length * np.sin(1.0),
+        rtol=1e-8,
+    )
+    _, grad = run.query("elastic_energy", wrt=("state",)).vjp(
+        params, state, seed=run._ops.array(run, [1.0, 1.0])
+    )
+    np.testing.assert_allclose(
+        host(grad.state.q)[:, 0], stiffness * np.array([0.1, 0.2]), rtol=1e-8
+    )
+    mass = host(run.inertia_matrix(params, state))[:, 0, 0]
+    assert np.all(mass > 0)
+    acceleration = host(run.forward_dynamics(params, state))[:, 0]
+    np.testing.assert_allclose(
+        mass * acceleration, -stiffness * np.array([0.1, 0.2]), rtol=1e-7
+    )
+
+
+def check_mixed_modes(
+    backend: str, device: str, host: Callable[[Any], np.ndarray]
+) -> None:
+    """Integrate a normalized bending ramp followed by an axial cosine mode.
+
+    Args:
+        backend: Native implementation.
+        device: Execution device.
+        host: Convert native results to NumPy.
+
+    Returns:
+        None. Check tip rotation, extension, energy and sensitivity to length.
+    """
+    proximal, distal = hinged_rod().links
+    spec = sm.ModelSpec(proximal).attach(distal, parent=proximal.tip)
+    ramp = sm.PolynomialBasis(
+        order=1,
+        name="ramp",
+        coefficients=((0.5, 0.5),),
+        strain_components=("kappa_z",),
+        normalize_rotation=True,
+    )
+    model = spec.build(
+        spatial_discretization={
+            proximal: sm.GVS(basis=ramp),
+            distal: sm.GVS(
+                basis=CosineBasis(strain_components=("sigma_x",)),
+                quadrature=sm.GaussLegendre(points=6),
+            ),
+        }
+    )
+    run = model.prepare(backend=backend, device=device, dtype="float64", num_worlds=2)
+    lengths = np.array([0.15, 0.25])
+    params = run.parameters().at[proximal].set(length=run._ops.array(run, lengths))
+    q = np.array([[0.3, 0.1], [-0.1, 0.2]])
+    state = run.state(params, q=run._ops.array(run, q))
+    tip = host(run.forward_kinematics(params, state, distal.tip))
+    base = host(run.forward_kinematics(params, state, proximal.tip))
+    angle = q[:, 0] / 2
+    np.testing.assert_allclose(tip[:, 1, 0], np.sin(angle), atol=1e-9)
+    extension = np.linalg.norm(tip[:, :3, 3] - base[:, :3, 3], axis=1)
+    np.testing.assert_allclose(
+        extension, distal.length * (1 + q[:, 1] * np.sin(1.0)), rtol=1e-6
+    )
+    stiffness = host(run.stiffness_matrix(params, state))
+    operation = run.query(
+        "elastic_energy", wrt=("state", model.parameters[proximal].length)
+    )
+    energy, grad = operation.vjp(params, state, seed=run._ops.array(run, [1.0, 1.0]))
+    force = np.einsum("wij,wj->wi", stiffness, q)
+    np.testing.assert_allclose(host(energy), 0.5 * np.sum(q * force, axis=1))
+    np.testing.assert_allclose(host(grad.state.q), force)
+    np.testing.assert_allclose(
+        host(grad.params[proximal].length), -0.5 * q[:, 0] * force[:, 0] / lengths
     )

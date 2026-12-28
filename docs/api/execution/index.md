@@ -57,6 +57,7 @@ Use `inertia_product` for inertial effort and `inverse_dynamics` for total requi
 Both queries use recursive evaluation with either forward solver.
 
 Individual matrices, forces and energies precede `dynamics_terms`, followed by
+`static_residual`,
 `inverse_dynamics` and `forward_dynamics`. In array shapes, `nq` denotes
 `model.num_generalized_coordinates` and `nv` denotes
 `model.num_generalized_velocities`.

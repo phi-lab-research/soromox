@@ -61,6 +61,11 @@ def eval_actuation(
                 ref = params[model, plan.link, "reference_strain"]
                 for node, basis in zip(plan.nodes, plan.basis, strict=True):
                     weight, distance, y, z0, dy, dz, sign = node
+                    if model[
+                        plan.link
+                    ].layout.spatial_discretization.normalize_rotation:
+                        basis = basis.astype(object)
+                        basis[:, :3] /= length
                     strain = ref + basis.T @ q[plan.q]
                     slope = np.array([0.0, dy, dz], object)
                     offset = np.array([0.0, y, z0], object) + slope * (

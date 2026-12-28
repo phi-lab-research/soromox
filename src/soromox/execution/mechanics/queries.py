@@ -41,6 +41,7 @@ EFFORT_QUERIES = ("inverse_dynamics", "inertia_product")
 OPERATIONS = (
     *KINEMATICS,
     *TERM_QUERIES,
+    "static_residual",
     "inverse_dynamics",
     "forward_dynamics",
     "inertia_product",
@@ -470,7 +471,7 @@ def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
         return _FrameQuery(runtime, name, evaluate)
     if name == "jacobian":
         return _JacobianQuery(runtime, name, evaluate)
-    if name in TERM_QUERIES:
+    if name in TERM_QUERIES or name == "static_residual":
         return _TermsQuery(runtime, name, evaluate)
     if name in EFFORT_QUERIES:
         return _GeneralizedEffortQuery(runtime, name, evaluate)

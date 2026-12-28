@@ -1,39 +1,9 @@
-"""Legendre fields in cell coordinates."""
+"""Evaluate strain at material frames."""
 
 import jax.numpy as jnp
 from jax import Array
 
-from ...mechanics import traversal
 from ..operands import map_worlds
-
-
-def basis(plan: traversal.Traversal, steps: Array, fraction: Array) -> Array:
-    """Evaluate the sparse strain map in each integration interval.
-
-    Args:
-        plan: Static coefficient ordering.
-        steps: Traversal rows.
-        fraction: Normalized abscissa per step.
-
-    Returns:
-        Array of shape (steps, 6, nv) in angular then linear order.
-    """
-    x = 2 * (fraction * steps[:, traversal.CELLS] - steps[:, traversal.CELL]) - 1
-    columns = jnp.arange(len(plan.components))
-    degrees = (columns - steps[:, traversal.START, None].astype(int)) % (
-        1 + steps[:, traversal.DEGREE, None].astype(int)
-    )
-    values = jnp.ones_like(degrees, dtype=x.dtype)
-    prev = jnp.ones_like(x)
-    cur = x
-    for k in range(1, plan.max_degree + 1):
-        values = jnp.where(degrees == k, cur[:, None], values)
-        prev, cur = cur, ((2 * k + 1) * x * cur - k * prev) / (k + 1)
-    mask = (columns >= steps[:, traversal.START, None]) & (
-        columns < steps[:, traversal.STOP, None]
-    )
-    axes = jnp.arange(6)[:, None] == jnp.asarray(plan.components)
-    return jnp.where(mask[:, None, :] & axes, values[:, None, :], 0.0)
 
 
 def sample_strain(

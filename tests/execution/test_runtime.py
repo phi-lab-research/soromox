@@ -121,6 +121,7 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         "potential_energy": (),
         "total_energy": (),
         "dynamics_terms": (),
+        "static_residual": (),
         "inverse_dynamics": ("acceleration",),
         "forward_dynamics": ("control",),
         "inertia_product": ("acceleration",),
@@ -182,6 +183,7 @@ def test_operation_ids() -> None:
         4: ENERGIES,
         5: (
             "dynamics_terms",
+            "static_residual",
             "inverse_dynamics",
             "forward_dynamics",
             "inertia_product",
@@ -192,6 +194,7 @@ def test_operation_ids() -> None:
     for family, names in families.items():
         assert all(OPERATION_IDS[name] // 100 == family for name in names)
     assert OPERATION_IDS["dynamics_terms"] == 501
+    assert OPERATION_IDS["static_residual"] == 505
     assert OPERATION_IDS["inverse_dynamics"] == 502
     assert OPERATION_IDS["forward_dynamics"] == 503
     assert OPERATION_IDS["inertia_product"] == 504

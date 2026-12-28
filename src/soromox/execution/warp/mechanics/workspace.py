@@ -222,7 +222,10 @@ def _describe(
                 model.num_generalized_velocities,
                 samples.basis.shape[1:-2],
             )
-            fields = ((model, samples.link.spec, "reference_strain"),)
+            fields = (
+                (model, samples.link.spec, "length"),
+                (model, samples.link.spec, "reference_strain"),
+            )
             return Layout(model, world_ids, shape, fields), samples
         path = traversal.kinematics(model, num_worlds, target)
         description: traversal.Traversal | offsets.Dynamics = path
@@ -514,7 +517,15 @@ def allocate_path(
     path = Path()
     path.steps = wp.array(plan.steps, dtype=wp.float64, device=device)
     path.coordinates = wp.array(plan.coordinates, dtype=wp.float64, device=device)
-    path.components = wp.array(plan.components, dtype=wp.int32, device=device)
+    path.strain_basis.components = wp.array(
+        plan.strain_basis.components, dtype=wp.int32, device=device
+    )
+    path.strain_basis.coefficients = wp.array(
+        plan.strain_basis.coefficients, dtype=wp.float64, device=device
+    )
+    path.strain_basis.samples = wp.array(
+        plan.strain_basis.samples, dtype=wp.float64, device=device
+    )
     path.targets = wp.array(plan.targets, dtype=wp.int32, device=device)
     path.poses = wp.empty(  # type: ignore[assignment]
         (num_worlds, len(plan.steps)), dtype=Motion, device=device

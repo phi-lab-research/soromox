@@ -4,37 +4,12 @@ import numpy as np
 
 from ....mechanics import traversal
 from ...math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin
-from ...math.expressions.graph import Scalar
 from ...math.expressions.spatial import (
     configuration_rate,
     normalize_configuration,
     skew_matrix,
 )
-
-
-def eval_strain_basis(
-    path: traversal.Traversal, row: np.ndarray, f: Scalar
-) -> np.ndarray:
-    """Evaluate the strain basis within one backbone cell.
-
-    Args:
-        path: Serial traversal with one strain component per coordinate.
-        row: Cell limits, degree and column range in the traversal.
-        f: Dimensionless position along the link, possibly symbolic.
-
-    Returns:
-        A six-row map from the local cell coordinates to strain increments, angular first.
-    """
-    n = int(row[traversal.DEGREE])
-    start = int(row[traversal.START])
-    x = 2 * (f * row[traversal.CELLS] - row[traversal.CELL]) - 1
-    values = [1.0, x]
-    for k in range(1, n):
-        values.append(((2 * k + 1) * x * values[-1] - k * values[-2]) / (k + 1))
-    basis = np.zeros((6, int(row[traversal.STOP]) - start), object)
-    for j in range(start, int(row[traversal.STOP])):
-        basis[path.components[j], j - start] = values[(j - start) % (n + 1)]
-    return basis
+from .strain_basis import eval_strain_basis
 
 
 def eval_relative_motion(
@@ -50,14 +25,14 @@ def eval_relative_motion(
     Returns:
         Local transforms starting with identity and the Magnus increments by node.
     """
-    reduced = q[len(q) - len(path.components) :]
+    reduced = q[len(q) - len(path.strain_basis.components) :]
     poses = [np.eye(4, dtype=object)]
     increments = {}
     for i, row in enumerate(path.steps[1:], 1):
         field = int(row[traversal.FIELD])
         kind = row[traversal.KIND]
         if kind == traversal.FIXED:
-            motion = row[traversal.POSE :].reshape(4, 4)
+            motion = row[traversal.POSE : traversal.COEFFICIENT_START].reshape(4, 4)
         elif kind == traversal.FREE:
             rotation = normalize_configuration(q)[:4]
             skew = skew_matrix(rotation[:3])
@@ -78,16 +53,16 @@ def eval_relative_motion(
             span = positive(end - lo) - positive(end - hi)
             h = length * span
             cell = reduced[int(row[traversal.START]) : int(row[traversal.STOP])]
-            if row[traversal.DEGREE] == 0:
+            if not row[traversal.IS_VARIABLE_STRAIN]:
                 increments[i] = (
                     packed[field + 1 : field + 7]
-                    + eval_strain_basis(path, row, lo) @ cell
+                    + eval_strain_basis(path, row, lo, length) @ cell
                 ) * h
             else:
                 a, b = [
                     packed[field + 1 : field + 7]
-                    + eval_strain_basis(path, row, lo + span * f) @ cell
-                    for f in (0.21132486540518713, 0.7886751345948129)
+                    + eval_strain_basis(path, row, lo + span * f, length, slot) @ cell
+                    for slot, f in enumerate((0.21132486540518713, 0.7886751345948129))
                 ]
                 bracket = np.r_[
                     cross(a[:3], b[:3]), cross(a[:3], b[3:]) + cross(a[3:], b[:3])

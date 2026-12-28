@@ -20,3 +20,9 @@ Use these fields for the parameters of a custom actuator model or routing
 profile and for the initial state of an actuator.
 
 ::: soromox.model.FieldSpec
+
+## Model factories
+
+Use `pendulum` to create a chain of uniform slender rods with revolute joints.
+
+::: soromox.model.presets.pendulum

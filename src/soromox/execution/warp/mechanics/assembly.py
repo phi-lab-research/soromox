@@ -7,7 +7,7 @@ from ...mechanics import layout, traversal
 from ..math.lie_algebra import se3, so3
 from ..math.spatial import Vec6d, angular_part, linear_part
 from .kinematics import Path, point_column
-from .strain import basis_column
+from .strain_basis import strain_basis_column
 
 
 @wp.struct
@@ -277,7 +277,16 @@ def eval_mass_site(
     delta_xi = Vec6d()
     for j in range(first, stop):
         delta_xi += (
-            basis_column(path.steps, path.components, node, j, fraction)
+            strain_basis_column(
+                path.steps,
+                path.strain_basis,
+                world,
+                params[world, int(path.steps[node, traversal.FIELD])],
+                node,
+                j,
+                fraction,
+                traversal.END,
+            )
             * params[world, offset + j]
         )
     shear = young / (two * (one + nu))
@@ -292,12 +301,28 @@ def eval_mass_site(
         # The constitutive law is linear in the active strain coefficients.
         # Contract only the basis columns belonging to this material cell.
         for j in range(first, stop):
-            row_basis = basis_column(path.steps, path.components, node, j, fraction)
+            row_basis = strain_basis_column(
+                path.steps,
+                path.strain_basis,
+                world,
+                params[world, int(path.steps[node, traversal.FIELD])],
+                node,
+                j,
+                fraction,
+                traversal.END,
+            )
             column_moment = angular_modulus * angular_part(row_basis)
             force = linear_modulus * linear_part(row_basis)
             for k in range(first, stop):
-                column_basis = basis_column(
-                    path.steps, path.components, node, k, fraction
+                column_basis = strain_basis_column(
+                    path.steps,
+                    path.strain_basis,
+                    world,
+                    params[world, int(path.steps[node, traversal.FIELD])],
+                    node,
+                    k,
+                    fraction,
+                    traversal.END,
                 )
                 data.terms[world, j * num_dofs + k] += ds * (
                     wp.dot(angular_part(column_basis), column_moment)
@@ -350,7 +375,16 @@ def accumulate_site_terms(
     if data.recursive:
         row = 0
     for j in range(first, stop):
-        column = basis_column(path.steps, path.components, node, j, fraction)
+        column = strain_basis_column(
+            path.steps,
+            path.strain_basis,
+            world,
+            params[world, int(path.steps[node, traversal.FIELD])],
+            node,
+            j,
+            fraction,
+            traversal.END,
+        )
         data.terms[world, row + j] += ds * wp.dot(column, stress)
     return out
 

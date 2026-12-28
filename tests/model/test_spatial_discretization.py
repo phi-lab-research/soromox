@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 
 import soromox.model as smx
+from soromox.model import presets
 from tests.cases.mechanisms import hinged_rod
 
 
@@ -80,7 +81,13 @@ def test_invalid_basis_and_partition() -> None:
             smx.GVS.legendre(order=0, cells=value)
     with pytest.raises(ValueError, match="rigid"):
         smx.GVS(basis=None, cells=2)
-    with pytest.raises(TypeError, match="LegendreBasis"):
+    with pytest.raises(TypeError, match="StrainBasis"):
         smx.GVS(basis="linear")
     with pytest.raises(TypeError, match="quadrature"):
         smx.GVS.rigid(quadrature=5)
+
+
+def test_pendulum_factory() -> None:
+    """Build a pendulum with one coordinate per rod."""
+    chain = presets.pendulum(lengths=(0.1, 0.2), masses=(1.0, 0.5))
+    assert chain.build().num_generalized_velocities == 2
