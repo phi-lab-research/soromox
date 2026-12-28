@@ -85,11 +85,12 @@ def project_sites_kernel(
         for j in range(first, stop):
             basis = basis_column(
                 path.steps,
-                path.components,
-                path.modes,
+                path.basis,
+                world,
                 packed_params[world, int(path.steps[node, traversal.FIELD])],
                 node,
                 j,
                 fraction,
+                traversal.END,
             )
             sites.loads[site, world, 2 * num_dofs + j] = ds * wp.dot(basis, stress)

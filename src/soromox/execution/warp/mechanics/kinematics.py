@@ -13,7 +13,7 @@ from ..math.spatial import Vec6d, angular_part, linear_part
 from . import magnus
 from .joints import eval_joint_motion
 from .links import eval_link_motion
-from .strain import basis_column
+from .strain import BasisTable, basis_column
 
 
 @wp.struct
@@ -40,8 +40,7 @@ class Path:
     Attributes:
         steps: Parent indices, motion kinds and local coordinate slices.
         coordinates: Material locations for each shared or world specific row.
-        modes: Shared Legendre coefficient rows.
-        components: Strain component index per reduced coordinate.
+        basis: Shared strain component maps and mode values.
         targets: Output node indices in query order.
         poses: Writable motion records by world and node.
         columns: Spatial velocity columns by world, node and coordinate.
@@ -50,8 +49,7 @@ class Path:
 
     steps: wp.array2d[wp.float64]
     coordinates: wp.array2d[wp.float64]
-    components: wp.array[int]
-    modes: wp.array2d[wp.float64]
+    basis: BasisTable
     targets: wp.array[int]
     poses: wp.array2d[Motion]
     columns: wp.array3d[Vec6d]
@@ -187,7 +185,7 @@ def eval_increment(
     start = int(steps[node, traversal.START])
     stop = int(steps[node, traversal.STOP])
     is_planar = int(steps[node, traversal.IS_PLANAR]) == 1
-    is_constant_strain = int(steps[node, traversal.DEGREE]) == 0
+    is_constant_strain = int(steps[node, traversal.VARIABLE]) == 0
     xi = Vec6d()
     screw = Vec6d()
     samples = magnus.Samples()
@@ -250,8 +248,7 @@ def eval_increment(
         if kind == traversal.BACKBONE:
             samples, ok = eval_link_motion(
                 steps,
-                path.components,
-                path.modes,
+                path.basis,
                 packed_params,
                 local_world_id,
                 node,
@@ -313,22 +310,24 @@ def eval_increment(
                     ]
                     left = basis_column(
                         steps,
-                        path.components,
-                        path.modes,
+                        path.basis,
+                        local_world_id,
                         length,
                         node,
                         j,
                         samples.first,
+                        traversal.LEFT,
                     )
                     if not is_constant_strain:
                         right = basis_column(
                             steps,
-                            path.components,
-                            path.modes,
+                            path.basis,
+                            local_world_id,
                             length,
                             node,
                             j,
                             samples.second,
+                            traversal.RIGHT,
                         )
                     if compute_bias_acceleration:
                         speed = packed_params[local_world_id, offset + num_dofs + j]

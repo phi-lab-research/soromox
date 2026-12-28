@@ -40,9 +40,9 @@ def eval_link_motion(
 
     constant_indices = np.flatnonzero(
         (plan.steps[:, traversal.KIND] == traversal.BACKBONE)
-        & (plan.steps[:, traversal.DEGREE] == 0)
+        & (plan.steps[:, traversal.VARIABLE] == 0)
     )
-    variable_indices = np.flatnonzero(plan.steps[:, traversal.DEGREE] > 0)
+    variable_indices = np.flatnonzero(plan.steps[:, traversal.VARIABLE] > 0)
     result = jnp.zeros_like(reference)
     if len(constant_indices):
         rows = plan.steps[constant_indices]
@@ -67,6 +67,7 @@ def eval_link_motion(
                 steps[variable_indices],
                 lo[variable_indices] + span[variable_indices] * (0.5 - 3**0.5 / 6),
                 params,
+                traversal.LEFT,
             )
             @ q
         )
@@ -77,6 +78,7 @@ def eval_link_motion(
                 steps[variable_indices],
                 lo[variable_indices] + span[variable_indices] * (0.5 + 3**0.5 / 6),
                 params,
+                traversal.RIGHT,
             )
             @ q
         )

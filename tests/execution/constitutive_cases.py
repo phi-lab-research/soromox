@@ -10,7 +10,7 @@ from soromox import model as sm
 from soromox.execution import UnsupportedQueryError
 from soromox.execution.status import OPERATION_IDS, StatusCode
 from soromox.model import presets
-from tests.cases.mechanisms import compliant_arm, filtered_flexor
+from tests.cases.mechanisms import CosineBasis, Flexor, compliant_arm, filtered_flexor
 
 
 def check_constitutive_terms(
@@ -202,3 +202,64 @@ def check_static_balance(
         params, state, target, tangents={"params": params.tangent({ref: lengths})}
     )
     np.testing.assert_allclose(host(delta)[:, 2], [-0.5, -0.25])
+
+
+def check_custom_modes(
+    backend: str, device: str, host: Callable[[Any], np.ndarray]
+) -> None:
+    """Compare a nonpolynomial axial mode with its closed form integrals.
+
+    Args:
+        backend: Native implementation.
+        device: Selected device.
+        host: Convert the result to NumPy.
+
+    Returns:
+        None. Check geometry, tendon projection, elasticity and derivatives.
+    """
+    case = Flexor()
+    spec = filtered_flexor()
+    choice = sm.GVS(
+        basis=CosineBasis(strain_components=("sigma_x",)),
+        quadrature=sm.GaussLegendre(points=6, intervals=2),
+    )
+    model = spec.build(spatial_discretization=choice)
+    run = model.prepare(backend=backend, device=device, dtype="float64", num_worlds=2)
+    params = run.parameters()
+    state = run.state(params, q=run._ops.array(run, [[0.1], [0.2]]))
+    fractions = np.array([0.25, 0.75])
+    target = spec.root.frame(fraction=tuple(fractions))
+    weights = 0.5 * (np.sin(2 * fractions - 1) + np.sin(1.0))
+    poses = host(run.forward_kinematics(params, state, target))
+    np.testing.assert_allclose(
+        poses[:, 0, 3], case.length * (fractions + weights * [0.1, 0.2]), rtol=1e-7
+    )
+    jacobian = host(run.jacobian(params, state, target))
+    np.testing.assert_allclose(jacobian[:, 3, 0], case.length * weights, rtol=1e-6)
+    stiffness = (
+        case.young_modulus
+        * case.width
+        * case.height
+        * case.length
+        * (0.5 + np.sin(2.0) / 4)
+    )
+    np.testing.assert_allclose(
+        host(run.stiffness_matrix(params, state)), stiffness, rtol=1e-8
+    )
+    np.testing.assert_allclose(
+        np.abs(host(run.actuation_matrix(params, state))),
+        case.length * np.sin(1.0),
+        rtol=1e-8,
+    )
+    _, grad = run.query("elastic_energy", wrt=("state",)).vjp(
+        params, state, seed=run._ops.array(run, [1.0, 1.0])
+    )
+    np.testing.assert_allclose(
+        host(grad.state.q)[:, 0], stiffness * np.array([0.1, 0.2]), rtol=1e-8
+    )
+    mass = host(run.inertia_matrix(params, state))[:, 0, 0]
+    assert np.all(mass > 0)
+    acceleration = host(run.forward_dynamics(params, state))[:, 0]
+    np.testing.assert_allclose(
+        mass * acceleration, -stiffness * np.array([0.1, 0.2]), rtol=1e-7
+    )

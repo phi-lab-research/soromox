@@ -8,14 +8,14 @@ import numpy as np
 from ... import model as sm
 from ..queries import UnsupportedQueryError
 
-# Scalar columns of a step. Optional polynomial coefficients follow the fixed pose.
+# Scalar columns of a step. Basis offsets follow the fixed pose.
 (
     PARENT,
     KIND,
     FIELD,
     START,
     STOP,
-    DEGREE,
+    VARIABLE,
     CELLS,
     CELL,
     LOWER,
@@ -26,6 +26,10 @@ from ..queries import UnsupportedQueryError
 ) = range(13)
 MODES = POSE + 16
 NORMALIZE = MODES + 1
+DEGREE = NORMALIZE + 1
+SAMPLE_START = DEGREE + 1
+# Columns in each sampled mode row.
+LEFT, RIGHT, END = range(3)
 FIXED, REVOLUTE, PRISMATIC, BACKBONE, PLANAR, FREE = range(6)
 
 
@@ -45,7 +49,8 @@ class Traversal:
     targets: np.ndarray
     sample_shape: tuple[int, ...]
     max_degree: int
-    modes: np.ndarray
+    legendre_coefficients: np.ndarray
+    basis_samples: np.ndarray
     normalized: bool
 
 
@@ -71,7 +76,6 @@ class Builder:
         self.coordinates: list[np.ndarray] = []
         self.indices: dict[tuple, int] = {}
         self.components = np.zeros(model.num_generalized_velocities, np.int32)
-        self.max_degree = 0
         self.strain_bases: dict[int, sm.StrainBasis] = {}
         self.add(0)
         self.add_field(None, "gravity", 3)
@@ -112,7 +116,6 @@ class Builder:
                 self.add_field(link, "reference_strain", 6)
                 if choice.basis is not None:
                     self.strain_bases[self.offsets[link]] = choice.basis
-                    self.max_degree = max(self.max_degree, choice.basis.order)
                     self.components[link_layout.v] = [
                         axis for axis, _ in choice.basis.columns
                     ] * choice.cells
@@ -139,7 +142,7 @@ class Builder:
         start: int = 0,
         stop: int = 0,
         *,
-        degree: int = 0,
+        variable: bool = False,
         cells: int = 1,
         cell: int = 0,
         lower: float = 0.0,
@@ -157,7 +160,7 @@ class Builder:
             field: Physical field offset.
             start: First coordinate.
             stop: Exclusive coordinate limit.
-            degree: Maximum Legendre degree.
+            variable: Whether strain needs two integration samples.
             cells: Strain cells on this link.
             cell: Current strain cell.
             lower: Interval start as a link fraction.
@@ -176,7 +179,7 @@ class Builder:
             field,
             start,
             stop,
-            degree,
+            int(variable),
             cells,
             cell,
             lower,
@@ -267,17 +270,17 @@ class Builder:
         link = self.model.link_layouts[index]
         gvs = link.spatial_discretization
         assert gvs is not None and link.quadrature is not None
-        degree = gvs.basis.order if gvs.basis else 0
+        variable = not gvs.is_constant
         width = gvs.num_coordinates // gvs.cells
         boundaries = (
-            link.quadrature.boundaries if degree else np.linspace(0, 1, gvs.cells + 1)
+            link.quadrature.boundaries if variable else np.linspace(0, 1, gvs.cells + 1)
         )
         for left, right in zip(boundaries[:-1], boundaries[1:], strict=True):
             cell = int((left + right) * 0.5 * gvs.cells)
             start = link.v.start + cell * width
             # Refine variable strain transport independently of mass weights.
             points = np.linspace(
-                left, right, (gvs.quadrature.points if degree else 1) + 1
+                left, right, (gvs.quadrature.points if variable else 1) + 1
             )
             for lo, hi in zip(points[:-1], points[1:], strict=True):
                 if not metric and np.max(endpoint) <= lo:
@@ -289,7 +292,7 @@ class Builder:
                     self.offsets[link.link],
                     start,
                     start + width,
-                    degree=degree,
+                    variable=variable,
                     cells=gvs.cells,
                     cell=cell,
                     lower=lo,
@@ -311,48 +314,110 @@ class Builder:
             Packed steps, field keys and requested output nodes.
         """
         steps = np.asarray(self.steps, float)
-        # Store each distinct nonstandard basis once, independent of grid size.
+        coordinates = np.stack(self.coordinates, axis=1).astype(float)
         rows = []
         offsets = {}
-        metadata = np.zeros((len(steps), 2))
-        metadata[:, 0] = -1
+        samples = []
+        sample_count = 0
+        max_degree = max(
+            (
+                b.order
+                for b in self.strain_bases.values()
+                if type(b) in (sm.LegendreBasis, sm.PolynomialBasis)
+            ),
+            default=0,
+        )
+        steps = np.pad(steps, ((0, 0), (0, 4)))
+        steps[:, MODES] = -1
+        steps[:, SAMPLE_START] = -1
         for field, basis in self.strain_bases.items():
             selected = (steps[:, KIND] == BACKBONE) & (steps[:, FIELD] == field)
-            metadata[selected, 1] = basis.normalize_rotation
+            steps[selected, NORMALIZE] = basis.normalize_rotation
+            if type(basis) not in (sm.LegendreBasis, sm.PolynomialBasis):
+                if not np.any(selected):
+                    continue
+                block = _sample_intervals(
+                    basis, steps[selected], coordinates[:, selected]
+                )
+                width = len(basis.columns)
+                steps[selected, SAMPLE_START] = (
+                    sample_count + np.arange(np.sum(selected)) * width
+                )
+                sample_count += block.shape[1]
+                samples.append(block)
+                continue
+            steps[selected, DEGREE] = basis.order
             if (
                 type(basis) is sm.LegendreBasis
-                and min(basis.mode_counts) == basis.order + 1
+                and min(basis.mode_counts) == basis.num_modes
             ):
                 continue
             if basis not in offsets:
-                if type(basis) is sm.LegendreBasis:
-                    coefficients = np.eye(basis.num_modes)
-                elif type(basis) is sm.PolynomialBasis:
-                    coefficients = np.asarray(basis.coefficients)
-                else:
-                    raise UnsupportedQueryError(
-                        "This basis has no native traversal. Use PolynomialBasis.interpolate "
-                        "to approximate its modes explicitly."
-                    )
-                offsets[basis] = len(rows)
-                matrix = np.pad(
-                    coefficients, ((0, 0), (0, self.max_degree - basis.order))
+                coefficients = (
+                    np.eye(basis.num_modes)
+                    if type(basis) is sm.LegendreBasis
+                    else np.asarray(basis.coefficients)
                 )
+                offsets[basis] = len(rows)
+                matrix = np.pad(coefficients, ((0, 0), (0, max_degree - basis.order)))
                 rows.extend(matrix[j] for _, j in basis.columns)
-            metadata[selected, 0] = offsets[basis]
-        steps = np.column_stack((steps, metadata))
+            steps[selected, MODES] = offsets[basis]
+        worlds = max((len(x) for x in samples), default=1)
+        table = (
+            np.concatenate(
+                [np.broadcast_to(x, (worlds, *x.shape[1:])) for x in samples], axis=1
+            )
+            if samples
+            else np.empty((1, 0, 3))
+        )
         return Traversal(
             tuple(self.fields),
             self.width,
             steps,
-            np.stack(self.coordinates, axis=1).astype(float),
+            coordinates,
             self.components,
             np.array(targets, np.int32),
             shape,
-            self.max_degree,
-            np.asarray(rows, dtype=float).reshape(-1, self.max_degree + 1),
+            max_degree,
+            np.asarray(rows, dtype=float).reshape(-1, max_degree + 1),
+            table,
             any(b.normalize_rotation for b in self.strain_bases.values()),
         )
+
+
+def _sample_intervals(
+    basis: sm.StrainBasis, steps: np.ndarray, coordinates: np.ndarray
+) -> np.ndarray:
+    """Tabulate custom modes at both Magnus samples and the material site.
+
+    Args:
+        basis: User-defined family with its own sampling rule.
+        steps: Intervals belonging to one link.
+        coordinates: Shared or per-world endpoints of the selected intervals.
+
+    Returns:
+        Unscaled values by world, interval column and sample slot.
+
+    Raises:
+        UnsupportedQueryError: If editable length determines the sample locations.
+    """
+    if steps[:, METRIC].any():
+        raise UnsupportedQueryError(
+            "Custom strain modes require fractional frames. Use PolynomialBasis.interpolate for metric frames."
+        )
+    if np.all(coordinates == coordinates[:1]):
+        coordinates = coordinates[:1]
+    lower = steps[:, LOWER]
+    span = np.clip(coordinates, lower, steps[:, UPPER]) - lower
+    fraction = lower[None, :, None] + span[..., None] * np.array(
+        [0.5 - 3**0.5 / 6, 0.5 + 3**0.5 / 6, 1.0]
+    )
+    local = (
+        2 * (fraction * steps[None, :, CELLS, None] - steps[None, :, CELL, None]) - 1
+    )
+    values = basis.tabulate(local)
+    columns = [mode for _, mode in basis.columns]
+    return values[..., columns].swapaxes(-1, -2).reshape(len(coordinates), -1, 3)
 
 
 def kinematics(model: sm.Model, num_worlds: int, target: sm.Frame) -> Traversal:

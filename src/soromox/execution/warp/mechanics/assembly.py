@@ -279,12 +279,13 @@ def eval_mass_site(
         delta_xi += (
             basis_column(
                 path.steps,
-                path.components,
-                path.modes,
+                path.basis,
+                world,
                 params[world, int(path.steps[node, traversal.FIELD])],
                 node,
                 j,
                 fraction,
+                traversal.END,
             )
             * params[world, offset + j]
         )
@@ -302,24 +303,26 @@ def eval_mass_site(
         for j in range(first, stop):
             row_basis = basis_column(
                 path.steps,
-                path.components,
-                path.modes,
+                path.basis,
+                world,
                 params[world, int(path.steps[node, traversal.FIELD])],
                 node,
                 j,
                 fraction,
+                traversal.END,
             )
             column_moment = angular_modulus * angular_part(row_basis)
             force = linear_modulus * linear_part(row_basis)
             for k in range(first, stop):
                 column_basis = basis_column(
                     path.steps,
-                    path.components,
-                    path.modes,
+                    path.basis,
+                    world,
                     params[world, int(path.steps[node, traversal.FIELD])],
                     node,
                     k,
                     fraction,
+                    traversal.END,
                 )
                 data.terms[world, j * num_dofs + k] += ds * (
                     wp.dot(angular_part(column_basis), column_moment)
@@ -374,12 +377,13 @@ def accumulate_site_terms(
     for j in range(first, stop):
         column = basis_column(
             path.steps,
-            path.components,
-            path.modes,
+            path.basis,
+            world,
             params[world, int(path.steps[node, traversal.FIELD])],
             node,
             j,
             fraction,
+            traversal.END,
         )
         data.terms[world, row + j] += ds * wp.dot(column, stress)
     return out

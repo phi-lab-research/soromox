@@ -13,7 +13,11 @@ from ...math.expressions.spatial import (
 
 
 def eval_strain_basis(
-    path: traversal.Traversal, row: np.ndarray, f: Scalar, length: Scalar
+    path: traversal.Traversal,
+    row: np.ndarray,
+    f: Scalar,
+    length: Scalar,
+    slot: int = traversal.END,
 ) -> np.ndarray:
     """Evaluate the strain basis within one backbone cell.
 
@@ -22,26 +26,35 @@ def eval_strain_basis(
         row: Cell limits, degree and column range in the traversal.
         f: Dimensionless position along the link, possibly symbolic.
         length: Reference link length in meters.
+        slot: Left or right integration sample, or the material endpoint.
 
     Returns:
         A six-row map from the local cell coordinates to strain increments, angular first.
     """
-    n = int(row[traversal.DEGREE])
     start = int(row[traversal.START])
-    x = 2 * (f * row[traversal.CELLS] - row[traversal.CELL]) - 1
-    values = [1.0, x]
-    for k in range(1, n):
-        values.append(((2 * k + 1) * x * values[-1] - k * values[-2]) / (k + 1))
-    base = int(row[traversal.MODES])
     width = int(row[traversal.STOP]) - start
     basis = np.zeros((6, width), object)
-    if base >= 0:
-        values = path.modes[base : base + width, : n + 1] @ np.asarray(
-            values[: n + 1], object
-        )
+    offset = int(row[traversal.SAMPLE_START])
+    if offset >= 0:
+        values = path.basis_samples[0, offset : offset + width, slot]
+    else:
+        n = int(row[traversal.DEGREE])
+        x = 2 * (f * row[traversal.CELLS] - row[traversal.CELL]) - 1
+        polynomials = [1.0, x]
+        for k in range(1, n):
+            polynomials.append(
+                ((2 * k + 1) * x * polynomials[-1] - k * polynomials[-2]) / (k + 1)
+            )
+        base = int(row[traversal.MODES])
+        if base >= 0:
+            values = path.legendre_coefficients[
+                base : base + width, : n + 1
+            ] @ np.asarray(polynomials[: n + 1], object)
+        else:
+            values = [polynomials[j % (n + 1)] for j in range(width)]
     for j in range(width):
         axis = path.components[start + j]
-        coefficient = values[j if base >= 0 else j % (n + 1)]
+        coefficient = values[j]
         basis[axis, j] = (
             coefficient / length
             if axis < 3 and row[traversal.NORMALIZE]
@@ -91,7 +104,7 @@ def eval_relative_motion(
             span = positive(end - lo) - positive(end - hi)
             h = length * span
             cell = reduced[int(row[traversal.START]) : int(row[traversal.STOP])]
-            if row[traversal.DEGREE] == 0:
+            if not row[traversal.VARIABLE]:
                 increments[i] = (
                     packed[field + 1 : field + 7]
                     + eval_strain_basis(path, row, lo, length) @ cell
@@ -99,8 +112,8 @@ def eval_relative_motion(
             else:
                 a, b = [
                     packed[field + 1 : field + 7]
-                    + eval_strain_basis(path, row, lo + span * f, length) @ cell
-                    for f in (0.21132486540518713, 0.7886751345948129)
+                    + eval_strain_basis(path, row, lo + span * f, length, slot) @ cell
+                    for slot, f in enumerate((0.21132486540518713, 0.7886751345948129))
                 ]
                 bracket = np.r_[
                     cross(a[:3], b[:3]), cross(a[:3], b[3:]) + cross(a[3:], b[:3])

@@ -58,7 +58,7 @@ def strain_map(model: Model, target: Frame, num_worlds: int) -> StrainMap:
     if choice.basis is not None:
         width = choice.num_coordinates // choice.cells
         cell = np.minimum((grid * choice.cells).astype(int), choice.cells - 1)
-        values = choice.basis.sample(2 * (grid * choice.cells - cell) - 1)
+        values = choice.basis.tabulate(2 * (grid * choice.cells - cell) - 1)
         for c in range(choice.cells):
             for j, (axis, mode) in enumerate(choice.basis.columns):
                 basis[..., axis, c * width + j] = (cell == c) * values[..., mode]

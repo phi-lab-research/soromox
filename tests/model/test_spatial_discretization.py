@@ -113,3 +113,32 @@ def test_interpolated_modes() -> None:
     nodes, _ = np.polynomial.legendre.leggauss(4)
     np.testing.assert_allclose(basis.sample(nodes)[:, 0], np.sin(nodes))
     assert smx.GVS(basis=basis).num_coordinates == 1
+
+
+def test_custom_sample_validation() -> None:
+    """Reject missing mode axes and nonfinite values before device upload."""
+
+    class InvalidBasis(smx.StrainBasis):
+        """Return invalid samples with a valid mode count."""
+
+        @property
+        def num_modes(self) -> int:
+            """Return a single mode."""
+            return 1
+
+        def sample(self, coordinates: np.ndarray) -> np.ndarray:
+            """Return a malformed vector or a nonfinite matrix.
+
+            Args:
+                coordinates: Local cell coordinates.
+
+            Returns:
+                Invalid samples for the validation cases.
+            """
+            if len(coordinates) == 1:
+                return coordinates
+            return np.full((len(coordinates), 1), np.nan)
+
+    for size in (1, 2):
+        with pytest.raises(ValueError, match="finite basis samples"):
+            InvalidBasis().tabulate(np.zeros(size))

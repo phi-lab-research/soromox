@@ -14,6 +14,7 @@ from soromox.execution.mechanics import layout
 from tests.cases.mechanisms import filtered_flexor
 from tests.execution.constitutive_cases import (
     check_constitutive_terms,
+    check_custom_modes,
     check_static_balance,
 )
 
@@ -76,3 +77,9 @@ def test_static_balance() -> None:
     """Check user modes and static compensation on JAX."""
     with jax.enable_x64(True):
         check_static_balance("jax", "cpu", np.asarray)
+
+
+def test_custom_modes() -> None:
+    """Integrate an axial cosine mode on JAX."""
+    with jax.enable_x64(True):
+        check_custom_modes("jax", "cpu", np.asarray)

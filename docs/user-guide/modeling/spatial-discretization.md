@@ -41,13 +41,13 @@ The rod has four strain coefficients and one elbow angle. The two upper coeffici
 The elbow angle comes next. At fraction `f` along the lower link, the
 curvature increment is `q[3] + q[4] * (2*f - 1)` in radians per meter.
 In general the coefficients run by cell, then strain component, then
-increasing polynomial degree. The state places each joint immediately
+the mode order specified by the basis. The state places each joint immediately
 before its child link. Both layout lists follow the same traversal order,
 with parents before children and siblings in declaration order. A free
 root uses seven positions and six velocities, so use each layout's `.v`
 slice for rates.
 
-For custom modes, see [PolynomialBasis](../../api/model/spatial_discretization.md#soromox.model.PolynomialBasis).
+For custom modes, see [the strain basis example](../../api/model/spatial_discretization.md#custom-strain-modes).
 Use `mode_counts` for different numbers of modes per component. Set
 `normalize_rotation=True` to express angular coefficients in radians.
 Both backends divide the angular modes by each world's reference link length.
@@ -74,8 +74,9 @@ to evaluate poses and Jacobians at several points on the hinged rod.
 
 `cells` changes the number of independent strain coefficients.
 `intervals` subdivides each cell for integration and `points` sets the
-number of Gauss nodes in each interval. Their product must be at least
-`order + 1`. Use more nodes as needed for accuracy. A `CrossSectionProfile`
+number of Gauss nodes in each interval. Their product must meet
+`basis.minimum_quadrature_points`. The built-in polynomial families need
+at least `order + 1` nodes. Increase the count to improve accuracy. A `CrossSectionProfile`
 adds interval boundaries at interior knots, including on a rigid rod.
 
 ```python

@@ -12,6 +12,7 @@ from soromox.execution.mechanics import layout, output_shape, traversal
 from soromox.execution.mechanics.strain import strain_map
 from soromox.execution.queries import UnsupportedQueryError
 from tests.cases.mechanisms import (
+    CosineBasis,
     bending_rod,
     compliant_arm,
     filtered_flexor,
@@ -117,39 +118,23 @@ def test_planar_motion_and_inertia_eligibility() -> None:
 
 
 def test_custom_strain_sampling() -> None:
-    """Sample an independent family and reject an unsupported motion traversal."""
-
-    class SineBasis(sm.StrainBasis):
-        """Provide one sinusoidal mode per active component."""
-
-        @property
-        def num_modes(self) -> int:
-            """Count available modes.
-
-            Returns:
-                One sine mode.
-            """
-            return 1
-
-        def sample(self, coordinates: np.ndarray) -> np.ndarray:
-            """Evaluate the sine mode.
-
-            Args:
-                coordinates: Local material coordinates.
-
-            Returns:
-                One value per grid point with a trailing mode axis.
-            """
-            return np.sin(coordinates[..., None])
+    """Sample an independent family directly at fractional material locations."""
 
     rod = filtered_flexor().with_actuators()
-    basis = SineBasis(order=1, strain_components=("kappa_z",))
+    basis = CosineBasis(strain_components=("kappa_z",))
     model = rod.build(spatial_discretization=sm.GVS(basis=basis))
     target = rod.root.frame(fraction=((0.0, 0.5, 1.0),))
     sampled = strain_map(model, target, 1)
-    np.testing.assert_allclose(sampled.basis[0, :, 2, 0], np.sin([-1.0, 0.0, 1.0]))
-    with pytest.raises(UnsupportedQueryError, match="PolynomialBasis.interpolate"):
-        traversal.kinematics(model, 1, target)
+    np.testing.assert_allclose(sampled.basis[0, :, 2, 0], np.cos([-1.0, 0.0, 1.0]))
+    path = traversal.kinematics(model, 1, target)
+    assert path.basis_samples.shape[1] > 0
+    shared = traversal.kinematics(model, 16, rod.root.tip)
+    assert shared.basis_samples.shape[0] == 1
+    split = traversal.kinematics(model, 2, rod.root.frame(fraction=(0.25, 0.75)))
+    assert split.basis_samples.shape[0] == 2
+    assert path.legendre_coefficients.size == 0
+    with pytest.raises(UnsupportedQueryError, match="fractional"):
+        traversal.kinematics(model, 1, rod.root.frame(s=0.05))
 
 
 def test_legendre_mode_order() -> None:
@@ -160,10 +145,12 @@ def test_legendre_mode_order() -> None:
     )
     model = rod.build(spatial_discretization=sm.GVS(basis=modes))
     path = traversal.kinematics(model, 1, rod.root.tip)
-    np.testing.assert_array_equal(path.modes, [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+    np.testing.assert_array_equal(
+        path.legendre_coefficients, [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+    )
     full = rod.build(
         spatial_discretization=sm.GVS.legendre(
             order=1, strain_components=("kappa_z", "sigma_x")
         )
     )
-    assert traversal.kinematics(full, 1, rod.root.tip).modes.size == 0
+    assert traversal.kinematics(full, 1, rod.root.tip).legendre_coefficients.size == 0

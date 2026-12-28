@@ -1,5 +1,7 @@
 """Instantaneous kinematics and mechanics for serial mechanisms."""
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 from jax import Array
@@ -187,6 +189,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             path = plan.path
         values = [params._leaves[k] for k in path.fields]
         coordinates = runtime._ops.array(runtime, path.coordinates)
+        varying_modes = len(path.basis_samples) > 1
+        if varying_modes:
+            values.append(runtime._ops.array(runtime, path.basis_samples))
         data = (
             jnp.zeros(
                 (1, model.num_generalized_velocities),
@@ -212,9 +217,26 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             Returns:
                 One query value and scalar failure code.
             """
+            local_plan, local_mount = plan, mount
+            if varying_modes:
+                samples = leaves[-1]
+                leaves = leaves[:-1]
+                local_path = replace(path, basis_samples=samples[None])
+                if plan is None:
+                    local_mount = local_path
+                else:
+                    local_plan = replace(plan, path=local_path)
             packed_params = jnp.concatenate([jnp.ravel(x) for x in leaves])
             return _one(
-                plan, name, mount, packed_params, q, v, operand, endpoints, schedule
+                local_plan,
+                name,
+                local_mount,
+                packed_params,
+                q,
+                v,
+                operand,
+                endpoints,
+                schedule,
             )
 
         result, code = map_worlds(

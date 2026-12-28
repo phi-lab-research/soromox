@@ -2,7 +2,33 @@
 
 from dataclasses import dataclass
 
+import numpy as np
+
 import soromox.model as smx
+
+
+class CosineBasis(smx.StrainBasis):
+    """Provide one cosine mode per active component."""
+
+    @property
+    def num_modes(self) -> int:
+        """Count available modes.
+
+        Returns:
+            One cosine mode.
+        """
+        return 1
+
+    def sample(self, coordinates: np.ndarray) -> np.ndarray:
+        """Evaluate the cosine mode.
+
+        Args:
+            coordinates: Local material coordinates.
+
+        Returns:
+            One value per grid point with a trailing mode axis.
+        """
+        return np.cos(coordinates[..., None])
 
 
 @dataclass(frozen=True)

@@ -13,6 +13,7 @@ from soromox.execution.warp.derivatives import products
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
 from tests.execution.constitutive_cases import (
     check_constitutive_terms,
+    check_custom_modes,
     check_static_balance,
 )
 
@@ -144,3 +145,12 @@ def test_static_balance(device: str) -> None:
         device: Execution device.
     """
     check_static_balance("warp", device, lambda x: x.numpy())
+
+
+def test_custom_modes(device: str) -> None:
+    """Integrate an axial cosine mode on Warp.
+
+    Args:
+        device: Native Warp device.
+    """
+    check_custom_modes("warp", device, lambda value: value.numpy())

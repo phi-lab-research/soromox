@@ -84,11 +84,7 @@ def span_layout(model: sm.Model, span: sm.Span) -> SpanLayout:
     weights = np.asarray(grid.weights)[active] * scale
     # With a constant material offset and constant strain, every quadrature
     # point in a cell has exactly the same tangent and virtual work.
-    if (
-        dy == dz == 0
-        and (choice.basis is None or choice.basis.order == 0)
-        and samples.size
-    ):
+    if dy == dz == 0 and choice.is_constant and samples.size:
         cells = (samples * choice.cells).astype(np.int32)
         starts = np.r_[0, np.flatnonzero(np.diff(cells)) + 1]
         weights = np.add.reduceat(weights, starts)
@@ -101,7 +97,7 @@ def span_layout(model: sm.Model, span: sm.Span) -> SpanLayout:
     cells = (samples * choice.cells).astype(np.int32)
     modes = np.zeros((len(samples), width, 6))
     if choice.basis:
-        values = choice.basis.sample(2 * (samples * choice.cells - cells) - 1)
+        values = choice.basis.tabulate(2 * (samples * choice.cells - cells) - 1)
         for index, (axis, mode) in enumerate(choice.basis.columns):
             modes[:, index, axis] = values[:, mode]
     return SpanLayout(link, layout.q, layout.v, nodes, cells * width, modes)
