@@ -10,7 +10,6 @@ from jax import Array
 from ...mechanics import layout
 from ...mechanics.blocks import BlockSchedule, dependency_levels
 from ...status import StatusCode
-from ..math.lie_algebra.so3 import skew as skew_matrix
 from ..math.linear_algebra import (
     factor_block,
     small_matrix_product,
@@ -18,9 +17,12 @@ from ..math.linear_algebra import (
     solve_with_factors,
 )
 from .assembly import _mass_properties, eval_joint_terms, mass_path
-from .motion import eval_motion
+from .motion import attachment_motion_maps, eval_motion
 
 
+# Reduced precision products can turn a positive Schur complement into a
+# failed pivot. Keep full precision in the requested dtype throughout the solve.
+@jax.default_matmul_precision("highest")
 def eval_recursive_dynamics(
     plan: layout.Dynamics,
     schedule: BlockSchedule,
@@ -60,12 +62,16 @@ def eval_recursive_dynamics(
     local = np.arange(width, dtype=np.int32)
     active = local[None, :] < (stop - first)[:, None]
     indices = np.where(active, first[:, None] + local[None, :], v.size)
-    # Each seed excites the same column in every block. Subtract the
-    # incoming spatial motion to isolate the current block's columns.
     seeds = jnp.eye(width, dtype=q.dtype)[np.broadcast_to(local, active.shape)[active]]
-    poses, columns, omega, angular_bias_acceleration, linear_bias_acceleration, ok = (
-        eval_motion(mass_path(plan), packed_params, q, v, coordinates, seeds, com)
-    )
+    (
+        poses,
+        positions,
+        columns,
+        omega,
+        angular_bias_acceleration,
+        linear_bias_acceleration,
+        ok,
+    ) = eval_motion(mass_path(plan), packed_params, q, v, coordinates, seeds, com)
     valid &= (
         ok
         & jnp.isfinite(packed_params).all()
@@ -78,21 +84,14 @@ def eval_recursive_dynamics(
     if not v.size:
         return generalized_input, jnp.where(valid, 0, int(StatusCode.INVALID_INPUT))
 
-    incoming = columns[anchors]
     # One six-dimensional boundary plus the local coordinates. Discard
     # stationary masses attached directly to the world.
     owners = np.repeat(np.arange(count, dtype=np.int32), end - begin)
     selected = schedule.sources[:, 1] >= 0
     owners = owners[selected]
     targets, sites = schedule.sources[selected, :2].T
-    eye = jnp.eye(6, dtype=q.dtype)
-    local_columns = columns[targets] - incoming[owners]
-    basis = jnp.concatenate(
-        (jnp.broadcast_to(eye, (len(sites), 6, 6)), local_columns), axis=-1
-    )
-    angular = basis[:, :3]
-    linear = basis[:, 3:] - small_matrix_product(
-        jax.vmap(skew_matrix)(poses[sites, :3, 3]), angular
+    angular, linear = attachment_motion_maps(
+        positions, columns, anchors[owners], targets, centers=poses[sites, :3, 3]
     )
     kinetic = small_matrix_product(
         small_matrix_product(angular.mT, tensor[sites]), angular
@@ -102,9 +101,13 @@ def eval_recursive_dynamics(
     diagonal = jnp.append(armature, 1)[indices]
     blocks = blocks.at[:, 6 + local, 6 + local].add(diagonal)
     levels = dependency_levels(parents)
+    # A root has no incoming velocity. Give it its own anchor so the unused
+    # map never reads the last block through a negative parent index.
+    parent_anchors = anchors[np.where(parents < 0, np.arange(count), parents)]
+    transport = jnp.concatenate(
+        attachment_motion_maps(positions, columns, parent_anchors, anchors), axis=1
+    )
     parents = jnp.asarray(parents)
-    attach = incoming - incoming[parents]
-    transport = jnp.concatenate((jnp.broadcast_to(eye, (count, 6, 6)), attach), axis=-1)
 
     def pack_local_loads(vector: Array) -> Array:
         """Pack generalized loads beside empty boundary entries.

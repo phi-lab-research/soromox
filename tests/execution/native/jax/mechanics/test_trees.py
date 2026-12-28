@@ -90,52 +90,72 @@ def test_branch_failures() -> None:
         )
 
 
-@pytest.mark.parametrize("fork", [False, True])
 @pytest.mark.parametrize(
-    "precision, count, tolerance",
+    "topology, count, precision, spatial, tolerance",
     [
-        ("float64", 31, 1e-7),
-        ("float32", 15, 0.01),
+        ("chain", 31, "float64", False, 1e-7),
+        ("fork", 31, "float64", False, 1e-7),
+        ("chain", 63, "float32", False, 0.002),
+        ("fork", 63, "float32", False, 0.002),
+        ("chain", 15, "float32", True, 0.004),
+        ("binary", 15, "float32", True, 0.0005),
     ],
 )
 def test_deep_elimination(
-    fork: bool, precision: str, count: int, tolerance: float
+    topology: str, count: int, precision: str, spatial: bool, tolerance: float
 ) -> None:
-    """Detect growth of asymmetric coupling errors in long GVS mechanisms.
+    """Compare every recursive solve with independent double precision assembly.
 
     Args:
-        fork: Attach the last two links to the same parent.
-        precision: Recursive solve precision.
+        topology: Serial chain, distal fork or binary tree.
         count: Number of deformable links.
-        tolerance: Maximum relative acceleration error against double precision.
+        precision: Recursive solve precision.
+        spatial: Use bending in both planes and axial extension.
+        tolerance: Maximum relative acceleration error per world.
     """
     links = [uniform_rod(f"link{i}", 0.12) for i in range(count)]
     spec = sm.ModelSpec(links[0], gravity=(0, -9.81, 0))
     for i, child in enumerate(links[1:], 1):
-        parent = i - 2 if fork and i == count - 1 else i - 1
-        transform = sm.Transform(rpy=(0, 0, (-1) ** i * 0.18))
+        parent = i - 1
+        if topology == "binary":
+            parent = (i - 1) // 2
+        elif topology == "fork" and i == count - 1:
+            parent -= 1
+        roll, pitch = (0.1, -0.12) if spatial else (0.0, 0.0)
+        transform = sm.Transform(rpy=(roll, pitch, (-1) ** i * 0.18))
         joint = sm.JointSpec.fixed(parent_xform=transform)
         spec = spec.attach(child, parent=links[parent].tip, joint=joint)
+    components = ("kappa_y", "kappa_z", "sigma_x") if spatial else ("kappa_z",)
     model = spec.build(
-        spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
+        spatial_discretization=sm.GVS.legendre(order=1, strain_components=components)
     )
+    num_worlds = 8 if spatial else 1
     rng = np.random.default_rng(123)
-    q = rng.normal(0, 0.1, (1, model.num_generalized_coordinates))
-    v = rng.normal(0, 0.15, (1, model.num_generalized_velocities))
+    q = rng.normal(0, 0.1, (num_worlds, model.num_generalized_coordinates)).astype(
+        precision
+    )
+    v = rng.normal(0, 0.15, (num_worlds, model.num_generalized_velocities)).astype(
+        precision
+    )
 
-    def solve(solver: str, dtype: str) -> np.ndarray:
-        """Compute acceleration using the specified solver.
+    def solve(solver: str, dtype: str, device: str) -> np.ndarray:
+        """Compute accelerations on the same rounded inputs.
 
         Args:
             solver: Forward dynamics algorithm.
             dtype: Runtime precision.
+            device: CPU reference or available execution device.
 
         Returns:
-            Generalized acceleration for the same input state.
+            Generalized accelerations in world order.
         """
         with jax.enable_x64(dtype == "float64"):
             runtime = model.prepare(
-                backend="jax", device="cpu", dtype=dtype, forward_dynamics_solver=solver
+                backend="jax",
+                device=device,
+                num_worlds=num_worlds,
+                dtype=dtype,
+                forward_dynamics_solver=solver,
             )
             params = runtime.parameters()
             state = runtime.state(
@@ -147,11 +167,18 @@ def test_deep_elimination(
                 params, state, errors="return"
             )
             status.raise_if_failed()
+            assert value.dtype == np.dtype(dtype)
+            assert np.isfinite(np.asarray(value)).all()
             return np.asarray(value)
 
-    reference = solve("dense", "float64")
-    actual = solve("recursive", precision)
-    assert np.linalg.norm(actual - reference) < tolerance * np.linalg.norm(reference)
+    with jax.default_device(jax.devices("cpu")[0]):
+        reference = solve("dense", "float64", "cpu")
+    device = "cuda:0" if jax.default_backend() == "gpu" else "cpu"
+    with jax.default_matmul_precision("tensorfloat32"):
+        actual = solve("recursive", precision, device)
+        assert jax.config.jax_default_matmul_precision == "tensorfloat32"
+    error = np.linalg.norm(actual - reference, axis=1)
+    assert np.all(error < tolerance * np.linalg.norm(reference, axis=1))
 
 
 def test_equal_width_forks() -> None:

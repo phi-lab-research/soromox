@@ -137,7 +137,7 @@ def eval_motion(
     grid: Array,
     seeds: Array,
     com: Array,
-) -> tuple[Array, Array, Array, Array, Array, Array]:
+) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
     """Evaluate center motion and compressed spatial columns together.
 
     Args:
@@ -150,8 +150,9 @@ def eval_motion(
         com: Center of mass offsets in local coordinates.
 
     Returns:
-        Center poses, spatial columns about the world origin at every node,
+        Center poses, node positions, motion columns at each node origin,
         angular velocities, angular and linear bias accelerations, and validity.
+        All vectors use world axes.
     """
 
     def rate(x: Array, velocity: Array) -> Array:
@@ -195,9 +196,6 @@ def eval_motion(
     world = _traverse(path, local)
     poses = world[:, 0]
     columns = point_jacobians(poses, jnp.moveaxis(world[:, 1:-2], 1, -1))
-    columns = columns.at[:, 3:].add(
-        small_matrix_product(jax.vmap(skew)(poses[:, :3, 3]), columns[:, :3])
-    )
     samples = world[path.targets]
     centers = samples[:, 0]
     rotation = centers[:, :3, :3]
@@ -213,4 +211,50 @@ def eval_motion(
         second[:, :, 3]
         + (small_matrix_product(second[:, :, :3], com[..., None]))[..., 0]
     )
-    return centers, columns, omega, alpha, acceleration, valid
+    return centers, poses[:, :3, 3], columns, omega, alpha, acceleration, valid
+
+
+def attachment_motion_maps(
+    positions: Array,
+    columns: Array,
+    anchors: np.ndarray,
+    targets: np.ndarray,
+    *,
+    centers: Array | None = None,
+) -> tuple[Array, Array]:
+    """Map incoming and local velocities to motion at a child or mass center.
+
+    Args:
+        positions: World positions of traversal nodes in meters.
+        columns: Angular and linear velocity columns at each node origin.
+        anchors: Incoming node index of the owning block for each target.
+        targets: Last moving node of each target within its block.
+        centers: World positions of the mass centers in meters. Omit to
+            evaluate motion at the target origins.
+
+    Returns:
+        Angular and linear motion maps in world axes. The first six
+        columns transport the incoming twist from the block attachment.
+        The remaining columns act on the block's generalized velocities.
+    """
+    # Each seed excites the same coordinate in successive blocks. Subtract
+    # the incoming rigid motion at the target to isolate this block's modes.
+    incoming = columns[anchors]
+    relative = columns[targets] - incoming
+    displacement = positions[targets] - positions[anchors]
+    angular = relative[:, :3]
+    linear = relative[:, 3:] + small_matrix_product(
+        jax.vmap(skew)(displacement), incoming[:, :3]
+    )
+    if centers is not None:
+        # Include fixed spacers and off-axis centers of mass after the last
+        # moving node. Only relative distances enter the inertia projection.
+        linear -= small_matrix_product(
+            jax.vmap(skew)(centers - positions[targets]), angular
+        )
+        displacement = centers - positions[anchors]
+    identity = jnp.broadcast_to(jnp.eye(3, dtype=columns.dtype), (len(targets), 3, 3))
+    return (
+        jnp.concatenate((identity, jnp.zeros_like(identity), angular), axis=-1),
+        jnp.concatenate((-jax.vmap(skew)(displacement), identity, linear), axis=-1),
+    )

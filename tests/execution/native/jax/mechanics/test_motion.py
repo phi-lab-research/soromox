@@ -9,7 +9,7 @@ import numpy as np
 from soromox import model as sm
 from soromox.execution.jax.mechanics import strain_basis
 from soromox.execution.jax.mechanics.kinematics import eval_node_motion, point_jacobians
-from soromox.execution.jax.mechanics.motion import eval_motion
+from soromox.execution.jax.mechanics.motion import attachment_motion_maps, eval_motion
 from soromox.execution.mechanics import layout, traversal
 from tests.cases.mechanisms import CosineBasis, serial_model, uniform_rod
 
@@ -59,6 +59,7 @@ def test_shared_motion() -> None:
 
         (
             centers,
+            positions,
             columns,
             omega,
             angular_bias_acceleration,
@@ -68,17 +69,36 @@ def test_shared_motion() -> None:
         assert valid
         pose = poses(q)
         expected = point_jacobians(pose, jax.jacfwd(poses)(q)) @ seeds
-        offset = pose[:, :3, 3]
-        linear = columns[:, 3:] - jnp.cross(offset[:, None], columns[:, :3].mT).mT
         (spin, _), (angular, acceleration) = jax.jvp(velocity, (q,), (v,))
         np.testing.assert_allclose(
             centers[:, :3, :3], pose[path.targets, :3, :3], atol=1e-12
         )
-        np.testing.assert_allclose(columns[:, :3], expected[:, :3], atol=1e-11)
-        np.testing.assert_allclose(linear, expected[:, 3:], atol=1e-11)
+        np.testing.assert_allclose(positions, pose[:, :3, 3], atol=1e-12)
+        np.testing.assert_allclose(columns, expected, atol=1e-11)
         np.testing.assert_allclose(omega, spin, atol=1e-11)
         np.testing.assert_allclose(angular_bias_acceleration, angular, atol=1e-11)
         np.testing.assert_allclose(linear_bias_acceleration, acceleration, atol=1e-11)
+
+
+def test_attachment_motion_maps() -> None:
+    """Transport a rotating parent and a local mode to an offset mass."""
+    # A shared seed rotates the parent about z and the child about y.
+    columns = jnp.array([[0, 0, 1, 1, 0, 0], [0, 1, 1, 1, 2, 3]], dtype=jnp.float32)
+    for origin in (0.0, 8192.0):
+        positions = origin + jnp.array([[0, 0, 0], [2, 0, 0]], dtype=jnp.float32)
+        center = positions[1:] + jnp.array([0, 0, 1], dtype=jnp.float32)
+        for centers, expected in ((None, [0, 0, 3]), (center, [1, 0, 3])):
+            angular, linear = attachment_motion_maps(
+                positions,
+                columns[..., None],
+                np.array([0]),
+                np.array([1]),
+                centers=centers,
+            )
+            # The incoming spin alone accounts for the target's y velocity.
+            np.testing.assert_array_equal(angular[0, :, 6], [0, 1, 0])
+            np.testing.assert_array_equal(linear[0, :, 6], expected)
+            np.testing.assert_array_equal(linear[0, :, :6] @ columns[0], [1, 2, 0])
 
 
 def test_local_strain_columns() -> None:

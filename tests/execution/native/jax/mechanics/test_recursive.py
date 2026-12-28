@@ -54,14 +54,31 @@ def test_inward_pass() -> None:
     )
     params = run.parameters()
     state = run.state(params)
+    solve_block = recursive.solve_block
+
+    def checked_solve(factor: jax.Array, rhs: jax.Array) -> jax.Array:
+        """Check the precision policy during tracing, including on CPU.
+
+        Args:
+            factor: Local Cholesky factor.
+            rhs: Combined coupling and load columns.
+
+        Returns:
+            Solution of the local equations.
+        """
+        assert jax.config.jax_default_matmul_precision == "highest"
+        return solve_block(factor, rhs)
+
     with (
+        jax.default_matmul_precision("tensorfloat32"),
         patch.object(motion, "_traverse", wraps=motion._traverse) as traversal,
-        patch.object(recursive, "solve_block", wraps=recursive.solve_block) as solve,
+        patch.object(recursive, "solve_block", wraps=checked_solve) as solve,
         patch.object(jnp.linalg, "cholesky", side_effect=AssertionError),
     ):
         jax.eval_shape(
             lambda p, x: run.forward_dynamics(p, x, errors="return"), params, state
         )
+        assert jax.config.jax_default_matmul_precision == "tensorfloat32"
     traversal.assert_called_once()
     solve.assert_called_once()
     assert solve.call_args.args[1].shape == (2, 7)
