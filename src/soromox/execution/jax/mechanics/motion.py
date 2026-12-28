@@ -1,4 +1,4 @@
-"""Transport local pose variations, velocities and bias accelerations in one serial traversal."""
+"""Transport local pose variations, velocities and bias accelerations in one tree traversal."""
 
 import jax
 import jax.numpy as jnp
@@ -96,7 +96,7 @@ def eval_motion(
     """Evaluate center motion and compressed spatial columns together.
 
     Args:
-        path: Serial motion and mass targets.
+        path: Tree motion and mass targets.
         params: Packed physical fields for one world.
         q: Configuration in storage order.
         v: Generalized velocities.

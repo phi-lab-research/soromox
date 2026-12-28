@@ -1,5 +1,5 @@
 # ruff: noqa: UP018
-"""Serial inertia products, inverse dynamics and direct block elimination."""
+"""Tree inertia products, inverse dynamics and direct block elimination."""
 
 from typing import Any
 

@@ -1,5 +1,5 @@
 # ruff: noqa: UP018
-"""Serial systems using the shared double precision Warp SE(3) operators."""
+"""Open trees using the shared double precision Warp SE(3) operators."""
 
 from typing import Any
 

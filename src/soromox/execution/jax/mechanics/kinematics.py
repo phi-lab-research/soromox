@@ -16,7 +16,7 @@ from .links import eval_link_motion
 def eval_relative_motion(
     plan: traversal.Traversal, params: Array, q: Array, coordinates: Array
 ) -> tuple[Array, Array]:
-    """Evaluate independent local increments before composing the chain.
+    """Evaluate independent local increments before traversing the tree.
 
     Args:
         plan: Resolved steps and target indices.
@@ -102,7 +102,7 @@ def eval_node_motion(
 def eval_frame_motion(
     plan: traversal.Traversal, params: Array, q: Array, coordinates: Array
 ) -> tuple[Array, Array]:
-    """Select the requested frames from the serial motion.
+    """Select the requested frames from the tree traversal.
 
     Args:
         plan: Resolved steps and target indices.

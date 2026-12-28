@@ -67,7 +67,7 @@ articulated = compliant_arm.build()
 assert articulated.num_generalized_coordinates == articulated.num_generalized_velocities == 2
 ```
 
-See [Serial kinematics](../kinematics-and-dynamics.md#serial-kinematics)
+See [Kinematics of chains and trees](../kinematics-and-dynamics.md#kinematics-of-chains-and-trees)
 to evaluate poses and Jacobians at several points on the hinged rod.
 
 ## Refine integration along a link

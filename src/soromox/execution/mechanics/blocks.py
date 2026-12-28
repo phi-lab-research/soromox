@@ -1,4 +1,4 @@
-"""Partition serial motion into independently eliminable coordinate blocks."""
+"""Partition tree motion into independently eliminable coordinate blocks."""
 
 from dataclasses import dataclass
 
@@ -10,7 +10,7 @@ from . import traversal
 
 @dataclass(frozen=True)
 class BlockSchedule:
-    """Describe a shared elimination order for a serial traversal.
+    """Describe a shared elimination order for a tree traversal.
 
     Attributes:
         blocks: First and exclusive last velocity, parent block, incoming
@@ -35,7 +35,7 @@ def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:
     incoming poses. Keep those cells together so each block has one entrance.
 
     Args:
-        path: Serial increments including every distributed and attached mass.
+        path: Parent-relative increments including every distributed and attached mass.
 
     Returns:
         Static ranges shared across the worlds of one prepared model.

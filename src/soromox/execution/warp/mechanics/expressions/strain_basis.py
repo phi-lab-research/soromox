@@ -16,7 +16,7 @@ def eval_strain_basis(
     """Evaluate the strain basis within one backbone cell.
 
     Args:
-        path: Serial traversal with one strain component per coordinate.
+        path: Tree traversal with one strain component per coordinate.
         row: Cell limits, degree and column range in the traversal.
         f: Dimensionless position along the link, possibly symbolic.
         length: Reference link length in meters.

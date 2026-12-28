@@ -1,5 +1,5 @@
 # ruff: noqa: UP018
-"""Propagate spatial motion over serial increments of arbitrary width."""
+"""Propagate spatial motion over parent-relative increments of arbitrary width."""
 
 import warp as wp
 

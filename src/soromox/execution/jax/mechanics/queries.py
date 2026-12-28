@@ -1,4 +1,4 @@
-"""Instantaneous kinematics and mechanics for serial mechanisms."""
+"""Instantaneous kinematics and mechanics for open kinematic trees."""
 
 from dataclasses import replace
 

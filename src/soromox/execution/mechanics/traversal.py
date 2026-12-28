@@ -1,4 +1,4 @@
-"""Lower serial connectivity and material frames to shared SE(3) increments."""
+"""Lower tree connectivity and material frames to shared SE(3) increments."""
 
 from dataclasses import dataclass
 from typing import Any
@@ -70,7 +70,7 @@ class Builder:
         """Resolve field offsets in traversal order.
 
         Args:
-            model: Built serial model.
+            model: Built model of an open tree.
             num_worlds: Number of worlds in this group.
             frame_rows: Source rows of per-world physical mounts after regrouping.
 
