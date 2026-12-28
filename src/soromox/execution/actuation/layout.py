@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ... import model as sm
+from ..mechanics.strain_basis import cell_strain_map
 from ..queries import UnsupportedQueryError
 
 
@@ -93,14 +94,8 @@ def span_layout(model: sm.Model, span: sm.Span) -> SpanLayout:
     nodes[:, 0] = weights
     nodes[:, 1] = abs(samples - start)
     nodes[:, 2:] = (y, z, dy, dz, direction)
-    width = choice.num_coordinates // choice.cells
-    cells = (samples * choice.cells).astype(np.int32)
-    modes = np.zeros((len(samples), width, 6))
-    if choice.basis:
-        values = choice.basis.tabulate(2 * (samples * choice.cells - cells) - 1)
-        for index, (axis, mode) in enumerate(choice.basis.columns):
-            modes[:, index, axis] = values[:, mode]
-    return SpanLayout(link, layout.q, layout.v, nodes, cells * width, modes)
+    starts, modes = cell_strain_map(choice, samples)
+    return SpanLayout(link, layout.q, layout.v, nodes, starts, modes)
 
 
 # Integer columns in effort order. A negative index denotes an absent field.

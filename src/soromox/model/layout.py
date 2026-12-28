@@ -42,7 +42,7 @@ class JointLayout:
 class LinkLayout:
     """Locate a link's strain coefficients and integration grid.
 
-    Coefficients follow cell, component and increasing degree.
+    Coefficients follow cell, component and mode order.
     Rigid links have empty strain slices.
 
     Args:

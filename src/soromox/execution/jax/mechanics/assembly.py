@@ -13,7 +13,7 @@ from ...queries import UnsupportedQueryError
 from ..math.lie_algebra import se3
 from .configuration import configuration_rate_matrix
 from .kinematics import eval_frame_motion, point_jacobians
-from .strain import basis
+from .strain_basis import eval_strain_basis
 
 
 def mass_path(plan: layout.Dynamics) -> traversal.Traversal:
@@ -145,7 +145,7 @@ def _mass_properties(
     ) @ rotation.transpose(0, 2, 1)
     nodes = plan.path.targets[: len(rods)]
     steps = jnp.asarray(plan.path.steps[nodes], dtype=q.dtype)
-    B = basis(
+    B = eval_strain_basis(
         plan.path, steps, jnp.asarray(rods[:, layout.FRACTION], dtype=q.dtype), params
     )
     if plan.rigid_groups:

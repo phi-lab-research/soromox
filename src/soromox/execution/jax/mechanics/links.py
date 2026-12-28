@@ -6,7 +6,7 @@ from jax import Array
 
 from ...mechanics import traversal
 from .magnus import increment
-from .strain import basis
+from .strain_basis import eval_strain_basis
 
 
 def eval_link_motion(
@@ -46,13 +46,13 @@ def eval_link_motion(
     result = jnp.zeros_like(reference)
     if len(constant_indices):
         rows = plan.steps[constant_indices]
-        cols = np.arange(len(plan.components))
+        cols = np.arange(len(plan.basis.components))
         active = (cols >= rows[:, traversal.START, None]) & (
             cols < rows[:, traversal.STOP, None]
         )
-        selector = active[:, None, :] & (np.arange(6)[:, None] == plan.components)
+        selector = active[:, None, :] & (np.arange(6)[:, None] == plan.basis.components)
         delta = jnp.asarray(selector, dtype=q.dtype) @ q
-        if plan.normalized:
+        if plan.steps[:, traversal.NORMALIZE].any():
             scale = jnp.where(rows[:, traversal.NORMALIZE], length[constant_indices], 1)
             delta = delta.at[:, :3].divide(scale[:, None])
         strain = reference[constant_indices] + delta
@@ -62,7 +62,7 @@ def eval_link_motion(
     if len(variable_indices):
         left = (
             reference[variable_indices]
-            + basis(
+            + eval_strain_basis(
                 plan,
                 steps[variable_indices],
                 lo[variable_indices] + span[variable_indices] * (0.5 - 3**0.5 / 6),
@@ -73,7 +73,7 @@ def eval_link_motion(
         )
         right = (
             reference[variable_indices]
-            + basis(
+            + eval_strain_basis(
                 plan,
                 steps[variable_indices],
                 lo[variable_indices] + span[variable_indices] * (0.5 + 3**0.5 / 6),

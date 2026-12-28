@@ -14,6 +14,7 @@ from tests.cases.mechanisms import compliant_arm, filtered_flexor
 from tests.execution.constitutive_cases import (
     check_constitutive_terms,
     check_custom_modes,
+    check_mixed_modes,
     check_static_balance,
 )
 
@@ -154,3 +155,12 @@ def test_custom_modes(device: str) -> None:
         device: Native Warp device.
     """
     check_custom_modes("warp", device, lambda value: value.numpy())
+
+
+def test_mixed_modes(device: str) -> None:
+    """Check mixed strain families and length derivatives on Warp.
+
+    Args:
+        device: Execution device.
+    """
+    check_mixed_modes("warp", device, lambda value: value.numpy())

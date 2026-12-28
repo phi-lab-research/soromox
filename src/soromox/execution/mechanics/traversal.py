@@ -7,6 +7,14 @@ import numpy as np
 
 from ... import model as sm
 from ..queries import UnsupportedQueryError
+from .strain_basis import (
+    PolynomialBasisLayout,
+    StrainBasisLayout,
+    StrainBasisTable,
+    pack_coefficients,
+    prepare_strain_basis,
+    sample_strain_basis,
+)
 
 # Scalar columns of a step. Basis offsets follow the fixed pose.
 (
@@ -24,8 +32,8 @@ from ..queries import UnsupportedQueryError
     IS_PLANAR,
     POSE,
 ) = range(13)
-MODES = POSE + 16
-NORMALIZE = MODES + 1
+COEFFICIENT_START = POSE + 16
+NORMALIZE = COEFFICIENT_START + 1
 DEGREE = NORMALIZE + 1
 SAMPLE_START = DEGREE + 1
 # Columns in each sampled mode row.
@@ -45,13 +53,9 @@ class Traversal:
     width: int
     steps: np.ndarray
     coordinates: np.ndarray
-    components: np.ndarray
     targets: np.ndarray
     sample_shape: tuple[int, ...]
-    max_degree: int
-    legendre_coefficients: np.ndarray
-    basis_samples: np.ndarray
-    normalized: bool
+    basis: StrainBasisTable
 
 
 class Builder:
@@ -76,7 +80,7 @@ class Builder:
         self.coordinates: list[np.ndarray] = []
         self.indices: dict[tuple, int] = {}
         self.components = np.zeros(model.num_generalized_velocities, np.int32)
-        self.strain_bases: dict[int, sm.StrainBasis] = {}
+        self.strain_bases: dict[int, StrainBasisLayout] = {}
         self.add(0)
         self.add_field(None, "gravity", 3)
         self.edges = {edge.child: edge for edge in model.spec.connections}
@@ -114,11 +118,10 @@ class Builder:
                 self.offsets[link] = self.width
                 self.add_field(link, "length")
                 self.add_field(link, "reference_strain", 6)
-                if choice.basis is not None:
-                    self.strain_bases[self.offsets[link]] = choice.basis
-                    self.components[link_layout.v] = [
-                        axis for axis, _ in choice.basis.columns
-                    ] * choice.cells
+                layout = prepare_strain_basis(choice)
+                if layout is not None:
+                    self.strain_bases[self.offsets[link]] = layout
+                    self.components[link_layout.v] = layout.components * layout.cells
 
     def add_field(self, owner: Any, name: str, width: int = 1) -> None:
         """Register physical storage shared by all worlds.
@@ -315,53 +318,33 @@ class Builder:
         """
         steps = np.asarray(self.steps, float)
         coordinates = np.stack(self.coordinates, axis=1).astype(float)
-        rows = []
-        offsets = {}
+        active_fields = set(steps[steps[:, KIND] == BACKBONE, FIELD])
+        coefficients, offsets = pack_coefficients(
+            layout
+            for field, layout in self.strain_bases.items()
+            if field in active_fields
+        )
         samples = []
         sample_count = 0
-        max_degree = max(
-            (
-                b.order
-                for b in self.strain_bases.values()
-                if type(b) in (sm.LegendreBasis, sm.PolynomialBasis)
-            ),
-            default=0,
-        )
         steps = np.pad(steps, ((0, 0), (0, 4)))
-        steps[:, MODES] = -1
+        steps[:, COEFFICIENT_START] = -1
         steps[:, SAMPLE_START] = -1
-        for field, basis in self.strain_bases.items():
+        for field, layout in self.strain_bases.items():
             selected = (steps[:, KIND] == BACKBONE) & (steps[:, FIELD] == field)
-            steps[selected, NORMALIZE] = basis.normalize_rotation
-            if type(basis) not in (sm.LegendreBasis, sm.PolynomialBasis):
-                if not np.any(selected):
-                    continue
+            steps[selected, NORMALIZE] = layout.basis.normalize_rotation
+            if isinstance(layout, PolynomialBasisLayout):
+                steps[selected, DEGREE] = layout.basis.order
+                steps[selected, COEFFICIENT_START] = offsets.get(layout.basis, -1)
+            elif np.any(selected):
                 block = _sample_intervals(
-                    basis, steps[selected], coordinates[:, selected]
+                    layout, steps[selected], coordinates[:, selected]
                 )
-                width = len(basis.columns)
+                width = len(layout.components)
                 steps[selected, SAMPLE_START] = (
                     sample_count + np.arange(np.sum(selected)) * width
                 )
                 sample_count += block.shape[1]
                 samples.append(block)
-                continue
-            steps[selected, DEGREE] = basis.order
-            if (
-                type(basis) is sm.LegendreBasis
-                and min(basis.mode_counts) == basis.num_modes
-            ):
-                continue
-            if basis not in offsets:
-                coefficients = (
-                    np.eye(basis.num_modes)
-                    if type(basis) is sm.LegendreBasis
-                    else np.asarray(basis.coefficients)
-                )
-                offsets[basis] = len(rows)
-                matrix = np.pad(coefficients, ((0, 0), (0, max_degree - basis.order)))
-                rows.extend(matrix[j] for _, j in basis.columns)
-            steps[selected, MODES] = offsets[basis]
         worlds = max((len(x) for x in samples), default=1)
         table = (
             np.concatenate(
@@ -375,23 +358,19 @@ class Builder:
             self.width,
             steps,
             coordinates,
-            self.components,
             np.array(targets, np.int32),
             shape,
-            max_degree,
-            np.asarray(rows, dtype=float).reshape(-1, max_degree + 1),
-            table,
-            any(b.normalize_rotation for b in self.strain_bases.values()),
+            StrainBasisTable(self.components, coefficients, table),
         )
 
 
 def _sample_intervals(
-    basis: sm.StrainBasis, steps: np.ndarray, coordinates: np.ndarray
+    layout: StrainBasisLayout, steps: np.ndarray, coordinates: np.ndarray
 ) -> np.ndarray:
     """Tabulate custom modes at both Magnus samples and the material site.
 
     Args:
-        basis: User-defined family with its own sampling rule.
+        layout: Column order and sampling rule for the selected link.
         steps: Intervals belonging to one link.
         coordinates: Shared or per-world endpoints of the selected intervals.
 
@@ -412,12 +391,8 @@ def _sample_intervals(
     fraction = lower[None, :, None] + span[..., None] * np.array(
         [0.5 - 3**0.5 / 6, 0.5 + 3**0.5 / 6, 1.0]
     )
-    local = (
-        2 * (fraction * steps[None, :, CELLS, None] - steps[None, :, CELL, None]) - 1
-    )
-    values = basis.tabulate(local)
-    columns = [mode for _, mode in basis.columns]
-    return values[..., columns].swapaxes(-1, -2).reshape(len(coordinates), -1, 3)
+    values = sample_strain_basis(layout, fraction, steps[None, :, CELL, None])
+    return values.swapaxes(-1, -2).reshape(len(coordinates), -1, 3)
 
 
 def kinematics(model: sm.Model, num_worlds: int, target: sm.Frame) -> Traversal:

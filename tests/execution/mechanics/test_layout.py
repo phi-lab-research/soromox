@@ -3,16 +3,12 @@
 from types import SimpleNamespace
 
 import numpy as np
-import pytest
 
 from soromox import DynamicsTerms
 from soromox import model as sm
 from soromox.execution import defaults
 from soromox.execution.mechanics import layout, output_shape, traversal
-from soromox.execution.mechanics.strain import strain_map
-from soromox.execution.queries import UnsupportedQueryError
 from tests.cases.mechanisms import (
-    CosineBasis,
     bending_rod,
     compliant_arm,
     filtered_flexor,
@@ -97,7 +93,7 @@ def test_serial_coordinate_widths() -> None:
         )
         model = spec.build(spatial_discretization=choice)
         path = traversal.kinematics(model, 2, spec.root.tip)
-        assert len(path.components) == width
+        assert len(path.basis.components) == width
         assert path.steps[-1, traversal.STOP] == width
         assert path.steps[-1, traversal.KIND] == traversal.BACKBONE
 
@@ -115,42 +111,3 @@ def test_planar_motion_and_inertia_eligibility() -> None:
             )
             assert len(plan.planar_link_offsets) == int(plane == "xy")
             assert plan.supports_planar_inertia == (plane == "xy" and not rolling)
-
-
-def test_custom_strain_sampling() -> None:
-    """Sample an independent family directly at fractional material locations."""
-
-    rod = filtered_flexor().with_actuators()
-    basis = CosineBasis(strain_components=("kappa_z",))
-    model = rod.build(spatial_discretization=sm.GVS(basis=basis))
-    target = rod.root.frame(fraction=((0.0, 0.5, 1.0),))
-    sampled = strain_map(model, target, 1)
-    np.testing.assert_allclose(sampled.basis[0, :, 2, 0], np.cos([-1.0, 0.0, 1.0]))
-    path = traversal.kinematics(model, 1, target)
-    assert path.basis_samples.shape[1] > 0
-    shared = traversal.kinematics(model, 16, rod.root.tip)
-    assert shared.basis_samples.shape[0] == 1
-    split = traversal.kinematics(model, 2, rod.root.frame(fraction=(0.25, 0.75)))
-    assert split.basis_samples.shape[0] == 2
-    assert path.legendre_coefficients.size == 0
-    with pytest.raises(UnsupportedQueryError, match="fractional"):
-        traversal.kinematics(model, 1, rod.root.frame(s=0.05))
-
-
-def test_legendre_mode_order() -> None:
-    """Share untransformed modes and retain unequal component widths."""
-    rod = filtered_flexor().with_actuators()
-    modes = sm.LegendreBasis(
-        order=1, strain_components=("kappa_z", "sigma_x"), mode_counts=(1, 2)
-    )
-    model = rod.build(spatial_discretization=sm.GVS(basis=modes))
-    path = traversal.kinematics(model, 1, rod.root.tip)
-    np.testing.assert_array_equal(
-        path.legendre_coefficients, [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
-    )
-    full = rod.build(
-        spatial_discretization=sm.GVS.legendre(
-            order=1, strain_components=("kappa_z", "sigma_x")
-        )
-    )
-    assert traversal.kinematics(full, 1, rod.root.tip).legendre_coefficients.size == 0

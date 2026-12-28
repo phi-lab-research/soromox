@@ -7,7 +7,7 @@ from ....mechanics import layout, traversal
 from ...math.spatial import Vec6d, angular_part, linear_part
 from ..assembly import Dynamics, eval_mass_site, point_dynamics
 from ..kinematics import Path, point_column
-from ..strain import basis_column
+from ..strain_basis import basis_column
 
 wp.set_module_options({"enable_backward": False})
 

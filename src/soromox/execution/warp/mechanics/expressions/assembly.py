@@ -6,7 +6,8 @@ from ....mechanics import layout, traversal
 from ...math.expressions import ExpressionGraph, cos, cross, positive, sin
 from ...math.expressions.graph import Scalar
 from ...math.expressions.spatial import configuration_rate
-from .kinematics import eval_frame_jacobian, eval_frame_poses, eval_strain_basis
+from .kinematics import eval_frame_jacobian, eval_frame_poses
+from .strain_basis import eval_strain_basis
 
 
 def eval_joint_terms(

@@ -4,13 +4,13 @@ import warp as wp
 
 from ...mechanics import traversal
 from .magnus import Samples
-from .strain import BasisTable, basis_column
+from .strain_basis import StrainBasisTable, basis_column
 
 
 @wp.func
 def eval_link_motion(
     steps: wp.array2d[wp.float64],
-    basis: BasisTable,
+    basis: StrainBasisTable,
     packed_params: wp.array2d[wp.float64],
     local_world_id: int,
     node: int,

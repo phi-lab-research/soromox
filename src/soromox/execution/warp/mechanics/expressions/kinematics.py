@@ -4,63 +4,12 @@ import numpy as np
 
 from ....mechanics import traversal
 from ...math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin
-from ...math.expressions.graph import Scalar
 from ...math.expressions.spatial import (
     configuration_rate,
     normalize_configuration,
     skew_matrix,
 )
-
-
-def eval_strain_basis(
-    path: traversal.Traversal,
-    row: np.ndarray,
-    f: Scalar,
-    length: Scalar,
-    slot: int = traversal.END,
-) -> np.ndarray:
-    """Evaluate the strain basis within one backbone cell.
-
-    Args:
-        path: Serial traversal with one strain component per coordinate.
-        row: Cell limits, degree and column range in the traversal.
-        f: Dimensionless position along the link, possibly symbolic.
-        length: Reference link length in meters.
-        slot: Left or right integration sample, or the material endpoint.
-
-    Returns:
-        A six-row map from the local cell coordinates to strain increments, angular first.
-    """
-    start = int(row[traversal.START])
-    width = int(row[traversal.STOP]) - start
-    basis = np.zeros((6, width), object)
-    offset = int(row[traversal.SAMPLE_START])
-    if offset >= 0:
-        values = path.basis_samples[0, offset : offset + width, slot]
-    else:
-        n = int(row[traversal.DEGREE])
-        x = 2 * (f * row[traversal.CELLS] - row[traversal.CELL]) - 1
-        polynomials = [1.0, x]
-        for k in range(1, n):
-            polynomials.append(
-                ((2 * k + 1) * x * polynomials[-1] - k * polynomials[-2]) / (k + 1)
-            )
-        base = int(row[traversal.MODES])
-        if base >= 0:
-            values = path.legendre_coefficients[
-                base : base + width, : n + 1
-            ] @ np.asarray(polynomials[: n + 1], object)
-        else:
-            values = [polynomials[j % (n + 1)] for j in range(width)]
-    for j in range(width):
-        axis = path.components[start + j]
-        coefficient = values[j]
-        basis[axis, j] = (
-            coefficient / length
-            if axis < 3 and row[traversal.NORMALIZE]
-            else coefficient
-        )
-    return basis
+from .strain_basis import eval_strain_basis
 
 
 def eval_relative_motion(
@@ -76,14 +25,14 @@ def eval_relative_motion(
     Returns:
         Local transforms starting with identity and the Magnus increments by node.
     """
-    reduced = q[len(q) - len(path.components) :]
+    reduced = q[len(q) - len(path.basis.components) :]
     poses = [np.eye(4, dtype=object)]
     increments = {}
     for i, row in enumerate(path.steps[1:], 1):
         field = int(row[traversal.FIELD])
         kind = row[traversal.KIND]
         if kind == traversal.FIXED:
-            motion = row[traversal.POSE : traversal.MODES].reshape(4, 4)
+            motion = row[traversal.POSE : traversal.COEFFICIENT_START].reshape(4, 4)
         elif kind == traversal.FREE:
             rotation = normalize_configuration(q)[:4]
             skew = skew_matrix(rotation[:3])

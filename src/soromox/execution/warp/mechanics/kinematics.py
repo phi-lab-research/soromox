@@ -13,7 +13,7 @@ from ..math.spatial import Vec6d, angular_part, linear_part
 from . import magnus
 from .joints import eval_joint_motion
 from .links import eval_link_motion
-from .strain import BasisTable, basis_column
+from .strain_basis import StrainBasisTable, basis_column
 
 
 @wp.struct
@@ -49,7 +49,7 @@ class Path:
 
     steps: wp.array2d[wp.float64]
     coordinates: wp.array2d[wp.float64]
-    basis: BasisTable
+    basis: StrainBasisTable
     targets: wp.array[int]
     poses: wp.array2d[Motion]
     columns: wp.array3d[Vec6d]

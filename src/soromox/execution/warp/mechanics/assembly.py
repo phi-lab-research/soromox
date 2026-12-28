@@ -7,7 +7,7 @@ from ...mechanics import layout, traversal
 from ..math.lie_algebra import se3, so3
 from ..math.spatial import Vec6d, angular_part, linear_part
 from .kinematics import Path, point_column
-from .strain import basis_column
+from .strain_basis import basis_column
 
 
 @wp.struct
