@@ -10,6 +10,7 @@ from soromox.execution.warp import api
 from tests.cases.mechanisms import compliant_arm, hinged_tree, mixed_tree, uniform_rod
 from tests.execution.derivative_cases import check_forward_dynamics_derivatives
 from tests.execution.mechanical_cases import (
+    check_branch_failures,
     check_hinged_tree,
     check_mixed_tree,
     check_nested_tree,
@@ -200,3 +201,53 @@ def test_nested_rollout(device: str) -> None:
         ),
         lambda x: x.numpy(),
     )
+
+
+def test_branch_failures(device: str) -> None:
+    """Check failed and recovered worlds after branch substitution.
+
+    Args:
+        device: Warp CPU or CUDA device.
+    """
+    check_branch_failures(
+        lambda model: model.prepare(
+            backend="warp",
+            device=device,
+            num_worlds=3,
+            dtype="float64",
+            forward_dynamics_solver="recursive",
+        ),
+        lambda x: x.numpy(),
+    )
+
+
+def test_branch_schedule(device: str) -> None:
+    """Pack each serial stretch between forks into one CUDA task.
+
+    Args:
+        device: Warp CPU or CUDA device.
+    """
+    root, left, right, end = [
+        uniform_rod(name, 0.1) for name in ("root", "left", "right", "end")
+    ]
+    spec = (
+        sm.ModelSpec(root).attach(left, parent=root.tip).attach(right, parent=root.tip)
+    )
+    model = spec.attach(end, parent=left.tip).build(
+        spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
+    )
+    run = model.prepare(
+        backend="warp", device=device, num_worlds=3, forward_dynamics_solver="recursive"
+    )
+    group = api.allocate_workspace(run, "forward_dynamics").groups[model]
+    if device == "cpu":
+        assert group.tree is None
+        return
+    tree = group.tree
+    assert tree is not None
+    assert tree.blocks.levels == ((0, 1), (1, 2))
+    np.testing.assert_array_equal(tree.blocks.ranges.numpy(), [0, 1, 3, 4])
+    np.testing.assert_array_equal(tree.blocks.nodes.numpy(), [0, 1, 2, 3])
+    assert tree.codes.shape == (4, 3)
+    assert group.path.columns.shape[2] == 2
+    assert len(tree.motion.levels) != len(tree.blocks.levels)

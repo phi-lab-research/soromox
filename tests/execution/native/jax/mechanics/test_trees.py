@@ -7,6 +7,7 @@ import pytest
 from tests.cases.mechanisms import hinged_tree, mixed_tree
 from tests.execution.derivative_cases import check_forward_dynamics_derivatives
 from tests.execution.mechanical_cases import (
+    check_branch_failures,
     check_hinged_tree,
     check_mixed_tree,
     check_nested_tree,
@@ -63,6 +64,21 @@ def test_nested_rollout() -> None:
                 backend="jax",
                 device="cpu",
                 num_worlds=2,
+                dtype="float64",
+                forward_dynamics_solver="recursive",
+            ),
+            np.asarray,
+        )
+
+
+def test_branch_failures() -> None:
+    """Check independent diagnostics after batched Cholesky solves."""
+    with jax.enable_x64(True):
+        check_branch_failures(
+            lambda model: model.prepare(
+                backend="jax",
+                device="cpu",
+                num_worlds=3,
                 dtype="float64",
                 forward_dynamics_solver="recursive",
             ),

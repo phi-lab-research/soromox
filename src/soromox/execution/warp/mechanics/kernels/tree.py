@@ -139,21 +139,35 @@ def eliminate_branches_kernel(
     for step in range(ranges[branch + 1] - ranges[branch]):
         block = nodes[ranges[branch + 1] - 1 - step]
         # Only this block can write its strain coordinates in data.terms.
-        valid = bool(True)
+        code = int(0)
         for item in range(plan.blocks[block, 4], plan.blocks[block, 5]):
             site = plan.sources[item, 1]
-            if site >= 0:  # noqa: SIM102 - guard the device array read for child entries
-                if data.rigid_group_sizes[site] == 0:
-                    mass = eval_site_mass_properties(
-                        data, path, params, world, offset, num_dofs, site, True
-                    )
-                    if mass.mass < wp.float64(0.0):
-                        valid = False
-                    data.masses[world, site] = mass
-        code = eliminate_block(
-            params, offset, num_dofs, path, data, plan, world, block, gravity, result
-        )
-        codes[block, world] = wp.where(valid, code, _INVALID)
+            if site < 0:
+                # A failed child has no usable condensed boundary inertia.
+                child_code = codes[plan.sources[item, 2], world]
+                if code == 0 or child_code == _INVALID:
+                    code = child_code
+            elif data.rigid_group_sizes[site] == 0:
+                mass = eval_site_mass_properties(
+                    data, path, params, world, offset, num_dofs, site, True
+                )
+                if mass.mass < wp.float64(0.0):
+                    code = _INVALID
+                data.masses[world, site] = mass
+        if code == 0:
+            code = eliminate_block(
+                params,
+                offset,
+                num_dofs,
+                path,
+                data,
+                plan,
+                world,
+                block,
+                gravity,
+                result,
+            )
+        codes[block, world] = code
 
 
 @wp.kernel
@@ -184,6 +198,9 @@ def recover_branches_kernel(
     branch = first + task
     for i in range(ranges[branch], ranges[branch + 1]):
         block = nodes[i]
+        parent = plan.blocks[block, 2]
+        if parent >= 0:
+            codes[block, world] = codes[parent, world]
         if codes[block, world] == 0:
             codes[block, world] = recover_block(
                 plan, path.columns, world, result, block
@@ -210,6 +227,9 @@ def finish_tree_kernel(
     code = status_codes[world]
     if code == 0:
         for block in range(codes.shape[0]):
+            if codes[block, world] == _INVALID:
+                code = _INVALID
+                break
             code = wp.max(code, codes[block, world])
     status_codes[world] = code
     if code != 0:

@@ -1,5 +1,7 @@
 """Transport local pose variations, velocities and bias accelerations in one tree traversal."""
 
+from itertools import groupby
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -28,7 +30,7 @@ def _compose(parent: Array, local: Array) -> Array:
     variations = small_matrix_product(parent[0], local[1:]) + small_matrix_product(
         parent[1:], local[0]
     )
-    pose_ddot = variations[-1] + 2 * (small_matrix_product(parent[-2], local[-2]))
+    pose_ddot = variations[-1] + 2 * small_matrix_product(parent[-2], local[-2])
     return jnp.concatenate((pose[None], variations[:-1], pose_ddot[None]))
 
 
@@ -46,32 +48,49 @@ def _traverse(path: traversal.Traversal, local: Array) -> Array:
     internal, indices = np.unique(parents, return_inverse=True)
     if len(internal) == 1:
         return local
-    incoming = indices[internal[1:]]
-    if np.array_equal(incoming, np.arange(len(incoming))):
+    incoming = indices[internal]
+    levels = dependency_levels(incoming)
+    batches = [local[:1]]
+    previous = levels[0]
 
-        def advance(parent: Array, child: Array) -> tuple[Array, Array]:
-            """Advance along a chain without carrying the full pose table.
+    def advance(parent: Array, args: tuple[Array, Array]) -> tuple[Array, Array]:
+        """Advance all internal nodes of one level.
 
-            Args:
-                parent: Previous world motion.
-                child: Relative motion to compose.
+        Args:
+            parent: Motions at the preceding level.
+            args: Parent offsets and local increments.
 
-            Returns:
-                New carry and the same motion for subsequent sampling.
-            """
-            result = _compose(parent, child)
-            return result, result
+        Returns:
+            Composed motions as both carry and output.
+        """
+        offsets, increments = args
+        result = jax.vmap(_compose)(parent[offsets], increments)
+        return result, result
 
-        _, chain = jax.lax.scan(advance, local[0], local[internal[1:]])
-        nodes = jnp.concatenate((local[:1], chain))
-    else:
-        # Branches share a parent pose. Compose each level in a single batch.
-        levels = dependency_levels(parents)
-        batches = [local[:1]]
-        for previous, current in zip(levels, levels[1:]):
-            positions = np.searchsorted(previous, parents[current])
-            batches.append(jax.vmap(_compose)(batches[-1][positions], local[current]))
-        return jnp.concatenate(batches)[np.argsort(np.concatenate(levels))]
+    # Trace once per run of equal widths, even for long parallel chains.
+    last = batches[0]
+    for width, group in groupby(levels[1:], key=len):
+        rows = np.stack(list(group))
+        offsets = np.stack(
+            [
+                np.searchsorted(prev, incoming[row])
+                for prev, row in zip((previous, *rows[:-1]), rows, strict=True)
+            ]
+        )
+        increments = local[internal[rows]]
+        if len(rows) == 1:
+            last, _ = advance(last, (offsets[0], increments[0]))
+            batches.append(last)
+        else:
+            # The first level may fork or shrink relative to the carry.
+            last, motions = jax.lax.scan(
+                advance,
+                last[offsets[0]],
+                (np.vstack([np.arange(width), offsets[1:]]), increments),
+            )
+            batches.append(motions.reshape(-1, *local.shape[1:]))
+        previous = rows[-1]
+    nodes = jnp.concatenate(batches)[np.argsort(np.concatenate(levels))]
     leaves = np.setdiff1d(np.arange(len(parents)), internal)
     tips = jax.vmap(_compose)(nodes[indices[leaves]], local[leaves])
     order = np.argsort(np.concatenate((internal, leaves)))

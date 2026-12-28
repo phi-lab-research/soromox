@@ -1,11 +1,12 @@
 """Static solver choice and elimination topology without numerical extras."""
 
+import numpy as np
 import pytest
 
 from soromox import ModelRuntime
 from soromox.execution import UnsupportedQueryError, backends
 from soromox.execution.mechanics import layout
-from soromox.execution.mechanics.blocks import elimination_schedule
+from soromox.execution.mechanics.blocks import dependency_levels, elimination_schedule
 from tests.cases.mechanisms import floating_rod_with_payload, mixed_tree, serial_model
 from tests.execution.test_runtime import Probe
 
@@ -63,3 +64,13 @@ def test_interior_fork_sources() -> None:
     assert sorted(children[:, 2]) == [1, 2]
     assert children[0, 0] == children[1, 0] != 0
     assert schedule.blocks[1:, 3].tolist() == children[:, 0].tolist()
+
+
+def test_dependency_levels() -> None:
+    """Preserve storage order across uneven subtrees and independent roots."""
+    levels = dependency_levels(np.array([-1, 0, 1, 0, -1, 4, 1, 3]))
+    assert [level.tolist() for level in levels] == [[0, 4], [1, 3, 5], [2, 6, 7]]
+    assert all(not level.flags.writeable for level in levels)
+    assert dependency_levels(np.array([], dtype=int)) == ()
+    with pytest.raises(ValueError, match="parents"):
+        dependency_levels(np.array([0, 2, 0]))

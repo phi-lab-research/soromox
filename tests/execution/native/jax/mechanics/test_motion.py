@@ -1,13 +1,17 @@
 """Independent checks of the shared motion traversal."""
 
+from unittest.mock import patch
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 
+from soromox import model as sm
+from soromox.execution.jax.mechanics import strain_basis
 from soromox.execution.jax.mechanics.kinematics import eval_node_motion, point_jacobians
 from soromox.execution.jax.mechanics.motion import eval_motion
-from soromox.execution.mechanics import layout
-from tests.cases.mechanisms import serial_model
+from soromox.execution.mechanics import layout, traversal
+from tests.cases.mechanisms import CosineBasis, serial_model, uniform_rod
 
 
 def test_shared_motion() -> None:
@@ -75,3 +79,45 @@ def test_shared_motion() -> None:
         np.testing.assert_allclose(omega, spin, atol=1e-11)
         np.testing.assert_allclose(angular_bias_acceleration, angular, atol=1e-11)
         np.testing.assert_allclose(linear_bias_acceleration, acceleration, atol=1e-11)
+
+
+def test_local_strain_columns() -> None:
+    """Compare padded local contractions to the full mixed-mode strain map."""
+    trunk, short, long = (uniform_rod(name, 0.12) for name in ("trunk", "a", "b"))
+    spec = (
+        sm.ModelSpec(trunk)
+        .attach(short, parent=trunk.tip)
+        .attach(long, parent=trunk.tip)
+    )
+    modes = sm.LegendreBasis(
+        order=1, strain_components=("kappa_z", "sigma_x"), mode_counts=(1, 2)
+    )
+    model = spec.build(
+        spatial_discretization={
+            trunk: sm.GVS(basis=modes),
+            short: sm.GVS(basis=CosineBasis(strain_components=("kappa_y",))),
+            long: sm.GVS.legendre(order=1, strain_components=("kappa_z",)),
+        }
+    )
+    with jax.enable_x64(True):
+        path = layout.dynamics(model, 1).path
+        params = model.prepare(
+            backend="jax", device="cpu", dtype="float64"
+        ).parameters()
+        fields = jnp.concatenate(
+            [params._leaves[key][0].ravel() for key in path.fields]
+        )
+        rows = path.steps[path.steps[:, traversal.KIND] == traversal.BACKBONE]
+        q = jnp.arange(1, model.num_generalized_velocities + 1, dtype=jnp.float64)
+        fraction = jnp.asarray(rows[:, traversal.LOWER])
+        dense = strain_basis.eval_strain_basis(
+            path, jnp.asarray(rows), fraction, fields, traversal.LEFT
+        )
+        with patch.object(
+            strain_basis, "_mode_values", wraps=strain_basis._mode_values
+        ) as evaluate:
+            actual = strain_basis.eval_strain_delta(
+                path, rows, fraction, fields, q, traversal.LEFT
+            )
+        assert evaluate.call_args.args[5].shape == (len(rows), 3)
+        np.testing.assert_allclose(actual, dense @ q, atol=1e-13)
