@@ -75,6 +75,9 @@ loop. Return diagnostics on the device and check them when reading the results.
     status.raise_if_failed()
     ```
 
+For repeated time steps, see [JAX JIT and Warp CUDA graphs](jit-and-cuda-graphs.md)
+for a comparison of compiled calls and replay with fixed buffers.
+
 ## Diagnostics
 
 Eager queries raise `NumericalError` on a failed world. Pass

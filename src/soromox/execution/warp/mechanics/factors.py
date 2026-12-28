@@ -5,6 +5,7 @@ from typing import Any
 
 import warp as wp
 
+from .. import commands as submit
 from .dense import solve_dense_inertia_kernel
 from .recursive import RecursiveFactors, solve_recursive_inertia_kernel
 from .workspace import _Buffers
@@ -57,7 +58,7 @@ class InertiaFactors:
         Returns:
             None. Write the solutions on the result device.
         """
-        wp.launch(
+        submit.launch(
             self.kernel,
             result.shape[0],
             inputs=[*self.operands, seed],

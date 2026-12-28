@@ -13,6 +13,7 @@ from ...arrays import Data, State
 from ...derivatives import DifferentiableQuery, InputCotangents, Linearization, inputs
 from ...mechanics import OPERATIONS, DynamicsTerms
 from ...queries import UnsupportedQueryError
+from .. import commands as submit
 from ..fields import describe_fields
 from ..math.expressions import ExpressionGraph
 from ..math.expressions import graph as ops
@@ -390,7 +391,7 @@ def _force_products(
         if result.size:
             scratch = wp.empty(value.shape, dtype=wp.float64, device=run.device)
             factors.solve(seed, scratch)
-            wp.launch(
+            submit.launch(
                 _read_kernel,
                 result.shape,
                 inputs=[scratch, indices, result.shape[0] == 1, result.flatten()],
@@ -545,8 +546,10 @@ def linearize(
             active input order for a reverse product.
         """
         slopes = transpose if reverse else forward
-        d = wp.zeros(size, dtype=wp.float64, device=device)
-        wp.launch(
+        d = wp.empty(size, dtype=wp.float64, device=device)
+        submit.zero(d)
+        submit.retain(data)
+        submit.launch(
             _seed_kernel,
             num_worlds,
             inputs=[
@@ -560,7 +563,7 @@ def linearize(
         for i in reversed(range(len(stages))) if reverse else range(len(stages)):
             boundary = program.boundaries[i]
             start, stop = sorted((cursor, boundary.output))
-            wp.launch(
+            submit.launch(
                 _replay_kernel,
                 num_worlds,
                 inputs=[rows, slopes, reverse, start, stop, d],
@@ -569,7 +572,7 @@ def linearize(
             apply_inverse_inertia(stages[i], boundary, d, reverse)
             cursor = boundary.output
         start, stop = (0, cursor) if reverse else (cursor, rows.shape[0])
-        wp.launch(
+        submit.launch(
             _replay_kernel,
             num_worlds,
             inputs=[rows, slopes, reverse, start, stop, d],
@@ -584,7 +587,7 @@ def linearize(
             start += width
             out = wp.empty_like(x)
             if x.size:
-                wp.launch(
+                submit.launch(
                     _read_kernel,
                     (x.shape[0], idx.size),
                     inputs=[d, idx, x.shape[0] == 1, out.flatten()],

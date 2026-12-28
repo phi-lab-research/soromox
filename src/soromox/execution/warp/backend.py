@@ -9,6 +9,8 @@ from ..mechanics import queries as mechanics
 from ..queries import Query
 from . import groups, integration
 from .actuation import queries as projection
+from .capture import bind as bind_step
+from .capture import bind_product, capture_steps
 from .derivatives import products
 from .math.rotations import rotate_jacobian_to_local
 from .mechanics.configuration import apply_configuration_operation, configuration_rates
@@ -35,6 +37,9 @@ if TYPE_CHECKING:
 
 __all__ = [
     "groups",
+    "bind_step",
+    "bind_product",
+    "capture_steps",
     "products",
     "apply_configuration_operation",
     "configuration_rates",

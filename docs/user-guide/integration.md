@@ -28,6 +28,8 @@ You can change parameter values, initial states, commands and save times.
 Changing the stream or switching between an explicit control and no control
 prepares new steps. Each call returns independent samples and a continuation.
 JAX reuses its compiled scan for compatible array shapes and schedules.
+See [JAX JIT and Warp CUDA graphs](execution/jit-and-cuda-graphs.md) to
+compile or capture a sequence of steps for repeated execution.
 
 For fixed steps, choose durations and offsets that are multiples of `dt`.
 `save_at` selects exact offsets and `save_dt` includes both endpoints.

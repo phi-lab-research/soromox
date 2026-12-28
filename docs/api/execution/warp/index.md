@@ -204,3 +204,9 @@ use during replay.
     options:
       heading_level: 3
       show_root_full_path: false
+
+## ModelRuntime command bindings
+
+::: soromox.execution.warp.api.BoundOperation
+
+::: soromox.execution.warp.api.Replay

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import warp as wp
 
+from .. import commands as submit
 from ..mechanics.factors import ForwardDynamicsStage
 
 
@@ -74,6 +75,10 @@ def apply_inverse_inertia(
     device = d.device
     count = d.shape[0]
     args = [boundary.residual, boundary.output, reverse]
-    wp.launch(_transfer_kernel, count, inputs=[*args, False, d, seed], device=device)
+    submit.launch(
+        _transfer_kernel, count, inputs=[*args, False, d, seed], device=device
+    )
     stage.factors.solve(seed, solved)
-    wp.launch(_transfer_kernel, count, inputs=[*args, True, d, solved], device=device)
+    submit.launch(
+        _transfer_kernel, count, inputs=[*args, True, d, solved], device=device
+    )
