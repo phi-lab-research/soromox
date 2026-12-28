@@ -27,6 +27,12 @@ steps on the first call and reuses their launch commands and temporary storage.
 You can change parameter values, initial states, commands and save times.
 Changing the stream or switching between an explicit control and no control
 prepares new steps. Each call returns independent samples and a continuation.
+When distinct models share a Warp execution layout, `rollout` and `resume`
+pack their inputs once per call and advance them together. Access saved states
+and times with `result.state[model]` and `result.times[model]` in each model's
+world order. Status rows and `result.continuation.valid` follow the original
+global world order, even when models are interleaved.
+
 JAX reuses its compiled scan for compatible array shapes and schedules.
 See [JAX JIT and Warp CUDA graphs](execution/jit-and-cuda-graphs.md) to
 compile or capture a sequence of steps for repeated execution.

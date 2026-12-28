@@ -3,11 +3,14 @@
 Run from the checkout with the Warp extra, for example
 `python -m tools.benchmarks.benchmark_world_updates --device cuda:0`.
 Use --topology --worlds 256 --models 64 --capture-steps 2 for a captured edit.
+Use --rollout rod --models 16 --steps 64 to time compatible GVS models.
+Use --rollout edited --models 256 --steps 8 to time rollouts after a replacement.
 For first-use compilation, start a fresh process with an empty WARP_CACHE_PATH.
 Warp module times are included in each phase and reported separately when logged.
 """
 
 import argparse
+import gc
 import json
 import re
 from collections.abc import Callable
@@ -95,6 +98,97 @@ def measure(device: str, case: str, repeats: int) -> dict:
     )
 
 
+def _rod() -> Model:
+    """Build the same deformable model for replacement and rollout trials.
+
+    Returns:
+        A filtered tendon drive with one first order bending basis.
+    """
+    return filtered_flexor().build(
+        spatial_discretization=GVS.legendre(order=1, strain_components=("kappa_z",))
+    )
+
+
+def measure_rollout(
+    device: str, repeats: int, worlds: int, models: int, case: str, steps: int
+) -> dict:
+    """Time complete calls with endpoint saves and with every step saved.
+
+    Args:
+        device: Warp device alias.
+        repeats: Timed trials after three warmup calls per schedule.
+        worlds: Number of worlds.
+        models: Number of independent builds before any replacement.
+        case: Rigid pendulums, GVS rods or pendulums after a topology edit.
+        steps: Integration steps per call.
+
+    Returns:
+        Synchronized wall time percentiles in milliseconds for each schedule.
+    """
+    pool = [
+        _rod()
+        if case == "rod"
+        else pendulum(lengths=(0.4,), masses=(1.0 + 0.001 * i,)).build()
+        for i in range(models)
+    ]
+    run = ModelRuntime.from_models(
+        [pool[i % models] for i in range(worlds)],
+        backend="warp",
+        device=device,
+        dtype="float64",
+    )
+    params, state, control = run.parameters(), run.allocate_state(), run.control()
+    if case == "edited":
+        replacement = pendulum(lengths=(0.4, 0.4), masses=(1.0, 1.0)).build()
+        edit = run.replace_world_models(
+            {worlds // 2: replacement}, params, state, control
+        )
+        run, params, state, control = (
+            edit.runtime,
+            edit.params,
+            edit.state,
+            edit.control,
+        )
+    dt = 0.0001
+    solver = run.integrator(SemiImplicitEuler(), dt=dt)
+    duration = steps * dt
+    results = {
+        "device": device,
+        "case": case,
+        "worlds": worlds,
+        "models": models,
+        "steps": steps,
+        "repeats": repeats,
+    }
+    for name, save_dt in (("endpoint_ms", None), ("every_step_ms", dt)):
+        for _ in range(3):
+            result = solver.rollout(
+                params, state, control, duration=duration, save_dt=save_dt
+            )
+        wp.synchronize_device(device)
+        gc.collect()
+        samples = []
+        for _ in range(repeats):
+            start = perf_counter()
+            result = solver.rollout(
+                params, state, control, duration=duration, save_dt=save_dt
+            )
+            wp.synchronize_device(device)
+            samples.append(1000 * (perf_counter() - start))
+        for model in run.groups:
+            np.testing.assert_allclose(
+                result.continuation.state[model].time.numpy(), duration, rtol=1e-8
+            )
+        results[name] = dict(
+            zip(
+                ("p25", "median", "p75", "p95"),
+                np.percentile(samples, (25, 50, 75, 95)).tolist(),
+                strict=True,
+            )
+        )
+    return results
+
+
 def measure_topology(
     device: str,
     repeats: int,
@@ -128,11 +222,7 @@ def measure_topology(
             A GVS rod or a chain with one additional link.
         """
         if rod:
-            return filtered_flexor().build(
-                spatial_discretization=GVS.legendre(
-                    order=1, strain_components=("kappa_z",)
-                )
-            )
+            return _rod()
         return pendulum(
             lengths=(0.4,) * (layouts + 1), masses=(1.0,) * (layouts + 1)
         ).build()
@@ -279,7 +369,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--repeats", type=int, default=25)
-    parser.add_argument("--topology", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--topology", action="store_true")
+    mode.add_argument("--rollout", choices=("rigid", "rod", "edited"))
+    parser.add_argument("--steps", type=int, default=64)
     parser.add_argument("--worlds", type=int, default=256)
     parser.add_argument("--models", type=int, default=1)
     parser.add_argument("--layouts", type=int, default=1)
@@ -289,7 +382,22 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("repeats must be positive")
-    if args.topology:
+    if args.rollout:
+        if not 1 <= args.models <= args.worlds or args.steps < 1:
+            parser.error("require 1 <= models <= worlds and a positive step count")
+        print(
+            json.dumps(
+                measure_rollout(
+                    args.device,
+                    args.repeats,
+                    args.worlds,
+                    args.models,
+                    args.rollout,
+                    args.steps,
+                )
+            )
+        )
+    elif args.topology:
         if not 1 <= args.layouts <= args.models <= args.worlds:
             parser.error("require 1 <= layouts <= models <= worlds")
         if args.capture_steps < 0 or (

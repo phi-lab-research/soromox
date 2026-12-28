@@ -1,5 +1,6 @@
 """Warp integration tests."""
 
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
@@ -8,6 +9,7 @@ import warp as wp
 
 import soromox as smx
 from soromox import model as sm
+from soromox.execution.warp.integration import fixed
 from tests.cases.mechanisms import filtered_flexor
 from tests.execution.integration_cases import check_custom_method, check_steps, rotor
 
@@ -211,6 +213,98 @@ def test_grouped_rollout(device: str) -> None:
         np.testing.assert_allclose(
             fresh.continuation.state[model].v.numpy(), state[model].v.numpy(), atol=1e-9
         )
+
+
+@pytest.mark.parametrize(
+    "method, solver", [(smx.RK4(), "dense"), (smx.SemiImplicitEuler(), "recursive")]
+)
+def test_packed_rollout(
+    device: str, method: smx.IntegrationMethod, solver: str
+) -> None:
+    """Compare interleaved rod histories with independent model runs.
+
+    Args:
+        device: CPU or CUDA device.
+        method: Integration method for both layouts.
+        solver: Forward dynamics solver for the stage evaluations.
+    """
+    basis = sm.GVS.legendre(order=1, strain_components=("kappa_z",))
+    a, b = (filtered_flexor().build(spatial_discretization=basis) for _ in range(2))
+    other = rotor()
+    options = {
+        "backend": "warp",
+        "device": device,
+        "dtype": "float64",
+        "forward_dynamics_solver": solver,
+    }
+    run = smx.ModelRuntime.from_models([a, b, a, other, b], **options)
+    dt = 0.0001
+    integrator = run.integrator(method, dt=dt)
+    params = run.parameters()
+    state = run.state(params)
+    drive = b.spec.actuators[0]
+    control = (
+        run.control()
+        .at[b][drive]
+        .set(u=wp.array([[np.nan], [0.8]], dtype=wp.float64, device=device))
+    )
+    control[a][a.spec.actuators[0]].u.fill_(0.6)
+    with patch.object(
+        fixed, "allocate_step_storage", wraps=fixed.allocate_step_storage
+    ) as allocate:
+        failed, failure = integrator.rollout(
+            params, state, control, duration=3 * dt, errors="return"
+        )
+        # Global row 1 is packed into row 2, between the two models.
+        control[b][drive].u.fill_(1.2)
+        resumed, status = integrator.resume(
+            failed.continuation, params, control, duration=2 * dt, errors="return"
+        )
+        lengths = wp.array([0.17, 0.22], dtype=wp.float64, device=device)
+        edited = params.at[b][b.spec.root].set(length=lengths)
+        schedule = {"duration": 4 * dt, "save_at": [0, dt, 3 * dt]}
+        fresh = integrator.rollout(edited, state, control, **schedule)
+        assert allocate.call_count == 2
+    truncated = replace(failed.continuation, valid=failed.continuation.valid[:2])
+    with pytest.raises(ValueError, match="one continuation flag per world"):
+        integrator.resume(truncated, params, control, duration=dt)
+    for diagnostics in (failure, status):
+        np.testing.assert_array_equal(
+            diagnostics.code.numpy() != 0, [False, True, False, False, False]
+        )
+        np.testing.assert_array_equal(diagnostics.world_id.numpy(), np.arange(5))
+    np.testing.assert_array_equal(
+        failed.continuation.valid.numpy(), [True, False, True, True, True]
+    )
+    np.testing.assert_allclose(resumed.times[b].numpy()[:, 0], [0, 5 * dt])
+    np.testing.assert_allclose(resumed.times[a].numpy()[:, 0], 5 * dt)
+    np.testing.assert_allclose(resumed.times[other].numpy(), 5 * dt)
+    np.testing.assert_array_equal(
+        fresh.continuation.valid.numpy(), np.ones(5, dtype=bool)
+    )
+    for model, rows in run.groups.items():
+        local = model.prepare(num_worlds=len(rows), **options)
+        physical = local.parameters()
+        if model is b:
+            physical = physical.at[b.spec.root].set(length=lengths)
+        actuator = model.spec.actuators[0]
+        commands = local.control().at[actuator].set(u=control[model][actuator].u)
+        reference = local.integrator(method, dt=dt).rollout(
+            physical, local.state(physical), commands, **schedule
+        )
+        np.testing.assert_allclose(fresh.times[model].numpy(), reference.times.numpy())
+        for actual, expected in (
+            (fresh.state[model], reference.state),
+            (fresh.continuation.state[model], reference.continuation.state),
+        ):
+            for name in ("q", "v", "time", "actuator_state"):
+                np.testing.assert_allclose(
+                    getattr(actual, name).numpy(),
+                    getattr(expected, name).numpy(),
+                    atol=1e-12,
+                )
+    np.testing.assert_allclose(failed.times[b].numpy()[:, 0], [0, 3 * dt])
+    np.testing.assert_allclose(failed.continuation.state[a].time.numpy(), 3 * dt)
 
 
 def test_custom_method(device: str) -> None:

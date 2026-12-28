@@ -63,8 +63,16 @@ def test_replacement(device: str) -> None:
     ref = reference.integrator(smx.RK4(), dt=1e-4).step(
         reference.parameters(), reference.allocate_state(), reference.control()
     )
-    result = next_run.integrator(smx.RK4(), dt=1e-4).step(params, state, controls)
+    updated = next_run.integrator(smx.RK4(), dt=1e-4)
+    result = updated.step(params, state, controls)
     np.testing.assert_allclose(result[rod].v.numpy(), ref.v.numpy())
+    history = updated.rollout(params, state, controls, duration=1e-4, save_dt=1e-4)
+    for model in next_run.groups:
+        np.testing.assert_allclose(
+            history.state[model].v.numpy()[:, 1], result[model].v.numpy()
+        )
+    np.testing.assert_allclose(history.times[b].numpy(), [[2.0, 2.0001]])
+    np.testing.assert_allclose(history.times[rod].numpy(), [[0.0, 0.0001]])
     with pytest.raises(RuntimeError, match="retired"):
         solver.resume(checkpoint, p, u, duration=1e-4)
     with pytest.raises(RuntimeError, match="retired"):
