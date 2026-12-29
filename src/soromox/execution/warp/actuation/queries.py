@@ -74,6 +74,16 @@ def _integrate_tendon(
             wp.vec3d(wp.float64(0.0), plan.nodes[node, 2], plan.nodes[node, 3])
             + length * plan.nodes[node, 1] * slope
         )
+        if plan.nodes[node, 7] == wp.float64(1.0):
+            slope = slope / length
+            offset = wp.vec3d(wp.float64(0.0), plan.nodes[node, 2], plan.nodes[node, 3])
+        elif plan.nodes[node, 7] == wp.float64(2.0):
+            frequency = plan.nodes[node, 4]
+            angle = plan.nodes[node, 3] + length * plan.nodes[node, 1] * frequency
+            y = plan.nodes[node, 2] * wp.cos(angle)
+            z = plan.nodes[node, 2] * wp.sin(angle)
+            offset = wp.vec3d(wp.float64(0.0), y, z)
+            slope = wp.vec3d(wp.float64(0.0), -frequency * z, frequency * y)
         curvature = wp.vec3d()
         extension = wp.vec3d()
         for axis in range(3):
@@ -249,6 +259,110 @@ def project_actuation_kernel(
             actuator_state_dot[local_world_id, index] = missing
 
 
+@wp.kernel
+def _affine_kernel(
+    q: wp.array2d[Any],
+    channel: int,
+    position: int,
+    velocity: int,
+    ratio: wp.float64,
+    matrix: wp.array3d[Any],
+    coordinates: wp.array2d[Any],
+) -> None:
+    """Accumulate one affine term for every world.
+
+    Args:
+        q: Configuration.
+        channel: Output index.
+        position: Position index, negative for an offset.
+        velocity: Tangent column.
+        ratio: Signed ratio or constant offset.
+        matrix: Projection columns.
+        coordinates: Signed displacements.
+
+    Returns:
+        None. Accumulate in place.
+    """
+    w = wp.tid()
+    value = ratio
+    if position >= 0:
+        value *= wp.float64(q[w, position])
+        matrix[w, velocity, channel] = type(q[w, position])(ratio)
+    coordinates[w, channel] += type(coordinates[w, channel])(value)
+
+
+@wp.kernel
+def _chord_kernel(
+    first: wp.array3d[Any],
+    last: wp.array3d[Any],
+    left: wp.array3d[Any],
+    right: wp.array3d[Any],
+    channel: int,
+    matrix: wp.array3d[Any],
+    coordinates: wp.array2d[Any],
+) -> None:
+    """Accumulate shortening across a straight span between two frame origins.
+
+    Args:
+        first: Entrance poses.
+        last: Exit poses.
+        left: Entrance Jacobians.
+        right: Exit Jacobians.
+        channel: Effort index.
+        matrix: Projection columns.
+        coordinates: Signed displacements.
+
+    Returns:
+        None. Update the selected column and coordinate.
+    """
+    w = wp.tid()
+    delta = wp.vec3d()
+    for i in range(3):
+        delta[i] = wp.float64(last[w, i, 3]) - wp.float64(first[w, i, 3])
+    length = wp.length(delta)
+    if length == wp.float64(0.0):
+        length = wp.float64(wp.nan)
+    coordinates[w, channel] -= type(first[w, 0, 0])(length)
+    for j in range(matrix.shape[1]):
+        change = wp.float64(0.0)
+        for i in range(3):
+            change += delta[i] * wp.float64(left[w, 3 + i, j] - right[w, 3 + i, j])
+        matrix[w, j, channel] += type(first[w, 0, 0])(change / length)
+
+
+@wp.kernel
+def _scale_kernel(
+    area: wp.array[Any],
+    pressure: bool,
+    scale: wp.float64,
+    channel: int,
+    matrix: wp.array3d[Any],
+    coordinates: wp.array2d[Any],
+) -> None:
+    """Convert shortening into extension or displaced volume.
+
+    Args:
+        area: Shared or world specific chamber areas.
+        pressure: Read the editable area.
+        scale: Fixed geometric conversion.
+        channel: Output index.
+        matrix: Projection columns.
+        coordinates: Signed displacements.
+
+    Returns:
+        None. Scale the output and its derivative together.
+    """
+    w = wp.tid()
+    factor = scale
+    if pressure:
+        factor = -wp.float64(area[w % area.shape[0]])
+    if factor >= wp.float64(0.0):
+        factor = wp.float64(wp.nan)
+    coordinates[w, channel] *= type(coordinates[w, channel])(factor)
+    for j in range(matrix.shape[1]):
+        matrix[w, j, channel] *= type(coordinates[w, channel])(factor)
+
+
 def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
     """Upload static channel and routing tables once for a model group.
 
@@ -323,6 +437,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                 matrix,
                 coordinates,
                 transmission_rates,
+                effort,
             ) = terms
         else:
             matrix = wp.empty(
@@ -345,6 +460,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                 matrix,
                 coordinates,
                 transmission_rates,
+                effort,
             )
             if stage is not None:
                 stage.projection[model] = (terms, effort)
@@ -369,6 +485,55 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                 outputs=[matrix, coordinates, effort, actuator_state_dot],
                 device=device,
             )
+            for channel, position, velocity, ratio in host.affine:
+                submit.launch(
+                    _affine_kernel,
+                    num_worlds,
+                    inputs=[
+                        q,
+                        channel,
+                        position,
+                        velocity,
+                        wp.float64(ratio),
+                        matrix,
+                        coordinates,
+                    ],
+                    device=device,
+                )
+            for channel, bias in host.biases:
+                submit.launch(
+                    _affine_kernel,
+                    num_worlds,
+                    inputs=[q, channel, -1, -1, wp.float64(bias), matrix, coordinates],
+                    device=device,
+                )
+            for channel, start, end in host.chords:
+                frames = [
+                    query(params, state, f, errors="return")[0]
+                    for query in (runtime.forward_kinematics, runtime.jacobian)
+                    for f in (start, end)
+                ]
+                submit.launch(
+                    _chord_kernel,
+                    num_worlds,
+                    inputs=[*frames, channel, matrix, coordinates],
+                    device=device,
+                )
+            for channel, key, scale in host.scales:
+                area = params._leaves[key] if key else q.flatten()
+                submit.launch(
+                    _scale_kernel,
+                    num_worlds,
+                    inputs=[
+                        area,
+                        key is not None,
+                        wp.float64(scale),
+                        channel,
+                        matrix,
+                        coordinates,
+                    ],
+                    device=device,
+                )
         load = external_force
         if load is None:
             load = zero_load

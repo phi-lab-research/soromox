@@ -66,7 +66,9 @@ def test_winch_guide_and_optional_bend_friction() -> None:
     with pytest.raises(ValueError, match="lossless"):
         smx.Chamber(route, area=2e-5)
     motor = smx.ActuatorSpec(
-        "winch", transmission=smx.JointEffort(shaft, gear=5.0), model=smx.DirectEffort()
+        "winch",
+        transmission=smx.JointTransmission(shaft, gear=5.0),
+        model=smx.DirectEffort(),
     )
     cable = smx.ElasticTendon(smx.Tendon(route), rest_length=0.62, stiffness=500.0)
     loaded = spec.with_actuators(motor).with_passive_elements(cable)

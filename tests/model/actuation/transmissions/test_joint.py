@@ -16,8 +16,8 @@ def test_compound_motion_gear_and_mixed_units() -> None:
     slide = smx.JointSpec.prismatic("slide", axis=(1, 0, 0))
     wrist = smx.JointSpec.compound("wrist", motions=(hinge, slide))
     with pytest.raises(ValueError, match="coordinate_unit"):
-        smx.FixedTransmission(joints=(hinge, slide), coefficients=(0.2, 1))
-    mapping = smx.FixedTransmission(
+        smx.JointTransmission.affine(joints=(hinge, slide), coefficients=(0.2, 1))
+    mapping = smx.JointTransmission.affine(
         joints=(hinge, slide), coefficients=(0.2, 1), coordinate_unit="m"
     )
     assert mapping.effort_unit == "N"
@@ -25,9 +25,9 @@ def test_compound_motion_gear_and_mixed_units() -> None:
     spec = smx.ModelSpec(compliant_arm().root, root_joint=wrist, actuators=(drive,))
     assert spec.build().num_control_inputs == 1
     with pytest.raises(ValueError, match="scalar"):
-        smx.JointEffort(wrist)
+        smx.JointTransmission(wrist)
     with pytest.raises(ValueError, match="Gear"):
-        smx.JointEffort(hinge, gear=0.0)
+        smx.JointTransmission(hinge, gear=0.0)
     with pytest.raises(ValueError, match="nonzero"):
         replace(mapping, coefficients=(0, 0))
     with pytest.raises(ValueError, match="outside"):

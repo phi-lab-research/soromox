@@ -38,8 +38,8 @@ def test_shared_state_and_channel_order() -> None:
         replace(actuator_model, parameters=actuator_model.parameters * 2)
     commands.reverse()
     targets = [
-        smx.FixedTransmission(joints=[elbow, shoulder], coefficients=[1, -2]),
-        smx.JointEffort(slider, gear=-2),
+        smx.JointTransmission.affine(joints=[elbow, shoulder], coefficients=[1, -2]),
+        smx.JointTransmission(slider, gear=-2),
     ]
     drive = smx.ActuatorSpec(
         "drive",
@@ -67,7 +67,7 @@ def test_shared_state_and_channel_order() -> None:
         == 7
     )
     motor = smx.ActuatorSpec(
-        "motor", transmission=smx.JointEffort(shoulder), model=smx.DirectEffort()
+        "motor", transmission=smx.JointTransmission(shoulder), model=smx.DirectEffort()
     )
     spec = arm.with_actuators(drive, motor)
     model = spec.build(spatial_discretization=smx.GVS.rigid())

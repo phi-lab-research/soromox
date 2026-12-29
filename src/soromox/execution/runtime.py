@@ -1159,6 +1159,27 @@ class ModelRuntime(ConstrainedDynamics):
         """
         return self.query("transmission_rates")(params, state, errors=errors)
 
+    def actuator_efforts(
+        self,
+        params: Parameters,
+        state: State,
+        control: Control | None = None,
+        *,
+        errors: ErrorPolicy = "raise",
+    ) -> Any:
+        """Evaluate limited actuator efforts in transmission order.
+
+        Args:
+            params: Physical fields.
+            state: Current configuration, velocity and actuator state.
+            control: Commands, defaulting to zero.
+            errors: Raise on failure or return device status.
+
+        Returns:
+            Native arrays in world order, optionally paired with diagnostics.
+        """
+        return self.query("actuator_efforts")(params, state, control, errors=errors)
+
     def actuation_force(
         self,
         params: Parameters,

@@ -41,6 +41,8 @@ class ActuationTerms(NamedTuple):
     """Signed displacements in effort order."""
     transmission_rates: Any
     """Power conjugate velocities in effort order."""
+    actuator_efforts: Any
+    """Limited actuator outputs in effort order."""
 
 
 class _TransmissionQuery(Query):
@@ -118,6 +120,7 @@ _QUERY_TYPES = {
     "actuation_matrix": _TransmissionQuery,
     "transmission_coordinates": _TransmissionQuery,
     "transmission_rates": _TransmissionQuery,
+    "actuator_efforts": _ActuationForceQuery,
     "actuation_force": _ActuationForceQuery,
     "state_derivative": _PlantStateDerivativeQuery,
 }
@@ -178,6 +181,8 @@ def project(
             raise ValueError("Operands must belong to this runtime")
     if external_force is not None:
         _validate_vector(runtime, "external_force", external_force)
+    if compute_efforts:
+        runtime.query("actuator_efforts")
     op = runtime.query("actuation_matrix")
     if stage is not None:
         return op.evaluate(
@@ -228,7 +233,8 @@ def evaluate(
         state,
         control,
         external_force,
-        compute_efforts=name in ("actuation_force", "state_derivative"),
+        compute_efforts=name
+        in ("actuator_efforts", "actuation_force", "state_derivative"),
         stage=stage,
     )
 

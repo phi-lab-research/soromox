@@ -7,6 +7,7 @@ import numpy as np
 from tests.execution.actuation_cases import (
     check_actuation,
     check_mixed_actuation,
+    check_transmissions,
     mixed_actuators,
 )
 
@@ -15,6 +16,18 @@ def test_actuation() -> None:
     """Exercise the two physical references with JAX arrays."""
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         check_actuation(
+            lambda m: m.prepare(
+                backend="jax", device="cpu", num_worlds=2, dtype="float64"
+            ),
+            jnp.asarray,
+            np.asarray,
+        )
+
+
+def test_transmissions() -> None:
+    """Exercise the two physical references with JAX arrays."""
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        check_transmissions(
             lambda m: m.prepare(
                 backend="jax", device="cpu", num_worlds=2, dtype="float64"
             ),

@@ -63,10 +63,29 @@ def _project_tendons(
             scale = jnp.where(normalized, 1 / length, 1)[..., None]
             delta = delta.at[..., :3].multiply(scale)
         strain = strain + delta
-    weight, distance, y, z, dy, dz, direction = jnp.asarray(plan.nodes, dtype=q.dtype).T
+    weight, distance, y, z, dy, dz, direction, profile = jnp.asarray(
+        plan.nodes, dtype=q.dtype
+    ).T
     zero = jnp.zeros_like(y)
     slope = jnp.stack((zero, dy, dz), axis=-1)
     offset = jnp.stack((zero, y, z), axis=-1) + (length * distance)[..., None] * slope
+    if np.any(plan.nodes[:, 7]):
+        local = jnp.stack((zero, y, z), -1)
+        offset = jnp.where((profile == 1)[:, None], local, offset)
+        slope = jnp.where((profile == 1)[:, None], slope / length[..., None], slope)
+        if np.any(plan.nodes[:, 7] == 2):
+            angle = z + length * distance * dy
+            a, b = y * jnp.cos(angle), y * jnp.sin(angle)
+            offset = jnp.where(
+                (profile == 2)[:, None],
+                jnp.stack((jnp.zeros_like(a), a, b), -1),
+                offset,
+            )
+            slope = jnp.where(
+                (profile == 2)[:, None],
+                jnp.stack((jnp.zeros_like(a), -dy * b, dy * a), -1),
+                slope,
+            )
     tangent = (
         direction[:, None] * (strain[..., 3:] + jnp.cross(strain[..., :3], offset))
         + slope
@@ -140,9 +159,36 @@ def resolve(runtime: ModelRuntime) -> Callable:
             )
             valid &= valid_tendons
 
+        for channel, position, velocity, ratio in plan.affine:
+            coordinates = coordinates.at[:, channel].add(q[:, position] * ratio)
+            matrix = matrix.at[:, velocity, channel].add(ratio)
+        for channel, bias in plan.biases:
+            coordinates = coordinates.at[:, channel].add(bias)
+        for channel, start, end in plan.chords:
+            first, last = (
+                runtime.forward_kinematics(params, state, f, errors="return")[0]
+                for f in (start, end)
+            )
+            left, right = (
+                runtime.jacobian(params, state, f, errors="return")[0]
+                for f in (start, end)
+            )
+            delta = last[:, :3, 3] - first[:, :3, 3]
+            length = jnp.linalg.norm(delta, axis=1)
+            coordinates = coordinates.at[:, channel].add(-length)
+            gradient = jnp.einsum(
+                "wi,wij->wj", delta / length[:, None], left[:, 3:] - right[:, 3:]
+            )
+            matrix = matrix.at[:, :, channel].add(gradient)
+        for channel, key, scale in plan.scales:
+            factor = -params._leaves[key] if key else jnp.asarray(scale, dtype=q.dtype)
+            valid &= factor < 0
+            coordinates = coordinates.at[:, channel].multiply(factor)
+            matrix = matrix.at[:, :, channel].multiply(factor[..., None])
         transmission_rates = jnp.einsum("wve,wv->we", matrix, v)
         actuator_state_dot = jnp.zeros_like(state.actuator_state)
         generalized_force = jnp.zeros_like(v)
+        effort = jnp.zeros_like(coordinates)
         if compute_efforts and model.num_efforts:
             command = (
                 jnp.zeros_like(coordinates)
@@ -163,9 +209,8 @@ def resolve(runtime: ModelRuntime) -> Callable:
                     effort[:, filtered] - state.actuator_state
                 ) / time_constant
                 effort = effort.at[:, filtered].set(state.actuator_state)
-            generalized_force = jnp.einsum(
-                "wve,we->wv", matrix, jnp.clip(effort, minimum, maximum)
-            )
+            effort = jnp.clip(effort, minimum, maximum)
+            generalized_force = jnp.einsum("wve,we->wv", matrix, effort)
         if external_force is not None:
             generalized_force = generalized_force + external_force
         terms = ActuationTerms(
@@ -174,6 +219,7 @@ def resolve(runtime: ModelRuntime) -> Callable:
             matrix,
             coordinates,
             transmission_rates,
+            effort,
         )
         for value in terms:
             valid &= jnp.all(jnp.isfinite(value), axis=tuple(range(1, value.ndim)))

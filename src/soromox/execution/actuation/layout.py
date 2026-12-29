@@ -70,30 +70,53 @@ def span_layout(model: sm.Model, span: sm.Span) -> SpanLayout:
     start, end = _fraction(span.start), _fraction(span.end)
     direction = np.sign(end - start)
     profile = span.routing.profile
-    y, z = profile.intercept_yz
-    dy, dz = profile.slope_yz
-    # Locate each node once, even for a span crossing many cell boundaries.
     fractions = np.asarray(grid.fractions)
     boundaries = np.asarray(grid.boundaries)
     intervals = np.searchsorted(boundaries, fractions, side="right") - 1
     left, right = boundaries[intervals], boundaries[intervals + 1]
-    lower = np.maximum(left, min(start, end))
-    upper = np.minimum(right, max(start, end))
-    active = upper > lower
-    scale = (upper[active] - lower[active]) / (right[active] - left[active])
-    samples = lower[active] + (fractions[active] - left[active]) * scale
-    weights = np.asarray(grid.weights)[active] * scale
-    # With a constant material offset and constant strain, every quadrature
-    # point in a cell has exactly the same tangent and virtual work.
-    if dy == dz == 0 and choice.is_constant and samples.size:
-        cells = (samples * choice.cells).astype(np.int32)
-        starts = np.r_[0, np.flatnonzero(np.diff(cells)) + 1]
-        weights = np.add.reduceat(weights, starts)
-        samples = samples[starts]
-    nodes = np.empty((len(samples), 7))
-    nodes[:, 0] = weights
-    nodes[:, 1] = abs(samples - start)
-    nodes[:, 2:] = (y, z, dy, dz, direction)
+    knots = getattr(profile, "knots", (0.0, 1.0))
+    blocks = []
+    locations = []
+    for index, (a, b) in enumerate(zip(knots[:-1], knots[1:], strict=True)):
+        entrance = start + a * (end - start)
+        exit_fraction = start + b * (end - start)
+        lower = np.maximum(left, min(entrance, exit_fraction))
+        upper = np.minimum(right, max(entrance, exit_fraction))
+        active = upper > lower
+        scale = (upper[active] - lower[active]) / (right[active] - left[active])
+        samples = lower[active] + (fractions[active] - left[active]) * scale
+        weights = np.asarray(grid.weights)[active] * scale
+        if (
+            hasattr(profile, "slope_yz")
+            and not any(profile.slope_yz)
+            and choice.is_constant
+            and samples.size
+        ):
+            cells = (samples * choice.cells).astype(np.int32)
+            starts = np.r_[0, np.flatnonzero(np.diff(cells)) + 1]
+            weights = np.add.reduceat(weights, starts)
+            samples = samples[starts]
+        block = np.zeros((len(samples), 8))
+        block[:, 0] = weights
+        block[:, 1] = abs(samples - entrance)
+        block[:, 6] = direction
+        if hasattr(profile, "knots"):
+            initial = np.asarray(profile.offsets_yz[index])
+            slope = (profile.offsets_yz[index + 1] - initial) / abs(
+                exit_fraction - entrance
+            )
+            block[:, 2:4] = initial + block[:, 1, None] * slope
+            block[:, 4:6] = slope
+            block[:, 7] = 1
+        elif hasattr(profile, "pitch"):
+            block[:, 2:5] = (profile.radius, profile.phase, 2 * np.pi / profile.pitch)
+            block[:, 7] = 2
+        else:
+            block[:, 2:6] = (*profile.intercept_yz, *profile.slope_yz)
+        blocks.append(block)
+        locations.append(samples)
+    samples = np.concatenate(locations)
+    nodes = np.concatenate(blocks)
     starts, modes = cell_strain_map(choice, samples)
     return SpanLayout(link, layout.q, layout.v, nodes, starts, modes)
 
@@ -125,6 +148,11 @@ class ActuationLayout:
     """Weight, distance fraction, two offsets, two slopes and direction."""
     basis: np.ndarray
     """Strain basis of shape (nodes, maximum cell width, 6)."""
+    affine: tuple[tuple[int, int, int, float], ...]
+    """Channel, position column, velocity column and signed ratio."""
+    biases: tuple[tuple[int, float], ...]
+    chords: tuple[tuple[int, sm.Frame, sm.Frame], ...]
+    scales: tuple[tuple[int, tuple | None, float], ...]
     gear_keys: tuple[tuple, ...]
     time_constant_keys: tuple[tuple, ...]
     length_keys: tuple[tuple, ...]
@@ -152,9 +180,10 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
     nodes = []
     modes = []
     num_nodes = 0
-    for channel, drive in enumerate(model.spec.actuators):
-        target = drive.transmission
-        is_tendon = isinstance(target, sm.Tendon)
+    affine, biases, chords, scales = [], [], [], []
+    outputs = ((d, t) for d in model.spec.actuators for t in d.transmissions)
+    for channel, (drive, target) in enumerate(outputs):
+        is_tendon = isinstance(target, sm.ThreadlikeTransmission)
         bounds = (0.0 if is_tendon else -np.inf, np.inf)
         limits[channel] = (
             *(drive.command_ranges or (bounds,))[0],
@@ -163,11 +192,34 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
         if drive.command_filter:
             channels[channel, FILTER_INDEX] = model[drive].actuator_state.start
             filters.append((model, drive, "time_constant"))
-        if isinstance(target, sm.JointEffort):
-            joint = model._scalar_joint_layouts[target.joint]
-            channels[channel, :3] = (joint.q.start, joint.v.start, len(gears))
-            gears.append((model, drive, "gear"))
+        if isinstance(target, sm.JointTransmission):
+            if target.bias:
+                biases.append((channel, target.bias))
+            for member, coefficient in zip(
+                target.joints, target.coefficients, strict=True
+            ):
+                joint = model._scalar_joint_layouts[member]
+                if len(target.joints) == 1 and len(drive.transmissions) == 1:
+                    channels[channel, :3] = (joint.q.start, joint.v.start, len(gears))
+                    gears.append((model, drive, "gear"))
+                else:
+                    affine.append((channel, joint.q.start, joint.v.start, coefficient))
             continue
+        if not isinstance(target, sm.Tendon):
+            area = (
+                (model, drive, "area")
+                if isinstance(target, sm.Chamber) and len(drive.transmissions) == 1
+                else None
+            )
+            scales.append((channel, area, -target.coordinate_scale))
+        previous = None
+        for item in target.route.elements:
+            if isinstance(item, sm.Guide):
+                if isinstance(previous, sm.Guide):
+                    chords.append((channel, previous.frame, item.frame))
+            elif isinstance(item.routing, sm.routing.ShortestPath):
+                chords.append((channel, item.start, item.end))
+            previous = item
         # Identical tendon geometry can share quadrature even when command
         # limits, filter parameters and actuator states differ.
         source = routes.setdefault(target.route, channel)
@@ -177,6 +229,10 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
             continue
         channels[channel, NODE_START] = num_nodes
         for span in target.route.elements:
+            if isinstance(span, sm.Guide) or isinstance(
+                span.routing, sm.routing.ShortestPath
+            ):
+                continue
             plan = span_layout(model, span)
             link_index = links.setdefault(plan.link, len(links))
             width = plan.cell_basis.shape[1]
@@ -208,8 +264,12 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
         projection_channels,
         limits,
         np.concatenate(node_indices) if node_indices else np.empty((0, 6), np.int32),
-        np.concatenate(nodes) if nodes else np.empty((0, 7)),
+        np.concatenate(nodes) if nodes else np.empty((0, 8)),
         basis,
+        tuple(affine),
+        tuple(biases),
+        tuple(chords),
+        tuple(scales),
         tuple(gears),
         tuple(filters),
         tuple((model, link, "length") for link in links),
@@ -218,34 +278,37 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
     )
 
 
-def unsupported(model: sm.Model) -> str | None:
+def unsupported(model: sm.Model, name: str = "state_derivative") -> str | None:
     """Validate all channels before dispatch.
 
     Args:
         model: Model containing the actuators.
+        name: Requested operation.
 
     Returns:
         First missing capability, or None.
     """
+    measuring = name in (
+        "actuation_matrix",
+        "transmission_coordinates",
+        "transmission_rates",
+    )
     for drive in model.spec.actuators:
-        target = drive.transmission
-        if not isinstance(drive.model, sm.DirectEffort):
+        if not measuring and not isinstance(drive.model, sm.DirectEffort):
             return f"{drive.name} requires an unsupported actuator model"
-        if isinstance(target, sm.JointEffort):
-            continue
-        if (
-            not isinstance(target, sm.Tendon)
-            or not isinstance(target.route, sm.Route)
-            or target.route.has_friction
-        ):
-            return f"{drive.name} requires an unsupported transmission"
-        for span in target.route.elements:
-            if not (
-                isinstance(span, sm.Span)
-                and isinstance(span.routing, sm.routing.PrescribedPath)
-                and hasattr(span.routing.profile, "slope_yz")
-            ):
-                return f"{drive.name} requires linear prescribed tendon spans"
-            _fraction(span.start)
-            _fraction(span.end)
+        for target in drive.transmissions:
+            if isinstance(target, sm.JointTransmission):
+                continue
+            if not isinstance(target.route, sm.Route) or target.route.has_friction:
+                return f"{drive.name} requires an unsupported transmission"
+            for span in target.route.elements:
+                if isinstance(span, sm.Guide):
+                    continue
+                if not isinstance(span, sm.Span):
+                    return f"{drive.name} requires a winding model"
+                if isinstance(span.routing, sm.routing.PrescribedPath):
+                    if isinstance(span.routing.profile, sm.routing.CustomProfile):
+                        return f"{drive.name} needs a registered profile evaluator"
+                    _fraction(span.start)
+                    _fraction(span.end)
     return None

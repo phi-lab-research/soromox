@@ -206,7 +206,9 @@ def check_compound_screw(prepare: Prepare, array: ArrayFactory, host: ToHost) ->
         "body", mass=2.0, com=(0, 0, 0), inertia_com=sm.diagonal_inertia(0.1, 0.1, 0.12)
     )
     drive = sm.ActuatorSpec(
-        "motor", transmission=sm.JointEffort(slide, gear=-2.0), model=sm.DirectEffort()
+        "motor",
+        transmission=sm.JointTransmission(slide, gear=-2.0),
+        model=sm.DirectEffort(),
     )
     model = sm.ModelSpec(body, root_joint=mount, actuators=(drive,)).build()
     run = prepare(model)
@@ -1230,7 +1232,7 @@ def check_nested_tree(prepare: Prepare, host: ToHost) -> None:
             bodies[child], parent=bodies[parent].tip, joint=joints[child]
         )
     drive = sm.ActuatorSpec(
-        "drive", transmission=sm.JointEffort(joints[1]), model=sm.DirectEffort()
+        "drive", transmission=sm.JointTransmission(joints[1]), model=sm.DirectEffort()
     )
     run = prepare(spec.with_actuators(drive).build())
     params = run.parameters()

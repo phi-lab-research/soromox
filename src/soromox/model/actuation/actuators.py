@@ -56,6 +56,8 @@ class ActuatorSpec:
             if not targets or not all(isinstance(t, Transmission) for t in targets):
                 raise TypeError("Expected scalar transmissions")
             object.__setattr__(self, "transmission", targets)
+        else:
+            object.__setattr__(self, "transmission", (self.transmission,))
         targets = self.transmissions
         if len(set(targets)) != len(targets):
             raise ValueError("Repeated transmission in one actuator")

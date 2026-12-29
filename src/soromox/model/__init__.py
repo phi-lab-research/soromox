@@ -9,8 +9,7 @@ from .actuation.filters import FirstOrderFilter
 from .actuation.passive import CoordinateImpedance, ElasticTendon
 from .actuation.transmissions import (
     Chamber,
-    FixedTransmission,
-    JointEffort,
+    JointTransmission,
     Pushrod,
     Tendon,
     ThreadlikeTransmission,
@@ -73,7 +72,6 @@ __all__ = [
     "ElasticTendon",
     "FieldSpec",
     "FirstOrderFilter",
-    "FixedTransmission",
     "Frame",
     "FrameBinding",
     "GVS",
@@ -84,7 +82,7 @@ __all__ = [
     "IsotropicMaterial",
     "MaterialProfile",
     "Joint",
-    "JointEffort",
+    "JointTransmission",
     "JointLayout",
     "JointSpec",
     "StrainBasis",

@@ -24,7 +24,7 @@ def test_filtered_flexor_and_pressure_chamber() -> None:
     )
     assert drive.command_filter.time_constant == Flexor().time_constant
     assert drive.command_units == drive.effort_units == ("N",)
-    chamber = smx.Chamber(drive.transmission.route, area=2e-5)
+    chamber = smx.Chamber(drive.transmissions[0].route, area=2e-5)
     pressure = smx.ActuatorSpec(
         "pressure",
         transmission=chamber,
@@ -53,7 +53,7 @@ def test_reject_repeated_loads_and_foreign_attachments() -> None:
     """Prevent reusing a tension boundary or projecting a drive twice."""
     rod = filtered_flexor()
     (drive,) = rod.actuators
-    cable = smx.ElasticTendon(drive.transmission, rest_length=0.19, stiffness=500.0)
+    cable = smx.ElasticTendon(drive.transmissions[0], rest_length=0.19, stiffness=500.0)
     with pytest.raises(ValueError, match="only once"):
         rod.with_actuators(drive, drive)
     with pytest.raises(ValueError, match="duplicate"):

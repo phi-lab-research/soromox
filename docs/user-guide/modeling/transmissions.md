@@ -1,7 +1,7 @@
 # Transmissions
 
 A transmission defines the coordinate on which an effort acts. Use
-`JointEffort` for a geared joint, `FixedTransmission` for a weighted sum of
+`JointTransmission` for a geared joint, `JointTransmission.affine` for a weighted sum of
 joint coordinates, or a route through the mechanism for axial force or
 pressure. The [actuator model](actuation.md) determines how much effort the
 drive supplies.

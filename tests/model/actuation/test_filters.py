@@ -29,7 +29,7 @@ def test_signed_joint_command() -> None:
     spec = hinged_rod()
     motor = smx.ActuatorSpec(
         "motor",
-        transmission=smx.JointEffort(spec.joints[1]),
+        transmission=smx.JointTransmission(spec.joints[1]),
         model=smx.DirectEffort(),
         command_filter=smx.FirstOrderFilter(0.02, initial_value=-0.25),
     )

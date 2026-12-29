@@ -112,7 +112,7 @@ def parameter_values(model: sm.Model) -> dict[tuple, np.ndarray]:
             add(drive, "time_constant", drive.command_filter.time_constant)
         if len(drive.transmissions) == 1:
             target = drive.transmissions[0]
-            if isinstance(target, sm.JointEffort):
+            if isinstance(target, sm.JointTransmission) and len(target.joints) == 1:
                 add(drive, "gear", target.gear)
             if isinstance(target, sm.Chamber):
                 add(drive, "area", target.area)

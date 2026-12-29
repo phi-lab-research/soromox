@@ -71,7 +71,9 @@ def unsupported(model: Model, name: str) -> str | None:
         Reason for rejecting the query, or None when supported.
     """
     if name in actuation.OPERATIONS:
-        return actuation.unsupported(model) or mechanics.unsupported(model, "jacobian")
+        return actuation.unsupported(model, name) or mechanics.unsupported(
+            model, "jacobian"
+        )
     return mechanics.unsupported(model, name)
 
 

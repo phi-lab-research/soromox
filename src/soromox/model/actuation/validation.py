@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from ..frames import Frame
 from ..specs import JointSpec, LinkSpec
 from .passive import CoordinateImpedance
-from .transmissions import FixedTransmission, JointEffort
+from .transmissions import JointTransmission
 from .transmissions.routing.route import (
     BranchedRoute,
     CylinderWrap,
@@ -85,10 +85,8 @@ def validate_loads(
     if len(set(targets)) != len(targets):
         raise ValueError("A transmission cannot carry duplicate loads")
     for target in targets:
-        if isinstance(target, JointEffort | FixedTransmission):
-            selected = (
-                (target.joint,) if isinstance(target, JointEffort) else target.joints
-            )
+        if isinstance(target, JointTransmission):
+            selected = target.joints
             if not joints.issuperset(selected):
                 raise ValueError("Transmission joint is outside this model")
         else:

@@ -332,9 +332,10 @@ caller buffers.
 
 ## Actuator forces and rates
 
-Use `DirectEffort` with a signed `JointEffort` or a frictionless `Tendon`
-following a linear prescribed material profile. Specify the ends of each
-span at scalar material fractions. A positive tendon tension pulls in the
+Use `DirectEffort` with a signed `JointTransmission`, tendon, pushrod or
+constant area chamber. A chord joins two frame origins. Prescribed spans
+follow a linear, piecewise linear or helical profile on a rod. A chamber
+uses volume as its coordinate and pressure as its effort. A positive tendon tension pulls in the
 direction of shortening. Its transmission coordinate is the negative length.
 For the projection matrix B, the transmission rates are `B.T @ v` per world.
 Each column of B converts one unit of effort into generalized force.
@@ -344,6 +345,7 @@ control = runtime.control()
 matrix = runtime.actuation_matrix(params, state)
 coordinates = runtime.transmission_coordinates(params, state)
 velocities = runtime.transmission_rates(params, state)
+efforts = runtime.actuator_efforts(params, state, control)
 force = runtime.actuation_force(params, state, control)
 rates = runtime.state_derivative(params, state, control)
 ```

@@ -21,7 +21,7 @@ def check_actuation(prepare: Callable, array: Callable, host: Callable) -> None:
     arm = compliant_arm()
     drive = sm.ActuatorSpec(
         "shoulder_motor",
-        transmission=sm.JointEffort(arm.joints[0], gear=-2.0),
+        transmission=sm.JointTransmission(arm.joints[0], gear=-2.0),
         model=sm.DirectEffort(),
     )
     run = prepare(arm.with_actuators(drive).build())
@@ -87,7 +87,7 @@ def mixed_actuators() -> sm.Model:
     hinge = sm.JointSpec.revolute("hinge", axis=(0, 0, 1))
     motor = sm.ActuatorSpec(
         "motor",
-        transmission=sm.JointEffort(hinge, gear=-2.0),
+        transmission=sm.JointTransmission(hinge, gear=-2.0),
         model=sm.DirectEffort(),
         command_ranges=((-1.0, 1.0),),
     )
@@ -108,7 +108,7 @@ def mixed_actuators() -> sm.Model:
     brake = replace(
         motor,
         name="brake",
-        transmission=sm.JointEffort(hinge, gear=3.0),
+        transmission=sm.JointTransmission(hinge, gear=3.0),
         command_filter=sm.FirstOrderFilter(time_constant=0.5),
     )
     assist = replace(
@@ -185,3 +185,91 @@ def check_mixed_actuation(
     np.testing.assert_allclose(
         host(runtime.actuation_matrix(invalid, state)), expected, atol=1e-14
     )
+
+
+def check_transmissions(prepare: Callable, array: Callable, host: Callable) -> None:
+    """Check virtual work for an affine gear and offset spatial chords.
+
+    Args:
+        prepare: Bind the mechanism.
+        array: Convert inputs to native arrays.
+        host: Copy output for independent checks.
+    """
+    tree = compliant_arm()
+    chord = sm.Span(
+        sm.world_frame.offset(sm.Transform(xyz=(0.9, 0.0, 0.3))), tree.links[-1].tip
+    )
+    targets = (
+        sm.JointTransmission.affine(
+            joints=tree.joints, coefficients=(2.0, -1.0), bias=0.1
+        ),
+        sm.Tendon(chord),
+        sm.Pushrod(chord),
+        sm.Chamber(chord, area=2.0e-5),
+    )
+    drives = tuple(
+        sm.ActuatorSpec(f"d{i}", transmission=target, model=sm.DirectEffort())
+        for i, target in enumerate(targets)
+    )
+    model = tree.with_actuators(*drives).build()
+    assert model[drives[-1]].effort == slice(3, 4)
+    run = prepare(model)
+    p = run.parameters()
+    x = run.state(p, v=array([[0.4, 0.7]]))
+    u = run.control(
+        **{f"d{i}": array([[value]]) for i, value in enumerate((0.5, 1.0, 1.0, 1e5))}
+    )
+    effort = host(run.actuator_efforts(p, x, u))
+    np.testing.assert_allclose(effort, [[0.5, 1.0, 1.0, 1.0e5]] * 2)
+    np.testing.assert_allclose(
+        host(run.transmission_coordinates(p, x)), [[0.1, -0.3, 0.3, 6.0e-6]] * 2
+    )
+    rates = host(run.transmission_rates(p, x))
+    force = host(run.actuation_force(p, x, u))
+    np.testing.assert_allclose(force, [[1.0, -0.5 + 0.4 * 2.0]] * 2, atol=1.0e-12)
+    np.testing.assert_allclose(
+        np.sum(rates * effort, axis=1), np.sum(force * host(x.v), axis=1)
+    )
+
+    rod = filtered_flexor()
+    link = rod.root
+    for profile, slope in (
+        (
+            sm.routing.PrescribedPath.piecewise_linear(
+                knots=(0.0, 0.25, 1.0),
+                offsets_yz=((0.003, 0), (0.003, 0.002), (0.003, 0)),
+            ),
+            None,
+        ),
+        (
+            sm.routing.PrescribedPath.helical(radius=0.003, pitch=0.1),
+            0.003 * 2 * np.pi / 0.1,
+        ),
+    ):
+        span = sm.Span(
+            link.frame(fraction=0.0, offset_yz=(0.003, 0)),
+            link.frame(fraction=1.0, offset_yz=(0.003, 0)),
+            routing=profile,
+        )
+        spec = rod.with_actuators(
+            sm.ActuatorSpec(
+                "extra", transmission=sm.Pushrod(span), model=sm.DirectEffort()
+            )
+        )
+        run = prepare(
+            spec.build(
+                spatial_discretization=sm.GVS.legendre(
+                    order=0, strain_components=("kappa_z",)
+                )
+            )
+        )
+        params = run.parameters()
+        expected = (
+            np.hypot(0.05, 0.002) + np.hypot(0.15, 0.002)
+            if slope is None
+            else 0.2 * np.hypot(1.0, slope)
+        )
+        np.testing.assert_allclose(
+            host(run.transmission_coordinates(params, run.state(params)))[:, 0],
+            expected,
+        )

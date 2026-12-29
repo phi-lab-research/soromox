@@ -11,6 +11,7 @@ from tests.cases.mechanisms import filtered_flexor
 from tests.execution.actuation_cases import (
     check_actuation,
     check_mixed_actuation,
+    check_transmissions,
     mixed_actuators,
 )
 
@@ -22,6 +23,21 @@ def test_actuation(device: str) -> None:
         device: CPU or CUDA device.
     """
     check_actuation(
+        lambda m: m.prepare(
+            backend="warp", device=device, num_worlds=2, dtype="float64"
+        ),
+        lambda x: wp.array(x, dtype=wp.float64, device=device),
+        lambda x: x.numpy(),
+    )
+
+
+def test_transmissions(device: str) -> None:
+    """Exercise both physical references.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    check_transmissions(
         lambda m: m.prepare(
             backend="warp", device=device, num_worlds=2, dtype="float64"
         ),

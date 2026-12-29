@@ -5,9 +5,8 @@ a tendon, a pushrod and a pressure chamber can follow the same route.
 
 ## Joint drives
 
-::: soromox.model.JointEffort
+::: soromox.model.JointTransmission
 
-::: soromox.model.FixedTransmission
 
 ## Tendons and pushrods
 
