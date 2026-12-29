@@ -88,6 +88,9 @@ def _geometry(params: Parameters, state: State, owners: tuple) -> tuple[Array, A
     return jnp.concatenate(gaps, 1), jnp.concatenate(rows, 1)
 
 
+# Reduced precision in frame products is amplified by the inverse inertia
+# of flexible modes. Use the same precision as the mechanical solve.
+@jax.default_matmul_precision("highest")
 def equations(params: Parameters, state: State, owners: tuple) -> EquationBlock:
     """Differentiate the velocity rows along the current tangent.
 
@@ -165,6 +168,7 @@ def _solve(
     return correction, multipliers, rank, make_status(jnp.where(ok, 0, 3), 506)
 
 
+@jax.default_matmul_precision("highest")
 def dynamics(
     params: Parameters,
     state: State,
@@ -211,6 +215,7 @@ def dynamics(
     return result, merge_status(status, check)
 
 
+@jax.default_matmul_precision("highest")
 def project(
     params: Parameters, state: State, owners: tuple, iterations: int
 ) -> tuple[State, Status]:
