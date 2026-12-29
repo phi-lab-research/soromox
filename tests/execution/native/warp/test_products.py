@@ -360,6 +360,22 @@ def test_generalized_loads(device: str, solver: str, copy: bool) -> None:
     np.testing.assert_allclose(single.numpy(), result.numpy()[:, :1], atol=1.0e-12)
     with pytest.raises(ValueError, match="independent"):
         factors.solve_generalized_loads(single, single)
+    destination = single.reshape((2, 2))
+    for shape in ((3, 2), (2, 1), (2, 1, 2), (0, 2)):
+        with pytest.raises(ValueError, match="matching"):
+            factors.solve_generalized_load(
+                wp.empty(shape, dtype=wp.float64, device=device), destination
+            )
+    with pytest.raises(ValueError, match="independent"):
+        factors.solve_generalized_load(destination, destination)
+    with pytest.raises(ValueError, match="matching"):
+        factors.solve_generalized_load(destination, destination[:1])
+    factors.solve_generalized_load(
+        wp.ones((1, 2), dtype=wp.float32, device=device), destination
+    )
+    np.testing.assert_allclose(
+        np.einsum("wij,wj->wi", inertia, destination.numpy()), 1.0, atol=1.0e-12
+    )
     if device != "cpu":
         inputs = run.import_arrays(loads)
         with wp.ScopedCapture(device=device) as capture:

@@ -161,6 +161,51 @@ class EffectiveInertiaFactors:
             impedance_factors=impedance,
         )
 
+    def _validate_loads(
+        self, loads: wp.array, solutions: wp.array, *, ndim: int
+    ) -> None:
+        """Check the layouts before launching a factored solve.
+
+        Args:
+            loads: Shared or per-world loads, optionally with a load axis.
+            solutions: Independent output for each world.
+            ndim: Expected number of axes, including worlds and DOFs.
+        Returns:
+            None. Reject invalid buffers before launching a kernel.
+
+        Raises:
+            ValueError: If the input or destination cannot represent this solve.
+        """
+        device = (
+            self.dense_cholesky_factor.device
+            if self.dense_cholesky_factor is not None
+            else self.motion_columns.device
+        )
+        if (
+            loads.ndim != ndim
+            or loads.shape[0] not in (1, self.num_worlds)
+            or loads.shape[-1] != self.num_dofs
+            or solutions.shape != (self.num_worlds, *loads.shape[1:])
+            or loads.device != device
+            or solutions.device != device
+            or loads.dtype
+            not in ((wp.float32, wp.float64) if ndim == 2 else (wp.float64,))
+            or solutions.dtype != wp.float64
+        ):
+            raise ValueError(
+                "Expected matching generalized loads and double precision solutions"
+            )
+        if not loads.size:
+            return
+        if not loads.is_contiguous or not solutions.is_contiguous:
+            raise ValueError("Generalized loads and solutions must be contiguous")
+        if (
+            loads.ptr < solutions.ptr + solutions.size * 8
+            and solutions.ptr
+            < loads.ptr + loads.size * (4 if loads.dtype == wp.float32 else 8)
+        ):
+            raise ValueError("Generalized loads and solutions must be independent")
+
     def solve_generalized_load(
         self, generalized_load: wp.array, solution: wp.array
     ) -> None:
@@ -173,6 +218,9 @@ class EffectiveInertiaFactors:
         Returns:
             None. Write the solution for each world.
         """
+        self._validate_loads(generalized_load, solution, ndim=2)
+        if not generalized_load.size:
+            return
         if self.dense_cholesky_factor is not None:
             kernel = solve_dense_load_kernel
             inputs = [self.dense_cholesky_factor]
@@ -212,25 +260,8 @@ class EffectiveInertiaFactors:
             ValueError: If the arrays overlap, their layouts differ from the
                 factorization or the concurrency limit is invalid.
         """
-        device = (
-            self.dense_cholesky_factor.device
-            if self.dense_cholesky_factor is not None
-            else self.motion_columns.device
-        )
-        if (
-            generalized_loads.ndim != 3
-            or generalized_loads.shape[0] not in (1, self.num_worlds)
-            or generalized_loads.shape[2] != self.num_dofs
-            or solutions.shape
-            != (self.num_worlds, generalized_loads.shape[1], self.num_dofs)
-            or any(
-                x.dtype != wp.float64 or x.device != device
-                for x in (generalized_loads, solutions)
-            )
-        ):
-            raise ValueError(
-                "Expected matching double precision generalized loads and solutions"
-            )
+        self._validate_loads(generalized_loads, solutions, ndim=3)
+        device = solutions.device
         if max_concurrent_loads is not None and (
             type(max_concurrent_loads) is not int or max_concurrent_loads < 1
         ):
@@ -238,13 +269,6 @@ class EffectiveInertiaFactors:
         num_loads = generalized_loads.shape[1]
         if not num_loads or not self.num_dofs:
             return
-        if not generalized_loads.is_contiguous or not solutions.is_contiguous:
-            raise ValueError("Generalized loads and solutions must be contiguous")
-        if (
-            generalized_loads.ptr < solutions.ptr + 8 * solutions.size
-            and solutions.ptr < generalized_loads.ptr + 8 * generalized_loads.size
-        ):
-            raise ValueError("Generalized loads and solutions must be independent")
         if num_loads == 1:
             self.solve_generalized_load(
                 generalized_loads.reshape((generalized_loads.shape[0], self.num_dofs)),
