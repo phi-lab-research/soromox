@@ -412,8 +412,14 @@ assert terms[chain].inertia_matrix.shape == (2, 2, 2)
 
 ## Interpreting constraint reactions
 
-Check `result.num_dependent_rows` after calling `run.constraint_dynamics(params, state)`.
-A positive value means that multiple rows describe the same restriction on motion.
+For a constrained model, use `run.forward_dynamics(params, state, control)`
+for acceleration alone. If you also need reactions, a single call to
+`result = run.constraint_dynamics(params, state, control)` returns both
+`result.acceleration` and `result.reactions`. Bind a separate runtime for
+each constrained model.
+
+A positive `result.num_dependent_rows` means some equations repeat restrictions
+already imposed by other rows.
 Only the net reaction `result.generalized_force` is determined by the exact equations.
 Individual forces in `result.reactions` can depend on how the solver handles redundant
 rows. Regularization selects a distribution by introducing compliance. The reported

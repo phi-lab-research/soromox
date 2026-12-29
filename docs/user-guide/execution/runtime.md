@@ -37,16 +37,15 @@ before startup, for example with `taskset -c 0-7 python simulate.py` on a
 machine where CPUs 0 through 7 are available. This applies to the whole
 process. `JAX_NUM_CPU_DEVICES` sets the number of logical devices.
 
-Use `run.explain("forward_kinematics")` to inspect support and
-`run.query("forward_kinematics")` to obtain the operation. A cached query accepts
-the same arguments as the corresponding runtime method. For example,
-`run.query("forward_kinematics")(params, state, target=rod.tip)` gives the
-same pose as `run.forward_kinematics(params, state, target=rod.tip)`. Both
-backends support [open kinematic trees](../kinematics-and-dynamics.md#kinematics-of-chains-and-trees).
-A model with a point or weld closure raises `UnsupportedQueryError` at query
-binding, including when only one world in a Warp batch has a closure.
-See [Kinematics and Dynamics](../kinematics-and-dynamics.md) for frame
-selection, Jacobian shapes and the signs of generalized forces.
+Call `run.forward_kinematics(params, state, target=rod.tip)` directly to
+evaluate the tip pose. For repeated calls, you can bind the same operation
+with `run.query("forward_kinematics")`. Use `run.explain("forward_kinematics")`
+to inspect backend support.
+
+JAX and Warp compute [frame poses](../kinematics-and-dynamics.md#kinematics-of-chains-and-trees)
+from the configuration you supply. For a [closed mechanism](../modeling/index.md),
+use `state = run.project_state(params, guess)` if the initial guess violates
+a point or weld closure.
 
 ## Sample rod cross sections
 
