@@ -76,11 +76,13 @@ class FixedStepIntegrator:
         runtime: Prepared mechanism and backend.
         dt: Positive step duration in seconds.
         operator: Proposal and private storage requirements.
+        passive_dt: Duration of the implicit passive update, zero for explicit forces.
     """
 
     runtime: ModelRuntime
     dt: float
     operator: StepOperator
+    passive_dt: float = 0.0
     _scratch: local = field(
         default_factory=local, init=False, repr=False, compare=False
     )
@@ -132,7 +134,14 @@ class FixedStepIntegrator:
             nonlocal status
             stage = None if scratch is None else scratch.stages[index]
             value, diagnostics = actuation.evaluate(
-                query, params, current, control, None, "return", stage=stage
+                query,
+                params,
+                current,
+                control,
+                None,
+                "return",
+                stage=stage,
+                passive_dt=self.passive_dt,
             )
             if status is None:
                 status = diagnostics

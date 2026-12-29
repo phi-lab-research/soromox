@@ -11,7 +11,12 @@ import soromox as smx
 from soromox import model as sm
 from soromox.execution.warp.integration import fixed
 from tests.cases.mechanisms import filtered_flexor
-from tests.execution.integration_cases import check_custom_method, check_steps, rotor
+from tests.execution.integration_cases import (
+    check_custom_method,
+    check_linearly_implicit_euler,
+    check_steps,
+    rotor,
+)
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
@@ -35,7 +40,8 @@ def test_fixed_steps(device: str, solver: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "method, count", [(smx.RK4(), 4), (smx.SemiImplicitEuler(), 1)]
+    "method, count",
+    [(smx.RK4(), 4), (smx.SemiImplicitEuler(), 1), (smx.LinearlyImplicitEuler(), 1)],
 )
 def test_stage_storage(device: str, method: smx.IntegrationMethod, count: int) -> None:
     """Check that a longer rollout reuses trial states and physical tables.
@@ -216,7 +222,12 @@ def test_grouped_rollout(device: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "method, solver", [(smx.RK4(), "dense"), (smx.SemiImplicitEuler(), "recursive")]
+    "method, solver",
+    [
+        (smx.RK4(), "dense"),
+        (smx.SemiImplicitEuler(), "recursive"),
+        (smx.LinearlyImplicitEuler(), "recursive"),
+    ],
 )
 def test_packed_rollout(
     device: str, method: smx.IntegrationMethod, solver: str
@@ -317,3 +328,16 @@ def test_custom_method(device: str) -> None:
     check_custom_method(
         run, lambda x: wp.array(x, dtype=wp.float64, device=device), lambda x: x.numpy()
     )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+@pytest.mark.parametrize("case", ["oscillator", "rod", "tree", "floating", "coupling"])
+def test_linearly_implicit_euler(device: str, solver: str, case: str) -> None:
+    """Check passive integration, retraction, and step sensitivities.
+
+    Args:
+        device: Warp device.
+        solver: Factorization used for the effective inertia.
+        case: Physical case or solver restriction.
+    """
+    check_linearly_implicit_euler("warp", device, solver, case, lambda x: x.numpy())

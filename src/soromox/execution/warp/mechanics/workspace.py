@@ -496,6 +496,7 @@ def allocate_workspace(
     *,
     target: Any = None,
     fused: bool = False,
+    passive_dt: float = 0.0,
     _reuse: dict | None = None,
 ) -> Workspace:
     """Allocate double precision assembly scratch on the runtime device.
@@ -505,6 +506,7 @@ def allocate_workspace(
         name: Query name.
         target: Frame for a pose, Jacobian or strain sample.
         fused: Force a single dense forward kernel to reduce CUDA scratch.
+        passive_dt: Step duration for implicit passive forces, or zero.
         _reuse: Internal runtime scratch transferred across a model replacement.
 
     Returns:
@@ -549,6 +551,7 @@ def allocate_workspace(
             plan = sites.path
             dynamics = Dynamics()
             dynamics.rest_energy = sites.rest_energy
+            dynamics.passive_dt = wp.float64(passive_dt)
             dynamics.compute_stiffness = name == "stiffness_matrix"
             dynamics.sites = wp.array(sites.sites, dtype=wp.float64, device=device)
             dynamics.joints = wp.array(sites.joints, dtype=wp.int32, device=device)
@@ -585,6 +588,9 @@ def allocate_workspace(
                 terms_width = 2 * num_dofs
                 schedule = elimination_schedule(plan)
                 width = schedule.width
+                if passive_dt:
+                    dynamics.step_width = width
+                    terms_width += num_dofs * width
                 # A rigid serial chain has neither independent strain samples
                 # nor sibling blocks. Its fused traversal needs no branch barriers.
                 if (
@@ -651,6 +657,23 @@ def allocate_workspace(
             and _use_stages(num_dofs, plan)
         ):
             stages = _allocate_cuda_dense_stages(num_worlds, num_dofs, plan, device)
+            if passive_dt:
+                # One compact triangle per deformable site. Rigid attachments
+                # can target a deformable node but add no stiffness.
+                ranges = np.zeros((len(plan.targets), 3), dtype=np.int32)
+                entry_count = 0
+                for site, node in enumerate(plan.targets):
+                    if sites.sites[site, offsets.SHAPE] == offsets.BODY:
+                        continue
+                    first = int(plan.steps[node, traversal.START])
+                    stop = int(plan.steps[node, traversal.STOP])
+                    ranges[site] = first, stop, entry_count
+                    site_width = stop - first
+                    entry_count += site_width * (site_width + 1) // 2
+                dynamics.step_ranges = wp.array(ranges, dtype=wp.vec3i, device=device)
+                dynamics.step_entries = wp.empty(
+                    (entry_count, num_worlds), dtype=wp.float64, device=device
+                )
         groups[model] = _Buffers(
             layout,
             bind_fields(runtime, layout.fields),

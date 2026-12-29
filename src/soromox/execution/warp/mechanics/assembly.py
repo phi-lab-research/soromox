@@ -31,6 +31,11 @@ class Dynamics:
 
     Attributes:
         rest_energy: Constant elastic energy contribution in joules.
+        passive_dt: Step duration for implicit passive loads, or zero.
+        step_width: Local column capacity for recursive step corrections.
+        step_ranges: First coordinate, exclusive end and storage offset per
+            dense CUDA site, when integrating passive forces implicitly.
+        step_entries: Packed lower triangles of the site corrections by world.
         compute_stiffness: Whether to assemble elastic stiffness terms.
         sites: Quadrature and mass site descriptors in traversal order.
         joints: Velocity indices and packed field offsets by joint axis.
@@ -50,6 +55,10 @@ class Dynamics:
     """
 
     rest_energy: wp.float64
+    passive_dt: wp.float64
+    step_width: int
+    step_ranges: wp.array[wp.vec3i]
+    step_entries: wp.array2d[wp.float64]
     compute_stiffness: bool
     sites: wp.array2d[wp.float64]
     joints: wp.array2d[int]
@@ -124,6 +133,22 @@ def joint_terms(
         )
         for k in range(2 * num_dofs):
             effort += data.impedance[index, 1 + k] * params[world, offset + k]
+        h = data.passive_dt
+        if h > wp.float64(0.0):
+            stiffness = params[world, field + layout.STIFFNESS]
+            damping = params[world, field + layout.DAMPING]
+            effort += h * stiffness * params[world, offset + num_dofs + index]
+            data.terms[world, slot] += h * (damping + h * stiffness)
+            for k in range(num_dofs):
+                stiffness = data.impedance[index, 1 + k]
+                damping = data.impedance[index, 1 + num_dofs + k]
+                effort += h * stiffness * params[world, offset + num_dofs + k]
+                if not data.recursive:
+                    data.terms[world, index * num_dofs + k] += h * (
+                        damping + h * stiffness
+                    )
+                elif k == index:
+                    data.terms[world, slot] += h * (damping + h * stiffness)
         data.terms[world, passive + index] = effort
     return valid
 
@@ -274,8 +299,12 @@ def eval_mass_site(
     first = int(path.steps[node, traversal.START])
     stop = int(path.steps[node, traversal.STOP])
     fraction = data.sites[site, layout.FRACTION]
+    h = data.passive_dt
     delta_xi = Vec6d()
     for j in range(first, stop):
+        coordinate = params[world, offset + j]
+        if h > wp.float64(0.0):
+            coordinate += h * params[world, offset + num_dofs + j]
         delta_xi += (
             strain_basis_column(
                 path.steps,
@@ -287,7 +316,7 @@ def eval_mass_site(
                 fraction,
                 traversal.END,
             )
-            * params[world, offset + j]
+            * coordinate
         )
     shear = young / (two * (one + nu))
     angular_modulus = (
@@ -297,7 +326,7 @@ def eval_mass_site(
     )
     transverse = shear * wp.float64(5.0) / wp.float64(6.0)
     linear_modulus = wp.diag(wp.vec3d(young, transverse, transverse)) * area
-    if data.compute_stiffness:
+    if data.compute_stiffness or h > wp.float64(0.0):
         # The constitutive law is linear in the active strain coefficients.
         # Contract only the basis columns belonging to this material cell.
         for j in range(first, stop):
@@ -313,7 +342,10 @@ def eval_mass_site(
             )
             column_moment = angular_modulus * angular_part(row_basis)
             force = linear_modulus * linear_part(row_basis)
-            for k in range(first, stop):
+            end = stop
+            if data.recursive or data.step_ranges.shape[0] > 0:
+                end = j + 1
+            for k in range(first, end):
                 column_basis = strain_basis_column(
                     path.steps,
                     path.strain_basis,
@@ -324,11 +356,27 @@ def eval_mass_site(
                     fraction,
                     traversal.END,
                 )
-                data.terms[world, j * num_dofs + k] += ds * (
+                stiffness_entry = ds * (
                     wp.dot(angular_part(column_basis), column_moment)
                     + wp.dot(linear_part(column_basis), force)
                 )
-        return out, Vec6d(), wp.float64(0.0)
+                if data.compute_stiffness:
+                    data.terms[world, j * num_dofs + k] += stiffness_entry
+                elif data.recursive:
+                    # Store lower diagonals relative to the row. A block may
+                    # include several sites with different starting indices.
+                    slot = 2 * num_dofs + j * data.step_width + j - k
+                    data.terms[world, slot] += h * h * stiffness_entry
+                elif data.step_ranges.shape[0] > 0:
+                    # CUDA projects sites concurrently. Give each a private
+                    # triangle so assembly can reduce them in quadrature order.
+                    row = j - first
+                    slot = data.step_ranges[site][2] + row * (row + 1) // 2 + k - first
+                    data.step_entries[slot, world] = h * h * stiffness_entry
+                else:
+                    data.terms[world, j * num_dofs + k] += h * h * stiffness_entry
+        if data.compute_stiffness:
+            return out, Vec6d(), wp.float64(0.0)
     bending = angular_modulus * angular_part(delta_xi)
     tension = linear_modulus * linear_part(delta_xi)
     stress = Vec6d(

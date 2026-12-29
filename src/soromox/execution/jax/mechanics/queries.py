@@ -44,6 +44,7 @@ def _one(
     data: Array,
     coordinates: Array,
     schedule: BlockSchedule | None,
+    passive_dt: float,
 ) -> tuple[_Result, Array]:
     """Evaluate a mechanical query in one world.
 
@@ -57,6 +58,7 @@ def _one(
         data: Prescribed force or acceleration.
         coordinates: Endpoint coordinates for the current world.
         schedule: Static block partition for recursive dynamics and inertia products.
+        passive_dt: Implicit passive interval in seconds, or zero.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.
@@ -94,10 +96,13 @@ def _one(
                 name=name,
                 generalized_input=data,
                 coordinates=coordinates,
+                passive_dt=passive_dt,
             )
         if name == "static_residual":
             v = jnp.zeros_like(v)
-        terms, valid = assemble(plan, name, packed_params, q, v, coordinates)
+        terms, valid = assemble(
+            plan, name, packed_params, q, v, coordinates, passive_dt=passive_dt
+        )
         if name == "static_residual":
             result = terms.gravity_force + terms.passive_force
         elif name in mech.TERM_NAMES:
@@ -146,6 +151,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         *,
         target: sm.Frame | None = None,
         generalized_input: Array | None = None,
+        passive_dt: float = 0.0,
         workspace: object | None = None,
         out: object | None = None,
         status: Status | None = None,
@@ -157,6 +163,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             state: Independent configurations and velocities on the runtime device.
             target: Frame selection for kinematics.
             generalized_input: Validated external force or prescribed acceleration.
+            passive_dt: Implicit passive interval in seconds, zero for instantaneous dynamics.
             workspace: Must be None on JAX.
             out: Must be None on JAX.
             status: Must be None on JAX.
@@ -249,6 +256,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 operand,
                 endpoints,
                 schedule,
+                passive_dt,
             )
 
         result, code = map_worlds(

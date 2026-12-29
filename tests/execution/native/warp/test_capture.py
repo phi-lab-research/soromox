@@ -182,12 +182,18 @@ def test_stream_ownership() -> None:
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
 @pytest.mark.parametrize("steps", [1, 2, 3])
-def test_consecutive_steps(solver: str, steps: int) -> None:
+@pytest.mark.parametrize(
+    "method", [smx.SemiImplicitEuler(), smx.LinearlyImplicitEuler()]
+)
+def test_consecutive_steps(
+    solver: str, steps: int, method: smx.IntegrationMethod
+) -> None:
     """Continue from the accepted state on heterogeneous CUDA graphs.
 
     Args:
         solver: Mechanical solver.
         steps: Consecutive advances per submission.
+        method: Partitioned Euler method to capture.
     """
     if not wp.is_cuda_available():
         pytest.skip("Requires CUDA")
@@ -208,7 +214,7 @@ def test_consecutive_steps(solver: str, steps: int) -> None:
         run.control(),
         run.status(),
     )
-    integrator = run.integrator(smx.SemiImplicitEuler(), dt=1e-5)
+    integrator = run.integrator(method, dt=1e-5)
     state[rod].v.fill_(0.2)
     with pytest.raises(ValueError, match="positive"):
         integrator.capture(params, state, control, steps=0, status=status)

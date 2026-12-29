@@ -77,6 +77,38 @@ For a method with its own numerical driver, implement
 with `step`, `rollout` and `resume`. Validate backend support during
 binding. Raise `smx.UnsupportedQueryError` for unavailable operations.
 
+## Integrate stiff rods and joints
+
+Use `LinearlyImplicitEuler` when elastic forces or joint damping limit the
+stable step size. The call is the same on JAX and Warp.
+
+```python
+solver = run.integrator(smx.LinearlyImplicitEuler(), dt=0.001)
+next_state = solver.step(params, state, control)
+trajectory = solver.rollout(params, state, control, duration=0.1, save_dt=0.01)
+```
+
+For a step of duration \(h\), let \(f\) be the net generalized force at
+the initial state, including passive forces. With inertia \(M\), passive
+stiffness \(K\) and damping \(D\), the method solves
+
+\[
+(M + h D + h^2 K)\,a_{\mathrm{step}} = f - h K v.
+\]
+
+The new velocity is \(v + h a_{\mathrm{step}}\). The configuration advances
+by retracting the new velocity times \(h\), including at a floating base.
+The method evaluates actuator effort and continuous filter rates at the
+initial state. Choose a step small enough to resolve these explicit rates.
+This first order method damps fast oscillations. With zero stiffness and
+damping it gives the same update as `SemiImplicitEuler`.
+
+Both dense and recursive solvers include the passive response in the
+factorization. For a `JointImpedance` with off-diagonal stiffness or damping,
+prepare the runtime with `forward_dynamics_solver="dense"`. The recursive
+solver rejects this coupling when you bind the integrator.
+`run.forward_dynamics` always returns the instantaneous acceleration.
+
 ## Differentiate a step
 
 The bound method supplies the same update sequence for the forward step and
@@ -120,6 +152,9 @@ variation using this change in effort. For a VJP, solve with the acceleration
 cotangent first, then propagate through the force residual. Both directions
 reuse the same factors because the inertia matrix is symmetric. A recursive
 solve retains local blocks and a dense solve retains the Cholesky factor.
+For `LinearlyImplicitEuler`, the factors belong to the effective matrix
+\(M + hD + h^2K\). Both derivative modes account for changes in this
+matrix and the force correction \(-hKv\).
 
 The Warp solver reuses temporary arrays during a step. To preserve the
 inputs needed for reverse mode, the linearization saves each operation's

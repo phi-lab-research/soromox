@@ -10,6 +10,34 @@ from .kinematics import eval_frame_jacobian, eval_frame_poses
 from .strain_basis import eval_strain_basis
 
 
+def passive_step_matrix(
+    graph: ExpressionGraph,
+    v: np.ndarray,
+    passive: np.ndarray,
+    h: float,
+) -> np.ndarray:
+    """Record the implicit correction for a dense or local inertia block.
+
+    Args:
+        graph: Scalar recording for one world.
+        v: Block velocities.
+        passive: Passive loads evaluated at (q + h v, v).
+        h: Step duration in seconds.
+
+    Returns:
+        Columns of h D + h² K. Differentiating the shifted loads with
+        respect to velocity includes the position contribution.
+    """
+    return (
+        np.array(
+            [graph.jvp(v, passive, tangent=h * unit) for unit in np.eye(len(v))],
+            dtype=object,
+        )
+        .reshape(len(v), len(v))
+        .T
+    )
+
+
 def eval_joint_terms(
     plan: layout.Dynamics, packed_params: np.ndarray, q: np.ndarray, v: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Scalar]:
@@ -149,6 +177,7 @@ def assemble(
     p: np.ndarray,
     q: np.ndarray,
     v: np.ndarray,
+    passive_dt: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, Scalar, Scalar]:
     """Assemble symbolic inertia, forces and potential energies for one world.
 
@@ -158,6 +187,7 @@ def assemble(
         p: Packed physical parameters, starting with world gravity in m/s².
         q: Generalized configuration at the evaluation point.
         v: Generalized velocities in model order.
+        passive_dt: Implicit interval for passive loads and inertia, or zero.
 
     Returns:
         Inertia matrix (nv, nv), Coriolis, gravity, passive and damping
@@ -170,6 +200,8 @@ def assemble(
     coriolis = np.zeros(num_dofs, object)
     gravity = np.zeros(num_dofs, object)
     reduced = q[len(q) - num_dofs :]
+    if passive_dt:
+        reduced = reduced + passive_dt * v
     armature, passive, damping, preload, rest_energy = eval_joint_terms(
         plan, p, reduced, v
     )
@@ -192,6 +224,8 @@ def assemble(
             a.T @ (world @ bias_acceleration[:3] + cross(omega, world @ omega))
             + (b.T @ bias_acceleration[3:]) * m
         )
+    if passive_dt:
+        mass += passive_step_matrix(graph, v, passive, passive_dt)
     elastic = passive - damping
     return (
         mass,

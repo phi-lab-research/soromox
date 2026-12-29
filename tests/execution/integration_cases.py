@@ -1,6 +1,8 @@
-"""Coupled rotor and first order filter with a known solution."""
+"""Shared integration checks for actuators, passive forces and open trees."""
 
+from collections.abc import Callable
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import numpy as np
@@ -8,7 +10,14 @@ import pytest
 
 import soromox as smx
 import soromox.model as sm
+from soromox.execution import Parameters, State
 from soromox.execution.integration import Continuation, Rollout
+from tests.cases.mechanisms import (
+    floating_rod_with_payload,
+    mixed_tree,
+    rotary_stage,
+    uniform_rod,
+)
 
 
 def rotor():
@@ -65,7 +74,11 @@ def check_steps(run, array, host):
     # Velocity changes during the first step only if the filter starts charged.
     charged = run.state(params, v=array([[0.5]]), actuator_state=array([[0.25]]))
     explicit = smx.ExplicitRungeKutta(stages=(), weights=(1.0,))
-    for method, position in ((explicit, 0.005), (smx.SemiImplicitEuler(), 0.005025)):
+    for method, position in (
+        (explicit, 0.005),
+        (smx.SemiImplicitEuler(), 0.005025),
+        (smx.LinearlyImplicitEuler(), 0.005025),
+    ):
         solver = run.integrator(method, dt=0.01)
         direct = solver.step(params, charged, control)
         endpoint = solver.rollout(
@@ -202,3 +215,277 @@ def check_custom_method(run, array, host):
         smx.ExplicitRungeKutta(stages=(), weights=(np.inf,))
     with pytest.raises(ValueError, match="weight"):
         smx.ExplicitRungeKutta(stages=((0.5,),), weights=(0.5, 0.6))
+
+
+def check_implicit_oscillator(
+    run: smx.ModelRuntime, array: Callable, host: Callable[[Any], np.ndarray]
+) -> None:
+    """Check the scalar backward Euler solution and derivatives of a filtered rotor.
+
+    Args:
+        run: Two unit rotors with independent worlds.
+        array: Native array constructor.
+        host: Read a native array as NumPy.
+    """
+    model = run.models[0]
+    axle = model.spec.root_joint
+    h = 0.01
+    stepper = run.integrator(smx.LinearlyImplicitEuler(), dt=h)
+    params = run.parameters()
+    state = run.state(
+        params, q=array([[0.3]]), v=array([[0.5]]), actuator_state=array([[0.25]])
+    )
+    control = run.control(motor=array([[1.0], [2.0]]))
+    stiffness = np.array([100.0, 100000.0])
+    damping = np.array([2.0, 10.0])
+    fields = params.at[axle].set(
+        stiffness=array(stiffness), damping=array(damping), rest=array([0.1])
+    )
+    inertia = 1 + h * damping + h**2 * stiffness
+    expected = (0.5 + h * (0.25 - 0.2 * stiffness)) / inertia
+    result = stepper.rollout(fields, state, control, duration=h).continuation.state
+    np.testing.assert_allclose(host(result.v)[:, 0], expected)
+    np.testing.assert_allclose(host(result.q)[:, 0], 0.3 + h * expected)
+    np.testing.assert_allclose(host(result.actuator_state), [[0.625], [1.125]])
+    unforced = stepper.rollout(params, state, control, duration=h).continuation.state
+    np.testing.assert_allclose(host(unforced.v), 0.5025)
+    np.testing.assert_allclose(
+        host(run.forward_dynamics(fields, state))[:, 0],
+        0.25 - 0.2 * stiffness - 0.5 * damping,
+    )
+
+    seed = array([[1.0], [1.0]])
+    eps = 1e-6
+
+    def perturbed(delta: float) -> np.ndarray:
+        """Read the perturbed velocity.
+
+        Args:
+            delta: Initial angle perturbation.
+
+        Returns:
+            Final velocity per world.
+        """
+        shifted = state.at.set(q=array([[0.3 + delta]]))
+        return host(stepper.step(fields, shifted, control).v)[:, 0]
+
+    difference = (perturbed(eps) - perturbed(-eps)) / (2 * eps)
+    for mode in ("mixed", "autodiff"):
+        query = stepper.query(
+            "step",
+            derivative_mode=mode,
+            wrt=("state", model.parameters[axle].stiffness),
+        )
+        y, linear = query.linearize(fields, state, control)
+        with linear:
+            tangent = linear.jvp(state=state.tangent(q=seed))
+            gradient = linear.vjp(y.tangent(v=seed))
+            np.testing.assert_allclose(host(tangent.v)[:, 0], difference, rtol=1e-8)
+            np.testing.assert_allclose(
+                host(gradient.state.q)[:, 0], -h * stiffness / inertia
+            )
+            np.testing.assert_allclose(host(gradient.state.v)[:, 0], 1 / inertia)
+            np.testing.assert_allclose(
+                host(gradient.params[axle].stiffness),
+                -h * (0.2 + h * expected) / inertia,
+                rtol=1e-8,
+            )
+
+
+def check_stiff_rod(
+    run: smx.ModelRuntime,
+    array: Callable,
+    host: Callable[[Any], np.ndarray],
+) -> None:
+    """Compare a large axial step and refinement against a harmonic oscillator.
+
+    Args:
+        run: Single axial rod in double precision.
+        array: Native array constructor.
+        host: Read a native array as NumPy.
+    """
+    link = run.models[0].spec.root
+    params = run.parameters()
+    state = run.state(params, q=array([[0.01]]))
+    omega = np.sqrt(3 * link.material.young_modulus / link.density) / link.length
+    dt = 3 / omega
+    # h omega > 2 lies outside the stable range of the explicit spring kick.
+    stepper = run.integrator(smx.LinearlyImplicitEuler(), dt=dt)
+    trajectory = stepper.rollout(params, state, duration=4 * dt, save_dt=dt).state
+    energy = host(trajectory.q) ** 2 + (host(trajectory.v) / omega) ** 2
+    np.testing.assert_allclose(energy[0, :, 0], 1e-4 * 0.1 ** np.arange(5))
+    seed = array([[1.0]])
+    for mode in ("mixed", "autodiff"):
+        query = stepper.query("step", derivative_mode=mode, wrt=("state",))
+        endpoint, linear = query.linearize(params, state, run.control())
+        with linear:
+            tangent = linear.jvp(state=state.tangent(q=seed))
+            gradient = linear.vjp(endpoint.tangent(v=seed))
+            np.testing.assert_allclose(host(tangent.v), -dt * omega**2 / 10)
+            np.testing.assert_allclose(host(gradient.state.q), host(tangent.v))
+            np.testing.assert_allclose(host(gradient.state.v), 0.1)
+    errors = []
+    for count in (16, 32):
+        stepper = run.integrator(smx.LinearlyImplicitEuler(), dt=1 / (count * omega))
+        end = stepper.rollout(params, state, duration=1 / omega).continuation.state
+        errors.append(
+            np.linalg.norm(
+                [
+                    host(end.q).item() - 0.01 * np.cos(1.0),
+                    host(end.v).item() / omega + 0.01 * np.sin(1.0),
+                ]
+            )
+        )
+    assert 0.45 < errors[1] / errors[0] < 0.55
+
+
+def check_implicit_mechanism(
+    run: smx.ModelRuntime,
+    array: Callable,
+    host: Callable[[Any], np.ndarray],
+    compile_query: Callable,
+) -> None:
+    """Compare a step with independent public operators on a tree or floating rod.
+
+    Args:
+        run: One double precision world.
+        array: Native array constructor.
+        host: Read a native array as NumPy.
+        compile_query: Compile the combined evaluation on JAX.
+    """
+    h = 0.002
+    params = run.parameters()
+    state = run.state(params)
+    v = np.linspace(-0.15, 0.2, state.v.shape[1])[None, :]
+    state = state.at.set(q=run.retract_configuration(state.q, array(v)), v=array(v))
+    stepper = run.integrator(smx.LinearlyImplicitEuler(), dt=h)
+
+    @compile_query
+    def evaluate(p: Parameters, x: State) -> tuple:
+        """Collect reference matrices and the actual endpoint.
+
+        Args:
+            p: Parameters for the test model.
+            x: Input configuration and velocities.
+
+        Returns:
+            Inertia and forces, stiffness, damping and the accepted step.
+        """
+        return (
+            run.dynamics_terms(p, x, errors="return")[0],
+            run.stiffness_matrix(p, x, errors="return")[0],
+            run.damping_matrix(p, x, errors="return")[0],
+            stepper.step(p, x, errors="return")[0],
+        )
+
+    terms, k, d, result = evaluate(params, state)
+    mass, stiffness, damping = host(terms.inertia_matrix)[0], host(k)[0], host(d)[0]
+    force = -sum(
+        host(field)[0]
+        for field in (terms.coriolis_force, terms.gravity_force, terms.passive_force)
+    )
+    dv = np.linalg.solve(
+        mass + h * damping + h**2 * stiffness, h * (force - h * stiffness @ v[0])
+    )
+    velocity = v + dv
+    position = run.retract_configuration(state.q, array(h * velocity))
+    np.testing.assert_allclose(host(result.v), velocity, rtol=1e-8, atol=1e-9)
+    np.testing.assert_allclose(host(result.q), host(position), rtol=1e-8, atol=1e-10)
+
+
+def coupled_joints() -> sm.Model:
+    """Build two scalar joints with off-diagonal impedance.
+
+    Returns:
+        A mechanism whose passive response couples two elimination blocks.
+    """
+    spec = rotary_stage()
+    return spec.with_passive_elements(
+        sm.JointImpedance(
+            "coupling",
+            joints=spec.joints,
+            rest=(0.1, -0.2),
+            stiffness=((9.0, 3.0), (3.0, 6.0)),
+            damping=((2.0, -1.0), (-1.0, 2.0)),
+        )
+    ).build()
+
+
+def check_linearly_implicit_euler(
+    backend: str,
+    device: str,
+    solver: str,
+    case: str,
+    host: Callable[[Any], np.ndarray],
+    compile_query: Callable = lambda f: f,
+) -> None:
+    """Run the same passive integration cases on both numerical backends.
+
+    Args:
+        backend: Backend to prepare.
+        device: Execution device.
+        solver: Factorization of the effective matrix.
+        case: Mechanism or capability check.
+        host: Copy a native array to NumPy.
+        compile_query: Optional transformation for expensive reference queries.
+    """
+
+    def prepare(model: sm.Model) -> smx.ModelRuntime:
+        """Bind the selected mechanism.
+
+        Args:
+            model: Discretized mechanism.
+
+        Returns:
+            A single world or two oscillator instances.
+        """
+        return model.prepare(
+            backend=backend,
+            device=device,
+            dtype="float64",
+            forward_dynamics_solver=solver,
+            num_worlds=2 if case == "oscillator" else 1,
+        )
+
+    def array(values: Any) -> Any:
+        """Import a host operand.
+
+        Args:
+            values: Values in world order.
+
+        Returns:
+            A native double precision array.
+        """
+        return run.import_arrays(np.asarray(values, dtype=np.float64))
+
+    if case == "oscillator":
+        run = prepare(rotor())
+        check_implicit_oscillator(run, array, host)
+    elif case == "rod":
+        run = prepare(axial_rod())
+        check_stiff_rod(run, array, host)
+    else:
+        run = prepare(
+            {
+                "tree": mixed_tree,
+                "floating": floating_rod_with_payload,
+                "coupling": coupled_joints,
+            }[case]()
+        )
+        if case == "coupling" and solver == "recursive":
+            with pytest.raises(smx.UnsupportedQueryError, match="dense"):
+                run.integrator(smx.LinearlyImplicitEuler(), dt=0.001)
+        else:
+            check_implicit_mechanism(run, array, host, compile_query)
+
+
+def axial_rod() -> sm.Model:
+    """Build a rod with one axial mode.
+
+    Returns:
+        Fixed rod without gravity or external loads.
+    """
+    link = uniform_rod("rod", 0.2)
+    return sm.ModelSpec(link, gravity=(0, 0, 0)).build(
+        spatial_discretization=sm.GVS.legendre(order=0, strain_components=("sigma_x",))
+    )

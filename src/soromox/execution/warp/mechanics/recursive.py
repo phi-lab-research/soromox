@@ -499,6 +499,10 @@ def eliminate_block(
         for k in range(a):
             plan.diagonal[world, j, k] = zero
         plan.diagonal[world, j, a] = data.terms[world, num_dofs + j]
+        if data.passive_dt > zero:
+            slot = 2 * num_dofs + j * data.step_width
+            for k in range(a + 1):
+                plan.diagonal[world, j, k] += data.terms[world, slot + a - k]
     for item in range(plan.blocks[block, 4], plan.blocks[block, 5]):
         node = plan.sources[item, 0]
         site = plan.sources[item, 1]

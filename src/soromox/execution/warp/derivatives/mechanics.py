@@ -38,6 +38,8 @@ def record(
             an actuator has command or effort limits.
     """
 
+    integrator = binding.operation.__self__ if binding.name == "step" else None
+
     def implicit_solve(
         plan: layout.Dynamics,
         packed_params: np.ndarray,
@@ -60,7 +62,13 @@ def record(
         stage = stages[len(boundaries)]
         fixed = graph.input(stage.acceleration)
         residual = force - record_recursive_dynamics(
-            graph, plan, packed_params, q, v, fixed
+            graph,
+            plan,
+            packed_params,
+            q,
+            v,
+            fixed,
+            passive_dt=integrator.passive_dt if integrator else 0.0,
         )
         slots = [graph.scalar(x).index for x in residual]
         acceleration = graph.input(stage.acceleration)
@@ -72,6 +80,6 @@ def record(
         graph,
         binding.name,
         values,
-        integrator=binding.operation.__self__ if binding.name == "step" else None,
+        integrator=integrator,
         implicit_solve=implicit_solve if stages else None,
     )

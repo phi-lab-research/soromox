@@ -241,6 +241,62 @@ def eval_joint_terms(
     return armature, passive, valid
 
 
+def mechanical_properties(
+    plan: layout.Dynamics,
+    params: Array,
+    q: Array,
+    v: Array,
+    passive_dt: float,
+    seeds: Array | None = None,
+) -> tuple[Array, Array, Array, Array, Array, Array, Array | None]:
+    """Assemble material terms and optional effective inertia columns.
+
+    Args:
+        plan: Physical layout including mass sites and joint impedances.
+        params: Packed physical parameters for this world.
+        q: Configuration aligned with velocity indices.
+        v: Generalized velocities.
+        passive_dt: Implicit passive interval in seconds, or zero.
+        seeds: Local column selectors repeated over independent blocks.
+            Use the full identity for a dense solve.
+
+    Returns:
+        Site masses, centers and inertias, passive effort, joint armature,
+        validity and optional columns of h² K + h D in velocity order.
+    """
+
+    def loads(position: Array, velocity: Array) -> tuple[Array, tuple[Array, ...]]:
+        """Evaluate passive loads with mass properties as auxiliary outputs.
+
+        Args:
+            position: Internal configuration in velocity order.
+            velocity: Generalized velocity.
+
+        Returns:
+            Passive loads and the mechanical data independent of the perturbation.
+        """
+        mass, com, inertia, passive, valid = _mass_properties(plan, params, position)
+        armature, passive, joints_valid = eval_joint_terms(
+            plan, params, position, velocity, passive
+        )
+        return passive, (mass, com, inertia, armature, valid & joints_valid)
+
+    correction = None
+    if passive_dt:
+        # Only internal coordinates enter the passive law, including at a free root.
+        h = passive_dt
+        passive, response, properties = jax.linearize(loads, q + h * v, v, has_aux=True)
+        if seeds is None:
+            seeds = jnp.eye(v.size, dtype=v.dtype)
+        correction = jax.vmap(response, in_axes=1, out_axes=1)(
+            (h * h) * seeds, h * seeds
+        )
+    else:
+        passive, properties = loads(q, v)
+    mass, com, inertia, armature, valid = properties
+    return mass, com, inertia, passive, armature, valid, correction
+
+
 def assemble(
     plan: layout.Dynamics,
     name: str,
@@ -248,6 +304,8 @@ def assemble(
     q: Array,
     v: Array,
     coordinates: Array,
+    *,
+    passive_dt: float = 0.0,
 ) -> tuple[DynamicsTerms[Array] | Array, Array]:
     """Assemble compensation efforts, generalized inertia or a scalar energy.
 
@@ -258,6 +316,7 @@ def assemble(
         q: Generalized coordinates.
         v: Generalized velocities.
         coordinates: Material coordinates of the current world's attachments.
+        passive_dt: Implicit passive interval in seconds, or zero.
 
     Returns:
         Named mechanical terms or a scalar energy and the domain check.
@@ -277,14 +336,14 @@ def assemble(
     free = q.size != v.size
     physical = q
     q = q[1:] if free else q
-    mass, com, inertia, passive, valid = _mass_properties(plan, params, q)
+    mass, com, inertia, passive, armature, valid, correction = mechanical_properties(
+        plan, params, q, v, passive_dt
+    )
     valid &= (
         jnp.isfinite(params).all()
         & jnp.isfinite(physical).all()
         & jnp.isfinite(v).all()
     )
-    armature, passive, joints_valid = eval_joint_terms(plan, params, q, v, passive)
-    valid &= joints_valid
 
     def poses(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
         """Shift body frames to their moving centers.
@@ -344,6 +403,8 @@ def assemble(
         return energy, valid
 
     matrix = jnp.diag(armature)
+    if correction is not None:
+        matrix += correction
     coriolis = jnp.zeros_like(v)
     gravity = jnp.zeros_like(v)
     if name == "passive_force":

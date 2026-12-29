@@ -6,6 +6,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
+from ...model import JointImpedance
+from ..queries import UnsupportedQueryError
 from .fixed import FixedStepIntegrator
 from .protocols import StateUpdates
 
@@ -14,7 +18,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class SemiImplicitEuler:
+class _PartitionedEuler:
     """Advance velocity and continuous memory before retracting configuration."""
 
     rate_count = 1
@@ -56,3 +60,46 @@ class SemiImplicitEuler:
         rate = rates(state, 0)
         updated = updates.kick(state, rate, dt, out=trial(0))
         return updates.drift(state, updated, dt)
+
+
+@dataclass(frozen=True)
+class SemiImplicitEuler(_PartitionedEuler):
+    """Evaluate all forces explicitly and retract with the updated velocity."""
+
+
+@dataclass(frozen=True)
+class LinearlyImplicitEuler(_PartitionedEuler):
+    """Integrate linear passive stiffness and damping implicitly with one solve.
+
+    With step duration h, solve (M + h D + h² K) a = f - h K v, where
+    f is the net force at the input state. Update velocity by h a and
+    retract with the new velocity. Continuous actuator rates stay explicit.
+    This first order IMEX method adds numerical damping to stiff modes.
+    """
+
+    def bind(self, runtime: ModelRuntime, *, dt: float) -> FixedStepIntegrator:
+        """Bind a passive solve to a fixed time grid.
+
+        Args:
+            runtime: Prepared model and backend.
+            dt: Positive step duration in seconds.
+
+        Returns:
+            Integrator using the effective step matrix on each proposal.
+
+        Raises:
+            UnsupportedQueryError: If a passive element couples separate joint
+                blocks and the runtime uses recursive elimination.
+        """
+        if runtime.forward_dynamics_solver == "recursive":
+            for model in runtime.groups:
+                for element in model.spec.passive_elements:
+                    if isinstance(element, JointImpedance) and any(
+                        np.any(matrix != np.diag(np.diag(matrix)))
+                        for matrix in (element.stiffness, element.damping)
+                    ):
+                        raise UnsupportedQueryError(
+                            "LinearlyImplicitEuler with coupled joint impedance "
+                            "requires forward_dynamics_solver='dense'"
+                        )
+        return FixedStepIntegrator(runtime, dt, self, passive_dt=dt)

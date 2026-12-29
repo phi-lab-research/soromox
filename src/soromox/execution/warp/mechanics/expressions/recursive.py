@@ -1,5 +1,7 @@
 """Build local motions, reactions and block elimination in traversal order."""
 
+from collections.abc import Callable
+
 import numpy as np
 
 from ....mechanics import layout, traversal
@@ -7,7 +9,7 @@ from ....mechanics.blocks import elimination_schedule
 from ...math.expressions import ExpressionGraph, cross, linear_algebra
 from ...math.expressions.graph import Scalar
 from ...math.expressions.spatial import left_jacobian_columns, skew_matrix
-from .assembly import eval_joint_terms, eval_mass_site
+from .assembly import eval_joint_terms, eval_mass_site, passive_step_matrix
 from .kinematics import eval_relative_motion
 
 
@@ -40,6 +42,7 @@ def record_block_elimination(
     sites: list[tuple[np.ndarray, Scalar, np.ndarray]],
     armature: np.ndarray,
     rhs: np.ndarray,
+    step_matrix: Callable[[slice], np.ndarray] | None = None,
 ) -> np.ndarray:
     """Record block elimination explicitly for the autodiff policy.
 
@@ -49,6 +52,7 @@ def record_block_elimination(
         sites: Mass centers, masses and tensors in world axes.
         armature: Diagonal joint inertia.
         rhs: Applied effort less Coriolis, gravity and passive loads.
+        step_matrix: Optional implicit correction per local coordinate block.
 
     Returns:
         Acceleration reconstructed from each local solve.
@@ -70,6 +74,8 @@ def record_block_elimination(
         first, stop, parent, _, begin, end = schedule.blocks[i]
         width = stop - first
         local_inertia = np.diag(armature[first:stop])
+        if step_matrix is not None:
+            local_inertia += step_matrix(slice(first, stop))
         local_load = rhs[first:stop].copy()
         boundary_inertia = np.zeros((6, 6), object)
         boundary_load = np.zeros(6, object)
@@ -142,6 +148,7 @@ def record_recursive_dynamics(
     *,
     inertia_only: bool = False,
     effort: np.ndarray | None = None,
+    passive_dt: float = 0.0,
 ) -> np.ndarray:
     """Transport local velocities and accelerations and pull back site wrenches.
 
@@ -154,6 +161,7 @@ def record_recursive_dynamics(
         a: Prescribed acceleration, zero when solving for acceleration.
         inertia_only: Omit velocity, gravity and passive loads.
         effort: Applied effort for explicit differentiation of elimination.
+        passive_dt: Implicit interval for passive forces, or zero.
 
     Returns:
         Required effort or, given applied effort, the solved acceleration.
@@ -222,7 +230,15 @@ def record_recursive_dynamics(
                 acceleration[i] += _world_motion(base, derivative @ v[sl])
             acceleration[i, :3] += cross(u[:3], delta[:3])
             acceleration[i, 3:] += cross(u[:3], delta[3:]) + cross(u[3:], delta[:3])
-    armature, passive, *_ = eval_joint_terms(plan, packed_params, reduced, v)
+    # During mixed differentiation a is the fixed primal solution. During
+    # elimination a is zero and the unknown response goes into each pivot.
+    passive_velocity = v
+    if passive_dt:
+        passive_velocity = v + passive_dt * a
+        reduced = reduced + passive_dt * passive_velocity
+    armature, passive, *_ = eval_joint_terms(
+        plan, packed_params, reduced, passive_velocity
+    )
     wrench = np.zeros_like(velocity)
     sites = []
     for node, site in zip(path.targets, plan.sites, strict=True):
@@ -252,4 +268,23 @@ def record_recursive_dynamics(
         wrench[int(path.steps[i, traversal.PARENT])] += wrench[i]
     if effort is None:
         return loads
-    return record_block_elimination(path, columns, sites, armature, effort - loads)
+
+    def step_matrix(block: slice) -> np.ndarray:
+        """Record one passive contribution to the effective inertia.
+
+        Args:
+            block: Local velocity range.
+
+        Returns:
+            Implicit correction restricted to this block.
+        """
+        return passive_step_matrix(graph, v[block], passive[block], passive_dt)
+
+    return record_block_elimination(
+        path,
+        columns,
+        sites,
+        armature,
+        effort - loads,
+        step_matrix if passive_dt else None,
+    )

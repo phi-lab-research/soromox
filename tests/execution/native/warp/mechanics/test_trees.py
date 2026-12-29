@@ -4,7 +4,12 @@ import numpy as np
 import pytest
 import warp as wp
 
-from soromox import ModelRuntime, SemiImplicitEuler
+from soromox import (
+    IntegrationMethod,
+    LinearlyImplicitEuler,
+    ModelRuntime,
+    SemiImplicitEuler,
+)
 from soromox import model as sm
 from soromox.execution.warp import api
 from tests.cases.mechanisms import compliant_arm, hinged_tree, mixed_tree, uniform_rod
@@ -97,11 +102,13 @@ def test_branch_workspace(device: str, siblings: int) -> None:
     np.testing.assert_allclose(jac[:, 2, [0, -2, -1]], [[0.2, 1, 0.1]] * 2)
 
 
-def test_replace_and_advance_trees(device: str) -> None:
+@pytest.mark.parametrize("method", [SemiImplicitEuler(), LinearlyImplicitEuler()])
+def test_replace_and_advance_trees(device: str, method: IntegrationMethod) -> None:
     """Compare surviving rows with independent steps computed before each edit.
 
     Args:
         device: Warp CPU or CUDA device.
+        method: Velocity update for the original and replacement layouts.
     """
     rigid = hinged_tree()
     rod = mixed_tree(fraction=(0.35, 0.75, 0.5))
@@ -139,7 +146,7 @@ def test_replace_and_advance_trees(device: str) -> None:
         if count:
             reference.q.assign(state[model].q)
             reference.v.assign(state[model].v)
-        direct = local.integrator(SemiImplicitEuler(), dt=1e-5)
+        direct = local.integrator(method, dt=1e-5)
         for _ in range(2):
             reference = direct.step(fields, reference)
         expected[model] = reference.q.numpy().copy(), reference.v.numpy().copy()
@@ -158,7 +165,7 @@ def test_replace_and_advance_trees(device: str) -> None:
         np.testing.assert_equal(
             params[rod][rod.spec.root].length.numpy(), lengths[removed:]
         )
-        solver = run.integrator(SemiImplicitEuler(), dt=1e-5)
+        solver = run.integrator(method, dt=1e-5)
         rollout = solver.rollout(params, state, control, duration=2e-5)
         for model in run.groups:
             actual = rollout.continuation.state[model]

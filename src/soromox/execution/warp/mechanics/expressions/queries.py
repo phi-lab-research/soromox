@@ -145,14 +145,24 @@ def eval_query(
             external = values.get("external_force")
             if external is not None:
                 force += external
+            passive_dt = integrator.passive_dt if integrator else 0.0
             if implicit_solve is not None:
                 a = implicit_solve(plan, packed, q, v, force)
             elif run.forward_dynamics_solver == "recursive":
                 a = record_recursive_dynamics(
-                    graph, plan, packed, q, v, np.zeros_like(v), effort=force
+                    graph,
+                    plan,
+                    packed,
+                    q,
+                    v,
+                    np.zeros_like(v),
+                    effort=force,
+                    passive_dt=passive_dt,
                 )
             else:
-                mass, c, g, p, *_ = assembly.assemble(graph, plan, packed, q, v)
+                mass, c, g, p, *_ = assembly.assemble(
+                    graph, plan, packed, q, v, passive_dt
+                )
                 a = linear_algebra.record_linear_solve(mass, force - c - g - p)
             return (
                 (a,)

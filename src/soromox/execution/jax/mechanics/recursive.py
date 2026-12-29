@@ -17,7 +17,7 @@ from ..math.linear_algebra import (
     solve_block,
     solve_with_factors,
 )
-from .assembly import _mass_properties, eval_joint_terms, mass_path
+from .assembly import mass_path, mechanical_properties
 from .motion import attachment_motion_maps, eval_motion
 
 
@@ -34,6 +34,7 @@ def eval_recursive_dynamics(
     name: str,
     generalized_input: Array,
     coordinates: Array,
+    passive_dt: float = 0.0,
 ) -> tuple[Array, Array]:
     """Evaluate tree dynamics without materializing station Jacobians or M.
 
@@ -46,17 +47,13 @@ def eval_recursive_dynamics(
         name: Mechanical query to evaluate.
         generalized_input: Prescribed acceleration or applied effort.
         coordinates: Material positions.
+        passive_dt: Implicit passive interval in seconds, or zero.
 
     Returns:
         Generalized effort or acceleration and status code.
     """
     free = q.size != v.size
     reduced = q[1:] if free else q
-    mass, com, inertia, passive, valid = _mass_properties(plan, packed_params, reduced)
-    armature, passive, joints_valid = eval_joint_terms(
-        plan, packed_params, reduced, v, passive
-    )
-    valid &= joints_valid
     width = max(schedule.width, 1)
     first, stop, parents, anchors, begin, end = schedule.blocks.T
     count = len(first)
@@ -64,6 +61,9 @@ def eval_recursive_dynamics(
     active = local[None, :] < (stop - first)[:, None]
     indices = np.where(active, first[:, None] + local[None, :], v.size)
     seeds = jnp.eye(width, dtype=q.dtype)[np.broadcast_to(local, active.shape)[active]]
+    mass, com, inertia, passive, armature, valid, correction = mechanical_properties(
+        plan, packed_params, reduced, v, passive_dt, seeds
+    )
     (
         poses,
         positions,
@@ -101,6 +101,9 @@ def eval_recursive_dynamics(
     # Unit pivots on unused padding keep local solves independent of block width.
     diagonal = jnp.append(armature, 1)[indices]
     blocks = blocks.at[:, 6 + local, 6 + local].add(diagonal)
+    if correction is not None:
+        local_response = jnp.pad(correction, ((0, 1), (0, 0)))[indices]
+        blocks = blocks.at[:, 6:, 6:].add(local_response)
     levels = schedule.levels
     active_indices = np.flatnonzero(active)
     # A root has no incoming velocity. Give it its own anchor so the unused

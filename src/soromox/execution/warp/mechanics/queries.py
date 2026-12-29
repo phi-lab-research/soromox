@@ -117,7 +117,7 @@ def _launch_cuda_dense_stages(group: _Buffers, offset: int, num_dofs: int) -> No
     submit.launch(
         kernels.assemble_terms_kernel,
         dim=(data.terms.shape[1], num_worlds),
-        inputs=[num_dofs, stages.sites, data.terms],
+        inputs=[num_dofs, stages.sites, data],
         device=device,
         block_dim=32,
     )
@@ -470,6 +470,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         *,
         target: sm.Frame | dict | None = None,
         generalized_input: wp.array | dict | None = None,
+        passive_dt: float = 0.0,
         workspace: Workspace | None = None,
         out: Any = None,
         status: WarpStatus | None = None,
@@ -481,6 +482,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             state: Input configurations and velocities.
             target: Frame selection for kinematics.
             generalized_input: Validated external force or prescribed acceleration.
+            passive_dt: Implicit passive interval in seconds, zero for instantaneous dynamics.
             workspace: Optional Warp scratch for this query.
             out: Optional independent arrays matching the operation layout.
             status: Optional sticky diagnostics in caller world order.
@@ -499,6 +501,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             and status is None
             and observe_solve.get() is None
             and not isinstance(generalized_input, wp.array)
+            and not passive_dt
             and batches.can_group(runtime)
         ):
             return batches.execute(runtime, name, params, state, generalized_input)
@@ -509,14 +512,18 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 workspace is None
                 or workspace.target != target
                 or scratch.stream != stream
+                or scratch.passive_dt != passive_dt
             ):
                 workspace = (
                     runtime_workspace(runtime, name)
-                    if target is None
-                    else allocate_workspace(runtime, name, target=target)
+                    if target is None and not passive_dt
+                    else allocate_workspace(
+                        runtime, name, target=target, passive_dt=passive_dt
+                    )
                 )
                 scratch.workspace = workspace
                 scratch.stream = stream
+                scratch.passive_dt = passive_dt
         elif (
             workspace.runtime is not runtime
             or workspace.name != name
