@@ -359,7 +359,7 @@ def assemble(
         packed_params: One world of physical inputs.
         q: Generalized coordinates.
         v: Generalized velocities.
-        reference_abscissas: Material coordinates of the current world's attachments.
+        reference_abscissas: Attachment locations in meters or link fractions for this world.
         dt: Implicit passive interval in seconds, or zero.
 
     Returns:

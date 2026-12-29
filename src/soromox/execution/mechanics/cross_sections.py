@@ -13,7 +13,7 @@ from ..status import Status
 
 
 def reference_grid(rectangular: bool, points: int) -> np.ndarray:
-    """Sample the boundary once in dimensionless material coordinates.
+    """Sample the boundary once in dimensionless yz coordinates.
 
     Args:
         rectangular: Use the unit square with a vertex at each corner.

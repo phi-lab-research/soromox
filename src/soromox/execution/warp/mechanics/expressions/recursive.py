@@ -57,11 +57,11 @@ def record_block_elimination(
         columns: World motion columns of each local increment.
         sites: Mass centers, masses and tensors in world axes.
         joint_armature: Diagonal joint inertia.
-        rhs: Local net effort followed by optional joint mode columns.
+        rhs: Local net effort followed by optional impedance directions.
         step_matrix: Optional implicit correction per local coordinate block.
 
     Returns:
-        Acceleration and optional responses to the joint modes.
+        Acceleration and optional responses to the impedance directions.
     """
     schedule = elimination_schedule(motion_traversal)
     # Motion columns accumulate within a cell and across clipped cells that

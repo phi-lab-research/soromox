@@ -27,7 +27,7 @@ def evaluate_strain_kernel(
     Each thread writes one output and atomically flags nonfinite values.
 
     Args:
-        basis: Six rows per sample in material coordinates.
+        basis: Six strain components per sample in the local link frame.
         q_start: First coefficient of the selected link.
         normalize_rotation: Scale angular modes by inverse length.
         length: Reference length per shared or local row.
