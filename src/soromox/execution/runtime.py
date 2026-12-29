@@ -40,6 +40,7 @@ class ModelRuntime:
         dtype: str = "float32",
         num_threads: int | None = None,
         forward_dynamics_solver: str = "dense",
+        response_batch_size: int | None = None,
     ) -> None:
         """Prepare layout and device metadata.
 
@@ -53,6 +54,8 @@ class ModelRuntime:
                 unset on JAX and CUDA.
             forward_dynamics_solver: Use "dense" for Cholesky or "recursive" for
                 direct elimination of joint and strain coordinates.
+            response_batch_size: Maximum simultaneous Warp response columns per
+                world. Defaults to one on CPU and all columns on CUDA.
         """
         self.models = tuple(models)
         self.groups = group_worlds(self.models)
@@ -65,6 +68,12 @@ class ModelRuntime:
             raise ValueError("Choose float32 or float64")
         if forward_dynamics_solver not in ("dense", "recursive"):
             raise ValueError("forward_dynamics_solver must be 'dense' or 'recursive'")
+        if response_batch_size is not None:
+            if type(response_batch_size) is not int or response_batch_size < 1:
+                raise ValueError("response_batch_size must be a positive integer")
+            if backend != "warp":
+                raise ValueError("response_batch_size requires Warp")
+        self.response_batch_size = response_batch_size
         self._forward_dynamics_solver = forward_dynamics_solver
         self.dtype = dtype
         self.backend = backend
@@ -160,6 +169,7 @@ class ModelRuntime:
         dtype: str = "float32",
         num_threads: int | None = None,
         forward_dynamics_solver: str = "dense",
+        response_batch_size: int | None = None,
     ) -> ModelRuntime:
         """Bind an ordered batch of built models.
 
@@ -173,6 +183,8 @@ class ModelRuntime:
                 unset on JAX and CUDA.
             forward_dynamics_solver: Use "dense" for Cholesky or "recursive" for
                 direct elimination of joint and strain coordinates.
+            response_batch_size: Maximum simultaneous Warp response columns per
+                world. Defaults to one on CPU and all columns on CUDA.
 
         Returns:
             A runtime with stable global world IDs.
@@ -184,6 +196,7 @@ class ModelRuntime:
             dtype=dtype,
             num_threads=num_threads,
             forward_dynamics_solver=forward_dynamics_solver,
+            response_batch_size=response_batch_size,
         )
 
     def query(

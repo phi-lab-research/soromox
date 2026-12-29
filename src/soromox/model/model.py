@@ -107,6 +107,7 @@ class Model:
         dtype: str = "float32",
         num_threads: int | None = None,
         forward_dynamics_solver: str = "dense",
+        response_batch_size: int | None = None,
     ) -> execution.ModelRuntime:
         """Bind identical model layouts to a numerical backend.
 
@@ -120,6 +121,8 @@ class Model:
                 unset on JAX and CUDA.
             forward_dynamics_solver: Use "dense" for Cholesky or "recursive" for
                 direct elimination of joint and strain coordinates.
+            response_batch_size: Maximum simultaneous Warp response columns per
+                world. Defaults to one on CPU and all columns on CUDA.
 
         Returns:
             A runtime for dispatching queries on the selected device.
@@ -133,6 +136,7 @@ class Model:
             dtype=dtype,
             num_threads=num_threads,
             forward_dynamics_solver=forward_dynamics_solver,
+            response_batch_size=response_batch_size,
         )
 
     @property

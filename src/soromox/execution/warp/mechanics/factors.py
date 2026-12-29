@@ -24,6 +24,7 @@ from .workspace import _MechanicsBuffers
 
 @wp.kernel(enable_backward=False)
 def solve_columns_kernel(
+    batch_size: int,
     dense: wp.array2d[wp.float64],
     tree: RecursiveFactors,
     motion_columns: wp.array3d[Vec6d],
@@ -36,6 +37,7 @@ def solve_columns_kernel(
     """Solve independent loads against one retained factorization per world.
 
     Args:
+        batch_size: Concurrent load columns sharing scratch across batches.
         dense: Cholesky factors or an empty array for a tree solve.
         tree: Recursive elimination factors.
         motion_columns: Motion columns of the factored tree.
@@ -48,21 +50,38 @@ def solve_columns_kernel(
     Returns:
         None. Write the solved columns in place.
     """
-    column, world = wp.tid()
-    result = results[column]
-    for i in range(result.shape[1]):
-        result[world, i] = loads[column, world % loads.shape[1], i]
-    if dense.shape[0] > 0:
-        solve_dense_load(dense, result, world)
-    else:
-        solve_response_column(tree, motion_columns, boundaries[column], world, result)
-        if efforts.shape[0] > 0:
-            local = CoordinateImpedanceFactors()
-            local.impedance_factor = impedance.impedance_factor
-            local.impedance_response = impedance.impedance_response
-            local.reduced_cholesky_factor = impedance.reduced_cholesky_factor
-            local.projected_effort = efforts[column]
-            correct_impedance_load(local, world, result)
+    slot, world = wp.tid()
+    for column in range(slot, loads.shape[0], batch_size):
+        result = results[column]
+        for i in range(result.shape[1]):
+            result[world, i] = loads[column, world % loads.shape[1], i]
+        if dense.shape[0] > 0:
+            solve_dense_load(dense, result, world)
+        else:
+            solve_response_column(tree, motion_columns, boundaries[slot], world, result)
+            if efforts.shape[0] > 0:
+                local = CoordinateImpedanceFactors()
+                local.impedance_factor = impedance.impedance_factor
+                local.impedance_response = impedance.impedance_response
+                local.reduced_cholesky_factor = impedance.reduced_cholesky_factor
+                local.projected_effort = efforts[slot]
+                correct_impedance_load(local, world, result)
+
+
+def _column_scratch(storage: wp.array, batch_size: int) -> wp.array:
+    """Reuse the retained work array for serialized responses.
+
+    Args:
+        storage: Spatial or impedance scratch for one column.
+        batch_size: Number of columns processed concurrently.
+
+    Returns:
+        Scratch with one leading slot per concurrent column.
+    """
+    shape = (batch_size, *storage.shape)
+    if batch_size == 1:
+        return storage.reshape(shape)
+    return wp.empty(shape, dtype=storage.dtype, device=storage.device)
 
 
 @dataclass(frozen=True)
@@ -111,12 +130,16 @@ class DynamicsFactors:
                 )
         return cls(kernel, tuple(operands), group.result.shape[1])
 
-    def solve_columns(self, loads: wp.array, result: wp.array) -> None:
+    def solve_columns(
+        self, loads: wp.array, result: wp.array, *, batch_size: int | None = None
+    ) -> None:
         """Solve a batch of load columns using the saved factors.
 
         Args:
             loads: Contiguous double precision forces with shape (1 or W, K, nv).
             result: Contiguous independent double precision destination of shape (W, K, nv).
+            batch_size: Maximum concurrent columns per world. One reuses the
+                retained scratch. Defaults to one on CPU and all columns on CUDA.
 
         Raises:
             ValueError: If dimensions, precision or device disagree.
@@ -143,7 +166,10 @@ class DynamicsFactors:
             or any(x.dtype != wp.float64 or x.device != device for x in (loads, result))
         ):
             raise ValueError("Expected matching double precision load columns")
+        if batch_size is not None and (type(batch_size) is not int or batch_size < 1):
+            raise ValueError("Expected a positive response batch size")
         count = loads.shape[1]
+        batch_size = min(count, batch_size or (1 if device.is_cpu else count))
         if not count or not dofs:
             return
         if not loads.is_contiguous or not result.is_contiguous:
@@ -159,20 +185,15 @@ class DynamicsFactors:
             )
             return
         if dense is None:
-            boundaries = wp.empty(
-                (count, *tree.boundary_vectors.shape), dtype=Vec6d, device=device
-            )
+            boundaries = _column_scratch(tree.boundary_vectors, batch_size)
             if len(self.operands) == 3:
                 impedance = self.operands[2]
-                efforts = wp.empty(
-                    (count, *impedance.projected_effort.shape),
-                    dtype=wp.float64,
-                    device=device,
-                )
+                efforts = _column_scratch(impedance.projected_effort, batch_size)
         submit.launch(
             solve_columns_kernel,
-            (count, worlds),
+            (batch_size, worlds),
             inputs=[
+                batch_size,
                 dense,
                 tree,
                 columns,
