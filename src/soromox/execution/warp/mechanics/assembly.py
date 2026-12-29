@@ -451,7 +451,7 @@ def eval_mass_site(
 
 
 @wp.func
-def physical_site_index(
+def resolve_cuda_site_index(
     dynamics_workspace: DynamicsWorkspace, projected_site: int
 ) -> int:
     """Resolve a projected row in the original quadrature table.
@@ -469,7 +469,7 @@ def physical_site_index(
 
 
 @wp.func
-def eval_projection_site(
+def eval_cuda_projection_site(
     dynamics_workspace: DynamicsWorkspace,
     motion_workspace: MotionWorkspace,
     packed_params: wp.array2d[wp.float64],

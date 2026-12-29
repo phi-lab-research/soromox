@@ -22,8 +22,8 @@ from .. import groups as batches
 from ..status import WarpStatus
 from . import kernels, recursive
 from .coordinate_impedance import (
-    forward_dynamics_with_impedance_kernel,
-    solve_impedance_efforts_kernel,
+    forward_dynamics_with_impedance_cpu_kernel,
+    solve_impedance_efforts_cuda_kernel,
 )
 from .dynamics_terms import evaluate_dynamics_term_kernel
 from .kernels import tree as tree_kernels
@@ -103,35 +103,35 @@ def _launch_cuda_dense_stages(
     operands = [group.packed_params, configuration_offset, num_dofs]
     motion = [*operands, group.motion_workspace]
     submit.launch(
-        kernels.evaluate_increments_kernel,
+        kernels.evaluate_increments_cuda_kernel,
         dim=dense_stages.valid.shape,
         inputs=[*motion, dense_stages.valid],
         device=device,
         block_dim=32,
     )
     submit.launch(
-        kernels.compose_motion_kernel,
+        kernels.compose_motion_cuda_kernel,
         dim=num_worlds,
         inputs=[*motion, dynamics_workspace, dense_stages.valid, group.status_codes],
         device=device,
         block_dim=32,
     )
     submit.launch(
-        kernels.project_sites_kernel,
+        kernels.project_sites_cuda_kernel,
         dim=(dense_stages.sites.loads.shape[0], num_worlds),
         inputs=[*motion, dynamics_workspace, dense_stages.sites],
         device=device,
         block_dim=32,
     )
     submit.launch(
-        kernels.assemble_terms_kernel,
+        kernels.assemble_terms_cuda_kernel,
         dim=(dynamics_workspace.terms.shape[1], num_worlds),
         inputs=[num_dofs, dense_stages.sites, dynamics_workspace],
         device=device,
         block_dim=32,
     )
     submit.launch(
-        kernels.solve_forward_dynamics_kernel,
+        kernels.solve_forward_dynamics_cuda_kernel,
         dim=num_worlds,
         inputs=[*operands, dynamics_workspace.terms, dense_stages.sites.loads],
         outputs=[group.result, group.status_codes],
@@ -177,14 +177,14 @@ def _launch_cuda_tree_stages(
         group.motion_workspace,
     ]
     submit.launch(
-        kernels.evaluate_increments_kernel,
+        kernels.evaluate_increments_cuda_kernel,
         dim=recursive_stages.valid.shape,
         inputs=[*motion, recursive_stages.valid],
         device=device,
         block_dim=32,
     )
     submit.launch(
-        tree_kernels.initialize_tree_kernel,
+        tree_kernels.initialize_tree_cuda_kernel,
         dim=num_worlds,
         inputs=[
             *motion,
@@ -198,7 +198,7 @@ def _launch_cuda_tree_stages(
     )
     for first_branch, count in recursive_stages.motion.levels:
         submit.launch(
-            tree_kernels.compose_branches_kernel,
+            tree_kernels.compose_branches_cuda_kernel,
             dim=(count, num_worlds),
             inputs=[
                 group.motion_workspace,
@@ -214,7 +214,7 @@ def _launch_cuda_tree_stages(
     sites = recursive_stages.projected_sites
     if sites.ranges is not None:
         submit.launch(
-            tree_kernels.project_block_sites_kernel,
+            tree_kernels.project_block_sites_cuda_kernel,
             dim=(sites.ranges.shape[0], num_worlds),
             inputs=[*motion, group.dynamics_workspace, sites],
             device=device,
@@ -222,7 +222,7 @@ def _launch_cuda_tree_stages(
         )
     for first_branch, count in reversed(recursive_stages.blocks.levels):
         submit.launch(
-            tree_kernels.eliminate_branches_kernel,
+            tree_kernels.eliminate_branches_cuda_kernel,
             dim=(count, num_worlds),
             inputs=[
                 *motion,
@@ -241,7 +241,7 @@ def _launch_cuda_tree_stages(
     # Root branches substitute immediately in the elimination kernel.
     for first_branch, count in recursive_stages.blocks.levels[1:]:
         submit.launch(
-            tree_kernels.recover_branches_kernel,
+            tree_kernels.recover_branches_cuda_kernel,
             dim=(count, num_worlds),
             inputs=[
                 group.factors,
@@ -256,7 +256,7 @@ def _launch_cuda_tree_stages(
             block_dim=32,
         )
     submit.launch(
-        tree_kernels.finish_tree_kernel,
+        tree_kernels.finish_tree_cuda_kernel,
         dim=num_worlds,
         inputs=[recursive_stages.block_status_codes, group.result, group.status_codes],
         device=device,
@@ -448,7 +448,7 @@ def _launch_packed(
                 group.factors if group.factors is not None else operation_id,
             ]
             if device.is_cpu and group.impedance_workspace is not None:
-                kernel = forward_dynamics_with_impedance_kernel
+                kernel = forward_dynamics_with_impedance_cpu_kernel
                 inputs.append(group.impedance_workspace)
         _launch_worlds(runtime, group, operation_id, kernel, inputs)
     if device.is_cuda and group.impedance_workspace is not None:
@@ -456,7 +456,7 @@ def _launch_packed(
             runtime,
             group,
             -operation_id,
-            solve_impedance_efforts_kernel,
+            solve_impedance_efforts_cuda_kernel,
             [
                 group.impedance_workspace,
                 group.factors,

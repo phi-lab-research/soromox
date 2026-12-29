@@ -8,9 +8,9 @@ from ....status import StatusCode
 from ...math.spatial import Vec6d
 from ..assembly import (
     DynamicsWorkspace,
-    eval_projection_site,
+    eval_cuda_projection_site,
     eval_site_mass_properties,
-    physical_site_index,
+    resolve_cuda_site_index,
     update_cached_params,
 )
 from ..kinematics import MotionWorkspace, active_columns, transport
@@ -23,14 +23,14 @@ from ..recursive import (
     recover_block,
 )
 from ..strain_basis import strain_basis_column
-from .motion import compose_pose, initialize_motion
+from .motion import compose_cuda_node_pose, initialize_cuda_motion
 
 wp.set_module_options({"enable_backward": False})
 _INVALID = wp.constant(int(StatusCode.INVALID_INPUT))
 
 
 @wp.kernel
-def initialize_tree_kernel(
+def initialize_tree_cuda_kernel(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
@@ -56,7 +56,7 @@ def initialize_tree_kernel(
         None. Refresh armature, passive terms, root motion and cached rigid properties.
     """
     world = wp.tid()
-    ok = initialize_motion(
+    ok = initialize_cuda_motion(
         packed_params,
         configuration_offset,
         num_dofs,
@@ -85,7 +85,7 @@ def initialize_tree_kernel(
 
 
 @wp.kernel
-def compose_branches_kernel(
+def compose_branches_cuda_kernel(
     motion_workspace: MotionWorkspace,
     recursive_factors: RecursiveFactors,
     prefixes: wp.array[int],
@@ -114,7 +114,7 @@ def compose_branches_kernel(
             continue
         parent = int(motion_workspace.steps[node, traversal.PARENT])
         base = motion_workspace.poses[world, parent]
-        compose_pose(motion_workspace, world, node, base)
+        compose_cuda_node_pose(motion_workspace, world, node, base)
         start, stop = active_columns(motion_workspace, node)
         for j in range(motion_workspace.motion_columns.shape[2]):
             column = Vec6d()
@@ -130,7 +130,7 @@ def compose_branches_kernel(
 
 
 @wp.kernel
-def project_block_sites_kernel(
+def project_block_sites_cuda_kernel(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
@@ -157,8 +157,8 @@ def project_block_sites_kernel(
     width = site_range[1]
     if width == 0:
         return
-    physical_site = physical_site_index(dynamics_workspace, site)
-    mass, stress, ds = eval_projection_site(
+    physical_site = resolve_cuda_site_index(dynamics_workspace, site)
+    mass, stress, ds = eval_cuda_projection_site(
         dynamics_workspace,
         motion_workspace,
         packed_params,
@@ -214,7 +214,7 @@ def project_block_sites_kernel(
 
 
 @wp.func
-def accumulate_site_material(
+def accumulate_cuda_site_material(
     dynamics_workspace: DynamicsWorkspace,
     sites: BlockSiteContributions,
     site: int,
@@ -234,7 +234,7 @@ def accumulate_site_material(
         None. Only the owning block writes these rows.
     """
     strain_range = dynamics_workspace.site_stiffness_ranges[
-        physical_site_index(dynamics_workspace, site)
+        resolve_cuda_site_index(dynamics_workspace, site)
     ]
     for j in range(strain_range[0], strain_range[1]):
         a = j - strain_range[0]
@@ -251,7 +251,7 @@ def accumulate_site_material(
 
 
 @wp.func
-def recover_branch(
+def recover_cuda_branch(
     recursive_factors: RecursiveFactors,
     motion_workspace: MotionWorkspace,
     nodes: wp.array[int],
@@ -288,7 +288,7 @@ def recover_branch(
 
 
 @wp.kernel
-def eliminate_branches_kernel(
+def eliminate_branches_cuda_kernel(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
@@ -344,11 +344,11 @@ def eliminate_branches_kernel(
                     code = child_code
             elif projected_sites.ranges.shape[0] > 0:
                 if dynamics_workspace.masses[
-                    world, physical_site_index(dynamics_workspace, site)
+                    world, resolve_cuda_site_index(dynamics_workspace, site)
                 ].mass < wp.float64(0.0):
                     code = _INVALID
                 else:
-                    accumulate_site_material(
+                    accumulate_cuda_site_material(
                         dynamics_workspace,
                         projected_sites,
                         site,
@@ -387,7 +387,7 @@ def eliminate_branches_kernel(
 
     # No other branch contributes to a root after its inward pass.
     if first_branch == 0:
-        recover_branch(
+        recover_cuda_branch(
             recursive_factors,
             motion_workspace,
             nodes,
@@ -400,7 +400,7 @@ def eliminate_branches_kernel(
 
 
 @wp.kernel
-def recover_branches_kernel(
+def recover_branches_cuda_kernel(
     recursive_factors: RecursiveFactors,
     motion_workspace: MotionWorkspace,
     nodes: wp.array[int],
@@ -424,7 +424,7 @@ def recover_branches_kernel(
         None. Record nonfinite substitutions without hiding failed pivots.
     """
     task, world = wp.tid()
-    recover_branch(
+    recover_cuda_branch(
         recursive_factors,
         motion_workspace,
         nodes,
@@ -437,7 +437,7 @@ def recover_branches_kernel(
 
 
 @wp.kernel
-def finish_tree_kernel(
+def finish_tree_cuda_kernel(
     block_status_codes: wp.array2d[int],
     result: wp.array2d[wp.float64],
     status_codes: wp.array[int],

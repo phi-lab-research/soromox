@@ -21,19 +21,19 @@ from tests.cases.mechanisms import (
 
 _FORWARD = "forward_dynamics"
 _STAGES = (
-    kernels.evaluate_increments_kernel,
-    kernels.compose_motion_kernel,
-    kernels.project_sites_kernel,
-    kernels.assemble_terms_kernel,
-    kernels.solve_forward_dynamics_kernel,
+    kernels.evaluate_increments_cuda_kernel,
+    kernels.compose_motion_cuda_kernel,
+    kernels.project_sites_cuda_kernel,
+    kernels.assemble_terms_cuda_kernel,
+    kernels.solve_forward_dynamics_cuda_kernel,
 )
 
 
 def test_rod_eligibility() -> None:
     """Bind staged execution by motion and mass layout alone."""
     motion_traversal = layout.build_dynamics_layout(serial_model(), 1).motion_traversal
-    assert workspace._use_stages(8, motion_traversal)
-    assert not workspace._use_stages(0, motion_traversal)
+    assert workspace._use_cuda_projection(8, motion_traversal)
+    assert not workspace._use_cuda_projection(0, motion_traversal)
 
 
 @pytest.mark.parametrize("intervals", [1, 4])

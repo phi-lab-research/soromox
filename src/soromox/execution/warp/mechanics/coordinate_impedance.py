@@ -150,7 +150,7 @@ def _solve_impedance_efforts(
     result: wp.array2d[wp.float64],
     status_codes: wp.array[int],
 ) -> None:
-    """Solve for coupled effort without applying stiff spring loads twice.
+    """Solve coupled efforts for the fused CPU step or the CUDA correction.
 
     Args:
         world: Packed row to correct.
@@ -218,7 +218,7 @@ def _solve_impedance_efforts(
 
 
 @wp.kernel
-def solve_impedance_efforts_kernel(
+def solve_impedance_efforts_cuda_kernel(
     first_world: int,
     impedance_workspace: CoordinateImpedanceWorkspace,
     recursive_factors: RecursiveFactors,
@@ -260,7 +260,7 @@ def solve_impedance_efforts_kernel(
 
 # Keep the fused CPU traversal out of the CUDA coordinate impedance module.
 @wp.kernel(module="unique", enable_backward=False)
-def forward_dynamics_with_impedance_kernel(
+def forward_dynamics_with_impedance_cpu_kernel(
     first_world: int,
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
@@ -323,7 +323,7 @@ def solve_impedance_load_kernel(
     generalized_load: wp.array2d[Any],
     result: wp.array2d[wp.float64],
 ) -> None:
-    """Apply the full inverse to a derivative seed using saved factors.
+    """Apply the saved inverse to a derivative load on CPU or CUDA.
 
     Args:
         recursive_factors: Local tree factors.

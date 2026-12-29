@@ -97,8 +97,8 @@ class _DenseStages:
     """Per-site scratch shared by projection, assembly and solve."""
 
 
-def _use_stages(num_dofs: int, motion_traversal: traversal.Traversal) -> bool:
-    """Identify a rod with active deformation and mass sites.
+def _use_cuda_projection(num_dofs: int, motion_traversal: traversal.Traversal) -> bool:
+    """Check if a layout supports projection in parallel CUDA stages.
 
     Args:
         num_dofs: Number of generalized velocities.
@@ -161,7 +161,7 @@ class _BranchSchedule:
     levels: tuple[tuple[int, int], ...]
 
 
-def _build_branch_schedule(parents: np.ndarray, device: Any) -> _BranchSchedule:
+def _build_cuda_branch_schedule(parents: np.ndarray, device: Any) -> _BranchSchedule:
     """Pack each unbranched stretch into a single thread's work.
 
     Args:
@@ -221,7 +221,7 @@ class _RecursiveStages:
     projected_sites: BlockSiteContributions
 
 
-def _allocate_block_sites(
+def _allocate_cuda_block_sites(
     block_schedule: BlockSchedule, num_sites: int, num_worlds: int, device: Any
 ) -> BlockSiteContributions:
     """Pack site projection scratch by the width of the owning block.
@@ -296,18 +296,20 @@ def _allocate_cuda_tree_stages(
     sources = sites[sites >= 0]
     owned[sources if active_sites is None else active_sites[sources]] = True
     fixed_sites = np.flatnonzero((rigid_sizes > 0) | (~owned & (rigid_sizes == 0)))
-    motion = _build_branch_schedule(parents, device)
+    motion = _build_cuda_branch_schedule(parents, device)
     # Node zero is initialized separately. A fork at the identity needs no launch.
     if np.count_nonzero(parents == 0) > 1:
         motion = _BranchSchedule(motion.nodes, motion.ranges, motion.levels[1:])
     return _RecursiveStages(
         motion,
-        _build_branch_schedule(block_schedule.blocks[:, 2], device),
+        _build_cuda_branch_schedule(block_schedule.blocks[:, 2], device),
         wp.array(prefixes, dtype=int, device=device),
         wp.array(fixed_sites.astype(np.int32), dtype=int, device=device),
         wp.empty((len(parents) - 1, num_worlds), dtype=int, device=device),
         wp.empty((len(block_schedule.blocks), num_worlds), dtype=int, device=device),
-        _allocate_block_sites(block_schedule, len(active_sites), num_worlds, device)
+        _allocate_cuda_block_sites(
+            block_schedule, len(active_sites), num_worlds, device
+        )
         if active_sites is not None
         else BlockSiteContributions(),
     )
@@ -730,7 +732,7 @@ def _allocate_workspace(
             terms_width = num_dofs * num_dofs + 3 * num_dofs
             if recursive_forward:
                 terms_width = 2 * num_dofs
-                project_sites = device.is_cuda and _use_stages(
+                project_sites = device.is_cuda and _use_cuda_projection(
                     num_dofs, motion_traversal
                 )
                 block_schedule = elimination_schedule(
@@ -814,7 +816,7 @@ def _allocate_workspace(
             and not recursive
             and not fused
             and isinstance(description, offsets.DynamicsLayout)
-            and _use_stages(num_dofs, motion_traversal)
+            and _use_cuda_projection(num_dofs, motion_traversal)
         ):
             dense_stages = _allocate_cuda_dense_stages(
                 num_worlds, num_dofs, description.mass_traversal, device

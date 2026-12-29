@@ -10,7 +10,7 @@ wp.set_module_options({"enable_backward": False})
 
 
 @wp.kernel
-def assemble_terms_kernel(
+def assemble_terms_cuda_kernel(
     num_dofs: int,
     sites: SiteContributions,
     dynamics_workspace: DynamicsWorkspace,

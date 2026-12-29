@@ -7,9 +7,9 @@ from ....mechanics import layout, traversal
 from ...math.spatial import Vec6d, angular_part, linear_part
 from ..assembly import (
     DynamicsWorkspace,
-    eval_projection_site,
-    physical_site_index,
+    eval_cuda_projection_site,
     point_dynamics,
+    resolve_cuda_site_index,
 )
 from ..kinematics import MotionWorkspace, point_column
 from ..strain_basis import strain_basis_column
@@ -36,7 +36,7 @@ class SiteContributions:
 
 
 @wp.kernel
-def project_sites_kernel(
+def project_sites_cuda_kernel(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
@@ -61,8 +61,8 @@ def project_sites_kernel(
         None. Overwrite all contributions, including inactive passive entries.
     """
     site, world = wp.tid()
-    physical_site = physical_site_index(dynamics_workspace, site)
-    body, stress, ds = eval_projection_site(
+    physical_site = resolve_cuda_site_index(dynamics_workspace, site)
+    body, stress, ds = eval_cuda_projection_site(
         dynamics_workspace,
         motion_workspace,
         packed_params,
