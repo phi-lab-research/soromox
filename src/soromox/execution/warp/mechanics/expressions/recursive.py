@@ -61,7 +61,7 @@ def record_block_elimination(
         step_matrix: Optional implicit correction per local coordinate block.
 
     Returns:
-        Acceleration and optional responses to the impedance directions.
+        Acceleration and optional acceleration columns for impedance directions.
     """
     # Motion columns accumulate within a cell and across clipped cells that
     # share an entrance. Fixed transforms preserve world screws.
@@ -248,7 +248,7 @@ def record_recursive_dynamics(
             acceleration[i, :3] += cross(u[:3], delta[:3])
             acceleration[i, 3:] += cross(u[:3], delta[3:]) + cross(u[3:], delta[:3])
     # During mixed differentiation a is the fixed primal solution. During
-    # elimination a is zero and the unknown response goes into each pivot.
+    # elimination a is zero and the acceleration dependence enters each pivot.
     passive_velocity = v
     if dt:
         passive_velocity = v + dt * a
@@ -321,13 +321,13 @@ def record_recursive_dynamics(
     uncoupled_acceleration = solved[:, 0]
     if impedance_decomposition is None:
         return uncoupled_acceleration
-    impedance_response = solved[:, 1:]
+    impedance_accelerations = solved[:, 1:]
     return (
         uncoupled_acceleration
-        + impedance_response
+        + impedance_accelerations
         @ linear_algebra.record_linear_solve(
             np.eye(len(projected_load))
-            + impedance_decomposition.impedance_factor @ impedance_response,
+            + impedance_decomposition.impedance_factor @ impedance_accelerations,
             projected_load
             - impedance_decomposition.impedance_factor @ uncoupled_acceleration,
         )

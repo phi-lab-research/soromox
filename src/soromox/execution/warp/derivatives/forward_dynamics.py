@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import warp as wp
 
 from .. import commands as submit
-from ..mechanics.factors import ForwardDynamicsStage
+from ..mechanics.inertia_solve import ForwardDynamicsStage
 
 
 @dataclass(frozen=True)
@@ -83,7 +83,7 @@ def solve_with_dynamics_factors(
         inputs=[*args, False, derivative_values, generalized_load],
         device=device,
     )
-    stage.factors.solve(generalized_load, solved)
+    stage.factors.solve_generalized_load(generalized_load, solved)
     submit.launch(
         _transfer_kernel,
         count,

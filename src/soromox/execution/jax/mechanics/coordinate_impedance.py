@@ -6,7 +6,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from ..math.linear_algebra import factor_block, solve_block, solve_with_factors
-from .response import solve_columns
+from .inertia_solve import solve_generalized_loads
 
 
 def solve_with_coordinate_impedance(
@@ -28,7 +28,7 @@ def solve_with_coordinate_impedance(
         inertia_blocks: Local effective inertias.
         attachment_maps: Parent motion maps.
         block_loads: Local net loads excluding coupled elements.
-        impedance_factor: Constant rows U of the coupled response U.T @ U.
+        impedance_factor: Constant rows U of the coupled effective inertia U.T @ U.
         projected_load: Projected load at zero acceleration.
 
     Returns:
@@ -38,7 +38,7 @@ def solve_with_coordinate_impedance(
     def factor(
         inertia_blocks: Array, attachment_maps: Array, loads: tuple[Array, Array]
     ) -> tuple[Array, tuple[Array, Array, Array]]:
-        """Solve for projected effort before applying the velocity correction.
+        """Solve for projected effort before correcting the acceleration.
 
         Args:
             inertia_blocks: Local inertia blocks.
@@ -46,50 +46,50 @@ def solve_with_coordinate_impedance(
             loads: Local loads and projected drive.
 
         Returns:
-            Acceleration, local factors, impedance responses and reduced factor.
+            Acceleration, local factors, accelerations for impedance directions and reduced factor.
         """
         uncoupled_acceleration, recursive_factors = eliminate_blocks(
             inertia_blocks, attachment_maps, loads[0]
         )
-        impedance_response = solve_columns(
-            lambda force: solve_with_recursive_factors(
-                recursive_factors, attachment_maps, force
+        impedance_accelerations = solve_generalized_loads(
+            lambda generalized_load: solve_with_recursive_factors(
+                recursive_factors, attachment_maps, generalized_load
             ),
             impedance_factor,
         )
         reduced_cholesky_factor = factor_block(
             jnp.eye(len(impedance_factor), dtype=impedance_factor.dtype)
-            + impedance_factor @ impedance_response
+            + impedance_factor @ impedance_accelerations
         )
         projected_effort = solve_block(
             reduced_cholesky_factor,
             loads[1] - impedance_factor @ uncoupled_acceleration,
         )
-        return uncoupled_acceleration + impedance_response @ projected_effort, (
+        return uncoupled_acceleration + impedance_accelerations @ projected_effort, (
             recursive_factors,
-            impedance_response,
+            impedance_accelerations,
             reduced_cholesky_factor,
         )
 
     def solve(
         saved: tuple[Array, Array, Array], attachment_maps: Array, rhs: Array
     ) -> Array:
-        """Apply the full inverse to a derivative seed.
+        """Apply the full inverse to a generalized load or adjoint.
 
         Args:
-            saved: Local factors, response columns and reduced factor.
+            saved: Local factors, acceleration columns and reduced factor.
             attachment_maps: Attachment transforms.
             rhs: Generalized load or adjoint.
 
         Returns:
             Coupled solution in velocity coordinates.
         """
-        recursive_factors, impedance_response, reduced_cholesky_factor = saved
-        uncoupled_response = solve_with_recursive_factors(
+        recursive_factors, impedance_accelerations, reduced_cholesky_factor = saved
+        uncoupled_acceleration = solve_with_recursive_factors(
             recursive_factors, attachment_maps, rhs
         )
-        return uncoupled_response - impedance_response @ solve_block(
-            reduced_cholesky_factor, impedance_factor @ uncoupled_response
+        return uncoupled_acceleration - impedance_accelerations @ solve_block(
+            reduced_cholesky_factor, impedance_factor @ uncoupled_acceleration
         )
 
     def residual(

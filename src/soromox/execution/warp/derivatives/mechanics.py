@@ -11,7 +11,7 @@ from ..math.expressions import ExpressionGraph
 from ..math.expressions.graph import Scalar
 from ..mechanics.expressions.queries import eval_query
 from ..mechanics.expressions.recursive import record_recursive_dynamics
-from ..mechanics.factors import ForwardDynamicsStage
+from ..mechanics.inertia_solve import ForwardDynamicsStage
 
 
 def record(

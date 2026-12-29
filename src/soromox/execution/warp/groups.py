@@ -214,7 +214,7 @@ def partition(
             num_worlds=total,
             num_threads=run.num_threads,
             forward_dynamics_solver=run.forward_dynamics_solver,
-            response_batch_size=run.response_batch_size,
+            max_concurrent_loads=run.max_concurrent_loads,
         )
         local._cpu_pool = run._cpu_pool
         local._derivative_cache = run._derivative_cache

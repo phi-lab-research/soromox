@@ -12,7 +12,7 @@ from ...arrays import Data
 from ...derivatives import DifferentiableQuery
 from ..layouts import entities, layout_signature
 from ..math.expressions import ExpressionGraph
-from ..mechanics.factors import ForwardDynamicsStage
+from ..mechanics.inertia_solve import ForwardDynamicsStage
 from .forward_dynamics import ImplicitSolveSlots
 from .mechanics import record
 

@@ -389,17 +389,19 @@ def recover_block(
     factors: RecursiveFactors,
     motion_columns: wp.array3d[Vec6d],
     world: int,
-    result: wp.array2d[wp.float64],
     block: int,
+    boundary_vectors: wp.array2d[Vec6d],
+    result: wp.array2d[wp.float64],
 ) -> int:
     """Substitute the parent acceleration at the current attachment.
 
     Args:
-        factors: Factors and boundary accelerations.
+        factors: Retained tree factors.
         motion_columns: Local motion columns.
         world: Group row.
-        result: Solved loads overwritten with accelerations.
         block: Block index.
+        boundary_vectors: Wrenches and accelerations private to this load.
+        result: Solved loads overwritten with accelerations.
 
     Returns:
         Numerical status of the local substitution.
@@ -409,13 +411,13 @@ def recover_block(
     boundary_acceleration = Vec6d()
     if parent >= 0:
         attach = factors.elimination_blocks[block, 3]
-        boundary_acceleration = factors.boundary_vectors[world, parent]
+        boundary_acceleration = boundary_vectors[world, parent]
         start = factors.elimination_blocks[parent, 0]
         for k in range(factors.elimination_blocks[parent, 1] - start):
             boundary_acceleration += (
                 motion_columns[world, attach, k] * result[world, start + k]
             )
-    factors.boundary_vectors[world, block] = boundary_acceleration
+    boundary_vectors[world, block] = boundary_acceleration
     first = factors.elimination_blocks[block, 0]
     for j in range(first, factors.elimination_blocks[block, 1]):
         rhs = result[world, j] - wp.dot(
@@ -434,14 +436,16 @@ def _recover_accelerations(
     factors: RecursiveFactors,
     motion_columns: wp.array3d[Vec6d],
     world: int,
+    boundary_vectors: wp.array2d[Vec6d],
     result: wp.array2d[wp.float64],
 ) -> int:
     """Recover local accelerations from the solved parent boundary motion.
 
     Args:
-        factors: Factored local equations with reusable spatial load scratch.
+        factors: Factored local equations.
         motion_columns: Motion columns relative to each block entrance.
         world: Local world.
+        boundary_vectors: Wrenches and accelerations private to this load.
         result: Reduced efforts overwritten with accelerations.
 
     Returns:
@@ -452,7 +456,9 @@ def _recover_accelerations(
     for b in range(count):
         if code != 0:
             break
-        code = recover_block(factors, motion_columns, world, result, b)
+        code = recover_block(
+            factors, motion_columns, world, b, boundary_vectors, result
+        )
     return code
 
 
@@ -461,14 +467,16 @@ def solve_recursive_load(
     factors: RecursiveFactors,
     motion_columns: wp.array3d[Vec6d],
     world: int,
+    boundary_vectors: wp.array2d[Vec6d],
     result: wp.array2d[wp.float64],
 ) -> int:
     """Apply a retained tree factorization in place.
 
     Args:
-        factors: Tree factors and reusable load storage.
+        factors: Retained tree factors.
         motion_columns: Local motion columns.
         world: Group row.
+        boundary_vectors: Wrenches and accelerations private to this load.
         result: Generalized force overwritten by the solution.
 
     Returns:
@@ -486,7 +494,7 @@ def solve_recursive_load(
             child = factors.block_sources[item, 2]
             if child >= 0:
                 node = factors.block_sources[item, 0]
-                force = factors.boundary_vectors[world, child]
+                force = boundary_vectors[world, child]
                 boundary_wrench += force
                 for a in range(width):
                     result[world, first + a] += wp.dot(
@@ -501,37 +509,10 @@ def solve_recursive_load(
                 result[world, first + k] -= (
                     factors.local_ldl_factors[world, j, k] * scaled
                 )
-        factors.boundary_vectors[world, b] = boundary_wrench
-    return _recover_accelerations(factors, motion_columns, world, result)
-
-
-@wp.func
-def solve_response_column(
-    factors: RecursiveFactors,
-    motion_columns: wp.array3d[Vec6d],
-    boundary_vectors: wp.array2d[Vec6d],
-    world: int,
-    response: wp.array2d[wp.float64],
-) -> int:
-    """Apply shared elimination factors with private scratch for one load.
-
-    Args:
-        factors: Read-only tree factors.
-        motion_columns: Retained local motion columns.
-        boundary_vectors: Independent spatial scratch for this column.
-        world: Local model row.
-        response: Load overwritten by its acceleration.
-
-    Returns:
-        Numerical status for the column.
-    """
-    local = RecursiveFactors()
-    local.elimination_blocks = factors.elimination_blocks
-    local.block_sources = factors.block_sources
-    local.local_ldl_factors = factors.local_ldl_factors
-    local.inertia_coupling_columns = factors.inertia_coupling_columns
-    local.boundary_vectors = boundary_vectors
-    return solve_recursive_load(local, motion_columns, world, response)
+        boundary_vectors[world, b] = boundary_wrench
+    return _recover_accelerations(
+        factors, motion_columns, world, boundary_vectors, result
+    )
 
 
 @wp.kernel
@@ -541,7 +522,7 @@ def solve_recursive_load_kernel(
     generalized_load: wp.array2d[Any],
     result: wp.array2d[wp.float64],
 ) -> None:
-    """Apply the saved symmetric factorization to a force or adjoint seed.
+    """Apply the saved symmetric factorization to a force or adjoint.
 
     Args:
         factors: Private factors and scratch for a linearization.
@@ -557,7 +538,9 @@ def solve_recursive_load_kernel(
         result[world, j] = wp.float64(
             generalized_load[world % generalized_load.shape[0], j]
         )
-    solve_recursive_load(factors, motion_columns, world, result)
+    solve_recursive_load(
+        factors, motion_columns, world, factors.boundary_vectors, result
+    )
 
 
 @wp.func
@@ -839,7 +822,11 @@ def solve_recursive_dynamics(
         )
     if code == 0:
         code = _recover_accelerations(
-            factors, motion_workspace.motion_columns, world, result
+            factors,
+            motion_workspace.motion_columns,
+            world,
+            factors.boundary_vectors,
+            result,
         )
     status_codes[world] = code
     if code != 0:
