@@ -66,7 +66,7 @@ passive = spec.with_actuators().with_passive_elements(spring)
 
 ## Couple two joints with springs
 
-`CoordinateImpedance` couples scalar joint coordinates. The order
+`CoordinateImpedance` couples scalar joints and strain coefficients. The order
 of `coordinates` determines the order of the rest positions and the rows
 and columns of both matrices. Set the elasticity of a deformable link
 through its material and cross section.
@@ -98,6 +98,43 @@ arm = smx.ModelSpec(upper, root_joint=shoulder, actuators=(motor,))
 arm = arm.attach(lower, parent=upper.tip, joint=elbow).with_passive_elements(springs)
 assert arm.build().num_control_inputs == 1
 ```
+
+## Couple a hinge to a bending mode
+
+A brace can resist the relative displacement between the elbow and a
+bending coefficient of the rod defined above. Here both coordinates use
+radians because the strain basis normalizes angular strain by link length.
+The stiffness matrix penalizes the difference between them.
+
+```python
+bend = rod.strain_coordinate(component="kappa_z", mode=0, cell=0)
+brace = smx.CoordinateImpedance(
+    "brace", coordinates=(elbow, bend), rest=(0.0, 0.0),
+    stiffness=((0.5, -0.5), (-0.5, 0.5)),
+    damping=((0.02, -0.02), (-0.02, 0.02)),
+)
+braced = smx.ModelSpec(rod, root_joint=elbow).with_passive_elements(brace)
+braced_model = braced.build(
+    spatial_discretization=smx.GVS.legendre(
+        order=1, strain_components=("kappa_z",), normalize_rotation=True,
+    )
+)
+assert braced_model.num_generalized_velocities == 3
+```
+
+`cell` and `mode` default to zero. Each mode index belongs to one
+component within a cell. Select another coefficient with the same
+method to couple two cells, components or links. The selector follows
+the basis chosen at build time. Check the units of the rest values and
+matrices when changing basis or normalization. With the default angular
+normalization disabled, curvature coefficients use radians per metre.
+
+The brace adds to the rod's material elasticity. In the declared coordinate
+order its contribution to `passive_force` is `K @ (q - rest) + D @ v`.
+Supply symmetric positive semidefinite matrices. Each target can appear
+once per element. Different elements may share a coordinate. A rigid
+link or missing coefficient raises an error at build time. Free and
+planar base poses cannot be selected.
 
 ## Describe a custom actuator model
 

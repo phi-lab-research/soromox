@@ -25,6 +25,8 @@ from .frames import (
     Vector3,
     _FrameOwner,
 )
+from .quadrature import _integer
+from .strain_basis import _COMPONENTS
 
 _ZERO = (0.0, 0.0, 0.0)
 _ZERO_TENSOR = (_ZERO, _ZERO, _ZERO)
@@ -305,6 +307,62 @@ class LinkSpec(_FrameOwner):
             coordinate=fraction if s is None else s,
             local_transform=Transform(xyz=(0.0, y, z)),
         )
+
+    def strain_coordinate(
+        self, *, component: str, mode: int = 0, cell: int = 0
+    ) -> StrainCoordinate:
+        """Select one strain coefficient for a passive element.
+
+        Args:
+            component: Strain component, for example "kappa_z".
+            mode: Zero-based mode within this component.
+            cell: Zero-based strain cell along this link.
+
+        Returns:
+            A selector resolved against the link's basis at model build.
+
+        Raises:
+            ValueError: If the link lacks a backbone or a selector is invalid.
+        """
+        return StrainCoordinate(self, component=component, mode=mode, cell=cell)
+
+
+@dataclass(frozen=True, slots=True)
+class StrainCoordinate:
+    """Identify one coefficient of a link's strain increment.
+
+    The selected basis defines the coefficient's units and normalization.
+    Model construction checks that the cell and mode exist.
+
+    Args:
+        link: Physical rod link.
+        component: One of kappa_x, kappa_y, kappa_z, sigma_x, sigma_y or sigma_z.
+        mode: Zero-based mode within the component.
+        cell: Zero-based strain cell on the link.
+
+    Raises:
+        ValueError: If the target lacks a backbone, the component is unknown
+            or either index is a negative or nonintegral value.
+    """
+
+    link: LinkSpec
+    """Rod owning this coefficient."""
+    _: KW_ONLY
+    component: str
+    """Canonical strain component name."""
+    mode: int = 0
+    """Index within the component's basis."""
+    cell: int = 0
+    """Index of the strain cell."""
+
+    def __post_init__(self) -> None:
+        """Validate the selector independently of the spatial discretization."""
+        if not isinstance(self.link, LinkSpec) or self.link.length is None:
+            raise ValueError("A strain coordinate requires a rod link")
+        if not isinstance(self.component, str) or self.component not in _COMPONENTS:
+            raise ValueError(f"Unknown strain component {self.component!r}")
+        object.__setattr__(self, "mode", _integer(self.mode, "mode", minimum=0))
+        object.__setattr__(self, "cell", _integer(self.cell, "cell", minimum=0))
 
 
 _SCALAR = ("revolute", "prismatic", "screw")

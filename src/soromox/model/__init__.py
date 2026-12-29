@@ -42,7 +42,7 @@ from .parameters import FieldSpec
 from .quadrature import GaussLegendre, QuadratureLayout
 from .selection import ActuatorSelection, Chain, CoordinateSelection
 from .spatial_discretization import GVS
-from .specs import InertiaSpec, JointSpec, LinkSpec, diagonal_inertia
+from .specs import InertiaSpec, JointSpec, LinkSpec, StrainCoordinate, diagonal_inertia
 from .strain_basis import LegendreBasis, PolynomialBasis, StrainBasis
 from .views import Actuator, Inertia, Joint, Link
 
@@ -84,6 +84,7 @@ __all__ = [
     "JointLayout",
     "JointSpec",
     "StrainBasis",
+    "StrainCoordinate",
     "LegendreBasis",
     "Link",
     "LinkLayout",

@@ -13,6 +13,7 @@ from soromox.execution.warp.integration import fixed
 from soromox.execution.warp.mechanics import queries, workspace
 from tests.cases.mechanisms import filtered_flexor
 from tests.execution.integration_cases import (
+    IMPLICIT_CASES,
     check_custom_method,
     check_linearly_implicit_euler,
     check_steps,
@@ -334,9 +335,7 @@ def test_custom_method(device: str) -> None:
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
-@pytest.mark.parametrize(
-    "case", ["oscillator", "rod", "tree", "floating", "coupling", "branches"]
-)
+@pytest.mark.parametrize("case", IMPLICIT_CASES)
 def test_linearly_implicit_euler(device: str, solver: str, case: str) -> None:
     """Check passive integration, retraction, and step sensitivities.
 
@@ -354,7 +353,7 @@ def test_implicit_workspace(device: str, coupled: bool) -> None:
 
     Args:
         device: CPU or CUDA device.
-        coupled: Whether to require a reduced joint solve.
+        coupled: Whether to require a reduced impedance solve.
     """
     model = coupled_joints() if coupled else coupled_tree(coupled=False)
     run = model.prepare(

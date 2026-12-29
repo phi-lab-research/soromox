@@ -53,11 +53,11 @@ stiffness and damping are zero. Both retract the configuration by
 \(h v_{n+1}\), including the orientation of a floating base.
 `run.forward_dynamics(params, state, control)` evaluates the instantaneous acceleration.
 
-Both solvers support `CoordinateImpedance` that couples joints, even on
-different branches. The dense solver includes the coupling in the matrix
+Both solvers support [coordinate impedance](modeling/actuation.md#couple-a-hinge-to-a-bending-mode)
+between joints and strain coefficients, even on different branches. The dense solver includes the coupling in the matrix
 above. The recursive solver first solves the tree with local forces, then
-reuses those factors to solve for the coupled joint efforts and update the
-acceleration. Independent joints skip this extra solve.
+reuses those factors to solve for the coupled efforts and update the
+acceleration. Independent coordinates skip this extra solve.
 
 For a light rod carrying heavy links, small changes in the inertia matrix
 can have a large effect on acceleration. If the result is sensitive to

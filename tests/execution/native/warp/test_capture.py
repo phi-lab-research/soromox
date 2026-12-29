@@ -14,7 +14,7 @@ from tests.cases.mechanisms import (
     floating_rod_with_payload,
     serial_model,
 )
-from tests.execution.integration_cases import coupled_joints, rotor
+from tests.execution.integration_cases import braced_rod, coupled_joints, rotor
 
 
 @pytest.mark.parametrize("count", [1, 2, 3])
@@ -200,7 +200,14 @@ def test_consecutive_steps(
     rod = filtered_flexor().build(
         spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
     )
-    models = [rod, serial_model(), floating_rod_with_payload(), rod, coupled_joints()]
+    models = [
+        rod,
+        serial_model(),
+        floating_rod_with_payload(),
+        rod,
+        coupled_joints(),
+        braced_rod(),
+    ]
     run = smx.ModelRuntime.from_models(
         models,
         backend="warp",

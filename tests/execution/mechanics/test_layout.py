@@ -9,11 +9,13 @@ from soromox import model as sm
 from soromox.execution import defaults
 from soromox.execution.mechanics import layout, output_shape, traversal
 from tests.cases.mechanisms import (
+    CosineBasis,
     bending_rod,
     compliant_arm,
     filtered_flexor,
     mixed_rod_tree,
     serial_model,
+    uniform_rod,
 )
 from tests.execution.integration_cases import coupled_tree
 
@@ -149,4 +151,38 @@ def test_mass_site_layout() -> None:
     )
     np.testing.assert_array_equal(
         description.mass_traversal.targets, description.motion_traversal.targets[active]
+    )
+
+
+def test_impedance_across_bases() -> None:
+    """Scatter a spring between two branches without loading the floating base."""
+    trunk = uniform_rod("trunk", 0.2)
+    left = uniform_rod("left", 0.12)
+    right = uniform_rod("right", 0.15)
+    spec = sm.ModelSpec(trunk, root_joint=sm.JointSpec.free())
+    spec = spec.attach(left, parent=trunk.tip).attach(right, parent=trunk.tip)
+    brace = sm.CoordinateImpedance(
+        "brace",
+        coordinates=(
+            right.strain_coordinate(component="sigma_x"),
+            left.strain_coordinate(component="kappa_z", mode=1),
+        ),
+        rest=(0.2, -0.1),
+        stiffness=((3.0, 1.0), (1.0, 2.0)),
+        damping=((0.5, 0.1), (0.1, 0.2)),
+    )
+    model = spec.with_passive_elements(brace).build(
+        spatial_discretization={
+            trunk: sm.GVS.rigid(),
+            left: sm.GVS.legendre(order=1, strain_components=("kappa_z",)),
+            right: sm.GVS(basis=CosineBasis(strain_components=("sigma_x",))),
+        }
+    )
+    # Six base rates, two left coefficients, then the right coefficient.
+    expected = np.zeros((9, 19))
+    expected[7:, 0] = [0.0, 0.5]
+    expected[7:, 8:10] = [[2.0, 1.0], [1.0, 3.0]]
+    expected[7:, 17:] = [[0.2, 0.1], [0.1, 0.5]]
+    np.testing.assert_allclose(
+        layout.build_dynamics_layout(model, 1).coordinate_impedance, expected
     )

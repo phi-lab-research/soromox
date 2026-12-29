@@ -13,7 +13,7 @@ class CoordinateImpedanceDecomposition:
 
     Attributes:
         impedance_factor: Rows U with U.T @ U = h D + h² K for the coupled elements.
-        projected_spring_coefficients: Coefficients mapping joint position to projected spring load.
+        projected_spring_coefficients: Coefficients mapping coordinate values to projected spring load.
         projected_preload: Projected spring load at zero position.
         local_coordinate_impedance: Coordinate coefficients remaining inside tree elimination.
     """
@@ -25,7 +25,7 @@ class CoordinateImpedanceDecomposition:
 
 
 def has_coupled_coordinates(element: CoordinateImpedance) -> bool:
-    """Check whether an element links different scalar joints.
+    """Check whether an element links distinct coordinates.
 
     Args:
         element: Validated impedance in the element's coordinate order.
@@ -50,19 +50,16 @@ def decompose_coordinate_impedance(
     U.T @ (projected_preload - projected_spring_coefficients @ q - U @ v / dt - U @ a).
 
     Args:
-        model: Discretized mechanism with scalar joint targets.
+        model: Discretized mechanism with resolved impedance targets.
         dt: Positive integration step in seconds.
 
     Returns:
         Constant projected coefficients or None when all loads are local.
     """
     impedance_factor, projected_spring_coefficients, projected_preload = [], [], []
-    for element in model.spec.passive_elements:
-        if not isinstance(element, CoordinateImpedance) or not has_coupled_coordinates(
-            element
-        ):
+    for element, indices in model._impedance_indices.items():
+        if not has_coupled_coordinates(element):
             continue
-        indices = [model[j].layout.v.start for j in element.coordinates]
         for is_spring, matrix in ((True, element.stiffness), (False, element.damping)):
             eigenvalues, eigenvectors = np.linalg.eigh(matrix)
             active = eigenvalues > 0
@@ -110,20 +107,15 @@ def assemble_coordinate_impedance(
 
     Returns:
         One row per generalized velocity with preload, stiffness and damping.
-        Coordinates outside the selected scalar joints have zero entries.
+        Coordinates outside the selected rows have zero entries.
     """
     num_dofs = model.num_generalized_velocities
     out = np.zeros((num_dofs, 1 + 2 * num_dofs))
-    for element in model.spec.passive_elements:
-        if isinstance(element, CoordinateImpedance):
-            if exclude_coupled_elements and has_coupled_coordinates(element):
-                continue
-            velocity_indices = np.array(
-                [model[j].layout.v.start for j in element.coordinates]
-            )
-            out[velocity_indices, 0] += np.asarray(element.stiffness) @ element.rest
-            out[np.ix_(velocity_indices, velocity_indices + 1)] += element.stiffness
-            out[np.ix_(velocity_indices, velocity_indices + num_dofs + 1)] += (
-                element.damping
-            )
+    for element, rows in model._impedance_indices.items():
+        if exclude_coupled_elements and has_coupled_coordinates(element):
+            continue
+        indices = np.asarray(rows)
+        out[indices, 0] += np.asarray(element.stiffness) @ element.rest
+        out[np.ix_(indices, indices + 1)] += element.stiffness
+        out[np.ix_(indices, indices + num_dofs + 1)] += element.damping
     return out

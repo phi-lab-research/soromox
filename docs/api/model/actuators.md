@@ -24,6 +24,8 @@ to describe parameters and initial state.
 
 ## Passive elements
 
+::: soromox.model.StrainCoordinate
+
 ::: soromox.model.CoordinateImpedance
 
 ::: soromox.model.ElasticTendon

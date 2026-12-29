@@ -495,7 +495,7 @@ def check_coupled_products(
     """Differentiate a coupled solve across reuse of the primal workspace.
 
     Args:
-        run: Two joint mechanism.
+        run: Mechanism with two coupled coordinates.
         array: Native input constructor.
         host: Read an array for comparison.
     """
@@ -586,21 +586,16 @@ def check_linearly_implicit_euler(
         run = prepare(axial_rod())
         check_stiff_rod(run, array, host)
     else:
-        run = prepare(
-            {
-                "tree": mixed_tree,
-                "floating": floating_rod_with_payload,
-                "coupling": coupled_joints,
-                "branches": coupled_tree,
-            }[case]()
-        )
+        run = prepare(_IMPLICIT_MECHANISMS[case]())
         single = (
             prepare(run.models[0], "float32")
-            if case in ("coupling", "branches")
+            if case in ("coupling", "branches", "brace")
             else None
         )
         check_implicit_mechanism(run, array, host, compile_query, single)
-        if case == "coupling":
+        if case == "brace":
+            check_brace_loads(run, array, host, compile_query)
+        if case in ("coupling", "brace"):
             check_coupled_products(run, array, host)
         if case == "branches" and solver == "recursive":
             model = run.models[0]
@@ -620,3 +615,139 @@ def axial_rod() -> sm.Model:
     return sm.ModelSpec(link, gravity=(0, 0, 0)).build(
         spatial_discretization=sm.GVS.legendre(order=0, strain_components=("sigma_x",))
     )
+
+
+def braced_rod() -> sm.Model:
+    """Couple a bending coefficient to the preceding hinge in reverse order.
+
+    Returns:
+        Two coordinates with overlapping diagonal and coupled elements.
+    """
+    beam = uniform_rod("beam", 0.18)
+    hinge = sm.JointSpec.revolute("hinge", axis=(0, 0, 1), armature=0.01)
+    bend = beam.strain_coordinate(component="kappa_z")
+    brace = sm.CoordinateImpedance(
+        "brace",
+        coordinates=(bend, hinge),
+        rest=(0.08, -0.02),
+        stiffness=((1.0, -0.5), (-0.5, 0.25)),
+        damping=((0.02, 0.01), (0.01, 0.01)),
+    )
+    spring = sm.CoordinateImpedance(
+        "spring",
+        coordinates=(bend,),
+        rest=(0.03,),
+        stiffness=((0.2,),),
+        damping=((0.01,),),
+    )
+    return sm.ModelSpec(beam, root_joint=hinge, passive_elements=(brace, spring)).build(
+        spatial_discretization=sm.GVS.legendre(
+            order=0, strain_components=("kappa_z",), normalize_rotation=True
+        )
+    )
+
+
+def coupled_cells() -> sm.Model:
+    """Select two different cells on a floating rod.
+
+    Returns:
+        A model with distinct configuration and velocity indices.
+    """
+    link = uniform_rod("beam", 0.24)
+    brace = sm.CoordinateImpedance(
+        "brace",
+        coordinates=(
+            link.strain_coordinate(component="kappa_z", cell=1),
+            link.strain_coordinate(component="kappa_z", cell=0),
+        ),
+        rest=(0.11, -0.07),
+        stiffness=((0.5, 0.2), (0.2, 0.3)),
+        damping=((0.03, -0.01), (-0.01, 0.02)),
+    )
+    return sm.ModelSpec(
+        link, root_joint=sm.JointSpec.free(), passive_elements=(brace,)
+    ).build(
+        spatial_discretization=sm.GVS.legendre(
+            order=0, cells=2, strain_components=("kappa_z",)
+        )
+    )
+
+
+def check_brace_loads(
+    run: smx.ModelRuntime, array: Callable, host: Callable, compile_query: Callable
+) -> None:
+    """Compare hinge and rod loads with a hand assembled two-coordinate spring.
+
+    Args:
+        run: One braced rod in double precision.
+        array: Import a double precision input.
+        host: Copy a query result to NumPy.
+        compile_query: Backend transformation for the combined queries.
+    """
+    params = run.parameters()
+    q, v = np.array([0.12, -0.07]), np.array([-0.2, 0.3])
+    state = run.state(params, q=array(q[None]), v=array(v[None]))
+
+    @compile_query
+    def evaluate(p: Parameters, x: State) -> tuple:
+        """Evaluate passive quantities at one common state.
+
+        Args:
+            p: Bound physical parameters.
+            x: Configuration and rate.
+
+        Returns:
+            Matrices, force components, stored energy and acceleration.
+        """
+        return tuple(
+            query(p, x, errors="return")[0]
+            for query in (
+                run.stiffness_matrix,
+                run.damping_matrix,
+                run.elastic_force,
+                run.damping_force,
+                run.passive_force,
+                run.elastic_energy,
+                run.forward_dynamics,
+                run.dynamics_terms,
+            )
+        )
+
+    k, d, elastic, damping, passive, energy, acceleration, terms = evaluate(
+        params, state
+    )
+    # State order is hinge then bend. The normalized bend contributes EI/L.
+    bending = 1e6 * np.pi * 0.01**4 / (4 * 0.18)
+    stiffness = np.array([[0.25, -0.5], [-0.5, 1.2 + bending]])
+    dissipation = np.array([[0.01, 0.01], [0.01, 0.03]])
+    extension = q[1] - 0.08 - 0.5 * (q[0] + 0.02)
+    force = np.array(
+        [
+            -0.5 * extension,
+            extension + 0.2 * (q[1] - 0.03) + bending * q[1],
+        ]
+    )
+    stored = 0.5 * (extension**2 + 0.2 * (q[1] - 0.03) ** 2 + bending * q[1] ** 2)
+    loss = dissipation @ v
+    np.testing.assert_allclose(host(k)[0], stiffness, rtol=1e-10)
+    np.testing.assert_allclose(host(d)[0], dissipation, rtol=1e-10)
+    np.testing.assert_allclose(host(elastic)[0], force, rtol=1e-10)
+    np.testing.assert_allclose(host(damping)[0], loss, rtol=1e-10)
+    np.testing.assert_allclose(host(passive)[0], force + loss, rtol=1e-10)
+    np.testing.assert_allclose(host(energy)[0], stored, rtol=1e-10)
+    required = host(terms.inertia_matrix)[0] @ host(acceleration)[0]
+    expected = -(
+        host(terms.coriolis_force)[0] + host(terms.gravity_force)[0] + force + loss
+    )
+    np.testing.assert_allclose(required, expected, rtol=1e-10, atol=1e-11)
+
+
+_IMPLICIT_MECHANISMS = {
+    "tree": mixed_tree,
+    "floating": floating_rod_with_payload,
+    "coupling": coupled_joints,
+    "branches": coupled_tree,
+    "brace": braced_rod,
+    "strain_pair": coupled_cells,
+}
+IMPLICIT_CASES = ("oscillator", "rod", *_IMPLICIT_MECHANISMS)

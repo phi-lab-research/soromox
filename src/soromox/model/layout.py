@@ -7,10 +7,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .actuation.passive import CoordinateImpedance
 from .cross_sections import CrossSectionProfile, MaterialProfile
 from .quadrature import QuadratureLayout
 from .spatial_discretization import GVS
 from .specs import JointSpec, LinkSpec
+from .strain_basis import _COMPONENTS
 
 if TYPE_CHECKING:
     from .graph import ModelSpec
@@ -197,3 +199,63 @@ def resolve_layout(
         for child, mount in reversed(children.get(link, ())):
             pending.append((child, mount, index))
     return tuple(links), tuple(joints)
+
+
+def resolve_impedance_indices(
+    spec: ModelSpec, links: tuple[LinkLayout, ...], joints: tuple[JointLayout, ...]
+) -> dict[CoordinateImpedance, tuple[int, ...]]:
+    """Bind each passive matrix to its ordered generalized velocity rows.
+
+    Args:
+        spec: Physical graph with validated coordinate owners.
+        links: Discretized links in traversal order.
+        joints: Incoming joint layouts in the same order.
+
+    Returns:
+        Velocity indices for each element. A free root contributes six
+        velocity entries even though its configuration occupies seven.
+
+    Raises:
+        ValueError: If a strain target is absent from the selected basis or cells.
+    """
+    if not spec.passive_elements:
+        return {}
+    by_link = {layout.link: layout for layout in links}
+    joint_indices = {
+        motion: layout.v.start + offset
+        for layout in joints
+        for offset, motion in enumerate(layout.joint.motions or (layout.joint,))
+    }
+    column_offsets: dict[LinkSpec, dict[tuple[int, int], int]] = {}
+    resolved = {}
+    for element in spec.passive_elements:
+        if not isinstance(element, CoordinateImpedance):
+            continue
+        indices = []
+        for target in element.coordinates:
+            if isinstance(target, JointSpec):
+                indices.append(joint_indices[target])
+                continue
+            link = by_link[target.link]
+            choice = link.spatial_discretization
+            if choice is None or choice.basis is None:
+                raise ValueError(
+                    f"Rigid link {target.link.name!r} has no strain coordinates"
+                )
+            if target.cell >= choice.cells:
+                raise ValueError(
+                    f"Missing strain cell {target.cell} on {target.link.name!r}"
+                )
+            if target.link not in column_offsets:
+                column_offsets[target.link] = {
+                    pair: i for i, pair in enumerate(choice.basis.columns)
+                }
+            columns = column_offsets[target.link]
+            column = (_COMPONENTS.index(target.component), target.mode)
+            if column not in columns:
+                raise ValueError(
+                    f"Missing {target.component} mode {target.mode} on {target.link.name!r}"
+                )
+            indices.append(link.v.start + target.cell * len(columns) + columns[column])
+        resolved[element] = tuple(indices)
+    return resolved

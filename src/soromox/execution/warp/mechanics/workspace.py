@@ -693,12 +693,21 @@ def _allocate_workspace(
             dynamics_workspace.scalar_joint_offsets = wp.array(
                 description.scalar_joint_offsets, dtype=wp.int32, device=device
             )
-            dynamics_workspace.coordinate_impedance = wp.array(
+            impedance = (
                 description.coordinate_impedance
                 if impedance_decomposition is None
-                else impedance_decomposition.local_coordinate_impedance,
-                dtype=wp.float64,
-                device=device,
+                else impedance_decomposition.local_coordinate_impedance
+            )
+            if model._impedance_indices:
+                stiffness = impedance[:, 1 : 1 + num_dofs]
+                damping = impedance[:, 1 + num_dofs :]
+                entries = np.argwhere((stiffness != 0) | (damping != 0))
+                if entries.size:
+                    dynamics_workspace.impedance_entries = wp.array(
+                        entries.astype(np.int32), dtype=wp.vec2i, device=device
+                    )
+            dynamics_workspace.coordinate_impedance = wp.array(
+                impedance, dtype=wp.float64, device=device
             )
             dynamics_workspace.recursive = recursive
             dynamics_workspace.supports_planar_inertia = (

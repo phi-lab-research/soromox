@@ -386,7 +386,7 @@ def assemble(
             coordinate_impedance = jnp.asarray(
                 dynamics_layout.coordinate_impedance, dtype=q.dtype
             )
-            joint_preload = (
+            coordinate_preload = (
                 coordinate_impedance[:, 0]
                 .at[indices]
                 .add(
@@ -407,7 +407,7 @@ def assemble(
                 packed_params[fields + layout.DAMPING] * v[indices]
             )
             energy += (
-                0.5 * q @ (passive_force - damping_force - joint_preload)
+                0.5 * q @ (passive_force - damping_force - coordinate_preload)
                 + elastic_energy_offset
             )
         if "kinetic" in components:

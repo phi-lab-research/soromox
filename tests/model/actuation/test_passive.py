@@ -9,6 +9,7 @@ import soromox.model as smx
 from tests.cases.mechanisms import (
     Arm,
     compliant_arm,
+    uniform_rod,
 )
 
 
@@ -61,3 +62,50 @@ def test_arm_motor_and_coupled_passive_matrix() -> None:
             replace(springs, damping=invalid)
     with pytest.raises(ValueError, match="rest"):
         replace(springs, rest=[0.0])
+
+
+def test_strain_coordinate_validation() -> None:
+    """Validate ownership before build, then bind each selector against its own basis."""
+    beam = uniform_rod("beam", 0.2)
+    bend = beam.strain_coordinate(component="kappa_z", mode=1, cell=1)
+    element = smx.CoordinateImpedance(
+        "brace",
+        coordinates=(bend,),
+        rest=(0.1,),
+        stiffness=((0.5,),),
+        damping=((0.0,),),
+    )
+    for changes in (
+        {"cell": -1},
+        {"mode": True},
+        {"mode": 1.2},
+        {"component": "bend"},
+    ):
+        with pytest.raises(ValueError):
+            replace(bend, **changes)
+    with pytest.raises(ValueError, match="rod link"):
+        compliant_arm().root.strain_coordinate(component="kappa_z")
+    with pytest.raises(ValueError, match="distinct"):
+        replace(element, coordinates=(bend, replace(bend)))
+    with pytest.raises(ValueError, match="outside"):
+        smx.ModelSpec(uniform_rod("beam", 0.2), passive_elements=(element,))
+    graph = smx.ModelSpec(beam, passive_elements=(element,))
+    basis = smx.LegendreBasis(
+        1, strain_components=("kappa_y", "kappa_z"), mode_counts=(1, 2)
+    )
+    for choice, error in (
+        (smx.GVS.rigid(), "Rigid link"),
+        (smx.GVS(basis=basis), "cell 1"),
+        (smx.GVS(basis=replace(basis, mode_counts=(2, 1)), cells=2), "kappa_z mode 1"),
+        (smx.GVS.legendre(order=1, strain_components=("kappa_x",), cells=2), "kappa_z"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            graph.build(spatial_discretization=choice)
+    first = graph.build(spatial_discretization=smx.GVS(basis=basis, cells=2))
+    second = graph.build(
+        spatial_discretization=smx.GVS.legendre(
+            order=1, cells=2, strain_components=("kappa_z",)
+        )
+    )
+    assert first._impedance_indices[element] == (5,)
+    assert second._impedance_indices[element] == (3,)
