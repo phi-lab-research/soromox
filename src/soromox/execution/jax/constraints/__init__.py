@@ -34,18 +34,21 @@ def _constraint_kinematics(
     """
     runtime = state.runtime
     model = next(iter(runtime.groups))
+    frames = {}
     gaps = []
     rows = []
     for entry in owners:
         if isinstance(entry, Closure):
-            first, second = (
-                runtime.forward_kinematics(params, state, f, errors="return")[0]
-                for f in (entry.first, entry.second)
-            )
-            left, right = (
-                runtime.jacobian(params, state, f, errors="return")[0]
-                for f in (entry.first, entry.second)
-            )
+            for frame in (entry.first, entry.second):
+                if frame not in frames:
+                    frames[frame] = (
+                        runtime.forward_kinematics(
+                            params, state, frame, errors="return"
+                        )[0],
+                        runtime.jacobian(params, state, frame, errors="return")[0],
+                    )
+            first, left = frames[entry.first]
+            second, right = frames[entry.second]
             gaps.append(second[:, :3, 3] - first[:, :3, 3])
             rows.append(right[:, 3:] - left[:, 3:])
             if entry.kind == "weld":
@@ -118,7 +121,12 @@ def _product(matrix: Array, vector: Array) -> Array:
 
 
 def _solve(
-    jac: Array, response: Array, residual: Array, regularization: float
+    jac: Array,
+    response: Array,
+    residual: Array,
+    regularization: float,
+    *,
+    position: bool = False,
 ) -> tuple[Array, Array, Array, Status]:
     """Equilibrate and solve in constraint space.
 
@@ -127,6 +135,7 @@ def _solve(
         response: Mechanical response to transposed rows.
         residual: Uncorrected error.
         regularization: Diagonal compliance.
+        position: Minimize the original gap when tangent rows are dependent.
 
     Returns:
         Correction, multipliers, numerical rank and original row diagnostics.
@@ -137,7 +146,13 @@ def _solve(
     scaled = scale[:, :, None] * matrix * scale[:, None, :]
     tol = 32 * jnp.finfo(matrix.dtype).eps * matrix.shape[1]
     rank = jnp.sum(jnp.linalg.eigvalsh(scaled) > tol, axis=1)
-    if regularization:
+    if position:
+        # Near a redundant pin, scaling a vanishing row to unit length
+        # overweights its second-order error and stalls Newton convergence.
+        multipliers = -_product(
+            jnp.linalg.pinv(matrix, rtol=tol, hermitian=True), residual
+        )
+    elif regularization:
         # Rank describes the physical rows. Equilibrate the regularized
         # system separately so a vanishing physical row cannot dominate it.
         system = matrix + regularization * jnp.eye(jac.shape[1], dtype=jac.dtype)
@@ -230,7 +245,11 @@ def dynamics(
 
 @jax.default_matmul_precision("highest")
 def project(
-    params: Parameters, state: State, owners: tuple, iterations: int
+    params: Parameters,
+    state: State,
+    owners: tuple,
+    max_iterations: int,
+    tolerance: float,
 ) -> tuple[State, Status]:
     """Use tangent Newton corrections and a final velocity projection.
 
@@ -238,36 +257,73 @@ def project(
         params: Physical fields.
         state: Initial guess.
         owners: Ordered declarations.
-        iterations: Position iteration count.
+        max_iterations: Maximum position corrections per world.
+        tolerance: Absolute position tolerance in each row's units.
 
     Returns:
         Projected state and consistency check.
     """
     runtime = state.runtime
 
-    def correct(_: int, q: Array) -> Array:
-        """Take a tangent Newton step.
+    def converged(gap: Array) -> Array:
+        """Check every physical row.
 
         Args:
-            _: Iteration number.
-            q: Trial configuration.
+            gap: Signed position residuals.
 
         Returns:
-            Retracted configuration.
+            One completion flag per world.
         """
-        gap, jac = _constraint_kinematics(params, shifted(state, q, state.v), owners)
-        delta = _solve(jac, jac.swapaxes(1, 2), gap, 0.0)[0]
-        return runtime.retract_configuration(q, delta)
+        return jnp.all(jnp.abs(gap) <= tolerance, axis=1)
 
-    q = jax.lax.fori_loop(0, iterations, correct, state.q)
-    gap, jac = _constraint_kinematics(params, shifted(state, q, state.v), owners)
+    def correct(carry: tuple[Array, Array, Array]) -> tuple[Array, Array, Array]:
+        """Take one tangent Newton step.
+
+        Args:
+            carry: Configuration, position errors and Jacobian.
+
+        Returns:
+            Updated configuration and its linearization.
+        """
+        q, gap, jac = carry
+        delta = _solve(jac, jac.swapaxes(1, 2), gap, 0.0, position=True)[0]
+        # A consistent guess still has a nontrivial projection derivative.
+        # Preserve the first tangent correction without moving closed worlds.
+        delta = jnp.where(
+            converged(gap)[:, None], delta - jax.lax.stop_gradient(delta), delta
+        )
+        q = runtime.retract_configuration(q, delta)
+        return q, *_constraint_kinematics(params, shifted(state, q, state.v), owners)
+
+    def advance(
+        index: int, carry: tuple[Array, Array, Array]
+    ) -> tuple[Array, Array, Array]:
+        """Skip further solves once all worlds have converged.
+
+        Args:
+            index: Zero-based correction index.
+            carry: Current coordinates and constraint rows.
+
+        Returns:
+            Next iterate or the last converged iterate.
+        """
+        needed = (index == 0) | ~jnp.all(converged(carry[1]))
+        return jax.lax.cond(needed, correct, lambda current: current, carry)
+
+    initial = (state.q, *_constraint_kinematics(params, state, owners))
+    # A static upper bound keeps the scan transposable for reverse products.
+    q, gap, jac = (
+        correct(initial)
+        if max_iterations == 1
+        else jax.lax.fori_loop(0, max_iterations, advance, initial)
+    )
     response = jac.swapaxes(1, 2)
     if state.v.shape[1] > 1:
         _, response, inertia_status = _response(params, shifted(state, q, state.v), jac)
     dv, _, _, check = _solve(jac, response, _product(jac, state.v), 0.0)
     if state.v.shape[1] > 1:
         check = merge_status(inertia_status, check)
-    ok = jnp.all(jnp.abs(gap) < 256 * jnp.finfo(gap.dtype).eps, axis=1)
+    ok = converged(gap)
     return shifted(state, q, state.v + dv), merge_status(
         check, make_status(jnp.where(ok, 0, 3), OPERATION_IDS["constraint_dynamics"])
     )

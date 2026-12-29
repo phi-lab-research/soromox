@@ -10,6 +10,7 @@ from ..math.lie_algebra import so3
 
 @wp.kernel(enable_backward=False)
 def coordinate_kernel(
+    first_world: int,
     q: wp.array2d[Any],
     position: int,
     velocity: int,
@@ -21,6 +22,7 @@ def coordinate_kernel(
     """Write one scalar row for each world.
 
     Args:
+        first_world: First row assigned to this launch.
         q: Configuration.
         position: Configuration column.
         velocity: Tangent column.
@@ -32,13 +34,14 @@ def coordinate_kernel(
     Returns:
         None. Write device outputs in place.
     """
-    w = wp.tid()
+    w = first_world + wp.tid()
     gap[w, row] = wp.float64(q[w, position]) - target
     jac[w, row, velocity] = wp.float64(1.0)
 
 
 @wp.kernel(enable_backward=False)
 def closure_kernel(
+    first_world: int,
     first: wp.array3d[Any],
     second: wp.array3d[Any],
     left: wp.array3d[Any],
@@ -56,6 +59,7 @@ def closure_kernel(
     """Assemble world translation and first frame rotation equations.
 
     Args:
+        first_world: First row assigned to this launch.
         first: First frame poses.
         second: Second frame poses.
         left: First frame Jacobians.
@@ -73,7 +77,7 @@ def closure_kernel(
     Returns:
         None. Write device outputs in place.
     """
-    w = wp.tid()
+    w = first_world + wp.tid()
     a = wp.mat33d()
     b = wp.mat33d()
     for i in range(3):
@@ -212,8 +216,59 @@ def _factor_response(
     return rank
 
 
+@wp.func
+def _fit_position_rows(
+    w: int,
+    system: wp.array3d[wp.float64],
+    reaction: wp.array2d[wp.float64],
+) -> None:
+    """Fit inconsistent linearized gaps to the range of the tangent map.
+
+    Args:
+        w: Local world.
+        system: Lower LDL factors with a spare column for diagonal scratch.
+        reaction: Negated residuals, replaced by reduced right hand sides.
+
+    Returns:
+        None. Store the least squares solution for the independent columns
+        of L. The upper triangle holds the Cholesky factor of their Gram
+        matrix. The subsequent diagonal and transpose solves are unchanged.
+    """
+    count = reaction.shape[1]
+    zero = wp.float64(0.0)
+    for i in range(count):
+        if system[w, i, i] > zero:
+            # Future entries of the right hand side still hold the raw gaps.
+            for k in range(i + 1, count):
+                reaction[w, i] += system[w, k, i] * reaction[w, k]
+            for j in range(i + 1):
+                if system[w, j, j] > zero:
+                    value = wp.float64(1.0)
+                    if j != i:
+                        value = system[w, i, j]
+                    for k in range(i + 1, count):
+                        value += system[w, k, i] * system[w, k, j]
+                    for k in range(j):
+                        if system[w, k, k] > zero:
+                            value -= system[w, k, i] * system[w, k, j]
+                    if i == j:
+                        system[w, i, count] = wp.sqrt(value)
+                        reaction[w, i] /= system[w, i, count]
+                    else:
+                        system[w, j, i] = value / system[w, j, count]
+                        reaction[w, i] -= system[w, j, i] * reaction[w, j]
+    for index in range(count):
+        i = count - 1 - index
+        if system[w, i, i] > zero:
+            for j in range(i + 1, count):
+                if system[w, j, j] > zero:
+                    reaction[w, i] -= system[w, i, j] * reaction[w, j]
+            reaction[w, i] /= system[w, i, count]
+
+
 @wp.kernel(enable_backward=False)
 def solve_kernel(
+    first_world: int,
     jac: wp.array3d[wp.float64],
     response: wp.array3d[wp.float64],
     free: wp.array2d[Any],
@@ -222,6 +277,7 @@ def solve_kernel(
     mode: int,
     regularization: wp.float64,
     tolerance: wp.float64,
+    position_tolerance: wp.float64,
     system: wp.array3d[wp.float64],
     reaction: wp.array2d[wp.float64],
     force: wp.array2d[wp.float64],
@@ -233,6 +289,7 @@ def solve_kernel(
     """Eliminate independent rows and check all original residuals.
 
     Args:
+        first_world: First row assigned to this launch.
         jac: Constraint Jacobian.
         response: Transposed response columns.
         free: Free acceleration or velocity.
@@ -241,6 +298,7 @@ def solve_kernel(
         mode: Zero for dynamics, one for position, two for velocity.
         regularization: Diagonal compliance.
         tolerance: Relative numerical threshold.
+        position_tolerance: Maximum final position violation.
         system: Symmetric elimination workspace.
         reaction: Row multipliers.
         force: Generalized reaction.
@@ -252,7 +310,7 @@ def solve_kernel(
     Returns:
         None. Write device outputs in place.
     """
-    w = wp.tid()
+    w = first_world + wp.tid()
     count = jac.shape[1]
     n = jac.shape[2]
     zero = wp.float64(0.0)
@@ -266,9 +324,12 @@ def solve_kernel(
                 residual += jac[w, i, k] * wp.float64(free[w, k])
         reaction[w, i] = -residual
     rank[w] = _factor_response(w, jac, response, regularization, tolerance, system)
-    for i in range(count):
-        for j in range(i):
-            reaction[w, i] -= system[w, i, j] * reaction[w, j]
+    if mode == 1 and rank[w] < count:
+        _fit_position_rows(w, system, reaction)
+    else:
+        for i in range(count):
+            for j in range(i):
+                reaction[w, i] -= system[w, i, j] * reaction[w, j]
     for index in range(count):
         i = count - 1 - index
         value = wp.float64(0.0)
@@ -296,7 +357,10 @@ def solve_kernel(
         check = regularization * reaction[w, i]
         if mode != 2:
             check += error[w, i]
-        elif not wp.isfinite(position[w, i]) or wp.abs(position[w, i]) > tolerance:
+        elif (
+            not wp.isfinite(position[w, i])
+            or wp.abs(position[w, i]) > position_tolerance
+        ):
             codes[w] = 3
         scale = wp.float64(1.0) + wp.abs(check)
         for k in range(n):

@@ -6,11 +6,14 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import warp as wp
 
 from ..arrays import Control, Data, Parameters
+
+if TYPE_CHECKING:
+    from ..runtime import ModelRuntime
 
 
 class FieldTables:
@@ -276,3 +279,95 @@ def cpu_world_commands(
         commands.append(command.launch)
         first = end
     return partial(_run_cpu_world_ranges, pool, commands)
+
+
+def launch_worlds(
+    runtime: "ModelRuntime",
+    kernel: Any,
+    num_worlds: int,
+    *,
+    inputs: list,
+    outputs: list | None = None,
+    block_dim: int = 256,
+) -> None:
+    """Dispatch a world kernel with a leading row offset.
+
+    Args:
+        runtime: Runtime owning the device and any CPU workers.
+        kernel: Kernel accepting the first world before its inputs.
+        num_worlds: Number of local rows.
+        inputs: Kernel arguments following the offset.
+        outputs: Independent destinations.
+        block_dim: CUDA threads per block.
+
+    Returns:
+        None. Join all CPU ranges before the next command.
+    """
+    if (
+        runtime._cpu_pool is not None
+        and num_worlds > 1
+        and runtime.device.runtime.tape is None
+    ):
+        retain((inputs, outputs))
+        execute(
+            cpu_world_commands(
+                runtime._cpu_pool,
+                runtime.num_threads,
+                num_worlds,
+                kernel,
+                inputs,
+                outputs or [],
+            )
+        )
+    else:
+        launch(
+            kernel,
+            num_worlds,
+            inputs=[0, *inputs],
+            outputs=outputs,
+            device=runtime.device,
+            block_dim=block_dim,
+        )
+
+
+def current_tables() -> FieldTables:
+    """Share parameter descriptors with the surrounding prepared operation.
+
+    Returns:
+        Active descriptor storage or local storage for a direct query.
+    """
+    batch = _current.get()
+    return batch[1] if batch is not None else FieldTables()
+
+
+def repeat_while(
+    condition: wp.array, commands: list[Callable], max_iterations: int
+) -> None:
+    """Repeat preallocated commands while a device flag is set.
+
+    Args:
+        condition: Single integer reset by the commands at the iteration limit.
+        commands: One correction including the updated convergence check.
+        max_iterations: Fixed launch count for streams without conditional capture.
+
+    Returns:
+        None. Direct CUDA launches never read the flag on the host.
+    """
+
+    def body() -> None:
+        """Submit one iteration using stable device addresses."""
+        for command in commands:
+            command()
+
+    def repeat() -> None:
+        """Choose the loop when commands actually run or enter capture."""
+        device = condition.device
+        if device.is_cpu or (
+            device.is_capturing and (wp.get_cuda_driver_version() or ()) >= (12, 4)
+        ):
+            wp.capture_while(condition, body)
+        else:
+            for _ in range(max_iterations):
+                body()
+
+    execute(repeat)

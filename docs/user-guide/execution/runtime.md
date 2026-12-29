@@ -45,7 +45,11 @@ to inspect backend support.
 JAX and Warp compute [frame poses](../kinematics-and-dynamics.md#kinematics-of-chains-and-trees)
 from the configuration you supply. For a [closed mechanism](../modeling/index.md),
 use `state = runtime.project_state(params, guess)` if the initial guess violates
-a point or weld closure.
+a point or weld closure. Projection applies up to eight position corrections,
+then projects velocity at the corrected pose. Override the limit and absolute
+row tolerance with `runtime.project_state(params, guess, max_iterations=12, tolerance=1e-8)`.
+The default tolerance is 1e-11 for float64 and 3e-5 for float32, in each row's
+units. Use `errors="return"` to inspect failures per world.
 
 ## Sample rod cross sections
 

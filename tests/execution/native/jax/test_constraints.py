@@ -4,9 +4,12 @@ import jax
 import numpy as np
 import pytest
 
+from soromox import model as sm
+from tests.cases.mechanisms import compliant_arm
 from tests.execution.constraint_cases import (
     check_constraints,
     check_floating_pin,
+    check_projection_budget,
     check_projection_momentum,
     floating_pin,
 )
@@ -62,10 +65,48 @@ def test_floating_pin_precision() -> None:
 def test_constraints() -> None:
     """Check simultaneous rank deficient closure equations."""
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
-        for check in (check_constraints, check_floating_pin, check_projection_momentum):
+        for check in (
+            check_constraints,
+            check_floating_pin,
+            check_projection_momentum,
+            check_projection_budget,
+        ):
             check(
                 lambda m: m.prepare(
                     backend="jax", device="cpu", num_worlds=2, dtype="float64"
                 ),
                 np.asarray,
             )
+
+
+def test_closed_projection_derivative() -> None:
+    """Remove normal perturbations even if the initial position is consistent."""
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        tree = compliant_arm()
+        lock = sm.CoordinateConstraint(
+            "lock", tree.joints[1].coordinate(), 0.0, relation="equal"
+        )
+        runtime = (
+            tree.with_constraints(lock)
+            .build()
+            .prepare(backend="jax", device="cpu", dtype="float64")
+        )
+        params = runtime.parameters()
+
+        def project(q: jax.Array) -> jax.Array:
+            """Project stored coordinates.
+
+            Args:
+                q: Initial coordinates in one world.
+
+            Returns:
+                Projected coordinates.
+            """
+            return runtime.project_state(
+                params, runtime.state(params, q=q), errors="return"
+            )[0].q
+
+        jac = jax.jacrev(project)(runtime.state(params).q)
+        np.testing.assert_allclose(
+            np.asarray(jac).reshape(2, 2), np.diag([1.0, 0.0]), atol=1.0e-12
+        )

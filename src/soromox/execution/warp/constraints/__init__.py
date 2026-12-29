@@ -1,7 +1,7 @@
 """Device resident constraint assembly and projection using Warp."""
 
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import warp as wp
 
@@ -15,15 +15,20 @@ from ...constraints import (
     width,
 )
 from ...status import OPERATION_IDS
+from .. import commands as submit
 from ..mechanics.frame_response import frame_response
 from ..mechanics.inertia_solve import EffectiveInertiaFactors
 from ..mechanics.workspace import allocate_step_workspace, runtime_workspace
 from ..status import WarpStatus
 from .kernels import closure_kernel, coordinate_kernel, rates_kernel, solve_kernel
+from .projection import accept_correction_kernel, check_position_kernel
+
+if TYPE_CHECKING:
+    from ...runtime import ModelRuntime
 
 
 def _constraint_kinematics(
-    params: Parameters, state: State, owners: tuple
+    params: Parameters, state: State, owners: tuple, *, with_bias: bool = False
 ) -> tuple[wp.array, wp.array, wp.array]:
     """Stack frame and scalar coordinate rows on the runtime device.
 
@@ -31,6 +36,7 @@ def _constraint_kinematics(
         params: Physical fields.
         state: Trial configuration and velocity.
         owners: Ordered declarations.
+        with_bias: Compute convective acceleration.
 
     Returns:
         Position residuals, tangent columns and convective acceleration.
@@ -39,18 +45,27 @@ def _constraint_kinematics(
     model = next(iter(runtime.groups))
     count = sum(map(width, owners))
     gap = wp.empty((runtime.num_worlds, count), dtype=wp.float64, device=runtime.device)
-    jac = wp.zeros(
+    jac = wp.empty(
         (*gap.shape, model.num_generalized_velocities),
         dtype=wp.float64,
         device=runtime.device,
     )
-    bias = wp.zeros_like(gap)
+    submit.zero(jac)
+    bias = wp.empty_like(gap)
+    submit.zero(bias)
     row = 0
+    frames = {}
     for entry in owners:
+        for frame in (entry.first, entry.second) if isinstance(entry, Closure) else ():
+            if frame not in frames:
+                frames[frame] = frame_response(
+                    params, state, frame, compute_bias=with_bias
+                )
         if isinstance(entry, Closure):
-            first, left, va, ba = frame_response(params, state, entry.first)
-            second, right, vb, bb = frame_response(params, state, entry.second)
-            wp.launch(
+            first, left, va, ba = frames[entry.first]
+            second, right, vb, bb = frames[entry.second]
+            submit.launch_worlds(
+                runtime,
                 closure_kernel,
                 runtime.num_worlds,
                 inputs=[
@@ -68,11 +83,11 @@ def _constraint_kinematics(
                     gap,
                     jac,
                 ],
-                device=runtime.device,
             )
         else:
             column = model[entry.coordinate]
-            wp.launch(
+            submit.launch_worlds(
+                runtime,
                 coordinate_kernel,
                 runtime.num_worlds,
                 inputs=[
@@ -84,7 +99,6 @@ def _constraint_kinematics(
                     gap,
                     jac,
                 ],
-                device=runtime.device,
             )
         row += width(entry)
     return gap, jac, bias
@@ -101,10 +115,10 @@ def equations(params: Parameters, state: State, owners: tuple) -> EquationBlock:
     Returns:
         All physical equations in declaration order.
     """
-    gap, jac, bias = _constraint_kinematics(params, state, owners)
+    gap, jac, bias = _constraint_kinematics(params, state, owners, with_bias=True)
     rate = wp.empty_like(gap)
     if gap.size:
-        wp.launch(
+        submit.launch(
             rates_kernel,
             gap.shape,
             inputs=[jac, state.v, rate],
@@ -114,6 +128,7 @@ def equations(params: Parameters, state: State, owners: tuple) -> EquationBlock:
 
 
 def _solve(
+    runtime: "ModelRuntime",
     owners: tuple,
     jac: wp.array,
     response: wp.array,
@@ -124,10 +139,12 @@ def _solve(
     regularization: float,
     status: WarpStatus,
     out: wp.array | None = None,
+    position_tolerance: float | None = None,
 ) -> ConstraintResult:
     """Solve a batched response problem and record inconsistent rows.
 
     Args:
+        runtime: Owner of the CPU worker pool.
         owners: Ordered declarations.
         jac: Tangent rows.
         response: Transposed response columns.
@@ -138,13 +155,16 @@ def _solve(
         regularization: Diagonal compliance.
         status: Sticky diagnostics.
         out: Optional caller storage.
+        position_tolerance: Override the final position check only.
 
     Returns:
         Correction result with forces and rank.
     """
     worlds, count = gap.shape
     device = free.device
-    system = wp.empty((worlds, count, count), dtype=wp.float64, device=device)
+    system = wp.empty(
+        (worlds, count, count + int(mode == 1)), dtype=wp.float64, device=device
+    )
     reaction = wp.empty_like(gap)
     force = wp.empty(free.shape, dtype=wp.float64, device=device)
     rank = wp.empty(worlds, dtype=int, device=device)
@@ -153,7 +173,8 @@ def _solve(
     tolerance = 1.0e-11 if free.dtype == wp.float64 else 3.0e-5
     if out is None:
         out = wp.empty_like(free)
-    wp.launch(
+    submit.launch_worlds(
+        runtime,
         solve_kernel,
         worlds,
         inputs=[
@@ -165,6 +186,7 @@ def _solve(
             mode,
             wp.float64(regularization),
             wp.float64(tolerance),
+            wp.float64(position_tolerance or tolerance),
             system,
             reaction,
             force,
@@ -173,7 +195,6 @@ def _solve(
             codes,
             out,
         ],
-        device=device,
     )
     if mode != 1:
         status.record(codes, OPERATION_IDS["constraint_dynamics"])
@@ -238,6 +259,7 @@ def dynamics(
     block = equations(params, state, owners)
     free, response, status = _response(params, state, block.jacobian, **options)
     return _solve(
+        state.runtime,
         owners,
         block.jacobian,
         response,
@@ -252,7 +274,11 @@ def dynamics(
 
 
 def project(
-    params: Parameters, state: State, owners: tuple, iterations: int
+    params: Parameters,
+    state: State,
+    owners: tuple,
+    max_iterations: int,
+    tolerance: float,
 ) -> tuple[State, WarpStatus]:
     """Apply tangent corrections and project the final velocity.
 
@@ -260,23 +286,71 @@ def project(
         params: Physical fields.
         state: Initial guess.
         owners: Ordered declarations.
-        iterations: Position iteration count.
+        max_iterations: Maximum position corrections per world.
+        tolerance: Absolute position tolerance in each row's units.
 
     Returns:
         Projected state and consistency check.
     """
     runtime = state.runtime
     status = runtime.status()
-    for _ in range(iterations):
-        gap, jac, _ = _constraint_kinematics(params, state, owners)
-        delta = _solve(owners, jac, jac, state.v, gap, gap, 1, 0.0, status).acceleration
-        state = shifted(state, runtime.retract_configuration(state.q, delta), state.v)
-    gap, jac, _ = _constraint_kinematics(params, state, owners)
+    worlds = runtime.num_worlds
+    q = wp.empty_like(state.q)
+    submit.copy(q, state.q)
+    state = shifted(state, q, state.v)
+    counts = wp.empty(worlds, dtype=int, device=runtime.device)
+    active = wp.empty_like(counts)
+    running = wp.empty(1, dtype=int, device=runtime.device)
+    submit.zero(counts)
+    # Reuse exactly the same frame buffers before and inside the graph loop.
+    tables = submit.current_tables()
+    with submit.prepare(tables) as evaluate:
+        gap, jac, drift = _constraint_kinematics(params, state, owners)
+        submit.zero(running)
+        bilateral = gap.shape[1]
+        submit.launch(
+            check_position_kernel,
+            worlds,
+            inputs=[
+                gap,
+                bilateral,
+                wp.float64(tolerance),
+                max_iterations,
+                counts,
+                active,
+                running,
+            ],
+            device=runtime.device,
+        )
+    for command in evaluate:
+        submit.execute(command)
+    with submit.prepare(tables) as correct:
+        delta = _solve(
+            runtime, owners, jac, jac, state.v, gap, gap, 1, 0.0, status
+        ).acceleration
+        candidate = runtime.retract_configuration(q, delta)
+        submit.launch(
+            accept_correction_kernel,
+            worlds,
+            inputs=[q, candidate, counts, active],
+            device=runtime.device,
+        )
+    submit.repeat_while(running, correct + evaluate, max_iterations)
     response = jac
     if state.v.shape[1] > 1:
         _, response, status = _response(params, state, jac, status=status)
     velocity = _solve(
-        owners, jac, response, state.v, gap, gap, 2, 0.0, status
+        runtime,
+        owners,
+        jac,
+        response,
+        state.v,
+        drift,
+        gap,
+        2,
+        0.0,
+        status,
+        position_tolerance=tolerance,
     ).acceleration
     return shifted(state, state.q, velocity), status
 
@@ -313,7 +387,16 @@ def force_response(
             Tangent acceleration derivative.
         """
         return _solve(
-            owners, jac, response, free, zeros, zeros, 0, 0.0, runtime.status()
+            state.runtime,
+            owners,
+            jac,
+            response,
+            free,
+            zeros,
+            zeros,
+            0,
+            0.0,
+            runtime.status(),
         ).acceleration
 
     return apply

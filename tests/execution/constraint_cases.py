@@ -55,13 +55,13 @@ def check_constraints(prepare: Callable, host: Callable) -> None:
     runtime = prepare(tree.with_constraints(other).build())
     params = runtime.parameters()
     state = runtime.state(params)
-    projected = runtime.project_state(params, state, iterations=2)
+    projected = runtime.project_state(params, state, max_iterations=2)
     np.testing.assert_allclose(host(projected.q)[:, 1], 0.2)
     np.testing.assert_allclose(host(state.q), 0)
     runtime = prepare(tree.with_constraints(lock, other).build())
     params = runtime.parameters()
     with pytest.raises(NumericalError):
-        runtime.project_state(params, runtime.state(params), iterations=2)
+        runtime.project_state(params, runtime.state(params), max_iterations=2)
     # Diagonal compliance makes the solve invertible while the two
     # physical rows still prescribe the same tangent direction.
     regularized = runtime.constraint_dynamics(
@@ -177,3 +177,37 @@ def check_projection_momentum(prepare: Callable, host: Callable) -> None:
     np.testing.assert_allclose(
         residual + 0.01 * host(result.reactions.values), 0.0, atol=1.0e-11
     )
+
+
+def check_projection_budget(prepare: Callable, host: Callable) -> None:
+    """Exercise independent convergence, input validation and velocity correction.
+
+    Args:
+        prepare: Bind a double precision model in two worlds.
+        host: Copy native arrays for assertions.
+    """
+    tree = compliant_arm()
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.9, 0.0, 0.0)))
+    runtime = prepare(
+        tree.constrain("pin", anchor, tree.links[1].tip, kind="point").build()
+    )
+    params = runtime.parameters()
+    guess = runtime.state(
+        params,
+        q=runtime.import_arrays(np.array([[0.0, 0.0], [0.2, 0.0]])),
+        v=runtime.import_arrays(np.ones((2, 2))),
+    )
+    for limit in (False, 0, 2.5):
+        with pytest.raises(ValueError, match="max_iterations"):
+            runtime.project_state(params, guess, max_iterations=limit)
+    for tolerance in (-1.0, 0.0, np.inf, np.nan):
+        with pytest.raises(ValueError, match="tolerance"):
+            runtime.project_state(params, guess, tolerance=tolerance)
+    _, status = runtime.project_state(params, guess, max_iterations=1, errors="return")
+    np.testing.assert_array_equal(host(status.code), [0, 3])
+    loose = runtime.project_state(params, guess, max_iterations=1, tolerance=0.01)
+    assert abs(host(loose.q)[1, 0]) > 1.0e-6
+    result = runtime.project_state(params, guess)
+    np.testing.assert_allclose(host(result.q), 0.0, atol=2.0e-11)
+    np.testing.assert_allclose(host(result.v), 0.0, atol=2.0e-11)
+    np.testing.assert_allclose(host(guess.q)[1, 0], 0.2)

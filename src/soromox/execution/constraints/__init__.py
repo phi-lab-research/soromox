@@ -6,9 +6,32 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any, NamedTuple
 
+from ...model import CoordinateConstraint
 from ..arrays import Control, Parameters, State
 from ..queries import ErrorPolicy, UnsupportedQueryError
 from ..status import Status
+
+
+def projection_tolerance(
+    dtype: str, max_iterations: int, tolerance: float | None
+) -> float:
+    """Validate the projection budget and resolve the absolute row tolerance.
+
+    Args:
+        dtype: Runtime floating point precision.
+        max_iterations: Maximum number of position corrections.
+        tolerance: Optional absolute tolerance in each row's physical units.
+
+    Returns:
+        Positive tolerance for this precision.
+    """
+    if type(max_iterations) is not int or max_iterations < 1:
+        raise ValueError("max_iterations must be a positive integer")
+    if tolerance is None:
+        return 1.0e-11 if dtype == "float64" else 3.0e-5
+    if isinstance(tolerance, bool) or not isfinite(tolerance) or tolerance <= 0:
+        raise ValueError("tolerance must be finite and positive")
+    return float(tolerance)
 
 
 class EquationBlock(NamedTuple):
@@ -139,7 +162,8 @@ class ConstrainedDynamics:
         params: Parameters,
         state: State,
         *,
-        iterations: int = 8,
+        max_iterations: int = 8,
+        tolerance: float | None = None,
         errors: ErrorPolicy = "raise",
     ) -> Any:
         """Retract position corrections, then project velocity at the final pose.
@@ -147,17 +171,24 @@ class ConstrainedDynamics:
         Args:
             params: Physical fields.
             state: Initial guess.
-            iterations: Maximum position corrections.
+            max_iterations: Maximum position corrections per world.
+            tolerance: Absolute position error allowed in each row's units.
+                Defaults to 1e-11 for float64 and 3e-5 for float32.
             errors: Raise on the host or return per-world status.
 
         Returns:
             Corrected state, with diagnostics in return mode.
         """
         owners = self._constraints(params, state)
-        if iterations < 1 or errors not in ("raise", "return"):
-            raise ValueError("Expected positive iterations and a valid error policy")
+        tolerance = projection_tolerance(self.dtype, max_iterations, tolerance)
+        if errors not in ("raise", "return"):
+            raise ValueError("Invalid error policy")
+        if all(isinstance(owner, CoordinateConstraint) for owner in owners):
+            max_iterations = 1
         value, status = (
-            self._ops.constraints.project(params, state, owners, iterations)
+            self._ops.constraints.project(
+                params, state, owners, max_iterations, tolerance
+            )
             if owners
             else (state, self.status())
         )

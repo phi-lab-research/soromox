@@ -1,15 +1,20 @@
 """Constraint equations in Warp."""
 
+from unittest.mock import patch
+
 import numpy as np
 import pytest
+import warp as wp
 
 import soromox as smx
 from soromox import model as sm
 from soromox.execution.constraints import EquationBlock
+from soromox.execution.warp.mechanics.frame_response import frame_response
 from tests.cases.mechanisms import compliant_arm
 from tests.execution.constraint_cases import (
     check_constraints,
     check_floating_pin,
+    check_projection_budget,
     check_projection_momentum,
 )
 
@@ -22,7 +27,12 @@ def test_constraints(device: str, solver: str) -> None:
         device: CPU or CUDA device.
         solver: Inertia algorithm.
     """
-    for check in (check_constraints, check_floating_pin, check_projection_momentum):
+    for check in (
+        check_constraints,
+        check_floating_pin,
+        check_projection_momentum,
+        check_projection_budget,
+    ):
         check(
             lambda m: m.prepare(
                 backend="warp",
@@ -73,6 +83,34 @@ def test_bilateral_products(device: str, solver: str) -> None:
         np.testing.assert_allclose(tangent[:, 0], 0.2 / inertia[:, 0, 0])
         np.testing.assert_allclose(tangent[:, 1], 0.0, atol=1e-12)
         np.testing.assert_allclose(adjoint, [[1.1 / inertia[0, 0, 0], 0]], atol=1e-12)
+
+
+def test_shared_constraint_frames(device: str) -> None:
+    """Evaluate shared endpoints once per configuration.
+
+    Args:
+        device: Warp device alias.
+    """
+    tree = compliant_arm()
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.9, 0.0, 0.0)))
+    for index in range(4):
+        tree = tree.constrain(f"pin{index}", anchor, tree.links[1].tip, kind="point")
+    runtime = tree.build().prepare(backend="warp", device=device, dtype="float64")
+    params = runtime.parameters()
+    state = runtime.state(params)
+    with patch(
+        "soromox.execution.warp.constraints.frame_response", wraps=frame_response
+    ) as evaluate:
+        rows = runtime.constraint_equations(params, state).values
+        assert evaluate.call_count == 2
+        updated = runtime.state(params, q=runtime.import_arrays(np.array([[0.2, 0.0]])))
+        moved = runtime.constraint_equations(params, updated).values
+        assert evaluate.call_count == 4
+    assert not np.array_equal(rows.position_error.numpy(), moved.position_error.numpy())
+    for start in (3, 6, 9):
+        np.testing.assert_array_equal(
+            moved.jacobian.numpy()[:, start : start + 3], moved.jacobian.numpy()[:, :3]
+        )
 
 
 def test_weld_acceleration(device: str) -> None:
@@ -151,3 +189,34 @@ def test_recursive_implicit_constraint_derivative(device: str) -> None:
         for offset in (h, -h)
     ]
     np.testing.assert_allclose(tangent, (plus - minus) / (2 * h), atol=1.0e-8)
+
+
+def test_projection_replay(device: str) -> None:
+    """Reuse one graph or CPU pool with different convergence masks.
+
+    Args:
+        device: Warp device alias.
+    """
+    tree = compliant_arm()
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.9, 0.0, 0.0)))
+    model = tree.constrain("pin", anchor, tree.links[1].tip, kind="point").build()
+    options = {"num_threads": 3} if device == "cpu" else {}
+    runtime = model.prepare(
+        backend="warp", device=device, num_worlds=7, dtype="float64", **options
+    )
+    params = runtime.parameters()
+    guess = runtime.state(params)
+    runtime.project_state(params, guess)
+    if device != "cpu":
+        with wp.ScopedCapture(device=device) as capture:
+            projected, status = runtime.project_state(params, guess, errors="return")
+    for count in (0, 5, 7, 0):
+        data = np.zeros((7, 2))
+        data[:count, 0] = 0.25
+        guess.q.assign(data)
+        if device == "cpu":
+            projected, status = runtime.project_state(params, guess, errors="return")
+        else:
+            wp.capture_launch(capture.graph)
+        status.raise_if_failed()
+        np.testing.assert_allclose(projected.q.numpy(), 0.0, atol=2.0e-11)

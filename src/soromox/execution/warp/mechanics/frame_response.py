@@ -13,6 +13,8 @@ from .workspace import allocate_workspace
 
 @wp.kernel(enable_backward=False)
 def _frame_response_kernel(
+    first_world: int,
+    compute_bias: bool,
     motion: MotionWorkspace,
     packed: wp.array2d[wp.float64],
     offset: int,
@@ -25,6 +27,8 @@ def _frame_response_kernel(
     """Propagate one target through the frame traversal.
 
     Args:
+        first_world: Start of the assigned range.
+        compute_bias: Include velocity and convective acceleration.
         motion: Traversal and private motion storage.
         packed: Physical fields and state.
         offset: Start of the velocity aligned configuration.
@@ -37,9 +41,9 @@ def _frame_response_kernel(
     Returns:
         None. Write the outputs for each world.
     """
-    w = wp.tid()
+    w = first_world + wp.tid()
     count = motion.strain_basis.components.shape[0]
-    valid = eval_frame_motion(motion, packed, w, offset, count, True, True)
+    valid = eval_frame_motion(motion, packed, w, offset, count, True, compute_bias)
     node = motion.targets[0]
     frame = motion.poses[w, node]
     speed = point_column(frame.velocity, frame.position)
@@ -65,7 +69,7 @@ def _frame_response_kernel(
 
 
 def frame_response(
-    params: Parameters, state: State, frame: Frame
+    params: Parameters, state: State, frame: Frame, *, compute_bias: bool = True
 ) -> tuple[wp.array, wp.array, wp.array, wp.array]:
     """Reuse a stream-local frame layout for all quantities at an attachment.
 
@@ -73,6 +77,7 @@ def frame_response(
         params: Physical parameters.
         state: Current configuration and velocity.
         frame: One material point per world.
+        compute_bias: Propagate motion for acceleration equations.
 
     Returns:
         Pose rows, full Jacobian, velocity and convective acceleration in world axes.
@@ -96,17 +101,18 @@ def frame_response(
     velocity = wp.empty_like(bias)
     if group.motion_workspace.strain_basis.components.shape[0] < dofs:
         submit.zero(columns)
-    submit.launch(
+    submit.launch_worlds(
+        runtime,
         _frame_response_kernel,
         worlds,
         inputs=[
+            compute_bias,
             group.motion_workspace,
             group.packed_params,
             group.config_start + model.num_generalized_coordinates - dofs,
             group.dof_indices,
         ],
         outputs=[pose, columns, velocity, bias],
-        device=runtime.device,
         block_dim=32,
     )
     return pose, columns, velocity, bias
