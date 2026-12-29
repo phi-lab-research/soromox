@@ -7,7 +7,7 @@ from ...math.expressions.graph import Scalar
 
 
 def eval_strain_basis(
-    path: traversal.Traversal,
+    motion_traversal: traversal.Traversal,
     row: np.ndarray,
     f: Scalar,
     length: Scalar,
@@ -16,7 +16,7 @@ def eval_strain_basis(
     """Evaluate the strain basis within one backbone cell.
 
     Args:
-        path: Tree traversal with one strain component per coordinate.
+        motion_traversal: Tree traversal with one strain component per coordinate.
         row: Cell limits, degree and column range in the traversal.
         f: Dimensionless position along the link, possibly symbolic.
         length: Reference link length in meters.
@@ -30,7 +30,7 @@ def eval_strain_basis(
     basis = np.zeros((6, width), object)
     offset = int(row[traversal.SAMPLE_START])
     if offset >= 0:
-        values = path.strain_basis.samples[0, offset : offset + width, slot]
+        values = motion_traversal.strain_basis.samples[0, offset : offset + width, slot]
     else:
         n = int(row[traversal.DEGREE])
         x = 2 * (f * row[traversal.CELLS] - row[traversal.CELL]) - 1
@@ -41,13 +41,13 @@ def eval_strain_basis(
             )
         base = int(row[traversal.COEFFICIENT_START])
         if base >= 0:
-            values = path.strain_basis.coefficients[
+            values = motion_traversal.strain_basis.coefficients[
                 base : base + width, : n + 1
             ] @ np.asarray(polynomials[: n + 1], object)
         else:
             values = [polynomials[j % (n + 1)] for j in range(width)]
     for j in range(width):
-        axis = path.strain_basis.components[start + j]
+        axis = motion_traversal.strain_basis.components[start + j]
         coefficient = values[j]
         basis[axis, j] = (
             coefficient / length

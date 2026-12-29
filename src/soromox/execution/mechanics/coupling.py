@@ -8,23 +8,23 @@ from ...model import JointImpedance, Model
 
 
 @dataclass(frozen=True)
-class JointCoupling:
+class JointImpedanceModes:
     """Represent forces between distinct joint blocks in independent modes.
 
     Attributes:
-        modes: Rows U with U.T @ U = h D + h² K for the coupled elements.
-        elastic: Coefficients mapping joint position to modal spring load.
-        preload: Modal spring load at zero position.
-        local_impedance: Joint coefficients remaining inside tree elimination.
+        mode_matrix: Rows U with U.T @ U = h D + h² K for the coupled elements.
+        modal_spring_coefficients: Coefficients mapping joint position to modal spring load.
+        modal_preload: Modal spring load at zero position.
+        uncoupled_joint_impedance: Joint coefficients remaining inside tree elimination.
     """
 
-    modes: np.ndarray
-    elastic: np.ndarray
-    preload: np.ndarray
-    local_impedance: np.ndarray
+    mode_matrix: np.ndarray
+    modal_spring_coefficients: np.ndarray
+    modal_preload: np.ndarray
+    uncoupled_joint_impedance: np.ndarray
 
 
-def crosses_joints(element: JointImpedance) -> bool:
+def has_joint_coupling(element: JointImpedance) -> bool:
     """Check whether an element links different scalar joints.
 
     Args:
@@ -39,13 +39,15 @@ def crosses_joints(element: JointImpedance) -> bool:
     )
 
 
-def joint_coupling(model: Model, dt: float) -> JointCoupling | None:
+def compute_joint_impedance_modes(
+    model: Model, dt: float
+) -> JointImpedanceModes | None:
     """Factor constant impedance matrices once at integrator binding.
 
     Separate spring and damper square roots preserve zero modes and distinct
     rest positions. Rotate their stacked rows together so overlapping elements
     need only one response per independent direction. The resulting force is
-    U.T @ (preload - elastic @ q - U @ v / dt - U @ a).
+    U.T @ (modal_preload - modal_spring_coefficients @ q - U @ v / dt - U @ a).
 
     Args:
         model: Discretized mechanism with scalar joint targets.
@@ -54,43 +56,55 @@ def joint_coupling(model: Model, dt: float) -> JointCoupling | None:
     Returns:
         Constant modal coefficients or None when all loads are local.
     """
-    modes, elastic, preload = [], [], []
+    mode_matrix, modal_spring_coefficients, modal_preload = [], [], []
     for element in model.spec.passive_elements:
-        if not isinstance(element, JointImpedance) or not crosses_joints(element):
+        if not isinstance(element, JointImpedance) or not has_joint_coupling(element):
             continue
         indices = [model[j].layout.v.start for j in element.joints]
-        for spring, matrix in ((True, element.stiffness), (False, element.damping)):
-            values, vectors = np.linalg.eigh(matrix)
-            active = values > 0
+        for is_spring, matrix in ((True, element.stiffness), (False, element.damping)):
+            eigenvalues, eigenvectors = np.linalg.eigh(matrix)
+            active = eigenvalues > 0
             if not active.any():
                 continue
-            root = np.sqrt(values[active])[:, None] * vectors[:, active].T
-            rows = np.zeros((len(root), model.num_generalized_velocities))
-            rows[:, indices] = root
-            modes.append(rows * (dt if spring else np.sqrt(dt)))
-            elastic.append(rows / dt if spring else np.zeros_like(rows))
-            preload.append(root @ element.rest / dt if spring else np.zeros(len(root)))
-    if not modes:
+            matrix_root = (
+                np.sqrt(eigenvalues[active])[:, None] * eigenvectors[:, active].T
+            )
+            rows = np.zeros((len(matrix_root), model.num_generalized_velocities))
+            rows[:, indices] = matrix_root
+            mode_matrix.append(rows * (dt if is_spring else np.sqrt(dt)))
+            modal_spring_coefficients.append(
+                rows / dt if is_spring else np.zeros_like(rows)
+            )
+            modal_preload.append(
+                matrix_root @ element.rest / dt
+                if is_spring
+                else np.zeros(len(matrix_root))
+            )
+    if not mode_matrix:
         return None
-    stacked = np.vstack(modes)
-    rotation, singular, _ = np.linalg.svd(stacked, full_matrices=False)
+    stacked = np.vstack(mode_matrix)
+    left_vectors, singular_values, _ = np.linalg.svd(stacked, full_matrices=False)
     # Discard only directions below the numerical rank of the stacked matrix.
-    keep = singular > singular[0] * max(stacked.shape) * np.finfo(float).eps
-    project = rotation[:, keep].T
-    return JointCoupling(
-        project @ stacked,
-        project @ np.vstack(elastic),
-        project @ np.concatenate(preload),
-        joint_impedance(model, local_only=True),
+    keep = (
+        singular_values > singular_values[0] * max(stacked.shape) * np.finfo(float).eps
+    )
+    projection = left_vectors[:, keep].T
+    return JointImpedanceModes(
+        projection @ stacked,
+        projection @ np.vstack(modal_spring_coefficients),
+        projection @ np.concatenate(modal_preload),
+        assemble_joint_impedance(model, exclude_coupled_elements=True),
     )
 
 
-def joint_impedance(model: Model, *, local_only: bool = False) -> np.ndarray:
+def assemble_joint_impedance(
+    model: Model, *, exclude_coupled_elements: bool = False
+) -> np.ndarray:
     """Assemble physical spring preload, stiffness and damping in joint order.
 
     Args:
         model: Supported built mechanism.
-        local_only: Exclude elements represented by the coupled effort solve.
+        exclude_coupled_elements: Exclude elements represented by the coupled effort solve.
 
     Returns:
         Rows containing preload and two dense coupling matrices.
@@ -99,7 +113,7 @@ def joint_impedance(model: Model, *, local_only: bool = False) -> np.ndarray:
     out = np.zeros((num_dofs, 1 + 2 * num_dofs))
     for element in model.spec.passive_elements:
         if isinstance(element, JointImpedance):
-            if local_only and crosses_joints(element):
+            if exclude_coupled_elements and has_joint_coupling(element):
                 continue
             velocity_indices = np.array(
                 [model[j].layout.v.start for j in element.joints]

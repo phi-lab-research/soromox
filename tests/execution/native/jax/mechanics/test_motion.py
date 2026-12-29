@@ -33,11 +33,11 @@ def test_shared_motion() -> None:
         model = serial_model()
         run = model.prepare(backend="jax", device="cpu", dtype="float64")
         params = run.parameters()
-        path = layout.dynamics(model, 1).path
+        path = layout.build_dynamics_layout(model, 1).motion_traversal
         fields = jnp.concatenate(
             [params._leaves[key][0].ravel() for key in path.fields]
         )
-        grid = jnp.asarray(path.coordinates[0])
+        grid = jnp.asarray(path.material_coordinates[0])
         rng = np.random.default_rng(18)
         size = model.num_generalized_velocities
         q, v = jnp.asarray(rng.normal(0, 0.1, (2, size)))
@@ -133,7 +133,7 @@ def test_local_strain_columns() -> None:
         }
     )
     with jax.enable_x64(True):
-        path = layout.dynamics(model, 1).path
+        path = layout.build_dynamics_layout(model, 1).motion_traversal
         params = model.prepare(
             backend="jax", device="cpu", dtype="float64"
         ).parameters()
@@ -180,7 +180,7 @@ def test_grouped_motion(case: str) -> None:
         model = hinged_tree()
 
     with jax.enable_x64(True):
-        path = layout.dynamics(model, 1).path
+        path = layout.build_dynamics_layout(model, 1).motion_traversal
         groups = path.motion_groups
         packed = np.concatenate(
             (groups.fixed, *(g.indices for g in groups.strain), groups.joints)
@@ -190,7 +190,7 @@ def test_grouped_motion(case: str) -> None:
         fields = jnp.concatenate(
             [params._leaves[key][0].ravel() for key in path.fields]
         )
-        grid = jnp.asarray(path.coordinates[0])
+        grid = jnp.asarray(path.material_coordinates[0])
         q = jnp.linspace(0.1, 0.5, model.num_generalized_coordinates)
         tangent = jnp.cos(q)
 

@@ -113,7 +113,7 @@ class Traversal:
     fields: tuple
     width: int
     steps: np.ndarray
-    coordinates: np.ndarray
+    material_coordinates: np.ndarray
     targets: np.ndarray
     sample_shape: tuple[int, ...]
     strain_basis: StrainBasisTable
@@ -196,7 +196,7 @@ class Builder:
         self.width = 0
         self.offsets: dict[Any, int] = {}
         self.steps: list[tuple] = []
-        self.coordinates: list[np.ndarray] = []
+        self.material_coordinates: list[np.ndarray] = []
         self.indices: dict[tuple, int] = {}
         self.components = np.zeros(model.num_generalized_velocities, np.int32)
         self.strain_bases: dict[int, StrainBasisLayout] = {}
@@ -337,7 +337,9 @@ class Builder:
         if key not in self.indices:
             self.indices[key] = len(self.steps)
             self.steps.append(row)
-            self.coordinates.append(np.broadcast_to(samples, (self.num_worlds,)))
+            self.material_coordinates.append(
+                np.broadcast_to(samples, (self.num_worlds,))
+            )
         return self.indices[key]
 
     def fixed(self, parent: int, transform: sm.Transform) -> int:
@@ -471,7 +473,7 @@ class Builder:
             Packed steps, field keys and requested output nodes.
         """
         steps = np.asarray(self.steps, float)
-        coordinates = np.stack(self.coordinates, axis=1).astype(float)
+        material_coordinates = np.stack(self.material_coordinates, axis=1).astype(float)
         active_fields = set(steps[steps[:, KIND] == BACKBONE, FIELD])
         coefficients, offsets = pack_coefficients(
             layout
@@ -484,7 +486,9 @@ class Builder:
         steps[:, COEFFICIENT_START] = -1
         steps[:, SAMPLE_START] = -1
         shared = None
-        if sample_polynomials and np.all(coordinates == coordinates[:1]):
+        if sample_polynomials and np.all(
+            material_coordinates == material_coordinates[:1]
+        ):
             shared = steps[:, METRIC] == 0
         for field, layout in self.strain_bases.items():
             selected = (steps[:, KIND] == BACKBONE) & (steps[:, FIELD] == field)
@@ -499,7 +503,7 @@ class Builder:
                 selected &= shared
             if np.any(selected):
                 block = _sample_intervals(
-                    layout, steps[selected], coordinates[:, selected]
+                    layout, steps[selected], material_coordinates[:, selected]
                 )
                 width = len(layout.components)
                 steps[selected, SAMPLE_START] = (
@@ -523,7 +527,7 @@ class Builder:
             tuple(self.fields),
             self.width,
             steps,
-            coordinates,
+            material_coordinates,
             np.array(targets, np.int32),
             shape,
             StrainBasisTable(self.components, coefficients, table),
@@ -532,14 +536,14 @@ class Builder:
 
 
 def _sample_intervals(
-    layout: StrainBasisLayout, steps: np.ndarray, coordinates: np.ndarray
+    layout: StrainBasisLayout, steps: np.ndarray, material_coordinates: np.ndarray
 ) -> np.ndarray:
     """Tabulate strain modes at both Magnus samples and the material site.
 
     Args:
         layout: Column order and sampling rule for the selected link.
         steps: Intervals belonging to one link.
-        coordinates: Shared or per-world endpoints of the selected intervals.
+        material_coordinates: Shared or per-world endpoints of the selected intervals.
 
     Returns:
         Unscaled values by world, interval column and sample slot.
@@ -551,15 +555,15 @@ def _sample_intervals(
         raise UnsupportedQueryError(
             "Custom strain modes require fractional frames. Use PolynomialBasis.interpolate for metric frames."
         )
-    if np.all(coordinates == coordinates[:1]):
-        coordinates = coordinates[:1]
+    if np.all(material_coordinates == material_coordinates[:1]):
+        material_coordinates = material_coordinates[:1]
     lower = steps[:, LOWER]
-    span = np.clip(coordinates, lower, steps[:, UPPER]) - lower
+    span = np.clip(material_coordinates, lower, steps[:, UPPER]) - lower
     fraction = lower[None, :, None] + span[..., None] * np.array(
         [0.5 - 3**0.5 / 6, 0.5 + 3**0.5 / 6, 1.0]
     )
     values = sample_strain_basis(layout, fraction, steps[None, :, CELL, None])
-    return values.swapaxes(-1, -2).reshape(len(coordinates), -1, 3)
+    return values.swapaxes(-1, -2).reshape(len(material_coordinates), -1, 3)
 
 
 def kinematics(

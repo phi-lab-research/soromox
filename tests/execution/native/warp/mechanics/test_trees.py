@@ -90,7 +90,7 @@ def test_branch_workspace(device: str, siblings: int) -> None:
     run = model.prepare(backend="warp", device=device, dtype="float64", num_worlds=2)
     workspace = api.allocate_workspace(run, "jacobian", target=child.tip)
     group = workspace.groups[model]
-    assert group.path.columns.shape == (2, 4, 3)
+    assert group.motion_workspace.motion_columns.shape == (2, 4, 3)
     np.testing.assert_equal(
         group.dof_indices.numpy(), [0, 2 * siblings + 1, 2 * siblings + 2]
     )
@@ -248,13 +248,13 @@ def test_branch_schedule(device: str) -> None:
     )
     group = api.allocate_workspace(run, "forward_dynamics").groups[model]
     if device == "cpu":
-        assert group.tree is None
+        assert group.recursive_stages is None
         return
-    tree = group.tree
+    tree = group.recursive_stages
     assert tree is not None
     assert tree.blocks.levels == ((0, 1), (1, 2))
     np.testing.assert_array_equal(tree.blocks.ranges.numpy(), [0, 1, 3, 4])
     np.testing.assert_array_equal(tree.blocks.nodes.numpy(), [0, 1, 2, 3])
     assert tree.block_status_codes.shape == (4, 3)
-    assert group.path.columns.shape[2] == 2
+    assert group.motion_workspace.motion_columns.shape[2] == 2
     assert len(tree.motion.levels) != len(tree.blocks.levels)

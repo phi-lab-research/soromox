@@ -35,7 +35,8 @@ def eval_query(
     *,
     integrator: FixedStepIntegrator | None = None,
     implicit_solve: Callable[
-        [layout.Dynamics, np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray
+        [layout.DynamicsLayout, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+        np.ndarray,
     ]
     | None = None,
 ) -> Sequence[np.ndarray | Scalar]:
@@ -72,31 +73,34 @@ def eval_query(
             params[model, link.spec, "reference_strain"] + weights @ q[link.layout.q]
         ]
     kinematic = name in ("forward_kinematics", "jacobian")
-    dynamics = (
+    dynamics_layout = (
         None
         if kinematic
-        else layout.dynamics(
+        else layout.build_dynamics_layout(
             model,
             run.num_worlds,
             reduce_rigid=False,
             frame_rows=run._frame_rows.get(model),
         )
     )
-    path = (
+    motion_traversal = (
         traversal.kinematics(
             model, run.num_worlds, values["target"], run._frame_rows.get(model)
         )
         if kinematic
-        else dynamics.path
+        else dynamics_layout.motion_traversal
     )
-    path.coordinates = graph.sample(path.coordinates)[None]
-    if len(path.strain_basis.samples) > 1:
-        path.strain_basis = replace(
-            path.strain_basis, samples=graph.sample(path.strain_basis.samples)[None]
+    motion_traversal.material_coordinates = graph.sample(
+        motion_traversal.material_coordinates
+    )[None]
+    if len(motion_traversal.strain_basis.samples) > 1:
+        motion_traversal.strain_basis = replace(
+            motion_traversal.strain_basis,
+            samples=graph.sample(motion_traversal.strain_basis.samples)[None],
         )
-    packed = np.concatenate([params[k].ravel() for k in path.fields])
+    packed = np.concatenate([params[k].ravel() for k in motion_traversal.fields])
     if kinematic:
-        poses = eval_frame_poses(path, packed, q)
+        poses = eval_frame_poses(motion_traversal, packed, q)
         if values.get("expressed_in") == "local":
             result = []
             for pose in poses:
@@ -130,7 +134,7 @@ def eval_query(
             return (
                 record_recursive_dynamics(
                     graph,
-                    dynamics,
+                    dynamics_layout,
                     packed,
                     q,
                     v,
@@ -147,25 +151,29 @@ def eval_query(
                 force += external
             dt = (
                 integrator.dt
-                if integrator and integrator.implicit_passive_forces
+                if integrator and integrator.uses_implicit_passive_forces
                 else 0.0
             )
             if implicit_solve is not None:
-                a = implicit_solve(dynamics, packed, q, v, force)
+                a = implicit_solve(dynamics_layout, packed, q, v, force)
             elif run.forward_dynamics_solver == "recursive":
                 a = record_recursive_dynamics(
                     graph,
-                    dynamics,
+                    dynamics_layout,
                     packed,
                     q,
                     v,
                     np.zeros_like(v),
                     effort=force,
-                    coupling=integrator._joint_coupling(model) if integrator else None,
+                    joint_modes=integrator._joint_impedance_modes(model)
+                    if integrator
+                    else None,
                     dt=dt,
                 )
             else:
-                mass, c, g, p, *_ = assembly.assemble(graph, dynamics, packed, q, v, dt)
+                mass, c, g, p, *_ = assembly.assemble(
+                    graph, dynamics_layout, packed, q, v, dt
+                )
                 a = linear_algebra.record_linear_solve(mass, force - c - g - p)
             return (
                 (a,)
@@ -173,7 +181,7 @@ def eval_query(
                 else (configuration_rate(q, v), a, zdot)
             )
         mass, c, g, p, d, elastic, gravity = assembly.assemble(
-            graph, dynamics, packed, q, v
+            graph, dynamics_layout, packed, q, v
         )
         if name == "static_residual":
             return (g + p - d,)

@@ -274,7 +274,7 @@ def test_rigid_tool_inertia_after_length_edits(device: str, solver: str) -> None
     params = run.parameters()
     state = run.state(params)
     work = api.allocate_workspace(run, "forward_dynamics")
-    assert work.groups[model].stages is None
+    assert work.groups[model].dense_stages is None
     for length in (0.1, 0.25, 0.1):
         params[tool].length.fill_(length)
         terms = run.dynamics_terms(params, state)

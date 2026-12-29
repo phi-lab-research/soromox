@@ -6,8 +6,12 @@ import warp as wp
 from ....mechanics import traversal
 from ....status import StatusCode
 from ...math.spatial import Vec6d
-from ..assembly import Dynamics, eval_site_mass_properties, update_cached_params
-from ..kinematics import Path, active_columns, transport
+from ..assembly import (
+    DynamicsWorkspace,
+    eval_site_mass_properties,
+    update_cached_params,
+)
+from ..kinematics import MotionWorkspace, active_columns, transport
 from ..recursive import (
     RecursiveFactors,
     accumulate_columns,
@@ -22,11 +26,11 @@ _INVALID = wp.constant(int(StatusCode.INVALID_INPUT))
 
 @wp.kernel
 def initialize_tree_kernel(
-    params: wp.array2d[wp.float64],
-    offset: int,
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
     num_dofs: int,
-    path: Path,
-    data: Dynamics,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
     valid: wp.array2d[int],
     fixed_sites: wp.array[int],
     status_codes: wp.array[int],
@@ -34,11 +38,11 @@ def initialize_tree_kernel(
     """Initialize loads and validate masses outside deformable blocks.
 
     Args:
-        params: Packed inputs.
-        offset: Velocity-aligned configuration start.
+        packed_params: Packed inputs.
+        configuration_offset: Velocity-aligned configuration start.
         num_dofs: Velocity width.
-        path: Local increments and column buffers.
-        data: Joint, mass and effort storage.
+        motion_workspace: Local increments and column buffers.
+        dynamics_workspace: Joint, mass and effort storage.
         valid: Per-increment validity.
         fixed_sites: Rigid aggregates and sites without an owning block.
         status_codes: Group diagnostics.
@@ -47,23 +51,38 @@ def initialize_tree_kernel(
         None. Refresh joint terms, root motion and cached rigid properties.
     """
     world = wp.tid()
-    ok = initialize_motion(params, offset, num_dofs, path, data, valid, world)
-    refresh = update_cached_params(data, params, world)
+    ok = initialize_motion(
+        packed_params,
+        configuration_offset,
+        num_dofs,
+        motion_workspace,
+        dynamics_workspace,
+        valid,
+        world,
+    )
+    refresh = update_cached_params(dynamics_workspace, packed_params, world)
     for index in range(fixed_sites.shape[0]):
         site = fixed_sites[index]
         mass = eval_site_mass_properties(
-            data, path, params, world, offset, num_dofs, site, refresh
+            dynamics_workspace,
+            motion_workspace,
+            packed_params,
+            world,
+            configuration_offset,
+            num_dofs,
+            site,
+            refresh,
         )
         if mass.mass < wp.float64(0.0):
             ok = False
-        data.masses[world, site] = mass
+        dynamics_workspace.masses[world, site] = mass
     status_codes[world] = wp.where(ok, 0, _INVALID)
 
 
 @wp.kernel
 def compose_branches_kernel(
-    path: Path,
-    plan: RecursiveFactors,
+    motion_workspace: MotionWorkspace,
+    recursive_factors: RecursiveFactors,
     prefixes: wp.array[int],
     nodes: wp.array[int],
     ranges: wp.array[int],
@@ -72,8 +91,8 @@ def compose_branches_kernel(
     """Advance each independent branch from its already composed parent.
 
     Args:
-        path: Motion increments and local columns.
-        plan: Local block metadata.
+        motion_workspace: Motion increments and local columns.
+        recursive_factors: Local block metadata.
         prefixes: Prefix record per node, negative for a new block.
         nodes: Motion indices in branch order.
         ranges: Half-open offsets for each branch.
@@ -88,23 +107,27 @@ def compose_branches_kernel(
         node = nodes[i]
         if node == 0:
             continue
-        parent = int(path.steps[node, traversal.PARENT])
-        base = path.poses[world, parent]
-        compose_pose(path, world, node, base)
-        start, stop = active_columns(path, node)
-        for j in range(path.columns.shape[2]):
+        parent = int(motion_workspace.steps[node, traversal.PARENT])
+        base = motion_workspace.poses[world, parent]
+        compose_pose(motion_workspace, world, node, base)
+        start, stop = active_columns(motion_workspace, node)
+        for j in range(motion_workspace.motion_columns.shape[2]):
             column = Vec6d()
             if j < stop - start:
-                column = transport(base, path.columns[world, node, j])
-            path.columns[world, node, j] = column
+                column = transport(
+                    base, motion_workspace.motion_columns[world, node, j]
+                )
+            motion_workspace.motion_columns[world, node, j] = column
         if prefixes[node] >= 0:
-            accumulate_columns(path, plan, world, prefixes[node])
+            accumulate_columns(
+                motion_workspace, recursive_factors, world, prefixes[node]
+            )
 
 
 @wp.func
 def recover_branch(
-    plan: RecursiveFactors,
-    path: Path,
+    recursive_factors: RecursiveFactors,
+    motion_workspace: MotionWorkspace,
     nodes: wp.array[int],
     ranges: wp.array[int],
     branch: int,
@@ -115,8 +138,8 @@ def recover_branch(
     """Substitute solved parent accelerations along independent branches.
 
     Args:
-        plan: Retained factors and boundary storage.
-        path: Local motion columns.
+        recursive_factors: Retained factors and boundary storage.
+        motion_workspace: Local motion columns.
         nodes: Block indices in branch order.
         ranges: Half-open offsets for each branch.
         branch: Index of a single serial stretch.
@@ -129,23 +152,23 @@ def recover_branch(
     """
     for i in range(ranges[branch], ranges[branch + 1]):
         block = nodes[i]
-        parent = plan.blocks[block, 2]
+        parent = recursive_factors.elimination_blocks[block, 2]
         if parent >= 0:
             block_status_codes[block, world] = block_status_codes[parent, world]
         if block_status_codes[block, world] == 0:
             block_status_codes[block, world] = recover_block(
-                plan, path.columns, world, result, block
+                recursive_factors, motion_workspace.motion_columns, world, result, block
             )
 
 
 @wp.kernel
 def eliminate_branches_kernel(
-    params: wp.array2d[wp.float64],
-    offset: int,
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
     num_dofs: int,
-    path: Path,
-    data: Dynamics,
-    plan: RecursiveFactors,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
+    recursive_factors: RecursiveFactors,
     nodes: wp.array[int],
     ranges: wp.array[int],
     first_branch: int,
@@ -155,12 +178,12 @@ def eliminate_branches_kernel(
     """Assemble and eliminate independent branches from leaves inward.
 
     Args:
-        params: Packed inputs.
-        offset: Velocity-aligned configuration start.
+        packed_params: Packed inputs.
+        configuration_offset: Velocity-aligned configuration start.
         num_dofs: Velocity width.
-        path: World motions and block columns.
-        data: Mass and effort storage.
-        plan: Coordinate blocks and retained factors.
+        motion_workspace: World motions and block columns.
+        dynamics_workspace: Mass and effort storage.
+        recursive_factors: Coordinate blocks and retained factors.
         nodes: Block indices in branch order.
         ranges: Half-open offsets for each branch.
         first_branch: First branch in this level.
@@ -172,33 +195,47 @@ def eliminate_branches_kernel(
     """
     task, world = wp.tid()
     branch = first_branch + task
-    gravity = wp.vec3d(params[world, 0], params[world, 1], params[world, 2])
+    gravity = wp.vec3d(
+        packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
+    )
     for step in range(ranges[branch + 1] - ranges[branch]):
         block = nodes[ranges[branch + 1] - 1 - step]
-        # Only this block can write its strain coordinates in data.terms.
+        # Only this block can write its strain coordinates in dynamics_workspace.terms.
         code = int(0)
-        for item in range(plan.blocks[block, 4], plan.blocks[block, 5]):
-            site = plan.sources[item, 1]
+        for item in range(
+            recursive_factors.elimination_blocks[block, 4],
+            recursive_factors.elimination_blocks[block, 5],
+        ):
+            site = recursive_factors.block_sources[item, 1]
             if site < 0:
                 # A failed child has no usable condensed boundary inertia.
-                child_code = block_status_codes[plan.sources[item, 2], world]
+                child_code = block_status_codes[
+                    recursive_factors.block_sources[item, 2], world
+                ]
                 if code == 0 or child_code == _INVALID:
                     code = child_code
-            elif data.rigid_group_sizes[site] == 0:
+            elif dynamics_workspace.rigid_group_sizes[site] == 0:
                 mass = eval_site_mass_properties(
-                    data, path, params, world, offset, num_dofs, site, True
+                    dynamics_workspace,
+                    motion_workspace,
+                    packed_params,
+                    world,
+                    configuration_offset,
+                    num_dofs,
+                    site,
+                    True,
                 )
                 if mass.mass < wp.float64(0.0):
                     code = _INVALID
-                data.masses[world, site] = mass
+                dynamics_workspace.masses[world, site] = mass
         if code == 0:
             code = eliminate_block(
-                params,
-                offset,
+                packed_params,
+                configuration_offset,
                 num_dofs,
-                path,
-                data,
-                plan,
+                motion_workspace,
+                dynamics_workspace,
+                recursive_factors,
                 world,
                 block,
                 gravity,
@@ -209,14 +246,21 @@ def eliminate_branches_kernel(
     # No other branch contributes to a root after its inward pass.
     if first_branch == 0:
         recover_branch(
-            plan, path, nodes, ranges, branch, world, result, block_status_codes
+            recursive_factors,
+            motion_workspace,
+            nodes,
+            ranges,
+            branch,
+            world,
+            result,
+            block_status_codes,
         )
 
 
 @wp.kernel
 def recover_branches_kernel(
-    plan: RecursiveFactors,
-    path: Path,
+    recursive_factors: RecursiveFactors,
+    motion_workspace: MotionWorkspace,
     nodes: wp.array[int],
     ranges: wp.array[int],
     first_branch: int,
@@ -226,8 +270,8 @@ def recover_branches_kernel(
     """Substitute solved parent accelerations along independent branches.
 
     Args:
-        plan: Retained factors and boundary storage.
-        path: Local motion columns.
+        recursive_factors: Retained factors and boundary storage.
+        motion_workspace: Local motion columns.
         nodes: Block indices in branch order.
         ranges: Half-open offsets for each branch.
         first_branch: First branch in the current level.
@@ -239,8 +283,8 @@ def recover_branches_kernel(
     """
     task, world = wp.tid()
     recover_branch(
-        plan,
-        path,
+        recursive_factors,
+        motion_workspace,
         nodes,
         ranges,
         first_branch + task,

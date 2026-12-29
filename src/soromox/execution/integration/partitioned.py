@@ -73,4 +73,4 @@ class LinearlyImplicitEuler(_PartitionedEuler):
     This first order IMEX method adds numerical damping to stiff modes.
     """
 
-    implicit_passive_forces = True
+    uses_implicit_passive_forces = True

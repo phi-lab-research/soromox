@@ -21,7 +21,7 @@ from ..mechanics.workspace import allocate_workspace, observe_solve
 from . import groups
 from .autodiff import local_partials
 from .forward_dynamics import (
-    apply_inverse_inertia,
+    solve_with_dynamics_factors,
 )
 
 zeros_like = wp.zeros_like
@@ -116,10 +116,10 @@ def _record_kernel(
 def _replay_kernel(
     rows: wp.array2d[wp.float64],
     partials: wp.array2d[wp.vec2d],
-    reverse: bool,
+    is_reverse: bool,
     start: int,
     stop: int,
-    d: wp.array2d[wp.float64],
+    derivative_values: wp.array2d[wp.float64],
 ) -> None:
     """Replay a tangent or its transpose without modifying the recording.
 
@@ -130,26 +130,29 @@ def _replay_kernel(
     Args:
         rows: Static instruction rows.
         partials: Recorded slopes.
-        reverse: Traverse children before parents.
+        is_reverse: Traverse children before parents.
         start: First scalar instruction in the range.
         stop: Exclusive end of this range.
-        d: Freshly seeded scratch array.
+        derivative_values: Freshly seeded scratch array.
 
     Returns:
-        None. Update d in place while preserving rows and partials.
+        None. Update derivative_values in place while preserving rows and partials.
     """
     w = wp.tid()
     for k in range(start, stop):
-        i = wp.where(reverse, stop - 1 - (k - start), k)
+        i = wp.where(is_reverse, stop - 1 - (k - start), k)
         if int(rows[i, 0]) >= ops.ADD:
             a = int(rows[i, 1])
             b = int(rows[i, 2])
             slope = partials[w, i]
-            if reverse:
-                d[w, a] += d[w, i] * slope[0]
-                d[w, b] += d[w, i] * slope[1]
+            if is_reverse:
+                derivative_values[w, a] += derivative_values[w, i] * slope[0]
+                derivative_values[w, b] += derivative_values[w, i] * slope[1]
             else:
-                d[w, i] = d[w, a] * slope[0] + d[w, b] * slope[1]
+                derivative_values[w, i] = (
+                    derivative_values[w, a] * slope[0]
+                    + derivative_values[w, b] * slope[1]
+                )
 
 
 @wp.kernel
@@ -328,7 +331,11 @@ def _force_products(
             raise ValueError("Cotangent shape mismatch")
         return InputCotangents(external_force=solve(seed, force))
 
-    return value, Linearization(binding.modes, lambda d: solve(pack(d)[0], value), pull)
+    return value, Linearization(
+        binding.modes,
+        lambda derivative_values: solve(pack(derivative_values)[0], value),
+        pull,
+    )
 
 
 def linearize(
@@ -451,54 +458,56 @@ def linearize(
             device=device,
         )
 
-    def replay(data: Sequence[wp.array], reverse: bool) -> list[wp.array]:
+    def replay(data: Sequence[wp.array], is_reverse: bool) -> list[wp.array]:
         """Propagate a seed using the saved local derivatives.
 
         Args:
             data: Validated input tangents or output cotangents in field order.
-            reverse: Apply the transpose map and reduce broadcast inputs.
+            is_reverse: Apply the transpose map and reduce broadcast inputs.
 
         Returns:
             Fresh device arrays in output order for a forward product or
             active input order for a reverse product.
         """
-        slopes = transpose if reverse else forward
-        d = wp.empty(size, dtype=wp.float64, device=device)
-        submit.zero(d)
+        slopes = transpose if is_reverse else forward
+        derivative_values = wp.empty(size, dtype=wp.float64, device=device)
+        submit.zero(derivative_values)
         submit.retain(data)
         submit.launch(
             _seed_kernel,
             num_worlds,
             inputs=[
                 describe_fields(run, tuple(data)),
-                targets if reverse else sources,
-                d,
+                targets if is_reverse else sources,
+                derivative_values,
             ],
             device=device,
         )
-        cursor = rows.shape[0] if reverse else 0
-        for i in reversed(range(len(stages))) if reverse else range(len(stages)):
+        cursor = rows.shape[0] if is_reverse else 0
+        for i in reversed(range(len(stages))) if is_reverse else range(len(stages)):
             boundary = instructions.boundaries[i]
             start, stop = sorted((cursor, boundary.output))
             submit.launch(
                 _replay_kernel,
                 num_worlds,
-                inputs=[rows, slopes, reverse, start, stop, d],
+                inputs=[rows, slopes, is_reverse, start, stop, derivative_values],
                 device=device,
             )
-            apply_inverse_inertia(stages[i], boundary, d, reverse)
+            solve_with_dynamics_factors(
+                stages[i], boundary, derivative_values, is_reverse
+            )
             cursor = boundary.output
-        start, stop = (0, cursor) if reverse else (cursor, rows.shape[0])
+        start, stop = (0, cursor) if is_reverse else (cursor, rows.shape[0])
         submit.launch(
             _replay_kernel,
             num_worlds,
-            inputs=[rows, slopes, reverse, start, stop, d],
+            inputs=[rows, slopes, is_reverse, start, stop, derivative_values],
             device=device,
         )
         outputs = []
         start = 0
-        slots = sources if reverse else targets
-        for x in arrays if reverse else _parts(value):
+        slots = sources if is_reverse else targets
+        for x in arrays if is_reverse else _parts(value):
             width = x.size // x.shape[0]
             idx = slots[start : start + width] if width else None
             start += width
@@ -507,7 +516,7 @@ def linearize(
                 submit.launch(
                     _read_kernel,
                     (x.shape[0], idx.size),
-                    inputs=[d, idx, x.shape[0] == 1, out.flatten()],
+                    inputs=[derivative_values, idx, x.shape[0] == 1, out.flatten()],
                     device=device,
                 )
             outputs.append(out)

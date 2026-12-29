@@ -3,7 +3,7 @@
 import warp as wp
 
 from ...math.spatial import angular_part, linear_part
-from ..assembly import Dynamics
+from ..assembly import DynamicsWorkspace
 from .projection import SiteContributions
 
 wp.set_module_options({"enable_backward": False})
@@ -13,7 +13,7 @@ wp.set_module_options({"enable_backward": False})
 def assemble_terms_kernel(
     num_dofs: int,
     sites: SiteContributions,
-    data: Dynamics,
+    dynamics_workspace: DynamicsWorkspace,
 ) -> None:
     """Assign one writer to each symmetric pair or generalized force entry.
 
@@ -23,13 +23,13 @@ def assemble_terms_kernel(
     Args:
         num_dofs: Generalized velocity width.
         sites: Contributions in the same order as the fused traversal.
-        data: Joint terms and optional site contributions to implicit inertia.
+        dynamics_workspace: Joint terms and optional site contributions to implicit inertia.
 
     Returns:
         None. Add site contributions in order and fill both matrix triangles.
     """
     index, world = wp.tid()
-    terms = data.terms
+    terms = dynamics_workspace.terms
     size = num_dofs * num_dofs
     if index < size:
         row = index // num_dofs
@@ -37,12 +37,12 @@ def assemble_terms_kernel(
         if row < column:
             return
         value = terms[world, index]
-        for site in range(data.step_ranges.shape[0]):
-            bounds = data.step_ranges[site]
+        for site in range(dynamics_workspace.site_stiffness_ranges.shape[0]):
+            bounds = dynamics_workspace.site_stiffness_ranges[site]
             if column >= bounds[0] and row < bounds[1]:
                 local_row = row - bounds[0]
                 slot = bounds[2] + local_row * (local_row + 1) // 2 + column - bounds[0]
-                value += data.step_entries[slot, world]
+                value += dynamics_workspace.site_inertia_corrections[slot, world]
         for site in range(sites.loads.shape[0]):
             first = sites.columns[site, world, row]
             second = sites.columns[site, world, column]

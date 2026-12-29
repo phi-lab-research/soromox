@@ -6,12 +6,12 @@ import warp as wp
 from ...mechanics import layout, traversal
 from ..math.lie_algebra import se3, so3
 from ..math.spatial import Vec6d, angular_part, linear_part
-from .kinematics import Path, point_column
+from .kinematics import MotionWorkspace, point_column
 from .strain_basis import strain_basis_column
 
 
 @wp.struct
-class Mass:
+class MassProperties:
     """Inertial properties at a mass site.
 
     Attributes:
@@ -26,20 +26,20 @@ class Mass:
 
 
 @wp.struct
-class Dynamics:
+class DynamicsWorkspace:
     """Physical fields and output buffers for one group of worlds.
 
     Attributes:
-        rest_energy: Constant elastic energy contribution in joules.
+        elastic_energy_offset: Constant elastic energy contribution in joules.
         dt: Step duration for implicit passive loads, or zero.
-        step_width: Local column capacity for recursive step corrections.
-        step_ranges: First coordinate, exclusive end and storage offset per
+        max_block_dofs: Local column capacity for recursive step corrections.
+        site_stiffness_ranges: First coordinate, exclusive end and storage offset per
             dense CUDA site, when integrating passive forces implicitly.
-        step_entries: Packed lower triangles of the site corrections by world.
+        site_inertia_corrections: Packed lower triangles of the site corrections by world.
         compute_stiffness: Whether to assemble elastic stiffness terms.
-        sites: Quadrature and mass site descriptors in traversal order.
-        joints: Velocity indices and packed field offsets by joint axis.
-        impedance: Preload, stiffness and damping coefficients.
+        mass_sites: Quadrature and mass site descriptors in traversal order.
+        joint_axes: Velocity indices and packed field offsets by joint axis.
+        joint_impedance: Preload, stiffness and damping coefficients.
         terms: Writable mechanical results, one row per world.
         recursive: Whether to use spatial force recursion.
         supports_planar_inertia: Whether planar projection preserves the complete system inertia.
@@ -54,20 +54,20 @@ class Dynamics:
         reactions: Reaction wrenches accumulated toward the root.
     """
 
-    rest_energy: wp.float64
+    elastic_energy_offset: wp.float64
     dt: wp.float64
-    step_width: int
-    step_ranges: wp.array[wp.vec3i]
-    step_entries: wp.array2d[wp.float64]
+    max_block_dofs: int
+    site_stiffness_ranges: wp.array[wp.vec3i]
+    site_inertia_corrections: wp.array2d[wp.float64]
     compute_stiffness: bool
-    sites: wp.array2d[wp.float64]
-    joints: wp.array2d[int]
-    impedance: wp.array2d[wp.float64]
+    mass_sites: wp.array2d[wp.float64]
+    joint_axes: wp.array2d[int]
+    joint_impedance: wp.array2d[wp.float64]
     terms: wp.array2d[wp.float64]
     recursive: bool
     supports_planar_inertia: bool
     planar_link_offsets: wp.array[int]
-    masses: wp.array2d[Mass]
+    masses: wp.array2d[MassProperties]
     rigid_group_sizes: wp.array[int]
     cached_physical_params: wp.array2d[wp.float64]
     has_cached_params: wp.array[int]
@@ -77,86 +77,106 @@ class Dynamics:
 
 @wp.func
 def joint_terms(
-    data: Dynamics,
-    params: wp.array2d[wp.float64],
+    dynamics_workspace: DynamicsWorkspace,
+    packed_params: wp.array2d[wp.float64],
     world: int,
-    offset: int,
+    configuration_offset: int,
     num_dofs: int,
 ) -> bool:
     """Initialize inertia and passive compensation in velocity order.
 
     Args:
-        data: Model offsets, coupling coefficients and scratch.
-        params: Packed physical inputs and state.
+        dynamics_workspace: Model offsets, coupling coefficients and scratch.
+        packed_params: Packed physical inputs and state.
         world: Group row.
-        offset: Index of the first configuration coordinate.
+        configuration_offset: Index of the first configuration coordinate.
         num_dofs: Velocity width.
 
     Returns:
         True when scalar joint axes have unit length and planar reference
         strains contain only z curvature and x and y translational strain.
-        Initialize the joint contributions in the selected world row of data.terms.
+        Initialize the joint contributions in the selected world row of dynamics_workspace.terms.
     """
     valid = bool(True)
-    for i in range(data.planar_link_offsets.shape[0]):
-        index = data.planar_link_offsets[i]
+    for i in range(dynamics_workspace.planar_link_offsets.shape[0]):
+        index = dynamics_workspace.planar_link_offsets[i]
         if (
-            params[world, index + 1] != wp.float64(0.0)
-            or params[world, index + 2] != wp.float64(0.0)
-            or params[world, index + 6] != wp.float64(0.0)
+            packed_params[world, index + 1] != wp.float64(0.0)
+            or packed_params[world, index + 2] != wp.float64(0.0)
+            or packed_params[world, index + 6] != wp.float64(0.0)
         ):
             valid = False
     passive = num_dofs * num_dofs + 2 * num_dofs
-    if data.recursive:
+    if dynamics_workspace.recursive:
         passive = 0
-    for j in range(data.terms.shape[1]):
-        data.terms[world, j] = wp.float64(0.0)
-    for j in range(data.joints.shape[0]):
-        index = data.joints[j, 0]
-        axis = data.joints[j, 1]
-        field = data.joints[j, 2]
+    for j in range(dynamics_workspace.terms.shape[1]):
+        dynamics_workspace.terms[world, j] = wp.float64(0.0)
+    for j in range(dynamics_workspace.joint_axes.shape[0]):
+        index = dynamics_workspace.joint_axes[j, 0]
+        axis = dynamics_workspace.joint_axes[j, 1]
+        field = dynamics_workspace.joint_axes[j, 2]
         direction = wp.vec3d(
-            params[world, axis], params[world, axis + 1], params[world, axis + 2]
+            packed_params[world, axis],
+            packed_params[world, axis + 1],
+            packed_params[world, axis + 2],
         )
         if wp.abs(wp.length(direction) - wp.float64(1.0)) >= wp.float64(1e-5):
             valid = False
         slot = index * num_dofs + index
-        if data.recursive:
+        if dynamics_workspace.recursive:
             slot = num_dofs + index
-        data.terms[world, slot] = params[world, field + layout.ARMATURE]
+        dynamics_workspace.terms[world, slot] = packed_params[
+            world, field + layout.ARMATURE
+        ]
         effort = (
-            params[world, field + layout.STIFFNESS]
-            * (params[world, offset + index] - params[world, field + layout.REST])
-            + params[world, field + layout.DAMPING]
-            * params[world, offset + num_dofs + index]
-            - data.impedance[index, 0]
+            packed_params[world, field + layout.STIFFNESS]
+            * (
+                packed_params[world, configuration_offset + index]
+                - packed_params[world, field + layout.REST]
+            )
+            + packed_params[world, field + layout.DAMPING]
+            * packed_params[world, configuration_offset + num_dofs + index]
+            - dynamics_workspace.joint_impedance[index, 0]
         )
         for k in range(2 * num_dofs):
-            effort += data.impedance[index, 1 + k] * params[world, offset + k]
-        h = data.dt
+            effort += (
+                dynamics_workspace.joint_impedance[index, 1 + k]
+                * packed_params[world, configuration_offset + k]
+            )
+        h = dynamics_workspace.dt
         if h > wp.float64(0.0):
-            stiffness = params[world, field + layout.STIFFNESS]
-            damping = params[world, field + layout.DAMPING]
-            effort += h * stiffness * params[world, offset + num_dofs + index]
-            data.terms[world, slot] += h * (damping + h * stiffness)
+            stiffness = packed_params[world, field + layout.STIFFNESS]
+            damping = packed_params[world, field + layout.DAMPING]
+            effort += (
+                h
+                * stiffness
+                * packed_params[world, configuration_offset + num_dofs + index]
+            )
+            dynamics_workspace.terms[world, slot] += h * (damping + h * stiffness)
             for k in range(num_dofs):
-                stiffness = data.impedance[index, 1 + k]
-                damping = data.impedance[index, 1 + num_dofs + k]
-                effort += h * stiffness * params[world, offset + num_dofs + k]
-                if not data.recursive:
-                    data.terms[world, index * num_dofs + k] += h * (
+                stiffness = dynamics_workspace.joint_impedance[index, 1 + k]
+                damping = dynamics_workspace.joint_impedance[index, 1 + num_dofs + k]
+                effort += (
+                    h
+                    * stiffness
+                    * packed_params[world, configuration_offset + num_dofs + k]
+                )
+                if not dynamics_workspace.recursive:
+                    dynamics_workspace.terms[world, index * num_dofs + k] += h * (
                         damping + h * stiffness
                     )
                 elif k == index:
-                    data.terms[world, slot] += h * (damping + h * stiffness)
-        data.terms[world, passive + index] = effort
+                    dynamics_workspace.terms[world, slot] += h * (
+                        damping + h * stiffness
+                    )
+        dynamics_workspace.terms[world, passive + index] = effort
     return valid
 
 
 @wp.func
 def sample(
-    data: Dynamics,
-    params: wp.array2d[wp.float64],
+    dynamics_workspace: DynamicsWorkspace,
+    packed_params: wp.array2d[wp.float64],
     site: int,
     world: int,
     start: int,
@@ -165,8 +185,8 @@ def sample(
     """Interpolate one packed physical property.
 
     Args:
-        data: Profile metadata.
-        params: Physical values.
+        dynamics_workspace: Profile metadata.
+        packed_params: Physical values.
         site: Quadrature index.
         world: Group row.
         start: Offset of the first value.
@@ -175,31 +195,33 @@ def sample(
     Returns:
         The property at the quadrature point.
     """
-    left = start + int(data.sites[site, column + 1])
-    value = params[world, left]
-    if int(data.sites[site, column]) > 1:
-        value += data.sites[site, column + 2] * (params[world, left + 1] - value)
+    left = start + int(dynamics_workspace.mass_sites[site, column + 1])
+    value = packed_params[world, left]
+    if int(dynamics_workspace.mass_sites[site, column]) > 1:
+        value += dynamics_workspace.mass_sites[site, column + 2] * (
+            packed_params[world, left + 1] - value
+        )
     return value
 
 
 @wp.func
 def eval_mass_site(
-    data: Dynamics,
-    path: Path,
-    params: wp.array2d[wp.float64],
+    dynamics_workspace: DynamicsWorkspace,
+    motion_workspace: MotionWorkspace,
+    packed_params: wp.array2d[wp.float64],
     world: int,
-    offset: int,
+    configuration_offset: int,
     num_dofs: int,
     site: int,
-) -> tuple[Mass, Vec6d, wp.float64]:
+) -> tuple[MassProperties, Vec6d, wp.float64]:
     """Evaluate central inertia and elastic stress at a mass site.
 
     Args:
-        data: Mass site descriptors and term buffers.
-        path: Motion nodes with local basis indices.
-        params: Physical parameters and state.
+        dynamics_workspace: Mass site descriptors and term buffers.
+        motion_workspace: Motion nodes with local basis indices.
+        packed_params: Physical parameters and state.
         world: Group row.
-        offset: First configuration column.
+        configuration_offset: First configuration column.
         num_dofs: Velocity width.
         site: Mass site in quadrature or attachment order.
 
@@ -207,36 +229,56 @@ def eval_mass_site(
         Mass properties, stress and integration weight. A negative mass flags
         invalid input. A zero weight skips the passive force projection.
     """
-    out = Mass()
-    field = int(data.sites[site, layout.FIELD])
-    shape = int(data.sites[site, layout.SHAPE])
+    out = MassProperties()
+    field = int(dynamics_workspace.mass_sites[site, layout.FIELD])
+    shape = int(dynamics_workspace.mass_sites[site, layout.SHAPE])
     if shape == layout.BODY:
-        out.mass = params[world, field + layout.MASS]
+        out.mass = packed_params[world, field + layout.MASS]
         for a in range(3):
-            out.com[a] = params[world, field + layout.COM + a]
+            out.com[a] = packed_params[world, field + layout.COM + a]
             for b in range(3):
-                out.inertia_com[a, b] = params[
+                out.inertia_com[a, b] = packed_params[
                     world, field + layout.INERTIA_COM + a * 3 + b
                 ]
         return out, Vec6d(), wp.float64(0.0)
 
     ds = (
-        params[world, int(data.sites[site, layout.LENGTH])]
-        * data.sites[site, layout.WEIGHT]
+        packed_params[world, int(dynamics_workspace.mass_sites[site, layout.LENGTH])]
+        * dynamics_workspace.mass_sites[site, layout.WEIGHT]
     )
-    rho = params[world, field + layout.DENSITY]
-    m = int(data.sites[site, layout.MATERIAL_COUNT])
-    n = int(data.sites[site, layout.SECTION_COUNT])
+    rho = packed_params[world, field + layout.DENSITY]
+    m = int(dynamics_workspace.mass_sites[site, layout.MATERIAL_COUNT])
+    n = int(dynamics_workspace.mass_sites[site, layout.SECTION_COUNT])
     base = field + 1 + 2 * m
-    young = sample(data, params, site, world, field + 1, layout.MATERIAL_COUNT)
-    nu = sample(data, params, site, world, field + 1 + m, layout.MATERIAL_COUNT)
-    angle = sample(data, params, site, world, base, layout.SECTION_COUNT)
-    h = sample(data, params, site, world, base + n, layout.SECTION_COUNT)
+    young = sample(
+        dynamics_workspace, packed_params, site, world, field + 1, layout.MATERIAL_COUNT
+    )
+    nu = sample(
+        dynamics_workspace,
+        packed_params,
+        site,
+        world,
+        field + 1 + m,
+        layout.MATERIAL_COUNT,
+    )
+    angle = sample(
+        dynamics_workspace, packed_params, site, world, base, layout.SECTION_COUNT
+    )
+    h = sample(
+        dynamics_workspace, packed_params, site, world, base + n, layout.SECTION_COUNT
+    )
     w = h
     if shape != layout.CIRCLE:
-        w = sample(data, params, site, world, base + 2 * n, layout.SECTION_COUNT)
-    hi = data.sites[site, layout.INNER_Y]
-    wi = data.sites[site, layout.INNER_Z]
+        w = sample(
+            dynamics_workspace,
+            packed_params,
+            site,
+            world,
+            base + 2 * n,
+            layout.SECTION_COUNT,
+        )
+    hi = dynamics_workspace.mass_sites[site, layout.INNER_Y]
+    wi = dynamics_workspace.mass_sites[site, layout.INNER_Z]
     zero = wp.float64(0.0)
     one = wp.float64(1.0)
     two = wp.float64(2.0)
@@ -293,24 +335,26 @@ def eval_mass_site(
         * wp.diag(wp.vec3d(iy + iz, iy, iz) * (rho * ds))
         * wp.transpose(rotation)
     )
-    if data.rigid_group_sizes[site] != 0:
+    if dynamics_workspace.rigid_group_sizes[site] != 0:
         return out, Vec6d(), wp.float64(0.0)
-    node = path.targets[site]
-    first = int(path.steps[node, traversal.START])
-    stop = int(path.steps[node, traversal.STOP])
-    fraction = data.sites[site, layout.FRACTION]
-    h = data.dt
+    node = motion_workspace.targets[site]
+    first = int(motion_workspace.steps[node, traversal.START])
+    stop = int(motion_workspace.steps[node, traversal.STOP])
+    fraction = dynamics_workspace.mass_sites[site, layout.FRACTION]
+    h = dynamics_workspace.dt
     delta_xi = Vec6d()
     for j in range(first, stop):
-        coordinate = params[world, offset + j]
+        coordinate = packed_params[world, configuration_offset + j]
         if h > wp.float64(0.0):
-            coordinate += h * params[world, offset + num_dofs + j]
+            coordinate += h * packed_params[world, configuration_offset + num_dofs + j]
         delta_xi += (
             strain_basis_column(
-                path.steps,
-                path.strain_basis,
+                motion_workspace.steps,
+                motion_workspace.strain_basis,
                 world,
-                params[world, int(path.steps[node, traversal.FIELD])],
+                packed_params[
+                    world, int(motion_workspace.steps[node, traversal.FIELD])
+                ],
                 node,
                 j,
                 fraction,
@@ -326,15 +370,17 @@ def eval_mass_site(
     )
     transverse = shear * wp.float64(5.0) / wp.float64(6.0)
     linear_modulus = wp.diag(wp.vec3d(young, transverse, transverse)) * area
-    if data.compute_stiffness or h > wp.float64(0.0):
+    if dynamics_workspace.compute_stiffness or h > wp.float64(0.0):
         # The constitutive law is linear in the active strain coefficients.
         # Contract only the basis columns belonging to this material cell.
         for j in range(first, stop):
             row_basis = strain_basis_column(
-                path.steps,
-                path.strain_basis,
+                motion_workspace.steps,
+                motion_workspace.strain_basis,
                 world,
-                params[world, int(path.steps[node, traversal.FIELD])],
+                packed_params[
+                    world, int(motion_workspace.steps[node, traversal.FIELD])
+                ],
                 node,
                 j,
                 fraction,
@@ -343,14 +389,19 @@ def eval_mass_site(
             column_moment = angular_modulus * angular_part(row_basis)
             force = linear_modulus * linear_part(row_basis)
             end = stop
-            if data.recursive or data.step_ranges.shape[0] > 0:
+            if (
+                dynamics_workspace.recursive
+                or dynamics_workspace.site_stiffness_ranges.shape[0] > 0
+            ):
                 end = j + 1
             for k in range(first, end):
                 column_basis = strain_basis_column(
-                    path.steps,
-                    path.strain_basis,
+                    motion_workspace.steps,
+                    motion_workspace.strain_basis,
                     world,
-                    params[world, int(path.steps[node, traversal.FIELD])],
+                    packed_params[
+                        world, int(motion_workspace.steps[node, traversal.FIELD])
+                    ],
                     node,
                     k,
                     fraction,
@@ -360,22 +411,31 @@ def eval_mass_site(
                     wp.dot(angular_part(column_basis), column_moment)
                     + wp.dot(linear_part(column_basis), force)
                 )
-                if data.compute_stiffness:
-                    data.terms[world, j * num_dofs + k] += stiffness_entry
-                elif data.recursive:
+                if dynamics_workspace.compute_stiffness:
+                    dynamics_workspace.terms[world, j * num_dofs + k] += stiffness_entry
+                elif dynamics_workspace.recursive:
                     # Store lower diagonals relative to the row. A block may
                     # include several sites with different starting indices.
-                    slot = 2 * num_dofs + j * data.step_width + j - k
-                    data.terms[world, slot] += h * h * stiffness_entry
-                elif data.step_ranges.shape[0] > 0:
+                    slot = 2 * num_dofs + j * dynamics_workspace.max_block_dofs + j - k
+                    dynamics_workspace.terms[world, slot] += h * h * stiffness_entry
+                elif dynamics_workspace.site_stiffness_ranges.shape[0] > 0:
                     # CUDA projects sites concurrently. Give each a private
                     # triangle so assembly can reduce them in quadrature order.
                     row = j - first
-                    slot = data.step_ranges[site][2] + row * (row + 1) // 2 + k - first
-                    data.step_entries[slot, world] = h * h * stiffness_entry
+                    slot = (
+                        dynamics_workspace.site_stiffness_ranges[site][2]
+                        + row * (row + 1) // 2
+                        + k
+                        - first
+                    )
+                    dynamics_workspace.site_inertia_corrections[slot, world] = (
+                        h * h * stiffness_entry
+                    )
                 else:
-                    data.terms[world, j * num_dofs + k] += h * h * stiffness_entry
-        if data.compute_stiffness:
+                    dynamics_workspace.terms[world, j * num_dofs + k] += (
+                        h * h * stiffness_entry
+                    )
+        if dynamics_workspace.compute_stiffness:
             return out, Vec6d(), wp.float64(0.0)
     bending = angular_modulus * angular_part(delta_xi)
     tension = linear_modulus * linear_part(delta_xi)
@@ -387,70 +447,78 @@ def eval_mass_site(
 
 @wp.func
 def accumulate_site_terms(
-    data: Dynamics,
-    path: Path,
-    params: wp.array2d[wp.float64],
+    dynamics_workspace: DynamicsWorkspace,
+    motion_workspace: MotionWorkspace,
+    packed_params: wp.array2d[wp.float64],
     world: int,
-    offset: int,
+    configuration_offset: int,
     num_dofs: int,
     site: int,
-) -> Mass:
+) -> MassProperties:
     """Return the mass properties and add elastic effort at one mass site.
 
     A site is either a rod quadrature point or an attached rigid body.
     Only the quadrature point contributes elastic stress.
 
     Args:
-        data: Mass site descriptors and term buffers.
-        path: Motion nodes with local basis indices.
-        params: Physical parameters and state.
+        dynamics_workspace: Mass site descriptors and term buffers.
+        motion_workspace: Motion nodes with local basis indices.
+        packed_params: Physical parameters and state.
         world: Group row.
-        offset: First configuration column.
+        configuration_offset: First configuration column.
         num_dofs: Velocity width.
         site: Mass site in quadrature or attachment order.
 
     Returns:
         Central mass properties with negative mass marking invalid input.
     """
-    out, stress, ds = eval_mass_site(data, path, params, world, offset, num_dofs, site)
+    out, stress, ds = eval_mass_site(
+        dynamics_workspace,
+        motion_workspace,
+        packed_params,
+        world,
+        configuration_offset,
+        num_dofs,
+        site,
+    )
     if ds == wp.float64(0.0):
         return out
-    node = path.targets[site]
-    first = int(path.steps[node, traversal.START])
-    stop = int(path.steps[node, traversal.STOP])
-    fraction = data.sites[site, layout.FRACTION]
+    node = motion_workspace.targets[site]
+    first = int(motion_workspace.steps[node, traversal.START])
+    stop = int(motion_workspace.steps[node, traversal.STOP])
+    fraction = dynamics_workspace.mass_sites[site, layout.FRACTION]
     row = num_dofs * num_dofs + 2 * num_dofs
-    if data.recursive:
+    if dynamics_workspace.recursive:
         row = 0
     for j in range(first, stop):
         column = strain_basis_column(
-            path.steps,
-            path.strain_basis,
+            motion_workspace.steps,
+            motion_workspace.strain_basis,
             world,
-            params[world, int(path.steps[node, traversal.FIELD])],
+            packed_params[world, int(motion_workspace.steps[node, traversal.FIELD])],
             node,
             j,
             fraction,
             traversal.END,
         )
-        data.terms[world, row + j] += ds * wp.dot(column, stress)
+        dynamics_workspace.terms[world, row + j] += ds * wp.dot(column, stress)
     return out
 
 
 @wp.func
 def point_dynamics(
-    data: Dynamics,
-    path: Path,
+    dynamics_workspace: DynamicsWorkspace,
+    motion_workspace: MotionWorkspace,
     world: int,
     node: int,
-    body: Mass,
+    body: MassProperties,
     compute_coriolis: bool,
 ) -> tuple[wp.vec3d, wp.mat33d, wp.vec3d, wp.vec3d]:
     """Express a mass site's inertia and convective loads in world axes.
 
     Args:
-        data: Mechanical layout and inertia settings.
-        path: Motion at each attachment.
+        dynamics_workspace: Mechanical layout and inertia settings.
+        motion_workspace: Motion at each attachment.
         world: Group row.
         node: Motion index for the site.
         body: Mass and inertia in the attached frame.
@@ -459,10 +527,10 @@ def point_dynamics(
     Returns:
         Center position, inertia about the center, acceleration and moment.
     """
-    motion = path.poses[world, node]
+    motion = motion_workspace.poses[world, node]
     position = motion.position + motion.rotation * body.com
     tensor = wp.mat33d()
-    if data.supports_planar_inertia:
+    if dynamics_workspace.supports_planar_inertia:
         tensor[2, 2] = body.inertia_com[2, 2]
     else:
         tensor = motion.rotation * body.inertia_com * wp.transpose(motion.rotation)
@@ -482,12 +550,12 @@ def point_dynamics(
 
 @wp.func
 def accumulate_point_inertia(
-    data: Dynamics,
-    path: Path,
+    dynamics_workspace: DynamicsWorkspace,
+    motion_workspace: MotionWorkspace,
     world: int,
     num_dofs: int,
     node: int,
-    body: Mass,
+    body: MassProperties,
     gravity: wp.vec3d,
     compute_inertia: bool,
     compute_coriolis: bool,
@@ -496,8 +564,8 @@ def accumulate_point_inertia(
     """Project one center of mass into generalized coordinates.
 
     Args:
-        data: Output term buffers.
-        path: Poses, spatial velocities and Jacobian columns.
+        dynamics_workspace: Output term buffers.
+        motion_workspace: Poses, spatial velocities and Jacobian columns.
         world: Group row.
         num_dofs: Velocity width.
         node: Motion index.
@@ -511,42 +579,46 @@ def accumulate_point_inertia(
         None. Add the requested contributions in place.
     """
     position, tensor, acceleration, moment = point_dynamics(
-        data, path, world, node, body, compute_coriolis
+        dynamics_workspace, motion_workspace, world, node, body, compute_coriolis
     )
     coriolis_offset = num_dofs * num_dofs
     for a in range(num_dofs):
-        first = point_column(path.columns[world, node, a], position)
+        first = point_column(motion_workspace.motion_columns[world, node, a], position)
         linear = linear_part(first)
         angular = angular_part(first)
         if compute_gravity:
-            data.terms[world, coriolis_offset + num_dofs + a] -= body.mass * wp.dot(
-                linear, gravity
+            dynamics_workspace.terms[world, coriolis_offset + num_dofs + a] -= (
+                body.mass * wp.dot(linear, gravity)
             )
         if compute_coriolis:
-            data.terms[world, coriolis_offset + a] += body.mass * wp.dot(
+            dynamics_workspace.terms[world, coriolis_offset + a] += body.mass * wp.dot(
                 linear, acceleration
             ) + wp.dot(angular, moment)
         if compute_inertia:
             for b in range(a + 1):
-                second = point_column(path.columns[world, node, b], position)
+                second = point_column(
+                    motion_workspace.motion_columns[world, node, b], position
+                )
                 value = body.mass * wp.dot(linear, linear_part(second))
-                if data.supports_planar_inertia:
+                if dynamics_workspace.supports_planar_inertia:
                     value += first[2] * tensor[2, 2] * second[2]
                 else:
                     value += wp.dot(angular, tensor * angular_part(second))
-                data.terms[world, a * num_dofs + b] += value
+                dynamics_workspace.terms[world, a * num_dofs + b] += value
                 if b != a:
-                    data.terms[world, b * num_dofs + a] += value
+                    dynamics_workspace.terms[world, b * num_dofs + a] += value
 
 
 @wp.func
 def update_cached_params(
-    dynamics: Dynamics, packed_params: wp.array2d[wp.float64], local_world_id: int
+    dynamics_workspace: DynamicsWorkspace,
+    packed_params: wp.array2d[wp.float64],
+    local_world_id: int,
 ) -> bool:
     """Update the physical inputs used to cache rigid link inertias.
 
     Args:
-        dynamics: Mass site layout and cache for this model group.
+        dynamics_workspace: Mass site layout and cache for this model group.
         packed_params: Rows of physical fields followed by state and input.
         local_world_id: World row within this model group.
 
@@ -554,37 +626,40 @@ def update_cached_params(
         True on first use or after a physical parameter edit, including an
         in-place device edit. False if this model has no rigid groups.
     """
-    if dynamics.has_cached_params.shape[0] == 0:
+    if dynamics_workspace.has_cached_params.shape[0] == 0:
         return False
-    compute_rigid_inertia = dynamics.has_cached_params[local_world_id] == 0
-    for field_index in range(dynamics.cached_physical_params.shape[1]):
+    compute_rigid_inertia = dynamics_workspace.has_cached_params[local_world_id] == 0
+    for field_index in range(dynamics_workspace.cached_physical_params.shape[1]):
         value = packed_params[local_world_id, field_index]
         if (
             compute_rigid_inertia
-            or dynamics.cached_physical_params[local_world_id, field_index] != value
+            or dynamics_workspace.cached_physical_params[local_world_id, field_index]
+            != value
         ):
             compute_rigid_inertia = True
-            dynamics.cached_physical_params[local_world_id, field_index] = value
-    dynamics.has_cached_params[local_world_id] = 1
+            dynamics_workspace.cached_physical_params[local_world_id, field_index] = (
+                value
+            )
+    dynamics_workspace.has_cached_params[local_world_id] = 1
     return compute_rigid_inertia
 
 
 @wp.func
 def eval_site_mass_properties(
-    dynamics: Dynamics,
-    path: Path,
+    dynamics_workspace: DynamicsWorkspace,
+    motion_workspace: MotionWorkspace,
     packed_params: wp.array2d[wp.float64],
     local_world_id: int,
     configuration_offset: int,
     num_dofs: int,
     site_index: int,
     compute_rigid_inertia: bool,
-) -> Mass:
+) -> MassProperties:
     """Evaluate one independent site or the combined inertia of a rigid link.
 
     Args:
-        dynamics: Mass site layout, elastic effort buffers and cached inertias.
-        path: Motion nodes and local basis indices.
+        dynamics_workspace: Mass site layout, elastic effort buffers and cached inertias.
+        motion_workspace: Motion nodes and local basis indices.
         packed_params: Rows of physical fields followed by state and input.
         local_world_id: World row within this model group.
         configuration_offset: First reduced configuration column in the packed row.
@@ -597,11 +672,11 @@ def eval_site_mass_properties(
         A rigid link stores its combined properties at the first site in the
         link base frame. A negative mass indicates invalid input.
     """
-    num_sites = dynamics.rigid_group_sizes[site_index]
+    num_sites = dynamics_workspace.rigid_group_sizes[site_index]
     if num_sites == 0:
         return accumulate_site_terms(
-            dynamics,
-            path,
+            dynamics_workspace,
+            motion_workspace,
             packed_params,
             local_world_id,
             configuration_offset,
@@ -609,9 +684,9 @@ def eval_site_mass_properties(
             site_index,
         )
     if not compute_rigid_inertia:
-        return dynamics.masses[local_world_id, site_index]
-    body = Mass()
-    length_offset = int(dynamics.sites[site_index, layout.LENGTH])
+        return dynamics_workspace.masses[local_world_id, site_index]
+    body = MassProperties()
+    length_offset = int(dynamics_workspace.mass_sites[site_index, layout.LENGTH])
     xi = Vec6d()
     for i in range(6):
         xi[i] = (
@@ -621,8 +696,8 @@ def eval_site_mass_properties(
     eye = wp.diag(wp.vec3d(wp.float64(1.0)))
     for sample_index in range(site_index, site_index + num_sites):
         sample_mass = accumulate_site_terms(
-            dynamics,
-            path,
+            dynamics_workspace,
+            motion_workspace,
             packed_params,
             local_world_id,
             configuration_offset,
@@ -632,7 +707,9 @@ def eval_site_mass_properties(
         if sample_mass.mass < wp.float64(0.0):
             body.mass = wp.float64(-1.0)
             break
-        frame = se3.exp(xi * dynamics.sites[sample_index, layout.FRACTION])
+        frame = se3.exp(
+            xi * dynamics_workspace.mass_sites[sample_index, layout.FRACTION]
+        )
         rotation = se3.rotation(frame)
         point = wp.vec3d(frame[0, 3], frame[1, 3], frame[2, 3])
         body.mass += sample_mass.mass
@@ -646,5 +723,5 @@ def eval_site_mass_properties(
         body.inertia_com -= (
             eye * wp.dot(body.com, body.com) - wp.outer(body.com, body.com)
         ) * body.mass
-    dynamics.masses[local_world_id, site_index] = body
+    dynamics_workspace.masses[local_world_id, site_index] = body
     return body

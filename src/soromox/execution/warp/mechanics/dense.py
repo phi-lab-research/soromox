@@ -37,7 +37,7 @@ def eval_forward_dynamics(
     packed_params: wp.array2d[wp.float64],
     world: int,
     num_dofs: int,
-    offset: int,
+    effort_offset: int,
     result: wp.array2d[wp.float64],
 ) -> bool:
     """Factor the private inertia scratch and solve the compensated system.
@@ -47,7 +47,7 @@ def eval_forward_dynamics(
         packed_params: Physical and state inputs with applied force.
         world: Group row.
         num_dofs: Velocity width.
-        offset: First applied force column.
+        effort_offset: First applied force column.
         result: Destination for forward and backward substitution.
 
     Returns:
@@ -56,7 +56,7 @@ def eval_forward_dynamics(
     for i in range(num_dofs):
         coriolis_index = num_dofs * num_dofs + i
         rhs = (
-            packed_params[world, offset + i]
+            packed_params[world, effort_offset + i]
             - terms[world, coriolis_index]
             - terms[world, coriolis_index + num_dofs]
             - terms[world, coriolis_index + 2 * num_dofs]
@@ -128,9 +128,9 @@ def solve_dense_load(
 
 
 @wp.kernel(enable_backward=False)
-def solve_dense_inertia_kernel(
+def solve_dense_load_kernel(
     factor: wp.array2d[wp.float64],
-    seed: wp.array2d[Any],
+    generalized_load: wp.array2d[Any],
     result: wp.array2d[wp.float64],
 ) -> None:
     """Apply the inverse inertia using the primal Cholesky factor.
@@ -141,7 +141,7 @@ def solve_dense_inertia_kernel(
 
     Args:
         factor: One lower triangle per world in the original terms layout.
-        seed: Force direction or acceleration cotangent.
+        generalized_load: Force direction or acceleration cotangent.
         result: Double precision work array for triangular substitution.
 
     Returns:
@@ -149,5 +149,7 @@ def solve_dense_inertia_kernel(
     """
     world = wp.tid()
     for i in range(result.shape[1]):
-        result[world, i] = wp.float64(seed[world % seed.shape[0], i])
+        result[world, i] = wp.float64(
+            generalized_load[world % generalized_load.shape[0], i]
+        )
     solve_dense_load(factor, result, world)

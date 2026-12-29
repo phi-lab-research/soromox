@@ -201,7 +201,7 @@ def evaluate(
     external_force: Any,
     errors: ErrorPolicy,
     *,
-    implicit_step: FixedStepIntegrator | None = None,
+    implicit_integrator: FixedStepIntegrator | None = None,
     stage: Any = None,
 ) -> Any:
     """Select the requested result and check diagnostics at the host boundary.
@@ -213,7 +213,7 @@ def evaluate(
         control: Commands, or zero.
         external_force: Additional load for the acceleration solve.
         errors: Host or device error handling.
-        implicit_step: Bound method for implicit passive forces, otherwise None.
+        implicit_integrator: Bound method for implicit passive forces, otherwise None.
         stage: Optional private storage for a fixed integration stage.
 
     Returns:
@@ -249,7 +249,7 @@ def evaluate(
             params,
             state,
             generalized_input=select("generalized_force"),
-            implicit_step=implicit_step,
+            implicit_integrator=implicit_integrator,
             errors="return",
             workspace=None if stage is None else stage.workspace,
             out=None if stage is None else stage.acceleration,

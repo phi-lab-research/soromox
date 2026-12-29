@@ -177,7 +177,7 @@ class _MechanicalQuery(Query):
         *,
         target: Frame | dict[Model, Frame] | None = None,
         generalized_input: Any = None,
-        implicit_step: FixedStepIntegrator | None = None,
+        implicit_integrator: FixedStepIntegrator | None = None,
         errors: ErrorPolicy,
         workspace: Workspace | None,
         out: Any,
@@ -190,7 +190,7 @@ class _MechanicalQuery(Query):
             state: Current mechanical state.
             target: Frame or per-model frames for a kinematic query.
             generalized_input: Validated force or prescribed acceleration.
-            implicit_step: Bound method for implicit passive forces, otherwise None.
+            implicit_integrator: Bound method for implicit passive forces, otherwise None.
             errors: Raise on the host or return diagnostics.
             workspace: Optional Warp scratch buffers.
             out: Optional Warp result buffers.
@@ -210,7 +210,7 @@ class _MechanicalQuery(Query):
             state,
             target=target,
             generalized_input=generalized_input,
-            implicit_step=implicit_step,
+            implicit_integrator=implicit_integrator,
             workspace=workspace,
             out=out,
             status=status,

@@ -8,27 +8,29 @@ from ...mechanics import traversal
 
 
 def eval_strain_basis(
-    plan: traversal.Traversal,
+    motion_traversal: traversal.Traversal,
     steps: Array,
     fraction: Array,
-    params: Array,
+    packed_params: Array,
     slot: int = traversal.END,
 ) -> Array:
     """Evaluate the sparse strain map in each integration interval.
 
     Args:
-        plan: Static coefficient ordering.
+        motion_traversal: Static coefficient ordering.
         steps: Traversal rows.
         fraction: Normalized abscissa per step.
-        params: Editable physical fields including reference lengths.
+        packed_params: Editable physical fields including reference lengths.
         slot: Left or right integration sample, or the material endpoint.
 
     Returns:
         Array of shape (steps, 6, nv) in angular then linear order.
     """
-    columns = jnp.arange(len(plan.strain_basis.components))
-    components = jnp.asarray(plan.strain_basis.components)
-    values = _mode_values(plan, steps, fraction, params, slot, columns, components)
+    columns = jnp.arange(len(motion_traversal.strain_basis.components))
+    components = jnp.asarray(motion_traversal.strain_basis.components)
+    values = _mode_values(
+        motion_traversal, steps, fraction, packed_params, slot, columns, components
+    )
     mask = (columns >= steps[:, traversal.START, None]) & (
         columns < steps[:, traversal.STOP, None]
     )
@@ -37,20 +39,20 @@ def eval_strain_basis(
 
 
 def eval_strain_delta(
-    plan: traversal.Traversal,
+    motion_traversal: traversal.Traversal,
     rows: np.ndarray,
     fraction: Array,
-    params: Array,
+    packed_params: Array,
     q: Array,
     slot: int,
 ) -> Array:
     """Contract only the active strain modes at each material point.
 
     Args:
-        plan: Static basis tables.
+        motion_traversal: Static basis tables.
         rows: Backbone intervals in sampling order.
         fraction: Normalized coordinates within the links.
-        params: Physical parameters of this world.
+        packed_params: Physical parameters of this world.
         q: Coordinates in velocity order.
         slot: Sampling location within the integration interval.
 
@@ -64,12 +66,12 @@ def eval_strain_delta(
         return jnp.zeros((len(rows), 6), dtype=q.dtype)
     active = np.arange(width) < widths[:, None]
     columns = np.where(active, starts[:, None] + np.arange(width), 0)
-    components = np.where(active, plan.strain_basis.components[columns], -1)
+    components = np.where(active, motion_traversal.strain_basis.components[columns], -1)
     weights = _mode_values(
-        plan,
+        motion_traversal,
         jnp.asarray(rows, dtype=q.dtype),
         fraction,
-        params,
+        packed_params,
         slot,
         columns,
         components,
@@ -92,10 +94,10 @@ def eval_strain_delta(
 
 
 def _mode_values(
-    plan: traversal.Traversal,
+    motion_traversal: traversal.Traversal,
     steps: Array,
     fraction: Array,
-    params: Array,
+    packed_params: Array,
     slot: int,
     columns: Array | np.ndarray,
     components: Array | np.ndarray,
@@ -103,10 +105,10 @@ def _mode_values(
     """Evaluate scalar modes for a dense or interval-local column map.
 
     Args:
-        plan: Packed polynomial and sampled basis tables.
+        motion_traversal: Packed polynomial and sampled basis tables.
         steps: Selected motion increments.
         fraction: Normalized coordinate of each sample.
-        params: Packed physical fields.
+        packed_params: Packed physical fields.
         slot: Left, right or endpoint sample.
         columns: Shared indices or one row of local indices per step.
         components: Strain component corresponding to each index.
@@ -122,30 +124,32 @@ def _mode_values(
     prev = jnp.ones_like(x)
     polynomials = [prev]
     cur = x
-    max_degree = int(plan.steps[:, traversal.DEGREE].max())
+    max_degree = int(motion_traversal.steps[:, traversal.DEGREE].max())
     for k in range(1, max_degree + 1):
         polynomials.append(cur)
         values = jnp.where(degrees == k, cur[:, None], values)
         prev, cur = cur, ((2 * k + 1) * x * cur - k * prev) / (k + 1)
-    if len(plan.strain_basis.coefficients):
+    if len(motion_traversal.strain_basis.coefficients):
         base = steps[:, traversal.COEFFICIENT_START, None].astype(int)
         indices = base + columns - steps[:, traversal.START, None].astype(int)
-        modes = jnp.asarray(plan.strain_basis.coefficients, dtype=x.dtype)[
-            indices.clip(0, len(plan.strain_basis.coefficients) - 1)
+        modes = jnp.asarray(motion_traversal.strain_basis.coefficients, dtype=x.dtype)[
+            indices.clip(0, len(motion_traversal.strain_basis.coefficients) - 1)
         ]
         transformed = jnp.einsum(
             "ijk,ik->ij", modes, jnp.stack(polynomials[: modes.shape[-1]], axis=1)
         )
         values = jnp.where(base >= 0, transformed, values)
-    if plan.strain_basis.samples.shape[1]:
+    if motion_traversal.strain_basis.samples.shape[1]:
         base = steps[:, traversal.SAMPLE_START, None].astype(int)
         indices = base + columns - steps[:, traversal.START, None].astype(int)
-        samples = jnp.asarray(plan.strain_basis.samples[0, :, slot], dtype=x.dtype)
+        samples = jnp.asarray(
+            motion_traversal.strain_basis.samples[0, :, slot], dtype=x.dtype
+        )
         values = jnp.where(
             base >= 0, samples[indices.clip(0, len(samples) - 1)], values
         )
-    if plan.steps[:, traversal.NORMALIZE].any():
-        length = params[steps[:, traversal.FIELD].astype(int)]
+    if motion_traversal.steps[:, traversal.NORMALIZE].any():
+        length = packed_params[steps[:, traversal.FIELD].astype(int)]
         angular = components < 3
         values = values / jnp.where(
             (steps[:, traversal.NORMALIZE, None] > 0) & angular, length[:, None], 1

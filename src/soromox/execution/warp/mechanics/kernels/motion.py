@@ -6,10 +6,10 @@ import warp as wp
 from ....mechanics import traversal
 from ....status import StatusCode
 from ...math.spatial import Vec6d
-from ..assembly import Dynamics, joint_terms
+from ..assembly import DynamicsWorkspace, joint_terms
 from ..kinematics import (
     Motion,
-    Path,
+    MotionWorkspace,
     active_columns,
     compose_velocity_and_bias_acceleration,
     eval_increment,
@@ -23,9 +23,9 @@ _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 @wp.kernel
 def evaluate_increments_kernel(
     packed_params: wp.array2d[wp.float64],
-    offset: int,
+    configuration_offset: int,
     num_dofs: int,
-    path: Path,
+    motion_workspace: MotionWorkspace,
     valid: wp.array2d[int],
 ) -> None:
     """Evaluate relative motion concurrently over increments and worlds.
@@ -35,9 +35,9 @@ def evaluate_increments_kernel(
 
     Args:
         packed_params: Current physical parameters, state and applied load.
-        offset: Configuration start adjusted for floating coordinates.
+        configuration_offset: Configuration start adjusted for floating coordinates.
         num_dofs: Generalized velocity width.
-        path: Descriptors and reusable motion buffers.
+        motion_workspace: Descriptors and reusable motion buffers.
         valid: One validity flag per increment and world.
 
     Returns:
@@ -47,10 +47,10 @@ def evaluate_increments_kernel(
     identity = Motion()
     identity.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
     ok = eval_increment(
-        path,
+        motion_workspace,
         packed_params,
         world,
-        offset,
+        configuration_offset,
         num_dofs,
         index + 1,
         identity,
@@ -62,11 +62,13 @@ def evaluate_increments_kernel(
 
 
 @wp.func
-def compose_pose(path: Path, world: int, node: int, base: Motion) -> None:
+def compose_pose(
+    motion_workspace: MotionWorkspace, world: int, node: int, base: Motion
+) -> None:
     """Compose a relative pose and both motion derivatives.
 
     Args:
-        path: Relative increments and world motion storage.
+        motion_workspace: Relative increments and world motion storage.
         world: Local world.
         node: Current increment.
         base: Motion at its parent.
@@ -74,7 +76,7 @@ def compose_pose(path: Path, world: int, node: int, base: Motion) -> None:
     Returns:
         None. Store the world motion at the node.
     """
-    local = path.poses[world, node]
+    local = motion_workspace.poses[world, node]
     current = Motion()
     current.rotation = base.rotation * local.rotation
     current.position = base.position + base.rotation * local.position
@@ -83,16 +85,16 @@ def compose_pose(path: Path, world: int, node: int, base: Motion) -> None:
     )
     current.velocity = composed_velocity
     current.bias_acceleration = bias_acceleration
-    path.poses[world, node] = current
+    motion_workspace.poses[world, node] = current
 
 
 @wp.func
 def initialize_motion(
     packed_params: wp.array2d[wp.float64],
-    offset: int,
+    configuration_offset: int,
     num_dofs: int,
-    path: Path,
-    data: Dynamics,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
     valid: wp.array2d[int],
     world: int,
 ) -> bool:
@@ -100,10 +102,10 @@ def initialize_motion(
 
     Args:
         packed_params: Packed inputs.
-        offset: Velocity-aligned configuration start.
+        configuration_offset: Velocity-aligned configuration start.
         num_dofs: Velocity width.
-        path: Motion storage.
-        data: Joint and effort buffers.
+        motion_workspace: Motion storage.
+        dynamics_workspace: Joint and effort buffers.
         valid: Validity of each local increment.
         world: Group row.
 
@@ -112,14 +114,16 @@ def initialize_motion(
     """
     root = Motion()
     root.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
-    path.poses[world, 0] = root
-    for j in range(path.columns.shape[2]):
-        path.columns[world, 0, j] = Vec6d()
-    ok = joint_terms(data, packed_params, world, offset, num_dofs)
+    motion_workspace.poses[world, 0] = root
+    for j in range(motion_workspace.motion_columns.shape[2]):
+        motion_workspace.motion_columns[world, 0, j] = Vec6d()
+    ok = joint_terms(
+        dynamics_workspace, packed_params, world, configuration_offset, num_dofs
+    )
     for j in range(packed_params.shape[1]):
         if not wp.isfinite(packed_params[world, j]):
             ok = False
-    for node in range(1, path.steps.shape[0]):
+    for node in range(1, motion_workspace.steps.shape[0]):
         if valid[node - 1, world] == 0:
             ok = False
     return ok
@@ -128,10 +132,10 @@ def initialize_motion(
 @wp.kernel
 def compose_motion_kernel(
     packed_params: wp.array2d[wp.float64],
-    offset: int,
+    configuration_offset: int,
     num_dofs: int,
-    path: Path,
-    data: Dynamics,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
     valid: wp.array2d[int],
     status_codes: wp.array[int],
 ) -> None:
@@ -142,10 +146,10 @@ def compose_motion_kernel(
 
     Args:
         packed_params: Packed group inputs.
-        offset: Configuration start adjusted for floating coordinates.
+        configuration_offset: Configuration start adjusted for floating coordinates.
         num_dofs: Generalized velocity width.
-        path: Local increments in parent order, with the identity at node zero.
-        data: Joint metadata and generalized terms.
+        motion_workspace: Local increments in parent order, with the identity at node zero.
+        dynamics_workspace: Joint metadata and generalized terms.
         valid: Validity of each local increment.
         status_codes: Diagnostics in group order.
 
@@ -153,15 +157,25 @@ def compose_motion_kernel(
         None. Replace each increment with its spatial motion before visiting children.
     """
     world = wp.tid()
-    ok = initialize_motion(packed_params, offset, num_dofs, path, data, valid, world)
-    for node in range(1, path.steps.shape[0]):
-        parent = int(path.steps[node, traversal.PARENT])
-        start, stop = active_columns(path, node)
-        base = path.poses[world, parent]
-        compose_pose(path, world, node, base)
+    ok = initialize_motion(
+        packed_params,
+        configuration_offset,
+        num_dofs,
+        motion_workspace,
+        dynamics_workspace,
+        valid,
+        world,
+    )
+    for node in range(1, motion_workspace.steps.shape[0]):
+        parent = int(motion_workspace.steps[node, traversal.PARENT])
+        start, stop = active_columns(motion_workspace, node)
+        base = motion_workspace.poses[world, parent]
+        compose_pose(motion_workspace, world, node, base)
         for j in range(num_dofs):
-            column = path.columns[world, parent, j]
+            column = motion_workspace.motion_columns[world, parent, j]
             if j >= start and j < stop:
-                column += transport(base, path.columns[world, node, j])
-            path.columns[world, node, j] = column
+                column += transport(
+                    base, motion_workspace.motion_columns[world, node, j]
+                )
+            motion_workspace.motion_columns[world, node, j] = column
     status_codes[world] = wp.where(ok, 0, _INVALID_INPUT)

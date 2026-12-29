@@ -605,7 +605,7 @@ def check_linearly_implicit_euler(
         if case == "branches" and solver == "recursive":
             model = run.models[0]
             stepper = run.integrator(smx.LinearlyImplicitEuler(), dt=0.002)
-            assert stepper._joint_coupling(model).modes.shape[0] == 1
+            assert stepper._joint_impedance_modes(model).mode_matrix.shape[0] == 1
 
 
 def axial_rod() -> sm.Model:

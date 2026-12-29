@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from ..actuation import queries as actuation
 from ..arrays import Control, Parameters, State
 from ..derivatives import DifferentiableQuery
-from ..mechanics.coupling import JointCoupling, joint_coupling
+from ..mechanics.coupling import JointImpedanceModes, compute_joint_impedance_modes
 from ..queries import ErrorPolicy, UnsupportedQueryError
 from ..status import Status
 from .protocols import StepOperator
@@ -82,7 +82,7 @@ class FixedStepIntegrator:
     runtime: ModelRuntime
     dt: float
     operator: StepOperator
-    _couplings: dict[Model, JointCoupling] = field(
+    _joint_modes: dict[Model, JointImpedanceModes] = field(
         default_factory=dict, init=False, repr=False
     )
     _scratch: local = field(
@@ -95,24 +95,24 @@ class FixedStepIntegrator:
             raise ValueError("dt must be positive and finite")
         self.runtime.query("state_derivative")
         if (
-            self.implicit_passive_forces
+            self.uses_implicit_passive_forces
             and self.runtime.forward_dynamics_solver == "recursive"
         ):
             for model in self.runtime.groups:
-                coupling = joint_coupling(model, self.dt)
-                if coupling is not None:
-                    self._couplings[model] = coupling
+                joint_modes = compute_joint_impedance_modes(model, self.dt)
+                if joint_modes is not None:
+                    self._joint_modes[model] = joint_modes
 
     @property
-    def implicit_passive_forces(self) -> bool:
+    def uses_implicit_passive_forces(self) -> bool:
         """Check how the step evaluates elastic and damping forces.
 
         Returns:
             Whether to solve for the passive response over the bound interval.
         """
-        return getattr(self.operator, "implicit_passive_forces", False)
+        return getattr(self.operator, "uses_implicit_passive_forces", False)
 
-    def _joint_coupling(self, model: Model) -> JointCoupling | None:
+    def _joint_impedance_modes(self, model: Model) -> JointImpedanceModes | None:
         """Look up a model's implicit coupling.
 
         Args:
@@ -121,7 +121,7 @@ class FixedStepIntegrator:
         Returns:
             Coupled modes for recursive elimination or None for a local or dense solve.
         """
-        return self._couplings.get(model)
+        return self._joint_modes.get(model)
 
     def _advance(
         self, params, state, control, previous=None, out=None, *, scratch=None
@@ -171,7 +171,7 @@ class FixedStepIntegrator:
                 None,
                 "return",
                 stage=stage,
-                implicit_step=self if self.implicit_passive_forces else None,
+                implicit_integrator=self if self.uses_implicit_passive_forces else None,
             )
             if status is None:
                 status = diagnostics

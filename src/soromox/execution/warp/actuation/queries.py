@@ -459,7 +459,7 @@ def resolve(runtime: ModelRuntime) -> Callable:
             )
         else:
             status = stage.status
-            status_codes = stage.codes
+            status_codes = stage.validation_codes
             submit.zero(status_codes)
         groups = {
             model: launch(

@@ -5,7 +5,7 @@ from typing import Any
 
 import warp as wp
 
-from ...mechanics.coupling import JointCoupling
+from ...mechanics.coupling import JointImpedanceModes
 from ...status import StatusCode
 from ..math.spatial import Vec6d
 from .dense import factor_and_solve, solve_dense_load
@@ -17,66 +17,76 @@ _SINGULAR = wp.constant(int(StatusCode.SINGULAR))
 
 
 @wp.struct
-class CouplingFactors:
+class JointCouplingFactors:
     """Retain the response of a tree to the joint modes.
 
     Attributes:
-        modes: Constant joint modes in velocity order.
-        response: Local inverse applied to each mode, indexed by mode and world.
-        lower: Packed reduced Cholesky factor for each world.
-        effort: Per-world scratch for the modal efforts.
+        mode_matrix: Constant joint modes in velocity order.
+        mode_accelerations: Local inverse applied to each mode, indexed by mode and world.
+        reduced_cholesky_factor: Packed reduced Cholesky factor for each world.
+        modal_effort: Per-world scratch for the modal efforts.
     """
 
-    modes: wp.array2d[wp.float64]
-    response: wp.array3d[wp.float64]
-    lower: wp.array2d[wp.float64]
-    effort: wp.array2d[wp.float64]
+    mode_matrix: wp.array2d[wp.float64]
+    mode_accelerations: wp.array3d[wp.float64]
+    reduced_cholesky_factor: wp.array2d[wp.float64]
+    modal_effort: wp.array2d[wp.float64]
 
 
 @wp.struct
-class CoupledJoints:
+class JointCouplingWorkspace:
     """Bind the coefficients and scratch of a coupled step.
 
     Attributes:
-        elastic: Modal spring coefficients in velocity order.
-        preload: Modal preload at zero position.
+        modal_spring_coefficients: Modal spring coefficients in velocity order.
+        modal_preload: Modal preload at zero position.
         factors: Constant modes and per-world response buffers.
     """
 
-    elastic: wp.array2d[wp.float64]
-    preload: wp.array[wp.float64]
-    factors: CouplingFactors
+    modal_spring_coefficients: wp.array2d[wp.float64]
+    modal_preload: wp.array[wp.float64]
+    factors: JointCouplingFactors
 
 
-def allocate_coupling(
-    coupling: JointCoupling, num_worlds: int, device: Any
-) -> CoupledJoints:
+def allocate_joint_coupling(
+    joint_modes: JointImpedanceModes, num_worlds: int, device: Any
+) -> JointCouplingWorkspace:
     """Prepare only the active joint modes.
 
     Args:
-        coupling: Static coefficients for this mechanism and step.
+        joint_modes: Static coefficients for this mechanism and step.
         num_worlds: Number of rows sharing this layout.
         device: Warp device for this group.
 
     Returns:
         Private coupled step storage.
     """
-    rank, width = coupling.modes.shape
-    data = CoupledJoints()
-    data.elastic = wp.array(coupling.elastic, dtype=wp.float64, device=device)
-    data.preload = wp.array(coupling.preload, dtype=wp.float64, device=device)
-    factors = CouplingFactors()
-    factors.modes = wp.array(coupling.modes, dtype=wp.float64, device=device)
-    factors.response = wp.empty(
-        (rank, num_worlds, width), dtype=wp.float64, device=device
+    num_modes, num_dofs = joint_modes.mode_matrix.shape
+    joint_coupling = JointCouplingWorkspace()
+    joint_coupling.modal_spring_coefficients = wp.array(
+        joint_modes.modal_spring_coefficients, dtype=wp.float64, device=device
     )
-    factors.lower = wp.empty((num_worlds, rank * rank), dtype=wp.float64, device=device)
-    factors.effort = wp.empty((num_worlds, rank), dtype=wp.float64, device=device)
-    data.factors = factors
-    return data
+    joint_coupling.modal_preload = wp.array(
+        joint_modes.modal_preload, dtype=wp.float64, device=device
+    )
+    factors = JointCouplingFactors()
+    factors.mode_matrix = wp.array(
+        joint_modes.mode_matrix, dtype=wp.float64, device=device
+    )
+    factors.mode_accelerations = wp.empty(
+        (num_modes, num_worlds, num_dofs), dtype=wp.float64, device=device
+    )
+    factors.reduced_cholesky_factor = wp.empty(
+        (num_worlds, num_modes * num_modes), dtype=wp.float64, device=device
+    )
+    factors.modal_effort = wp.empty(
+        (num_worlds, num_modes), dtype=wp.float64, device=device
+    )
+    joint_coupling.factors = factors
+    return joint_coupling
 
 
-def retain_coupling(factors: CouplingFactors) -> CouplingFactors:
+def retain_coupling(factors: JointCouplingFactors) -> JointCouplingFactors:
     """Keep a linearization valid across later steps.
 
     Args:
@@ -85,17 +95,17 @@ def retain_coupling(factors: CouplingFactors) -> CouplingFactors:
     Returns:
         Independent factors and solve scratch sharing only immutable modes.
     """
-    saved = CouplingFactors()
-    saved.modes = factors.modes
-    saved.response = wp.clone(factors.response)
-    saved.lower = wp.clone(factors.lower)
-    saved.effort = wp.empty_like(factors.effort)
+    saved = JointCouplingFactors()
+    saved.mode_matrix = factors.mode_matrix
+    saved.mode_accelerations = wp.clone(factors.mode_accelerations)
+    saved.reduced_cholesky_factor = wp.clone(factors.reduced_cholesky_factor)
+    saved.modal_effort = wp.empty_like(factors.modal_effort)
     return saved
 
 
 @wp.func
 def _apply_effort(
-    factors: CouplingFactors, world: int, result: wp.array2d[wp.float64]
+    factors: JointCouplingFactors, world: int, result: wp.array2d[wp.float64]
 ) -> int:
     """Add the acceleration induced by the solved joint efforts.
 
@@ -109,8 +119,10 @@ def _apply_effort(
     """
     for j in range(result.shape[1]):
         value = result[world, j]
-        for i in range(factors.modes.shape[0]):
-            value += factors.response[i, world, j] * factors.effort[world, i]
+        for i in range(factors.mode_matrix.shape[0]):
+            value += (
+                factors.mode_accelerations[i, world, j] * factors.modal_effort[world, i]
+            )
         if not wp.isfinite(value):
             return _INVALID
         result[world, j] = value
@@ -119,83 +131,95 @@ def _apply_effort(
 
 @wp.kernel
 def solve_joint_efforts_kernel(
-    first: int,
-    data: CoupledJoints,
-    tree: RecursiveFactors,
-    columns: wp.array3d[Vec6d],
-    params: wp.array2d[wp.float64],
-    offset: int,
+    first_world: int,
+    joint_coupling: JointCouplingWorkspace,
+    recursive_factors: RecursiveFactors,
+    motion_columns: wp.array3d[Vec6d],
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
     dt: wp.float64,
     result: wp.array2d[wp.float64],
-    codes: wp.array[int],
+    status_codes: wp.array[int],
 ) -> None:
     """Solve for coupled effort without applying stiff spring loads twice.
 
     Args:
-        first: First world assigned to this worker.
-        data: Joint modes and reduced storage.
-        tree: Local factors and load scratch.
-        columns: Local motion columns.
-        params: Packed mechanical operands.
-        offset: Configuration start aligned with the velocity columns.
+        first_world: First world assigned to this worker.
+        joint_coupling: Joint modes and reduced storage.
+        recursive_factors: Local factors and load scratch.
+        motion_columns: Local motion columns.
+        packed_params: Packed mechanical operands.
+        configuration_offset: Configuration start aligned with the velocity columns.
         dt: Integration step in seconds.
         result: Free acceleration updated in place.
-        codes: Per-world solver status.
+        status_codes: Per-world solver status.
 
     Returns:
         None. Retain response columns and reduced factors for derivatives.
     """
-    world = first + wp.tid()
-    if codes[world] != 0:
+    world = first_world + wp.tid()
+    if status_codes[world] != 0:
         return
-    factors = data.factors
-    rank = factors.modes.shape[0]
-    width = result.shape[1]
+    factors = joint_coupling.factors
+    num_modes = factors.mode_matrix.shape[0]
+    num_dofs = result.shape[1]
     code = int(0)
-    for i in range(rank):
-        drive = data.preload[i]
-        for j in range(width):
-            u = factors.modes[i, j]
-            factors.response[i, world, j] = u
-            drive -= data.elastic[i, j] * params[world, offset + j]
-            drive -= u * (params[world, offset + width + j] / dt + result[world, j])
-        factors.effort[world, i] = drive
-        code = solve_recursive_load(tree, columns, world, factors.response[i])
+    for i in range(num_modes):
+        modal_load = joint_coupling.modal_preload[i]
+        for j in range(num_dofs):
+            u = factors.mode_matrix[i, j]
+            factors.mode_accelerations[i, world, j] = u
+            modal_load -= (
+                joint_coupling.modal_spring_coefficients[i, j]
+                * packed_params[world, configuration_offset + j]
+            )
+            modal_load -= u * (
+                packed_params[world, configuration_offset + num_dofs + j] / dt
+                + result[world, j]
+            )
+        factors.modal_effort[world, i] = modal_load
+        code = solve_recursive_load(
+            recursive_factors, motion_columns, world, factors.mode_accelerations[i]
+        )
         if code != 0:
             break
         for k in range(i + 1):
             entry = wp.float64(0.0)
             if k == i:
                 entry = wp.float64(1.0)
-            for j in range(width):
-                entry += factors.modes[k, j] * factors.response[i, world, j]
-            factors.lower[world, i * rank + k] = entry
+            for j in range(num_dofs):
+                entry += (
+                    factors.mode_matrix[k, j] * factors.mode_accelerations[i, world, j]
+                )
+            factors.reduced_cholesky_factor[world, i * num_modes + k] = entry
     if code == 0:
-        if factor_and_solve(factors.lower, factors.effort, world, rank):
+        if factor_and_solve(
+            factors.reduced_cholesky_factor, factors.modal_effort, world, num_modes
+        ):
             code = _apply_effort(factors, world, result)
         else:
             code = _SINGULAR
-    codes[world] = code
+    status_codes[world] = code
     if code != 0:
-        for j in range(width):
+        for j in range(num_dofs):
             result[world, j] = wp.float64(wp.nan)
 
 
 @wp.kernel
 def solve_coupled_load_kernel(
-    tree: RecursiveFactors,
-    columns: wp.array3d[Vec6d],
-    factors: CouplingFactors,
-    seed: wp.array2d[Any],
+    recursive_factors: RecursiveFactors,
+    motion_columns: wp.array3d[Vec6d],
+    factors: JointCouplingFactors,
+    generalized_load: wp.array2d[Any],
     result: wp.array2d[wp.float64],
 ) -> None:
     """Apply the full inverse to a derivative seed using saved factors.
 
     Args:
-        tree: Local tree factors.
-        columns: Saved motion columns.
+        recursive_factors: Local tree factors.
+        motion_columns: Saved motion columns.
         factors: Reduced factors and mode responses.
-        seed: Generalized load or adjoint, shared or per world.
+        generalized_load: Generalized load or adjoint, shared or per world.
         result: Independent solution storage.
 
     Returns:
@@ -203,12 +227,14 @@ def solve_coupled_load_kernel(
     """
     world = wp.tid()
     for j in range(result.shape[1]):
-        result[world, j] = wp.float64(seed[world % seed.shape[0], j])
-    solve_recursive_load(tree, columns, world, result)
-    for i in range(factors.modes.shape[0]):
+        result[world, j] = wp.float64(
+            generalized_load[world % generalized_load.shape[0], j]
+        )
+    solve_recursive_load(recursive_factors, motion_columns, world, result)
+    for i in range(factors.mode_matrix.shape[0]):
         value = wp.float64(0.0)
         for j in range(result.shape[1]):
-            value -= factors.modes[i, j] * result[world, j]
-        factors.effort[world, i] = value
-    solve_dense_load(factors.lower, factors.effort, world)
+            value -= factors.mode_matrix[i, j] * result[world, j]
+        factors.modal_effort[world, i] = value
+    solve_dense_load(factors.reduced_cholesky_factor, factors.modal_effort, world)
     _apply_effort(factors, world, result)

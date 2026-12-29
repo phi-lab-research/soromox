@@ -41,7 +41,7 @@ def record(
     integrator = binding.operation.__self__ if binding.name == "step" else None
 
     def implicit_solve(
-        dynamics: layout.Dynamics,
+        dynamics_layout: layout.DynamicsLayout,
         packed_params: np.ndarray,
         q: np.ndarray,
         v: np.ndarray,
@@ -50,7 +50,7 @@ def record(
         """Hold the primal acceleration fixed when differentiating the residual.
 
         Args:
-            dynamics: Mass and motion layout.
+            dynamics_layout: Mass and motion layout.
             packed_params: Symbolic physical parameters.
             q: Trial configuration.
             v: Trial generalized velocities.
@@ -63,13 +63,13 @@ def record(
         fixed = graph.input(stage.acceleration)
         residual = force - record_recursive_dynamics(
             graph,
-            dynamics,
+            dynamics_layout,
             packed_params,
             q,
             v,
             fixed,
             dt=integrator.dt
-            if integrator and integrator.implicit_passive_forces
+            if integrator and integrator.uses_implicit_passive_forces
             else 0.0,
         )
         slots = [graph.scalar(x).index for x in residual]
