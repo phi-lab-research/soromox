@@ -9,7 +9,8 @@ from .actuation.actuator_models import CustomActuatorModel
 from .actuation.transmissions import Chamber, JointEffort
 from .cross_sections import CrossSectionProfile, MaterialProfile
 from .selection import _validate
-from .views import Actuator, Entity, Handle, Inertia, Joint, Link
+from .specs import JointSpec
+from .views import Actuator, Entity, Handle, Inertia, Link
 
 if TYPE_CHECKING:
     from .model import Model
@@ -164,8 +165,10 @@ class ParameterSelection:
         if not all(isinstance(item, Entity) for item in entities):
             raise TypeError("Parameter targets must be model views")
         _validate(entities)
-        if not all(type(item) is type(entities[0]) for item in entities):
+        if not all(type(item.spec) is type(entities[0].spec) for item in entities):
             raise TypeError("Parameter targets must have the same entity kind")
+        if len({item.spec for item in entities}) != len(entities):
+            raise ValueError("Duplicate parameter target")
         if not self.keep_entity_axis and len(entities) != 1:
             raise ValueError("Only one parameter target can omit the entity axis")
         object.__setattr__(self, "entities", entities)
@@ -227,7 +230,7 @@ def _field_shape(entity: Entity, name: str) -> tuple[int, ...]:
             name == "cross_section_angle" or name in dimensions[cross_section.shape]
         ):
             return shape
-    elif isinstance(entity, Joint):
+    elif isinstance(entity.spec, JointSpec):
         if entity.spec.axis is not None:
             if name == "axis":
                 return (3,)

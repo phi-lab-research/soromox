@@ -83,6 +83,12 @@ describe storage. The world pose of a finger also depends on its ancestors.
 See [Kinematics of chains and trees](../kinematics-and-dynamics.md#kinematics-of-chains-and-trees)
 for how this affects the Jacobian.
 
+To select one position and velocity, use a [joint motion](links-and-joints.md#combine-joint-motions)
+or a link's `strain_coordinate(component=..., mode=..., cell=...)`.
+A selection cannot contain both a coordinate and its entire joint or link.
+Use the joint motion to edit its physical fields. Rod material properties
+belong to the link.
+
 ## Identify physical inputs
 
 A specification can belong to several builds. A view such as

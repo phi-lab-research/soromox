@@ -19,7 +19,8 @@ def entities(model: sm.Model) -> tuple:
         Entity owners including the model-wide field sentinel.
     """
     spec = model.spec
-    return (None, *spec.links, *spec.joints, *spec.inertias, *spec.actuators)
+    members = (motion for joint in spec.joints for motion in joint.motions)
+    return (None, *spec.links, *spec.joints, *members, *spec.inertias, *spec.actuators)
 
 
 def layout_signature(model: sm.Model) -> tuple:

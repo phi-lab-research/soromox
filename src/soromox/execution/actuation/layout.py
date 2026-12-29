@@ -164,7 +164,7 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
             channels[channel, FILTER_INDEX] = model[drive].actuator_state.start
             filters.append((model, drive, "time_constant"))
         if isinstance(target, sm.JointEffort):
-            joint = model[target.joint].layout
+            joint = model._scalar_joint_layouts[target.joint]
             channels[channel, :3] = (joint.q.start, joint.v.start, len(gears))
             gears.append((model, drive, "gear"))
             continue

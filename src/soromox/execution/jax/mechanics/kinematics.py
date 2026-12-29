@@ -61,7 +61,12 @@ def eval_relative_motion(
         else:
             parts.append(jax.vmap(se3.exp)(xi))
     if len(groups.joints):
-        joint = eval_joint_motion(steps[groups.joints], packed_params, values)
+        joint = eval_joint_motion(
+            steps[groups.joints],
+            packed_params,
+            values,
+            has_screws=groups.has_screws,
+        )
         parts.append(jax.vmap(se3.exp)(joint))
     increments = jnp.concatenate(parts)[groups.order]
     for i in range(1, min(len(motion_traversal.steps), 3)):

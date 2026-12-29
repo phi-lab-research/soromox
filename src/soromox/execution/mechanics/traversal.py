@@ -40,7 +40,8 @@ DEGREE = NORMALIZE + 1
 SAMPLE_START = DEGREE + 1
 # Columns in each sampled mode row.
 LEFT, RIGHT, END = range(3)
-FIXED, REVOLUTE, PRISMATIC, BACKBONE, PLANAR, FREE = range(6)
+FIXED, REVOLUTE, PRISMATIC, BACKBONE, PLANAR, FREE, SCREW = range(7)
+_SCALAR_KINDS = {"revolute": REVOLUTE, "prismatic": PRISMATIC, "screw": SCREW}
 
 
 @dataclass(frozen=True)
@@ -65,13 +66,15 @@ class MotionGroups:
     Attributes:
         fixed: Constant poses and mounts for free and planar roots.
         strain: Nonempty batches of backbone intervals.
-        joints: Scalar revolute and prismatic joint rows.
+        joints: Revolute, prismatic and screw joint rows.
+        has_screws: Whether the joint batch reads pitch parameters.
         order: Gather from the concatenated batches back to traversal order.
     """
 
     fixed: np.ndarray
     strain: tuple[StrainGroup, ...]
     joints: np.ndarray
+    has_screws: bool
     order: np.ndarray
 
     @classmethod
@@ -87,7 +90,7 @@ class MotionGroups:
         """
         kinds = steps[:, KIND]
         fixed = np.flatnonzero(np.isin(kinds, (FIXED, PLANAR, FREE)))
-        joints = np.flatnonzero(np.isin(kinds, (REVOLUTE, PRISMATIC)))
+        joints = np.flatnonzero(np.isin(kinds, (REVOLUTE, PRISMATIC, SCREW)))
         strain = []
         for variable in (False, True):
             for planar in (True, False):
@@ -99,7 +102,13 @@ class MotionGroups:
                 if len(indices):
                     strain.append(StrainGroup(indices, variable, planar))
         packed = np.concatenate((fixed, *(group.indices for group in strain), joints))
-        return cls(fixed, tuple(strain), joints, np.argsort(packed))
+        return cls(
+            fixed,
+            tuple(strain),
+            joints,
+            bool(np.any(kinds == SCREW)),
+            np.argsort(packed),
+        )
 
 
 @dataclass
@@ -236,17 +245,19 @@ class Builder:
             after = before
             if joint.kind in ("planar", "free"):
                 after = self.add(before, PLANAR if joint.kind == "planar" else FREE)
-            elif joint.kind != "fixed":
-                self.offsets[joint] = self.width
-                self.add_field(joint, "axis", 3)
-                kind = REVOLUTE if joint.kind == "revolute" else PRISMATIC
-                after = self.add(
-                    before,
-                    kind,
-                    self.offsets[joint],
-                    joint_layout.v.start,
-                    joint_layout.v.stop,
-                )
+            elif joint.motions:
+                # Adjacent pivots share a fixed transform. Preserve both outer
+                # anchors, even when the first or last pivot is offset.
+                previous = sm.Transform()
+                for motion in joint.motions:
+                    pivot = motion.parent_xform
+                    if pivot != previous:
+                        after = self.fixed(after, previous.inverse() @ pivot)
+                    after = self.scalar_motion(after, motion)
+                    previous = pivot
+                after = self.fixed(after, previous.inverse())
+            elif joint.axis is not None:
+                after = self.scalar_motion(before, joint)
             self.anchors[index] = before, after
             if binding == sm.FrameBinding.CHILD_ANCHOR:
                 break
@@ -262,6 +273,29 @@ class Builder:
                 if layout is not None:
                     self.strain_bases[self.offsets[link]] = layout
                     self.components[link_layout.v] = layout.components * layout.cells
+
+    def scalar_motion(self, parent: int, motion: sm.JointSpec) -> int:
+        """Bind one scalar increment in its local pivot frame.
+
+        Args:
+            parent: Incoming pivot node.
+            motion: Standalone joint or member of a compound joint.
+
+        Returns:
+            Node after the motion, with pitch packed after the axis for screws.
+        """
+        layout = self.model._scalar_joint_layouts[motion]
+        self.offsets[motion] = self.width
+        self.add_field(motion, "axis", 3)
+        if motion.pitch is not None:
+            self.add_field(motion, "pitch")
+        return self.add(
+            parent,
+            _SCALAR_KINDS[motion.kind],
+            self.offsets[motion],
+            layout.v.start,
+            layout.v.stop,
+        )
 
     def add_field(self, owner: Any, name: str, width: int = 1) -> None:
         """Register physical storage shared by all worlds.
@@ -528,7 +562,13 @@ class Builder:
         )
         before, after = self.anchors.get(0, (0, 0))
         translations = (before,) if before else ()
-        if steps[after, KIND] in (FREE, PLANAR, PRISMATIC):
+        # A slide following a rotation in a compound root changes the lever
+        # arm of that rotation. Only a direct root translation can be removed.
+        if steps[after, PARENT] == before and steps[after, KIND] in (
+            FREE,
+            PLANAR,
+            PRISMATIC,
+        ):
             translations += (after,)
         return Traversal(
             tuple(self.fields),

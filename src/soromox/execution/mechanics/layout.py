@@ -164,10 +164,7 @@ def build_dynamics_layout(
     """
     builder = traversal.Builder(model, num_worlds, frame_rows)
     scalar_joint_offsets = []
-    for motion in model.joint_layouts:
-        joint = motion.joint
-        if joint.kind in ("fixed", "planar", "free"):
-            continue
+    for joint, motion in model._scalar_joint_layouts.items():
         scalar_joint_offsets.append(
             (motion.v.start, builder.offsets[joint], builder.width)
         )

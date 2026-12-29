@@ -14,17 +14,22 @@ from tests.cases.mechanisms import compliant_arm, filtered_flexor
 from tests.execution.mechanical_cases import MECHANICAL_CASES
 
 
-@pytest.mark.parametrize("case", MECHANICAL_CASES)
-def test_mechanical_reference(device: str, case: Callable) -> None:
+@pytest.mark.parametrize("case,solver", MECHANICAL_CASES)
+def test_mechanical_reference(device: str, case: Callable, solver: str) -> None:
     """Compare native computations with independent equations.
 
     Args:
         device: Warp device alias.
         case: Reference calculation shared by JAX and Warp.
+        solver: Forward dynamics algorithm.
     """
     case(
         lambda model: model.prepare(
-            backend="warp", device=device, dtype="float64", num_worlds=2
+            backend="warp",
+            device=device,
+            dtype="float64",
+            num_worlds=2,
+            forward_dynamics_solver=solver,
         ),
         lambda x: wp.array(x, dtype=wp.float64, device=device),
         lambda x: x.numpy(),

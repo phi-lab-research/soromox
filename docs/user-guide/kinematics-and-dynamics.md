@@ -8,7 +8,8 @@ before numerical work begins.
 ## Kinematics of chains and trees
 
 JAX and Warp evaluate poses and Jacobians on open trees with fixed,
-revolute and prismatic joints. Each joint composes its parent transform, relative
+revolute, prismatic, screw and [compound joints](modeling/links-and-joints.md#combine-joint-motions).
+Each joint composes its parent transform, relative
 motion and inverse child transform. Combine rigid bodies, rigid backbones
 and Legendre strain fields of different orders. Use `fraction` for a material
 point that follows length edits and `s` for a distance in meters.

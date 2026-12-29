@@ -16,13 +16,17 @@ def eval_joint_motion(
         packed_params: World rows of physical inputs.
         local_world_id: Group row.
         field: Axis offset.
-        kind: Revolute or prismatic motion.
+        kind: Revolute, prismatic or screw motion.
 
     Returns:
-        Unit angular or linear screw.
+        Angular and linear velocity per unit coordinate rate.
     """
     screw = Vec6d()
     offset = wp.where(kind == traversal.PRISMATIC, 3, 0)
     for i in range(3):
         screw[offset + i] = packed_params[local_world_id, field + i]
+    if kind == traversal.SCREW:
+        pitch = packed_params[local_world_id, field + 3]
+        for i in range(3):
+            screw[3 + i] = pitch * screw[i]
     return screw

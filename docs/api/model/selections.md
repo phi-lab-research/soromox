@@ -7,6 +7,7 @@ slices for individual links and joints.
 | Expression | Result |
 |---|---|
 | `model[link]`, `model[joint]` | A link or joint view with its layout and frames |
+| `model[coordinate]` | One scalar position and velocity in this build |
 | `model[actuator]`, `model[inertia]` | A drive with command and state slices, or a mass with a bound frame |
 | `model[start:end]` | An inclusive chain along the primary tree |
 | `model[link, joint, ...]` | Configuration and velocity maps in request order |
@@ -28,6 +29,8 @@ slices for individual links and joints.
 ::: soromox.model.Inertia
     options:
       show_bases: false
+
+::: soromox.model.CoordinateView
 
 ::: soromox.model.CoordinateSelection
 

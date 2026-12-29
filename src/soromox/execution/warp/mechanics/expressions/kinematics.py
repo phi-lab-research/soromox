@@ -12,6 +12,26 @@ from ...math.expressions.spatial import (
 from .strain_basis import eval_strain_basis
 
 
+def joint_motion_column(row: np.ndarray, packed: np.ndarray) -> np.ndarray:
+    """Form the symbolic twist of a scalar joint in its pivot frame.
+
+    Args:
+        row: Traversal row for the motion.
+        packed: Physical inputs including the axis and optional pitch.
+
+    Returns:
+        Angular and linear velocity per unit coordinate rate.
+    """
+    field = int(row[traversal.FIELD])
+    kind = row[traversal.KIND]
+    column = np.zeros(6, object)
+    start = 3 if kind == traversal.PRISMATIC else 0
+    column[start : start + 3] = packed[field : field + 3]
+    if kind == traversal.SCREW:
+        column[3:] = column[:3] * packed[field + 3]
+    return column
+
+
 def eval_relative_motion(
     motion_traversal: traversal.Traversal, packed: np.ndarray, q: np.ndarray
 ) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
@@ -73,11 +93,7 @@ def eval_relative_motion(
                 increments[i] = (a + b) * (0.5 * h) + bracket * ((3**0.5 / 12) * h * h)
             motion = exp_se3(increments[i])
         else:
-            xi = np.zeros(6, object)
-            start = 3 if kind == traversal.PRISMATIC else 0
-            xi[start : start + 3] = (
-                packed[field : field + 3] * aligned_q[int(row[traversal.START])]
-            )
+            xi = joint_motion_column(row, packed) * aligned_q[int(row[traversal.START])]
             motion = exp_se3(xi)
         poses.append(motion)
     return poses, increments

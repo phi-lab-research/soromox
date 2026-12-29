@@ -16,7 +16,7 @@ from .assembly import (
     eval_effective_inertia_correction,
     eval_mass_site,
 )
-from .kinematics import eval_relative_motion
+from .kinematics import eval_relative_motion, joint_motion_column
 
 
 def _spatial_inertia(
@@ -233,12 +233,7 @@ def record_recursive_dynamics(
             )
             local = left_jacobian_columns(graph, xi, directions)
         else:
-            # A revolute or prismatic increment has a constant screw in
-            # its parent frame. Keep the axis symbolic for parameter edits.
-            offset = int(row[traversal.FIELD])
-            start = 3 if row[traversal.KIND] == traversal.PRISMATIC else 0
-            local = np.zeros((6, 1), object)
-            local[start : start + 3, 0] = packed_params[offset : offset + 3]
+            local = joint_motion_column(row, packed_params)[:, None]
         basis = _world_motion(base, local)
         columns[i] = basis
         ranges[i] = sl

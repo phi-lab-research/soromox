@@ -261,7 +261,14 @@ class Selection:
                 if prefix == "link":
                     entities = tuple(layout.link for layout in model.link_layouts)
                 elif prefix == "joint":
-                    entities = tuple(layout.joint for layout in model.joint_layouts)
+                    keys = [
+                        (model, joint, field)
+                        for joint in model._scalar_joint_layouts
+                        if (model, joint, field) in self.data._leaves
+                    ]
+                    if not keys:
+                        raise ValueError(f"Unknown parameter {name}")
+                    return keys, None, "stack"
                 else:
                     entities = {
                         "inertia": model.spec.inertias,

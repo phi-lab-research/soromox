@@ -9,8 +9,8 @@ from numpy.typing import ArrayLike
 
 from .actuation.actuators import ActuatorSpec
 from .frames import Frame, FrameBinding, _FrameOwner
-from .layout import JointLayout, LinkLayout
-from .specs import InertiaSpec, JointSpec, LinkSpec
+from .layout import JointLayout, LinkLayout, strain_offset
+from .specs import Coordinate, InertiaSpec, JointSpec, LinkSpec
 
 if TYPE_CHECKING:
     from .model import Model
@@ -219,5 +219,45 @@ class Inertia(_View):
         return replace(frame, owner=self.owner[frame.owner])
 
 
-Entity = Link | Joint | Actuator | Inertia
-Handle = _Spec | Entity
+@dataclass(frozen=True, slots=True)
+class CoordinateView:
+    """Bind a scalar joint motion or strain coefficient to a model.
+
+    Args:
+        owner: Model providing the coordinate slices.
+        coordinate: Selector on a joint or rod in this model.
+    """
+
+    owner: Model = field(repr=False)
+    """Build defining the state layout."""
+    coordinate: Coordinate
+    """Scalar selector with its original physical owner."""
+    layout: JointLayout | LinkLayout = field(init=False, compare=False)
+    """Layout restricted to one position and one velocity."""
+
+    def __post_init__(self) -> None:
+        """Validate ownership and resolve the selected scalar slices."""
+        source = self.owner[self.coordinate.owner]
+        if isinstance(source, Joint):
+            layout = self.owner._scalar_joint_layouts[
+                self.coordinate.motion or source.spec
+            ]
+        else:
+            link = source.layout
+            offset = strain_offset(link, self.coordinate, {})
+            q, v = link.q.start + offset, link.v.start + offset
+            layout = replace(link, q=slice(q, q + 1), v=slice(v, v + 1))
+        object.__setattr__(self, "layout", layout)
+
+    @property
+    def spec(self) -> JointSpec | LinkSpec:
+        """Identify the physical source.
+
+        Returns:
+            Scalar motion or link owning the selected coefficient.
+        """
+        return self.coordinate.motion or self.coordinate.owner
+
+
+Entity = Link | Joint | Actuator | Inertia | CoordinateView
+Handle = _Spec | Coordinate | Entity

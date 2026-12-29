@@ -145,6 +145,25 @@ def test_compound_with_rigid_links_and_planar_root() -> None:
         model[yaw]
 
 
+def test_scalar_coordinates_with_free_root() -> None:
+    """Preserve distinct configuration and velocity offsets and reject overlaps."""
+    spec = replace(hinged_rod(), root_joint=smx.JointSpec.free())
+    proximal, distal = spec.links
+    joint = spec.joints[1]
+    model = spec.build(spatial_discretization=_LINEAR)
+    bend = distal.strain_coordinate(component="kappa_z", mode=1)
+    selected = model[bend, joint.coordinate()]
+    assert selected.q_indices == (11, 9)
+    assert selected.v_indices == (10, 8)
+    assert model[model[bend]].spec is distal
+    with pytest.raises(ValueError, match="overlapping"):
+        model[proximal:distal, bend]
+    with pytest.raises(ValueError, match="another model"):
+        spec.build(spatial_discretization=_LINEAR)[model[bend]]
+    with pytest.raises(ValueError, match="Duplicate"):
+        model.parameters[joint, joint.coordinate()]
+
+
 def test_frames_and_build_ownership() -> None:
     """Preserve frame bindings and distinguish two builds of the same graph."""
     spec = filtered_flexor()
