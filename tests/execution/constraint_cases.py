@@ -35,6 +35,9 @@ def check_constraints(prepare: Callable, host: Callable) -> None:
         )
         result = run.constraint_dynamics(params, state)
         np.testing.assert_array_equal(host(result.rank), [2, 2])
+        np.testing.assert_array_equal(
+            host(result.num_dependent_rows), [2 if kind == "point" else 5] * 2
+        )
         np.testing.assert_allclose(host(result.acceleration), 0, atol=1e-10)
         np.testing.assert_allclose(
             host(result.generalized_force), [[0, -0.8 * 9.81 * 0.2]] * 2, atol=1e-10
@@ -61,6 +64,7 @@ def check_constraints(prepare: Callable, host: Callable) -> None:
         params, run.state(params), regularization=0.01
     )
     np.testing.assert_array_equal(host(regularized.rank), [1, 1])
+    np.testing.assert_array_equal(host(regularized.num_dependent_rows), [1, 1])
     np.testing.assert_allclose(
         host(regularized.reactions[lock]),
         host(regularized.reactions[other]),

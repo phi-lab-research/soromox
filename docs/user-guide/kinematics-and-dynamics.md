@@ -409,3 +409,16 @@ acceleration = run.forward_dynamics(params, state, external_force=effort)
 terms = run.dynamics_terms(params, state)
 assert terms[chain].inertia_matrix.shape == (2, 2, 2)
 ```
+
+## Interpreting constraint reactions
+
+Check `result.num_dependent_rows` after calling `run.constraint_dynamics(params, state)`.
+A positive value means that multiple rows describe the same restriction on motion.
+Only the net reaction `result.generalized_force` is determined by the exact equations.
+Individual forces in `result.reactions` can depend on how the solver handles redundant
+rows. Regularization selects a distribution by introducing compliance. The reported
+rank and dependent row count describe the physical system before regularization.
+
+For large systems, pass `response_batch_size` to `model.prepare` on Warp to limit
+the number of simultaneous load columns per world. One reuses existing recursive
+scratch. This trades parallelism for memory on CUDA.

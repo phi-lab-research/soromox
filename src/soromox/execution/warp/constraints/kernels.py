@@ -233,6 +233,7 @@ def solve_kernel(
     reaction: wp.array2d[wp.float64],
     force: wp.array2d[wp.float64],
     rank: wp.array[int],
+    num_dependent_rows: wp.array[int],
     codes: wp.array[int],
     out: wp.array2d[Any],
 ) -> None:
@@ -251,6 +252,7 @@ def solve_kernel(
         reaction: Row multipliers.
         force: Generalized reaction.
         rank: Independent equation count.
+        num_dependent_rows: Active rows left after subtracting the physical rank.
         codes: Per-world numerical failures.
         out: Corrected acceleration, displacement or velocity.
 
@@ -286,6 +288,7 @@ def solve_kernel(
         # Compliance can make duplicate rows invertible. Report the rank
         # of the physical equations using the now disposable factor storage.
         rank[w] = _factor_response(w, jac, response, zero, tolerance, system)
+    num_dependent_rows[w] = count - rank[w]
     for k in range(n):
         corrected = wp.float64(0.0)
         if mode != 1:

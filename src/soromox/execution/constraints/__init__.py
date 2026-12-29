@@ -71,6 +71,10 @@ class ConstraintResult(NamedTuple):
     reactions: ConstraintRows
     generalized_force: Any
     rank: Any
+    """Independent active equations per world before regularization."""
+    num_dependent_rows: Any
+    """Redundant active rows per world. Individual reaction values can be
+    ambiguous when positive. Use generalized_force for the net reaction."""
 
 
 def shifted(state: State, q: Any, v: Any) -> State:

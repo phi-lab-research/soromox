@@ -147,6 +147,7 @@ def _solve(
     reaction = wp.empty_like(gap)
     force = wp.empty(free.shape, dtype=wp.float64, device=device)
     rank = wp.empty(worlds, dtype=int, device=device)
+    num_dependent_rows = wp.empty_like(rank)
     codes = wp.empty_like(rank)
     tolerance = 1.0e-11 if free.dtype == wp.float64 else 3.0e-5
     if out is None:
@@ -167,6 +168,7 @@ def _solve(
             reaction,
             force,
             rank,
+            num_dependent_rows,
             codes,
             out,
         ],
@@ -174,7 +176,9 @@ def _solve(
     )
     if mode != 1:
         status.record(codes, 506)
-    return ConstraintResult(out, ConstraintRows(owners, reaction), force, rank)
+    return ConstraintResult(
+        out, ConstraintRows(owners, reaction), force, rank, num_dependent_rows
+    )
 
 
 def dynamics(
@@ -209,7 +213,7 @@ def dynamics(
     free, status = run.query("forward_dynamics").evaluate(params, state, **options)
     factors = DynamicsFactors.capture(options["workspace"].groups[model])
     response = wp.empty_like(block.jacobian)
-    factors.solve_columns(block.jacobian, response)
+    factors.solve_columns(block.jacobian, response, batch_size=run.response_batch_size)
     return _solve(
         owners,
         block.jacobian,
@@ -266,7 +270,7 @@ def force_response(
     owners = run._constraints(params, state)
     gap, jac, _ = _geometry(params, state, owners)
     response = wp.empty_like(jac)
-    factors.solve_columns(jac, response)
+    factors.solve_columns(jac, response, batch_size=run.response_batch_size)
     zeros = wp.zeros_like(gap)
 
     def apply(free: wp.array) -> wp.array:

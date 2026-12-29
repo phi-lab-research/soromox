@@ -211,6 +211,7 @@ def dynamics(
         ConstraintRows(owners, reaction),
         _product(jac.swapaxes(1, 2), reaction),
         rank,
+        jac.shape[1] - rank,
     )
     return result, merge_status(status, check)
 
