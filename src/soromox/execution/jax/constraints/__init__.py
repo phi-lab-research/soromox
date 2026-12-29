@@ -495,55 +495,103 @@ def project(
         gap = jnp.where(unilateral, jnp.minimum(gap, 0), gap)
         return jnp.all(jnp.abs(gap) <= tolerance, axis=1)
 
-    def correct(carry: tuple[Array, Array, Array]) -> tuple[Array, Array, Array]:
-        """Take one tangent Newton step.
-
-        Args:
-            carry: Configuration, position errors and Jacobian.
-
-        Returns:
-            Updated configuration and its linearization.
-        """
-        q, gap, jacobian = carry
-        delta = _enforce(
-            owners,
-            gap,
-            jacobian,
-            jacobian.swapaxes(1, 2),
-            gap,
-            0.0,
-            position=True,
-            position_tolerance=tolerance,
-        )[0]
-        # A consistent guess still has a nontrivial projection derivative.
-        # Preserve the first tangent correction without moving closed worlds.
-        delta = jnp.where(
-            converged(gap)[:, None], delta - jax.lax.stop_gradient(delta), delta
-        )
-        q = runtime.retract_configuration(q, delta)
-        return q, *_constraint_kinematics(params, shifted(state, q, state.v), owners)
-
-    def advance(
-        index: int, carry: tuple[Array, Array, Array]
+    def iterate(
+        params: Parameters, state: State, *, differentiating: bool = False
     ) -> tuple[Array, Array, Array]:
-        """Skip further solves once all worlds have converged.
+        """Reuse the final constraint linearization in the velocity solve.
 
         Args:
-            index: Zero-based correction index.
-            carry: Current coordinates and constraint rows.
+            params: Physical inputs to the frame and transmission queries.
+            state: Initial guess.
+            differentiating: Use a statically bounded, transposable scan.
 
         Returns:
-            Next iterate or the last converged iterate.
+            Corrected coordinates, gaps and tangent rows.
         """
-        needed = (index == 0) | ~jnp.all(converged(carry[1]))
-        return jax.lax.cond(needed, correct, lambda current: current, carry)
 
-    initial = (state.q, *_constraint_kinematics(params, state, owners))
-    # A static upper bound keeps the scan transposable for reverse products.
+        def correct(carry: tuple[Array, Array, Array]) -> tuple[Array, Array, Array]:
+            """Take one tangent Newton step.
+
+            Args:
+                carry: Configuration, position errors and Jacobian.
+
+            Returns:
+                Updated configuration and its linearization.
+            """
+            q, gap, jacobian = carry
+            delta = _enforce(
+                owners,
+                gap,
+                jacobian,
+                jacobian.swapaxes(1, 2),
+                gap,
+                0.0,
+                position=True,
+                position_tolerance=tolerance,
+            )[0]
+            # A consistent guess still has a nontrivial projection derivative.
+            # Preserve the first tangent correction without moving closed worlds.
+            delta = jnp.where(
+                converged(gap)[:, None], delta - jax.lax.stop_gradient(delta), delta
+            )
+            q = runtime.retract_configuration(q, delta)
+            return q, *_constraint_kinematics(
+                params, shifted(state, q, state.v), owners
+            )
+
+        initial = (state.q, *_constraint_kinematics(params, state, owners))
+        if max_iterations == 1:
+            return correct(initial)
+        if not differentiating:
+            # End the device loop rather than launching a branch for every
+            # unused correction. The velocity projection still runs below.
+            _, result = jax.lax.while_loop(
+                lambda carry: (
+                    (carry[0] < max_iterations) & ~jnp.all(converged(carry[1][1]))
+                ),
+                lambda carry: (carry[0] + 1, correct(carry[1])),
+                (0, initial),
+            )
+            return result
+
+        def advance(
+            index: int, carry: tuple[Array, Array, Array]
+        ) -> tuple[Array, Array, Array]:
+            """Skip further solves once all worlds have converged.
+
+            Args:
+                index: Zero-based correction index.
+                carry: Current coordinates and constraint rows.
+
+            Returns:
+                Next iterate or the last converged iterate.
+            """
+            needed = (index == 0) | ~jnp.all(converged(carry[1]))
+            return jax.lax.cond(needed, correct, lambda current: current, carry)
+
+        return jax.lax.fori_loop(0, max_iterations, advance, initial)
+
+    # A data-dependent while loop has no reverse rule. Keep the same Newton
+    # corrections in a bounded scan only when forming derivative products.
+    position = jax.custom_jvp(iterate)
+
+    @position.defjvp
+    def position_jvp(primals: tuple, tangents: tuple) -> tuple:
+        """Linearize the bounded position solve, including at exact closure.
+
+        Args:
+            primals: Physical parameters and the initial state.
+            tangents: Perturbations in the corresponding leaves.
+
+        Returns:
+            Position outputs and their directional derivatives.
+        """
+        return jax.jvp(
+            lambda p, x: iterate(p, x, differentiating=True), primals, tangents
+        )
+
     q, gap, jacobian = (
-        correct(initial)
-        if max_iterations == 1
-        else jax.lax.fori_loop(0, max_iterations, advance, initial)
+        position(params, state) if max_iterations > 1 else iterate(params, state)
     )
     response = jacobian.swapaxes(1, 2)
     if state.v.shape[1] > 1:

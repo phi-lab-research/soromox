@@ -345,3 +345,35 @@ def test_mixed_scale_projection() -> None:
     guess = run.state(params, q=run.import_arrays(np.array([[0.2, 0.1]], np.float32)))
     projected = run.project_state(params, guess)
     np.testing.assert_allclose(projected.q, 0.0, atol=0.002)
+
+
+def test_nonlinear_projection_products() -> None:
+    """Check the closed and displaced nonlinear solve in forward and reverse mode."""
+    tree = compliant_arm()
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.9, 0.0, 0.0)))
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        model = tree.constrain("pin", anchor, tree.links[1].tip, kind="point").build()
+        runtime = model.prepare(
+            backend="jax", device="cpu", dtype="float64", num_worlds=2
+        )
+        params = runtime.parameters()
+
+        def project(q: jax.Array) -> jax.Array:
+            """Project the input positions.
+
+            Args:
+                q: Initial angles.
+
+            Returns:
+                Angles on the constraint surface.
+            """
+            state = runtime.state(params, q=q)
+            return runtime.project_state(params, state, errors="return")[0].q
+
+        q = jnp.asarray([[0.0, 0.0], [0.2, 0.0]])
+        forward, tangent = jax.jvp(project, (q,), (jnp.ones_like(q),))
+        reverse, pullback = jax.vjp(project, q)
+        np.testing.assert_allclose(jax.jit(project)(q), forward, atol=1.0e-11)
+        np.testing.assert_allclose(reverse, forward, atol=1.0e-11)
+        np.testing.assert_allclose(tangent, 0.0, atol=1.0e-9)
+        np.testing.assert_allclose(pullback(jnp.ones_like(q))[0], 0.0, atol=1.0e-9)

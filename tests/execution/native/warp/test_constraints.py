@@ -10,6 +10,7 @@ import soromox as smx
 import soromox.model as sm
 from soromox.execution.arrays import State
 from soromox.execution.constraints import EquationBlock
+from soromox.execution.warp.constraints.blocks import independent_rows
 from soromox.execution.warp.mechanics.frame_response import frame_response
 from tests.cases.mechanisms import (
     compliant_arm,
@@ -681,3 +682,93 @@ def test_integrator_projection_budget(device: str) -> None:
     )
     result = solver.step(params, guess)
     np.testing.assert_allclose(result.q.numpy(), 0.0, atol=2.0e-10)
+
+
+def _pinned_branches(*, floating: bool = False, bridge: bool = False) -> sm.Model:
+    """Create a fork with pins declared in reverse traversal order.
+
+    Args:
+        floating: Share the velocity of a moving support.
+        bridge: Connect both tips with one of the closures.
+
+    Returns:
+        A pair of pinned deformable rods.
+    """
+    base = sm.LinkSpec(
+        "mount",
+        mass=1.0,
+        com=(0.0, 0.0, 0.0),
+        inertia_com=sm.diagonal_inertia(0.01, 0.01, 0.01),
+        tip=(0.1, 0.0, 0.0),
+    )
+    first, second = uniform_rod("first", 0.2), uniform_rod("second", 0.2)
+    mount = sm.JointSpec.free() if floating else sm.JointSpec.fixed()
+    spec = (
+        sm.ModelSpec(base, root_joint=mount)
+        .attach(first, parent=base.base)
+        .attach(second, parent=base.base)
+    )
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.2, 0.0, 0.0)))
+    spec = spec.constrain("second_pin", anchor, second.tip, kind="point")
+    spec = spec.constrain(
+        "first_pin", second.tip if bridge else anchor, first.tip, kind="point"
+    )
+    return spec.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=0, strain_components=("kappa_y", "kappa_z", "sigma_x")
+        )
+    )
+
+
+def test_projection_partition() -> None:
+    """Prove independence structurally and reject a shared base or tip bridge."""
+    model = _pinned_branches()
+    assert independent_rows(model, model.spec.closures) == ((3, 4, 5), (0, 1, 2))
+    for model in (_pinned_branches(floating=True), _pinned_branches(bridge=True)):
+        assert not independent_rows(model, model.spec.closures)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_independent_projection(device: str, solver: str) -> None:
+    """Compare disjoint position and momentum solves with full elimination.
+
+    Args:
+        device: Warp device alias.
+        solver: Algorithm for the physical inertia response.
+    """
+    options = {"num_threads": 1} if device == "cpu" else {}
+    runtime = _pinned_branches().prepare(
+        backend="warp",
+        device=device,
+        num_worlds=5,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+        **options,
+    )
+    params = runtime.parameters()
+    rng = np.random.default_rng(460)
+    q = rng.normal(0.0, 0.02, (5, 6))
+    q[0] = 0.0
+    guess = runtime.state(
+        params,
+        q=runtime.import_arrays(q),
+        v=runtime.import_arrays(rng.normal(0.0, 0.1, (5, 6))),
+    )
+    with patch(
+        "soromox.execution.warp.constraints.projection_blocks", return_value=None
+    ):
+        reference = runtime.project_state(params, guess)
+    result = runtime.project_state(params, guess)
+    np.testing.assert_allclose(result.q.numpy(), reference.q.numpy(), atol=1.0e-12)
+    np.testing.assert_allclose(result.v.numpy(), reference.v.numpy(), atol=1.0e-12)
+    _, check = runtime.project_state(params, guess, max_iterations=1, errors="return")
+    np.testing.assert_array_equal(check.code.numpy(), [0, 3, 3, 3, 3])
+    if runtime.device.is_cuda:
+        with wp.ScopedCapture(device=device) as capture:
+            projected, check = runtime.project_state(params, guess, errors="return")
+        guess.q.assign(q[::-1].copy())
+        wp.capture_launch(capture.graph)
+        check.raise_if_failed()
+        np.testing.assert_allclose(
+            projected.q.numpy(), reference.q.numpy()[::-1], atol=1.0e-12
+        )

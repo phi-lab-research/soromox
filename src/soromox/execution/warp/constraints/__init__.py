@@ -29,6 +29,7 @@ from ..mechanics.inertia_solve import EffectiveInertiaFactors
 from ..mechanics.workspace import Workspace, allocate_step_workspace, runtime_workspace
 from ..operands import gather
 from ..status import WarpStatus
+from .blocks import ProjectionBlocks, projection_blocks
 from .activation import (
     project_coordinate_limits_kernel,
     resolve_constraint_activations_kernel,
@@ -193,9 +194,9 @@ def equations(params: Parameters, state: State, owners: tuple) -> EquationBlock:
     return EquationBlock(gap, rate, jacobian, bias)
 
 
-def _solve(
+def _solve_rows(
     runtime: "ModelRuntime",
-    owners: tuple,
+    bilateral: int,
     jacobian: wp.array,
     response: wp.array,
     free: wp.array,
@@ -203,17 +204,15 @@ def _solve(
     gap: wp.array,
     mode: int,
     regularization: float,
-    status: WarpStatus,
     out: wp.array | None = None,
     speed: wp.array | None = None,
-    fixed_rows: bool = False,
     position_tolerance: float | None = None,
-) -> ConstraintResult:
+) -> tuple[wp.array, wp.array, wp.array, wp.array, wp.array, wp.array]:
     """Solve a batched response problem and record inconsistent rows.
 
     Args:
         runtime: Owner of the CPU worker pool.
-        owners: Ordered declarations.
+        bilateral: Number of leading equality rows.
         jacobian: Tangent rows.
         response: Transposed response columns.
         free: Input acceleration or velocity.
@@ -221,14 +220,12 @@ def _solve(
         gap: Position errors.
         mode: Dynamics, position or velocity projection.
         regularization: Diagonal compliance.
-        status: Sticky diagnostics.
         out: Optional caller storage.
         speed: Relative speeds at the current configuration.
-        fixed_rows: Hold the selected reactions fixed during differentiation.
         position_tolerance: Override the final position check only.
 
     Returns:
-        Correction result with forces and rank.
+        Corrections, multipliers, forces, ranks, dependent counts and status codes.
     """
     worlds, count = gap.shape
     device = free.device
@@ -254,9 +251,7 @@ def _solve(
             error,
             gap,
             gap if speed is None else speed,
-            count
-            if fixed_rows
-            else sum(width(x) for x in owners if not is_unilateral(x)),
+            bilateral,
             wp.empty(gap.shape, dtype=int, device=device),
             mode,
             wp.float64(regularization),
@@ -271,11 +266,118 @@ def _solve(
             out,
         ],
     )
-    if mode != 1:
-        status.record(codes, OPERATION_IDS["constraint_dynamics"])
+    return out, reaction, force, rank, num_dependent_rows, codes
+
+
+def _solve_acceleration(
+    runtime: "ModelRuntime",
+    owners: tuple,
+    jacobian: wp.array,
+    response: wp.array,
+    free: wp.array,
+    error: wp.array,
+    gap: wp.array,
+    regularization: float,
+    status: WarpStatus,
+    out: wp.array | None = None,
+    speed: wp.array | None = None,
+    fixed_rows: bool = False,
+) -> ConstraintResult:
+    """Solve a batched response problem and record inconsistent rows.
+
+    Args:
+        runtime: Owner of the CPU worker pool.
+        owners: Ordered declarations.
+        jacobian: Tangent rows.
+        response: Transposed response columns.
+        free: Input acceleration or velocity.
+        error: Acceleration bias or position errors.
+        gap: Position errors.
+        regularization: Diagonal compliance.
+        status: Sticky diagnostics.
+        out: Optional caller storage.
+        speed: Relative speeds at the current configuration.
+        fixed_rows: Hold the selected reactions fixed during differentiation.
+
+    Returns:
+        Correction result with forces and rank.
+    """
+    bilateral = (
+        gap.shape[1]
+        if fixed_rows
+        else sum(width(x) for x in owners if not is_unilateral(x))
+    )
+    out, reaction, force, rank, num_dependent_rows, codes = _solve_rows(
+        runtime,
+        bilateral,
+        jacobian,
+        response,
+        free,
+        error,
+        gap,
+        0,
+        regularization,
+        out,
+        speed,
+    )
+    status.record(codes, OPERATION_IDS["constraint_dynamics"])
     return ConstraintResult(
         out, ConstraintRows(owners, reaction), force, rank, num_dependent_rows
     )
+
+
+def _project_rows(
+    runtime: "ModelRuntime",
+    blocks: ProjectionBlocks | None,
+    bilateral: int,
+    jacobian: wp.array,
+    response: wp.array,
+    velocity: wp.array,
+    gap: wp.array,
+    status: WarpStatus,
+    tolerance: float,
+    *,
+    position: bool,
+) -> wp.array:
+    """Apply a position or velocity correction to each independent system.
+
+    Args:
+        runtime: Runtime owning the CPU worker pool and device.
+        blocks: Optional partition of independent closure equations.
+        bilateral: Leading equality row count in the complete model.
+        jacobian: Full tangent rows.
+        response: Transposed mechanical responses in physical order.
+        velocity: Uncorrected world velocities.
+        gap: Signed position errors.
+        status: Per-world projection diagnostics.
+        tolerance: Maximum absolute position violation.
+        position: Solve for a configuration correction instead of velocity.
+
+    Returns:
+        Position increments or projected velocities in the original world layout.
+    """
+    shape = velocity.shape
+    if blocks is not None:
+        jacobian, response, gap = blocks.pack(jacobian, response, gap)
+        velocity = velocity.reshape((jacobian.shape[0], jacobian.shape[2]))
+        bilateral = gap.shape[1]
+    result, _, _, _, _, codes = _solve_rows(
+        runtime,
+        bilateral,
+        jacobian,
+        response,
+        velocity,
+        gap,
+        gap,
+        1 if position else 2,
+        0.0,
+        position_tolerance=tolerance,
+    )
+    if not position:
+        if blocks is not None:
+            codes = blocks.merge_codes(codes)
+        status.record(codes, OPERATION_IDS["constraint_dynamics"])
+    return result.reshape(shape) if blocks is not None else result
 
 
 def _response(
@@ -361,7 +463,7 @@ def _solve_dynamics(
     block = equations(params, state, owners)
     free, response, status = _response(params, state, block.jacobian, **options)
     return (
-        _solve(
+        _solve_acceleration(
             state.runtime,
             owners,
             block.jacobian,
@@ -369,7 +471,6 @@ def _solve_dynamics(
             free,
             block.acceleration_bias,
             block.position_error,
-            0,
             regularization,
             status,
             options.get("out"),
@@ -416,6 +517,7 @@ def project(
             groups.transfer_status(check, status, gather=False)
             fields.update(corrected._leaves)
         return State(runtime, fields), status
+    blocks = projection_blocks(runtime, owners) if state.v.is_contiguous else None
     worlds = runtime.num_worlds
     q = wp.empty_like(state.q)
     submit.copy(q, state.q)
@@ -447,19 +549,18 @@ def project(
     for command in evaluate:
         submit.execute(command)
     with submit.prepare(tables) as correct:
-        delta = _solve(
+        delta = _project_rows(
             runtime,
-            owners,
+            blocks,
+            bilateral,
             jacobian,
             jacobian,
             state.v,
             gap,
-            gap,
-            1,
-            0.0,
             status,
-            position_tolerance=tolerance,
-        ).acceleration
+            tolerance,
+            position=True,
+        )
         candidate = runtime.retract_configuration(q, delta)
         submit.launch(
             accept_correction_kernel,
@@ -471,19 +572,18 @@ def project(
     response = jacobian
     if state.v.shape[1] > 1:
         _, response, status = _response(params, state, jacobian, status=status)
-    velocity = _solve(
+    velocity = _project_rows(
         runtime,
-        owners,
+        blocks,
+        bilateral,
         jacobian,
         response,
         state.v,
         gap,
-        gap,
-        2,
-        0.0,
         status,
-        position_tolerance=tolerance,
-    ).acceleration
+        tolerance,
+        position=False,
+    )
     return shifted(state, state.q, velocity), status
 
 
@@ -666,7 +766,7 @@ def force_response(
         Returns:
             Tangent acceleration derivative.
         """
-        return _solve(
+        return _solve_acceleration(
             state.runtime,
             owners,
             jacobian,
@@ -674,7 +774,6 @@ def force_response(
             free,
             zeros,
             zeros,
-            0,
             0.0,
             runtime.status(),
             fixed_rows=True,
