@@ -95,19 +95,18 @@ def parameter_values(model: sm.Model) -> dict[tuple, np.ndarray]:
                 s.angle if name == "angle" else s.dimensions[i] for s in cross_sections
             ]
             add(item, "cross_section_" + name, values if is_profile else values[0])
-    for joint in spec.joints:
-        if joint.axis is not None:
-            for name in (
-                "axis",
-                "pitch",
-                "stiffness",
-                "damping",
-                "armature",
-                "rest",
-            ):
-                value = getattr(joint, name)
-                if value is not None:
-                    add(joint, name, value)
+    for joint in model._scalar_joint_layouts:
+        for name in (
+            "axis",
+            "pitch",
+            "stiffness",
+            "damping",
+            "armature",
+            "rest",
+        ):
+            value = getattr(joint, name)
+            if value is not None:
+                add(joint, name, value)
     for drive in spec.actuators:
         if drive.command_filter:
             add(drive, "time_constant", drive.command_filter.time_constant)
@@ -138,16 +137,11 @@ def state(runtime: ModelRuntime, *, models: tuple[Model, ...] | None = None) -> 
         q = np.zeros((len(world_ids), model.num_generalized_coordinates))
         v = np.zeros((len(world_ids), model.num_generalized_velocities))
         z = np.zeros((len(world_ids), model.num_actuator_states))
-        for layout in model.joint_layouts:
-            joint = layout.joint
-            if joint.kind == "free":
-                q[:, layout.q.start + 3] = 1
-            elif joint.kind == "compound":
-                q[:, layout.q] = [motion.initial_position for motion in joint.motions]
-                v[:, layout.v] = [motion.initial_velocity for motion in joint.motions]
-            elif joint.axis is not None:
-                q[:, layout.q] = joint.initial_position
-                v[:, layout.v] = joint.initial_velocity
+        if model.spec.root_joint.kind == "free":
+            q[:, 3] = 1
+        for joint, layout in model._scalar_joint_layouts.items():
+            q[:, layout.q] = joint.initial_position
+            v[:, layout.v] = joint.initial_velocity
         for drive in model.spec.actuators:
             values = []
             if drive.command_filter:

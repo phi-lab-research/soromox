@@ -8,7 +8,7 @@ from ...mechanics import traversal
 from ..math.lie_algebra import se2, se3
 from ..math.rotations import quaternion_to_rotation_matrix
 from .configuration import configuration_rate_matrix
-from .joints import eval_joint_motion
+from .joints import eval_joint_motion, eval_screw_motion
 from .links import eval_link_motion
 
 
@@ -60,9 +60,14 @@ def eval_relative_motion(
             parts.append(poses)
         else:
             parts.append(jax.vmap(se3.exp)(xi))
+    # Only screws read pitch. Apply the exponential once across all scalar motions.
+    motions = []
     if len(groups.joints):
-        joint = eval_joint_motion(steps[groups.joints], packed_params, values)
-        parts.append(jax.vmap(se3.exp)(joint))
+        motions.append(eval_joint_motion(steps[groups.joints], packed_params, values))
+    if len(groups.screws):
+        motions.append(eval_screw_motion(steps[groups.screws], packed_params, values))
+    if motions:
+        parts.append(jax.vmap(se3.exp)(jnp.concatenate(motions)))
     increments = jnp.concatenate(parts)[groups.order]
     for i in range(1, min(len(motion_traversal.steps), 3)):
         kind = motion_traversal.steps[i, traversal.KIND]

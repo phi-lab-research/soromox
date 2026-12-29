@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from .views import Actuator, Entity, Joint, Link
+from .views import Actuator, CoordinateView, Entity, Joint, Link
 
 if TYPE_CHECKING:
     from .model import Model
@@ -67,15 +67,15 @@ class CoordinateSelection:
     """Gather configuration and velocity columns in the order of a tuple.
 
     Args:
-        items: Distinct links and joints from one model, after expanding slices.
+        items: Disjoint links, joints and scalar coordinates from one build.
 
     Raises:
-        TypeError: If any item is not a link or joint.
+        TypeError: If any item has no mechanical coordinates.
         ValueError: If the selection is empty, repeated or spans models.
     """
 
-    items: tuple[Link | Joint, ...]
-    """Links and joints in request order, including zero-width entries."""
+    items: tuple[Link | Joint | CoordinateView, ...]
+    """Selected views in request order, including zero-width entries."""
     q_indices: tuple[int, ...] = field(init=False)
     """Configuration columns in the full model."""
     q_offsets: tuple[int, ...] = field(init=False)
@@ -88,12 +88,21 @@ class CoordinateSelection:
     def __post_init__(self) -> None:
         """Freeze the sequence and resolve both maps once."""
         items = tuple(self.items)
-        if not all(isinstance(item, (Link, Joint)) for item in items):
-            raise TypeError("Coordinate selections require links and joints")
+        if not all(isinstance(item, (Link, Joint, CoordinateView)) for item in items):
+            raise TypeError(
+                "Coordinate selections require links, joints or scalar coordinates"
+            )
         _validate(items)
         object.__setattr__(self, "items", items)
-        q, q_offsets = _columns(item.layout.q for item in items)
-        v, v_offsets = _columns(item.layout.v for item in items)
+        layouts = tuple(
+            item if isinstance(item, CoordinateView) else item.layout for item in items
+        )
+        q, q_offsets = _columns(layout.q for layout in layouts)
+        v, v_offsets = _columns(layout.v for layout in layouts)
+        if any(isinstance(item, CoordinateView) for item in items) and len(
+            set(q)
+        ) != len(q):
+            raise ValueError("Duplicate coordinate or overlapping selections")
         object.__setattr__(self, "q_indices", q)
         object.__setattr__(self, "q_offsets", q_offsets)
         object.__setattr__(self, "v_indices", v)

@@ -53,6 +53,27 @@ Here both coordinates use radians. The brace adds to the rod's material
 elasticity. Check the [basis and normalization](spatial-discretization.md)
 when choosing units for stiffness, damping and rest values.
 
+## Combine joint motions
+
+A compound joint applies its motions in order. Here the second rotation
+uses the y axis after the first rotation about z.
+
+```python
+yaw = smx.JointSpec.revolute("yaw", axis=(0, 0, 1))
+tilt = smx.JointSpec.revolute("tilt", axis=(0, 1, 0))
+wrist = smx.JointSpec.compound("wrist", motions=(yaw, tilt))
+tilt_coordinate = wrist.coordinate(motion=tilt)
+```
+
+For an offset pivot, give the motion matching `parent_xform` and
+`child_xform` values. Use a separate link for an intermediate body
+with its own inertia or branch.
+
+A screw couples rotation and translation in one coordinate.
+`smx.JointSpec.screw("lead", axis=(0, 0, 1), pitch=-0.002)` moves
+−2 mm along z per positive radian. For independent rotation and
+translation, combine revolute and prismatic motions along the same axis.
+
 ## Build a compliant arm
 
 When body inertias are known, give each link its mass, center of mass,

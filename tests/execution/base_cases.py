@@ -85,6 +85,11 @@ def check_base(backend: str, device: str, host: Callable[[Any], np.ndarray]) -> 
                     pushed = record.jvp(state=d)
                     g = record.vjp(out.tangent(q=v, coordinates="tangent")).state
                     assert g.q.shape == pushed.q.shape == v.shape
+                    for product in (pushed, g):
+                        assert product[joint].q_offsets == (0, 6)
+                        np.testing.assert_array_equal(
+                            host(product[joint].q), host(product.q)
+                        )
                     np.testing.assert_allclose(host(pushed.q), host(v), atol=1e-10)
                     np.testing.assert_allclose(host(g.q), host(v), atol=1e-10)
 

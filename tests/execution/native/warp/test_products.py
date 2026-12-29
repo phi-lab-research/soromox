@@ -20,6 +20,7 @@ from tests.execution.derivative_cases import (
     check_products,
     check_straight_rod_jacobian,
 )
+from tests.execution.integration_cases import compound_joint
 
 
 @pytest.mark.parametrize("solver", ["recursive", "dense"])
@@ -78,14 +79,24 @@ def test_independent_recordings(device: str, solver: str) -> None:
     assert not np.allclose(before, after)
 
 
-def test_force_solve(device: str) -> None:
-    """Apply a saved Cholesky factor to shared force seeds in both directions.
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+@pytest.mark.parametrize("compound", [False, True])
+def test_force_solve(device: str, solver: str, compound: bool) -> None:
+    """Apply saved factors to shared force seeds in both directions.
 
     Args:
         device: CPU or CUDA device.
+        solver: Forward dynamics method.
+        compound: Use the offset compound joint with a lead screw.
     """
-    model = compliant_arm().build()
-    run = model.prepare(backend="warp", device=device, dtype="float64", num_worlds=2)
+    model = compound_joint() if compound else compliant_arm().build()
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        dtype="float64",
+        num_worlds=2,
+        forward_dynamics_solver=solver,
+    )
     params = run.parameters()
     state = run.state(params, q=run._ops.array(run, [[0.1, 0.3], [0.0, 0.2]]))
     force = run._ops.array(run, [[1.0, 2.0]])

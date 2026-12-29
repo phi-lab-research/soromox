@@ -12,8 +12,8 @@ from .layout import JointLayout, LinkLayout, resolve_impedance_indices, resolve_
 from .parameter_refs import ModelParameters
 from .selection import ActuatorSelection, Chain, CoordinateSelection
 from .spatial_discretization import GVS
-from .specs import InertiaSpec, JointSpec, LinkSpec
-from .views import Actuator, Entity, Handle, Inertia, Joint, Link, _Spec
+from .specs import Coordinate, InertiaSpec, JointSpec, LinkSpec
+from .views import Actuator, CoordinateView, Entity, Handle, Inertia, Joint, Link, _Spec
 
 if TYPE_CHECKING:
     from .actuation.passive import CoordinateImpedance
@@ -37,6 +37,7 @@ class Model:
 
     _layout_signature: tuple | None = field(init=False, repr=False)
     _indices: dict[_Spec, int] = field(repr=False)
+    _scalar_joint_layouts: dict[JointSpec, JointLayout] = field(repr=False)
     _impedance_indices: dict[CoordinateImpedance, tuple[int, ...]] = field(repr=False)
     _command_slices: tuple[slice, ...] = field(repr=False)
     _state_slices: tuple[slice, ...] = field(repr=False)
@@ -63,9 +64,20 @@ class Model:
         links, joints = resolve_layout(spec, spatial_discretization)
         object.__setattr__(self, "link_layouts", links)
         object.__setattr__(self, "joint_layouts", joints)
+        object.__setattr__(
+            self,
+            "_scalar_joint_layouts",
+            {
+                motion.joint: motion
+                for layout in joints
+                for motion in layout.scalar_motions
+            },
+        )
 
         object.__setattr__(
-            self, "_impedance_indices", resolve_impedance_indices(spec, links, joints)
+            self,
+            "_impedance_indices",
+            resolve_impedance_indices(spec, links, self._scalar_joint_layouts),
         )
 
         # Link and joint declaration order can differ from traversal order.
@@ -212,6 +224,8 @@ class Model:
             if handle.owner is not self:
                 raise ValueError("Handle belongs to another model build")
             return handle
+        if isinstance(handle, Coordinate):
+            return CoordinateView(self, handle)
         if isinstance(handle, LinkSpec):
             return Link(self, handle)
         if isinstance(handle, JointSpec):
@@ -220,7 +234,12 @@ class Model:
             return Actuator(self, handle)
         if isinstance(handle, InertiaSpec):
             return Inertia(self, handle)
-        raise TypeError("Expected a link, joint, actuator or attached inertia")
+        raise TypeError(
+            "Expected a link, joint, coordinate, actuator or attached inertia"
+        )
+
+    @overload
+    def __getitem__(self, key: Coordinate | CoordinateView) -> CoordinateView: ...
 
     @overload
     def __getitem__(self, key: LinkSpec | Link) -> Link: ...
@@ -246,7 +265,15 @@ class Model:
     def __getitem__(
         self,
         key: tuple[
-            LinkSpec | JointSpec | Link | Joint | slice | CoordinateSelection, ...
+            LinkSpec
+            | JointSpec
+            | Link
+            | Joint
+            | Coordinate
+            | CoordinateView
+            | slice
+            | CoordinateSelection,
+            ...,
         ]
         | CoordinateSelection,
     ) -> CoordinateSelection: ...
@@ -293,4 +320,6 @@ class Model:
         # The selection constructors validate every item after path expansion.
         if items and isinstance(items[0], Actuator):
             return ActuatorSelection(cast(tuple[Actuator, ...], tuple(items)))
-        return CoordinateSelection(cast(tuple[Link | Joint, ...], tuple(items)))
+        return CoordinateSelection(
+            cast(tuple[Link | Joint | CoordinateView, ...], tuple(items))
+        )

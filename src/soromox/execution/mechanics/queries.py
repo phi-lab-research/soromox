@@ -65,7 +65,15 @@ def unsupported(model: Model, name: str) -> str | None:
         return "unknown mechanical operation"
     spec = model.spec
     for joint in spec.joints:
-        if joint.kind not in ("fixed", "revolute", "prismatic", "planar", "free"):
+        if joint.kind not in (
+            "fixed",
+            "revolute",
+            "prismatic",
+            "screw",
+            "compound",
+            "planar",
+            "free",
+        ):
             return f"unsupported joint kind {joint.kind}"
     if name not in KINEMATICS and any(
         not isinstance(element, CoordinateImpedance)

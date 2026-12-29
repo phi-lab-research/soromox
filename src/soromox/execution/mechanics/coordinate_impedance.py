@@ -18,11 +18,13 @@ class CoordinateImpedanceTerms:
         pairs: Row and column of each nonzero entry in row order.
         coefficients: Stiffness and damping for each pair.
         preload: Sum of stiffness times rest position per row.
+        coupled_joint_blocks: Velocity spans to eliminate together for implicit steps.
     """
 
     pairs: np.ndarray
     coefficients: np.ndarray
     preload: np.ndarray
+    coupled_joint_blocks: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -70,11 +72,78 @@ def assemble_coordinate_impedance(model: Model) -> CoordinateImpedanceTerms:
         if k or d:
             pairs.append(pair)
             coefficients.append((k, d))
+    indices = np.asarray(pairs, np.int32).reshape(-1, 2)
     return CoordinateImpedanceTerms(
-        np.asarray(pairs, np.int32).reshape(-1, 2),
+        indices,
         np.asarray(coefficients, float).reshape(-1, 2),
         preload,
+        _coupled_joint_blocks(model, indices),
     )
+
+
+def _connected_components(pairs: np.ndarray) -> list[np.ndarray]:
+    """Identify coupled velocity rows after summing overlapping elements.
+
+    Args:
+        pairs: Nonzero stiffness or damping entries.
+
+    Returns:
+        Sorted indices for each connected set of at least two coordinates.
+    """
+    neighbors = defaultdict(set)
+    for row, column in pairs:
+        if row != column:
+            neighbors[row].add(column)
+            neighbors[column].add(row)
+    components = []
+    while neighbors:
+        seed = next(iter(neighbors))
+        pending = [seed]
+        connected = set()
+        while pending:
+            node = pending.pop()
+            if node not in connected:
+                connected.add(node)
+                pending.extend(neighbors.pop(node))
+        components.append(np.asarray(sorted(connected)))
+    return components
+
+
+def _coupled_joint_blocks(
+    model: Model, pairs: np.ndarray
+) -> tuple[tuple[int, int], ...]:
+    """Group impedance components contained in a single compound joint.
+
+    Args:
+        model: Mechanism defining the ordered motions of each joint.
+        pairs: Combined stiffness and damping sparsity pattern.
+
+    Returns:
+        Minimal contiguous spans in velocity order. Overlapping spans share
+        a block because elimination must preserve the order of the pivots.
+    """
+    if not len(pairs):
+        return ()
+    owners = {
+        index: layout.joint
+        for layout in model.joint_layouts
+        if layout.joint.motions
+        for index in range(layout.v.start, layout.v.stop)
+    }
+    if not owners:
+        return ()
+    spans = sorted(
+        (int(rows[0]), int(rows[-1]) + 1)
+        for rows in _connected_components(pairs)
+        if rows[0] in owners and owners[rows[0]] is owners.get(rows[-1])
+    )
+    blocks: list[tuple[int, int]] = []
+    for start, stop in spans:
+        if blocks and start < blocks[-1][1]:
+            start, stop = blocks[-1][0], max(stop, blocks[-1][1])
+            blocks.pop()
+        blocks.append((start, stop))
+    return tuple(blocks)
 
 
 def _nonlocal_components(
@@ -92,7 +161,7 @@ def _nonlocal_components(
     """
     if schedule is None:
         blocks: dict[int, object] = {
-            index: (coordinate.owner, coordinate.cell, coordinate.motion)
+            index: (coordinate.owner, coordinate.cell)
             for element, indices in model._impedance_indices.items()
             for index, coordinate in zip(indices, element.coordinates, strict=True)
         }
@@ -102,24 +171,11 @@ def _nonlocal_components(
             for first, stop in schedule.blocks[:, :2]
             for index in range(first, stop)
         }
-    neighbors = defaultdict(set)
-    for row, column in pairs:
-        if row != column:
-            neighbors[row].add(column)
-            neighbors[column].add(row)
-    components = []
-    while neighbors:
-        seed = next(iter(neighbors))
-        pending = [seed]
-        connected = set()
-        while pending:
-            node = pending.pop()
-            if node not in connected:
-                connected.add(node)
-                pending.extend(neighbors.pop(node))
-        if any(blocks[i] != blocks[seed] for i in connected):
-            components.append(np.asarray(sorted(connected)))
-    return components
+    return [
+        rows
+        for rows in _connected_components(pairs)
+        if any(blocks[i] != blocks[rows[0]] for i in rows[1:])
+    ]
 
 
 def _factor_component(
@@ -199,6 +255,9 @@ def decompose_coordinate_impedance(
         np.vstack(springs),
         np.concatenate(preloads),
         CoordinateImpedanceTerms(
-            terms.pairs[keep], terms.coefficients[keep], terms.preload * local
+            terms.pairs[keep],
+            terms.coefficients[keep],
+            terms.preload * local,
+            terms.coupled_joint_blocks,
         ),
     )

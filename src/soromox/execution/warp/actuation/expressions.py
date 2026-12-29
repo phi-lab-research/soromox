@@ -50,7 +50,7 @@ def eval_actuation(
             rates.append((u - old) / params[model, drive, "time_constant"].item())
             u = old
         if isinstance(target, sm.JointEffort):
-            force[model[target.joint].layout.v.start] += (
+            force[model._scalar_joint_layouts[target.joint].v.start] += (
                 u * params[model, drive, "gear"].item()
             )
         else:

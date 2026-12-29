@@ -12,17 +12,22 @@ from tests.cases.mechanisms import filtered_flexor
 from tests.execution.mechanical_cases import MECHANICAL_CASES
 
 
-@pytest.mark.parametrize("case", MECHANICAL_CASES)
-def test_mechanical_reference(case: Callable) -> None:
+@pytest.mark.parametrize("case,solver", MECHANICAL_CASES)
+def test_mechanical_reference(case: Callable, solver: str) -> None:
     """Compare with independent physical calculations in double precision.
 
     Args:
         case: Reference calculation shared by JAX and Warp.
+        solver: Forward dynamics algorithm.
     """
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         case(
             lambda model: model.prepare(
-                backend="jax", device="cpu", dtype="float64", num_worlds=2
+                backend="jax",
+                device="cpu",
+                dtype="float64",
+                num_worlds=2,
+                forward_dynamics_solver=solver,
             ),
             jnp.asarray,
             np.asarray,

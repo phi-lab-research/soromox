@@ -589,15 +589,17 @@ def check_linearly_implicit_euler(
         run = prepare(_IMPLICIT_MECHANISMS[case]())
         single = (
             prepare(run.models[0], "float32")
-            if case in ("coupling", "branches", "brace")
+            if case in ("coupling", "branches", "brace", "compound")
             else None
         )
         check_implicit_mechanism(run, array, host, compile_query, single)
         if case == "brace":
             check_brace_loads(run, array, host, compile_query)
-        if case in ("coupling", "brace", "local_modes"):
+        if case in ("coupling", "brace", "local_modes", "compound"):
             check_coupled_products(run, array, host)
-        if case in ("local_modes", "clipped_cells"):
+        if case == "compound_tree":
+            check_compound_tangent(run, array, host)
+        if case in ("local_modes", "clipped_cells", "compound"):
             method = run.integrator(smx.LinearlyImplicitEuler(), dt=0.002)
             assert method._impedance_decomposition(run.models[0]) is None
         if case == "branches" and solver == "recursive":
@@ -787,7 +789,100 @@ def clipped_cells() -> sm.Model:
     )
 
 
+def compound_joint() -> sm.Model:
+    """Build an offset hinge and screw with a coupled spring.
+
+    Returns:
+        A two axis joint on a single massive body.
+    """
+    pivot = sm.Transform(xyz=(0.04, -0.01, 0.0), rpy=(0.12, 0.0, 0.0))
+    yaw = sm.JointSpec.revolute("yaw", axis=(0, 0, 1), armature=0.001)
+    screw = sm.JointSpec.screw(
+        "lead", axis=(0, 1, 0), pitch=-0.012, parent_xform=pivot, child_xform=pivot
+    )
+    joint = sm.JointSpec.compound("mount", motions=(yaw, screw))
+    brace = sm.CoordinateImpedance(
+        "brace",
+        coordinates=(joint.coordinate(motion=screw), joint.coordinate(motion=yaw)),
+        rest=(0.1, 0.04),
+        stiffness=((0.4, 0.1), (0.1, 0.3)),
+        damping=((0.02, 0.0), (0.0, 0.03)),
+    )
+    body = sm.LinkSpec(
+        "payload",
+        mass=0.7,
+        com=(0.1, 0.02, 0.0),
+        inertia_com=sm.diagonal_inertia(0.002, 0.004, 0.005),
+    )
+    return sm.ModelSpec(body, root_joint=joint, passive_elements=(brace,)).build()
+
+
+def check_compound_tangent(
+    run: smx.ModelRuntime, array: Callable, host: Callable
+) -> None:
+    """Select a wrist and the final strain column after a quaternion root.
+
+    Args:
+        run: Floating compound tree with two bending branches.
+        array: Convert host data to a device array.
+        host: Copy a device result to NumPy.
+    """
+    model = run.models[0]
+    wrist = model.spec.joints[1]
+    yaw = wrist.coordinate(motion=wrist.motions[0])
+    bend = model.spec.links[-1].strain_coordinate(component="kappa_z")
+    state = run.state(run.parameters())
+    values = np.arange(model.num_generalized_velocities, dtype=float)[None, :]
+    direction = state.tangent(coordinates="tangent", q=array(values))
+    assert state[yaw, bend].q_indices == (8, 11)
+    assert direction[yaw, bend].q_indices == (7, 10)
+    assert direction[model.spec.root_joint, wrist].q_offsets == (0, 6, 8)
+    np.testing.assert_array_equal(host(direction[yaw, bend].q), values[:, [7, 10]])
+    updated = direction.at[bend, yaw].set(q=array([[-1, -2]]))
+    values[:, [10, 7]] = [-1, -2]
+    np.testing.assert_array_equal(host(updated.q), values)
+
+
+def compound_tree() -> sm.Model:
+    """Couple a universal joint to bending on the opposite branch.
+
+    Returns:
+        A floating tree with two deformable branches and an offset pivot.
+    """
+    trunk, left, right = (
+        uniform_rod(name, 0.16) for name in ("trunk", "left", "right")
+    )
+    pivot = sm.Transform(xyz=(0.01, 0, 0))
+    yaw = sm.JointSpec.revolute("yaw", axis=(0, 0, 1))
+    tilt = sm.JointSpec.revolute(
+        "tilt", axis=(0, 1, 0), parent_xform=pivot, child_xform=pivot
+    )
+    joint = sm.JointSpec.compound("wrist", motions=(yaw, tilt))
+    brace = sm.CoordinateImpedance(
+        "brace",
+        coordinates=(
+            joint.coordinate(motion=tilt),
+            right.strain_coordinate(component="kappa_z"),
+        ),
+        rest=(0.04, 0.1),
+        stiffness=((0.4, -0.2), (-0.2, 0.3)),
+        damping=((0.02, 0.0), (0.0, 0.03)),
+    )
+    tree = (
+        sm.ModelSpec(trunk, root_joint=sm.JointSpec.free())
+        .attach(left, parent=trunk.tip, joint=joint)
+        .attach(right, parent=trunk.tip, joint=sm.JointSpec.fixed())
+    )
+    return tree.with_passive_elements(brace).build(
+        spatial_discretization=sm.GVS.legendre(
+            order=0, strain_components=("kappa_z",), normalize_rotation=True
+        )
+    )
+
+
 _IMPLICIT_MECHANISMS = {
+    "compound": compound_joint,
+    "compound_tree": compound_tree,
     "clipped_cells": clipped_cells,
     "local_modes": coupled_modes,
     "tree": mixed_tree,

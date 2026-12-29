@@ -16,6 +16,7 @@ from tests.cases.mechanisms import (
 )
 from tests.execution.integration_cases import (
     braced_rod,
+    compound_joint,
     coupled_joints,
     coupled_modes,
     rotor,
@@ -213,6 +214,8 @@ def test_consecutive_steps(
         coupled_joints(),
         braced_rod(),
         coupled_modes(),
+        compound_joint(),
+        compound_joint(),
     ]
     run = smx.ModelRuntime.from_models(
         models,
@@ -233,6 +236,10 @@ def test_consecutive_steps(
         integrator.capture(params, state, control, steps=0, status=status)
     graph = integrator.capture(params, state, control, steps=steps, status=status)
     np.testing.assert_array_equal(state[rod].time.numpy(), 0.0)
+    # Equal layouts with independent pitch edits reuse the captured launches.
+    wrist = models[-1].spec.root_joint
+    lead = wrist.coordinate(motion=wrist.motions[1])
+    params[lead].pitch.fill_(0.025)
     expected = state
     for iteration in range(2):
         for _ in range(steps):

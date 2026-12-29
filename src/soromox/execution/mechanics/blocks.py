@@ -41,7 +41,10 @@ class BlockSchedule:
         return LevelSchedule.from_parents(parents)
 
 
-def elimination_schedule(motion_traversal: traversal.Traversal) -> BlockSchedule:
+def elimination_schedule(
+    motion_traversal: traversal.Traversal,
+    coupled_joint_blocks: tuple[tuple[int, int], ...] = (),
+) -> BlockSchedule:
     """Assign each velocity to one joint or strain block in parent order.
 
     Quadrature samples share the same coefficients. For a metric attachment
@@ -50,6 +53,7 @@ def elimination_schedule(motion_traversal: traversal.Traversal) -> BlockSchedule
 
     Args:
         motion_traversal: Parent-relative increments including every distributed and attached mass.
+        coupled_joint_blocks: Half-open velocity ranges coupled by implicit joint loads.
 
     Returns:
         Static ranges shared across the worlds of one prepared model.
@@ -76,6 +80,11 @@ def elimination_schedule(motion_traversal: traversal.Traversal) -> BlockSchedule
         ) and entrances.setdefault(start, parent) != parent:
             merged.add(field)
 
+    joint_spans = {
+        index: (first, stop)
+        for first, stop in coupled_joint_blocks
+        for index in range(first, stop)
+    }
     owners = np.full(len(steps), -1, dtype=np.int32)
     last = np.zeros(len(steps), dtype=np.int32)
     groups: dict[int, tuple[int, int, int]] = {}
@@ -91,7 +100,7 @@ def elimination_schedule(motion_traversal: traversal.Traversal) -> BlockSchedule
         first, end = (
             spans[field]
             if kinds[node] == traversal.BACKBONE and field in merged
-            else (start, stop)
+            else joint_spans.get(start, (start, stop))
         )
         if previous == first:
             prefixes.append((node, attach, start - first, stop - start))

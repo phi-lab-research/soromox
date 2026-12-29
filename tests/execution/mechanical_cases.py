@@ -185,6 +185,217 @@ def check_arm(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     np.testing.assert_allclose(jac[:, 5, 1], -0.4 * np.cos(b), atol=1e-11)
 
 
+def check_compound_screw(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Check an axial slide and screw against the exact spatial columns.
+
+    Args:
+        prepare: Bind two worlds with distinct signed pitches.
+        array: Copy inputs to the backend.
+        host: Copy outputs to NumPy.
+    """
+    screw = sm.JointSpec.screw(
+        "lead", axis=(0, 0, 1), pitch=0.03, armature=0.04, initial_position=0.2
+    )
+    slide = sm.JointSpec.prismatic(
+        "slide", axis=(0, 0, 1), stiffness=2.0, damping=0.5, initial_velocity=0.1
+    )
+    mount = sm.JointSpec.compound("mount", motions=(screw, slide))
+    lead = mount.coordinate(motion=screw)
+    travel = mount.coordinate(motion=slide)
+    body = sm.LinkSpec(
+        "body", mass=2.0, com=(0, 0, 0), inertia_com=sm.diagonal_inertia(0.1, 0.1, 0.12)
+    )
+    drive = sm.ActuatorSpec(
+        "motor", transmission=sm.JointEffort(slide, gear=-2.0), model=sm.DirectEffort()
+    )
+    model = sm.ModelSpec(body, root_joint=mount, actuators=(drive,)).build()
+    run = prepare(model)
+    pitch = np.array([-0.04, 0.03])
+    params = run.parameters().at[lead].set(pitch=array(pitch))
+    state = run.state(params).at[travel].set(q=array([[0.02], [0.01]]))
+    np.testing.assert_allclose(host(params.joint_pitch), pitch[:, None])
+    np.testing.assert_allclose(host(params[lead, travel].stiffness), [[0, 2]])
+    np.testing.assert_allclose(host(state[travel, lead].q), [[0.02, 0.2], [0.01, 0.2]])
+    np.testing.assert_allclose(host(state[travel].v), [[0.1], [0.1]])
+    with pytest.raises(ValueError, match="overlapping"):
+        _ = state[mount, lead].q
+    joint_pose = host(run.forward_kinematics(params, state, mount.child_anchor))
+    np.testing.assert_allclose(joint_pose[:, 2, 3], 0.2 * pitch + [0.02, 0.01])
+    np.testing.assert_allclose(joint_pose[:, 1, 0], np.sin(0.2))
+    jacobian = np.zeros((2, 6, 2))
+    jacobian[:, 2, 0] = 1
+    jacobian[:, 5, 0] = pitch
+    jacobian[:, 5, 1] = 1
+    np.testing.assert_allclose(
+        host(run.jacobian(params, state, body.base)), jacobian, atol=1e-12
+    )
+    mass = 2 * jacobian[:, 5, :, None] * jacobian[:, 5, None, :]
+    mass[:, 0, 0] += 0.16
+    terms = run.dynamics_terms(params, state)
+    np.testing.assert_allclose(host(terms.inertia_matrix), mass, atol=1e-12)
+    np.testing.assert_allclose(host(terms.gravity_force), 19.62 * jacobian[:, 5])
+    np.testing.assert_allclose(host(terms.passive_force), [[0, 0.09], [0, 0.07]])
+    control = run.control(motor=array([[0.5], [1.0]]))
+    effort = np.array([[0, -1], [0, -2]])
+    np.testing.assert_allclose(
+        host(run.actuation_force(params, state, control)), effort
+    )
+    rhs = effort - host(terms.gravity_force) - host(terms.passive_force)
+    np.testing.assert_allclose(
+        host(run.forward_dynamics(params, state, control)),
+        np.linalg.solve(mass, rhs[..., None])[..., 0],
+        atol=1e-10,
+    )
+    _check_terms(run, params, state, array, host)
+    # Moving the slide perpendicular to the screw creates a radial lever arm.
+    radial = params.at[travel].set(axis=array([[1.0, 0.0, 0.0]]))
+    mass[:, 0, 0] += 2.0 * host(state[travel].q)[:, 0] ** 2
+    mass[:, 0, 1] = mass[:, 1, 0] = 0.0
+    np.testing.assert_allclose(
+        host(run.inertia_matrix(radial, state)), mass, atol=1e-12
+    )
+
+
+def check_screw_derivatives(
+    prepare: Prepare, array: ArrayFactory, host: ToHost
+) -> None:
+    """Compare a vertical screw with the derivative of its scalar force balance.
+
+    Args:
+        prepare: Create two lead screws with opposite signed pitch.
+        array: Convert control values to native arrays.
+        host: Copy results to NumPy.
+    """
+    screw = sm.JointSpec.screw("lead", axis=(0, 0, 1), pitch=0.03)
+    payload = sm.LinkSpec(
+        "payload",
+        mass=2.0,
+        com=(0, 0, 0),
+        inertia_com=sm.diagonal_inertia(0.1, 0.1, 0.1),
+    )
+    model = sm.ModelSpec(payload, root_joint=screw).build()
+    run = prepare(model)
+    lead = screw.coordinate()
+    pitch = np.array([0.025, -0.04])
+    params = run.parameters().at[lead].set(pitch=array(pitch))
+    state = run.state(params, q=array([[0.4], [-0.2]]))
+    ref = model.parameters[lead].pitch
+    alias = model.parameters[screw].pitch
+    with pytest.raises(ValueError, match="Duplicate derivative input"):
+        run.query("forward_dynamics", wrt=(ref, alias))
+    with pytest.raises(ValueError, match="Duplicate parameter direction"):
+        params.tangent({ref: array([1.0, 1.0]), alias: array([2.0, 2.0])})
+    with pytest.raises(ValueError, match="Duplicate parameter direction"):
+        params.tangent(
+            {
+                model.parameters[screw,].pitch: array([[1.0], [1.0]]),
+                ref: array([2.0, 2.0]),
+            }
+        )
+    inertia = 0.1 + 2 * pitch**2
+    expected = -19.62 * (0.1 - 2 * pitch**2) / inertia**2
+    for mode in ("mixed", "autodiff"):
+        op = run.query("forward_dynamics", wrt=(ref,), derivative_mode=mode)
+        value, linear = op.linearize(params, state)
+        np.testing.assert_allclose(host(value)[:, 0], -19.62 * pitch / inertia)
+        with linear:
+            direction = params.tangent({ref: array([1.0, 1.0])})
+            np.testing.assert_allclose(
+                host(linear.jvp(params=direction))[:, 0], expected
+            )
+            gradients = linear.vjp(array([[1.0], [1.0]]))
+            np.testing.assert_allclose(host(gradients.params[lead].pitch), expected)
+
+
+def check_redundant_motions(
+    prepare: Prepare, array: ArrayFactory, host: ToHost
+) -> None:
+    """Report a singular wrist only in the world with coincident axes.
+
+    Args:
+        prepare: Bind two instances of a universal joint.
+        array: Import per-world axes.
+        host: Read native status and acceleration arrays.
+    """
+    yaw = sm.JointSpec.revolute("yaw", axis=(0, 0, 1))
+    tilt = sm.JointSpec.revolute("tilt", axis=(0, 1, 0))
+    wrist = sm.JointSpec.compound("wrist", motions=(yaw, tilt))
+    body = sm.LinkSpec(
+        "payload",
+        mass=1.0,
+        com=(0, 0, 0),
+        inertia_com=sm.diagonal_inertia(1.0, 1.0, 1.0),
+    )
+    run = prepare(sm.ModelSpec(body, root_joint=wrist).build())
+    params = (
+        run.parameters()
+        .at[wrist.coordinate(motion=tilt)]
+        .set(axis=array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]))
+    )
+    acceleration, status = run.forward_dynamics(
+        params, run.state(params), errors="return"
+    )
+    np.testing.assert_array_equal(host(status.code), [0, StatusCode.SINGULAR])
+    assert np.isfinite(host(acceleration)[0]).all()
+    assert np.isnan(host(acceleration)[1]).all()
+
+
+def check_compound_pivots(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Compare ordered joint pivots to an expanded massless chain.
+
+    Args:
+        prepare: Create two worlds with a shared model.
+        array: Convert physical state to native arrays.
+        host: Copy results for comparison.
+    """
+    a = sm.Transform(xyz=(0.04, 0, 0), rpy=(0.1, 0.0, 0.0))
+    b = sm.Transform(xyz=(0, 0.05, 0), rpy=(0, -0.3, 0))
+    yaw = sm.JointSpec.revolute("yaw", axis=(0, 0, 1), parent_xform=a, child_xform=a)
+    tilt = sm.JointSpec.revolute("tilt", axis=(0, 1, 0), parent_xform=b, child_xform=b)
+    parent = sm.Transform(xyz=(0.2, 0, 0))
+    child = sm.Transform(xyz=(0, 0, 0.03))
+    joint = sm.JointSpec.compound(
+        "wrist", motions=(yaw, tilt), parent_xform=parent, child_xform=child
+    )
+    body = sm.LinkSpec(
+        "payload",
+        mass=0.6,
+        com=(0.05, 0, 0),
+        inertia_com=sm.diagonal_inertia(0.01, 0.01, 0.01),
+    )
+    yoke = sm.LinkSpec(
+        "yoke", mass=0.0, com=(0, 0, 0), inertia_com=sm.diagonal_inertia(0, 0, 0)
+    )
+    expanded = sm.ModelSpec(
+        yoke, root_joint=replace(yaw, parent_xform=parent @ a)
+    ).attach(body, parent=yoke.base, joint=replace(tilt, child_xform=child @ b))
+    results = []
+    for spec in (expanded, sm.ModelSpec(body, root_joint=joint)):
+        run = prepare(spec.build())
+        params = run.parameters()
+        state = run.state(
+            params,
+            q=array([[0.1, 0.4], [-0.2, 0.3]]),
+            v=array([[0.8, -0.4], [-0.6, 0.5]]),
+        )
+        terms = run.dynamics_terms(params, state)
+        results.append(
+            [
+                host(x)
+                for x in (
+                    run.forward_kinematics(params, state, body.base),
+                    run.jacobian(params, state, body.base),
+                    terms.inertia_matrix,
+                    terms.coriolis_force,
+                    terms.gravity_force,
+                    run.forward_dynamics(params, state),
+                )
+            ]
+        )
+    for expected, actual in zip(*results, strict=True):
+        np.testing.assert_allclose(actual, expected, atol=1e-10)
+
+
 def check_rotary_stage(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     """Check the second joint offset and tool motion about two parallel axes.
 
@@ -823,7 +1034,11 @@ def check_branch_selection(prepare: Prepare, array: ArrayFactory, host: ToHost) 
         run.forward_kinematics(params, state, tip.tip)
 
 
-MECHANICAL_CASES = (
+_REFERENCE_CASES = (
+    check_compound_screw,
+    check_compound_pivots,
+    check_screw_derivatives,
+    check_redundant_motions,
     check_branch_selection,
     check_arm,
     check_axial_modes,
@@ -837,6 +1052,15 @@ MECHANICAL_CASES = (
     check_constant_strain,
     check_rigid_inertia,
 )
+MECHANICAL_CASES = [(case, "dense") for case in _REFERENCE_CASES] + [
+    (case, "recursive")
+    for case in (
+        check_compound_screw,
+        check_compound_pivots,
+        check_redundant_motions,
+        check_screw_derivatives,
+    )
+]
 ROD_DYNAMICS_CASES = (serial_model, floating_rod_with_payload, rod_with_rigid_spacer)
 
 

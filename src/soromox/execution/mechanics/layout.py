@@ -164,10 +164,7 @@ def build_dynamics_layout(
     """
     builder = traversal.Builder(model, num_worlds, frame_rows)
     scalar_joint_offsets = []
-    for motion in model.joint_layouts:
-        joint = motion.joint
-        if joint.kind in ("fixed", "planar", "free"):
-            continue
+    for joint, motion in model._scalar_joint_layouts.items():
         scalar_joint_offsets.append(
             (motion.v.start, builder.offsets[joint], builder.width)
         )
@@ -306,4 +303,7 @@ def impedance_block_schedule(
     ):
         return None
     description = build_dynamics_layout(model, num_worlds, frame_rows=frame_rows)
-    return elimination_schedule(description.motion_traversal)
+    return elimination_schedule(
+        description.motion_traversal,
+        description.coordinate_impedance.coupled_joint_blocks,
+    )

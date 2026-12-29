@@ -97,7 +97,15 @@ def test_linearly_implicit_euler(solver: str, case: str) -> None:
         check_linearly_implicit_euler("jax", "cpu", solver, case, np.asarray, jax.jit)
     # Reduced precision GPU products can corrupt small pivots on the branches.
     if (
-        case in ("branches", "brace", "local_modes", "clipped_cells")
+        case
+        in (
+            "branches",
+            "brace",
+            "local_modes",
+            "clipped_cells",
+            "compound",
+            "compound_tree",
+        )
         and jax.default_backend() == "gpu"
     ):
         with jax.enable_x64(True), jax.default_device(jax.devices("gpu")[0]):
