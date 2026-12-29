@@ -10,6 +10,7 @@ from ....model import Closure
 from ...arrays import Parameters, State
 from ...constraints import ConstraintResult, ConstraintRows, EquationBlock, shifted
 from ...status import Status
+from ..mechanics.inertia_solve import solve_generalized_loads
 from ..status import make_status, merge_status
 
 jax.tree_util.register_dataclass(
@@ -203,7 +204,7 @@ def dynamics(
         load,
         has_aux=True,
     )
-    response = jax.vmap(solve, in_axes=1, out_axes=2)(jac)
+    response = solve_generalized_loads(solve, jac)
     residual = block.acceleration_bias + _product(jac, free)
     delta, reaction, rank, check = _solve(jac, response, residual, regularization)
     result = ConstraintResult(

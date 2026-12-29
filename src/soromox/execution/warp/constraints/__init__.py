@@ -14,8 +14,8 @@ from ...constraints import (
     shifted,
     width,
 )
-from ..mechanics.factors import DynamicsFactors
 from ..mechanics.frame_response import frame_response
+from ..mechanics.inertia_solve import EffectiveInertiaFactors
 from ..mechanics.workspace import allocate_step_workspace, runtime_workspace
 from ..status import WarpStatus
 from .kernels import closure_kernel, coordinate_kernel, rates_kernel, solve_kernel
@@ -211,9 +211,13 @@ def dynamics(
             else runtime_workspace(run, "forward_dynamics")
         )
     free, status = run.query("forward_dynamics").evaluate(params, state, **options)
-    factors = DynamicsFactors.capture(options["workspace"].groups[model])
+    factors = EffectiveInertiaFactors.from_workspace(
+        options["workspace"].groups[model], copy=False
+    )
     response = wp.empty_like(block.jacobian)
-    factors.solve_columns(block.jacobian, response, batch_size=run.response_batch_size)
+    factors.solve_generalized_loads(
+        block.jacobian, response, max_concurrent_loads=run.max_concurrent_loads
+    )
     return _solve(
         owners,
         block.jacobian,
@@ -254,7 +258,7 @@ def project(
 
 
 def force_response(
-    params: Parameters, state: State, factors: DynamicsFactors
+    params: Parameters, state: State, factors: EffectiveInertiaFactors
 ) -> Callable[[wp.array], wp.array]:
     """Retain the bilateral projection for a symmetric load derivative.
 
@@ -270,7 +274,9 @@ def force_response(
     owners = run._constraints(params, state)
     gap, jac, _ = _geometry(params, state, owners)
     response = wp.empty_like(jac)
-    factors.solve_columns(jac, response, batch_size=run.response_batch_size)
+    factors.solve_generalized_loads(
+        jac, response, max_concurrent_loads=run.max_concurrent_loads
+    )
     zeros = wp.zeros_like(gap)
 
     def apply(free: wp.array) -> wp.array:

@@ -425,6 +425,8 @@ Individual forces in `result.reactions` can depend on how the solver handles red
 rows. Regularization selects a distribution by introducing compliance. The reported
 rank and dependent row count describe the physical system before regularization.
 
-For large systems, pass `response_batch_size` to `model.prepare` on Warp to limit
-the number of simultaneous load columns per world. One reuses existing recursive
-scratch. This trades parallelism for memory on CUDA.
+Warp solves one load per constraint row. By default it processes one load at a
+time on CPU and all loads in parallel on CUDA. To reduce temporary storage on
+CUDA, pass `max_concurrent_loads` to `model.prepare`. For example,
+`max_concurrent_loads=2` solves up to two loads at a time per world. A value
+of one reuses the recursive solver's existing workspace.
