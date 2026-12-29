@@ -16,6 +16,7 @@ from soromox.execution import (
     mechanics,
 )
 from soromox.execution.actuation import queries as actuation
+from soromox.execution.integration.fixed import FixedStepIntegrator
 from soromox.execution.mechanics.queries import (
     ENERGIES,
     FORCE_COMPONENTS,
@@ -44,8 +45,33 @@ class Probe:
 
     def resolve(self, runtime, name):
         def evaluate(
-            params, state, *, target, generalized_input, workspace, out, status
-        ):
+            params: Parameters,
+            state: State,
+            *,
+            target: object,
+            generalized_input: object,
+            implicit_integrator: FixedStepIntegrator | None,
+            workspace: object,
+            out: object,
+            status: Status | None,
+        ) -> tuple[tuple[tuple[np.ndarray, np.ndarray], np.ndarray], Status]:
+            """Record a query and return nested values with synthetic diagnostics.
+
+            Args:
+                params: Physical parameters.
+                state: Mechanical state.
+                target: Selected frame.
+                generalized_input: Applied force or prescribed acceleration.
+                implicit_integrator: Integrator bound to a dynamics query.
+                workspace: Optional scratch storage.
+                out: Optional output buffers.
+                status: Optional diagnostics buffers.
+
+            Returns:
+                Nested arrays and one status per world.
+            """
+            if name == "forward_kinematics":
+                assert implicit_integrator is None
             self.calls += 1
             x = np.arange(runtime.num_worlds)
             return ((x, x), x), Status(x, x, x, x, x, x)
